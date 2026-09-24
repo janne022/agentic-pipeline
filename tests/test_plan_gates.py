@@ -79,5 +79,6 @@ class TestPlanGates:
         plan = {g["name"]: g for g in plan_gates(m)}
         cd = plan["contract-drift"]
         assert cd["cmd"] == "gen"
+        assert cd["spec"] == "o.yaml"
         assert cd["check_cmd"] == "git diff --exit-code src/gen"
         assert cd["fail_hint"] == "run gen"

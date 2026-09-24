@@ -179,15 +179,35 @@ def _run_gate(
 def _run_contract_drift(
     gate: dict[str, Any], repo_root: Path, workdir: Path, env: dict, timeout: int
 ) -> dict[str, Any]:
-    spec = repo_root / gate["cmd"]  # placeholder — replaced below
-    _ = spec
-    # contract-drift fields travel in the plan entry extras
+    """Spec §4 steps 1-3: (1) assert the committed spec exists; (2) run
+    gen_cmd (a failed generation fails the gate — it must never silently
+    pass check_cmd on an unchanged tree); (3) run check_cmd; drift -> FAIL
+    with fail_hint embedded."""
+    spec_rel = gate.get("spec", "")
     check_cmd = gate.get("check_cmd", "")
     fail_hint = gate.get("fail_hint")
     gen_cmd = gate.get("cmd")
+
+    if not spec_rel or not (repo_root / spec_rel).exists():
+        return _gate_entry(
+            "contract-drift",
+            "declared",
+            "FAIL",
+            [f"contract-drift: spec file not found: {spec_rel or '<unset>'}"],
+            [],
+            [],
+        )
+
     try:
-        subprocess.run(gen_cmd, shell=True, cwd=workdir, env=env,
-                       capture_output=True, text=True, timeout=timeout, check=False)
+        gen = subprocess.run(gen_cmd, shell=True, cwd=workdir, env=env,
+                             capture_output=True, text=True, timeout=timeout,
+                             check=False)
+        if gen.returncode != 0:
+            detail = (gen.stdout + gen.stderr).strip()[-2000:]
+            msg = f"gen_cmd failed (exit {gen.returncode}): {gen_cmd}: {detail}"
+            if fail_hint:
+                msg += f" — {fail_hint}"
+            return _gate_entry("contract-drift", "declared", "FAIL", [msg], [], [])
         proc = subprocess.run(check_cmd, shell=True, cwd=repo_root, env=env,
                               capture_output=True, text=True, timeout=timeout)
         drift = proc.returncode != 0
@@ -215,7 +235,8 @@ def _run_e2e(
         res = _journeys_precheck(repo_root, gate)
         if res is not None:
             return res
-        notes.append("journeys pre-check: all feature stems covered")
+        if (repo_root / (gate.get("journeys_dir") or ".hermes/journeys")).exists():
+            notes.append("journeys pre-check: all feature stems covered")
 
     if services:
         try:
