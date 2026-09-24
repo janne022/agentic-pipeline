@@ -127,6 +127,9 @@ class G0Result:
     violations: list[Violation] = field(default_factory=list)
     warnings: list[Violation] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    _test_files: int = field(default=0, repr=False)
+    _test_net_removed: int = field(default=0, repr=False)
+    _test_paths: list[str] = field(default_factory=list, repr=False)
 
     def __iter__(self):
         return iter(self.violations)
@@ -237,4 +240,88 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                     )
 
             prev_line = text
+
+        _scan_test_deletion(f, result, eff_lang)
+    summarize_test_deletion(files, result)
     return result
+
+
+TEST_PATH_PATTERNS = {
+    "python": ("tests/", "test_", "_test.py"),
+    "node": (".test.", ".spec.", "__tests__"),
+    "dotnet": ("Tests.cs",),
+    "go": ("_test.go",),
+    "rust": ("tests/",),
+}
+
+SKIP_MARKERS = {
+    "python": re.compile(r"@pytest\.mark\.skip\b"),
+    "node": re.compile(r"\b(?:it|test|describe)\.skip\("),
+    "dotnet": re.compile(r"\[(?:Fact|Theory)\(Skip"),
+    "java": re.compile(r"@Disabled\b"),
+    "java-kotlin": re.compile(r"@Disabled\b"),
+}
+
+
+def is_test_path(path: str) -> bool:
+    parts = path.replace("\\", "/")
+    for markers in TEST_PATH_PATTERNS.values():
+        for m in markers:
+            if m in ("tests/", "__tests__"):
+                if f"/{m}" in f"/{parts}" or parts.startswith(m):
+                    return True
+            elif parts.startswith(m) or m in parts:
+                return True
+    return False
+
+
+def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    added_n = len(f.added)
+    removed_n = len(f.removed)
+
+    # (b) added skip markers without an allow pragma — checked per line above
+    marker = SKIP_MARKERS.get(eff_lang or "") if eff_lang else None
+    for line_no, text in f.added:
+        if marker and marker.search(text):
+            pm = PRAGMA_RE.search(text)
+            if pm and pm.group(1) == "skip-marker" and pm.group(2).strip():
+                result.notes.append(
+                    f"g0: allowed skip-marker at {f.path}:{line_no} "
+                    f"(reference: {pm.group(2).strip()})"
+                )
+            else:
+                result.violations.append(
+                    Violation("skip-marker", f.path, line_no, text.strip())
+                )
+
+    # (a) every changed file is a test file AND net removed > net added
+    if not is_test_path(f.path):
+        return
+    result._test_files += 1
+    result._test_net_removed += removed_n - added_n
+    result._test_paths.append(f.path)
+
+
+def summarize_test_deletion(files: list[DiffFile], result: G0Result) -> None:
+    """Rule (a) needs the whole diff: call once after all files are scanned."""
+    if not result._test_paths:
+        return
+    test_only = all(is_test_path(f.path) for f in files)
+    if test_only and result._test_net_removed > 0:
+        result.violations.append(
+            Violation(
+                "test-deletion",
+                result._test_paths[0],
+                1,
+                f"only test files changed, net {result._test_net_removed} lines removed",
+            )
+        )
+    elif result._test_net_removed > 0:
+        result.warnings.append(
+            Violation(
+                "test-deletion",
+                result._test_paths[0],
+                1,
+                f"test lines removed alongside source changes (net {result._test_net_removed})",
+            )
+        )
