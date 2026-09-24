@@ -1,0 +1,29 @@
+[project]
+name = "hermes-pipeline"
+version = "0.1.0"
+description = "Generic agent pipeline toolkit: pipeline.yaml manifest, gate engine, hpipe CLI"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "janne022" }]
+dependencies = [
+    "pyyaml==6.0.3",
+]
+
+[project.scripts]
+hpipe = "hermes_pipeline.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "hermes_pipeline"
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
