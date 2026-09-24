@@ -261,6 +261,7 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
             "required": True,
         }
         if key == "contract_drift":
+            entry["spec"] = spec.spec
             entry["check_cmd"] = spec.check_cmd
             entry["fail_hint"] = spec.fail_hint
         if key == "e2e":
