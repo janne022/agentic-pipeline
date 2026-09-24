@@ -210,6 +210,68 @@ def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list
     return list(CANONICAL_GENERIC) + declared
 
 
+LADDER_ORDER = (
+    ("g0-laziness", "generic"),
+    ("secrets", "generic"),
+    ("db-guard", "generic"),
+    ("pr-checklist", "generic"),
+    ("supply-chain", "generic"),
+    ("lint", "declared"),
+    ("typecheck", "declared"),
+    ("unit", "declared"),
+    ("build", "declared"),
+    ("contract-drift", "declared"),
+    ("e2e", "declared"),
+)
+
+
+def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
+    """Ordered gate plan per the C3 ladder (t_3b27eacf synthesis).
+
+    Returns [{name, kind, cmd, workdir, env, timeout_minutes, required}].
+    Generic gates always present (cmd=None; the engine implements them).
+    Declared gates appear only when the manifest declares them.
+    """
+    plan: list[dict[str, Any]] = []
+    for name, kind in LADDER_ORDER:
+        if kind == "generic":
+            plan.append(
+                {
+                    "name": name,
+                    "kind": "generic",
+                    "cmd": None,
+                    "workdir": ".",
+                    "env": {},
+                    "timeout_minutes": 15,
+                    "required": True,
+                }
+            )
+            continue
+        key = name.replace("-", "_")
+        spec = manifest.gates.get(key)
+        if spec is None:
+            continue
+        entry: dict[str, Any] = {
+            "name": name,
+            "kind": "declared",
+            "cmd": spec.gen_cmd if key == "contract_drift" else spec.cmd,
+            "workdir": getattr(spec, "workdir", "."),
+            "env": dict(getattr(spec, "env", {}) or {}),
+            "timeout_minutes": getattr(spec, "timeout_minutes", 15),
+            "required": True,
+        }
+        if key == "contract_drift":
+            entry["check_cmd"] = spec.check_cmd
+            entry["fail_hint"] = spec.fail_hint
+        if key == "e2e":
+            entry["services"] = spec.services
+            entry["compose_file"] = spec.compose_file
+            entry["artifacts_dir"] = spec.artifacts_dir
+            entry["journeys_precheck"] = spec.journeys_precheck
+        plan.append(entry)
+    return plan
+
+
 def resolve_defaults(manifest: Manifest, repo_root: Path) -> Manifest:
     """Fill owner/name/default_branch from git where the manifest omits them.
 
