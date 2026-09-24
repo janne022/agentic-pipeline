@@ -97,6 +97,7 @@ class TestGatesValidation:
         assert cd.fail_hint is None
 
     def test_e2e_defaults_and_missing_compose_rule(self, tmp_path):
+        write(tmp_path, "docker-compose.yml", "services: {}\n")
         p = write(
             tmp_path,
             ".hermes/pipeline.yaml",
