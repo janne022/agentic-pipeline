@@ -1,6 +1,6 @@
 """G0 slice A: unified-diff parsing + extension census (SINGLE/MULTI/stacks-floor)."""
 
-from hermes_pipeline.g0 import DiffFile, classify_mode, parse_diff
+from hermes_pipeline.g0 import DiffFile, classify_mode, g0_scan, parse_diff
 
 
 def make_diff(entries):
@@ -110,6 +110,48 @@ class TestCensus:
         assert mode == "MULTI" and lang is None
         # but the .go file still maps to go via extension alone:
         assert files[3].language == "go"
+
+    def test_stacks_floor_sINGLE_mode_minority_language_keeps_its_rules(self):
+        """§5.4: stacks is a floor — a listed minority language keeps its rules
+        on its own files even in SINGLE mode dominated by another language."""
+        diff = make_diff(
+            [
+                ("src/a.ts", ["const ok = 1\n"], []),
+                ("src/b.ts", ["const ok = 2\n"], []),
+                ("src/c.ts", ["const ok = 3\n"], []),
+                ("src/d.ts", ["const ok = 4\n"], []),
+                ("src/e.ts", ["const ok = 5\n"], []),
+                ("src/f.ts", ["const ok = 6\n"], []),
+                ("src/g.ts", ["const ok = 7\n"], []),
+                ("src/h.ts", ["const ok = 8\n"], []),
+                ("src/i.ts", ["const ok = 9\n"], []),
+                ("src/a.py", ["raise NotImplementedError\n"], []),
+            ]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert any(
+            r.rule == "not-implemented" and r.path == "src/a.py" for r in res
+        )
+
+    def test_stacks_floor_sINGLE_mode_unlisted_minority_gets_no_language_rules(self):
+        """Control: without the floor, the minority file would have lost its
+        language rules in SINGLE mode (the bug the floor exists to prevent)."""
+        diff = make_diff(
+            [
+                ("src/a.ts", ["const ok = 1\n"], []),
+                ("src/b.ts", ["const ok = 2\n"], []),
+                ("src/c.ts", ["const ok = 3\n"], []),
+                ("src/d.ts", ["const ok = 4\n"], []),
+                ("src/e.ts", ["const ok = 5\n"], []),
+                ("src/f.ts", ["const ok = 6\n"], []),
+                ("src/g.ts", ["const ok = 7\n"], []),
+                ("src/h.ts", ["const ok = 8\n"], []),
+                ("src/i.ts", ["const ok = 9\n"], []),
+                ("src/a.py", ["raise NotImplementedError\n"], []),
+            ]
+        )
+        res = g0_scan(diff, stacks=[])
+        assert not any(r.rule == "not-implemented" for r in res)
 
     def test_deleted_files_excluded_from_census_share(self):
         files = [
