@@ -1,0 +1,5 @@
+version: 1
+
+# PROPOSED by hpipe init — review, edit, then commit as .hermes/pipeline.yaml
+gates:
+  unit: { cmd: "pytest -q" }
