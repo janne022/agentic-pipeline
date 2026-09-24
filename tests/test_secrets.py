@@ -48,6 +48,34 @@ class TestSecrets:
         res = scan_secrets(diff)
         assert any(r.rule == "high-entropy" for r in res.violations)
 
+    def test_pragma_with_reference_allows_secret(self):
+        """§4: allowlist pragma g0:allow:secrets — allowed hits pass WITH a note."""
+        diff = make_diff(
+            [
+                (
+                    "src/config.py",
+                    ["api_key = '«redacted:sk-…»'  # g0:allow:secrets t_123\n"],
+                    [],
+                )
+            ]
+        )
+        res = scan_secrets(diff)
+        assert not res.violations
+        assert any("allowed" in n and "secrets" in n for n in res.notes)
+
+    def test_pragma_without_reference_is_violation(self):
+        diff = make_diff(
+            [
+                (
+                    "src/config.py",
+                    ["api_key = '«redacted:sk-…»'  # g0:allow:secrets\n"],
+                    [],
+                )
+            ]
+        )
+        res = scan_secrets(diff)
+        assert any(r.rule == "pragma-no-reference" for r in res.violations)
+
     def test_removed_lines_not_scanned(self):
         diff = make_diff(
             [("src/config.py", [], ["api_key = 'sk-9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c'\n"])]

@@ -225,8 +225,15 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
             # not-implemented tokens per language
             ni = NOT_IMPLEMENTED.get(eff_lang)
             if ni and ni.search(text):
-                result.violations.append(
-                    Violation("not-implemented", f.path, line_no, stripped)
+                _maybe_allow(
+                    result,
+                    f,
+                    line_no,
+                    text,
+                    "not-implemented",
+                    lambda: result.violations.append(
+                        Violation("not-implemented", f.path, line_no, stripped)
+                    ),
                 )
 
             # empty-body (python): def with only pass/...
@@ -236,14 +243,28 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                         "abstractmethod" in prev_line
                     )
                     if not exempt:
-                        result.violations.append(
-                            Violation("empty-body", f.path, line_no, stripped)
+                        _maybe_allow(
+                            result,
+                            f,
+                            line_no,
+                            text,
+                            "empty-body",
+                            lambda: result.violations.append(
+                                Violation("empty-body", f.path, line_no, stripped)
+                            ),
                         )
             # empty-body (node/ts): empty arrow-function body
             if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", text):
                 if not f.path.endswith(".d.ts") and "abstract" not in text:
-                    result.violations.append(
-                        Violation("empty-body", f.path, line_no, stripped)
+                    _maybe_allow(
+                        result,
+                        f,
+                        line_no,
+                        text,
+                        "empty-body",
+                        lambda: result.violations.append(
+                            Violation("empty-body", f.path, line_no, stripped)
+                        ),
                     )
 
             prev_line = text
