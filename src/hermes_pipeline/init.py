@@ -10,7 +10,6 @@ cross-repo imports.
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 
 # Frontend-ux PR checklist lines — VERBATIM from t_055d26be comment 3, section D.
@@ -248,5 +247,3 @@ def init_repo(repo_root: Path) -> int:
     print(f"PR template: {template}")
     return 0
 
-
-_ = shutil  # reserved for future clean re-vendor
