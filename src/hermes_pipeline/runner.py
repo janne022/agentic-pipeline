@@ -1,0 +1,296 @@
+"""runner — `hpipe check`: execute the gate plan, write the artifact, map exit codes.
+
+Exit codes: 0 pass / 1 violation / 2 config error.
+Ladder order per C3; stop at first FAIL unless `--all`.
+Statuses: PASS / FAIL / SKIP / WARN.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from . import dbguard, g0, prchecklist, secrets, supplychain
+from .manifest import ManifestError, load_validate, plan_gates, resolve_defaults
+
+GENERIC_ORDER = ("g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain")
+
+
+def _gate_entry(name: str, kind: str, status: str, violations: list[str],
+                warnings: list[str], notes: list[str]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "kind": kind,
+        "status": status,
+        "violations": violations,
+        "warnings": warnings,
+        "notes": notes,
+    }
+
+
+def run_checks(
+    repo_root: Path,
+    diff: str = "",
+    pr_body: str | None = None,
+    all_gates: bool = False,
+    only: list[str] | None = None,
+    base_ref: str | None = None,
+) -> int:
+    """Run the gate ladder against `diff`. Returns the process exit code."""
+    repo_root = Path(repo_root)
+    try:
+        manifest = load_validate(repo_root / ".hermes" / "pipeline.yaml")
+        manifest = resolve_defaults(manifest, repo_root)
+    except ManifestError as e:
+        _write_artifact(repo_root, {
+            "exit_code": 2,
+            "errors": e.errors,
+            "gates": [],
+        })
+        return 2
+
+    plan = plan_gates(manifest)
+    if only:
+        plan = [g for g in plan if g["name"] in only]
+
+    results: list[dict[str, Any]] = []
+    stop = False
+
+    for gate in plan:
+        name, kind = gate["name"], gate["kind"]
+        if stop:
+            results.append(
+                _gate_entry(name, kind, "SKIP", [], [], ["stopped at first FAIL"])
+            )
+            continue
+
+        entry = _run_gate(gate, repo_root, manifest, diff, pr_body)
+
+        # pr-checklist only enforced on pull_request context
+        if name == "pr-checklist" and pr_body is None:
+            entry = _gate_entry(name, kind, "SKIP", [], [], ["not a pull_request context"])
+
+        results.append(entry)
+        if entry["status"] == "FAIL" and not all_gates:
+            stop = True
+
+    failed = any(r["status"] == "FAIL" for r in results)
+    exit_code = 1 if failed else 0
+    artifact = {
+        "exit_code": exit_code,
+        "gates": results,
+        "stopped_early": stop,
+    }
+    _write_artifact(repo_root, artifact)
+    return exit_code
+
+
+def _run_gate(
+    gate: dict[str, Any],
+    repo_root: Path,
+    manifest,
+    diff: str,
+    pr_body: str | None,
+) -> dict[str, Any]:
+    name, kind = gate["name"], gate["kind"]
+
+    if kind == "generic":
+        if name == "g0-laziness":
+            res = g0.g0_scan(diff, stacks=manifest.stacks)
+            violations = [v.format() for v in res.violations]
+            warnings = [v.format() for v in res.warnings]
+            notes = res.notes
+        elif name == "secrets":
+            res = secrets.scan_secrets(diff)
+            violations = [v.format() for v in res.violations]
+            warnings = []
+            notes = res.notes
+        elif name == "db-guard":
+            res = dbguard.scan_db_guard(diff, pattern=manifest.db_guard_pattern)
+            violations = [v.format() for v in res.violations]
+            warnings = []
+            notes = res.notes
+        elif name == "pr-checklist":
+            res = prchecklist.check_pr_body(pr_body)
+            violations = [v.format() for v in res.violations]
+            warnings = []
+            notes = res.notes
+        elif name == "supply-chain":
+            res = supplychain.check_supply_chain(
+                repo_root, pnpm_minimum_release_age=manifest.pnpm_minimum_release_age
+            )
+            violations = [v.format() for v in res.violations]
+            warnings = []
+            notes = res.notes
+            if res.skipped:
+                entry = _gate_entry(
+                    "supply-chain", "generic", "SKIP", [], [], notes
+                )
+                return entry
+        else:  # pragma: no cover — canonical names are closed
+            violations, warnings, notes = [], [], []
+        status = "FAIL" if violations else ("WARN" if warnings else "PASS")
+        return _gate_entry(name, kind, status, violations, warnings, notes)
+
+    # declared gate: run cmd in workdir with env/timeout
+    cmd = gate.get("cmd")
+    if not cmd:
+        return _gate_entry(name, kind, "SKIP", [], [], ["no command configured"])
+
+    workdir = repo_root / gate.get("workdir", ".")
+    env = dict(gate.get("env") or {})
+    timeout = gate.get("timeout_minutes", 15) * 60
+
+    if name == "e2e":
+        return _run_e2e(gate, repo_root, workdir, env, timeout)
+
+    if name == "contract-drift":
+        return _run_contract_drift(gate, repo_root, workdir, env, timeout)
+
+    started = time.time()
+    try:
+        proc = subprocess.run(
+            cmd, shell=True, cwd=workdir, env={**env}, capture_output=True,
+            text=True, timeout=timeout,
+        )
+        ok = proc.returncode == 0
+        detail = (proc.stdout + proc.stderr).strip()[-2000:]
+    except (subprocess.TimeoutExpired, OSError) as e:
+        ok = False
+        detail = str(e)
+    _ = started
+    status = "PASS" if ok else "FAIL"
+    return _gate_entry(name, kind, status, [] if ok else [f"{cmd}: {detail}"], [], [])
+
+
+def _run_contract_drift(
+    gate: dict[str, Any], repo_root: Path, workdir: Path, env: dict, timeout: int
+) -> dict[str, Any]:
+    spec = repo_root / gate["cmd"]  # placeholder — replaced below
+    _ = spec
+    # contract-drift fields travel in the plan entry extras
+    check_cmd = gate.get("check_cmd", "")
+    fail_hint = gate.get("fail_hint")
+    gen_cmd = gate.get("cmd")
+    try:
+        subprocess.run(gen_cmd, shell=True, cwd=workdir, env={**env},
+                       capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(check_cmd, shell=True, cwd=repo_root, env={**env},
+                              capture_output=True, text=True, timeout=timeout)
+        drift = proc.returncode != 0
+        detail = (proc.stdout + proc.stderr).strip()[-2000:]
+    except (subprocess.TimeoutExpired, OSError) as e:
+        drift = True
+        detail = str(e)
+    if drift:
+        msg = f"contract drift detected: {detail}"
+        if fail_hint:
+            msg += f" — {fail_hint}"
+        return _gate_entry("contract-drift", "declared", "FAIL", [msg], [], [])
+    return _gate_entry("contract-drift", "declared", "PASS", [], [], [])
+
+
+def _run_e2e(
+    gate: dict[str, Any], repo_root: Path, workdir: Path, env: dict, timeout: int
+) -> dict[str, Any]:
+    services = gate.get("services") or []
+    compose_file = gate.get("compose_file", "docker-compose.yml")
+    journeys_precheck = gate.get("journeys_precheck", True)
+    notes: list[str] = []
+
+    if journeys_precheck:
+        res = _journeys_precheck(repo_root, gate)
+        if res is not None:
+            return res
+        notes.append("journeys pre-check: all feature stems covered")
+
+    if services:
+        try:
+            subprocess.run(
+                f"docker compose -f {compose_file} up -d {' '.join(services)}",
+                shell=True, cwd=repo_root, capture_output=True, text=True,
+                timeout=timeout, check=True,
+            )
+        except (subprocess.SubprocessError, OSError) as e:
+            subprocess.run(
+                f"docker compose -f {compose_file} down", shell=True, cwd=repo_root,
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            return _gate_entry("e2e", "declared", "FAIL",
+                               [f"compose up failed: {e}"], [], notes)
+
+    try:
+        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env={**env},
+                              capture_output=True, text=True, timeout=timeout)
+        ok = proc.returncode == 0
+        detail = (proc.stdout + proc.stderr).strip()[-2000:]
+    except (subprocess.TimeoutExpired, OSError) as e:
+        ok = False
+        detail = str(e)
+    finally:
+        if services:
+            subprocess.run(
+                f"docker compose -f {compose_file} down", shell=True, cwd=repo_root,
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+
+    if ok:
+        return _gate_entry("e2e", "declared", "PASS", [], [], notes)
+    return _gate_entry("e2e", "declared", "FAIL", [f"{gate['cmd']}: {detail}"], [], notes)
+
+
+JOURNEY_TEST_GLOBS = ("**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts",
+                      "**/*.test.tsx", "**/*Tests.cs", "**/*_test.py")
+
+
+def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] | None:
+    """Every *.feature stem must appear as @journey:<stem> in e2e test sources.
+
+    Returns a FAIL entry when uncovered stems exist, else None.
+    """
+    journeys_dir = repo_root / (gate.get("journeys_dir") or ".hermes/journeys")
+    if not journeys_dir.exists():
+        return None  # no journeys declared -> pre-check skipped
+    stems: set[str] = set()
+    for feature in journeys_dir.glob("*.feature"):
+        stems.add(feature.stem)
+    if not stems:
+        return None
+
+    tagged = set()
+    for pattern in JOURNEY_TEST_GLOBS:
+        for path in repo_root.glob(pattern):
+            try:
+                tagged.update(
+                    re.findall(r"@journey:([\w-]+)", path.read_text(encoding="utf-8"))
+                )
+            except OSError:
+                continue
+    missing = sorted(stems - tagged)
+    if missing:
+        return _gate_entry(
+            "e2e",
+            "declared",
+            "FAIL",
+            [
+                f"journeys pre-check: no @journey:{stem} tag in e2e sources"
+                for stem in missing
+            ],
+            [],
+            [],
+        )
+    return None
+
+
+import re  # noqa: E402  (used by _journeys_precheck)
+
+
+def _write_artifact(repo_root: Path, data: dict[str, Any]) -> None:
+    artifacts = repo_root / ".hermes" / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "last-check.json").write_text(
+        json.dumps(data, indent=2, sort_keys=True)
+    )
