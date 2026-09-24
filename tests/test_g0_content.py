@@ -75,6 +75,30 @@ class TestAllowPragma:
         res = g0_scan(diff, stacks=["python"])
         assert any(r.rule == "pragma-no-reference" for r in res.violations)
 
+    def test_pragma_allows_not_implemented_with_reference(self):
+        """§5: the allow-pragma is generic — every rule, not just todo."""
+        diff = make_diff(
+            [("src/a.py", ["raise NotImplementedError  # g0:allow:not-implemented t_123\n"], [])]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "not-implemented" for r in res.violations)
+        assert any("not-implemented" in n for n in res.notes)
+
+    def test_pragma_allows_empty_body_with_reference(self):
+        diff = make_diff(
+            [("src/a.py", ["def later():  # g0:allow:empty-body t_123\n", "    pass\n"], [])]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "empty-body" for r in res.violations)
+        assert any("empty-body" in n for n in res.notes)
+
+    def test_pragma_allows_skip_marker_with_reference(self):
+        diff = make_diff(
+            [("tests/test_a.py", ["@pytest.mark.skip  # g0:allow:skip-marker t_123\n"], [])]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "skip-marker" for r in res.violations)
+
 
 class TestEmptyBody:
     def test_python_pass_body_violation(self):
