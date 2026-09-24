@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from g0 import DiffFile, Violation, parse_diff
+from g0 import DiffFile, Violation, parse_diff, PRAGMA_RE
 
 
 @dataclass
@@ -69,11 +69,32 @@ def _is_placeholder(value: str) -> bool:
 
 
 def scan_secrets(diff_text: str) -> SecretsResult:
-    """Scan ADDED lines only for secret-shaped literals."""
+    """Scan ADDED lines only for secret-shaped literals.
+
+    Allowlist pragma (t_0b7d66f8 c7 §4): `g0:allow:secrets` plus a reference
+    (kanban task id or issue #) allows the hit WITH a note; a pragma without
+    a reference is itself a violation (pragma-no-reference).
+    """
     result = SecretsResult()
     files = parse_diff(diff_text)
     for f in files:
         for line_no, text in f.added:
+            pm = PRAGMA_RE.search(text)
+            if pm and pm.group(1) == "secrets":
+                reference = pm.group(2).strip()
+                if reference:
+                    result.notes.append(
+                        f"secrets: allowed hit at {f.path}:{line_no} "
+                        f"(reference: {reference})"
+                    )
+                    continue
+                result.violations.append(
+                    Violation(
+                        "pragma-no-reference", f.path, line_no, text.strip(),
+                        gate="secrets",
+                    )
+                )
+                continue
             rule, value = _match_line(text)
             if rule is None:
                 continue

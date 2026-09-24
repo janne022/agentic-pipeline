@@ -20,9 +20,6 @@ class ChecklistResult:
         return len(self.violations)
 
 
-HEADING_RE = re.compile(r"^#{2,3}\s+.*?(requirements|acceptance)", re.I | re.M)
-
-
 def check_pr_body(body: str | None) -> ChecklistResult:
     """PR body must contain headings `## Requirements` and `## Acceptance` (case-insensitive)."""
     result = ChecklistResult()
