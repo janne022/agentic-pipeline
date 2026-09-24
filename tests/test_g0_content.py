@@ -1,0 +1,113 @@
+"""G0 slice B: tokens, allow-pragma, empty-body rules (comment 6 section 5)."""
+
+from hermes_pipeline.g0 import g0_scan
+from test_g0_diff import make_diff
+
+
+class TestTodoTokens:
+    def test_todo_token_violation_with_line_number(self):
+        diff = make_diff([("src/app.py", ["# TODO fix this\n"], [])])
+        v = g0_scan(diff, stacks=["python"])
+        assert any(r.rule == "todo-token" for r in v)
+        hit = next(r for r in v if r.rule == "todo-token")
+        assert hit.path == "src/app.py" and hit.line == 1
+
+    def test_all_four_todo_tokens_word_boundary(self):
+        for token in ("TODO", "FIXME", "XXX", "HACK"):
+            diff = make_diff([("src/a.py", [f"x = 1  # {token} now\n"], [])])
+            v = g0_scan(diff, stacks=["python"])
+            assert any(r.rule == "todo-token" for r in v), token
+
+    def test_word_substring_is_not_a_token(self):
+        diff = make_diff([("src/a.py", ["todoist_client = load()\n"], [])])
+        v = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "todo-token" for r in v)
+
+    def test_multi_mode_applies_only_same_language_files(self):
+        diff = make_diff(
+            [
+                ("src/a.py", ["# TODO py one\n"], []),
+                ("web/b.ts", ["// TODO ts one\n"], []),
+            ]
+        )
+        v = g0_scan(diff, stacks=[])
+        # MULTI mode: both violations, each on its own file
+        assert {r.path for r in v if r.rule == "todo-token"} == {"src/a.py", "web/b.ts"}
+
+
+class TestNotImplemented:
+    def test_python_notimplementederror(self):
+        diff = make_diff([("src/a.py", ["raise NotImplementedError\n"], [])])
+        assert any(r.rule == "not-implemented" for r in g0_scan(diff, stacks=["python"]))
+
+    def test_dotnet_notimplementedexception(self):
+        diff = make_diff([("src/A.cs", ["throw new NotImplementedException();\n"], [])])
+        assert any(r.rule == "not-implemented" for r in g0_scan(diff, stacks=["dotnet"]))
+
+    def test_rust_todo_bang(self):
+        diff = make_diff([("src/a.rs", ["todo!(\"later\")\n"], [])])
+        assert any(r.rule == "not-implemented" for r in g0_scan(diff, stacks=["rust"]))
+
+    def test_node_throw_not_implemented(self):
+        diff = make_diff([("src/a.ts", ["throw new Error('Not implemented');\n"], [])])
+        assert any(r.rule == "not-implemented" for r in g0_scan(diff, stacks=["node"]))
+
+
+class TestAllowPragma:
+    def test_pragma_with_reference_passes_with_note(self):
+        diff = make_diff(
+            [
+                (
+                    "src/a.py",
+                    ["x = 1  # TODO: defer  # g0:allow:TODO t_57ad76a2\n"],
+                    [],
+                )
+            ]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "todo-token" for r in res.violations)
+        assert any("TODO" in n for n in res.notes)
+
+    def test_pragma_without_reference_is_violation(self):
+        diff = make_diff(
+            [("src/a.py", ["x = 1  # TODO: defer  # g0:allow:TODO\n"], [])]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert any(r.rule == "pragma-no-reference" for r in res.violations)
+
+
+class TestEmptyBody:
+    def test_python_pass_body_violation(self):
+        diff = make_diff([("src/a.py", ["def later():\n", "    pass\n"], [])])
+        v = g0_scan(diff, stacks=["python"])
+        assert any(r.rule == "empty-body" for r in v)
+
+    def test_python_ellipsis_body_violation(self):
+        diff = make_diff([("src/a.py", ["def later():\n", "    ...\n"], [])])
+        assert any(r.rule == "empty-body" for r in g0_scan(diff, stacks=["python"]))
+
+    def test_abstractmethod_exempt(self):
+        diff = make_diff(
+            [("src/a.py", ["@abstractmethod\n", "def later(self):\n", "    ...\n"], [])]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "empty-body" for r in res.violations)
+
+    def test_protocol_class_exempt(self):
+        diff = make_diff(
+            [
+                ("src/a.py", ["class Repo(Protocol):\n", "    def get(self):\n", "        ...\n"], [])
+            ]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(r.rule == "empty-body" for r in res.violations)
+
+    def test_node_empty_arrow_body_violation(self):
+        diff = make_diff([("src/a.ts", ["const later = () => {};\n"], [])])
+        v = g0_scan(diff, stacks=["node"])
+        assert any(r.rule == "empty-body" for r in v)
+
+    def test_node_dts_exempt(self):
+        diff = make_diff([("types.d.ts", ["declare function later(): void;\n"], [])])
+        res = g0_scan(diff, stacks=["node"])
+        assert not any(r.rule == "empty-body" for r in res.violations)
