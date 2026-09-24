@@ -5,6 +5,7 @@ Exit code 2 = config error throughout: caller maps ManifestError -> 2.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,13 @@ class Manifest:
     default_branch: str | None = None
     stacks: list[str] = field(default_factory=list)
     gates: dict[str, Any] = field(default_factory=dict)
+    ci_provider: str = "github-actions"
+    ci_required_checks: list[str] = field(default_factory=list)
+    ci_contract: str | None = None
+    db_guard_pattern: str = "test|ci"
+    pnpm_minimum_release_age: int = 4320
+    journeys_dir: str = ".hermes/journeys"
+    axe: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -132,6 +140,40 @@ def load_validate(path: Path) -> Manifest:
     if errors:
         raise ManifestError(errors)
 
+    ci = raw.get("ci") or {}
+    contract = ci.get("contract")
+    if contract is not None and not re.fullmatch(r"[\w.-]+/[\w.-]+", str(contract)):
+        _err(errors, f"ci.contract: '{contract}' does not match OWNER/REPO")
+    provider = ci.get("provider", "github-actions")
+    if provider != "github-actions":
+        _err(errors, f"ci.provider: unknown provider {provider!r} (v1: github-actions)")
+    required_checks = ci.get("required_checks") or _default_required_checks(raw, gates)
+    canonical = set(CANONICAL_GENERIC) | {k.replace("_", "-") for k in GATE_KEYS}
+    for rc in required_checks:
+        if rc not in canonical:
+            _err(errors, f"ci.required_checks: unknown check name {rc!r}")
+
+    db_guard = raw.get("db_guard") or {}
+    db_pattern = db_guard.get("pattern", "test|ci")
+    try:
+        re.compile(db_pattern)
+    except re.error as e:
+        _err(errors, f"db_guard.pattern: invalid regex ({e})")
+
+    supply = raw.get("supply_chain") or {}
+    min_age = supply.get("pnpm_minimumReleaseAge", 4320)
+    if not isinstance(min_age, int) or isinstance(min_age, bool):
+        _err(errors, "supply_chain.pnpm_minimumReleaseAge: must be an integer")
+
+    frontend = raw.get("frontend") or {}
+    journeys_dir = frontend.get("journeys_dir", ".hermes/journeys")
+    axe = frontend.get("axe")
+    if axe is None:
+        axe = "node" in [s for s in (raw.get("stacks") or []) if isinstance(s, str)]
+
+    if errors:
+        raise ManifestError(errors)
+
     return Manifest(
         version=version,
         owner=(raw.get("repo") or {}).get("owner"),
@@ -139,6 +181,13 @@ def load_validate(path: Path) -> Manifest:
         default_branch=(raw.get("repo") or {}).get("default_branch"),
         stacks=[s for s in (raw.get("stacks") or []) if isinstance(s, str)],
         gates=gates,
+        ci_provider=provider,
+        ci_required_checks=list(required_checks),
+        ci_contract=contract,
+        db_guard_pattern=db_pattern,
+        pnpm_minimum_release_age=min_age,
+        journeys_dir=journeys_dir,
+        axe=axe,
         raw=raw,
         warnings=warnings,
     )
@@ -146,6 +195,19 @@ def load_validate(path: Path) -> Manifest:
 
 KNOWN_STACKS = ("python", "node", "dotnet", "go", "rust", "java-kotlin")
 GATE_KEYS = ("lint", "typecheck", "unit", "build", "contract_drift", "e2e")
+CANONICAL_GENERIC = (
+    "g0-laziness",
+    "secrets",
+    "db-guard",
+    "pr-checklist",
+    "supply-chain",
+)
+
+
+def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list[str]:
+    """ALL declared gate names present (hyphenated) union the canonical generics."""
+    declared = [k.replace("_", "-") for k in GATE_KEYS if k in gates]
+    return list(CANONICAL_GENERIC) + declared
 
 
 def _validate_gate(
