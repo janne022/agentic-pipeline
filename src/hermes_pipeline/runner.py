@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -314,9 +315,6 @@ def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] 
             [],
         )
     return None
-
-
-import re  # noqa: E402  (used by _journeys_precheck)
 
 
 def _write_artifact(repo_root: Path, data: dict[str, Any]) -> None:
