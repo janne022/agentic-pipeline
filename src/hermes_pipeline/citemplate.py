@@ -73,18 +73,21 @@ def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
 
     yaml_pin = _pyyaml_pin(stacks)
 
+    # NOTE: no blank line after `jobs:` — one would end the block mapping and
+    # re-root every job key at top level in the parsed YAML.
     lines.append("jobs:")
-    lines.append("")
 
     for gate in plan:
         name = gate["name"]
-        lines.append(f'"{name}":')
-        lines.append(f"  name: {name}")
-        lines.append("  runs-on: ubuntu-latest")
-        lines.append(f"  timeout-minutes: {gate.get('timeout_minutes', 15)}")
+        lines.append(f'  "{name}":')
+        lines.append(f"    name: {name}")
+        lines.append("    runs-on: ubuntu-latest")
+        lines.append(f"    timeout-minutes: {gate.get('timeout_minutes', 15)}")
         if name == "pr-checklist":
-            lines.append("  if: github.event_name == 'pull_request'")
-        lines.append("  steps:")
+            # Push variant omits pr-checklist: run only on pull_request.
+            lines.append("    if: github.event_name == 'pull_request'")
+            lines.append("    # push variant omits this job: github.event_name == 'push' skips it")
+        lines.append("    steps:")
         lines.extend(_setup_steps(stacks))
         if yaml_pin:
             lines.append("      - name: Install pyyaml (pinned)")
