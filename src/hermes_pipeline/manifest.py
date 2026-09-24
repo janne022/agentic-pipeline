@@ -210,6 +210,50 @@ def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list
     return list(CANONICAL_GENERIC) + declared
 
 
+def resolve_defaults(manifest: Manifest, repo_root: Path) -> Manifest:
+    """Fill owner/name/default_branch from git where the manifest omits them.
+
+    owner/name: parsed from `git remote get-url origin` (https or ssh, .git
+    stripped, github.com only in v1). default_branch: `git symbolic-ref --short
+    refs/remotes/origin/HEAD`, fallback "main". Unparsable remote leaves None.
+    """
+    repo_root = Path(repo_root)
+    import subprocess
+
+    if not manifest.owner or not manifest.name:
+        try:
+            url = subprocess.run(
+                ["git", "remote", "get-url", "origin"],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            m = re.match(r"^(?:https://github\.com/|git@github\.com:)([\w.-]+)/([\w.-]+?)(?:\.git)?$", url)
+            if m:
+                if not manifest.owner:
+                    manifest.owner = m.group(1)
+                if not manifest.name:
+                    manifest.name = m.group(2)
+        except (subprocess.CalledProcessError, OSError):
+            pass
+
+    if not manifest.default_branch:
+        try:
+            ref = subprocess.run(
+                ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            manifest.default_branch = ref.split("/")[-1] if ref else "main"
+        except (subprocess.CalledProcessError, OSError):
+            manifest.default_branch = "main"
+
+    return manifest
+
+
 def _validate_gate(
     key: str, val: dict[str, Any], errors: list[str], manifest_path: Path
 ) -> Any:
