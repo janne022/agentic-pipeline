@@ -8,6 +8,7 @@ Statuses: PASS / FAIL / SKIP / WARN.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -38,9 +39,16 @@ def run_checks(
     all_gates: bool = False,
     only: list[str] | None = None,
     base_ref: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> int:
-    """Run the gate ladder against `diff`. Returns the process exit code."""
+    """Run the gate ladder against `diff`. Returns the process exit code.
+
+    `env` is the PARENT environment for declared-gate subprocesses (defaults
+    to os.environ); each gate's manifest env is layered on top of it — the
+    child environment is never stripped of PATH/HOME (review finding 6).
+    """
     repo_root = Path(repo_root)
+    parent_env = dict(env) if env is not None else dict(os.environ)
     try:
         manifest = load_validate(repo_root / ".hermes" / "pipeline.yaml")
         manifest = resolve_defaults(manifest, repo_root)
@@ -67,7 +75,7 @@ def run_checks(
             )
             continue
 
-        entry = _run_gate(gate, repo_root, manifest, diff, pr_body)
+        entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env)
 
         # pr-checklist only enforced on pull_request context
         if name == "pr-checklist" and pr_body is None:
@@ -94,8 +102,10 @@ def _run_gate(
     manifest,
     diff: str,
     pr_body: str | None,
+    parent_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     name, kind = gate["name"], gate["kind"]
+    base_env = parent_env if parent_env is not None else dict(os.environ)
 
     if kind == "generic":
         if name == "g0-laziness":
@@ -141,7 +151,7 @@ def _run_gate(
         return _gate_entry(name, kind, "SKIP", [], [], ["no command configured"])
 
     workdir = repo_root / gate.get("workdir", ".")
-    env = dict(gate.get("env") or {})
+    env = {**base_env, **(gate.get("env") or {})}
     timeout = gate.get("timeout_minutes", 15) * 60
 
     if name == "e2e":
@@ -153,7 +163,7 @@ def _run_gate(
     started = time.time()
     try:
         proc = subprocess.run(
-            cmd, shell=True, cwd=workdir, env={**env}, capture_output=True,
+            cmd, shell=True, cwd=workdir, env=env, capture_output=True,
             text=True, timeout=timeout,
         )
         ok = proc.returncode == 0
@@ -176,9 +186,9 @@ def _run_contract_drift(
     fail_hint = gate.get("fail_hint")
     gen_cmd = gate.get("cmd")
     try:
-        subprocess.run(gen_cmd, shell=True, cwd=workdir, env={**env},
+        subprocess.run(gen_cmd, shell=True, cwd=workdir, env=env,
                        capture_output=True, text=True, timeout=timeout, check=False)
-        proc = subprocess.run(check_cmd, shell=True, cwd=repo_root, env={**env},
+        proc = subprocess.run(check_cmd, shell=True, cwd=repo_root, env=env,
                               capture_output=True, text=True, timeout=timeout)
         drift = proc.returncode != 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
@@ -223,7 +233,7 @@ def _run_e2e(
                                [f"compose up failed: {e}"], [], notes)
 
     try:
-        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env={**env},
+        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=env,
                               capture_output=True, text=True, timeout=timeout)
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
