@@ -118,9 +118,10 @@ class Violation:
     path: str
     line: int
     evidence: str
+    gate: str = "g0"
 
     def format(self) -> str:
-        return f"GATE:g0:{self.rule}:{self.path}:{self.line}: {self.evidence}"
+        return f"GATE:{self.gate}:{self.rule}:{self.path}:{self.line}: {self.evidence}"
 
 
 @dataclass
