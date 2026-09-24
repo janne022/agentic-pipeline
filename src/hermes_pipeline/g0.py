@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 
@@ -242,8 +243,68 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
             prev_line = text
 
         _scan_test_deletion(f, result, eff_lang)
+        _scan_comment_out(f, result, eff_lang)
     summarize_test_deletion(files, result)
     return result
+
+
+def _normalize_code_line(text: str, comment_prefix: str) -> str:
+    """Strip whitespace + comment prefix; None-ish marker for empty results."""
+    s = text.strip()
+    if s.startswith(comment_prefix):
+        s = s[len(comment_prefix) :].strip()
+    return s
+
+
+def _scan_comment_out(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    prefix = "#" if (eff_lang or "python") == "python" else "//"
+    removed_code: list[str] = []
+    for _, text in f.removed:
+        s = text.strip()
+        if not s or s.startswith(prefix):
+            continue  # removed line was itself a comment -> never pairs
+        removed_code.append(_normalize_code_line(s, prefix))
+
+    added_commented: list[str] = []
+    for _, text in f.added:
+        s = text.strip()
+        if s.startswith(prefix):
+            added_commented.append(_normalize_code_line(s, prefix))
+
+    if not removed_code or not added_commented:
+        return
+
+    pairs = 0
+    for removed in removed_code:
+        for commented in added_commented:
+            if difflib.SequenceMatcher(None, removed, commented).ratio() >= 0.9:
+                pairs += 1
+                break
+
+    if not pairs:
+        return
+
+    pct = pairs / len(removed_code) if removed_code else 0
+    if pairs >= 2 or pct > 0.30:
+        result.violations.append(
+            Violation(
+                "comment-out",
+                f.path,
+                f.added[0][0],
+                f"{pairs} removed code line(s) reappear commented "
+                f"({pct:.0%} of removed code lines)",
+            )
+        )
+    else:
+        result.warnings.append(
+            Violation(
+                "comment-out",
+                f.path,
+                f.added[0][0],
+                f"1 removed code line reappears commented (WARNING; "
+                f">= 2 pairs or > 30% is a violation)",
+            )
+        )
 
 
 TEST_PATH_PATTERNS = {
