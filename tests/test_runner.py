@@ -1,6 +1,7 @@
 """runner: hpipe check — ladder order, statuses, artifact, exit codes."""
 
 import json
+import os
 
 from hermes_pipeline.runner import run_checks
 
@@ -88,6 +89,38 @@ class TestRunChecks:
         assert code == 0
         data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
         assert [g["name"] for g in data["gates"]] == ["secrets"]
+
+    def test_declared_gate_inherits_parent_env(self, tmp_path):
+        """A tool on the parent PATH must be visible to declared-gate
+        subprocesses: env={**os.environ, **gate.env} — the environment is
+        inherited, never stripped (review finding 6)."""
+        marker = "HBW_PARENT_ENV_PROBE_7f3a"
+        script = tmp_path / "probe.sh"
+        script.write_text('test "$HBW_PROBE" = "HBW_PARENT_ENV_PROBE_7f3a"\n')
+        script.chmod(0o755)
+        repo = make_repo(
+            tmp_path,
+            f'version: 1\ngates:\n  unit: {{ cmd: "{script}" }}\n',
+        )
+        code = run_checks(repo, diff=CLEAN_DIFF, env={"HBW_PROBE": marker})
+        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        by_name = {g["name"]: g for g in data["gates"]}
+        assert by_name["unit"]["status"] == "PASS", by_name["unit"]
+        assert code == 0
+
+    def test_declared_gate_env_layering_replaces_value(self, tmp_path):
+        """Manifest env wins over the inherited parent value for the same key."""
+        script = tmp_path / "probe2.sh"
+        script.write_text('test "$HBW_PROBE" = "from-manifest"\n')
+        script.chmod(0o755)
+        repo = make_repo(
+            tmp_path,
+            f'version: 1\ngates:\n  unit: {{ cmd: "{script}", env: {{HBW_PROBE: "from-manifest"}} }}\n',
+        )
+        code = run_checks(
+            repo, diff=CLEAN_DIFF, env={"HBW_PROBE": "from-parent"}
+        )
+        assert code == 0
 
     def test_supply_chain_skips_without_lockfile(self, tmp_path):
         repo = make_repo(tmp_path)
