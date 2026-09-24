@@ -21,6 +21,7 @@ def make_git_repo(tmp_path):
         run("git", "config", "user.name", "test")
         run("git", "config", "user.email", "test@example.com")
         run("git", "remote", "add", "origin", remote_url)
+        run("git", "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/heads/{branch}")
         (repo / "README.md").write_text("# test repo\n")
         run("git", "add", "-A")
         run("git", "commit", "-m", "init")
