@@ -13,6 +13,17 @@ from .ir import FileFacts, GraphEdge, GraphNode
 
 DUCK = "duckdb"
 SQLITE = "sqlite"
+ACTIVE_MARKER = "active.json"
+
+
+def _state_path(path: Path) -> Path:
+    """Keep snapshot state names distinct for DuckDB and SQLite stores."""
+    path = Path(path)
+    return path.with_name(f"{path.name}.state.json")
+
+
+def _active_marker_path(path: Path) -> Path:
+    return Path(path).parent / ACTIVE_MARKER
 
 
 def _is_sqlite_path(path: Path) -> bool:
@@ -85,6 +96,7 @@ class GraphStore:
         )
         self.connection.commit()
         self._save_state(extracted, snapshot_id, prior or {})
+        self._save_active_marker(extracted, snapshot_id)
 
     def _report(
         self,
@@ -312,13 +324,25 @@ class GraphStore:
         ]
         return [_decode_edge(dict(zip(columns, row))) for row in rows]
 
+    def _save_active_marker(self, extracted: ExtractedGraph, snapshot_id: str) -> None:
+        marker = {
+            "backend": self.backend,
+            "mode": extracted.mode,
+            "store": str(self.path),
+            "snapshot_id": snapshot_id,
+        }
+        _active_marker_path(self.path).write_text(
+            json.dumps(marker, sort_keys=True),
+            encoding="utf-8",
+        )
+
     def _save_state(
         self,
         extracted: ExtractedGraph,
         snapshot_id: str,
         prior: dict[str, str] | None = None,
     ) -> None:
-        state_path = self.path.with_suffix(".state.json")
+        state_path = _state_path(self.path)
         merged: dict[str, Any] = {}
         for path, raw in (prior or {}).items():
             if path not in extracted.files and path not in extracted.removed_files:
@@ -347,7 +371,7 @@ def duckdb_available() -> bool:
 
 
 def load_state(store_path: Path) -> tuple[dict[str, FileFacts], str | None, str | None]:
-    state_path = Path(store_path).with_suffix(".state.json")
+    state_path = _state_path(Path(store_path))
     if not state_path.exists():
         return {}, None, None
     data = json.loads(state_path.read_text(encoding="utf-8"))
