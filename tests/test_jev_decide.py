@@ -806,6 +806,151 @@ def _StatusHandlerFactory(code: int):
     return StatusHandler
 
 
+def _BodyHandlerFactory(body: bytes):
+    """A real socket that serves one fixed body, byte for byte.
+
+    The body has to be raw bytes rather than a dict: ``NaN`` and ``1e400`` are
+    what ``json.dumps`` refuses to emit, and both are strictly valid JSON that
+    any conforming parser reads back as a non-finite float.
+    """
+
+    class BodyHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    return BodyHandler
+
+
+class TestNonFiniteUsageIsFailSoft:
+    """A non-finite `usage` value must be a fallback, never a hard tool error.
+
+    ``1e400`` and ``NaN`` are valid JSON, and a conforming parser reads them as
+    ``inf`` and ``nan``. Guarding the fields with ``value < 0`` alone lets both
+    through (every comparison against NaN is false), and the later ``int()``
+    then raises a plain ValueError/OverflowError — which the accounting path's
+    ``except DecisionResponseError`` does not catch, because that class
+    *subclasses* ValueError rather than the reverse. The caller loses its
+    fallback marker and gets a TOOL_ERROR instead, so C-B never escalates.
+    """
+
+    ANSWER = '"answers": {"decision": {"type": "noul", "noul": 0.7}}'
+    HUGE_INT = "1" + "0" * 400  # a 401-digit integer literal: valid JSON, an int
+
+    @staticmethod
+    def _serve(plugin, ctx, body, monkeypatch, state=None):
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), _BodyHandlerFactory(body)
+        )
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        host, port = server.server_address[:2]
+        monkeypatch.setattr(plugin, "DECISIONS_URL", f"http://{host}:{port}/decisions")
+        try:
+            return json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _state=FakeState() if state is None else state,
+                )
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    @pytest.mark.parametrize(
+        "usage_body",
+        [
+            '"usage": {"input_tokens": 1e400}',
+            '"usage": {"output_tokens": 1e400}',
+            '"usage": {"cost": 1e400}',
+            '"usage": {"input_tokens": NaN}',
+            '"usage": {"output_tokens": NaN}',
+            '"usage": {"cost": NaN}',
+            f'"usage": {{"input_tokens": {HUGE_INT}}}',
+        ],
+    )
+    def test_non_finite_usage_over_a_real_socket_falls_back(
+        self, monkeypatch, usage_body
+    ):
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        ctx = FakeContext()
+        plugin.register(ctx)
+        body = ("{" + self.ANSWER + ", " + usage_body + "}").encode()
+
+        result = self._serve(plugin, ctx, body, monkeypatch)
+
+        assert result["fallback"] is True
+        assert "invalid decision response" in result["reason"]
+
+    def test_non_finite_usage_still_charges_the_call_it_was_billed_for(
+        self, monkeypatch
+    ):
+        """A rejected response still cost money, so the cap must still move."""
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        state = FakeState()
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+        body = (
+            "{" + self.ANSWER + ', "usage": {"input_tokens": 1e400}}'
+        ).encode()
+
+        result = self._serve(plugin, ctx, body, monkeypatch, state=state)
+
+        assert result["fallback"] is True
+        assert state.get("budget") == {
+            "date": plugin._utc_date(time.time()),
+            "input_tokens": 0,
+            "calls": 1,
+        }
+
+    def test_accounting_never_raises_however_hostile_the_usage_block(
+        self, monkeypatch
+    ):
+        """`usage` accounting is best-effort; nothing in it may escape.
+
+        A usage block whose own ``get`` explodes is the same degraded-upstream
+        shape as a non-finite value. The accounting read serves a call that is
+        already on its way to a fallback, so a second exception from it would
+        escape into the dispatcher and cost the caller that marker. The
+        contract has to be structural, not dependent on catching one type.
+        """
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        state = FakeState()
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+
+        class HostileUsage(dict):
+            def get(self, *_args, **_kwargs):
+                raise RuntimeError("upstream accounting backend is unavailable")
+
+        result = json.loads(
+            ctx.tools[0]["handler"](
+                {"kind": "yesno", "question": "Is this ready?"},
+                _transport=lambda *_args, **_kwargs: {
+                    "answers": {"decision": {"type": "noul", "noul": "not-a-number"}},
+                    "usage": HostileUsage(),
+                },
+                _state=state,
+                _now=lambda: 100.0,
+            )
+        )
+
+        assert result["fallback"] is True
+        assert state.get("budget")["calls"] == 1
+
+
 class TestNormalizationAndCallerFallbacks:
     def test_choice_maps_ordered_noul_intervals_to_named_options(self, monkeypatch):
         plugin = _load_plugin()
