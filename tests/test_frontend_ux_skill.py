@@ -96,3 +96,47 @@ def test_pr_checklist_lines_are_verbatim() -> None:
     ]
     for line in expected:
         assert content.count(line) == 1, line
+
+
+def test_v0_tier_is_stated_as_advisory_and_diff_scoped() -> None:
+    """The skill must state the severity the code honours (t_2bd01f66, D-A3).
+
+    `g0.py` emits the four V0 UI rules into `G0Result.warnings`, and
+    `runner.run_checks` fails only on FAIL — so V0 is advisory. Claiming
+    otherwise is the documentation-vs-code truth defect this card closed.
+    """
+    content = SKILL.read_text(encoding="utf-8")
+    assert "**CI-blocking in v1.** The generic `g0-laziness` job carries V0." not in content
+    assert "**V0 is advisory in v1.**" in content
+    row = next(ln for ln in content.splitlines() if ln.startswith("| V0 |"))
+    assert "advisory warnings only" in row
+    for rule in (
+        "ui-field-count",
+        "ui-native-confirm",
+        "ui-icon-button-no-label",
+        "ui-list-no-empty-state",
+    ):
+        assert rule in content, rule
+    assert "**V0 evidence is the diff, not the repository.**" in content
+
+
+def test_v0_severity_matches_the_gate_engine() -> None:
+    """The documented severity is the severity the engine implements."""
+    from hermes_pipeline.g0 import g0_scan
+
+    diff = "\n".join(
+        [
+            "diff --git a/web/src/Editor.tsx b/web/src/Editor.tsx",
+            "--- a/web/src/Editor.tsx",
+            "+++ b/web/src/Editor.tsx",
+            "@@ -0,0 +1,4 @@",
+            "+function E() { return <form>" + '<input />' * 9 + "</form>; }",
+            "+export function L({ rows }) {",
+            "+  return <ul>{rows.map((r) => <li>{r.k}</li>)}</ul>;",
+            "+}",
+        ]
+    )
+    res = g0_scan(diff, stacks=["node"])
+    assert res.violations == []  # advisory rules never violate
+    assert any(w.rule == "ui-field-count" for w in res.warnings)
+    assert any(w.rule == "ui-list-no-empty-state" for w in res.warnings)

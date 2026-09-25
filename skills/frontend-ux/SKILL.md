@@ -174,7 +174,7 @@ passes; escalate because a tier failed or the question is visual.
 
 | Tier | Evidence | Cost |
 |---|---|---|
-| V0 | Static scan in the G0 job: R4 field counts, `window.confirm`/`alert(`, icon buttons without `aria-label`, list views without an empty-state path | free |
+| V0 | Static source scan in the G0 job, **advisory warnings only**: R4 field counts, `window.confirm`/`alert(`, icon buttons without `aria-label`, list views without an empty-state path. Diff-scoped, never whole-repo | free |
 | V1 | AX-tree assertions for every journey scenario: roles, names, disabled/`aria-busy`, error text, focus, and preserved input values | seconds |
 | V2 | Computed styles and geometry: resolved contrast, pairwise bounding-rect occlusion, focus-ring contrast, and >=24x24 CSS px hit targets | seconds-minutes |
 | V3 | axe-core at each journey end-state; critical and serious findings block | seconds |
@@ -213,9 +213,25 @@ new scenarios in `.hermes/journeys/`: journeys grow instead of the report growin
 user-facing UI task. Pinning aids dispatch but evaporates on reclaim, so the task body
 must carry the relevant journeys and acceptance criteria; neither is load-bearing alone.
 
-**CI-blocking in v1.** The generic `g0-laziness` job carries V0. When
-`frontend.journeys_dir` exists, its pre-check, V1 assertions, and V3 axe run inside the
-declared `e2e` job. Red journeys mean red CI; a repository `completion_contract` must
+**V0 is advisory in v1.** The generic `g0-laziness` job carries the V0 static
+scan as **warnings**, not blocking: `run_checks` fails only on a `FAIL` status, so
+`ui-field-count`, `ui-native-confirm`, `ui-icon-button-no-label`, and
+`ui-list-no-empty-state` are reported and never fail the gate. They are regex
+heuristics, so the first adoption cycle can false-positive; promotion to
+blocking is deferred until a measured noise rate justifies it. Suppress a hit
+with `g0:allow:<rule> <reference>` on the offending line; a pragma without a
+reference is itself a violation.
+
+**V0 evidence is the diff, not the repository.** The scan sees only the ADDED
+lines of CHANGED `.ts/.tsx/.js/.jsx/.mjs/.cjs` files. A long form, a native
+confirm, an unlabelled icon button, or a list view that predates the diff is
+invisible to it. A V0 miss is silent — never read a green V0 as proof the
+repository is clean, and confirm R3/R4/R6 at V1 against the served DOM.
+
+**CI-blocking in v1.** When `frontend.journeys_dir` exists, its pre-check runs
+inside the declared `e2e` job: a `*.feature` stem with no `@journey:<stem>` tag
+in the e2e sources FAILs the gate. R1/R2/R3/R5-R7 are asserted there at V1-V3.
+Red journeys mean red CI; a repository `completion_contract` must
 not complete until required checks pass on the exact head, and recovery is fix-forward,
 never red merge or force-completion.
 
