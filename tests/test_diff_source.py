@@ -303,8 +303,9 @@ class TestNoHeadOneFallback:
 
         The card's own principle applies: a base that is silently wrong is
         worse than no base, because the receipt names it and reads as
-        verified. Measured on this repo: 15 of 16 remote branches are
-        sideways and `origin/main` is the unique nearest ancestor.
+        verified. Measured on this repo at head a888299: 18 remote branches,
+        17 of them sideways, and the only ancestor is the branch's own ref —
+        `origin/main` is one of the 17 (rc=1 from `merge-base --is-ancestor`).
         """
         _git(feature_repo, "update-ref", "--no-deref", "-d",
              "refs/remotes/origin/HEAD")
@@ -349,6 +350,250 @@ class TestNoHeadOneFallback:
             "a sideways branch's file reached the scanned diff, so the base "
             f"was wrong: {receipt['base']!r} -> {receipt['files']}"
         )
+
+    def test_branchs_own_remote_ref_is_never_chosen_as_the_base(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The branch's OWN remote-tracking ref must never become the base.
+
+        This is the real topology, and it is the one a `--single-branch` clone
+        produces. Measured on the real single-branch clone of this repo
+        (GIT_CONFIG_GLOBAL=/dev/null, head a888299): the ONLY ref under
+        refs/remotes is the branch's own, it IS a genuine ancestor of HEAD
+        (`git merge-base --is-ancestor` -> rc=0), and
+        `git rev-list --count origin/<branch>...HEAD` is **0** — nearer than any
+        base can be. It therefore won the last chain step every time, and
+        `git diff <self>...HEAD` is empty by construction, so a 13-file /
+        1714-line diff scanned as `0 file(s)` and the ladder reported exit 0
+        with no gate having run.
+
+        Here a real base IS available alongside the self-ref, so the
+        resolution has a correct answer to find — and finding the self-ref
+        instead would silently scan nothing.
+        """
+        repo = tmp_path / "single_branch_clone"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "remote", "add", "origin", "https://github.com/acme/w.git")
+        (repo / "a.txt").write_text("base\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        main_commit = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "update-ref", "refs/remotes/origin/main", main_commit)
+        _git(repo, "checkout", "-q", "-b", "feature")
+        src = repo / "src"
+        src.mkdir()
+        # The violation lands in the FIRST feature commit, so a HEAD~1-style
+        # scan cannot see it: a gate reporting PASS here scanned nothing.
+        (src / "x.py").write_text("def handler():\n    pass\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "c1 violation")
+
+        # A `--single-branch` clone has no origin/HEAD, and the branch's OWN
+        # remote-tracking ref sits at distance 0 beside the real base.
+        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        # A genuinely sideways ref, so the ancestry guard has something to
+        # reject: a commit off main that is NOT in the feature's history.
+        _git(repo, "checkout", "-q", "-b", "elsewhere", "main")
+        (repo / "other.txt").write_text("someone else's work\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "unrelated work")
+        sideways = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "update-ref", "refs/remotes/origin/aaa-sideways", sideways)
+        head_before = _git(repo, "rev-parse", "feature").stdout.strip()
+        _git(repo, "checkout", "-q", "-f", head_before)
+
+        # The fixture must actually reproduce the defect's preconditions:
+        # the self-ref is a real ancestor, and it is nearer than the base.
+        assert _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD").returncode != 0
+        assert _git(repo, "rev-list", "--count",
+                    "origin/feature...HEAD").stdout.strip() == "0"
+        assert _git(repo, "merge-base", "--is-ancestor",
+                    "origin/feature", "HEAD").returncode == 0
+        assert _git(repo, "merge-base", "--is-ancestor",
+                    sideways, "HEAD").returncode != 0, "must be genuinely sideways"
+        assert _git(repo, "rev-list", "--count",
+                    "origin/main...HEAD").stdout.strip() == "1", (
+            "the real base must be the nearest eligible candidate, so the only "
+            "thing that can beat it is the distance-0 self-ref"
+        )
+
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+        receipt = _receipt(repo)
+
+        # A base at distance 0 means the base IS the tip: `git diff base...HEAD`
+        # is empty by construction, so every gate would scan nothing.
+        assert receipt["base"] != "origin/feature", (
+            "the branch's own remote ref became the base — the diff is then "
+            "empty by construction, so the ladder scans nothing and reports "
+            "exit 0. A merge-base of HEAD with HEAD is the tell that the base "
+            f"is the tip: {receipt}"
+        )
+        assert _git(repo, "rev-list", "--count",
+                    f"{receipt['base']}...HEAD").stdout.strip() != "0", (
+            "the resolved base is at distance 0 from HEAD, so no diff exists "
+            f"against it: {receipt['base']!r}"
+        )
+        # And the run must have been a real scan, not a silent EMPTY.
+        assert receipt["state"] == "SCANNED"
+        assert "src/x.py" in receipt["files"]
+        assert "other.txt" not in receipt["files"]
+        assert "GATE:g0:empty-body" in out
+        assert code == 1, "the g0 violation is in the diff and must be reported"
+
+    def test_only_own_ref_present_fails_loudly_instead_of_scanning_nothing(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The strict single-branch clone: the self-ref is the ONLY ref.
+
+        This is the exact shape @planner reproduced — `git clone
+        --single-branch -b <branch>` leaves precisely one ref under
+        refs/remotes, and it is the branch's own. Once that ref is excluded,
+        there is genuinely no base in the repository, so the only correct
+        outcomes are a hard failure or a real diff. Reporting EMPTY and exiting
+        0 is the defect: it is the answer that reads as verified and scanned
+        nothing.
+
+        Pinned separately from the test above because the two shapes demand
+        opposite verdicts, and a fixture that only models one of them cannot
+        tell them apart.
+        """
+        repo = tmp_path / "only_self_ref"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("base\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "checkout", "-q", "-b", "feature")
+        src = repo / "src"
+        src.mkdir()
+        (src / "x.py").write_text("def handler():\n    pass\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "c1 violation")
+        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+
+        # Exactly one ref under refs/remotes, and it is the branch's own.
+        assert _git(repo, "for-each-ref", "--format=%(refname:short)",
+                    "refs/remotes").stdout.split() == ["origin/feature"]
+
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+        receipt = _receipt(repo)
+
+        assert code == 2, (
+            "with no base resolvable the ladder must fail loudly, not exit 0 "
+            f"having scanned nothing (state={receipt['state']!r}, "
+            f"base={receipt['base']!r})"
+        )
+        assert receipt["state"] == "ERROR"
+        assert receipt["base"] != "origin/feature"
+        # No gate may have claimed a verdict from an unscanned diff.
+        assert "PASS" not in out
+        assert "GATE:" not in out
+
+    def test_distance_zero_is_not_a_base(self, tmp_path):
+        """Distance 0 is rejected by the step itself, not only by a caller.
+
+        A merge-base of HEAD with HEAD is the tell that the base IS the tip.
+        Such a ref is a real ancestor and would win any distance ranking, so
+        the rejection has to live in `_nearest_ancestor` — otherwise it is one
+        omitted argument away from regressing silently, which is how this
+        defect shipped.
+        """
+        from hermes_pipeline import diffsource
+
+        repo = tmp_path / "selfonly"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+
+        # The self-ref is the only candidate and it is at distance 0, so the
+        # step must decline rather than hand back a base that scans nothing.
+        assert diffsource._nearest_ancestor(repo) is None
+        assert diffsource._nearest_ancestor(
+            repo, exclude={"origin/feature"}) is None
+
+        # A genuine ancestor with a real diff behind it is still accepted. The
+        # self-ref is deleted so that `origin/main` is the only candidate —
+        # otherwise `origin/feature` legitimately becomes the *nearest*
+        # ancestor once this commit lands, and asserting `origin/main` would be
+        # asserting that the function ignores a closer real base.
+        _git(repo, "update-ref", "-d", "refs/remotes/origin/feature")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "checkout", "-q", "-b", "work")
+        (repo / "b.txt").write_text("y\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "work")
+        resolved = diffsource._nearest_ancestor(repo)
+        assert resolved == "origin/main", (
+            "a genuine ancestor at distance > 0 is still the right answer, "
+            f"got {resolved!r}"
+        )
+        assert _git(repo, "rev-list", "--count",
+                    f"{resolved}...HEAD").stdout.strip() == "1"
+
+    def test_call_site_exclude_is_defence_in_depth_not_the_fix(self, tmp_path):
+        """Which guard actually fixes the self-ref defect? Measured, not claimed.
+
+        Two guards exist: the step's own distance-0 rejection, and the
+        call-site `exclude` of the self-ref by name. Card t_1a5bf7be asks for
+        mutation evidence, and the first mutation run showed the honest
+        result — removing the call-site `exclude` leaves every test green,
+        because the distance-0 guard already rejects the self-ref in all of
+        them (measured across 24 generated topologies, decisive in 0).
+
+        Asserted BEHAVIOURALLY, never by reading the source: the parent card's
+        acceptance forbids a test that inspects a `.py` file's contents, and a
+        test that asserts on the text of the fix is testing the text, not the
+        behaviour. The claim here is that the self-ref is refused with the
+        exclude supplied AND with it withheld, which is precisely why the
+        call-site argument is redundant today.
+        """
+        from hermes_pipeline import diffsource
+
+        repo = tmp_path / "guards"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        # On a branch whose name matches the ref, so `_self_refs` is asking
+        # about the ref this fixture plants. (A checkout left on `main` would
+        # look for `origin/main` and find nothing, which asserts nothing.)
+        _git(repo, "checkout", "-q", "-b", "feature")
+        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+
+        # The self-ref is recognised as such...
+        assert "origin/feature" in diffsource._self_refs(repo)
+        # ...and refused by the step on distance alone, with NO exclude passed.
+        # This is the measurement behind "defence in depth, not the fix": if a
+        # future change makes the exclude load-bearing, this assertion fails
+        # and the docstring on _default_branch must be updated to match.
+        assert diffsource._nearest_ancestor(repo) is None, (
+            "the distance-0 guard alone no longer refuses the self-ref, so the "
+            "call-site exclude has become load-bearing — update the "
+            "_default_branch docstring, which currently says otherwise"
+        )
+        assert diffsource._nearest_ancestor(
+            repo, exclude=diffsource._self_refs(repo)) is None
 
     def test_head_one_never_appears_as_a_scanned_source(self, feature_repo, capsys):
         _git(feature_repo, "update-ref", "--no-deref", "-d",
@@ -513,6 +758,23 @@ class TestEmptyDiffIsADistinctState:
             "with no violation present the ladder is entitled to pass; what "
             "must not happen is reporting this as EMPTY and scanning nothing"
         )
+        # WHY a diff with no violation present is entitled to PASS (asked for
+        # by review, t_1a5bf7be). This assertion is load-bearing: it pins a
+        # *passing* verdict as the expected outcome, so the test is checking
+        # that the ladder actually ran g0 and found nothing wrong — not that
+        # it declined to run. A delete-only diff is a real, scannable diff, so
+        # PASS is the honest verdict and exit 0 is correct.
+        #
+        # The risk it guards is the opposite one: a diff that names files and
+        # contains no violation is "clean", whereas EMPTY means "nothing was
+        # scanned" and is a distinct state with a different meaning. The defect
+        # this card exists to remove made those two share an exit code, so an
+        # implementation that called this diff EMPTY would still exit 0 — and
+        # would pass a reader who only checked the exit code. The assertions
+        # above (state == SCANNED, added_lines == 0, both file names present)
+        # are what make the exit code meaningful here; this one states the
+        # expected verdict out loud so a future edit cannot quietly turn the
+        # assertion into "no crash".
 
 
 class TestNonZeroDiffReturnCode:

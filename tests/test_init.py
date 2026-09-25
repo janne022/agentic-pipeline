@@ -175,6 +175,318 @@ class TestVendor:
         assert "no HEAD~1 fallback" in proc.stdout + proc.stderr
 
 
+    def test_vendored_resolver_rejects_the_branchs_own_ref(self, tmp_path):
+        """Blocker 2: the vendored `_resolve_base` carried the alphabetical bug.
+
+        The generated workflow runs the vendored runner
+        (`run: python .hermes/pipeline/run_gate.py <gate>`), so the base
+        resolution there is the CI path, not a thinner copy of it. While it
+        answered "first ref alphabetically" with no ancestry guard, it had the
+        defect the `src/` side was fixed for: in a repo whose only ancestor ref
+        is the branch's own, it picks the self-ref, `git diff self...HEAD` is
+        empty by construction, and the runner reports a scan that never
+        happened.
+
+        Modelled on the measured single-branch clone shape rather than on a
+        synthetic repo where the bug cannot appear.
+        """
+        checkout = tmp_path / "selfref"
+        checkout.mkdir()
+        (checkout / ".hermes").mkdir()
+        vendor_pipeline(checkout)
+        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=checkout, check=True,
+                                  capture_output=True, text=True)
+
+        git("init", "-q", "-b", "main")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+            "--allow-empty", "-m", "base")
+        git("checkout", "-q", "-b", "feature")
+        (checkout / "src").mkdir()
+        (checkout / "src" / "x.py").write_text("def handler():\n    pass\n")
+        git("add", "-A")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+            "-m", "c1")
+        # The single-branch-clone shape: the only remote ref is the branch's
+        # own, at distance 0, with no origin/HEAD and no other ancestor.
+        git("update-ref", "refs/remotes/origin/feature", "HEAD")
+        assert subprocess.run(
+            ["git", "rev-list", "--count", "origin/feature...HEAD"],
+            cwd=checkout, capture_output=True, text=True,
+        ).stdout.strip() == "0"
+
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "g0-laziness"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        combined = proc.stdout + proc.stderr
+
+        # There is no legitimate base in this repo, so the runner must refuse
+        # loudly rather than hand back a base that scans nothing.
+        assert "origin/feature" not in combined, (
+            "the vendored runner resolved the branch's own remote ref as the "
+            f"base; `git diff origin/feature...HEAD` is empty by construction, "
+            f"so the gate scanned nothing:\n{combined}"
+        )
+        assert proc.returncode == 2, (
+            "no base is resolvable here, so this must be a hard failure: "
+            + combined
+        )
+        assert "no HEAD~1 fallback" in combined, (
+            "the refusal must say that the fix is to NAME a diff, so a reader "
+            "is not sent looking for a fallback that does not exist: "
+            + combined
+        )
+        # And no artifact may claim a scan happened.
+        assert not (checkout / ".hermes" / "artifacts" /
+                    "last-check.json").exists(), (
+            "a failing resolution must not leave a receipt claiming a scan: "
+            + str(sorted(p.name for p in
+                         (checkout / ".hermes" / "artifacts").glob("*"))
+                   if (checkout / ".hermes" / "artifacts").exists() else [])
+        )
+
+    def test_vendored_resolver_ranks_ancestors_not_alphabetical_order(self, tmp_path):
+        """The vendored step must consider only real ancestors, nearest first.
+
+        A real base is present alongside the sideways refs, so a resolver that
+        answers "whichever ref sorts first" picks `origin/aaa-other` and scans
+        another branch's divergence. The receipt is the property under test: it
+        names the base that was scanned, and the sideways file never appears.
+        """
+        checkout = tmp_path / "sideways"
+        checkout.mkdir()
+        (checkout / ".hermes").mkdir()
+        vendor_pipeline(checkout)
+        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=checkout, check=True,
+                                  capture_output=True, text=True)
+
+        git("init", "-q", "-b", "main")
+        (checkout / "a.txt").write_text("base\n")
+        git("add", "-A")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+            "-m", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        # A genuinely sideways branch: off main, not in the feature's history.
+        git("checkout", "-q", "-b", "sideways", "main")
+        (checkout / "other.txt").write_text("someone else's work\n")
+        git("add", "-A")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+            "-m", "unrelated")
+        sideways = git("rev-parse", "HEAD").stdout.strip()
+        git("checkout", "-q", "-f", "main")
+        # `aaa-other` sorts before `main`, so alphabetical selection takes it.
+        git("update-ref", "refs/remotes/origin/aaa-other", sideways)
+        git("update-ref", "refs/remotes/origin/zzz-other", sideways)
+        git("update-ref", "refs/remotes/origin/main", base)
+        git("checkout", "-q", "-b", "feature")
+        (checkout / "src").mkdir()
+        (checkout / "src" / "x.py").write_text("def handler():\n    pass\n")
+        git("add", "-A")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+            "-m", "c1 violation")
+
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "g0-laziness"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        assert artifact.exists(), proc.stdout + proc.stderr
+        data = json.loads(artifact.read_text())
+        receipt = data["diff"]
+
+        assert receipt["state"] == "SCANNED", proc.stdout + proc.stderr
+        # The base COMMIT is the property, not the ref name: `main` and
+        # `origin/main` are the same branch in one clone and different names in
+        # another. What must hold is that it is the main base and not either
+        # planted sideways ref.
+        assert receipt["base"] in ("main", "origin/main"), (
+            "expected the main base, got " + json.dumps(receipt)
+        )
+        assert receipt["resolved_via"] == "nearest ancestor of HEAD", (
+            "the receipt must name the step that decided, so a reader can see "
+            "the alphabetical fallback is gone: " + json.dumps(receipt)
+        )
+        assert "other.txt" not in json.dumps(receipt), (
+            "another branch's file reached the scanned diff, so the base was "
+            f"sideways: {receipt}"
+        )
+        # The planted violation must be caught, which is the whole point of
+        # scanning a real base rather than a sideways one.
+        assert [g["name"] for g in data["gates"]] == ["g0-laziness"]
+        assert data["exit_code"] == 1, json.dumps(data)
+
+    def test_committed_vendored_runner_matches_its_generator(self, tmp_path):
+        """The committed `.hermes/pipeline/` must equal what vendoring emits.
+
+        The vendored tree is not hand-maintained: `vendor_pipeline()` writes
+        `run_gate.py` from `RUN_GATE_TEMPLATE` and the flat modules from
+        `src/`. So there is exactly ONE source of truth for the vendored
+        runner, and this test is the drift guard between it and the copy
+        committed in this repo — the copy the generated CI workflow executes.
+
+        Without it, a fix to the template and a fix to the vendored file are
+        two independent edits, and a reviewer cannot tell which one CI runs.
+        """
+        repo = Path(__file__).resolve().parent.parent
+        generated = tmp_path / "generated" / ".hermes" / "pipeline"
+        generated.parent.mkdir(parents=True, exist_ok=True)
+        vendor_pipeline(tmp_path / "generated")
+        for produced in sorted(generated.iterdir()):
+            committed = repo / ".hermes" / "pipeline" / produced.name
+            assert committed.exists(), f"vendored file not committed: {produced.name}"
+            assert produced.read_text(encoding="utf-8") == committed.read_text(
+                encoding="utf-8"
+            ), (
+                f".hermes/pipeline/{produced.name} has drifted from what "
+                "vendor_pipeline() emits — the generated CI workflow executes "
+                "the committed copy, so a fix applied to only one of the two is "
+                "a fix in a place that does not run"
+            )
+
+    @staticmethod
+    def _git_in(checkout: Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=checkout, check=True,
+                              capture_output=True, text=True)
+
+    def _ci_shaped_checkout(self, tmp_path: Path, name: str) -> Path:
+        """A checkout whose `.hermes/pipeline/` is the COMMITTED tree, not a
+        freshly vendored one.
+
+        The tests above call `vendor_pipeline()`, so they exercise a copy
+        generated from the template. That is the right shape for "does
+        vendoring produce a working runner", but it cannot see a defect that
+        exists only in the committed file — and the committed file is what the
+        generated CI workflow actually executes. A fix that lands in the
+        template but not in the committed copy would pass every other test here
+        while CI keeps running the old resolver.
+
+        So this helper copies the repository's own `.hermes/pipeline/` and
+        nothing else. Content equivalence with the template is asserted
+        separately by the drift guard above; this is the behavioural guard.
+        """
+        checkout = tmp_path / name
+        checkout.mkdir()
+        committed_pipeline = Path(__file__).resolve().parent.parent / ".hermes" / "pipeline"
+        target = checkout / ".hermes" / "pipeline"
+        target.mkdir(parents=True, exist_ok=True)
+        for src in sorted(committed_pipeline.iterdir()):
+            (target / src.name).write_text(src.read_text(encoding="utf-8"),
+                                           encoding="utf-8")
+        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        return checkout
+
+    def test_committed_vendored_runner_rejects_the_branchs_own_ref(self, tmp_path):
+        """The COMMITTED vendored runner must not resolve the self-ref.
+
+        Runs the committed `.hermes/pipeline/run_gate.py` — the file the
+        generated workflow executes — rather than a freshly vendored copy, so
+        a fix applied to only one of the two cannot pass. The repo is shaped
+        like a `--single-branch` clone: the only ref under refs/remotes is the
+        branch's own, at distance 0.
+        """
+        checkout = self._ci_shaped_checkout(tmp_path, "committed_selfref")
+        git = self._git_in
+        git(checkout, "init", "-q", "-b", "main")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "--allow-empty", "-m", "base")
+        git(checkout, "checkout", "-q", "-b", "feature")
+        (checkout / "src").mkdir()
+        (checkout / "src" / "x.py").write_text("def handler():\n    pass\n")
+        git(checkout, "add", "-A")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "c1")
+        git(checkout, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        assert git(checkout, "for-each-ref", "--format=%(refname:short)",
+                   "refs/remotes").stdout.split() == ["origin/feature"]
+
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "g0-laziness"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        combined = proc.stdout + proc.stderr
+
+        assert "origin/feature" not in combined, (
+            "the COMMITTED vendored runner resolved the branch's own remote "
+            "ref; `git diff origin/feature...HEAD` is empty by construction, "
+            f"so CI would scan nothing:\n{combined}"
+        )
+        assert proc.returncode == 2, (
+            "no base is resolvable here, so this must be a hard failure, not a "
+            "green run over an empty diff: " + combined
+        )
+
+    def test_committed_vendored_runner_ranks_ancestors_not_alphabetical_order(
+        self, tmp_path
+    ):
+        """The COMMITTED vendored runner must not answer alphabetically.
+
+        Same shape as the freshly-vendored sibling, but running the committed
+        copy: a real base plus two planted sideways refs that sort first, so
+        a resolver that picks the alphabetically-first ref scans another
+        branch's divergence.
+        """
+        checkout = self._ci_shaped_checkout(tmp_path, "committed_sideways")
+        git = self._git_in
+        git(checkout, "init", "-q", "-b", "main")
+        (checkout / "a.txt").write_text("base\n")
+        git(checkout, "add", "-A")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "base")
+        base = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        git(checkout, "checkout", "-q", "-b", "sideways", "main")
+        (checkout / "other.txt").write_text("someone else's work\n")
+        git(checkout, "add", "-A")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "unrelated")
+        sideways = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        git(checkout, "checkout", "-q", "-f", "main")
+        git(checkout, "update-ref", "refs/remotes/origin/aaa-other", sideways)
+        git(checkout, "update-ref", "refs/remotes/origin/zzz-other", sideways)
+        git(checkout, "update-ref", "refs/remotes/origin/main", base)
+        git(checkout, "checkout", "-q", "-b", "feature")
+        (checkout / "src").mkdir()
+        (checkout / "src" / "x.py").write_text("def handler():\n    pass\n")
+        git(checkout, "add", "-A")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "c1 violation")
+
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "g0-laziness"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        assert artifact.exists(), proc.stdout + proc.stderr
+        data = json.loads(artifact.read_text())
+        receipt = data["diff"]
+
+        assert receipt["state"] == "SCANNED", proc.stdout + proc.stderr
+        assert receipt["base"] in ("main", "origin/main"), (
+            "expected the main base, got " + json.dumps(receipt)
+        )
+        assert "other.txt" not in json.dumps(receipt), (
+            "another branch's file reached the scanned diff, so the committed "
+            f"runner resolved alphabetically: {receipt}"
+        )
+
+
 class TestPRTemplate:
     def test_checklist_lines_verbatim(self, tmp_path):
         from hermes_pipeline.init import write_pr_template

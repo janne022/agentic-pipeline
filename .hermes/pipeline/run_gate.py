@@ -63,7 +63,12 @@ def _read_diff():
         }
         return proc.stdout, receipt
 
-    base = _resolve_base()
+    base, via = _resolve_base()
+    if base is None:
+        print(f"vendored runner: could not resolve a base for the diff: {via}. "
+              "Name it with HPIPE_DIFF_SOURCE=<ref-range> — there is no HEAD~1 "
+              "fallback.", file=sys.stderr)
+        raise SystemExit(2)
     spec = f"{base}...HEAD"
     proc = subprocess.run(
         ["git", "diff", "--unified=0", spec],
@@ -77,7 +82,7 @@ def _read_diff():
         raise SystemExit(2)
     receipt = {
         "state": "SCANNED", "source": "git", "base": base,
-        "resolved_via": "origin/HEAD" if base else "unresolved",
+        "resolved_via": via,
         "command": f"git diff --unified=0 {spec}", "returncode": 0,
     }
     if not proc.stdout.strip():
@@ -90,33 +95,94 @@ def _read_diff():
     return proc.stdout, receipt
 
 
-def _resolve_base():
-    """The target of origin/HEAD, or the first remote branch. No HEAD~1."""
-    proc = subprocess.run(
-        ["git", "symbolic-ref", "refs/remotes/origin/HEAD"],
-        cwd=ROOT, capture_output=True, text=True, check=False,
+def _git(*args):
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=False
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        target = proc.stdout.strip()
-        check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}"],
-            cwd=ROOT, capture_output=True, text=True, check=False,
-        )
-        if check.returncode == 0:
-            return target.replace("refs/heads/", "").replace(
-                "refs/remotes/", "")
-    listing = subprocess.run(
-        ["git", "for-each-ref", "--format=%(refname)", "refs/remotes"],
-        cwd=ROOT, capture_output=True, text=True, check=False,
-    )
-    for ref in sorted(listing.stdout.split()):
-        if ref == "refs/remotes/origin/HEAD":
+
+
+def _readable(ref):
+    """The shortest name for `ref` that git can still resolve, or None."""
+    short = ref.replace("refs/remotes/", "").replace("refs/heads/", "")
+    for candidate in (short, ref):
+        if _git("rev-parse", "--verify", "--quiet",
+                f"{candidate}^{{commit}}").returncode == 0:
+            return candidate
+    return None
+
+
+def _nearest_ancestor(exclude):
+    """The remote-tracking ref whose merge-base with HEAD is nearest HEAD.
+
+    Same semantics as the `src/` resolver (card t_1a5bf7be, blocker 2), and
+    the generated CI workflow runs THIS copy, so the two must not drift:
+
+    1. **Ancestry.** Only genuine ancestors of HEAD are candidates. Without
+       this, "first ref alphabetically" answers with an unrelated open PR
+       branch, and `git diff side...HEAD` reports the two branches' combined
+       divergence — the gate scans another PR's files.
+    2. **Distance 0 is never a base.** A ref at distance 0 has a merge-base of
+       HEAD with HEAD: the base IS the tip, so the diff is empty by
+       construction and the runner reports a scan that never happened. The
+       branch's own remote-tracking ref is exactly this, and in a
+       `--single-branch` clone it is often the only ancestor ref present.
+
+    Returns None when nothing qualifies, which is the correct outcome: the
+    caller then fails loudly rather than inventing a base.
+    """
+    listing = _git("for-each-ref", "--format=%(refname:short)", "refs/remotes")
+    if listing.returncode != 0:
+        return None
+    candidates = []
+    for ref in listing.stdout.split():
+        if not ref.startswith("origin/") or ref == "origin/HEAD":
             continue
-        return ref.replace("refs/remotes/", "")
-    print("vendored runner: could not resolve a base for the diff. Name it "
-          "with HPIPE_DIFF_SOURCE=<ref-range> — there is no HEAD~1 fallback.",
-          file=sys.stderr)
-    raise SystemExit(2)
+        if ref in exclude:
+            continue
+        if _git("merge-base", "--is-ancestor", ref, "HEAD").returncode != 0:
+            continue
+        counted = _git("rev-list", "--count", f"{ref}...HEAD")
+        if counted.returncode != 0:
+            continue
+        try:
+            distance = int(counted.stdout.strip())
+        except ValueError:
+            continue
+        if distance == 0:
+            continue
+        candidates.append((distance, ref))
+    if not candidates:
+        return None
+    # Nearest first; the name only breaks a genuine tie, so the result is
+    # stable across runs rather than depending on the filesystem's order.
+    distance, ref = min(candidates, key=lambda item: (item[0], item[1]))
+    return _readable(ref)
+
+
+def _self_refs():
+    """The checked-out branch's own remote-tracking refs, by name."""
+    refs = set()
+    head = _git("symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = head.stdout.strip() if head.returncode == 0 else ""
+    if branch:
+        refs.add(f"origin/{branch}")
+        refs.add(f"refs/remotes/origin/{branch}")
+    return refs
+
+
+def _resolve_base():
+    """(base, resolved_via) or (None, reason). The target of origin/HEAD, else
+    the nearest real ancestor. No HEAD~1."""
+    proc = _git("symbolic-ref", "refs/remotes/origin/HEAD")
+    if proc.returncode == 0 and proc.stdout.strip():
+        target = _readable(proc.stdout.strip())
+        if target:
+            return target, "origin/HEAD"
+    nearest = _nearest_ancestor(exclude=_self_refs())
+    if nearest:
+        return nearest, "nearest ancestor of HEAD"
+    return None, ("no remote-tracking ref is a real ancestor of HEAD at "
+                  "distance > 0 (the branch's own ref is the tip, never a base)")
 
 
 def _pr_body():

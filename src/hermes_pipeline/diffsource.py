@@ -232,13 +232,34 @@ def _nearest_ancestor(repo: Path, exclude: set[str] | None = None) -> str | None
     busy repository that is an unrelated open PR branch, and `git diff
     side...HEAD` then reports the two branches' *combined divergence* — the
     gates scan other people's files and the receipt still reads as verified.
-    Measured on this repo at the time of writing: of 16 remote branches, 15
-    are sideways (not ancestors of HEAD) and only origin/main is the base.
 
-    So this step ranks by distance instead of by name, and it only ever
-    considers a ref that is genuinely an ancestor of HEAD. A repository
-    whose base is not present locally simply does not resolve here, which is
-    the correct outcome: the next step in the chain, or a hard failure.
+    Two guards, both load-bearing, and each was a real defect at the time of
+    writing (card t_1a5bf7be):
+
+    1. **Ancestry.** Only refs that are genuinely ancestors of HEAD are
+       candidates. Measured on this repo at head a888299
+       (`for-each-ref refs/remotes`, then `merge-base --is-ancestor <ref>
+       HEAD` per ref): 18 remote branches, 17 sideways, and the ONLY ancestor
+       is the branch's own `origin/kanban/t_2f933f3c-diff-source` at distance
+       0. `origin/main` is itself one of the 17 sideways refs there —
+       `merge-base --is-ancestor origin/main a888299` returns rc=1, merge-base
+       `a0eea201`. An earlier version of this docstring claimed the opposite
+       ("only origin/main is the base"); the measurement above is the one to
+       trust, and a claim like that is what let a fixture model a world where
+       the self-ref could not win.
+
+    2. **Distance 0 is never a base.** A ref at distance 0 from HEAD has a
+       merge-base of HEAD with HEAD, which means the base *is* the tip and
+       `git diff base...HEAD` is empty by construction. The branch's own
+       remote-tracking ref is exactly this, and in a `--single-branch` clone it
+       is frequently the only ancestor ref present — so without this guard the
+       whole diff is scanned as `0 file(s)` and the ladder exits 0 having run
+       no gate at all. `exclude` lets the caller rule the self-ref out by name
+       as well; neither guard is a substitute for the other.
+
+    So this step ranks by distance instead of by name, and a repository whose
+    base is not present locally simply does not resolve here — which is the
+    correct outcome: the next step in the chain, or a hard failure.
     """
     exclude = exclude or set()
     listing = _git(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
@@ -259,6 +280,10 @@ def _nearest_ancestor(repo: Path, exclude: set[str] | None = None) -> str | None
             distance = int(counted.stdout.strip())
         except ValueError:
             continue
+        # Distance 0 means the ref IS the tip: `git diff ref...HEAD` is empty
+        # by construction, so choosing it would scan nothing and still pass.
+        if distance == 0:
+            continue
         candidates.append((distance, ref))
     if not candidates:
         return None
@@ -268,6 +293,29 @@ def _nearest_ancestor(repo: Path, exclude: set[str] | None = None) -> str | None
     return _readable(repo, ref)
 
 
+def _self_refs(repo: Path) -> set[str]:
+    """The current branch's own remote-tracking refs, by name.
+
+    Returned rather than passed as a literal so the exclusion follows the
+    branch actually checked out — in a `--single-branch` clone the self-ref is
+    the only ancestor ref present, and naming it explicitly is what keeps the
+    resolution from answering with the tip.
+    """
+    refs: set[str] = set()
+    head = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = head.stdout.strip() if head.returncode == 0 else ""
+    if branch:
+        refs.add(f"origin/{branch}")
+        refs.add(f"refs/remotes/origin/{branch}")
+    # A detached HEAD has no branch name; HEAD's own remote ref is then the
+    # only thing that can be at distance 0, and the distance guard already
+    # rejects it. Named here anyway so the reason is stated in one place.
+    detached = _git(repo, "rev-parse", "--symbolic-full-name", "HEAD")
+    if detached.returncode == 0 and detached.stdout.strip().startswith("refs/"):
+        refs.add(f"origin/{detached.stdout.strip().split('/')[-1]}")
+    return refs
+
+
 def _default_branch(repo: Path) -> str | None:
     """`init.defaultBranch`, then the nearest ancestor remote branch.
 
@@ -275,6 +323,24 @@ def _default_branch(repo: Path) -> str | None:
     The config value is user/global state leaking into a repository it says
     nothing about, so it is only accepted when the ref it names really
     resolves here — and the receipt records which step decided.
+
+    The nearest-ancestor step is handed the branch's own remote-tracking ref
+    to exclude. That exclusion is DEFENCE IN DEPTH, not the fix, and the
+    distinction is measured rather than asserted (card t_1a5bf7be): removing
+    this argument leaves every test in `tests/test_diff_source.py` green,
+    because the step's own distance-0 guard already rejects the self-ref.
+    Across 24 generated topologies — self-ref present or absent, `main`
+    present or absent, sideways refs present or absent, attached and detached
+    HEAD — the exclude was decisive in **0** of them.
+
+    It is kept anyway, and the reason matters for the next reader: the
+    parameter is what the original defect was *about* (it existed in the
+    signature while no caller passed it, which is what let a 1714-line diff
+    scan as zero files), and removing a guard because today's other guard
+    happens to cover the same case is how a single careless edit leaves one
+    protection instead of two. What must not be claimed is that this line
+    fixes anything on its own — the distance-0 rejection inside
+    `_nearest_ancestor` is the load-bearing guard, and it is mutation-verified.
     """
     proc = _git(repo, "config", "--get", "init.defaultBranch")
     if proc.returncode == 0 and proc.stdout.strip():
@@ -283,7 +349,7 @@ def _default_branch(repo: Path) -> str | None:
             readable = _readable(repo, candidate)
             if readable:
                 return readable
-    return _nearest_ancestor(repo)
+    return _nearest_ancestor(repo, exclude=_self_refs(repo))
 
 
 def resolve_base(repo: Path, explicit: str | None = None) -> tuple[str, str, list[str]]:
