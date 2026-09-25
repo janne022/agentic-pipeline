@@ -21,6 +21,8 @@ uv run pytest      # run the test suite
 hpipe init                 # propose a pipeline.yaml from markers, vendor the runner
 hpipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 hpipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
+hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.duckdb
+hpipe graph query KIND VALUE # query definitions, references, imports, or neighbors
 ```
 
 ## Manifest
