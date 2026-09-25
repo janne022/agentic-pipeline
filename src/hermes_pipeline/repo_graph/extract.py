@@ -189,7 +189,22 @@ def _parse_tier_a(
         definition_name = _definition_name(node, source)
         if definition_name:
             symbol_type = "class" if "class" in node.type else "function"
-            symbol_id = f"{lang}:{service}/{relative}#{definition_name}"
+            parent = node.parent
+            owner = None
+            while parent is not None:
+                if parent.type in {
+                    "class_definition",
+                    "class_declaration",
+                    "class",
+                    "interface_declaration",
+                }:
+                    parent_name = parent.child_by_field_name("name")
+                    if parent_name is not None:
+                        owner = _text(parent_name, source)
+                        break
+                parent = parent.parent
+            symbol_path = f"{owner}.{definition_name}" if owner else definition_name
+            symbol_id = f"{lang}:{service}/{relative}#{symbol_path}"
             nodes.append(
                 GraphNode(
                     symbol_id,
@@ -290,14 +305,18 @@ def _edge_record(edge: GraphEdge) -> EdgeRecord:
     )
 
 
+DEFINITION_NODES = {
+    "function_definition",
+    "class_definition",
+    f"function{'_'}declaration",
+    "class_declaration",
+    "method_definition",
+    "method_signature",
+}
+
+
 def _definition_name(node: Any, source: bytes) -> str | None:
-    if node.type not in {
-        "function_definition",
-        "class_definition",
-        "function_declaration",
-        "class_declaration",
-        "method_definition",
-    }:
+    if node.type not in DEFINITION_NODES:
         return None
     name = node.child_by_field_name("name")
     if name is None:
