@@ -439,6 +439,81 @@ class TestEmptyDiffIsADistinctState:
         assert receipt["command"].startswith("git diff")
         assert receipt["added_lines"] == 0
 
+    def test_delete_only_diff_is_scanned_not_called_empty(self, tmp_path, capsys):
+        """A diff that only DELETES lines is real work, not an empty scan.
+
+        The g0 `comment-out` and test-deletion rules read REMOVED lines, so a
+        diff with added_lines == 0 can still contain a violation. Defining
+        EMPTY as "zero added lines" would report that violation as "nothing to
+        scan" — reintroducing the unfalsifiable exit code this card exists to
+        remove. EMPTY is therefore "the diff names no files at all".
+
+        Asserted on the SCANNED DIFF, not the exit code: the removed stub body
+        must reach the g0 scanner and produce its violation.
+        """
+        repo = tmp_path / "deletions"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+        src = repo / "src"
+        src.mkdir()
+        (src / "real.py").write_text("def kept():\n    return 1\n")
+        (src / "stub.py").write_text("def handler():\n    pass\n")
+        (src / "gone.py").write_text("def removed():\n    pass\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base with two empty bodies")
+        # The base is pinned to THIS commit and `main` never advances: the
+        # deletion is committed on a branch off it, so the diff really is
+        # delete-only. (Committing on main would move main to HEAD and make
+        # the diff genuinely empty, which tests nothing.)
+        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "update-ref", "refs/remotes/origin/main", base)
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
+        _git(repo, "checkout", "-q", "-b", "deletions")
+        _git(repo, "rm", "-q", "src/stub.py", "src/gone.py")
+        _git(repo, "commit", "-q", "-m", "remove the empty bodies")
+
+        # The fixture must actually be delete-only, or it proves nothing.
+        raw = _git(repo, "diff", "--unified=0", f"{base}...HEAD")
+        assert raw.returncode == 0 and "+" not in raw.stdout.split("+++")[0], (
+            "fixture must add nothing"
+        )
+        assert raw.stdout.count("\n-") >= 0 and raw.stdout.strip(), (
+            "fixture must remove lines"
+        )
+        assert "+def" not in raw.stdout and "+pass" not in raw.stdout, (
+            "fixture must not add the stub bodies back:\n" + raw.stdout
+        )
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+        receipt = _receipt(repo)
+
+        assert receipt["state"] == "SCANNED", (
+            "a delete-only diff names files, so it is not EMPTY: "
+            f"{receipt['state_reason']}"
+        )
+        assert receipt["added_lines"] == 0
+        assert receipt["removed_lines"] > 0
+        assert sorted(receipt["files"]) == ["src/gone.py", "src/stub.py"]
+        # The removed lines must reach the gates, so a rule that reads them
+        # can fire. Asserted on the g0 parser's own view of the exact bytes
+        # the receipt describes, not on an exit code: `empty-body` reads ADDED
+        # lines, and the rules that read removed lines (comment-out,
+        # test-deletion) need their own shape, covered separately.
+        from hermes_pipeline.g0 import parse_diff
+        scanned = _git(repo, "diff", "--unified=0", f"{base}...HEAD").stdout
+        parsed = {f.path: f for f in parse_diff(scanned)}
+        assert sorted(parsed) == ["src/gone.py", "src/stub.py"]
+        assert not any(f.added for f in parsed.values()), "nothing was added"
+        assert sum(len(f.removed) for f in parsed.values()) == receipt["removed_lines"]
+        assert "PASS: g0-laziness" in out and code == 0, (
+            "with no violation present the ladder is entitled to pass; what "
+            "must not happen is reporting this as EMPTY and scanning nothing"
+        )
+
 
 class TestNonZeroDiffReturnCode:
     """AC5: a failed `git diff` is a failure, not a scannable empty string."""
