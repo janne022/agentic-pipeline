@@ -262,6 +262,127 @@ class TestFallbackPaths:
             "jev": jev_result,
         }
 
+    def test_choice_without_options_returns_fallback_and_caller_routes(
+        self, monkeypatch
+    ):
+        """A schema-legal `choice` call with no `options` must NOT raise.
+
+        The published schema requires only `["kind", "question"]`, so
+        `{"kind": "choice", "question": "..."}` is a legal call and the model
+        may send it. It has to come back as a fallback marker, or the caller's
+        deterministic route never runs and C-A has no path for that call.
+        """
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        ctx = FakeContext()
+        plugin.register(ctx)
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("transport must not be called without options")
+
+        jev_result = json.loads(
+            ctx.tools[0]["handler"](
+                {"kind": "choice", "question": "Which worker owns this?"},
+                _transport=forbidden,
+                _state=FakeState(),
+            )
+        )
+        route = plugin.route_with_fallback(
+            jev_result,
+            touched_paths=["src/api.py", "tests/test_api.py"],
+        )
+
+        assert jev_result["fallback"] is True
+        assert "at least two options" in jev_result["reason"]
+        assert route == {
+            "decision": "backend-worker",
+            "source": plugin.SOURCE_FILE_CENSUS,
+            "jev": jev_result,
+        }
+
+    def test_normalize_response_rejects_choice_without_options(self, monkeypatch):
+        """`normalize_response` must raise ValueError, never an assert."""
+        plugin = _load_plugin()
+        with pytest.raises(ValueError, match="options"):
+            plugin.normalize_response(
+                "choice",
+                None,
+                {"answers": {"decision": {"type": "noul", "noul": 0.5}}},
+            )
+
+    def test_timing_out_calls_still_advance_the_call_budget(self, monkeypatch):
+        """A billed-but-failed attempt must still count against the daily cap.
+
+        `_record_budget` only ran on the success path, so a call that timed
+        out, errored, or came back unusable advanced neither counter: the R-O5
+        cap could never fire, and unbounded retries against a sick endpoint
+        were exactly the scenario the cap exists for. The call is counted when
+        the transport is ATTEMPTED, so the spend ceiling holds even when no
+        response ever arrives to report usage from.
+        """
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        monkeypatch.setenv(plugin.DAILY_CALL_BUDGET_ENV, "2")
+        state = FakeState()
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+
+        def timing_out(*_args, **_kwargs):
+            raise plugin.TransportTimeout("decision transport exceeded 2.0s")
+
+        results = [
+            json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _transport=timing_out,
+                    _state=state,
+                    _now=lambda: 100.0,
+                )
+            )
+            for _ in range(3)
+        ]
+
+        assert all(r["fallback"] is True for r in results)
+        # The third attempt is refused by the cap, not by a third round trip.
+        assert results[2]["reason"] == "daily decision-call budget exhausted (2/2)"
+        assert state.values["budget"]["calls"] == 2
+
+    def test_billed_but_invalid_response_still_advances_the_call_budget(
+        self, monkeypatch
+    ):
+        """A response that is billed but unusable must count, too.
+
+        The upstream can charge for a request whose answer the wrapper then
+        rejects. The `usage` block is there to be read even when the answer is
+        not, so the attempt is recorded with its real token cost rather than
+        silently dropped.
+        """
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        state = FakeState()
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+
+        def billed_but_invalid(*_args, **_kwargs):
+            return {
+                "answers": {"decision": {"type": "noul", "noul": "not-a-number"}},
+                "usage": {"input_tokens": 40, "output_tokens": 2, "cost": 0.000001},
+            }
+
+        result = json.loads(
+            ctx.tools[0]["handler"](
+                {"kind": "yesno", "question": "Is this ready?"},
+                _transport=billed_but_invalid,
+                _state=state,
+                _now=lambda: 100.0,
+            )
+        )
+
+        assert result["fallback"] is True
+        assert "invalid decision response" in result["reason"]
+        assert state.values["budget"]["calls"] == 1
+        assert state.values["budget"]["input_tokens"] == 40
+
     def test_daily_budget_cap_returns_fallback_before_transport(self, monkeypatch):
         plugin = _load_plugin()
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
