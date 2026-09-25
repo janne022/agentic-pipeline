@@ -264,6 +264,25 @@ class TestDestructiveDatabaseGuard:
         assert result["action"] == "block"
         assert "G-C" in result["message"]
 
+    def test_blocks_unparsed_migrate_down(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "alembic migrate --down"}
+        )
+        assert result["action"] == "block"
+        assert "G-C" in result["message"]
+        assert "database name" in result["message"]
+
+    def test_passes_explicit_test_database_for_cli_operation(self, guard):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "scripts/db drop --db skafferi_test"},
+        ) is None
+
+    def test_does_not_block_migration_up_path(self, guard):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "alembic upgrade head"}
+        ) is None
+
 
 class TestKillSwitchAndFailClosed:
     @pytest.mark.parametrize(
