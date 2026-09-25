@@ -53,7 +53,7 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
 | `motion` (motiondivision) | 13.4.4, published 2026-09-25, MIT, 33.7k★ | The default choice for React animation. Actively shipped. |
 | `thinking-orbs` | 0.3.2, published 2026-09-22, MIT, 3.3k★ | Dotted thought-orb loading states, 9 states × 2 sizes, plain 2D canvas — **no WebGL**. Ports exist for React Native. Right answer for "our AI feels dead while waiting". |
 | `@paper-design/shaders` | 0.0.81, 2026-09-17, Apache-2.0, 3.5k★ | Zero-dependency canvas shaders. Version is pre-1.0 — pin exactly. |
-| `shadergradient` (ruucm) | 1.3.5, **last publish 2024-10-22**, no LICENSE on GitHub | Moving gradients for React/Figma/Framer. Popular, but effectively unmaintained and unlicensed — check before shipping. |
+| `shadergradient` (ruucm) | 1.3.5, **last publish 2024-10-22**; `license: MIT` on npm, **no LICENSE file in the repo** (raw + API both 404) | Moving gradients for React/Figma/Framer. Declared MIT, so it is usable — but the licence is asserted only by package metadata, and nothing has shipped in ~2 years. Verify the version you pin rather than trusting the range. |
 | `vgpu` (bare, vercel-labs) | **0.5.0, published 2026-09-14, MIT**, repo `vercel-labs/vgpu` | Modular WebGPU: shaders, 3D scenes, GPU tensors, math viz. The npm name is bare `vgpu`, *not* `@vercel/vgpu` (which 404s) — the scoped guess is the trap. Its docs say to treat the installed package's docs as authority; never infer the API. |
 | `pmndrs/react-three-fiber` | **latest 6.0.13 published 2021-04-11**, MIT, 32.5k★, repo pushed 2026-09-25 | The npm `latest` dist-tag is years stale while the repo is active. Do **not** assume a fresh release; check the repo's release notes and pin deliberately. This is the classic dist-tag trap. |
 
@@ -68,13 +68,15 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
   **420 items**, all `registry:component`). HTML-in-canvas components in WebGL/WebGPU,
   framework-agnostic. The catalogue is exactly **35 component families × 6 frameworks
   (react, vue, svelte, solid, preact, vanilla) × 2 variants (plain, `-webgpu`) =
-  420** — so framework share is a flat 70 items each, and picking "React" is not a
-  filter at all, it is every one of the six. Dependency profile: `vgpu` × 210,
-  `three` × 72, `solid-js` × 70, `preact` × 70. `vgpu` is **not additive** with the
-  framework buckets: 105 of its items are non-React, and 36 items carry `three` with
-  no `vgpu` at all. The half of the catalogue that is plain React with no GPU
-  dependency is 35 items. Note the homepage's headline install command references an
-  npm package that **404s**; install via the registry URL, not the advertised command.
+  420** — a flat 70 items per framework and 210 per variant, so "React" is not a
+  minority slice, it is one sixth like every other. React's own dependency mix is
+  **29 bare / 29 `vgpu` / 6 `three` / 6 `three`+`vgpu`**, so the subset that installs
+  with no GPU dependency at all is **29 items** — that is the number that decides
+  whether this registry is worth a dependency. Across the whole catalogue `vgpu` × 210
+  and `three` × 72, and **175 of the 210 `vgpu` items are non-React** (only 35 are
+  React), so `vgpu` is *not* a proxy for the framework split and must never be added to
+  it. Note the homepage's headline install command references an npm package that
+  **404s**; install via the registry URL, not the advertised command.
 - **ui.aceternity.com/components** — copy-paste Tailwind/Framer components. Same
   ownership rule: you own the code you paste.
 
@@ -163,15 +165,25 @@ curl -sS https://api.github.com/repos/ruucm/shadergradient \
 - A README badge, star count, or homepage install command is marketing copy, not
   evidence. This list exists because all three of those were wrong on first read:
   canvasui advertises a package that 404s, the shadcn bare registry path 404s, and
-  a 2.5k-star repo ships no license at all.
+  a 2.5k-star repo has no LICENSE file in git at all.
+- Two sources can disagree about a licence without either being wrong, and
+  collapsing them into "unlicensed" is a false negative that reads like a blocker.
+  `shadergradient` declares `license: MIT` in npm metadata while its repository has
+  no LICENSE file. The honest form is both facts and the weaker claim they add up
+  to: the licence is asserted by the package, not by a file anyone can audit.
 - The `latest` dist-tag is not a release date. `react-three-fiber` has read
   `latest=6.0.13, 2021-04-11` while its repository stayed active for years. Always
   compare the dist-tag against the newest actual publish before recommending a
   version.
 - Counting a dependency to argue about framework support divides the wrong
-  denominator. `vgpu` × 210 out of 420 sounds like "half the catalogue needs a GPU
-  library", but it spans all six frameworks; the 35-item plain-React-no-GPU subset is
-  the number that decides an install.
+  denominator, and the error survives three different attempts to measure it. `vgpu`
+  × 210 out of 420 sounds like "half the catalogue needs a GPU library", but 175 of
+  those 210 items are non-React, so `vgpu` is not a second axis — it overlaps every
+  framework. A substring match is worse still: **140 item names contain "react"**,
+  because `preact` does. The only trustworthy shape is the multiplicative one
+  (35 families × 6 frameworks × 2 variants) plus a per-slice dependency mix, because
+  it has no denominator to get wrong. The figure that decides an install is React's
+  own **29 items with no GPU dependency**, not the catalogue total.
 - A registry item is copied source, not a link. It lands in the repo's dependency
   tree and its supply chain, so the licence and the diff come before the thumbnail.
 - A third-party skill whose core instruction depends on a service this profile
