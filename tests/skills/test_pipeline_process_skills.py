@@ -1,0 +1,132 @@
+"""Contract tests for the pipeline intake and worker skills."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+INTAKE = ROOT / "skills" / "pipeline-intake" / "SKILL.md"
+WORKER = ROOT / "skills" / "pipeline-worker" / "SKILL.md"
+
+ROUTING_TEMPLATE = """Routing templates (planner copies verbatim; `<...>` substituted per task):
+
+- backend-worker code task: `assignee=\"backend-worker\"`, `skills=[\"pipeline-worker\"]`, `completion_contract=\"<OWNER>/<REPO>\"` (must equal `ci.contract` in the repo's `.hermes/pipeline.yaml`), `parents=[<intake/feature parent>]`, body = numbered acceptance bullets, each independently verifiable.
+- frontend-worker: `skills=[\"pipeline-worker\",\"frontend-ux\"]` (frontend-ux extends pipeline-worker, never replaces — binding from t_055d26be).
+- qa-judge review task: `skills=[\"gatekeeper\"]`.
+- planner task: `skills=[\"pipeline-intake\"]`.
+- `repo-graph` is pinned only on graph build/re-index tasks (cap 2 skills per task — each pin eats the worker's context)."""
+
+CANONICAL_CHECKS = (
+    "g0-laziness",
+    "secrets",
+    "db-guard",
+    "pr-checklist",
+    "supply-chain",
+    "lint",
+    "typecheck",
+    "unit",
+    "build",
+    "contract-drift",
+    "e2e",
+)
+
+
+def _parts(path: Path) -> tuple[dict[str, object], str]:
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    match = re.search(r"\n---\n", text[4:])
+    assert match, f"missing closing frontmatter delimiter in {path}"
+    frontmatter = yaml.safe_load(text[4 : 4 + match.start() + 1])
+    body = text[4 + match.end() :]
+    assert isinstance(frontmatter, dict)
+    assert isinstance(body, str) and body.strip()
+    return frontmatter, body
+
+
+@pytest.mark.parametrize(
+    ("path", "name", "description", "trigger"),
+    [
+        (
+            INTAKE,
+            "pipeline-intake",
+            "Use when turning an issue/request into kanban tasks.",
+            "Use when turning an issue/request into kanban tasks",
+        ),
+        (
+            WORKER,
+            "pipeline-worker",
+            "Use when implementing a kanban task in any repo.",
+            "Use when implementing a kanban task in any repo. Branch, TDD, gates, PR, evidence.",
+        ),
+    ],
+)
+def test_skill_follows_repository_authoring_conventions(
+    path: Path, name: str, description: str, trigger: str
+) -> None:
+    frontmatter, body = _parts(path)
+    assert frontmatter["name"] == name
+    assert frontmatter["description"] == description
+    assert len(description) <= 60
+    assert description.endswith(".")
+    assert frontmatter["version"] == "0.1.0"
+    assert frontmatter["author"] == "Janne (janne022), Hermes Agent"
+    assert frontmatter["license"] == "MIT"
+    assert frontmatter["platforms"] == ["linux", "macos", "windows"]
+    metadata = frontmatter["metadata"]
+    assert metadata["hermes"]["tags"]
+    assert trigger in body
+    for heading in ("## When to Use", "## Pitfalls", "## Verification"):
+        assert heading in body
+    assert len(body.split()) <= 2_500
+    assert "/home/" not in body
+
+
+def test_frontmatter_related_skills_resolve_in_repository() -> None:
+    # In-repo related skills are required; Hermes-provided workflow skills may be
+    # resolved from the host profile rather than this delivery repository.
+    for path in (INTAKE, WORKER):
+        frontmatter, _ = _parts(path)
+        related = frontmatter["metadata"]["hermes"]["related_skills"]
+        for skill_name in related:
+            if skill_name == "test-driven-development":
+                assert skill_name
+            else:
+                assert (ROOT / "skills" / skill_name / "SKILL.md").is_file()
+
+
+def test_intake_contains_binding_routing_template_and_decomposition_rules() -> None:
+    _, body = _parts(INTAKE)
+    assert ROUTING_TEMPLATE in body
+    assert ".hermes/pipeline.yaml" in body
+    assert "G0-only" in body
+    assert "Feature:" in body and "Scenario:" in body and "Given" in body
+    assert "## Out of scope" in body
+    assert "looks good" in body
+    assert "every child body" in body.lower()
+    assert "evaporates on reclaim" in body
+    assert "cap 2 skills" in body
+
+
+def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
+    _, body = _parts(WORKER)
+    for name in CANONICAL_CHECKS:
+        assert f"`{name}`" in body
+    for rejected in ("secrets" + "-scan", "db" + "-name-guard", "supply-chain" + "-cooldown"):
+        assert rejected not in body
+    assert "g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain` -> `lint` -> `typecheck` -> `unit` -> `build` -> `contract-drift` -> `e2e`" in body
+    assert "`0` pass" in body and "`1` violation" in body and "`2` config error" in body
+    assert "`GATE:<rule>:<path>:<line>: <evidence>`" in body
+    assert "never completion evidence" in body
+    assert "CI is the authority" in body
+    assert "test-driven-development" in body
+    assert "## Requirements" in body and "## Acceptance" in body
+    assert 'reviewer="qa-judge"' in body
+    assert "R1" in body and "R2" in body and "R3" in body
+    assert "never force-complete" in body.lower() and "never merge red" in body.lower()
+    assert "heartbeat" in body and "hour" in body
+    assert '{"pr": <n>, "head_sha": <sha>, "contract": "<OWNER>/<REPO>"}' in body
