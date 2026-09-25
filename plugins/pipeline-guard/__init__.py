@@ -71,10 +71,12 @@ _SQL_TRUNCATE_RE = re.compile(
     rf"\bTRUNCATE\s+(?:TABLE\s+)?({_SQL_IDENTIFIER})",
     re.IGNORECASE,
 )
-_CLI_DATABASE_RE = re.compile(
-    r"(?:--(?:db|database)(?:[=\s]+)([^\s]+)|"
-    r"\bdb\s+(?:drop|reset)\s+([^\s]+)|"
-    r"\bdb:schema:load\s+(?:--db(?:[=\s]+)([^\s]+)|--database(?:[=\s]+)([^\s]+)))",
+_CLI_FLAG_DATABASE_RE = re.compile(
+    r"--(?:db|database)(?:=|[ \t]+)([^\s;&|]+)",
+    re.IGNORECASE,
+)
+_CLI_POSITIONAL_DATABASE_RE = re.compile(
+    r"\bdb\s+(?:drop|reset)\s+(?!--[\w-]+(?:=|[ \t]))([^\s;&|]+)",
     re.IGNORECASE,
 )
 
@@ -284,8 +286,11 @@ def _check_database(command: str) -> dict[str, str] | None:
         )
         for match in pattern.finditer(command)
     ]
-    for match in _CLI_DATABASE_RE.finditer(command):
-        names.append(next(group for group in match.groups() if group))
+    for pattern in (
+        _CLI_FLAG_DATABASE_RE,
+        _CLI_POSITIONAL_DATABASE_RE,
+    ):
+        names.extend(match.group(1) for match in pattern.finditer(command))
     if not names:
         return _block(
             _RULE_DATABASE,
