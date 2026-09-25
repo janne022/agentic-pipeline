@@ -23,3 +23,4 @@ gatekeeper	.	backend-worker	frontend-worker	qa-judge
 pipeline-intake	software-development	backend-worker	frontend-worker	qa-judge
 pipeline-worker	software-development	backend-worker	frontend-worker	qa-judge
 repo-graph	.	backend-worker	frontend-worker	qa-judge
+frontend-inspiration-sources	.	frontend-worker
