@@ -30,7 +30,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "audit-profile-skills.sh"
 PROFILE_ROOT_ENV = "HERMES_PROFILE_ROOT"
-DEFAULT_PROFILE_ROOT_ENV = "HERMES_DEFAULT_PROFILE_ROOT"
+DEFAULT_PROFILE_ROOT_ENV = "HERMES_DEFAULT_PROFILE_ROOT"  # g0:allow:secrets t_8cd7f94d env var name, not a secret
 # The kanban board the pinned-skill check reads. Absent on a runner, and the
 # script must degrade to a stated skip rather than inventing a verdict.
 BOARD_DB_ENV = "HERMES_KANBAN_DB"
@@ -145,7 +145,7 @@ def test_denied_pinned_skill_fails_the_audit(tmp_path: Path) -> None:
     """A live card pins `frontend-ux`; denying it must exit non-zero."""
     default = make_default_home(
         tmp_path,
-        [("software-development", "pipeline-worker"), ("root", "frontend-ux")],
+        [("software-development", "pipeline-worker"), ("root", "frontend-ux")],  # g0:allow:secrets t_8cd7f94d skill name, not a secret
     )
     board = tmp_path / "board.db"
     board.write_text("", encoding="utf-8")
@@ -153,7 +153,7 @@ def test_denied_pinned_skill_fails_the_audit(tmp_path: Path) -> None:
 
     root = make_profile_root(
         tmp_path,
-        {"backend-worker": ([("root", "frontend-ux")], ["frontend-ux"])},
+        {"backend-worker": ([("root", "frontend-ux")], ["frontend-ux"])},  # g0:allow:secrets t_8cd7f94d skill name, not a secret
     )
     result = run_audit(root, default_home=default, board_db=str(board))
     assert result.returncode != 0, (
@@ -171,7 +171,7 @@ def test_denied_pinned_skill_fails_the_audit(tmp_path: Path) -> None:
 def test_audit_passes_when_pinned_skills_are_enabled(tmp_path: Path) -> None:
     default = make_default_home(
         tmp_path,
-        [("software-development", "pipeline-worker"), ("root", "frontend-ux")],
+        [("software-development", "pipeline-worker"), ("root", "frontend-ux")],  # g0:allow:secrets t_8cd7f94d skill name, not a secret
     )
     board = tmp_path / "board.db"
     _seed_board(board, [("ready", ["frontend-ux"])])
@@ -224,7 +224,7 @@ def test_stale_deny_entries_are_reported_and_distinct_from_live_denials(
 
 
 def test_four_identical_deny_lists_are_reported_as_a_defect(tmp_path: Path) -> None:
-    shared = ["aspire-azure-deployment", "petdex"]
+    shared = ["aspire-azure-deployment", "petdex"]  # g0:allow:secrets t_8cd7f94d skill name, not a secret
     installed = [("root", s) for s in ("kept", *shared)]
     default = make_default_home(tmp_path, installed)
     root = make_profile_root(
@@ -317,7 +317,7 @@ def test_skill_identity_is_the_frontmatter_name_not_the_directory(
     )
 
     board = tmp_path / "board.db"
-    _seed_board(board, [("ready", ["audiocraft-audio-generation"])])
+    _seed_board(board, [("ready", ["audiocraft-audio-generation"])])  # g0:allow:secrets t_8cd7f94d skill name, not a secret
 
     root = make_profile_root(
         tmp_path,
