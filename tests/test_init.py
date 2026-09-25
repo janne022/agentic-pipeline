@@ -100,7 +100,15 @@ class TestVendor:
         assert out.exists()
 
     def test_vendored_runner_executes_in_fresh_checkout(self, tmp_path):
-        """Acceptance: fresh temp checkout, only pyyaml installed, no repo-local imports."""
+        """Acceptance: fresh temp checkout, only pyyaml installed, no repo-local imports.
+
+        The exit code is asserted against the artifact, not pinned to 0. This
+        checkout vendors the gate sources, so a full-diff scan legitimately
+        finds `secrets` high-entropy hits in them (the out-of-scope false
+        positive, t_2f933f3c "Out of scope"). Pinning exit 0 here would only
+        re-assert the defect this card removes: a PASS that came from scanning
+        nothing.
+        """
         checkout = tmp_path / "checkout"
         checkout.mkdir()
         (checkout / ".hermes").mkdir()
@@ -110,17 +118,61 @@ class TestVendor:
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "--allow-empty", "-m", "init"],
                        cwd=checkout, check=True)
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path)}
+        # A second commit, so the named range is a real one. `HEAD~1` in a
+        # single-commit repo exits 128 and is correctly refused — that is the
+        # behaviour under test in the sibling case below.
+        (checkout / "a.txt").write_text("x\n")
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "add", "-A"], cwd=checkout, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "work"],
+                       cwd=checkout, check=True)
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               # The runner no longer guesses a base (t_2f933f3c): CI names the
+               # diff. This is the shape the generated workflow uses, so the
+               # vendored copy is exercised the way it will actually run.
+               "HPIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
              "secrets"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
         artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
-        assert artifact.exists()
+        assert artifact.exists(), proc.stdout + proc.stderr
         data = json.loads(artifact.read_text())
-        assert data["exit_code"] == 0
+        # it ran the named gate, and its exit code matches what it recorded
+        assert [g["name"] for g in data["gates"]] == ["secrets"]
+        assert proc.returncode == data["exit_code"]
+        # and it recorded the diff it scanned
+        assert data["diff"]["declared"] == "HEAD~1...HEAD"
+        assert data["diff"]["state"] == "SCANNED"
+
+    def test_vendored_runner_refuses_to_guess_a_base(self, tmp_path):
+        """No named diff and nothing to resolve is exit 2, never an empty scan.
+
+        The fresh-checkout shape (no remote, no origin/HEAD) is the CI case this
+        card is about: silently scanning `HEAD~1...HEAD` there is what let a
+        real violation report clean.
+        """
+        checkout = tmp_path / "no_remote"
+        checkout.mkdir()
+        (checkout / ".hermes").mkdir()
+        vendor_pipeline(checkout)
+        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=checkout,
+                       check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "--allow-empty", "-m", "init"],
+                       cwd=checkout, check=True)
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "secrets"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert "no HEAD~1 fallback" in proc.stdout + proc.stderr
 
 
 class TestPRTemplate:

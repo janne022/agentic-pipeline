@@ -64,6 +64,7 @@ class Manifest:
     owner: str | None = None
     name: str | None = None
     default_branch: str | None = None
+    base: str | None = None
     stacks: list[str] = field(default_factory=list)
     gates: dict[str, Any] = field(default_factory=dict)
     ci_provider: str = "github-actions"
@@ -107,6 +108,10 @@ def load_validate(path: Path) -> Manifest:
 
     if "repo" in raw and not isinstance(raw["repo"], dict):
         _err(errors, "repo: must be a mapping")
+
+    if "base" in raw and raw["base"] is not None:
+        if not isinstance(raw["base"], str) or not raw["base"].strip():
+            _err(errors, "base: must be a non-empty string (the diff base ref)")
 
     gates: dict[str, Any] = {}
     if "gates" in raw and raw["gates"] is not None:
@@ -179,6 +184,7 @@ def load_validate(path: Path) -> Manifest:
         owner=(raw.get("repo") or {}).get("owner"),
         name=(raw.get("repo") or {}).get("name"),
         default_branch=(raw.get("repo") or {}).get("default_branch"),
+        base=(raw.get("base") if isinstance(raw.get("base"), str) else None),
         stacks=[s for s in (raw.get("stacks") or []) if isinstance(s, str)],
         gates=gates,
         ci_provider=provider,

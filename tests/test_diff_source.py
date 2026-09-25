@@ -1,0 +1,530 @@
+"""Base-ref resolution + diff-source receipt for `hpipe check` (t_2f933f3c).
+
+Every test here asserts on the SCANNED DIFF or the receipt that names it, not
+merely on the exit code — an exit code is what the defect made unfalsifiable.
+
+The three base-ref situations from the card's regression fixture:
+
+| base-ref situation      | expected scanned diff        | expected exit |
+|-------------------------|------------------------------|---------------|
+| `origin/HEAD` set       | full `base...HEAD`           | per gates     |
+| `origin/HEAD` unset     | full `base...HEAD` via chain | per gates     |
+| not a git repository    | none — hard failure          | 2             |
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline.cli import main
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args], cwd=repo, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.fixture
+def feature_repo(tmp_path):
+    """A repo whose feature branch has 3 commits over a `main` base.
+
+    The g0 violation lands in the FIRST feature commit, so a HEAD~1-based
+    scan misses it entirely and a base...HEAD scan catches it. That asymmetry
+    is what makes these tests able to detect a reverted fallback.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+    (repo / "a.txt").write_text("base\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "src").mkdir()
+    (repo / "src" / "x.py").write_text("# TODO finish this\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "c1 violation")
+    for i in (2, 3):
+        (repo / "a.txt").write_text(f"base\nc{i}\n")
+        _git(repo, "commit", "-qam", f"c{i}")
+    return repo
+
+
+def _base_commit(repo: Path, receipt: dict) -> str:
+    """The commit the receipt's base actually resolved to.
+
+    The ref NAME is not the property under test: `main` and `origin/main` are
+    different names for the same branch in one clone and different branches in
+    another. What must be stable is the base commit the gates scanned against.
+    """
+    return _git(repo, "rev-parse", f"{receipt['base']}^{{commit}}").stdout.strip()
+
+
+def _receipt(repo: Path) -> dict:
+    data = json.loads((repo / ".hermes" / "artifacts" / "last-check.json").read_text())
+    assert "diff" in data, f"artifact carries no diff receipt: {sorted(data)}"
+    return data["diff"]
+
+
+class TestBaseResolutionScansFullDiff:
+    """AC1: origin/HEAD unset still scans the FULL base...HEAD diff."""
+
+    def test_origin_head_unset_still_scans_full_diff(self, feature_repo, capsys):
+        # NOTE: --no-deref. Plain `update-ref -d` on a symbolic ref deletes
+        # the target it points at, not the symref itself, so the ref appears
+        # to survive — the card's own repro command is wrong here.
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        assert _git(feature_repo, "symbolic-ref", "--short",
+                    "refs/remotes/origin/HEAD").returncode != 0
+
+        code = main(["check", "--repo", str(feature_repo)])
+        out = capsys.readouterr().out
+
+        assert code == 1, "the g0 violation is in the first feature commit"
+        assert "GATE:g0:todo-token" in out
+        receipt = _receipt(feature_repo)
+        # The full diff names the file added in commit 1. Asserted on the
+        # receipt's file list, not the command string: the command names the
+        # RANGE it scanned, and a HEAD~1 scan would carry a different range
+        # and a different file list.
+        assert "src/x.py" in receipt["files"]
+        assert receipt["base"]
+        assert _base_commit(feature_repo, receipt) == _git(
+            feature_repo, "rev-parse", "refs/remotes/origin/main^{commit}"
+        ).stdout.strip()
+        assert receipt["source"] == "git"
+        assert receipt["added_lines"] > 0
+
+    def test_origin_head_unset_scans_the_same_bytes_as_origin_head_set(
+        self, feature_repo, capsys
+    ):
+        """The strongest form of the AC1 claim: the scanned diff is identical
+        whether or not origin/HEAD exists. A fallback would shrink it.
+
+        Asserted on the resolved COMMIT, not the ref string: `main` and
+        `origin/main` are different refs that can name different commits, so
+        the ref the chain happens to print is not the property under test —
+        which base commit was scanned is.
+        """
+        _git(feature_repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/heads/main")
+        main(["check", "--repo", str(feature_repo)])
+        capsys.readouterr()
+        with_head = _receipt(feature_repo)
+
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        main(["check", "--repo", str(feature_repo)])
+        capsys.readouterr()
+        without_head = _receipt(feature_repo)
+
+        def commit(receipt):
+            return _git(feature_repo, "rev-parse",
+                       f"{receipt['base']}^{{commit}}").stdout.strip()
+
+        assert commit(with_head) == commit(without_head), (
+            "the two runs must scan the same base commit")
+        assert with_head["files"] == without_head["files"]
+        assert with_head["added_lines"] == without_head["added_lines"]
+        # and the fallback's range really would have been a different commit
+        assert not without_head["command"].endswith("HEAD~1...HEAD")
+
+    def test_origin_head_set_scans_same_full_diff(self, feature_repo, capsys):
+        _git(feature_repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/heads/main")
+        code = main(["check", "--repo", str(feature_repo)])
+        capsys.readouterr()
+        assert code == 1
+        receipt = _receipt(feature_repo)
+        assert receipt["source"] == "git"
+        assert "src/x.py" in receipt["files"]
+
+    def test_explicit_base_flag_wins_over_every_other_source(self, feature_repo):
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        _git(feature_repo, "branch", "release", "main")
+        code = main(["check", "--repo", str(feature_repo), "--base", "release"])
+        assert code == 1
+        receipt = _receipt(feature_repo)
+        assert receipt["base"] == "release"
+        assert receipt["resolved_via"] == "--base flag"
+
+    def test_manifest_base_used_when_git_offers_nothing(self, feature_repo):
+        d = feature_repo / ".hermes"
+        d.mkdir()
+        (d / "pipeline.yaml").write_text("version: 1\nbase: main\n")
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        _git(feature_repo, "remote", "rm", "origin")
+        code = main(["check", "--repo", str(feature_repo)])
+        assert code == 1
+        receipt = _receipt(feature_repo)
+        assert receipt["base"] == "main"
+        assert receipt["resolved_via"] == ".hermes/pipeline.yaml base:"
+
+    def test_manifest_base_is_validated(self, feature_repo, capsys):
+        """A non-string `base:` is a config error, not a silently ignored key."""
+        d = feature_repo / ".hermes"
+        d.mkdir()
+        (d / "pipeline.yaml").write_text("version: 1\nbase: 42\n")
+        code = main(["check", "--repo", str(feature_repo)])
+        assert code == 2
+        assert "base" in capsys.readouterr().out + capsys.readouterr().err
+
+    def test_manifest_base_that_does_not_exist_falls_through(self, feature_repo):
+        """A stale `base:` is skipped, not used — the chain continues."""
+        d = feature_repo / ".hermes"
+        d.mkdir()
+        (d / "pipeline.yaml").write_text("version: 1\nbase: no-such-branch\n")
+        code = main(["check", "--repo", str(feature_repo)])
+        assert code == 1
+        receipt = _receipt(feature_repo)
+        assert receipt["resolved_via"] != ".hermes/pipeline.yaml base:"
+
+
+class TestNoHeadOneFallback:
+    """AC2: no resolvable base fails loudly. There is no HEAD~1 fallback."""
+
+    def test_no_base_at_all_fails_loudly_and_names_what_it_tried(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        repo = tmp_path / "lonely"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "only")
+        _git(repo, "checkout", "-q", "-b", "feature")
+        (repo / "a.txt").write_text("x\ny\n")
+        _git(repo, "commit", "-qam", "work")
+        _git(repo, "remote", "rm", "origin")
+        # `init.defaultBranch` is workstation/global config, so on a dev box
+        # the last chain step answers "main" and the run is legitimately
+        # correct. The failure path is the CI-runner shape, where no user
+        # config exists. Neutralized here so the path is genuinely exercised
+        # instead of being unreachably green on a configured workstation.
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        code = main(["check", "--repo", str(repo)])
+        err = capsys.readouterr().err
+
+        assert code == 2, "an unresolvable base must not exit 0"
+        assert "could not resolve a base" in err
+        for step in ("--base flag", "pipeline.yaml base:", "origin/HEAD",
+                     "git remote show origin", "init.defaultBranch"):
+            assert step in err, f"resolution trail omits {step!r}"
+        # It must not have fallen back to HEAD~1. The message explains the
+        # refusal, so the assertion is on what was SCANNED, not on the prose.
+        assert "--diff-source HEAD~1" not in err
+
+    def test_failing_resolution_writes_an_error_receipt(self, tmp_path, capsys,
+                                                         monkeypatch):
+        repo = tmp_path / "lonely2"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "only")
+        _git(repo, "checkout", "-q", "-b", "feature")
+        (repo / "a.txt").write_text("x\ny\n")
+        _git(repo, "commit", "-qam", "work")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        main(["check", "--repo", str(repo)])
+        artifact = json.loads(
+            (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+        )
+        assert artifact["exit_code"] == 2
+        assert artifact["gates"] == [], "no gate may claim a verdict"
+        assert artifact["diff"]["state"] == "ERROR"
+        assert "could not resolve a base" in artifact["diff"]["error"]
+
+    def test_global_default_branch_alone_resolves_and_is_named(
+        self, feature_repo, capsys
+    ):
+        """The last chain step is a real answer, not a silent guess: when
+        init.defaultBranch is the only thing that resolves, the receipt says so."""
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        _git(feature_repo, "remote", "rm", "origin")
+        main(["check", "--repo", str(feature_repo)])
+        receipt = _receipt(feature_repo)
+        assert "init.defaultBranch" in receipt["resolved_via"]
+        assert receipt["base"] == "main"
+
+    def test_head_one_never_appears_as_a_scanned_source(self, feature_repo, capsys):
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        main(["check", "--repo", str(feature_repo)])
+        receipt = _receipt(feature_repo)
+        assert "HEAD~1" not in receipt["command"]
+
+
+class TestSingleCommitBranch:
+    """AC3: a single-commit branch scans the correct diff and says which base."""
+
+    def test_single_commit_branch_reports_resolved_base(self, tmp_path, capsys):
+        repo = tmp_path / "solo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+        (repo / "a.txt").write_text("base\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
+        _git(repo, "checkout", "-q", "-b", "solo")
+        (repo / "src").mkdir()
+        (repo / "src" / "y.py").write_text("# TODO later\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "the only commit")
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+
+        assert code == 1
+        assert "GATE:g0:todo-token" in out
+        receipt = _receipt(repo)
+        assert _base_commit(repo, receipt) == _git(
+            repo, "rev-parse", "refs/remotes/origin/main^{commit}"
+        ).stdout.strip()
+        assert receipt["resolved_via"] == "origin/HEAD"
+        assert receipt["added_lines"] > 0
+
+
+class TestEmptyDiffIsADistinctState:
+    """AC4: zero-content diff is EMPTY, never PASS."""
+
+    def test_head_at_base_reports_empty_not_pass(self, tmp_path, capsys):
+        repo = tmp_path / "atbase"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+        (repo / "a.txt").write_text("base\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+
+        assert "EMPTY" in out
+        assert "no changes against" in out
+        receipt = _receipt(repo)
+        assert receipt["state"] == "EMPTY"
+        assert receipt["state_reason"] == f"no changes against {receipt['base']}"
+        assert "PASS: g0-laziness" not in out
+        # EMPTY is a real, benign fact — not a violation.
+        assert code == 0
+
+    def test_empty_diff_still_records_the_receipt(self, tmp_path, capsys):
+        repo = tmp_path / "atbase2"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+        (repo / "a.txt").write_text("base\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
+
+        main(["check", "--repo", str(repo)])
+        receipt = _receipt(repo)
+        assert receipt["source"] == "git"
+        assert receipt["command"].startswith("git diff")
+        assert receipt["added_lines"] == 0
+
+
+class TestNonZeroDiffReturnCode:
+    """AC5: a failed `git diff` is a failure, not a scannable empty string."""
+
+    def test_not_a_git_repository_exits_nonzero(self, tmp_path, capsys):
+        plain = tmp_path / "notarepo"
+        plain.mkdir()
+        code = main(["check", "--repo", str(plain)])
+        err = capsys.readouterr().err
+        assert code == 2
+        assert "PASS: g0-laziness" not in capsys.readouterr().out
+        assert "not a git repository" in err.lower()
+
+    def test_not_a_git_repository_writes_no_passing_artifact(self, tmp_path, capsys):
+        """A reader must never find a green ladder that never ran."""
+        plain = tmp_path / "notarepo2"
+        plain.mkdir()
+        main(["check", "--repo", str(plain)])
+        capsys.readouterr()
+        artifact = json.loads(
+            (plain / ".hermes" / "artifacts" / "last-check.json").read_text()
+        )
+        assert artifact["exit_code"] == 2
+        assert artifact["gates"] == []
+        assert artifact["diff"]["state"] == "ERROR"
+
+    def test_unusable_range_reports_rc_and_stderr(self, tmp_path, capsys):
+        """`--diff-source` naming a range git cannot resolve: rc surfaces, and
+        the empty string is never handed to a gate."""
+        repo = tmp_path / "badbase"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "only")
+
+        code = main([
+            "check", "--repo", str(repo),
+            "--diff-source", "refs/heads/vanished...HEAD",
+        ])
+        err = capsys.readouterr().err
+        assert code == 2
+        assert "exit: 128" in err
+        assert "ambiguous argument" in err
+        assert "PASS: g0-laziness" not in capsys.readouterr().out
+
+    def test_artifact_records_the_failed_diff_command(self, tmp_path, capsys):
+        repo = tmp_path / "badbase2"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "only")
+
+        main([
+            "check", "--repo", str(repo),
+            "--diff-source", "refs/heads/vanished...HEAD",
+        ])
+        capsys.readouterr()
+        receipt = _receipt(repo)
+        assert receipt["state"] == "ERROR"
+        assert receipt["returncode"] == 128
+        assert "vanished" in receipt["command"]
+        assert receipt["base"] == "refs/heads/vanished"
+
+    def test_dangling_origin_head_falls_through_the_chain(self, tmp_path, capsys):
+        """An origin/HEAD pointing at a branch that does not exist is not an
+        answer. The chain continues instead of scanning against a dangling ref."""
+        repo = tmp_path / "dangling"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "remote", "add", "origin", "https://github.com/acme/w.git")
+        (repo / "a.txt").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "only")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/remotes/origin/ghost")
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+        assert code == 0
+        receipt = _receipt(repo)
+        assert receipt["base"] != "refs/remotes/origin/ghost"
+        assert "not a symref to a commit" in out or "origin/main" in out
+
+
+class TestReporting:
+    """AC6: the resolved base and the exact command are printed every run."""
+
+    def test_prints_resolved_base_and_command(self, feature_repo, capsys):
+        _git(feature_repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/heads/main")
+        main(["check", "--repo", str(feature_repo)])
+        out = capsys.readouterr().out
+        receipt = _receipt(feature_repo)
+        assert f"base: {receipt['base']}" in out
+        assert receipt["command"] in out
+        assert f"git diff --unified=0 {receipt['base']}...HEAD" in out
+
+    def test_resolution_trail_is_printed_for_reviewers(self, feature_repo, capsys):
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        main(["check", "--repo", str(feature_repo)])
+        out = capsys.readouterr().out
+        assert "resolved via" in out
+        assert "origin/HEAD" in out
+
+
+class TestDiffSource:
+    """AC7: --diff-source names the diff for CI and the value is recorded."""
+
+    def test_diff_source_range_is_used_and_recorded(self, feature_repo, capsys):
+        code = main([
+            "check", "--repo", str(feature_repo),
+            "--diff-source", "main...HEAD",
+        ])
+        out = capsys.readouterr().out
+        assert code == 1
+        assert "git diff --unified=0 main...HEAD" in out
+        receipt = _receipt(feature_repo)
+        assert receipt["source"] == "git"
+        assert receipt["declared"] == "main...HEAD"
+        assert receipt["base"] == "main"
+
+    def test_diff_source_file_is_read_and_recorded(self, feature_repo, capsys):
+        patch = feature_repo / "ci.patch"
+        patch.write_text(
+            "diff --git a/src/z.py b/src/z.py\n"
+            "--- a/src/z.py\n+++ b/src/z.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+# TODO from a file\n"
+        )
+        code = main([
+            "check", "--repo", str(feature_repo),
+            "--diff-source", str(patch),
+        ])
+        out = capsys.readouterr().out
+        assert code == 1
+        assert "GATE:g0:todo-token" in out
+        receipt = _receipt(feature_repo)
+        assert receipt["source"] == "file"
+        assert receipt["declared"] == str(patch)
+        assert receipt["base"] is None
+
+    def test_diff_source_overrides_base_resolution(self, feature_repo, capsys):
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        _git(feature_repo, "remote", "rm", "origin")
+        main([
+            "check", "--repo", str(feature_repo),
+            "--diff-source", "main...HEAD",
+        ])
+        receipt = _receipt(feature_repo)
+        assert receipt["base"] == "main"
+        assert receipt["resolved_via"] == "--diff-source"
+
+    def test_diff_source_missing_file_fails_loudly(self, feature_repo, capsys):
+        code = main([
+            "check", "--repo", str(feature_repo),
+            "--diff-source", str(feature_repo / "nope.patch"),
+        ])
+        err = capsys.readouterr().err
+        assert code == 2
+        assert "nope.patch" in err

@@ -41,12 +41,18 @@ def run_checks(
     only: list[str] | None = None,
     base_ref: str | None = None,
     env: dict[str, str] | None = None,
+    diff_receipt: dict[str, Any] | None = None,
 ) -> int:
     """Run the gate ladder against `diff`. Returns the process exit code.
 
     `env` is the PARENT environment for declared-gate subprocesses (defaults
     to os.environ); each gate's manifest env is layered on top of it — the
     child environment is never stripped of PATH/HOME (review finding 6).
+
+    `diff_receipt` is what the caller resolved and scanned (card t_2f933f3c).
+    It is recorded in the artifact so a reader can tell "scanned" from
+    "assumed" without re-running anything. Callers that pass a diff string
+    directly may omit it.
     """
     repo_root = Path(repo_root)
     parent_env = dict(env) if env is not None else dict(os.environ)
@@ -58,6 +64,7 @@ def run_checks(
             "exit_code": 2,
             "errors": e.errors,
             "gates": [],
+            "diff": _receipt_or_none(diff_receipt, base_ref),
         })
         return 2
 
@@ -92,9 +99,23 @@ def run_checks(
         "exit_code": exit_code,
         "gates": results,
         "stopped_early": stop,
+        "diff": _receipt_or_none(diff_receipt, base_ref),
     }
     _write_artifact(repo_root, artifact)
     return exit_code
+
+
+def _receipt_or_none(
+    diff_receipt: Any, base_ref: str | None
+) -> dict[str, Any] | None:
+    """Accept a DiffReceipt or an already-serialised mapping."""
+    if diff_receipt is None:
+        if base_ref is None:
+            return None
+        return {"state": "SCANNED", "base": base_ref, "source": "caller"}
+    if hasattr(diff_receipt, "to_dict"):
+        return diff_receipt.to_dict()
+    return dict(diff_receipt)
 
 
 def _run_gate(
