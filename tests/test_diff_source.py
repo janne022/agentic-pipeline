@@ -847,7 +847,15 @@ class TestNonZeroDiffReturnCode:
 
     def test_dangling_origin_head_falls_through_the_chain(self, tmp_path, capsys):
         """An origin/HEAD pointing at a branch that does not exist is not an
-        answer. The chain continues instead of scanning against a dangling ref."""
+        answer. The chain continues instead of scanning against a dangling ref.
+
+        `origin/main` is pinned to the BASE commit, not to HEAD, because a
+        remote ref sitting at distance 0 from HEAD is the tip and is never a
+        base (card t_1a5bf7be). With it at HEAD the chain legitimately runs
+        out and this run is a hard failure — correct behaviour, but it tests
+        the "no base at all" path rather than the dangling-symref one, so the
+        fixture is given a base that can actually be resolved.
+        """
         repo = tmp_path / "dangling"
         repo.mkdir()
         _git(repo, "init", "-q", "-b", "main")
@@ -856,10 +864,15 @@ class TestNonZeroDiffReturnCode:
         _git(repo, "remote", "add", "origin", "https://github.com/acme/w.git")
         (repo / "a.txt").write_text("x\n")
         _git(repo, "add", "-A")
-        _git(repo, "commit", "-q", "-m", "only")
-        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "commit", "-q", "-m", "base")
+        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "update-ref", "refs/remotes/origin/main", base)
         _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD",
              "refs/remotes/origin/ghost")
+        _git(repo, "checkout", "-q", "-b", "work")
+        (repo / "b.txt").write_text("y\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "work")
 
         code = main(["check", "--repo", str(repo)])
         out = capsys.readouterr().out
