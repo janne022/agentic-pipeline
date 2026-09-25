@@ -1,0 +1,9 @@
+name: jev-decide
+version: "0.1.0"
+description: "Low-latency Jev decision wrapper with normalized output, a two-second timeout, daily budget enforcement, and deterministic caller fallbacks."
+author: janne022
+kind: backend
+requires_env:
+  - OPENROUTER_API_KEY
+provides_tools:
+  - jev_decide
