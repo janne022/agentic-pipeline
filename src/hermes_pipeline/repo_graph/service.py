@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .extract import extract_repository, tier_a_available
-from .store import GraphStore, load_state
+from . import extract as extraction
+from . import store as storage
 
 
 class GraphError(Exception):
@@ -47,20 +47,23 @@ def build_graph(
     if not repo_path.is_dir():
         raise GraphError(f"repository directory does not exist: {repo_path}")
 
-    fallback_mode = not tier_a_available()
+    fallback_mode = not extraction.tier_a_available()
+    fallback_store = not storage.duckdb_available()
     store_path = (
         graph_fallback_store_path(repo_path)
-        if fallback_mode
+        if fallback_mode or fallback_store
         else graph_store_path(repo_path)
     )
-    previous_files, previous_git_sha, _ = load_state(store_path)
-    extracted = extract_repository(
+    previous_files, previous_git_sha, _ = storage.load_state(store_path)
+    extracted = extraction.extract_repository(
         repo_path,
         previous_files=previous_files,
         previous_git_sha=previous_git_sha,
         incremental=incremental,
     )
-    store = GraphStore.open(store_path, mode="stdlib" if fallback_mode else extracted.mode)
+    store = storage.GraphStore.open(
+        store_path, mode="stdlib" if fallback_mode or fallback_store else extracted.mode
+    )
     try:
         return store.replace_extracted(extracted)
     finally:
@@ -74,7 +77,7 @@ def query_graph(
 ) -> list[dict[str, Any]]:
     """Query the most recent snapshot in a graph store."""
 
-    store = GraphStore.open(Path(store_path), mode="read")
+    store = storage.GraphStore.open(Path(store_path), mode="read")
     try:
         return store.query(kind, value)
     finally:
