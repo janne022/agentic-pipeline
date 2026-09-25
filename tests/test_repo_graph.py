@@ -43,6 +43,15 @@ def _fixture_repo(tmp_path: Path) -> Path:
         repo / "web" / "values.ts",
         "export function makeValue(): number {\n  return 1;\n}\n",
     )
+    _write(
+        repo / "src" / "workers.py",
+        "class First:\n"
+        "    def run(self):\n"
+        "        return 1\n\n"
+        "class Second:\n"
+        "    def run(self):\n"
+        "        return 2\n",
+    )
     _write(repo / "src" / "README.md", "Service documentation.\n")
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
@@ -172,6 +181,17 @@ class TestRepoGraphIdStability:
         assert after[0]["span"] == [1, 2]
         assert [node["id"] for node in query_graph(second.store_path, "definition", "added")] == [
             "python:fixture-repo/src/app.py#added"
+        ]
+
+    def test_same_named_methods_use_distinct_qualified_ids(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        report = build_graph(repo)
+
+        definitions = query_graph(report.store_path, "definition", "run")
+        assert [node["id"] for node in definitions] == [
+            "python:fixture-repo/src/workers.py#First.run",
+            "python:fixture-repo/src/workers.py#Second.run",
         ]
 
 
