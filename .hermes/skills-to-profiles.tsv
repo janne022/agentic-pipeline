@@ -1,0 +1,24 @@
+# Install destinations for this repository's skills.
+#
+# Format (tab-separated, one row per skill):
+#     <skill>\t<install-depth>\t<profile>[\t<profile>...]
+#
+# <install-depth> is the path below a profile's skills/ directory. The value `.`
+# installs at the skills/ root; a value such as `software-development` installs
+# under that category directory. It is spelled `.` rather than left empty so the
+# field survives field splitting in every reader.
+#
+# The depth preserves where each profile already resolves the skill. Duplicating
+# a category-installed skill at the root would shadow the copy the profile loads,
+# so the script installs only at the recorded depth and never at both.
+#
+# profiles    worker profile directories below $HERMES_PROFILE_ROOT.
+# depth       path below <profile>/skills/; `.` is the root itself.
+#
+# A skill directory in skills/ with no row here is an error, not a skip:
+# scripts/sync-skills.sh refuses to run, so an install can never be half-declared.
+frontend-ux	.	backend-worker	frontend-worker	qa-judge
+gatekeeper	.	backend-worker	frontend-worker	qa-judge
+pipeline-intake	software-development	backend-worker	frontend-worker	qa-judge
+pipeline-worker	software-development	backend-worker	frontend-worker	qa-judge
+repo-graph	.	backend-worker	frontend-worker	qa-judge
