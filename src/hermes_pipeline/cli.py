@@ -125,6 +125,50 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_dec_check.add_argument("--repo", default=".", type=Path)
     p_dec_check.add_argument("--json", action="store_true")
+    p_graph_view = graph_sub.add_parser(
+        "view",
+        help="project the graph into the agent-readable views",
+    )
+    p_graph_view.add_argument("--repo", default=".", type=Path)
+    p_graph_view.add_argument(
+        "--out",
+        default=None,
+        type=Path,
+        help="write the projection to this file instead of stdout",
+    )
+    p_graph_view.add_argument(
+        "--build",
+        action="store_true",
+        help="build the snapshot first if one does not exist",
+    )
+    # Scope. A whole-repository projection is large, so an agent that wants to
+    # understand one service should be able to ask for that service's
+    # neighbourhood instead of paying for the entire graph and discarding most
+    # of it.
+    scope = p_graph_view.add_argument_group(
+        "scope (narrow the projection to part of the graph)"
+    )
+    scope.add_argument(
+        "--service",
+        default=None,
+        help="only include nodes and edges inside this service",
+    )
+    scope.add_argument(
+        "--file",
+        default=None,
+        help="only include this file and what it reaches",
+    )
+    scope.add_argument(
+        "--symbol",
+        default=None,
+        help="only include this symbol and its direct callers and callees",
+    )
+    scope.add_argument(
+        "--depth",
+        type=int,
+        default=None,
+        help="traversal depth from a --file or --symbol seed (default 1)",
+    )
 
     p_deps = sub.add_parser(
         "deps", help="dependency decision evidence (.hermes/deps/)"
@@ -447,6 +491,7 @@ def _advise(repo: Path, args) -> int:
 def _graph(repo: Path, args) -> int:
     import json
 
+    from .graph_view import GraphViewError
     from .repo_graph import GraphError, build_graph, query_graph
     from .repo_graph.service import active_graph_store_path
 
@@ -466,16 +511,53 @@ def _graph(repo: Path, args) -> int:
                 "history_commits": report.history_commits,
                 "cochange_pairs": report.cochange_pairs,
             }, sort_keys=True))
+        elif args.graph_command == "view":
+            _graph_view(repo, args)
         else:
             store = active_graph_store_path(repo)
             print(json.dumps(
                 query_graph(store, args.kind, args.value),
                 sort_keys=True,
             ))
-    except (GraphError, FileNotFoundError, OSError, ValueError) as exc:
+    except (GraphError, GraphViewError, FileNotFoundError, OSError, ValueError) as exc:
         print(f"graph error: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _graph_view(repo: Path, args) -> None:
+    """Emit the agent-readable projection as JSON.
+
+    The same command is both the way a human inspects the graph and the way the
+    artifact is produced, so the view can never drift from a hand-copied
+    fixture. ``--out`` writes the file the view reads; without it the JSON goes
+    to stdout for an agent to consume directly.
+    """
+    import json
+
+    from .graph_view import project_graph
+
+    projection = project_graph(
+        repo,
+        build=args.build,
+        service=args.service,
+        file=args.file,
+        symbol=args.symbol,
+        depth=args.depth,
+    )
+    payload = json.dumps(projection, indent=2, sort_keys=True)
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(payload + "\n", encoding="utf-8")
+        print(
+            f"wrote {args.out} "
+            f"({projection['coverage']['files']} files, "
+            f"{len(projection['contracts'])} contracts, "
+            f"{projection['coverage']['degraded']} degraded)",
+            file=sys.stderr,
+        )
+        return
+    print(payload)
 
 
 def _check(repo: Path, args) -> int:

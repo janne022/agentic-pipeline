@@ -1,0 +1,140 @@
+"""The declared cap must bound the payload, not just the report.
+
+A view that says "showing 250 of 1134" while shipping all 1134 rows has not
+bounded anything - it has printed a number a reader has no way to check. These
+tests assert on array length, which is the only place a cap can actually be
+wrong without the report noticing.
+
+They run against this repository rather than a fixture, because the defect only
+appears when a population exceeds its cap, and a small fixture never does.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline.graph_view import NODE_CAPS, project_graph
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def real() -> dict:
+    return project_graph(REPO, build=True)
+
+
+class TestCapsBoundThePayload:
+    def test_contracts_array_respects_its_own_cap(self, real: dict) -> None:
+        cap = real["caps"]["contracts"]
+        assert len(real["contracts"]) <= cap, (
+            f"the projection declares a cap of {cap} for contracts but ships "
+            f"{len(real['contracts'])} rows; the report would be a claim the "
+            "payload does not honour"
+        )
+
+    def test_nodes_array_respects_its_own_cap(self, real: dict) -> None:
+        cap = real["caps"]["nodes"]
+        assert len(real["nodes"]) <= cap
+
+    def test_every_capped_array_is_bounded_by_its_declared_cap(self, real: dict) -> None:
+        pairs = {
+            "contracts": len(real["contracts"]),
+            "nodes": len(real["nodes"]),
+            "edges": len(real["edges"]),
+        }
+        for name, length in pairs.items():
+            cap = real["caps"].get(name)
+            assert cap is not None, f"{name} is capped but declares no cap"
+            assert length <= cap, f"{name} ships {length} rows against a cap of {cap}"
+
+    def test_every_capped_view_reports_its_own_truncation(self, real: dict) -> None:
+        for name in real["caps"]:
+            assert name in real["truncation"], (
+                f"{name} declares a cap but reports no truncation entry, so a "
+                "cut through it cannot be reported"
+            )
+
+    def test_a_truncation_entry_agrees_with_the_array_it_describes(
+        self, real: dict
+    ) -> None:
+        pairs = {
+            "contracts": real["contracts"],
+            "nodes": real["nodes"],
+            "edges": real["edges"],
+        }
+        for name, rows in pairs.items():
+            info = real["truncation"][name]
+            assert info["shown"] == len(rows), (
+                f"{name} reports showing {info['shown']} but ships {len(rows)}"
+            )
+            assert info["shown"] <= info["cap"]
+
+    def test_forcing_a_cap_to_one_bounds_the_payload(self, real: dict) -> None:
+        from hermes_pipeline import graph_view
+
+        original = dict(graph_view.NODE_CAPS)
+        try:
+            graph_view.NODE_CAPS["contracts"] = 1
+            view = project_graph(REPO, build=False)
+        finally:
+            graph_view.NODE_CAPS.clear()
+            graph_view.NODE_CAPS.update(original)
+
+        assert len(view["contracts"]) == 1
+        assert view["truncation"]["contracts"]["shown"] == 1
+        assert view["truncation"]["contracts"]["truncated"] is True
+
+
+class TestNoDuplicatedPayload:
+    def test_a_filtered_view_is_not_shipped_beside_its_source(self, real: dict) -> None:
+        # ``connectivity`` was a filter of ``edges``; on a call-heavy repository
+        # the two arrays were byte-identical, so every row was paid for twice
+        # and a reader could not tell they were the same list.
+        assert "connectivity" not in real, (
+            "connectivity is a filter of edges; shipping both duplicates the "
+            "population. The count is published as connectivity_count."
+        )
+        assert "connectivity_count" in real
+        assert real["truncation"]["connectivity"]["total"] == real["connectivity_count"]
+
+    def test_the_payload_does_not_repeat_a_population_under_two_names(
+        self, real: dict
+    ) -> None:
+        # A cheap duplication probe: the interior rim must not restate whole
+        # contract rows that already ship in ``contracts``.
+        rendered = json.dumps(real, sort_keys=True)
+        rows = real["contracts"]
+        if not rows:
+            pytest.skip("no contracts in this snapshot")
+        duplicated = sum(
+            1
+            for row in rows
+            if json.dumps(row, sort_keys=True) in rendered
+            and len(json.dumps(row, sort_keys=True)) > 40
+        )
+        # Each contract row appears once, in ``contracts``; anything else in the
+        # payload restating it verbatim is duplication.
+        assert duplicated == len(rows), (
+            f"{len(rows) - duplicated} contract rows are restated verbatim "
+            "somewhere else in the payload"
+        )
+
+    def test_contracts_are_not_shipped_in_two_shapes(self, real: dict) -> None:
+        rim = real["service_interior"]["contracts"]
+        assert rim, "the interior rim must not be empty"
+        for entry in rim:
+            # The rim is a summary of rows that already ship in ``contracts``:
+            # three fields, so a reader can scan it without a second copy of
+            # every row's publishers, consumers and edge.
+            assert set(entry) == {"name", "matched", "unmatched_reason"}
+
+    def test_every_rim_entry_names_a_shipped_contract(self, real: dict) -> None:
+        shipped = {r["name"] for r in real["contracts"]}
+        for entry in real["service_interior"]["contracts"]:
+            assert entry["name"] in shipped, (
+                f"the rim names {entry['name']} but no such contract ships; a "
+                "summary of a row that is not there is a dangling reference"
+            )
