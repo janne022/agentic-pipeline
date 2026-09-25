@@ -225,9 +225,57 @@ def _remote_head(repo: Path) -> str | None:
     return None
 
 
+def _nearest_ancestor(repo: Path, exclude: set[str] | None = None) -> str | None:
+    """The remote-tracking ref whose merge-base with HEAD is nearest HEAD.
+
+    The last chain step must not answer "whichever ref sorts first". On a
+    busy repository that is an unrelated open PR branch, and `git diff
+    side...HEAD` then reports the two branches' *combined divergence* — the
+    gates scan other people's files and the receipt still reads as verified.
+    Measured on this repo at the time of writing: of 16 remote branches, 15
+    are sideways (not ancestors of HEAD) and only origin/main is the base.
+
+    So this step ranks by distance instead of by name, and it only ever
+    considers a ref that is genuinely an ancestor of HEAD. A repository
+    whose base is not present locally simply does not resolve here, which is
+    the correct outcome: the next step in the chain, or a hard failure.
+    """
+    exclude = exclude or set()
+    listing = _git(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
+    if listing.returncode != 0:
+        return None
+    candidates: list[tuple[int, str]] = []
+    for ref in listing.stdout.split():
+        if not ref.startswith("origin/") or ref == "origin/HEAD":
+            continue
+        if ref in exclude:
+            continue
+        if _git(repo, "merge-base", "--is-ancestor", ref, "HEAD").returncode != 0:
+            continue
+        counted = _git(repo, "rev-list", "--count", f"{ref}...HEAD")
+        if counted.returncode != 0:
+            continue
+        try:
+            distance = int(counted.stdout.strip())
+        except ValueError:
+            continue
+        candidates.append((distance, ref))
+    if not candidates:
+        return None
+    # Nearest first; the ref name only breaks a genuine tie, so the result
+    # is stable across runs instead of depending on the filesystem's order.
+    distance, ref = min(candidates, key=lambda item: (item[0], item[1]))
+    return _readable(repo, ref)
+
+
 def _default_branch(repo: Path) -> str | None:
-    """`init.defaultBranch`, then the first remote-tracking branch. Both are
-    verified: a stale config value is worse than no value at all."""
+    """`init.defaultBranch`, then the nearest ancestor remote branch.
+
+    Both are verified: a stale config value is worse than no value at all.
+    The config value is user/global state leaking into a repository it says
+    nothing about, so it is only accepted when the ref it names really
+    resolves here — and the receipt records which step decided.
+    """
     proc = _git(repo, "config", "--get", "init.defaultBranch")
     if proc.returncode == 0 and proc.stdout.strip():
         name = proc.stdout.strip()
@@ -235,14 +283,7 @@ def _default_branch(repo: Path) -> str | None:
             readable = _readable(repo, candidate)
             if readable:
                 return readable
-    listing = _git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes")
-    if listing.returncode == 0:
-        refs = [r for r in listing.stdout.split() if r != "refs/remotes/origin/HEAD"]
-        for ref in sorted(refs):
-            readable = _readable(repo, ref)
-            if readable:
-                return readable
-    return None
+    return _nearest_ancestor(repo)
 
 
 def resolve_base(repo: Path, explicit: str | None = None) -> tuple[str, str, list[str]]:
