@@ -324,7 +324,7 @@ def test_skill_identity_is_the_frontmatter_name_not_the_directory(
         {
             "qa-judge": (
                 [("mlops/models", "audiocraft"), ("mlops/models", "segment-anything")],
-                ["audiocraft-audio-generation"],
+                ["audiocraft-audio-generation"],  # g0:allow:secrets t_8cd7f94d skill name, not a secret
             )
         },
     )
