@@ -126,10 +126,10 @@ newline variance. `slug` is `^[a-z0-9]+(-[a-z0-9]+)*$` and MUST equal the
 
 | field | type | required | notes |
 |---|---|---|---|
-| `median_answer` | object | yes | `{name, why_popular, still_reasonable}` — see below. |
-| `current_answer` | object | yes | Same shape. For `entry_kind: stdlib`, `name` is e.g. `"python:datetime + zoneinfo"` and `ecosystem` stays as the ecosystem the decision arises in. |
-| `alternatives` | object[] | yes | May be `[]`. Same shape minus `why_popular`, plus `when_to_pick`. |
-| `superseded` | object \| null | yes | `null` when `median_answer.name == current_answer.name`. Otherwise **required** — see §3.2.1. |
+| `median_answer` | object | yes | `{name, why, still_reasonable, do_not_use_when}` — see below. **`still_reasonable` is required and is the flag that governs `superseded`** (§3.2.1). `true` ⇒ the median is still a defensible answer. `false` ⇒ it is actively wrong and `superseded` becomes required. |
+| `current_answer` | object | yes | Same shape. For `entry_kind: stdlib`, `name` is e.g. `"stdlib:datetime + zoneinfo"` and `ecosystem` stays as the ecosystem the decision arises in. |
+| `alternatives` | object[] | yes | May be `[]`. Same shape minus `still_reasonable`, plus `when_to_pick`. |
+| `superseded` | object \| null | yes | `null` when `median_answer.still_reasonable` is `true`. Required when it is `false` — see §3.2.1 for the mechanical rule and the four cases. |
 | `do_not_use_when` | string[] | yes | May be `[]`, but **an empty list on an `idiom` entry is a defect**: every idiom has a case where it is wrong. At least one concrete condition. |
 
 `median_answer` / `current_answer` / `alternatives[]` element shape:
@@ -143,6 +143,40 @@ newline variance. `slug` is `^[a-z0-9]+(-[a-z0-9]+)*$` and MUST equal the
 | `do_not_use_when` | string[] | optional | Per-candidate override of the entry-level list. |
 
 #### 3.2.1 `superseded` — the required mapping
+
+**The rule, stated so a loader can check it mechanically:**
+
+```
+superseded == null   ⟺   median_answer.still_reasonable == true
+superseded != null   ⟸   median_answer.still_reasonable == false
+```
+
+When non-null, `superseded.from` MUST equal `median_answer.name`, and
+`current_answer.name` MUST appear in `superseded.to`.
+
+**Why `still_reasonable` and not "the names differ" — this is a corrected
+rule, not a subtlety.** A first draft of this spec made `superseded` mandatory
+whenever `median_answer.name != current_answer.name`. That is wrong, and the
+worked examples in §8 prove it: in `dotnet-json` the median is
+`Newtonsoft.Json` and the current answer is `System.Text.Json`, but Newtonsoft
+is maintained, MIT, at 9.3G downloads, and is genuinely still the right call
+for JObject/JToken work and older target frameworks. Forcing a `superseded`
+block there would make the catalog assert something false to fill in a field.
+The distinction the field is actually tracking is:
+
+| case | `still_reasonable` | `superseded` | example |
+|---|---|---|---|
+| median **is** the current answer | `true` | `null` | a plain package reference — `entry_kind: package` |
+| median still defensible, but not first | `true` | `null` | `dotnet-json` (§8.3) — a preference shift, not a supersession |
+| median is **actively wrong** | **`false`** | **required** | `js-date-formatting` (§8.1) — moment → dayjs |
+| median is a dependency you should not add | `false` | **required** | `py-date-arithmetic` (§8.2) — `stdlib` beats `python-dateutil` for arithmetic |
+
+The third row is the one the catalog exists for, and `still_reasonable: false`
+is the flag that marks it. The fourth is why `entry_kind: stdlib` is a real
+value: "do not add the package" is the most valuable thing a catalog can say,
+and a schema that only records *which* package is better cannot say it.
+
+The block itself:
 
 ```json
 "superseded": {
@@ -628,6 +662,10 @@ $ hpipe catalog match --need "parse and format dates in a react app" \
       "do_not_use_when": ["You need parsing, durations, or arithmetic — it does none of those."]
     }
   ],
+  "do_not_use_when": [
+    "You need duration or interval arithmetic with a human-editable locale — moment still wins that specific case, and that is a reason to keep it, not to adopt it fresh.",
+    "You are starting a new codebase with no moment-shaped legacy and do not want a date library at all — Intl.DateTimeFormat covers display-only formatting with zero dependencies."
+  ],
   "superseded": {
     "from": "moment",
     "to": ["dayjs", "date-fns", "Intl.DateTimeFormat"],
@@ -713,15 +751,19 @@ Returns `py-date-arithmetic`:
 
 ```json
 {
+  "schema_version": 1,
   "slug": "py-date-arithmetic",
   "ecosystem": "pypi",
   "entry_kind": "stdlib",
   "decision": "Compute and format timezone-aware dates in a Python service",
+  "context": ["python", "fastapi", "backend"],
+  "tags": ["date", "datetime", "timezone", "expiry", "parsing", "iso8601"],
   "median_answer": {
     "name": "python-dateutil",
     "version_floor": "2.8.0",
     "why": "The near-universal answer in Python tutorials and model output, and the most-installed of the three at 875M/month measured 2026-09-25.",
-    "still_reasonable": true
+    "still_reasonable": false,
+    "do_not_use_when": ["You only need now()/timedelta()/isoformat() arithmetic on aware datetimes — the stdlib does that with no dependency, and this is the most common reason it gets added anyway."]
   },
   "current_answer": {
     "name": "stdlib:datetime + zoneinfo",
@@ -734,7 +776,17 @@ Returns `py-date-arithmetic`:
     {"name": "arrow", "version_floor": "1.3.0", "why": "Cleaner human-readable parsing and formatting.", "when_to_pick": "Parsing human-entered dates, or human-facing output with a library-chosen format.", "do_not_use_when": ["Arithmetic only — it adds a dependency for what datetime already does."]},
     {"name": "pendulum", "version_floor": "3.0.0", "why": "Timezone-first API with sane defaults.", "when_to_pick": "Timezone conversion is the dominant operation.", "do_not_use_when": ["Plain arithmetic on aware datetimes — the stdlib is smaller and has no maintenance risk."]}
   ],
-  "superseded": null,
+  "superseded": {
+    "from": "python-dateutil",
+    "to": ["stdlib:datetime + zoneinfo"],
+    "reason": "For arithmetic on aware datetimes the median answer adds a dependency for behaviour the standard library already provides. zoneinfo has read the system IANA tz database since 3.9, so timezone correctness needs no package either. Measured 2026-09-25: python-dateutil 2.9.0.post0 last released 2024-03-01, and janne022/skafferi has no date library in its uv workspace at all while doing exactly this arithmetic.",
+    "evidence": [
+      {"kind": "registry", "url": "https://pypi.org/pypi/python-dateutil/json", "measured_at": "2026-09-25", "fields": ["info.version = 2.9.0.post0", "urls[0].upload_time_iso_8601 = 2024-03-01T18:36:18"]},
+      {"kind": "repo-example", "url": "janne022/skafferi@c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d:services/core/src/skafferi/features/shopping/check.py", "measured_at": "2026-09-25", "fields": ["datetime.now(_UTC) + timedelta(days=days)"]}
+    ],
+    "upstream_deprecated": false,
+    "upstream_deprecated_note": "python-dateutil 2.9.0.post0 carries no deprecation marker and is still the most-installed of the three at 875M/month. It is NOT abandoned. The argument is that you should not add it for arithmetic at all, which is a narrower and more useful claim than 'it is deprecated'."
+  },
   "do_not_use_when": [
     "Adding a dependency for now()/timedelta()/isoformat() arithmetic — see current_answer.",
     "Parsing human-entered dates with the stdlib alone — it is a documented anti-pattern."
@@ -783,6 +835,16 @@ the terms from an authoritative file.
 That is the whole argument for §3.3 in one entry: a licence filter that cannot
 say "unknown" is a licence filter that lies.
 
+**On the classification (`still_reasonable: false`, so `superseded` is
+required):** `python-dateutil` is not deprecated and is still the most-installed
+of the three. What is false is the *reason to add it for arithmetic* — the
+stdlib does that job. This is the fourth case in §3.2.1's table, and it is the
+reason `entry_kind: stdlib` exists: a schema that could only record *which
+package is better* would have had to describe this entry as "python-dateutil is
+superseded by the standard library", which is a claim about a maintained
+package that a reader would rightly distrust. `still_reasonable` is scoped to
+**this decision**, not to the package.
+
 ### 8.3 Worked example 3 — nuget, where the licence is in the archive
 
 *Query:* `hpipe catalog match --need "json serialization dotnet service" --ecosystem nuget`
@@ -791,6 +853,7 @@ Returns `dotnet-json`:
 
 ```json
 {
+  "schema_version": 1,
   "slug": "dotnet-json",
   "ecosystem": "nuget",
   "entry_kind": "package",
@@ -801,7 +864,8 @@ Returns `dotnet-json`:
     "name": "Newtonsoft.Json",
     "version_floor": "12.0.0",
     "why": "The default answer in .NET tutorials and model output for over a decade; 9.30G total downloads measured 2026-09-25.",
-    "still_reasonable": true
+    "still_reasonable": true,
+    "do_not_use_when": ["New net6.0+ code with plain POCOs — System.Text.Json is in the box, so Newtonsoft means taking a dependency for the slower path."]
   },
   "current_answer": {
     "name": "System.Text.Json",
@@ -960,6 +1024,9 @@ asking a question.** Specifically, without asking:
 8. What goes stale when, and what does stale look like to a consumer? (§5.)
 9. What is the catalog forbidden from duplicating? (§6.2 popularity, §6.3
    advisories — with the reason each time.)
+10. When is `superseded` required, and what must it not claim? (§3.2.1 — the
+   `still_reasonable` rule, and the ban on a deprecation claim that
+   `upstream_deprecated: false` contradicts.)
 
 **Testing that bar, honestly:** this document is written to be read cold by a
 reader who has none of the sibling cards' context, so every sibling dependency
@@ -970,6 +1037,21 @@ another card is not implementable. The two genuine open questions that remain
 are both **recorded decisions with a recommendation**, not gaps: §6.4's `stdlib`
 route addition, and §1's "split the repo if the cadence changes". Neither stops
 an implementer.
+
+**What the self-check found, which is the real evidence for this section:** the
+rules in §3 were exercised against the three worked examples in §8 by a
+mechanical trace (extract every JSON entry from this document, check it against
+the §3 field tables and the §3/§5 invariants, then report). It failed on the
+first run with five problems, and the largest was a design bug, not a typo:
+the first draft made `superseded` mandatory whenever `median_answer.name !=
+current_answer.name`, which would have forced `dotnet-json` to assert that
+Newtonsoft.Json has been superseded — false, it is maintained, MIT, at 9.3G
+downloads. The rule is now governed by `median_answer.still_reasonable` (§3.2.1,
+four cases) and the trace is clean. The other four were incomplete examples
+(missing `schema_version`, `context`, `tags`, entry-level `do_not_use_when`).
+
+An implementer should treat that trace as the acceptance test for §3: any
+entry that satisfies the prose but fails the trace is a defect in one of them.
 
 **What this spec does NOT establish:** any working code, the 20 seeded entries,
 or the `--refresh` wiring. Those are the follow-up implementation card.
