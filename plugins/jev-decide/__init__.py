@@ -265,7 +265,7 @@ def _openrouter_transport(
     # stop waiting at the deadline, which needs the work off this thread.
     # The thread is a daemon, so a wedged socket can never hold up interpreter
     # shutdown; its socket is also left to time out on its own.
-    thread = threading.Thread(target=worker, name="jev-decide-transport", daemon=True)
+    thread = threading.Thread(target=worker, name="jev-transport", daemon=True)
     thread.start()
     if not finished.wait(timeout):
         raise TransportTimeout(_timeout_reason(timeout))
