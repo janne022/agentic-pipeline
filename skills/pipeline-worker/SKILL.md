@@ -70,6 +70,10 @@ acceptance item is ambiguous, comment the exact question and stop. If the reques
 change would alter a schema, public API, or contract outside the card boundary,
 report it for an orchestrator decision; do not quietly broaden the work.
 
+Decide here whether the change is one PR or a stack of layers, and settle it before
+typing: the Stack section below is the decision procedure, and it is much cheaper to
+apply before the files exist than to retrofit afterwards.
+
 ### 2. Test-first vertical slice
 
 Load `test-driven-development` and follow red → green → refactor:
@@ -195,6 +199,66 @@ Include the PR URL, check names/conclusions, local exit code, and changed paths 
 additional metadata when available. The triple is an auditable claim checked against
 the contract; it is not permission to bypass CI. A `local-only` task may use the
 same PR fields when it has a PR, but it has no repository CI contract.
+
+## Stack
+
+A large feature ships as an ordered chain of PRs, each one a layer a reviewer can
+read without reading the layers above it. The tool is `gh stack` (`gh extension
+install github/gh-stack`); load the `gh-stack` skill for the full command surface.
+
+**Create the stack BEFORE writing the files.** Split a finished 2000-line diff
+afterwards and the layers are fiction; the reviewer is back to one big diff and
+every layer re-conflicts. Retrofitted stacks cost more review than they save.
+
+```text
+gh stack init <bottom-branch>     # create the stack, check out its branch
+gh stack add <next-layer>         # one concern per layer, bottom to top
+gh stack submit --auto            # push every branch, open one PR per layer
+gh stack view --json              # confirm the chain
+```
+
+The rules that decide the layers:
+
+- **One concern per layer.** A layer mixing two concerns is two layers. A layer
+  that is trivially small dilutes review — fold it into its neighbour.
+- **Bottom = infrastructure, contracts, schema. Top = UI and consumers.** The
+  order is a read order: a reviewer must be able to read a layer without reading
+  anything above it.
+- **Separate stacks for genuinely parallel work.** Stacks are strictly linear —
+  one parent, at most one child. Two stacks never rebase on each other, so
+  parallel work belongs in parallel stacks, never forced into one chain.
+- **Every layer is its own kanban card**, with its own acceptance criteria, its
+  own `parents` edge and its own review. A stack is how a decomposition reaches
+  GitHub; it is never a substitute for decomposing.
+- **Merge with `gh stack merge <n> --yes`, never `gh pr merge`.** `gh pr merge`
+  cannot merge a stack. The bottom-up order is the point: a stack merged from the
+  bottom never accumulates a mid-stack conflict on a large diff. Merging is the
+  planner's call, not the implementer's.
+
+### When not to stack
+
+Stay **one PR** unless both are true: the change spans **≥3 distinct concerns**
+(concern = a behavior or a contract, not a file), and **at least one concern is
+usable on its own** — a reviewer could approve that layer without the others
+present. A cohesive fix, a single bug, one schema with its consumers in one
+coherent change, or anything under three concerns stays one PR: never split a
+change a reviewer can hold in one sitting, and never open a stack for a single
+layer. A stack that is not linearly dependent on itself is not a stack; use
+separate branches and separate PRs instead.
+
+### Two corrections to the `gh-stack` skill, measured in this repo
+
+Both were found by running the tool, and both contradict the `gh-stack` skill's
+own text, so trust these over it:
+
+- `gh stack init` takes **no `--remote` flag** (`unknown flag: --remote`). It reads
+  the `remote.pushDefault` config and nothing else, so set
+  `git config remote.pushDefault origin` once per clone. Every other
+  network-touching command (`push`, `submit`, `sync`, `rebase`, `link`) does take
+  `--remote`.
+- `gh stack add <name>` **with an explicit name is non-interactive** and prints
+  `Created and checked out branch`. Only bare `gh stack add` prompts for a name and
+  fails when piped.
 
 ## Pitfalls
 
