@@ -50,7 +50,14 @@ def feature_repo(tmp_path):
 
     _git(repo, "checkout", "-q", "-b", "feature")
     (repo / "src").mkdir()
-    (repo / "src" / "x.py").write_text("# TODO finish this\n")
+    # The violation this fixture exists to detect, planted in the FIRST feature
+    # commit: a HEAD~1 scan never sees it, a base...HEAD scan does. An
+    # `empty-body` stub, not a TODO — the TODO rule carries an allow-pragma
+    # (`g0:allow:TODO <ref>`, verified to genuinely suppress), and a fixture
+    # whose violation is exempted cannot prove the ladder scanned anything.
+    (repo / "src" / "x.py").write_text(
+        "def handler():\n    pass\n"
+    )
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "c1 violation")
     for i in (2, 3):
@@ -91,7 +98,7 @@ class TestBaseResolutionScansFullDiff:
         out = capsys.readouterr().out
 
         assert code == 1, "the g0 violation is in the first feature commit"
-        assert "GATE:g0:todo-token" in out
+        assert "GATE:g0:empty-body" in out
         receipt = _receipt(feature_repo)
         # The full diff names the file added in commit 1. Asserted on the
         # receipt's file list, not the command string: the command names the
@@ -293,7 +300,7 @@ class TestSingleCommitBranch:
         _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main")
         _git(repo, "checkout", "-q", "-b", "solo")
         (repo / "src").mkdir()
-        (repo / "src" / "y.py").write_text("# TODO later\n")
+        (repo / "src" / "y.py").write_text("def handler():\n    pass\n")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "the only commit")
 
@@ -301,7 +308,7 @@ class TestSingleCommitBranch:
         out = capsys.readouterr().out
 
         assert code == 1
-        assert "GATE:g0:todo-token" in out
+        assert "GATE:g0:empty-body" in out
         receipt = _receipt(repo)
         assert _base_commit(repo, receipt) == _git(
             repo, "rev-parse", "refs/remotes/origin/main^{commit}"
@@ -493,8 +500,9 @@ class TestDiffSource:
         patch.write_text(
             "diff --git a/src/z.py b/src/z.py\n"
             "--- a/src/z.py\n+++ b/src/z.py\n"
-            "@@ -0,0 +1 @@\n"
-            "+# TODO from a file\n"
+            "@@ -0,0 +2 @@\n"
+            "+def handler():\n"
+            "+    pass\n"
         )
         code = main([
             "check", "--repo", str(feature_repo),
@@ -502,7 +510,7 @@ class TestDiffSource:
         ])
         out = capsys.readouterr().out
         assert code == 1
-        assert "GATE:g0:todo-token" in out
+        assert "GATE:g0:empty-body" in out
         receipt = _receipt(feature_repo)
         assert receipt["source"] == "file"
         assert receipt["declared"] == str(patch)
