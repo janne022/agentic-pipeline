@@ -228,6 +228,18 @@ confirm, an unlabelled icon button, or a list view that predates the diff is
 invisible to it. A V0 miss is silent — never read a green V0 as proof the
 repository is clean, and confirm R3/R4/R6 at V1 against the served DOM.
 
+**What each V0 rule actually decides.** They are text patterns, so each one
+states the boundary it refuses to cross, and a boundary is a miss, not a pass:
+`ui-field-count` counts the controls strictly inside one `<form>`/`role="dialog"`
+region, so controls on the same line after `</form>` belong to what follows;
+`ui-icon-button-no-label` recognises only `svg`/`*Icon` children, so a
+`<Trash2 />` button is a miss; `ui-list-no-empty-state` fires only on a `.map()`
+whose JSX is on the same line or the lines its expression spans, and stays quiet
+for a collection that cannot be empty (`Array.from({length: n})`, a module
+CONSTANT, a render already wrapped in `{x ? … : null}`) and for a file that
+already carries a length guard, an `Empty*`/`No*` component, or a similar
+translation key. A `.filter(…)` result still fires — that is the R6 dead end.
+
 **CI-blocking in v1.** When `frontend.journeys_dir` exists, its pre-check runs
 inside the declared `e2e` job: a `*.feature` stem with no `@journey:<stem>` tag
 in the e2e sources FAILs the gate. R1/R2/R3/R5-R7 are asserted there at V1-V3.

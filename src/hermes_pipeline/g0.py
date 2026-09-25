@@ -178,11 +178,34 @@ _ICON_CHILD_RE = re.compile(
 _TAGS_ONLY_RE = re.compile(r"<[^<>]*>")
 _LIST_MAP_RE = re.compile(r"\.map\s*\(")
 _JSX_TAG_RE = re.compile(r"<[A-Za-z]")
-_LIST_NAME_RE = re.compile(
-    r"^\s*(?:export\s+)?(?:default\s+)?(?:function|const|let|class)\s+([A-Z]\w*List)\b"
+_LIST_RECEIVER_RE = re.compile(r"([\w.]+)\.map\s*\(")
+# `{counters ? (<dl>…</dl>) : null}` is the standard React empty-state idiom:
+# the render exists and the empty case already has a path. Only the ENCLOSING
+# shape counts — an opener on its own line and a `: null` closer below it. A
+# complete one-line ternary such as `{on ? go() : null}` is an expression
+# inside the render, not a guard around it, and must not silence the rule.
+_TERNARY_OPENER_RE = re.compile(r"\{\s*[\w.]+\s*(?:\?\?\s*[\w.]+\s*)?\?\s*\(?\s*$")
+_TERNARY_CLOSER_RE = re.compile(r":\s*(?:null|undefined|false|<>|''|\"\")\s*\}?\s*$")
+_TERNARY_LOOKBACK = 4
+_TERNARY_LOOKAHEAD = 20
+# Receivers that cannot be empty: a synthetic `Array.from({ length: N })` and a
+# module-level CONSTANT. Neither is a collection a person can find empty, so R6
+# ("a blank area where a list should be") does not apply to them.
+_SYNTHETIC_RECEIVER_RE = re.compile(
+    r"Array\s*\.\s*from\s*\(|Object\s*\.\s*(?:keys|values|entries)\s*\(|"
+    r"_\w+\s*\.\s*map\s*\("
 )
-_LIST_RETURN_RE = re.compile(
-    r"return\s*<\s*(?:ul|ol|li|dl|table|tr|section|nav|div|menu|select)\b"
+_CONST_RECEIVER_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# A local bound to a fixed array cannot be empty either. Only the provable
+# assignments qualify — a synthetic array, an object-key list, or a non-empty
+# array literal. `const rows = items.filter(…)` is deliberately NOT one of them:
+# a filter can return nothing, which is exactly the dead end R6 describes.
+_FIXED_ARRAY_ASSIGN_RE = re.compile(
+    r"\b(?:const|let|var)\s+(\w+)\s*(?::[^=]+)?=\s*"
+    r"(?:Array\s*\.\s*from\s*\(|Object\s*\.\s*(?:keys|values|entries)\s*\()"
+)
+_NON_EMPTY_LITERAL_RE = re.compile(
+    r"\b(?:const|let|var)\s+(\w+)\s*(?::[^=]+)?=\s*\[[^\]\s][^\]]*\]"
 )
 _EMPTY_GUARD_RE = re.compile(
     r"\.(?:length|size)\b|isEmpty|\bEmpty[A-Z]|\bEmpty\b|NoResults|NoItems|NoData"
@@ -251,7 +274,14 @@ def _scan_ui_field_count(f: DiffFile, result: G0Result) -> None:
 
     Regions are `<form>`, `role="dialog"`, and Dialog/Modal/Sheet/Drawer
     components. Controls are counted on ADDED lines only, per the diff-only
-    evidence limit stated above.
+    evidence limit stated above, and only where they sit *inside* the region:
+    a control sharing a line with `</form>` but positioned after it belongs to
+    whatever follows, so the opening and closing tags bound the count.
+
+    Each added line is walked as a sequence of events — open tag, close tag —
+    so a one-line `<form>…</form><input />` is counted the way it reads. The
+    count of a region that never closes inside the diff is whatever accumulated
+    when the stack is unwound.
     """
     stack: list[_UiRegion] = []
 
@@ -276,30 +306,48 @@ def _scan_ui_field_count(f: DiffFile, result: G0Result) -> None:
         )
 
     for line_no, text in f.added:
-        opened = _FORM_OPEN_RE.search(text)
-        closed = _JSX_CLOSE_RE.search(text)
-        controls = len(_CONTROL_RE.findall(text))
+        pos = 0
+        while pos < len(text):
+            opened = _FORM_OPEN_RE.search(text, pos)
+            closed = _JSX_CLOSE_RE.search(text, pos)
+            if opened is not None and (closed is None or opened.start() < closed.start()):
+                tag = opened.group(0)
+                if stack:
+                    # Controls before a nested region still belong to it.
+                    stack[-1].count += len(
+                        _CONTROL_RE.findall(text[pos : opened.start()])
+                    )
+                stack.append(
+                    _UiRegion(
+                        line=line_no,
+                        text=text,
+                        count=0,
+                        closer=None if tag.lower().startswith("role") else _tag_name(opened),
+                        any_closer=tag.lower().startswith("role"),
+                    )
+                )
+                pos = opened.end()
+                continue
 
-        if opened and (closed is None or opened.start() < closed.start()):
-            tag = opened.group(0)
-            region = _UiRegion(
-                line=line_no,
-                text=text,
-                count=controls,
-                closer=None if tag.lower().startswith("role") else _tag_name(opened),
-                any_closer=tag.lower().startswith("role"),
-            )
-            stack.append(region)
-            if closed is not None:
-                emit(stack.pop())
-            continue
-
-        if stack:
-            stack[-1].count += controls
-        if closed is not None:
-            popped = _pop_region(stack, closed.group(1))
-            if popped is not None:
-                emit(popped)
+            if stack:
+                if closed is None:
+                    stack[-1].count += len(_CONTROL_RE.findall(text[pos:]))
+                else:
+                    popped = _pop_region(stack, closed.group(1))
+                    if popped is None:
+                        # Someone else's closer: the region is still open, so
+                        # the whole line counts.
+                        stack[-1].count += len(_CONTROL_RE.findall(text[pos:]))
+                    else:
+                        popped.count += len(
+                            _CONTROL_RE.findall(text[pos : closed.start()])
+                        )
+                        emit(popped)
+                        if stack:
+                            stack[-1].count += len(
+                                _CONTROL_RE.findall(text[closed.end() :])
+                            )
+            pos = len(text) if closed is None else closed.end()
 
     while stack:
         emit(stack.pop())
@@ -472,37 +520,112 @@ def _scan_ui_icon_buttons(f: DiffFile, result: G0Result) -> None:
         i = last + 1
 
 
+def _enclosing_ternary(f: DiffFile, i: int) -> bool:
+    """True when the `.map(` at added[i] sits inside a `{x ? … : null}` guard.
+
+    A guard around the render is the empty-state path. A ternary that opens and
+    closes on one line elsewhere in the render is not — only the opener above
+    and the empty branch below are counted, so an inline `{on ? go() : null}`
+    expression cannot be mistaken for an empty state.
+    """
+    opener = next(
+        (
+            offset
+            for offset, (_, t) in enumerate(f.added[max(0, i - _TERNARY_LOOKBACK) : i])
+            if _TERNARY_OPENER_RE.search(t)
+        ),
+        None,
+    )
+    if opener is None:
+        return False
+    for _, after in f.added[i + 1 : i + 1 + _TERNARY_LOOKAHEAD]:
+        if _TERNARY_CLOSER_RE.search(after):
+            return True
+    return False
+
+
+def _render_cannot_be_empty(f: DiffFile, i: int, line: str) -> bool:
+    """True when the receiver of the `.map(` on this line cannot be empty.
+
+    `Array.from({ length: 4 }).map(…)` renders a fixed number of placeholders, a
+    module-level CONSTANT array is not a collection a person searches, and a
+    render already wrapped in `{x ? … : null}` has its empty path. R6 is about
+    a blank area where a *person's* collection should be, so none of these is
+    the dead end it describes, and warning on them is a false positive.
+    """
+    if _SYNTHETIC_RECEIVER_RE.search(line):
+        return True
+    receiver = _LIST_RECEIVER_RE.search(line)
+    if receiver is not None and _CONST_RECEIVER_RE.match(receiver.group(1).split(".")[-1]):
+        return True
+    if receiver is not None and _fixed_binding(f, receiver.group(1).split(".")[-1]):
+        return True
+    return _enclosing_ternary(f, i)
+
+
+def _fixed_binding(f: DiffFile, name: str) -> bool:
+    """True when `name` is bound in this file to an array that cannot be empty."""
+    for _, text in f.added:
+        for pattern in (_FIXED_ARRAY_ASSIGN_RE, _NON_EMPTY_LITERAL_RE):
+            m = pattern.search(text)
+            if m is not None and m.group(1) == name:
+                return True
+    return False
+
+
+def _list_render_line(f: DiffFile) -> tuple[int, str] | None:
+    """The first added line that renders a collection, or None.
+
+    A collection render is a `.map(` whose rendered JSX reaches the same line or
+    a later one inside the element's braces — the common `items.map((x) => (` … `))}`
+    shape puts `<li>` on the following line. A `*List`-named component counts
+    only when it actually maps something: an animation wrapper that renders
+    `{children}` (`StaggerList`) is named like a list but renders no collection,
+    so it has no empty state to provide and stays silent.
+
+    Return (line number, line text) for the first such line.
+    """
+    lines = f.added
+    for i, (line_no, text) in enumerate(lines):
+        s = text.strip()
+        if s.startswith(("//", "/*", "*", "<!--")):
+            continue
+        mapped = _LIST_MAP_RE.search(text)
+        if mapped is None:
+            continue
+        if _JSX_TAG_RE.search(text):
+            if _render_cannot_be_empty(f, i, text):
+                continue
+            return line_no, text
+        # JSX on the lines that follow: keep walking, but only while the map's
+        # expression stays open (a `)` or `;` on the `.map(` line ends it).
+        rest = text[mapped.end() :]
+        for _, after in lines[i + 1 :]:
+            if _JSX_TAG_RE.search(after):
+                if _render_cannot_be_empty(f, i, text):
+                    break
+                return line_no, text
+            if re.search(r"[);]\s*$", rest) and not _JSX_TAG_RE.search(after):
+                break
+            rest = after
+    return None
+
+
 def _scan_ui_list_empty_state(f: DiffFile, result: G0Result) -> None:
     """R6: a changed file renders a list and has no empty-state handling.
 
-    A list render is a `.map(` that emits JSX on the same added line, or a
-    `*List` component whose added lines return a list container. Empty-state
-    handling is a length/size guard or an `Empty*`/`No*` component in the same
+    A list render is a `.map(` that emits JSX, on the same added line or inside
+    the lines its expression spans. Empty-state handling is a length/size guard,
+    an `Empty*`/`No*` component, or the `{x ? … : null}` idiom, in the same
     file's added lines. Absence of the guard in a diff is not proof of absence
     in the file, which is why this is advisory and deliberately quiet.
     """
     if not _is_jsx_file(f.path):
         return
-    list_line: int | None = None
-    list_text = ""
-    is_list = False
-    named_list = False
-    for line_no, text in f.added:
-        s = text.strip()
-        if s.startswith(("//", "/*", "*", "<!--")):
-            continue
-        if _LIST_NAME_RE.match(text):
-            named_list = True
-        if _LIST_MAP_RE.search(text) and _JSX_TAG_RE.search(text):
-            is_list = True
-            if list_line is None:
-                list_line, list_text = line_no, text
-        elif named_list and _LIST_RETURN_RE.search(text):
-            is_list = True
-            if list_line is None:
-                list_line, list_text = line_no, text
-    if not is_list or list_line is None:
+    found = _list_render_line(f)
+    if found is None:
         return
+    list_line, list_text = found
     # Comment text is not handling: `// g0:allow:ui-list-no-empty-state` would
     # otherwise satisfy this rule with the word "empty" in the pragma itself.
     if any(_EMPTY_GUARD_RE.search(_strip_comment(t)) for _, t in f.added):

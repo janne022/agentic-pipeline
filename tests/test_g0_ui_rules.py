@@ -71,6 +71,37 @@ class TestUiFieldCount:
         hits = findings(res, "ui-field-count")
         assert len(hits) == 1 and "9" in hits[0].evidence
 
+    def test_controls_after_the_closing_tag_are_not_counted(self):
+        """A region's controls are the ones strictly inside it.
+
+        Controls that share the closing line but sit after `</form>` belong to
+        whatever comes next; counting them both inflates the number in the
+        evidence and can push a compliant form over the threshold.
+        """
+        added = ["<form>"]
+        added += [f'<input name="f{i}" />' for i in range(7)]
+        added += ['</form><input name="a" /><input name="b" /><input name="c" />']
+        res = g0_scan(ui_diff(added), stacks=["node"])
+        assert not findings(res, "ui-field-count")
+
+    def test_one_line_open_and_close_counts_only_what_is_inside(self):
+        """`<form></form><input />` holds zero controls, not nine."""
+        added = ["<form></form>" + "<input />" * 9]
+        res = g0_scan(ui_diff(added), stacks=["node"])
+        assert not findings(res, "ui-field-count")
+
+    def test_controls_before_the_closing_tag_on_that_line_are_counted(self):
+        added = ["<form>"]
+        added += [f'<input name="f{i}" />' for i in range(7)]
+        added += ['<input name="a" /><input name="b" /></form>']
+        hits = findings(g0_scan(ui_diff(added), stacks=["node"]), "ui-field-count")
+        assert len(hits) == 1 and "9 input/select/textarea" in hits[0].evidence
+
+    def test_one_line_region_counts_the_controls_between_the_tags(self):
+        added = ["<form>" + "<input />" * 9 + "</form><input />"]
+        hits = findings(g0_scan(ui_diff(added), stacks=["node"]), "ui-field-count")
+        assert len(hits) == 1 and "9 input/select/textarea" in hits[0].evidence
+
     def test_pragma_with_reference_suppresses(self):
         added = nine_controls()
         added[0] += "  {/* g0:allow:ui-field-count t_2bd01f66 */}"
@@ -258,6 +289,159 @@ class TestUiIconButtonNoLabel:
 
 
 class TestUiListNoEmptyState:
+    def test_children_wrapper_named_list_is_silent(self):
+        """A `*List`-named component that renders {children} is not a list.
+
+        `StaggerList`-style animation wrappers are the real-world case: the
+        name matches `*List`, but nothing is mapped, so there is no collection
+        and no empty state to provide.
+        """
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function StaggerList({ children, className }: {"
+                    " children: ReactNode; className?: string }) {",
+                    "  return <div className={className}>{children}</div>",
+                    "}",
+                ],
+                path="web/src/components/animations.tsx",
+            ),
+            stacks=["node"],
+        )
+        assert not findings(res, "ui-list-no-empty-state")
+
+    def test_named_list_that_renders_children_over_a_container_is_silent(self):
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function StaggerList({ children }) {",
+                    "  return (",
+                    "    <ul>",
+                    "      {children}",
+                    "    </ul>",
+                    "  )",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert not findings(res, "ui-list-no-empty-state")
+
+    def test_multi_line_map_inside_a_named_list_warns(self):
+        """The JSX of a mapped list often sits on the line after `.map(`."""
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function RecipeList({ recipes }) {",
+                    "  return (",
+                    "    <ul>",
+                    "      {recipes.map((r) => (",
+                    "        <li key={r.id}>{r.title}</li>",
+                    "      ))}",
+                    "    </ul>",
+                    "  )",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        hits = findings(res, "ui-list-no-empty-state")
+        assert len(hits) == 1
+        assert hits[0].line == 4  # the `.map(` line, where the render starts
+
+    def test_synthetic_array_receiver_is_silent(self):
+        """`Array.from({ length: 4 }).map(…)` renders placeholders, not a list.
+
+        A skeleton row is never empty, so there is no dead end to warn about.
+        """
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function MetricsBar({ metrics }) {",
+                    "  return (",
+                    "    <div className=\"grid\">",
+                    "      {Array.from({ length: 4 }).map((_, i) => (",
+                    "        <Skeleton key={i} className=\"h-32\" />",
+                    "      ))}",
+                    "    </div>",
+                    "  )",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert not findings(res, "ui-list-no-empty-state")
+
+    def test_constant_receiver_is_silent(self):
+        res = g0_scan(
+            ui_diff(
+                [
+                    "const OPTIONS = [{ value: 'light' }, { value: 'dark' }];",
+                    "export function ThemeToggle() {",
+                    "  return (",
+                    "    <ToggleGroup>",
+                    "      {OPTIONS.map((o) => (",
+                    '        <ToggleGroupItem key={o.value} value={o.value}>',
+                    "          <Icon />",
+                    "        </ToggleGroupItem>",
+                    "      ))}",
+                    "    </ToggleGroup>",
+                    "  )",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert not findings(res, "ui-list-no-empty-state")
+
+    def test_ternary_null_empty_path_silences(self):
+        """`{counters ? (<dl>…</dl>) : null}` is the idiom the rule must honour."""
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function PipelineView({ counters }) {",
+                    "  return (",
+                    "    <section>",
+                    "      {counters ? (",
+                    "        <dl>",
+                    "          {counters.map((c) => (",
+                    "            <div key={c.label}>{c.value}</div>",
+                    "          ))}",
+                    "        </dl>",
+                    "      ) : null}",
+                    "    </section>",
+                    "  )",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert not findings(res, "ui-list-no-empty-state")
+
+    def test_filtered_collection_still_warns(self):
+        """A `.filter(…)` can return nothing — that IS the R6 dead end.
+
+        The "cannot be empty" exclusions must not swallow a real collection.
+        """
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function SearchResults({ items, term }) {",
+                    "  const rows = items.filter((i) => i.title.includes(term));",
+                    "  return (",
+                    "    <ul>",
+                    "      {rows.map((r) => (",
+                    "        <li key={r.id}>{r.title}</li>",
+                    "      ))}",
+                    "    </ul>",
+                    "  )",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert findings(res, "ui-list-no-empty-state")
+
     def test_mapped_list_without_empty_state_warns(self):
         res = g0_scan(
             ui_diff(
