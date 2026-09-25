@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -32,7 +33,7 @@ _BUDGET_STATE_KEY = "budget"
 # by accident. Each is allowlisted inline with a task reference, which is the
 # escape hatch the gate documents for a false positive (see secrets.py).
 DAILY_BUDGET_ENV = "JEV_DECIDE_DAILY_INPUT_TOKEN_BUDGET"  # g0:allow:secrets t_0c9f247c
-SOURCE_JEV = "jev"  # g0:allow:secrets t_0c9f247c
+SOURCE_JEV = "jev"
 SOURCE_FILE_CENSUS = "deterministic-file-extension-census"  # g0:allow:secrets t_0c9f247c
 SOURCE_CHECKLIST_ESCALATION = "deterministic-checklist-escalation"  # g0:allow:secrets t_0c9f247c
 _BACKEND_SUFFIXES = frozenset({".py", ".pyi", ".cs", ".go", ".rs", ".java", ".kt", ".rb", ".php"})
@@ -161,6 +162,66 @@ def normalize_response(
     }
 
 
+def _timeout_reason(timeout: float) -> str:
+    return f"decision transport exceeded {timeout:.1f}s"
+
+
+def _response_socket(response: Any) -> Any:
+    """Best-effort reach for the socket behind an urlopen response.
+
+    urllib returns an ``HTTPResponse`` whose buffered reader wraps a
+    ``SocketIO``; the socket is what ``settimeout`` must be applied to. If the
+    chain ever changes shape we return ``None`` and the caller still bounds
+    every read with the initial urlopen timeout.
+    """
+    buffered = getattr(response, "fp", None)
+    raw = getattr(buffered, "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is None:
+        sock = getattr(raw, "_fp", None)
+    return sock
+
+
+def _read_body(response: Any, deadline: float, timeout: float) -> bytes:
+    """Read the whole body under a real wall-clock deadline.
+
+    ``urlopen(timeout=...)`` is a per-socket-operation timeout: a server that
+    sends one byte just under that gap resets the clock on every read, so the
+    call can stay alive indefinitely. Two things make the bound real here:
+    ``read1`` performs a single raw read per call (``read`` loops until EOF),
+    and the socket timeout is re-armed to the *remaining* budget before each
+    one, so the sum of all reads can never exceed the deadline.
+
+    A known Content-Length lets us stop at the exact end of the body, which
+    matters because http.client closes the socket once the body is complete:
+    a further ``settimeout`` on it would fail with EBADF.
+    """
+    sock = _response_socket(response)
+    read1 = getattr(response, "read1", None) or response.read
+    expected = getattr(response, "length", None)
+    if not isinstance(expected, int) or expected < 0:
+        expected = None
+    chunks = bytearray()
+    while expected is None or len(chunks) < expected:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TransportTimeout(_timeout_reason(timeout))
+        if sock is not None:
+            try:
+                sock.settimeout(remaining)
+            except OSError:
+                # The socket went away; the read below cannot block on it.
+                sock = None
+        try:
+            chunk = read1(64)
+        except (socket.timeout, TimeoutError) as exc:
+            raise TransportTimeout(_timeout_reason(timeout)) from exc
+        if not chunk:
+            return bytes(chunks)
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
 def _openrouter_transport(
     payload: Mapping[str, Any],
     headers: Mapping[str, str],
@@ -177,9 +238,12 @@ def _openrouter_transport(
         },
         method="POST",
     )
+    # The deadline covers connect, TLS and body, so the advertised 2s bound is
+    # the true worst case for one call and not just one read within it.
+    deadline = time.monotonic() + timeout
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            decoded = json.loads(response.read().decode("utf-8"))
+            raw_body = _read_body(response, deadline, timeout)
     except urllib.error.HTTPError as exc:
         try:
             detail = exc.read().decode("utf-8", errors="replace")[:200]
@@ -190,11 +254,13 @@ def _openrouter_transport(
     except (urllib.error.URLError, TimeoutError) as exc:
         reason = getattr(exc, "reason", exc)
         if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
-            raise TransportTimeout(
-                f"decision transport exceeded {timeout:.1f}s"
-            ) from exc
+            raise TransportTimeout(_timeout_reason(timeout)) from exc
         raise TransportError(f"decision endpoint is unreachable: {reason}") from exc
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise TransportError(f"invalid decision transport response: {exc}") from exc
+    try:
+        decoded = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
         raise TransportError(f"invalid decision transport response: {exc}") from exc
     if not isinstance(decoded, Mapping):
         raise TransportError("invalid decision transport response: root is not an object")
@@ -236,18 +302,27 @@ def _daily_token_budget() -> int:
 
 
 def _record_budget(state: Any, now: float, usage: Mapping[str, Any]) -> None:
-    if state is None:
-        return
-    budget = _budget(state, now)
-    budget["input_tokens"] = int(budget["input_tokens"]) + int(usage["input_tokens"])
-    budget["calls"] = int(budget["calls"]) + 1
-    state.set(_BUDGET_STATE_KEY, budget)
     logger.info(
         "jev-decide usage model=jev-decide input_tokens=%s output_tokens=%s cost=%s",
         usage["input_tokens"],
         usage["output_tokens"],
         usage["cost"],
     )
+    if state is None:
+        return
+    budget = _budget(state, now)
+    budget["input_tokens"] = int(budget["input_tokens"]) + int(usage["input_tokens"])
+    budget["calls"] = int(budget["calls"]) + 1
+    try:
+        state.set(_BUDGET_STATE_KEY, budget)
+    except Exception:
+        # A corrupt or unwritable state file must not turn a good decision into
+        # a hard tool error: the caller would lose its fallback marker and the
+        # deterministic path. Lose the accounting, keep the decision.
+        logger.warning(
+            "jev-decide budget not recorded; continuing without usage accounting",
+            exc_info=True,
+        )
 
 
 def _handle(
