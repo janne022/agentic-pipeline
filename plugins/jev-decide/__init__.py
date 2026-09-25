@@ -76,6 +76,12 @@ def _utc_date(now: float) -> str:
 
 def _normalise_options(kind: str, raw: Any) -> list[str] | None:
     if raw is None:
+        if kind == "choice":
+            # `options` is not in the schema's required list, so a `choice`
+            # call without it is legal input the model may actually send. It
+            # has to come back as a ValueError so the handler returns a
+            # fallback marker and the caller keeps its deterministic path.
+            raise ValueError("choice requires at least two options")
         return None
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
         raise ValueError("options must be an array of non-empty strings")
@@ -98,8 +104,7 @@ def _question_instructions(kind: str, question: str, options: list[str] | None) 
     if kind == "yesno":
         return f"{question} Return 1 for yes and 0 for no."
     if kind == "choice":
-        assert options is not None
-        names = ", ".join(options)
+        names = ", ".join(_require_options(options))
         return (
             f"{question} Map the support for the ordered options {names} onto 0..1; "
             "pick the strongest option by splitting the range into equal intervals."
@@ -108,6 +113,20 @@ def _question_instructions(kind: str, question: str, options: list[str] | None) 
         f"{question} Return the support for the score on a 0..1 scale, where 0 is "
         "the lowest score and 1 is the highest score."
     )
+
+
+def _require_options(options: list[str] | None) -> list[str]:
+    """Guard for the two choice paths that cannot build an option mapping.
+
+    An ``assert`` would be the obvious choice, but asserts vanish under
+    ``python -O`` and the bare ``None`` case raises ``AssertionError``, which
+    the handler's ``except ValueError`` does not catch: the call would escape
+    into the tool dispatcher as a hard error and the caller would never see a
+    fallback marker. A plain ValueError is caught on every path.
+    """
+    if not options:
+        raise ValueError("choice requires at least two options")
+    return options
 
 
 def _extract_noul(response: Any) -> float:
@@ -155,9 +174,8 @@ def normalize_response(
     if kind == "yesno":
         decision: bool | str | float = raw_noul >= 0.5
     elif kind == "choice":
-        assert options is not None
-        index = min(len(options) - 1, int(raw_noul * len(options)))
-        decision = options[index]
+        choices = _require_options(options)
+        decision = choices[min(len(choices) - 1, int(raw_noul * len(choices)))]
     elif kind == "score":
         decision = raw_noul
     else:
@@ -359,17 +377,52 @@ def _budget_fallback(budget: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _record_budget(state: Any, now: float, usage: Mapping[str, Any]) -> None:
-    logger.info(
-        "jev-decide usage model=jev-decide input_tokens=%s output_tokens=%s cost=%s",
-        usage["input_tokens"],
-        usage["output_tokens"],
-        usage["cost"],
-    )
+def _reported_usage(response: Any) -> dict[str, int | float] | None:
+    """Best-effort `usage` read for a response we are about to reject.
+
+    Never raises: the call it serves is already on its way to a fallback, and
+    a second exception from the accounting path would escape into the tool
+    dispatcher and cost the caller its fallback marker. Returns None when the
+    upstream reported nothing usable, which still costs one call.
+    """
+    try:
+        return _usage(response)
+    except DecisionResponseError:
+        return None
+
+
+def _record_budget(
+    state: Any,
+    now: float,
+    usage: Mapping[str, Any] | None = None,
+) -> None:
+    """Log the call and advance the R-O5 daily counters.
+
+    Called for EVERY transport attempt, not only for a usable answer. A call
+    that times out or errors is still billed upstream, and a response whose
+    answer is rejected still carries a real `usage` block; if those attempts
+    advanced neither counter the daily cap could never fire, which leaves
+    unbounded retries against a sick endpoint as the one case it must stop.
+    ``usage=None`` means "attempted, nothing reported", which still costs one
+    call.
+    """
+    if usage is None:
+        logger.info(
+            "jev-decide usage model=jev-decide input_tokens=0 output_tokens=0 cost=0 "
+            "(no usable usage reported)"
+        )
+    else:
+        logger.info(
+            "jev-decide usage model=jev-decide input_tokens=%s output_tokens=%s cost=%s",
+            usage["input_tokens"],
+            usage["output_tokens"],
+            usage["cost"],
+        )
     if state is None:
         return
     budget = _budget(state, now)
-    budget["input_tokens"] = int(budget["input_tokens"]) + int(usage["input_tokens"])
+    reported = usage or {}
+    budget["input_tokens"] = int(budget["input_tokens"]) + int(reported.get("input_tokens", 0))
     budget["calls"] = int(budget["calls"]) + 1
     try:
         state.set(_BUDGET_STATE_KEY, budget)
@@ -419,6 +472,11 @@ def _handle(
         "state": state,
         "questions": {"decision": {"type": "noul", "instructions": instructions}},
     }
+    # The budget is charged for the ATTEMPT, so a timeout, an HTTP error or a
+    # rejected answer still advances the R-O5 counters. Reading `usage` off a
+    # response we are about to reject is deliberate: the upstream billed for
+    # those tokens, and dropping them would understate the day's spend.
+    response: Mapping[str, Any] | None = None
     try:
         response = _transport(
             payload,
@@ -430,12 +488,16 @@ def _handle(
         )
         normalized = normalize_response(kind, options, response)
     except TransportTimeout as exc:
+        _record_budget(_state, now)
         return _json_result(_fallback(str(exc)))
     except TransportError as exc:
+        _record_budget(_state, now)
         return _json_result(_fallback(str(exc)))
     except (DecisionResponseError, ValueError) as exc:
+        _record_budget(_state, now, _reported_usage(response))
         return _json_result(_fallback(f"invalid decision response: {exc}"))
     except Exception:
+        _record_budget(_state, now, _reported_usage(response))
         logger.exception("jev-decide unexpected transport failure")
         return _json_result(_fallback("unexpected decision transport failure"))
 
