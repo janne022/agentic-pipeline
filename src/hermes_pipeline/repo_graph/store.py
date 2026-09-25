@@ -1,0 +1,412 @@
+"""DuckDB-backed local graph store with stdlib fallback."""
+
+from __future__ import annotations
+
+import importlib
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+
+from .extract import ExtractedGraph
+from .ir import FileFacts, GraphEdge, GraphNode
+
+DUCK = "duckdb"
+SQLITE = "sqlite"
+
+
+class GraphStore:
+    def __init__(self, path: Path, connection: Any, backend: str, mode: str) -> None:
+        self.path = Path(path)
+        self.connection = connection
+        self.backend = backend
+        self.mode = mode
+
+    @classmethod
+    def open(cls, path: Path, *, mode: str = "read") -> "GraphStore":
+        path = Path(path)
+        if mode == "read":
+            if not path.exists():
+                raise FileNotFoundError(path)
+            if duckdb_available():
+                import duckdb
+
+                return cls(path, duckdb.connect(str(path), read_only=True), DUCK, mode)
+            return cls(path, sqlite3.connect(path), SQLITE, mode)
+        if duckdb_available():
+            import duckdb
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return cls(path, duckdb.connect(str(path)), DUCK, mode)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return cls(path, sqlite3.connect(path), SQLITE, mode)
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def replace_extracted(self, extracted: ExtractedGraph):
+        from .service import BuildReport
+
+        self._create_schema()
+        prior = self._load_file_rows()
+        if extracted.full_rebuild:
+            self.connection.execute("DELETE FROM nodes")
+            self.connection.execute("DELETE FROM edges")
+            self.connection.execute("DELETE FROM files")
+            prior = {}
+        elif not extracted.files:
+            # No changed files means a clean incremental refresh: keep the
+            # existing graph intact and only advance snapshot metadata.
+            self._write_snapshot(extracted, prior)
+            return self._report(extracted, snapshot_only=True)
+        for path in extracted.removed_files:
+            self._delete_file(path)
+        self._upsert_file_rows(extracted)
+        self._write_snapshot(extracted, prior)
+        return self._report(extracted)
+
+    def _write_snapshot(
+        self,
+        extracted: ExtractedGraph,
+        prior: dict[str, str] | None = None,
+    ) -> None:
+        snapshot_id = f"{extracted.service}:{extracted.git_sha}"
+        self.connection.execute("DELETE FROM snapshots")
+        self.connection.execute(
+            "INSERT INTO snapshots VALUES (?, ?, ?)",
+            (snapshot_id, extracted.git_sha, extracted.mode),
+        )
+        self.connection.commit()
+        self._save_state(extracted, snapshot_id, prior or {})
+
+    def _report(
+        self,
+        extracted: ExtractedGraph,
+        *,
+        snapshot_only: bool = False,
+    ):
+        from .service import BuildReport
+
+        return BuildReport(
+            repo=extracted.repo,
+            store_path=self.path,
+            backend=self.backend,
+            mode=extracted.mode,
+            snapshot_id=f"{extracted.service}:{extracted.git_sha}",
+            files_indexed=0 if snapshot_only else len(extracted.files),
+            nodes_indexed=0 if snapshot_only else len(extracted.nodes),
+            edges_indexed=0 if snapshot_only else len(extracted.edges),
+            files_changed=() if snapshot_only else tuple(sorted(extracted.files)),
+            files_removed=() if snapshot_only else extracted.removed_files,
+        )
+
+    def _create_schema(self) -> None:
+        ddl = """
+            CREATE TABLE IF NOT EXISTS snapshots (
+                id VARCHAR PRIMARY KEY,
+                git_sha VARCHAR,
+                mode VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS files (
+                path VARCHAR PRIMARY KEY,
+                lang VARCHAR,
+                facts_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS nodes (
+                id VARCHAR PRIMARY KEY,
+                name VARCHAR,
+                type VARCHAR,
+                service VARCHAR,
+                lang VARCHAR,
+                file VARCHAR,
+                span_start INTEGER,
+                span_end INTEGER,
+                props_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS edges (
+                src VARCHAR,
+                dst VARCHAR,
+                type VARCHAR,
+                resolved VARCHAR,
+                confidence DOUBLE,
+                pass_name VARCHAR,
+                span_start INTEGER,
+                span_end INTEGER,
+                props_json VARCHAR
+            );
+        """
+        if self.backend == SQLITE:
+            self.connection.executescript(ddl)
+        else:
+            for statement in ddl.split(";"):
+                if statement.strip():
+                    self.connection.execute(statement)
+
+    def _has_rows(self) -> bool:
+        return self.connection.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+
+    def _load_file_rows(self) -> dict[str, str]:
+        return {
+            row[0]: row[1]
+            for row in self.connection.execute("SELECT path, facts_json FROM files").fetchall()
+        }
+
+    def _delete_file(self, relative: str) -> None:
+        rows = self.connection.execute(
+            "SELECT facts_json FROM files WHERE path = ?", [relative]
+        ).fetchall()
+        for (raw,) in rows:
+            facts = json.loads(raw)
+            for node in facts.get("nodes", []):
+                self.connection.execute("DELETE FROM nodes WHERE id = ?", [node["id"]])
+                self.connection.execute(
+                    "DELETE FROM edges WHERE src = ? OR dst = ?", [node["id"], node["id"]]
+                )
+            file_id = facts.get("file_id")
+            if file_id:
+                self.connection.execute(
+                    "DELETE FROM edges WHERE src = ? OR dst = ?", [file_id, file_id]
+                )
+        self.connection.execute("DELETE FROM files WHERE path = ?", [relative])
+
+    def _upsert_file_rows(self, extracted: ExtractedGraph) -> None:
+        changed = set(extracted.files)
+        for relative in sorted(changed):
+            facts = extracted.files[relative]
+            for node in facts.nodes:
+                self.connection.execute("DELETE FROM edges WHERE src = ? OR dst = ?", [node.id, node.id])
+                self.connection.execute("DELETE FROM nodes WHERE id = ?", [node.id])
+            for edge in facts.edges:
+                self.connection.execute(
+                    "DELETE FROM edges WHERE src = ? AND type IN ('CALLS', 'DEPENDS_ON')",
+                    [edge.src],
+                )
+            self.connection.execute(
+                "DELETE FROM edges WHERE src = ? AND type = 'CONTAINS'",
+                [f"file:{extracted.service}/{relative}"],
+            )
+            self.connection.execute("DELETE FROM files WHERE path = ?", [relative])
+            for node in facts.nodes:
+                self.connection.execute(
+                    "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        node.id,
+                        node.name,
+                        node.type,
+                        node.service,
+                        node.lang,
+                        node.file,
+                        node.span[0] if node.span else None,
+                        node.span[1] if node.span else None,
+                        _json(node.props),
+                    ],
+                )
+            for edge in facts.edges:
+                self.connection.execute(
+                    "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        edge.src,
+                        edge.dst,
+                        edge.type,
+                        edge.resolved,
+                        edge.confidence,
+                        edge.pass_name,
+                        edge.span[0] if edge.span else None,
+                        edge.span[1] if edge.span else None,
+                        _json(edge.props),
+                    ],
+                )
+            file_id = f"file:{extracted.service}/{relative}"
+            if facts.lang != "text":
+                for node_id, node_type in (
+                    (file_id, "file"),
+                    (facts.file_id, "file"),
+                ):
+                    self.connection.execute(
+                        "DELETE FROM nodes WHERE id = ?", [node_id]
+                    )
+                    self.connection.execute(
+                        "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            node_id,
+                            relative if node_type == "file" else extracted.service,
+                            node_type,
+                            extracted.service,
+                            facts.lang,
+                            relative,
+                            None,
+                            None,
+                            _json(facts.props),
+                        ],
+                    )
+                for src, dst in (
+                    (f"{facts.lang}:{extracted.service}", facts.file_id),
+                    (f"{facts.lang}:{extracted.service}", file_id),
+                    (file_id, facts.file_id),
+                ):
+                    self.connection.execute(
+                        "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [src, dst, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
+                    )
+                for node in facts.nodes:
+                    self.connection.execute(
+                        "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [file_id, node.id, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
+                    )
+            self.connection.execute(
+                "INSERT INTO files VALUES (?, ?, ?)",
+                [relative, facts.lang, _json(_facts_dict(facts))],
+            )
+
+    def query(self, kind: str, value: str) -> list[dict[str, Any]]:
+        if kind == "definition":
+            return self._query_nodes(
+                "SELECT * FROM nodes WHERE name = ? AND type IN ('function', 'class') ORDER BY id",
+                [value],
+            )
+        if kind == "references":
+            return self._query_edges(
+                "SELECT * FROM edges WHERE (src = ? OR dst = ?) AND type IN ('CALLS', 'DEPENDS_ON') ORDER BY src, dst, pass_name",
+                [value, value],
+            )
+        if kind == "imports":
+            return self._query_edges(
+                "SELECT * FROM edges WHERE src = ? AND type = 'DEPENDS_ON' ORDER BY dst",
+                [value],
+            )
+        if kind == "neighbors":
+            return self._query_edges(
+                "SELECT * FROM edges WHERE src = ? OR dst = ? ORDER BY src, dst, type",
+                [value, value],
+            )
+        raise ValueError(f"unsupported graph query kind: {kind}")
+
+    def _query_nodes(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = self.connection.execute(sql, params).fetchall()
+        columns = [
+            "id", "name", "type", "service", "lang", "file", "span_start", "span_end", "props_json"
+        ]
+        return [_decode_node(dict(zip(columns, row))) for row in rows]
+
+    def _query_edges(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = self.connection.execute(sql, params).fetchall()
+        columns = [
+            "src", "dst", "type", "resolved", "confidence", "pass_name", "span_start", "span_end", "props_json"
+        ]
+        return [_decode_edge(dict(zip(columns, row))) for row in rows]
+
+    def _save_state(
+        self,
+        extracted: ExtractedGraph,
+        snapshot_id: str,
+        prior: dict[str, str] | None = None,
+    ) -> None:
+        state_path = self.path.with_suffix(".state.json")
+        merged: dict[str, Any] = {}
+        for path, raw in (prior or {}).items():
+            if path not in extracted.files and path not in extracted.removed_files:
+                merged[path] = json.loads(raw)
+        for path, facts in extracted.files.items():
+            merged[path] = _facts_dict(facts)
+        state_path.write_text(
+            json.dumps(
+                {
+                    "git_sha": extracted.git_sha,
+                    "snapshot_id": snapshot_id,
+                    "files": {path: merged[path] for path in sorted(merged)},
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
+
+def duckdb_available() -> bool:
+    try:
+        importlib.import_module("duckdb")
+        return True
+    except ImportError:
+        return False
+
+
+def load_state(store_path: Path) -> tuple[dict[str, FileFacts], str | None, str | None]:
+    state_path = Path(store_path).with_suffix(".state.json")
+    if not state_path.exists():
+        return {}, None, None
+    data = json.loads(state_path.read_text(encoding="utf-8"))
+    facts: dict[str, FileFacts] = {}
+    for path, raw in data.get("files", {}).items():
+        nodes = tuple(
+            GraphNode(
+                node["id"], node["name"], node["service"], node["lang"],
+                node["type"], node.get("file"), node.get("props", {}), node.get("span")
+            )
+            for node in raw.get("nodes", [])
+        )
+        edges = tuple(
+            GraphEdge(
+                edge["src"], edge["dst"], edge["type"], edge["resolved"],
+                edge["confidence"], edge["pass_name"], edge.get("span"), edge.get("props", {})
+            )
+            for edge in raw.get("edges", [])
+        )
+        facts[path] = FileFacts(
+            raw["lang"], raw["file_id"], nodes, edges,
+            raw.get("props", {}), raw.get("digest", "")
+        )
+    return facts, data.get("git_sha"), data.get("snapshot_id")
+
+
+def _facts_dict(facts: FileFacts) -> dict[str, Any]:
+    return {
+        "lang": facts.lang,
+        "file_id": facts.file_id,
+        "nodes": [
+            {
+                "id": node.id,
+                "name": node.name,
+                "service": node.service,
+                "lang": node.lang,
+                "type": node.type,
+                "file": node.file,
+                "props": node.props,
+                "span": node.span,
+            }
+            for node in facts.nodes
+        ],
+        "edges": [
+            {
+                "src": edge.src,
+                "dst": edge.dst,
+                "type": edge.type,
+                "resolved": edge.resolved,
+                "confidence": edge.confidence,
+                "pass_name": edge.pass_name,
+                "span": edge.span,
+                "props": edge.props,
+            }
+            for edge in facts.edges
+        ],
+        "props": facts.props,
+        "digest": facts.digest,
+    }
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def _decode_node(row: dict[str, Any]) -> dict[str, Any]:
+    row["props"] = json.loads(row.pop("props_json"))
+    start = row.pop("span_start")
+    end = row.pop("span_end")
+    row["span"] = [start, end] if start is not None and end is not None else None
+    return row
+
+
+def _decode_edge(row: dict[str, Any]) -> dict[str, Any]:
+    row["props"] = json.loads(row.pop("props_json"))
+    start = row.pop("span_start")
+    end = row.pop("span_end")
+    row["span"] = [start, end] if start is not None and end is not None else None
+    return row

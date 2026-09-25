@@ -29,6 +29,19 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
 
+    p_graph = sub.add_parser("graph", help="build or query the local repository graph")
+    graph_sub = p_graph.add_subparsers(dest="graph_command", required=True)
+    p_graph_build = graph_sub.add_parser("build", help="build or refresh the graph")
+    p_graph_build.add_argument("--repo", default=".", type=Path)
+    p_graph_build.add_argument("--full", action="store_true", help="rebuild every file")
+    p_graph_query = graph_sub.add_parser("query", help="query the latest snapshot")
+    p_graph_query.add_argument("--repo", default=".", type=Path)
+    p_graph_query.add_argument(
+        "kind",
+        choices=("definition", "references", "imports", "neighbors"),
+    )
+    p_graph_query.add_argument("value", nargs="?", default="")
+
     args = parser.parse_args(argv)
     repo: Path = args.repo.resolve()
 
@@ -36,7 +49,40 @@ def main(argv: list[str] | None = None) -> int:
         return _check(repo, args)
     if args.command == "ci-template":
         return _ci_template(repo)
-    return _init(repo)
+    if args.command == "init":
+        return _init(repo)
+    return _graph(repo, args)
+
+
+def _graph(repo: Path, args) -> int:
+    import json
+
+    from .repo_graph import GraphError, build_graph, graph_store_path, query_graph
+
+    store = graph_store_path(repo)
+    try:
+        if args.graph_command == "build":
+            report = build_graph(repo, incremental=not args.full)
+            print(json.dumps({
+                "backend": report.backend,
+                "mode": report.mode,
+                "snapshot": report.snapshot_id,
+                "store": str(report.store_path),
+                "files_indexed": report.files_indexed,
+                "nodes_indexed": report.nodes_indexed,
+                "edges_indexed": report.edges_indexed,
+                "files_changed": list(report.files_changed),
+                "files_removed": list(report.files_removed),
+            }, sort_keys=True))
+        else:
+            print(json.dumps(
+                query_graph(store, args.kind, args.value),
+                sort_keys=True,
+            ))
+    except (GraphError, FileNotFoundError, OSError, ValueError) as exc:
+        print(f"graph error: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _read_diff(repo: Path, diff_path: Path | None) -> str:
