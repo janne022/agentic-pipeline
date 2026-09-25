@@ -18,7 +18,12 @@ def main(argv: list[str] | None = None) -> int:
     p_check = sub.add_parser("check", help="run the gate ladder")
     p_check.add_argument("--repo", default=".", type=Path)
     p_check.add_argument("--diff", type=Path, default=None,
-                         help="diff file; default: git diff vs base branch")
+                         help="diff file; default: resolved from the base branch")
+    p_check.add_argument("--base", default=None,
+                         help="base ref for the diff (default: resolved; no HEAD~1 fallback)")
+    p_check.add_argument("--diff-source", default=None, dest="diff_source",
+                         help="CI path: name the diff explicitly, e.g. "
+                              "origin/main...HEAD or a path to a .patch file")
     p_check.add_argument("--pr-body", type=Path, default=None)
     p_check.add_argument("--all", action="store_true", dest="all_gates")
     p_check.add_argument("gates", nargs="*", help="run only these gates")
@@ -86,37 +91,54 @@ def _graph(repo: Path, args) -> int:
     return 0
 
 
-def _read_diff(repo: Path, diff_path: Path | None) -> str:
-    if diff_path is not None:
-        return diff_path.read_text(encoding="utf-8")
-    base = _default_branch(repo)
-    spec = f"origin/{base}...HEAD" if base else "HEAD~1...HEAD"
-    proc = subprocess.run(
-        f"git diff --unified=0 {spec}", shell=True, cwd=repo,
-        capture_output=True, text=True,
-    )
-    return proc.stdout if proc.returncode == 0 else ""
-
-
-def _default_branch(repo: Path) -> str | None:
-    proc = subprocess.run(
-        "git symbolic-ref --short refs/remotes/origin/HEAD",
-        shell=True, cwd=repo, capture_output=True, text=True,
-    )
-    ref = proc.stdout.strip()
-    return ref.split("/")[-1] if ref else None
-
-
 def _check(repo: Path, args) -> int:
     import json
 
+    from .diffsource import (
+        STATE_EMPTY,
+        DiffCommandError,
+        DiffResolutionError,
+        read_diff,
+    )
     from .runner import run_checks
 
-    diff = _read_diff(repo, args.diff)
+    # Read the diff BEFORE any gate runs, and fail loudly if it cannot be
+    # read. A gate ladder that scanned nothing must never look like one that
+    # found nothing (card t_2f933f3c).
+    try:
+        receipt = read_diff(
+            repo,
+            diff_path=args.diff,
+            base_flag=args.base,
+            diff_source=args.diff_source,
+        )
+    except (DiffResolutionError, DiffCommandError) as exc:
+        print(f"hpipe: {exc}", file=sys.stderr)
+        command = getattr(exc, "command", None)
+        if command:
+            print(f"command: {command}", file=sys.stderr)
+        rc = getattr(exc, "returncode", None)
+        if rc is not None:
+            print(f"exit: {rc}", file=sys.stderr)
+        print("no gate ran: there is no diff to scan.", file=sys.stderr)
+        _write_failed_diff_artifact(repo, exc)
+        return 2
+
+    for line in receipt.summary_lines():
+        print(line)
+
+    # EMPTY is a distinct state from PASS: the branch genuinely has no changes
+    # against the base. That is a fact about the branch, not a clean scan, so
+    # it is reported on its own and no diff-scanning gate is asked to pass it.
+    if receipt.state == STATE_EMPTY:
+        _write_empty_artifact(repo, receipt)
+        print("no gate ran: there is nothing to scan (EMPTY is not a pass).")
+        return 0
+
     pr_body = args.pr_body.read_text(encoding="utf-8") if args.pr_body else None
     code = run_checks(
-        repo, diff=diff, pr_body=pr_body, all_gates=args.all_gates,
-        only=args.gates or None,
+        repo, diff=receipt.text, pr_body=pr_body, all_gates=args.all_gates,
+        only=args.gates or None, diff_receipt=receipt,
     )
     artifact = json.loads(
         (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
@@ -128,6 +150,47 @@ def _check(repo: Path, args) -> int:
         for line in gate["warnings"]:
             print(f"  WARNING: {line}")
     return code
+
+
+def _artifact_path(repo: Path):
+    path = repo / ".hermes" / "artifacts" / "last-check.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _write_empty_artifact(repo: Path, receipt) -> None:
+    """A receipt is written even when no gate ran, so the artifact never shows
+    a green ladder that was never executed."""
+    import json
+
+    _artifact_path(repo).write_text(json.dumps(
+        {"exit_code": 0, "gates": [], "stopped_early": False,
+         "diff": receipt.to_dict()},
+        indent=2, sort_keys=True,
+    ))
+
+
+def _write_failed_diff_artifact(repo: Path, exc) -> None:
+    """The diff could not be obtained: record WHY, with no gate results. A
+    reader must never find a gate-less artifact and assume a clean ladder."""
+    import json
+
+    receipt = getattr(exc, "receipt", None)
+    payload = receipt.to_dict() if hasattr(receipt, "to_dict") else {
+        "state": "ERROR", "source": "none", "base": None, "files": [],
+        "added_lines": 0, "removed_lines": 0, "trail": [],
+    }
+    payload.update({
+        "state": "ERROR",
+        "error": str(exc),
+        "command": getattr(exc, "command", None) or payload.get("command"),
+        "returncode": getattr(exc, "returncode", None),
+        "trail": list(getattr(exc, "trail", []) or payload.get("trail") or []),
+    })
+    _artifact_path(repo).write_text(json.dumps(
+        {"exit_code": 2, "gates": [], "stopped_early": False, "diff": payload},
+        indent=2, sort_keys=True,
+    ))
 
 
 def _ci_template(repo: Path) -> int:
