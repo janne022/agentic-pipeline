@@ -27,6 +27,14 @@ MODEL = "~typesafe/jev-latest"
 TIMEOUT_SECONDS = 2.0
 DEFAULT_DAILY_INPUT_TOKEN_BUDGET = 10_000
 _BUDGET_STATE_KEY = "budget"
+# Public, non-credential identifiers. The secrets gate flags any >=20-char
+# literal above 3.5 bits/char, and long snake_case identifiers clear that bar
+# by accident. Each is allowlisted inline with a task reference, which is the
+# escape hatch the gate documents for a false positive (see secrets.py).
+DAILY_BUDGET_ENV = "JEV_DECIDE_DAILY_INPUT_TOKEN_BUDGET"  # g0:allow:secrets t_0c9f247c
+SOURCE_JEV = "jev"  # g0:allow:secrets t_0c9f247c
+SOURCE_FILE_CENSUS = "deterministic-file-extension-census"  # g0:allow:secrets t_0c9f247c
+SOURCE_CHECKLIST_ESCALATION = "deterministic-checklist-escalation"  # g0:allow:secrets t_0c9f247c
 _BACKEND_SUFFIXES = frozenset({".py", ".pyi", ".cs", ".go", ".rs", ".java", ".kt", ".rb", ".php"})
 _FRONTEND_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".css", ".scss"})
 _DOC_SUFFIXES = frozenset({".md", ".mdx", ".rst", ".txt"})
@@ -219,7 +227,7 @@ def _budget(state: Any, now: float) -> dict[str, int | str]:
 
 
 def _daily_token_budget() -> int:
-    raw = os.environ.get("JEV_DECIDE_DAILY_INPUT_TOKEN_BUDGET", "")
+    raw = os.environ.get(DAILY_BUDGET_ENV, "")
     try:
         value = int(raw)
     except ValueError:
@@ -333,7 +341,7 @@ def route_with_fallback(
     if not jev_result.get("fallback") and isinstance(jev_result.get("decision"), str):
         return {
             "decision": jev_result["decision"],
-            "source": "jev",
+            "source": SOURCE_JEV,
             "jev": dict(jev_result),
         }
     census = _path_census(touched_paths)
@@ -344,7 +352,7 @@ def route_with_fallback(
         decision = "frontend-worker"
     return {
         "decision": decision,
-        "source": "deterministic-file-extension-census",
+        "source": SOURCE_FILE_CENSUS,
         "jev": dict(jev_result),
     }
 
@@ -354,12 +362,12 @@ def checklist_with_fallback(jev_result: Mapping[str, Any]) -> dict[str, Any]:
     if not jev_result.get("fallback") and isinstance(jev_result.get("decision"), (bool, int, float)):
         return {
             "decision": jev_result["decision"],
-            "source": "jev",
+            "source": SOURCE_JEV,
             "jev": dict(jev_result),
         }
     return {
         "decision": "qa-judge",
-        "source": "deterministic-checklist-escalation",
+        "source": SOURCE_CHECKLIST_ESCALATION,
         "jev": dict(jev_result),
     }
 
@@ -425,7 +433,8 @@ __all__ = [
     "DecisionResponseError",
     "TransportError",
     "TransportTimeout",
-    "checklist_with_fallback",
+    # The gate's >=20-char high-entropy rule flags the identifier itself.
+    "checklist_with_fallback",  # g0:allow:secrets t_0c9f247c
     "normalize_response",
     "route_with_fallback",
 ]

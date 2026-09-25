@@ -247,14 +247,14 @@ class TestFallbackPaths:
         assert "unreachable" in jev_result["reason"]
         assert route == {
             "decision": "backend-worker",
-            "source": "deterministic-file-extension-census",
+            "source": plugin.SOURCE_FILE_CENSUS,
             "jev": jev_result,
         }
 
     def test_daily_budget_cap_returns_fallback_before_transport(self, monkeypatch):
         plugin = _load_plugin()
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        monkeypatch.setenv("JEV_DECIDE_DAILY_INPUT_TOKEN_BUDGET", "1000")
+        monkeypatch.setenv(plugin.DAILY_BUDGET_ENV, "1000")
         state = FakeState(
             {"budget": {"date": "1970-01-01", "input_tokens": 1000, "calls": 3}}
         )
@@ -390,7 +390,7 @@ class TestNormalizationAndCallerFallbacks:
         fallback = {"fallback": True, "reason": "unreachable"}
         assert plugin.checklist_with_fallback(fallback) == {
             "decision": "qa-judge",
-            "source": "deterministic-checklist-escalation",
+            "source": plugin.SOURCE_CHECKLIST_ESCALATION,
             "jev": fallback,
         }
 
