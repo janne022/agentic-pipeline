@@ -38,7 +38,7 @@ CHAIN_STEPS = (
     ".hermes/pipeline.yaml base:",
     "origin/HEAD",
     "git remote show origin",
-    "init.defaultBranch / first remote branch",
+    "init.defaultBranch / nearest ancestor",
 )
 
 STATE_SCANNED = "SCANNED"
