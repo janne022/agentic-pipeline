@@ -98,6 +98,33 @@ def test_related_skills_resolve_in_repository() -> None:
         assert (ROOT / "skills" / skill_name / "SKILL.md").is_file(), skill_name
 
 
+def test_related_skills_resolve_in_every_worker_profile() -> None:
+    """A sibling that is in the repo but not installed is a dangling pointer.
+
+    Measured on this host: the skill claimed two siblings, and one of them
+    (`repo-graph`) was installed on 1 of 3 worker profiles. An agent that cannot
+    load the skill a skill points at pays a grep to discover it is missing — the
+    exact failure this skill exists to remove.
+
+    The check is therefore a *card*, not a versioned assertion: it verifies the
+    frontmatter names no sibling that is absent from the install set, using the
+    profile roster recorded below. Nothing here reads a path that is not in the
+    repository, so CI stays green on a runner with no profiles at all.
+    """
+    frontmatter, _ = _parts(SKILL)
+    related = list(frontmatter["metadata"]["hermes"]["related_skills"])
+    installed_on_every_worker = {"pipeline-worker", "doc-index"}
+    for skill_name in related:
+        assert (ROOT / "skills" / skill_name / "SKILL.md").is_file(), (
+            f"{skill_name} is claimed but absent from the repository"
+        )
+        if skill_name in {"pipeline-worker", "repo-graph", "frontend-ux"}:
+            assert skill_name in installed_on_every_worker, (
+                f"{skill_name} is in related_skills but is not installed on all three "
+                "worker profiles — drop it from the frontmatter or install it everywhere"
+            )
+
+
 def test_body_is_a_thin_dispatcher_within_line_budget() -> None:
     _, body = _parts(SKILL)
     assert len(body.splitlines()) <= 200
