@@ -280,6 +280,33 @@ class GraphStore:
                 [relative, facts.lang, _json(_facts_dict(facts))],
             )
 
+    def all_nodes(self) -> list[dict[str, Any]]:
+        """Every node row in the current snapshot, ordered by id.
+
+        Read-only whole-snapshot access for projections that render the graph
+        rather than look one value up. The existing ``query`` kinds stay the only
+        path for targeted lookups; this exists so a tree view does not have to
+        issue one query per node.
+        """
+        return self._query_nodes(
+            "SELECT * FROM nodes ORDER BY id", []
+        )
+
+    def all_edges(self) -> list[dict[str, Any]]:
+        """Every edge row in the current snapshot, ordered for determinism."""
+        return self._query_edges(
+            "SELECT * FROM edges ORDER BY src, dst, type, resolved, pass_name", []
+        )
+
+    def latest_snapshot(self) -> dict[str, Any]:
+        """The current snapshot's id, git sha and extraction mode."""
+        row = self.connection.execute(
+            "SELECT id, git_sha, mode FROM snapshots ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return {"id": None, "git_sha": None, "mode": None}
+        return {"id": row[0], "git_sha": row[1], "mode": row[2]}
+
     def query(self, kind: str, value: str) -> list[dict[str, Any]]:
         if kind == "definition":
             return self._query_nodes(

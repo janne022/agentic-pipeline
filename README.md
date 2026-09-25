@@ -61,6 +61,31 @@ Violation lines: `GATE:<rule>:<path>:<line>: <evidence>`.
 Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them.
 
+### Suppressing a gate finding
+
+A gate that matches a line it should not can be told to stand down, per line:
+
+```python
+value = 1  # g0:allow:TODO t_57ad76a2
+```
+
+The pragma takes the **gate name** and a **reference** - a card id, an issue, a
+commit - and it must be on **the same line as the finding**. A pragma on the
+line above does not count; the gate reports the line it flagged, so a reader
+checking a finding finds the pragma next to it or not at all.
+
+Use it when the match is a false positive, and say why in the comment, because
+the next reader has no other way to tell an honest exception from a gate that
+got tired. Two examples from this repository:
+
+```python
+"FileNotFoundError",  # g0:allow:not-implemented t_7a617981 - a vocabulary name
+"unverified_call_edges": sum(  # g0:allow:secrets t_7a617981 - an output key
+```
+
+It is not a way to weaken a gate. The rule names, the thresholds and the diff
+being scanned are all unchanged; a pragma only exempts one line from one gate.
+
 ## Status
 
 Local-only build: GitHub repo creation is PAT-blocked for janne022 (see
