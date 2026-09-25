@@ -264,13 +264,24 @@ class TestNoHeadOneFallback:
         assert "could not resolve a base" in artifact["diff"]["error"]
 
     def test_global_default_branch_alone_resolves_and_is_named(
-        self, feature_repo, capsys
+        self, feature_repo, capsys, monkeypatch
     ):
         """The last chain step is a real answer, not a silent guess: when
-        init.defaultBranch is the only thing that resolves, the receipt says so."""
+        init.defaultBranch is the only thing that resolves, the receipt says so.
+
+        `init.defaultBranch` is set on the REPO, and the workstation's global
+        config is neutralized, so this test asks the same question on a dev box
+        and on a CI runner. Left to global config it passed here and failed in
+        CI (KeyError: 'resolved_via') — the chain ran out, the run became a
+        hard failure, and the receipt carried no resolution at all. A test that
+        needs a workstation quirk to pass is a test that fails on the right box.
+        """
         _git(feature_repo, "update-ref", "--no-deref", "-d",
              "refs/remotes/origin/HEAD")
         _git(feature_repo, "remote", "rm", "origin")
+        _git(feature_repo, "config", "init.defaultBranch", "main")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
         main(["check", "--repo", str(feature_repo)])
         receipt = _receipt(feature_repo)
         assert "init.defaultBranch" in receipt["resolved_via"]
