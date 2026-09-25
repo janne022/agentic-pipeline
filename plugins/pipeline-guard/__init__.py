@@ -315,7 +315,7 @@ def _unquote(identifier: str) -> str:
 def _check_completion(args: Mapping[str, Any]) -> dict[str, str] | None:
     if not os.environ.get("HERMES_KANBAN_TASK", "").strip():
         return None
-    contract = os.environ.get("HERMES_KANBAN_COMPLETION_CONTRACT", "").strip() or _manifest_contract()
+    contract = _manifest_contract()
     if not contract or contract == "local-only":
         return None
     repo_contract = _PR_URL_RE.fullmatch(contract)

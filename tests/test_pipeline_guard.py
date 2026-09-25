@@ -110,9 +110,18 @@ class TestDefaultBranchPush:
 
 class TestCompletionEvidence:
     @pytest.fixture
-    def contract_task(self, guard, monkeypatch):
+    def contract_task(self, guard, monkeypatch, tmp_path):
+        manifest = tmp_path / ".hermes" / "pipeline.yaml"
+        manifest.parent.mkdir()
+        manifest.write_text(
+            "version: 1\n"
+            "db_guard:\n"
+            "  pattern: test|ci\n"
+            "ci:\n"
+            "  contract: janne022/hermes-pipeline\n",
+            encoding="utf-8",
+        )
         monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
-        monkeypatch.setenv("HERMES_KANBAN_COMPLETION_CONTRACT", CONTRACT)
         monkeypatch.setenv("GITHUB_REF", "refs/pull/7/head")
         monkeypatch.setenv("GITHUB_SHA", HEAD_SHA)
         return guard
