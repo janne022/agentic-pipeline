@@ -57,13 +57,8 @@ def main(argv: list[str] | None = None) -> int:
 def _graph(repo: Path, args) -> int:
     import json
 
-    from .repo_graph import (
-        GraphError,
-        build_graph,
-        graph_fallback_store_path,
-        graph_store_path,
-        query_graph,
-    )
+    from .repo_graph import GraphError, build_graph, graph_store_path, query_graph
+    from .repo_graph.service import graph_fallback_store_path
 
     try:
         if args.graph_command == "build":
