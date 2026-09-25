@@ -12,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 INTAKE = ROOT / "skills" / "pipeline-intake" / "SKILL.md"
 WORKER = ROOT / "skills" / "pipeline-worker" / "SKILL.md"
+INSPIRATION = ROOT / "skills" / "frontend-inspiration-sources" / "SKILL.md"
 
 ROUTING_TEMPLATE = """Routing templates (planner copies verbatim; `<...>` substituted per task):
 
@@ -62,6 +63,12 @@ def _parts(path: Path) -> tuple[dict[str, object], str]:
             "pipeline-worker",
             "Use when implementing a kanban task in any repo.",
             "Use when implementing a kanban task in any repo. Branch, TDD, gates, PR, evidence.",
+        ),
+        (
+            INSPIRATION,
+            "frontend-inspiration-sources",
+            "Use when picking frontend design/UI sources to borrow from.",
+            "use when choosing where to look for frontend design direction",
         ),
     ],
 )
