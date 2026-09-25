@@ -561,6 +561,10 @@ class _HeaderTrickleServer:
         self.gap = gap
         self.body = body
         self.drip_lines = drip_lines
+        # Request-body bytes consumed, published by _handle. Always the full
+        # declared Content-Length; see
+        # test_server_consumes_the_whole_request_before_responding.
+        self.request_bytes_read = 0
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listener.bind(("127.0.0.1", 0))
@@ -574,6 +578,34 @@ class _HeaderTrickleServer:
         host, port = self._listener.getsockname()[:2]
         return f"http://{host}:{port}/decisions"
 
+    def _read_request(self, conn: socket.socket) -> int:
+        """Consume the whole request; return how many bytes past the head.
+
+        Closing a socket that still holds unread data makes the kernel abort
+        the connection with RST, which discards whatever the server already
+        sent: a client that had the response in its own receive buffer is
+        failed with ECONNRESET instead. Reading the request in full is what
+        keeps a correct response from being thrown away, and it is also plain
+        HTTP hygiene — the request body is part of the message.
+        """
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return 0
+            head += chunk
+        _request_line, _, body = head.partition(b"\r\n\r\n")
+        declared = 0
+        for line in head.split(b"\r\n")[1:]:
+            if line.lower().startswith(b"content-length:"):
+                declared = int(line.split(b":", 1)[1])
+        while len(body) < declared:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+        return len(body)
+
     def _serve(self) -> None:
         while True:
             try:
@@ -585,7 +617,7 @@ class _HeaderTrickleServer:
     def _handle(self, conn: socket.socket) -> None:
         try:
             conn.settimeout(30)
-            conn.recv(65536)  # request head; the request body is never needed
+            self.request_bytes_read = self._read_request(conn)
             conn.sendall(b"HTTP/1.1 200 OK\r\n")
             conn.sendall(b"Content-Type: application/json\r\n")
             conn.sendall(b"Content-Length: %d\r\n" % len(self.body))
@@ -639,6 +671,59 @@ class TestHeaderPhaseDeadline:
         assert result.get("fallback") is True, "a header-trickling server must not decide"
         assert "2.0s" in result["reason"]
         assert elapsed < 4.0, f"header trickle ran for {elapsed:.2f}s, not a 2s bound"
+
+    def test_server_consumes_the_whole_request_before_responding(self):
+        """The harness must not leave request bytes unread when it closes.
+
+        ``_HeaderTrickleServer`` used to take a single ``recv`` of the request
+        head and close. A POST body bigger than that one buffer stays unread in
+        the server's receive queue, and a socket closed with unread data is
+        aborted with RST, which throws away a response the server had already
+        sent in full. That was a ~10% flake in
+        ``test_complete_header_response_still_normalizes`` with an idle box,
+        and the product was never at fault.
+
+        The assertion is on the server's own read rather than on the client's
+        outcome on purpose. Whether the client's pending read fails is a race
+        it usually wins — the kernel delivers the response into its receive
+        buffer first — so asserting on it makes a ~5% test that has to be run
+        many times to trust. The cause is the unread tail, and that is
+        deterministic: a body well past the 64 KiB buffer can never be consumed
+        by one ``recv``.
+        """
+        oversized = b"x" * (300 * 1024)
+        response_body = b'{"answers": {}}'
+        server = _HeaderTrickleServer(gap=0.0, body=response_body, drip_lines=1)
+        request = (
+            b"POST /decisions HTTP/1.1\r\n"
+            b"Host: jev-decide.test\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: %d\r\n\r\n" % len(oversized)
+        ) + oversized
+        client = socket.create_connection(server._listener.getsockname()[:2], timeout=10)
+        try:
+            client.sendall(request)
+            # Read the response to completion, so the exchange is finished
+            # before the assertion rather than raced against it. Whether that
+            # read raises is deliberately not asserted here.
+            received = bytearray()
+            try:
+                while len(received.split(b"\r\n\r\n", 1)[-1]) < len(response_body):
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    received.extend(chunk)
+            except OSError:
+                pass
+        finally:
+            client.close()
+            server.close()
+
+        assert server.request_bytes_read == len(oversized), (
+            "the harness responded without consuming the request, so close() "
+            "RSTs the client and discards the response it had already sent "
+            f"(read {server.request_bytes_read} of {len(oversized)} body bytes)"
+        )
 
     def test_complete_header_response_still_normalizes(self, monkeypatch):
         """The deadline must not fail a healthy response that finishes in time."""
