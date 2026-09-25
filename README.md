@@ -47,7 +47,8 @@ Resolution order, each step checked and named in the output:
 2. `base:` in `.hermes/pipeline.yaml`
 3. the target of `refs/remotes/origin/HEAD` (`git symbolic-ref`)
 4. `git remote show -n origin`'s HEAD branch
-5. `init.defaultBranch`, then the first remote-tracking branch
+5. `init.defaultBranch`, then the remote-tracking branch that is an
+   **ancestor of HEAD** and nearest to it
 6. otherwise: **exit 2**, naming every step that was tried
 
 There is deliberately **no `HEAD~1` fallback**. On a single-commit branch
