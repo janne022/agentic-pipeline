@@ -6,6 +6,7 @@ import http.server
 import importlib.util
 import json
 import logging
+import socket
 import sys
 import threading
 import time
@@ -320,6 +321,44 @@ class TestFallbackPaths:
             for record in caplog.records
         )
 
+    def test_budget_cap_still_fires_when_the_response_carries_no_usage(self, monkeypatch):
+        """A degraded upstream that omits `usage` must not disable the cap.
+
+        `_usage` defaults every absent field to 0, so a response with no
+        usage block would add nothing to the daily total and the R-O5 cap
+        could never fire — an unbounded-cost hole in exactly the degraded
+        scenario the cap exists for. The cap therefore also counts CALLS, so
+        a usage-less upstream still runs out of budget.
+        """
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        monkeypatch.setenv(plugin.DAILY_BUDGET_ENV, "1000")
+        monkeypatch.setenv(plugin.DAILY_CALL_BUDGET_ENV, "3")
+        state = FakeState({"budget": {"date": "1970-01-01", "input_tokens": 0, "calls": 0}})
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+
+        def usage_less(*_args, **_kwargs):
+            return {"answers": {"decision": {"type": "noul", "noul": 0.9}}}
+
+        results = [
+            json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _transport=usage_less,
+                    _state=state,
+                    _now=lambda: 100.0,
+                )
+            )
+            for _ in range(4)
+        ]
+
+        assert [r.get("fallback") is True for r in results] == [False, False, False, True]
+        assert [r.get("decision") for r in results[:3]] == [True, True, True]
+        assert results[3]["reason"].startswith("daily decision-call budget exhausted")
+        # A usage-less call must still advance the recorded call count.
+        assert state.values["budget"]["calls"] == 3
+
     def test_unwritable_state_still_returns_the_decision(self, monkeypatch, caplog):
         """A failed budget write must never turn a good decision into a hard error."""
         plugin = _load_plugin()
@@ -377,6 +416,136 @@ class TestFallbackPaths:
 
         assert checklist["decision"] is True
         assert checklist["source"] == plugin.SOURCE_JEV
+
+
+class _HeaderTrickleServer:
+    """A raw-socket server that trickles the STATUS LINE and HEADERS.
+
+    ``http.client`` parses the status line and every header inside
+    ``urlopen``, before the caller ever sees the response object, so a
+    per-socket-operation timeout on ``urlopen`` resets on every header byte
+    and the call never returns. Only a bound on the whole ``urlopen`` + read
+    covers this phase. Written on a raw socket because ``http.server`` writes
+    each header in one flush and cannot reproduce the phase at all.
+
+    ``drip_lines`` sets how many header lines arrive one per ``gap`` seconds.
+    Sixteen lines at 0.4s need ~6.4s to finish the header block, so an
+    unbounded caller visibly overruns the 2s budget while a bounded one gives
+    up at 2.0s and never sees the body.
+    """
+
+    DRIP_HEADER = b"X-Trickle-Phase: drip-%02d\r\n"
+
+    def __init__(self, gap: float = 0.4, body: bytes = b"", drip_lines: int = 16):
+        self.gap = gap
+        self.body = body
+        self.drip_lines = drip_lines
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(4)
+        self._listener.settimeout(0.5)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    @property
+    def endpoint(self) -> str:
+        host, port = self._listener.getsockname()[:2]
+        return f"http://{host}:{port}/decisions"
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _addr = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(30)
+            conn.recv(65536)  # request head; the request body is never needed
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            conn.sendall(b"Content-Type: application/json\r\n")
+            conn.sendall(b"Content-Length: %d\r\n" % len(self.body))
+            for index in range(self.drip_lines):
+                conn.sendall(self.DRIP_HEADER % index)
+                time.sleep(self.gap)
+            conn.sendall(b"\r\n")  # end of the header block
+            if self.body:
+                conn.sendall(self.body)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        try:
+            self._listener.close()
+        except OSError:
+            pass
+
+
+class TestHeaderPhaseDeadline:
+    """The 2s bound must cover the header phase inside urlopen, not just reads."""
+
+    def test_header_trickle_server_is_cut_off_at_the_deadline(self, monkeypatch):
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        body = json.dumps(
+            {"answers": {"decision": {"type": "noul", "noul": 0.9}}}
+        ).encode()
+        server = _HeaderTrickleServer(gap=0.4, body=body)
+        monkeypatch.setattr(plugin, "DECISIONS_URL", server.endpoint)
+        ctx = FakeContext()
+        plugin.register(ctx)
+
+        started = time.monotonic()
+        try:
+            result = json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _state=FakeState(),
+                )
+            )
+        finally:
+            elapsed = time.monotonic() - started
+            server.close()
+
+        assert result.get("fallback") is True, "a header-trickling server must not decide"
+        assert "2.0s" in result["reason"]
+        assert elapsed < 4.0, f"header trickle ran for {elapsed:.2f}s, not a 2s bound"
+
+    def test_complete_header_response_still_normalizes(self, monkeypatch):
+        """The deadline must not fail a healthy response that finishes in time."""
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        body = json.dumps(
+            {
+                "answers": {"decision": {"type": "noul", "noul": 0.6}},
+                "usage": {"input_tokens": 7, "output_tokens": 1, "cost": 0.0},
+            }
+        ).encode()
+        server = _HeaderTrickleServer(gap=0.005, body=body, drip_lines=4)
+        monkeypatch.setattr(plugin, "DECISIONS_URL", server.endpoint)
+        ctx = FakeContext()
+        plugin.register(ctx)
+
+        try:
+            result = json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _state=FakeState(),
+                )
+            )
+        finally:
+            server.close()
+
+        assert result["decision"] is True
+        assert result["usage"]["input_tokens"] == 7
 
 
 class TestRealTransportDeadline:
