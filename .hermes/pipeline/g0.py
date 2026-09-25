@@ -143,6 +143,398 @@ class G0Result:
         return [v.format() for v in self.violations + self.warnings]
 
 
+# --- V0 static UI rules (frontend-ux R3/R4/R6) --------------------------------
+#
+# The skill's V0 tier is a source scan inside this generic gate. Three limits
+# are load-bearing, so they are stated in the code as well as the skill:
+#
+# 1. Severity is WARNING, never a violation. These are regex heuristics over
+#    text, not measurements of a served DOM; a WARN cannot fail `hpipe check`
+#    (runner: failed = any status == "FAIL"). Promotion to blocking is deferred
+#    until a measured noise rate justifies it.
+# 2. Evidence is the diff. g0_scan sees only ADDED lines of CHANGED files, so a
+#    pre-existing long form, a native confirm, an unlabelled icon button, or a
+#    list view outside the diff is invisible here. A miss is silent; it is never
+#    reported as a pass over the whole repository.
+# 3. Every rule routes through the existing `_maybe_allow` escape hatch:
+#    `g0:allow:<rule> <reference>` on the offending line. A pragma with no
+#    reference stays a `pragma-no-reference` violation, as for every other rule.
+
+UI_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+JSX_SUFFIXES = (".tsx", ".jsx")
+
+_CONTROL_RE = re.compile(r"<(?:input|select|textarea)\b", re.I)
+_FORM_OPEN_RE = re.compile(
+    r"<form\b|role\s*=\s*[\"']dialog[\"']|<\w*(?:Dialog|Modal|Sheet|Drawer)\b"
+)
+_JSX_CLOSE_RE = re.compile(r"<\s*/\s*(\w+)\s*>")
+_NATIVE_DIALOG_RE = re.compile(r"\bwindow\.confirm\s*\(|(?<![.\w])alert\s*\(")
+_BUTTON_OPEN_RE = re.compile(r"<button\b")
+_BUTTON_CLOSE_RE = re.compile(r"<\s*/\s*button\s*>")
+_LABEL_ATTR_RE = re.compile(r"\baria-label(?:ledby)?\s*=", re.I)
+_ICON_CHILD_RE = re.compile(
+    r"^\s*<\s*(?:svg\b|[\w.]*(?:Icon|Icons)\b)[^<>]*(?:/>|>.*</[\w.]*>\s*)$", re.I
+)
+_TAGS_ONLY_RE = re.compile(r"<[^<>]*>")
+_LIST_MAP_RE = re.compile(r"\.map\s*\(")
+_JSX_TAG_RE = re.compile(r"<[A-Za-z]")
+_LIST_NAME_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:function|const|let|class)\s+([A-Z]\w*List)\b"
+)
+_LIST_RETURN_RE = re.compile(
+    r"return\s*<\s*(?:ul|ol|li|dl|table|tr|section|nav|div|menu|select)\b"
+)
+_EMPTY_GUARD_RE = re.compile(
+    r"\.(?:length|size)\b|isEmpty|\bEmpty[A-Z]|\bEmpty\b|NoResults|NoItems|NoData"
+    r"|\bno\s+\w+\b[^<]{0,16}\b(?:yet|found|matches)\b",
+    re.I,
+)
+
+
+@dataclass
+class _UiRegion:
+    """One form-like region: where it opens, its opening line, control count."""
+
+    line: int
+    text: str
+    count: int = 0
+    closer: str | None = None
+    any_closer: bool = False
+
+
+def _is_js_family(path: str) -> bool:
+    return path.lower().endswith(UI_SUFFIXES)
+
+
+def _is_jsx_file(path: str) -> bool:
+    return path.lower().endswith(JSX_SUFFIXES)
+
+
+def _strip_comment(text: str) -> str:
+    """Code before the first line/block comment marker (a mention is not a call)."""
+    cut = len(text)
+    for marker in ("//", "/*"):
+        idx = text.find(marker)
+        if idx != -1:
+            cut = min(cut, idx)
+    return text[:cut]
+
+
+def _jsx_tag_end(text: str, start: int) -> int:
+    """Index of the `>` closing the tag opened at `start`, or -1 if unterminated.
+
+    Bracket depth is tracked so `onClick={save}` does not end the tag early. An
+    arrow function inside an attribute (`onClick={() => x}`) can fool it; the
+    callers treat that as an undetermined element and stay silent, which is the
+    intended direction for a heuristic.
+    """
+    depth = 0
+    quote = ""
+    for i in range(start, len(text)):
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'`":
+            quote = ch
+        elif ch in "{[(":
+            depth += 1
+        elif ch in "}])":
+            depth -= 1
+        elif ch == ">" and depth <= 0:
+            return i
+    return -1
+
+
+def _scan_ui_field_count(f: DiffFile, result: G0Result) -> None:
+    """R4: more than eight controls in one form-like region.
+
+    Regions are `<form>`, `role="dialog"`, and Dialog/Modal/Sheet/Drawer
+    components. Controls are counted on ADDED lines only, per the diff-only
+    evidence limit stated above.
+    """
+    stack: list[_UiRegion] = []
+
+    def emit(region: _UiRegion) -> None:
+        if region.count <= 8:
+            return
+        _maybe_allow(
+            result,
+            f,
+            region.line,
+            region.text,
+            "ui-field-count",
+            lambda: result.warnings.append(
+                Violation(
+                    "ui-field-count",
+                    f.path,
+                    region.line,
+                    f"{region.count} input/select/textarea controls in one "
+                    f"form-like region (R4 threshold: more than 8; advisory V0)",
+                )
+            ),
+        )
+
+    for line_no, text in f.added:
+        opened = _FORM_OPEN_RE.search(text)
+        closed = _JSX_CLOSE_RE.search(text)
+        controls = len(_CONTROL_RE.findall(text))
+
+        if opened and (closed is None or opened.start() < closed.start()):
+            tag = opened.group(0)
+            region = _UiRegion(
+                line=line_no,
+                text=text,
+                count=controls,
+                closer=None if tag.lower().startswith("role") else _tag_name(opened),
+                any_closer=tag.lower().startswith("role"),
+            )
+            stack.append(region)
+            if closed is not None:
+                emit(stack.pop())
+            continue
+
+        if stack:
+            stack[-1].count += controls
+        if closed is not None:
+            popped = _pop_region(stack, closed.group(1))
+            if popped is not None:
+                emit(popped)
+
+    while stack:
+        emit(stack.pop())
+
+
+def _tag_name(m: re.Match[str]) -> str:
+    m2 = re.match(r"<\s*([\w.]+)", m.group(0))
+    return m2.group(1) if m2 else ""
+
+
+def _pop_region(stack: list[_UiRegion], closer: str) -> _UiRegion | None:
+    """Pop the innermost region the closing tag belongs to, else None."""
+    for depth in range(len(stack) - 1, -1, -1):
+        region = stack[depth]
+        if region.closer and region.closer.lower() == closer.lower():
+            return stack.pop(depth)
+        if depth == len(stack) - 1 and region.any_closer:
+            return stack.pop()
+    return None
+
+
+def _scan_ui_native_confirm(f: DiffFile, result: G0Result) -> None:
+    """R3: `window.confirm(` or a bare `alert(` call in added JS/TS lines.
+
+    `window.alert(` and any project-local `confirm` helper are deliberate
+    misses: the rule covers exactly the two spellings the skill lists, and
+    anything else needs the served DOM to judge.
+    """
+    for line_no, text in f.added:
+        stripped = text.strip()
+        if stripped.startswith(("//", "/*", "*", "<!--")):
+            continue
+        if not _NATIVE_DIALOG_RE.search(_strip_comment(text)):
+            continue
+        _maybe_allow(
+            result,
+            f,
+            line_no,
+            text,
+            "ui-native-confirm",
+            lambda: result.warnings.append(
+                Violation(
+                    "ui-native-confirm",
+                    f.path,
+                    line_no,
+                    f"native confirm/alert dialog: {stripped[:120]} "
+                    f"(R3: window.confirm cannot be themed or name the object; "
+                    f"advisory V0)",
+                )
+            ),
+        )
+
+
+def _button_children(f: DiffFile, start: int) -> tuple[list[str], list[str], int] | None:
+    """Delimit the <button> element whose opening tag starts at `start`.
+
+    Returns (opening lines, non-empty child lines, index of the closing-tag
+    line) or None when the element cannot be delimited in the added lines — an
+    undetermined button is silent, never reported as labelled or unlabelled.
+    """
+    i = start
+    opening: list[str] = []
+    tag_end = -1
+    while i < len(f.added):
+        opening.append(f.added[i][1])
+        tag_end = _jsx_tag_end(f.added[i][1], 0)
+        if tag_end != -1:
+            break
+        i += 1
+    else:
+        return None
+    if i >= len(f.added):
+        return None
+
+    # Single-line element: `<button ...><Icon /></button>` — the children sit
+    # in the remainder of the opening-tag line.
+    tail = opening[-1][tag_end + 1 :]
+    close = _BUTTON_CLOSE_RE.search(tail)
+    if close is not None:
+        inner = tail[: close.start()].strip()
+        return opening, ([inner] if inner else []), i
+
+    children: list[str] = []
+    for j in range(i + 1, len(f.added)):
+        line = f.added[j][1]
+        if _BUTTON_CLOSE_RE.search(line):
+            return opening, children, j
+        if line.strip():
+            children.append(line)
+    return None  # no closing tag inside the diff -> undetermined
+
+
+def _pragma_reference(text: str, rule: str) -> str | None:
+    """Reference from an allow-pragma for `rule` on `text`, else None.
+
+    None means "no pragma for this rule here"; "" means a pragma for this rule
+    with no reference (its own `pragma-no-reference` violation). Existing
+    behaviour otherwise: the one addition is that a JSX/JS comment closer —
+    `*/}` — is comment punctuation, not a reference, so `{/* g0:allow:rule */}`
+    stays reference-less and cannot smuggle an allow past that rule.
+    """
+    pm = PRAGMA_RE.search(text)
+    if pm is None or pm.group(1) != rule:
+        return None
+    reference = pm.group(2).strip()
+    if reference in ("*/", "*/}", "*/)", "*/};", "*/,"):
+        return ""
+    return reference
+
+
+def _child_is_icon(line: str) -> bool:
+    s = line.strip()
+    if s.startswith("{") or s.endswith("}"):
+        return False
+    return bool(_ICON_CHILD_RE.match(s))
+
+
+def _child_has_text(line: str) -> bool:
+    s = _TAGS_ONLY_RE.sub(" ", line)
+    return bool(s.strip())
+
+
+def _scan_ui_icon_buttons(f: DiffFile, result: G0Result) -> None:
+    """An added <button> whose only children are icon components, with no
+    `aria-label`, `aria-labelledby`, and no text (including `sr-only` text).
+
+    Conservative by construction: any child that is neither a recognisable
+    icon nor recognisable text, a multi-line opening tag, an arrow function in
+    an attribute, or a button whose body is not fully inside the diff all yield
+    silence. A false positive here is worse than a miss.
+    """
+    if not _is_jsx_file(f.path):
+        return
+    i = 0
+    while i < len(f.added):
+        line = f.added[i][1]
+        if not _BUTTON_OPEN_RE.search(line):
+            i += 1
+            continue
+        found = _button_children(f, i)
+        if found is None:
+            i += 1
+            continue
+        opening, children, last = found
+        line_no = f.added[i][0]
+        # Label attributes may sit on any line of the (possibly multi-line)
+        # opening tag; the closing tag carries none.
+        head = " ".join(part.strip() for part in opening)
+        if not _LABEL_ATTR_RE.search(head):
+            kinds = [_child_is_icon(c) for c in children]
+            if children and all(kinds) and not any(
+                _child_has_text(c) for c in children
+            ):
+                _maybe_allow(
+                    result,
+                    f,
+                    line_no,
+                    line,
+                    "ui-icon-button-no-label",
+                    lambda: result.warnings.append(
+                        Violation(
+                            "ui-icon-button-no-label",
+                            f.path,
+                            line_no,
+                            "icon-only <button> with no aria-label, "
+                            "aria-labelledby, or text content (advisory V0)",
+                        )
+                    ),
+                )
+        i = last + 1
+
+
+def _scan_ui_list_empty_state(f: DiffFile, result: G0Result) -> None:
+    """R6: a changed file renders a list and has no empty-state handling.
+
+    A list render is a `.map(` that emits JSX on the same added line, or a
+    `*List` component whose added lines return a list container. Empty-state
+    handling is a length/size guard or an `Empty*`/`No*` component in the same
+    file's added lines. Absence of the guard in a diff is not proof of absence
+    in the file, which is why this is advisory and deliberately quiet.
+    """
+    if not _is_jsx_file(f.path):
+        return
+    list_line: int | None = None
+    list_text = ""
+    is_list = False
+    named_list = False
+    for line_no, text in f.added:
+        s = text.strip()
+        if s.startswith(("//", "/*", "*", "<!--")):
+            continue
+        if _LIST_NAME_RE.match(text):
+            named_list = True
+        if _LIST_MAP_RE.search(text) and _JSX_TAG_RE.search(text):
+            is_list = True
+            if list_line is None:
+                list_line, list_text = line_no, text
+        elif named_list and _LIST_RETURN_RE.search(text):
+            is_list = True
+            if list_line is None:
+                list_line, list_text = line_no, text
+    if not is_list or list_line is None:
+        return
+    # Comment text is not handling: `// g0:allow:ui-list-no-empty-state` would
+    # otherwise satisfy this rule with the word "empty" in the pragma itself.
+    if any(_EMPTY_GUARD_RE.search(_strip_comment(t)) for _, t in f.added):
+        return
+    _maybe_allow(
+        result,
+        f,
+        list_line,
+        list_text,
+        "ui-list-no-empty-state",
+        lambda: result.warnings.append(
+            Violation(
+                "ui-list-no-empty-state",
+                f.path,
+                list_line,
+                "list render with no empty-state path in the added lines "
+                "(R6; advisory V0 — check the whole file before acting)",
+            )
+        ),
+    )
+
+
+def _scan_ui_rules(f: DiffFile, result: G0Result) -> None:
+    """V0 static UI heuristics for one changed JS/TS file (warnings only)."""
+    if f.deleted or not _is_js_family(f.path):
+        return
+    _scan_ui_field_count(f, result)
+    _scan_ui_native_confirm(f, result)
+    _scan_ui_icon_buttons(f, result)
+    _scan_ui_list_empty_state(f, result)
+
+
 def _empty_python_body(added: list[tuple[int, str]], idx: int) -> bool:
     """def at added[idx]; True when the first body line is pass/... (regex fallback)."""
     def_indent = len(added[idx][1]) - len(added[idx][1].lstrip())
@@ -164,9 +556,8 @@ def _maybe_allow(
     emit,
 ) -> None:
     """Emit a violation unless an allow-pragma with a reference covers the line."""
-    pm = PRAGMA_RE.search(text)
-    if pm and pm.group(1) == rule:
-        reference = pm.group(2).strip()
+    reference = _pragma_reference(text, rule)
+    if reference is not None:
         if reference:
             result.notes.append(
                 f"g0: allowed {rule} at {f.path}:{line_no} (reference: {reference})"
@@ -271,6 +662,7 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
 
         _scan_test_deletion(f, result, eff_lang)
         _scan_comment_out(f, result, eff_lang)
+        _scan_ui_rules(f, result)
     summarize_test_deletion(files, result)
     return result
 
@@ -371,11 +763,11 @@ def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> 
     marker = SKIP_MARKERS.get(eff_lang or "") if eff_lang else None
     for line_no, text in f.added:
         if marker and marker.search(text):
-            pm = PRAGMA_RE.search(text)
-            if pm and pm.group(1) == "skip-marker" and pm.group(2).strip():
+            reference = _pragma_reference(text, "skip-marker")
+            if reference:
                 result.notes.append(
                     f"g0: allowed skip-marker at {f.path}:{line_no} "
-                    f"(reference: {pm.group(2).strip()})"
+                    f"(reference: {reference})"
                 )
             else:
                 result.violations.append(
