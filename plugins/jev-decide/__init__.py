@@ -1,0 +1,431 @@
+"""A small, fail-soft Hermes tool for TypeSafe Jev decisions.
+
+Only the verified OpenRouter Decisions transport is implemented here. The
+request uses one ``noul`` question for every public decision kind; callers
+normalize that float into Yes/No, an ordered option interval, or a numeric
+score. Jev is advisory: every transport, response, configuration, and budget
+failure is returned to the caller as a fallback marker.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import PurePosixPath
+from typing import Any, Callable, Mapping, Sequence
+
+logger = logging.getLogger(__name__)
+
+DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+MODEL = "~typesafe/jev-latest"
+TIMEOUT_SECONDS = 2.0
+DEFAULT_DAILY_INPUT_TOKEN_BUDGET = 10_000
+_BUDGET_STATE_KEY = "budget"
+_BACKEND_SUFFIXES = frozenset({".py", ".pyi", ".cs", ".go", ".rs", ".java", ".kt", ".rb", ".php"})
+_FRONTEND_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".css", ".scss"})
+_DOC_SUFFIXES = frozenset({".md", ".mdx", ".rst", ".txt"})
+
+
+class TransportError(RuntimeError):
+    """A remote decision transport failed safely."""
+
+
+class TransportTimeout(TransportError):
+    """The remote decision transport exceeded its hard timeout."""
+
+
+class DecisionResponseError(ValueError):
+    """The response did not contain the one expected normalized noul answer."""
+
+
+def _json_result(value: Mapping[str, Any]) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _fallback(reason: str) -> dict[str, Any]:
+    logger.warning("jev-decide fallback: %s", reason)
+    return {"fallback": True, "reason": reason}
+
+
+def _utc_date(now: float) -> str:
+    return datetime.fromtimestamp(now, tz=timezone.utc).date().isoformat()
+
+
+def _normalise_options(kind: str, raw: Any) -> list[str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        raise ValueError("options must be an array of non-empty strings")
+    options = [str(option).strip() for option in raw]
+    if any(not option for option in options):
+        raise ValueError("options must contain only non-empty strings")
+    if len(options) != len(set(options)):
+        raise ValueError("options must be unique")
+    if kind == "choice" and len(options) < 2:
+        raise ValueError("choice requires at least two options")
+    if kind != "choice" and options:
+        raise ValueError("options are only valid for choice decisions")
+    return options
+
+
+def _question_instructions(kind: str, question: str, options: list[str] | None) -> str:
+    question = question.strip()
+    if not question:
+        raise ValueError("question must be a non-empty string")
+    if kind == "yesno":
+        return f"{question} Return 1 for yes and 0 for no."
+    if kind == "choice":
+        assert options is not None
+        names = ", ".join(options)
+        return (
+            f"{question} Map the support for the ordered options {names} onto 0..1; "
+            "pick the strongest option by splitting the range into equal intervals."
+        )
+    return (
+        f"{question} Return the support for the score on a 0..1 scale, where 0 is "
+        "the lowest score and 1 is the highest score."
+    )
+
+
+def _extract_noul(response: Any) -> float:
+    if not isinstance(response, Mapping):
+        raise DecisionResponseError("response root is not an object")
+    answers = response.get("answers")
+    if not isinstance(answers, Mapping):
+        raise DecisionResponseError("response has no answers object")
+    answer = answers.get("decision")
+    if not isinstance(answer, Mapping) or answer.get("type") != "noul":
+        raise DecisionResponseError("response has no noul answer for decision")
+    value = answer.get("noul")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DecisionResponseError("noul answer is not numeric")
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise DecisionResponseError("noul answer is outside 0..1")
+    return number
+
+
+def _usage(response: Any) -> dict[str, int | float]:
+    raw = response.get("usage", {}) if isinstance(response, Mapping) else {}
+    if not isinstance(raw, Mapping):
+        raise DecisionResponseError("usage is not an object")
+    result: dict[str, int | float] = {}
+    for key in ("input_tokens", "output_tokens"):
+        value = raw.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise DecisionResponseError(f"usage.{key} is not a non-negative number")
+        result[key] = int(value)
+    cost = raw.get("cost", 0.0)
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
+        raise DecisionResponseError("usage.cost is not a non-negative number")
+    result["cost"] = float(cost)
+    return result
+
+
+def normalize_response(
+    kind: str,
+    options: list[str] | None,
+    response: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Map the verified noul answer to the public decision shape."""
+    raw_noul = _extract_noul(response)
+    if kind == "yesno":
+        decision: bool | str | float = raw_noul >= 0.5
+    elif kind == "choice":
+        assert options is not None
+        index = min(len(options) - 1, int(raw_noul * len(options)))
+        decision = options[index]
+    elif kind == "score":
+        decision = raw_noul
+    else:
+        raise ValueError(f"unsupported decision kind: {kind}")
+    return {
+        "decision": decision,
+        "confidence": raw_noul,
+        "raw_noul": raw_noul,
+        "usage": _usage(response),
+    }
+
+
+def _openrouter_transport(
+    payload: Mapping[str, Any],
+    headers: Mapping[str, str],
+    timeout: float,
+) -> Mapping[str, Any]:
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(
+        DECISIONS_URL,
+        data=body,
+        headers={
+            **headers,
+            "HTTP-Referer": "https://github.com/janne022/hermes-pipeline",
+            "X-Title": "hermes-pipeline jev-decide",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            decoded = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+        except OSError:
+            detail = ""
+        suffix = f": {detail}" if detail else ""
+        raise TransportError(f"Jev request failed (HTTP {exc.code}){suffix}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
+            raise TransportTimeout(
+                f"decision transport exceeded {timeout:.1f}s"
+            ) from exc
+        raise TransportError(f"decision endpoint is unreachable: {reason}") from exc
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise TransportError(f"invalid decision transport response: {exc}") from exc
+    if not isinstance(decoded, Mapping):
+        raise TransportError("invalid decision transport response: root is not an object")
+    return decoded
+
+
+def _budget(state: Any, now: float) -> dict[str, int | str]:
+    if state is None:
+        return {"date": _utc_date(now), "input_tokens": 0, "calls": 0}
+    try:
+        raw = state.get(_BUDGET_STATE_KEY, {})
+    except Exception:
+        return {"date": _utc_date(now), "input_tokens": 0, "calls": 0}
+    if not isinstance(raw, Mapping):
+        return {"date": _utc_date(now), "input_tokens": 0, "calls": 0}
+    today = _utc_date(now)
+    if raw.get("date") != today:
+        return {"date": today, "input_tokens": 0, "calls": 0}
+    try:
+        tokens = int(raw.get("input_tokens", 0))
+        calls = int(raw.get("calls", 0))
+    except (TypeError, ValueError, OverflowError):
+        tokens = 0
+        calls = 0
+    return {
+        "date": today,
+        "input_tokens": max(0, tokens),
+        "calls": max(0, calls),
+    }
+
+
+def _daily_token_budget() -> int:
+    raw = os.environ.get("JEV_DECIDE_DAILY_INPUT_TOKEN_BUDGET", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_DAILY_INPUT_TOKEN_BUDGET
+    return value if value > 0 else DEFAULT_DAILY_INPUT_TOKEN_BUDGET
+
+
+def _record_budget(state: Any, now: float, usage: Mapping[str, Any]) -> None:
+    if state is None:
+        return
+    budget = _budget(state, now)
+    budget["input_tokens"] = int(budget["input_tokens"]) + int(usage["input_tokens"])
+    budget["calls"] = int(budget["calls"]) + 1
+    state.set(_BUDGET_STATE_KEY, budget)
+    logger.info(
+        "jev-decide usage model=jev-decide input_tokens=%s output_tokens=%s cost=%s",
+        usage["input_tokens"],
+        usage["output_tokens"],
+        usage["cost"],
+    )
+
+
+def _handle(
+    args: Mapping[str, Any],
+    *,
+    _transport: Callable[..., Mapping[str, Any]] = _openrouter_transport,
+    _state: Any = None,
+    _now: Callable[[], float] = time.time,
+) -> str:
+    kind = str(args.get("kind", ""))
+    if kind not in {"choice", "yesno", "score"}:
+        return _json_result(_fallback("kind must be choice, yesno, or score"))
+    raw_question = args.get("question")
+    if not isinstance(raw_question, str):
+        return _json_result(_fallback("question must be a string"))
+    try:
+        options = _normalise_options(kind, args.get("options"))
+        instructions = _question_instructions(kind, raw_question, options)
+    except ValueError as exc:
+        return _json_result(_fallback(str(exc)))
+
+    now = _now()
+    budget = _budget(_state, now)
+    token_budget = _daily_token_budget()
+    used = int(budget["input_tokens"])
+    if used >= token_budget:
+        return _json_result(
+            _fallback(
+                f"daily input-token budget exhausted ({used}/{token_budget})"
+            )
+        )
+
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        return _json_result(_fallback("missing OPENROUTER_API_KEY"))
+
+    state = args.get("state", "")
+    if not isinstance(state, (str, int, float, bool, Mapping, list, tuple)) or state is None:
+        return _json_result(_fallback("state must be a string or JSON value"))
+    payload = {
+        "model": MODEL,
+        "state": state,
+        "questions": {"decision": {"type": "noul", "instructions": instructions}},
+    }
+    try:
+        response = _transport(
+            payload,
+            {
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            TIMEOUT_SECONDS,
+        )
+        normalized = normalize_response(kind, options, response)
+    except TransportTimeout as exc:
+        return _json_result(_fallback(str(exc)))
+    except TransportError as exc:
+        return _json_result(_fallback(str(exc)))
+    except (DecisionResponseError, ValueError) as exc:
+        return _json_result(_fallback(f"invalid decision response: {exc}"))
+    except Exception:
+        logger.exception("jev-decide unexpected transport failure")
+        return _json_result(_fallback("unexpected decision transport failure"))
+
+    _record_budget(_state, now, normalized["usage"])
+    return _json_result(normalized)
+
+
+def _path_census(touched_paths: Sequence[str] | None) -> dict[str, int]:
+    census = {"backend": 0, "frontend": 0, "docs": 0, "other": 0}
+    for raw_path in touched_paths or ():
+        path = str(raw_path).replace("\\", "/")
+        suffix = PurePosixPath(path).suffix.lower()
+        if suffix in _BACKEND_SUFFIXES:
+            census["backend"] += 1
+        elif suffix in _FRONTEND_SUFFIXES:
+            census["frontend"] += 1
+        elif suffix in _DOC_SUFFIXES:
+            census["docs"] += 1
+        else:
+            census["other"] += 1
+    return census
+
+
+def route_with_fallback(
+    jev_result: Mapping[str, Any],
+    *,
+    touched_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """C-A caller policy: use a Jev choice, or deterministic file routing."""
+    if not jev_result.get("fallback") and isinstance(jev_result.get("decision"), str):
+        return {
+            "decision": jev_result["decision"],
+            "source": "jev",
+            "jev": dict(jev_result),
+        }
+    census = _path_census(touched_paths)
+    decision = "planner-followup"
+    if census["backend"] > census["frontend"]:
+        decision = "backend-worker"
+    elif census["frontend"] > census["backend"]:
+        decision = "frontend-worker"
+    return {
+        "decision": decision,
+        "source": "deterministic-file-extension-census",
+        "jev": dict(jev_result),
+    }
+
+
+def checklist_with_fallback(jev_result: Mapping[str, Any]) -> dict[str, Any]:
+    """C-B caller policy: a failed Jev pre-screen always escalates to review."""
+    if not jev_result.get("fallback") and isinstance(jev_result.get("decision"), (bool, int, float)):
+        return {
+            "decision": jev_result["decision"],
+            "source": "jev",
+            "jev": dict(jev_result),
+        }
+    return {
+        "decision": "qa-judge",
+        "source": "deterministic-checklist-escalation",
+        "jev": dict(jev_result),
+    }
+
+
+_SCHEMA = {
+    "name": "jev_decide",
+    "description": (
+        "Ask Jev one narrow decision question. Advisory only: use a deterministic "
+        "caller fallback when the result has fallback=true."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": ["choice", "yesno", "score"],
+                "description": "Decision normalization kind.",
+            },
+            "question": {"type": "string", "description": "One narrow decision question."},
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Ordered options for choice decisions.",
+            },
+            "state": {
+                "type": ["string", "object", "array", "number", "boolean"],
+                "description": "Tiny context for this decision.",
+            },
+        },
+        "required": ["kind", "question"],
+        "additionalProperties": False,
+    },
+}
+
+
+def register(ctx) -> None:
+    def handler(
+        args: Mapping[str, Any],
+        _transport: Callable[..., Mapping[str, Any]] = _openrouter_transport,
+        _state: Any = None,
+        _now: Callable[[], float] = time.time,
+    ) -> str:
+        return _handle(
+            args,
+            _transport=_transport,
+            _state=ctx.state if _state is None else _state,
+            _now=_now,
+        )
+
+    ctx.register_tool(
+        name="jev_decide",
+        toolset="jev-decide",
+        schema=_SCHEMA,
+        requires_env=["OPENROUTER_API_KEY"],
+        handler=handler,
+    )
+
+
+__all__ = [
+    "DECISIONS_URL",
+    "MODEL",
+    "TIMEOUT_SECONDS",
+    "DecisionResponseError",
+    "TransportError",
+    "TransportTimeout",
+    "checklist_with_fallback",
+    "normalize_response",
+    "route_with_fallback",
+]
