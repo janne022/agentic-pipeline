@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import http.server
 import importlib.util
 import json
 import logging
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -44,6 +47,13 @@ class FakeState:
 
     def set(self, key, value):
         self.values[key] = value
+
+
+class UnwritableState(FakeState):
+    """A PluginState facade whose atomic write fails, as a corrupt state file does."""
+
+    def set(self, key, value):
+        raise RuntimeError("Cannot parse plugin state /tmp/state.json: Expecting value")
 
 
 class FakeContext:
@@ -309,6 +319,201 @@ class TestFallbackPaths:
             "input_tokens=50" in record.message and "model=jev-decide" in record.message
             for record in caplog.records
         )
+
+    def test_unwritable_state_still_returns_the_decision(self, monkeypatch, caplog):
+        """A failed budget write must never turn a good decision into a hard error."""
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        state = UnwritableState()
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+
+        def transport(*_args, **_kwargs):
+            return {
+                "answers": {"decision": {"type": "noul", "noul": 0.9}},
+                "usage": {"input_tokens": 12, "output_tokens": 1, "cost": 0.0},
+            }
+
+        with caplog.at_level(logging.WARNING):
+            raw = ctx.tools[0]["handler"](
+                {"kind": "yesno", "question": "Is this ready?"},
+                _transport=transport,
+                _state=state,
+                _now=lambda: 100.0,
+            )
+
+        result = json.loads(raw)
+        assert result["decision"] is True
+        assert "fallback" not in result
+        assert any(
+            "budget" in record.message and record.levelno == logging.WARNING
+            for record in caplog.records
+        )
+
+    def test_unwritable_state_escalates_through_the_checklist_caller(self, monkeypatch):
+        """The C-B caller must still reach qa-judge when the state write fails."""
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        state = UnwritableState()
+        ctx = FakeContext(state)
+        plugin.register(ctx)
+
+        def transport(*_args, **_kwargs):
+            return {
+                "answers": {"decision": {"type": "noul", "noul": 0.9}},
+                "usage": {"input_tokens": 12, "output_tokens": 1, "cost": 0.0},
+            }
+
+        checklist = plugin.checklist_with_fallback(
+            json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is the checklist done?"},
+                    _transport=transport,
+                    _state=state,
+                    _now=lambda: 100.0,
+                )
+            )
+        )
+
+        assert checklist["decision"] is True
+        assert checklist["source"] == plugin.SOURCE_JEV
+
+
+class TestRealTransportDeadline:
+    """The 2s bound must be wall-clock, not per-socket-operation."""
+
+    @staticmethod
+    def _trickling_server(gap: float, body: bytes):
+        class Trickle(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                for index in range(0, len(body), 8):
+                    try:
+                        self.wfile.write(body[index : index + 8])
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    time.sleep(gap)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def test_slow_but_alive_server_is_cut_off_at_the_deadline(self, monkeypatch):
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        body = json.dumps(
+            {"answers": {"decision": {"type": "noul", "noul": 0.9}}},
+        ).encode()
+        server = self._trickling_server(gap=0.4, body=body)
+        host, port = server.server_address[:2]
+        endpoint = f"http://{host}:{port}/decisions"
+        monkeypatch.setattr(plugin, "DECISIONS_URL", endpoint)
+        ctx = FakeContext()
+        plugin.register(ctx)
+
+        started = time.monotonic()
+        try:
+            result = json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _state=FakeState(),
+                )
+            )
+        finally:
+            elapsed = time.monotonic() - started
+            server.shutdown()
+            server.server_close()
+
+        assert result["fallback"] is True
+        assert "2.0s" in result["reason"]
+        assert elapsed < 4.0, f"trickling server ran for {elapsed:.2f}s, not a 2s bound"
+
+    def test_complete_but_trickling_response_still_normalizes(self, monkeypatch):
+        """A response that finishes inside the budget is a decision, not a fallback."""
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        body = json.dumps(
+            {
+                "answers": {"decision": {"type": "noul", "noul": 0.75}},
+                "usage": {"input_tokens": 9, "output_tokens": 1, "cost": 0.0},
+            }
+        ).encode()
+        server = self._trickling_server(gap=0.05, body=body)
+        host, port = server.server_address[:2]
+        monkeypatch.setattr(plugin, "DECISIONS_URL", f"http://{host}:{port}/decisions")
+        ctx = FakeContext()
+        plugin.register(ctx)
+
+        try:
+            result = json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _state=FakeState(),
+                )
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert result["decision"] is True
+        assert result["usage"]["input_tokens"] == 9
+
+    def test_http_error_from_a_real_socket_still_falls_back(self, monkeypatch):
+        plugin = _load_plugin()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), _StatusHandlerFactory(503)
+        )
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        host, port = server.server_address[:2]
+        monkeypatch.setattr(plugin, "DECISIONS_URL", f"http://{host}:{port}/decisions")
+        ctx = FakeContext()
+        plugin.register(ctx)
+
+        try:
+            result = json.loads(
+                ctx.tools[0]["handler"](
+                    {"kind": "yesno", "question": "Is this ready?"},
+                    _state=FakeState(),
+                )
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert result["fallback"] is True
+        assert "HTTP 503" in result["reason"]
+
+
+def _StatusHandlerFactory(code: int):
+    class StatusHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            payload = b'{"error":"upstream unavailable"}'
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            pass
+
+    return StatusHandler
 
 
 class TestNormalizationAndCallerFallbacks:
