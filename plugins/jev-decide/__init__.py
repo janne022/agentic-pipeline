@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -27,12 +28,19 @@ DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 MODEL = "~typesafe/jev-latest"
 TIMEOUT_SECONDS = 2.0
 DEFAULT_DAILY_INPUT_TOKEN_BUDGET = 10_000
+# The token cap alone is not a hard ceiling: `usage` is OPTIONAL in the verified
+# response contract, and a response without it contributes 0 tokens, so a
+# degraded upstream that stopped reporting usage would leave the cap unable to
+# fire. A second, independent cap on calls per day still bounds spend in that
+# case, because every call costs money even when nothing is reported back.
+DEFAULT_DAILY_CALL_BUDGET = 100
 _BUDGET_STATE_KEY = "budget"
 # Public, non-credential identifiers. The secrets gate flags any >=20-char
 # literal above 3.5 bits/char, and long snake_case identifiers clear that bar
 # by accident. Each is allowlisted inline with a task reference, which is the
 # escape hatch the gate documents for a false positive (see secrets.py).
 DAILY_BUDGET_ENV = "JEV_DECIDE_DAILY_INPUT_TOKEN_BUDGET"  # g0:allow:secrets t_0c9f247c
+DAILY_CALL_BUDGET_ENV = "JEV_DECIDE_DAILY_CALL_BUDGET"  # g0:allow:secrets t_0c9f247c
 SOURCE_JEV = "jev"
 SOURCE_FILE_CENSUS = "deterministic-file-extension-census"  # g0:allow:secrets t_0c9f247c
 SOURCE_CHECKLIST_ESCALATION = "deterministic-checklist-escalation"  # g0:allow:secrets t_0c9f247c
@@ -238,8 +246,37 @@ def _openrouter_transport(
         },
         method="POST",
     )
-    # The deadline covers connect, TLS and body, so the advertised 2s bound is
-    # the true worst case for one call and not just one read within it.
+    outcome: dict[str, Any] = {}
+    finished = threading.Event()
+
+    def worker() -> None:
+        try:
+            outcome["value"] = _urlopen_once(request, timeout)
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller below
+            outcome["error"] = exc
+        finally:
+            finished.set()
+
+    # The advertised 2s bound must be a real wall-clock deadline over EVERY
+    # phase, and the header phase runs inside urlopen where a caller has no
+    # handle to bound: `urlopen(timeout=)` is per-socket-operation, so a server
+    # that trickles the status line and headers resets the clock on every byte
+    # and the call never returns. The only stdlib bound that covers it is to
+    # stop waiting at the deadline, which needs the work off this thread.
+    # The thread is a daemon, so a wedged socket can never hold up interpreter
+    # shutdown; its socket is also left to time out on its own.
+    thread = threading.Thread(target=worker, name="jev-decide-transport", daemon=True)
+    thread.start()
+    if not finished.wait(timeout):
+        raise TransportTimeout(_timeout_reason(timeout))
+    error = outcome.get("error")
+    if error is not None:
+        raise error
+    return outcome["value"]
+
+
+def _urlopen_once(request: Any, timeout: float) -> Mapping[str, Any]:
+    """One request/response round trip, with the body read under a deadline."""
     deadline = time.monotonic() + timeout
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -293,12 +330,33 @@ def _budget(state: Any, now: float) -> dict[str, int | str]:
 
 
 def _daily_token_budget() -> int:
-    raw = os.environ.get(DAILY_BUDGET_ENV, "")
+    return _positive_env_int(DAILY_BUDGET_ENV, DEFAULT_DAILY_INPUT_TOKEN_BUDGET)
+
+
+def _daily_call_budget() -> int:
+    return _positive_env_int(DAILY_CALL_BUDGET_ENV, DEFAULT_DAILY_CALL_BUDGET)
+
+
+def _positive_env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "")
     try:
         value = int(raw)
     except ValueError:
-        return DEFAULT_DAILY_INPUT_TOKEN_BUDGET
-    return value if value > 0 else DEFAULT_DAILY_INPUT_TOKEN_BUDGET
+        return default
+    return value if value > 0 else default
+
+
+def _budget_fallback(budget: Mapping[str, Any]) -> str | None:
+    """Return the reason the R-O5 daily budget is spent, or None to proceed."""
+    used_tokens = int(budget["input_tokens"])
+    token_budget = _daily_token_budget()
+    if used_tokens >= token_budget:
+        return f"daily input-token budget exhausted ({used_tokens}/{token_budget})"
+    used_calls = int(budget["calls"])
+    call_budget = _daily_call_budget()
+    if used_calls >= call_budget:
+        return f"daily decision-call budget exhausted ({used_calls}/{call_budget})"
+    return None
 
 
 def _record_budget(state: Any, now: float, usage: Mapping[str, Any]) -> None:
@@ -345,15 +403,9 @@ def _handle(
         return _json_result(_fallback(str(exc)))
 
     now = _now()
-    budget = _budget(_state, now)
-    token_budget = _daily_token_budget()
-    used = int(budget["input_tokens"])
-    if used >= token_budget:
-        return _json_result(
-            _fallback(
-                f"daily input-token budget exhausted ({used}/{token_budget})"
-            )
-        )
+    spent = _budget_fallback(_budget(_state, now))
+    if spent is not None:
+        return _json_result(_fallback(spent))
 
     key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if not key:
