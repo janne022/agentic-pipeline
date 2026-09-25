@@ -5,7 +5,8 @@ import yaml
 from hermes_pipeline.citemplate import generate_workflow
 from hermes_pipeline.manifest import load_validate
 
-C1_GENERIC = ["g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain"]
+C1_GENERIC = ["g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
+              "decision-citation"]
 C1_DECLARED = ["lint", "typecheck", "unit", "build", "contract-drift", "e2e"]
 
 

@@ -6,6 +6,15 @@
 
 <!-- evidence that each requirement holds: commands run, outputs, links -->
 
+## Decisions
+
+<!-- Keys from accepted decision records that govern the changed paths,
+     one per line: a backticked key and what it decided. The decision-citation
+     gate fails a change under an accepted scope that cites no key.
+     Find them with `hpipe decisions list` / `hpipe decisions get <key>`.
+     Leave as `none` when this change is governed by no record. -->
+none
+
 ## Frontend UX (when the change touches user-facing UI)
 
 - [ ] journeys added/updated under `.hermes/journeys/` — every feature has failure + empty scenarios

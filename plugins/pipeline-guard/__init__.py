@@ -37,6 +37,7 @@ _CANONICAL_REQUIRED_CHECKS = (
     "db-guard",
     "pr-checklist",
     "supply-chain",
+    "decision-citation",
 )
 _CANONICAL_DECLARED_CHECKS = (
     "lint",
