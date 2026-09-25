@@ -147,20 +147,38 @@ def _extract_noul(response: Any) -> float:
     return number
 
 
+def _finite_number(value: Any, label: str) -> float:
+    """Return a finite, non-negative float or raise DecisionResponseError.
+
+    A guard of ``isinstance(value, (int, float)) and value >= 0`` is not
+    enough: ``NaN`` fails every comparison and ``1e400`` parses to ``inf``, and
+    both are strictly valid JSON. The non-finite pair then survives a later
+    ``int()``/``float()`` as a plain OverflowError/ValueError, which escapes
+    the accounting path and turns a decision into a hard tool error. An int too
+    large even to convert (``1`` followed by 400 zeros) raises the same way, so
+    the conversion is guarded too.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DecisionResponseError(f"{label} is not a number")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise DecisionResponseError(f"{label} is not a finite number") from exc
+    if not math.isfinite(number):
+        raise DecisionResponseError(f"{label} is not a finite number")
+    if number < 0:
+        raise DecisionResponseError(f"{label} is not a non-negative number")
+    return number
+
+
 def _usage(response: Any) -> dict[str, int | float]:
     raw = response.get("usage", {}) if isinstance(response, Mapping) else {}
     if not isinstance(raw, Mapping):
         raise DecisionResponseError("usage is not an object")
     result: dict[str, int | float] = {}
     for key in ("input_tokens", "output_tokens"):
-        value = raw.get(key, 0)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            raise DecisionResponseError(f"usage.{key} is not a non-negative number")
-        result[key] = int(value)
-    cost = raw.get("cost", 0.0)
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
-        raise DecisionResponseError("usage.cost is not a non-negative number")
-    result["cost"] = float(cost)
+        result[key] = int(_finite_number(raw.get(key, 0), f"usage.{key}"))
+    result["cost"] = _finite_number(raw.get("cost", 0.0), "usage.cost")
     return result
 
 
@@ -384,10 +402,24 @@ def _reported_usage(response: Any) -> dict[str, int | float] | None:
     a second exception from the accounting path would escape into the tool
     dispatcher and cost the caller its fallback marker. Returns None when the
     upstream reported nothing usable, which still costs one call.
+
+    The catch is deliberately ``Exception`` and not ``DecisionResponseError``:
+    that class subclasses ValueError, not the other way round, so a plain
+    ValueError/OverflowError from a non-finite or over-large number would
+    otherwise sail past it. Catching Exception makes "never raises" a property
+    of this function rather than a property of the types it happens to see
+    today. A usage block whose own ``get`` raises is the same shape.
+
+    An expected rejection is not news — the fallback reason already carries it
+    — so only a genuinely unexpected failure is logged with a traceback.
     """
     try:
         return _usage(response)
-    except DecisionResponseError:
+    except DecisionResponseError as exc:
+        logger.debug("jev-decide usage rejected as unusable: %s", exc)
+        return None
+    except Exception:
+        logger.warning("jev-decide usage not readable; recording the call only", exc_info=True)
         return None
 
 
