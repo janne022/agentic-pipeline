@@ -118,6 +118,63 @@ def test_v0_tier_is_stated_as_advisory_and_diff_scoped() -> None:
     ):
         assert rule in content, rule
     assert "**V0 evidence is the diff, not the repository.**" in content
+    assert "**What each V0 rule actually decides.**" in content
+
+
+def test_v0_rule_boundaries_match_the_engine() -> None:
+    """The boundaries the skill claims for each rule are the engine's.
+
+    A doc that understates a rule's blindness is a truth defect of the same kind
+    D-A3 closed: it tells a reader a green V0 means more than it does.
+    """
+    from hermes_pipeline.g0 import g0_scan
+
+    def ui(added):
+        diff = "\n".join(
+            ["diff --git a/web/src/A.tsx b/web/src/A.tsx",
+             "--- a/web/src/A.tsx", "+++ b/web/src/A.tsx",
+             f"@@ -0,0 +1,{len(added)} @@"]
+            + [f"+{ln}" for ln in added]
+        )
+        return g0_scan(diff, stacks=["node"])
+
+    def warns(result, rule):
+        return any(w.rule == rule for w in result.warnings)
+
+    # "recognises only svg/*Icon children, so a <Trash2 /> button is a miss"
+    assert not warns(
+        ui(['<button type="button" onClick={x}>', "  <Trash2 />", "</button>"]),
+        "ui-icon-button-no-label",
+    )
+    # "a .filter(…) result still fires"
+    assert warns(
+        ui([
+            "export function R({ items, term }) {",
+            "  const rows = items.filter((i) => i.title.includes(term));",
+            "  return <ul>{rows.map((r) => <li key={r.id}>{r.title}</li>)}</ul>;",
+            "}",
+        ]),
+        "ui-list-no-empty-state",
+    )
+    # "a render already wrapped in {x ? … : null}" stays quiet
+    assert not warns(
+        ui([
+            "export function V({ counters }) {",
+            "  return (",
+            "    <section>",
+            "      {counters ? (",
+            "        <dl>",
+            "          {counters.map((c) => (",
+            "            <div key={c.label}>{c.value}</div>",
+            "          ))}",
+            "        </dl>",
+            "      ) : null}",
+            "    </section>",
+            "  )",
+            "}",
+        ]),
+        "ui-list-no-empty-state",
+    )
 
 
 def test_v0_severity_matches_the_gate_engine() -> None:
