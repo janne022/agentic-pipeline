@@ -15,6 +15,15 @@ uv sync            # create .venv, install pyyaml + pytest
 uv run pytest      # run the test suite
 ```
 
+## Skills on the worker profiles
+
+`bash scripts/sync-skills.sh` installs every skill in `skills/` into the worker
+profiles, using the install depth and destination profiles recorded in
+`.hermes/skills-to-profiles.tsv`. Run it after changing a skill in this repo,
+and add `--check` to verify the installed copies without writing. It is
+idempotent — a second run over an up-to-date install rewrites the same bytes —
+and it refuses to run if a skill has no declared destination.
+
 ## CLI
 
 ```bash
