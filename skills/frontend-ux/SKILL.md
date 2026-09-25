@@ -1,6 +1,6 @@
 ---
 name: frontend-ux
-description: "Use when building or changing user-facing UI — journeys, interaction states, verification"
+description: "Build usable UI with journeys and verified states."
 version: 0.1.0
 author: Janne (janne022), Hermes Agent
 license: MIT
@@ -8,10 +8,13 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [Frontend, UX, Accessibility, Journeys, Verification]
-    related_skills: [pipeline-worker, impeccable, frontend-polish, dogfood, web-ui-screenshots]
+    related_skills: [gatekeeper]
 ---
 
 # Frontend UX Skill
+
+Trigger: use when building or changing user-facing UI — journeys, interaction states,
+verification.
 
 Start from what a person is trying to complete, define every state that journey can
 reach, and verify those states from the accessibility tree and computed DOM before
@@ -88,7 +91,7 @@ description silently into one happy-path screen.
 ## B. Interaction rules R1-R7
 
 "AX tree" below means roles, accessible names, and exposed states from the
-accessibility tree. V0-V5 are verification ladder tiers.
+accessibility tree. V0-V4 are verification ladder tiers.
 
 ### R1 — Every async action has idle, waiting, and failed states
 
