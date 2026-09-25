@@ -236,6 +236,7 @@ CANONICAL_GENERIC = (
     "db-guard",
     "pr-checklist",
     "supply-chain",
+    "decision-citation",
 )
 
 # Popularity thresholds, per ecosystem, for `hpipe deps scan` (t_57cd00ba D-E5).
@@ -262,6 +263,7 @@ LADDER_ORDER = (
     ("db-guard", "generic"),
     ("pr-checklist", "generic"),
     ("supply-chain", "generic"),
+    ("decision-citation", "generic"),
     ("lint", "declared"),
     ("typecheck", "declared"),
     ("unit", "declared"),

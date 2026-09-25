@@ -8,6 +8,7 @@ LADDER = [
     ("db-guard", "generic"),
     ("pr-checklist", "generic"),
     ("supply-chain", "generic"),
+    ("decision-citation", "generic"),
     ("lint", "declared"),
     ("typecheck", "declared"),
     ("unit", "declared"),
@@ -43,7 +44,7 @@ class TestPlanGates:
         names = [g["name"] for g in plan]
         assert names == [n for n, _ in LADDER if n in
                          {"g0-laziness", "secrets", "db-guard", "pr-checklist",
-                          "supply-chain", "lint", "unit", "e2e"}]
+                          "supply-chain", "decision-citation", "lint", "unit", "e2e"}]
 
     def test_plan_entry_fields(self, tmp_path):
         m = write_manifest(

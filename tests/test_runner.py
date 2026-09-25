@@ -27,7 +27,8 @@ class TestRunChecks:
         data = json.loads(artifact.read_text())
         assert data["exit_code"] == 0
         names = [g["name"] for g in data["gates"]]
-        assert names == ["g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain"]
+        assert names == ["g0-laziness", "secrets", "db-guard", "pr-checklist",
+                         "supply-chain", "decision-citation"]
         assert all(g["status"] in ("PASS", "SKIP", "WARN") for g in data["gates"])
 
     def test_g0_violation_fails_and_stops_before_secrets(self, tmp_path):

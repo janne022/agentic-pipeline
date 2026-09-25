@@ -15,10 +15,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-import dbguard, g0, prchecklist, secrets, supplychain
+import dbguard, decisions, g0, prchecklist, secrets, supplychain
 from manifest import ManifestError, load_validate, plan_gates, resolve_defaults
 
-GENERIC_ORDER = ("g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain")
+GENERIC_ORDER = (
+    "g0-laziness",
+    "secrets",
+    "db-guard",
+    "pr-checklist",
+    "supply-chain",
+    "decision-citation",
+)
+
+# Gates that read the PR body: enforced on pull_request, skipped elsewhere.
+PR_BODY_GATES = frozenset({"pr-checklist", "decision-citation"})
 
 
 def _gate_entry(name: str, kind: str, status: str, violations: list[str],
@@ -110,8 +120,9 @@ def run_checks(
 
         entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env)
 
-        # pr-checklist only enforced on pull_request context
-        if name == "pr-checklist" and pr_body is None:
+        # pr-checklist and decision-citation are only enforced on pull_request:
+        # both read the PR body, so outside that context there is nothing to check.
+        if name in PR_BODY_GATES and pr_body is None:
             entry = _gate_entry(name, kind, "SKIP", [], [], ["not a pull_request context"])
 
         results.append(entry)
@@ -187,6 +198,17 @@ def _run_gate(
                     "supply-chain", "generic", "SKIP", [], [], notes
                 )
                 return entry
+        elif name == "decision-citation":
+            # Card D1.5 trigger is "a CHANGED file falls under an accepted
+            # record's scope prefix". A deletion is a change: removing code a
+            # decision governs is exactly when that decision's standing matters.
+            touched = [f.path for f in g0.parse_diff(diff)]
+            found = decisions.violations_for(repo_root, touched, pr_body)
+            violations = [v.format() for v in found]
+            warnings = []
+            notes = [] if found else [
+                "decision-citation: no accepted record governs the changed paths"
+            ]
         else:  # pragma: no cover — canonical names are closed
             violations, warnings, notes = [], [], []
         status = "FAIL" if violations else ("WARN" if warnings else "PASS")

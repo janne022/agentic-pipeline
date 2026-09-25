@@ -110,7 +110,8 @@ handoff; a description of intended work never satisfies a criterion.
 
 The canonical C1 names are exact strings. The generic set is:
 
-`g0-laziness`, `secrets`, `db-guard`, `pr-checklist`, `supply-chain`.
+`g0-laziness`, `secrets`, `db-guard`, `pr-checklist`, `supply-chain`,
+`decision-citation`.
 
 The declared set is:
 
@@ -125,7 +126,8 @@ branch and wait for a new SHA, then re-evaluate all criteria. Never approve an
 outdated green or infer a missing check from a branch-level aggregate.
 
 The canonical ladder is `g0-laziness -> secrets -> db-guard -> pr-checklist ->
-supply-chain -> lint -> typecheck -> unit -> build -> contract-drift -> e2e`; the
+supply-chain -> decision-citation -> lint -> typecheck -> unit -> build ->
+contract-drift -> e2e`; the
 order is evidence and review context, not permission to skip a configured gate.
 
 ## Red-CI Recovery (R1–R3)
