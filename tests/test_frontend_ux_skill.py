@@ -7,8 +7,19 @@ behavior: the pipeline uses this file as a machine-checkable acceptance probe.
 from pathlib import Path
 import re
 
+import yaml
+
 
 SKILL = Path(__file__).parents[1] / "skills" / "frontend-ux" / "SKILL.md"
+SKILLS_DIR = Path(__file__).parents[1] / "skills"
+
+
+def _frontmatter(content: str) -> dict:
+    closing = content.find("\n---\n", 4)
+    assert closing != -1
+    parsed = yaml.safe_load(content[4:closing])
+    assert isinstance(parsed, dict)
+    return parsed
 
 
 def test_frontmatter_and_skill_size() -> None:
@@ -18,6 +29,34 @@ def test_frontmatter_and_skill_size() -> None:
     assert len(content) <= 100_000
     assert "\nname: frontend-ux\n" in content
     assert "\nversion: 0.1.0\n" in content
+
+
+def test_description_is_short_self_contained_and_punctuated() -> None:
+    frontmatter = _frontmatter(SKILL.read_text(encoding="utf-8"))
+    description = frontmatter["description"]
+    assert isinstance(description, str)
+    assert len(description) <= 60
+    assert description.endswith(".")
+    assert description.startswith("Use when ") or " UI " in description
+    assert len("Use when building or changing user-facing UI — journeys, interaction states, verification") > 60
+    assert "building or changing user-facing UI" in SKILL.read_text(encoding="utf-8")
+    assert "journeys, interaction states" in SKILL.read_text(encoding="utf-8")
+    assert "verification" in SKILL.read_text(encoding="utf-8")
+
+
+def test_related_skills_resolve_in_repo() -> None:
+    frontmatter = _frontmatter(SKILL.read_text(encoding="utf-8"))
+    related = frontmatter["metadata"]["hermes"]["related_skills"]
+    assert related
+    for name in related:
+        assert (SKILLS_DIR / name / "SKILL.md").is_file(), name
+
+
+def test_ladder_tier_range_is_v0_through_v4() -> None:
+    content = SKILL.read_text(encoding="utf-8")
+    assert "## C. Verification ladder V0-V4" in content
+    assert "V0-V5" not in content
+    assert "V0-V4 are verification ladder tiers" in content
 
 
 def test_every_interaction_rule_has_violation_and_check() -> None:
