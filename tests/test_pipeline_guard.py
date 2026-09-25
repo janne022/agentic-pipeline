@@ -1,0 +1,266 @@
+"""Behavior tests for the self-contained pipeline-guard pre_tool_call hook."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "pipeline-guard"
+HEAD_SHA = "a" * 40
+CONTRACT = "janne022/hermes-pipeline"
+
+
+def _load_plugin():
+    module_name = "hermes_plugins.pipeline_guard_under_test"
+    package_name = "hermes_plugins"
+    if package_name not in sys.modules:
+        package = types.ModuleType(package_name)
+        package.__path__ = []
+        sys.modules[package_name] = package
+    spec = importlib.util.spec_from_file_location(
+        module_name,
+        PLUGIN_DIR / "__init__.py",
+        submodule_search_locations=[str(PLUGIN_DIR)],
+    )
+    module = importlib.util.module_from_spec(spec)
+    module.__package__ = module_name
+    module.__path__ = [str(PLUGIN_DIR)]
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def guard(monkeypatch, tmp_path):
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))
+    return _load_plugin()
+
+
+def test_plugin_imports_only_local_standard_library_modules():
+    import ast
+
+    source = (PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8")
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".", 1)[0])
+    assert imported <= {"__future__", "logging", "os", "re", "pathlib", "typing", "shlex"}
+
+
+class TestManifestAndRegistration:
+    def test_manifest_declares_the_pre_tool_call_hook(self):
+        manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
+        registered = []
+
+        class HookContext:
+            def register_hook(self, name, _callback):
+                registered.append(name)
+
+        _load_plugin().register(HookContext())
+        assert manifest["kind"] == "backend"
+        assert manifest["provides_hooks"] == ["pre_tool_call"]
+        assert registered == ["pre_tool_call"]
+
+
+class TestDefaultBranchPush:
+    def test_blocks_explicit_default_branch_push(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "git push origin main"}
+        )
+        assert result["action"] == "block"
+        assert "G-A" in result["message"]
+        assert "PR" in result["message"]
+
+    def test_passes_explicit_feature_refspec(self, guard):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "git push origin HEAD:refs/heads/feat/x"},
+        ) is None
+
+    def test_blocks_default_branch_refspec_destruction(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "git push origin HEAD:refs/heads/main"},
+        )
+        assert result["action"] == "block"
+        assert "G-A" in result["message"]
+
+    def test_blocks_bare_origin_push(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "git push origin"}
+        )
+        assert result["action"] == "block"
+        assert "G-A" in result["message"]
+
+    def test_does_not_block_unrelated_remote_push(self, guard):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "git push upstream HEAD:refs/heads/feat/x"},
+        ) is None
+
+
+class TestCompletionEvidence:
+    @pytest.fixture
+    def contract_task(self, guard, monkeypatch):
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
+        monkeypatch.setenv("HERMES_KANBAN_COMPLETION_CONTRACT", CONTRACT)
+        monkeypatch.setenv("GITHUB_REF", "refs/pull/7/head")
+        monkeypatch.setenv("GITHUB_SHA", HEAD_SHA)
+        return guard
+
+    def test_blocks_missing_evidence(self, contract_task):
+        result = contract_task._on_pre_tool_call(
+            tool_name="kanban_complete", args={"metadata": {}}
+        )
+        assert result["action"] == "block"
+        assert "G-B2" in result["message"]
+        assert "head_sha" in result["message"]
+        assert "g0-laziness" in result["message"]
+        assert "secrets" in result["message"]
+        assert "db-guard" in result["message"]
+        assert "pr-checklist" in result["message"]
+        assert "supply-chain" in result["message"]
+
+    def test_blocks_stale_evidence(self, contract_task, monkeypatch):
+        monkeypatch.setenv("GITHUB_SHA", "b" * 40)
+        result = contract_task._on_pre_tool_call(
+            tool_name="kanban_complete",
+            args={"metadata": {"pr": 7, "head_sha": HEAD_SHA, "contract": CONTRACT}},
+        )
+        assert result["action"] == "block"
+        assert "G-B2" in result["message"]
+        assert "stale" in result["message"]
+
+    def test_passes_valid_evidence_triple(self, contract_task):
+        assert contract_task._on_pre_tool_call(
+            tool_name="kanban_complete",
+            args={
+                "metadata": {
+                    "pr": 7,
+                    "head_sha": HEAD_SHA,
+                    "contract": CONTRACT,
+                    "published_pr": f"https://github.com/{CONTRACT}/pull/7",
+                }
+            },
+        ) is None
+
+    def test_allows_first_ci_pending_with_wait_plan(self, contract_task):
+        assert contract_task._on_pre_tool_call(
+            tool_name="kanban_complete",
+            args={"metadata": {"ci_pending": True, "ci_wait_plan": "heartbeat every 30m"}},
+        ) is None
+
+    def test_passes_valid_evidence_triple_outside_ci_event(self, contract_task, monkeypatch):
+        monkeypatch.delenv("GITHUB_REF", raising=False)
+        monkeypatch.delenv("GITHUB_SHA", raising=False)
+        assert contract_task._on_pre_tool_call(
+            tool_name="kanban_complete",
+            args={"metadata": {"pr": 7, "head_sha": HEAD_SHA, "contract": CONTRACT}},
+        ) is None
+
+    def test_local_only_completion_is_unaffected(self, guard, monkeypatch):
+        monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+        assert guard._on_pre_tool_call(
+            tool_name="kanban_complete", args={"metadata": {}}
+        ) is None
+
+    def test_workflow_change_requires_explicit_approval(self, contract_task):
+        result = contract_task._on_pre_tool_call(
+            tool_name="kanban_complete",
+            args={
+                "metadata": {
+                    "pr": 7,
+                    "head_sha": HEAD_SHA,
+                    "contract": CONTRACT,
+                    "changed_files": [".github/workflows/pipeline.yml"],
+                }
+            },
+        )
+        assert result["action"] == "block"
+        assert "G-B2" in result["message"]
+        assert "workflows_change_approved" in result["message"]
+
+        assert contract_task._on_pre_tool_call(
+            tool_name="kanban_complete",
+            args={
+                "metadata": {
+                    "pr": 7,
+                    "head_sha": HEAD_SHA,
+                    "contract": CONTRACT,
+                    "changed_files": [".github/workflows/pipeline.yml"],
+                    "workflows_change_approved": True,
+                }
+            },
+        ) is None
+
+
+class TestDestructiveDatabaseGuard:
+    def test_blocks_production_database(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "psql -c 'DROP DATABASE skafferi;'"},
+        )
+        assert result["action"] == "block"
+        assert "G-C" in result["message"]
+        assert "test|ci" in result["message"]
+
+    def test_passes_ci_database(self, guard):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "psql -c 'drop database skafferi_ci'"},
+        ) is None
+
+    def test_blocks_unparseable_target(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "truncate table users"}
+        )
+        assert result["action"] == "block"
+        assert "G-C" in result["message"]
+        assert "database name" in result["message"]
+
+    def test_blocks_seed_fake_data_without_safe_database(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "supabase db:schema:load --file schema.sql"},
+        )
+        assert result["action"] == "block"
+        assert "G-C" in result["message"]
+
+
+class TestKillSwitchAndFailClosed:
+    @pytest.mark.parametrize(
+        "tool_name,args",
+        [
+            ("terminal", {"command": "git push origin main"}),
+            ("terminal", {"command": "drop database skafferi"}),
+            (
+                "kanban_complete",
+                {"metadata": {"pr": 7, "head_sha": HEAD_SHA, "contract": CONTRACT}},
+            ),
+        ],
+    )
+    def test_kill_switch_allows_every_rule(self, guard, monkeypatch, tool_name, args):
+        monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
+        assert guard._on_pre_tool_call(tool_name=tool_name, args=args) is None
+
+    def test_rule_exception_returns_legible_fail_closed_block(self, guard, monkeypatch):
+        def explode(_command):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(guard, "_check_default_branch_push", explode)
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "git push origin main"}
+        )
+        assert result == {
+            "action": "block",
+            "message": "pipeline-guard internal error (fail-closed)",
+        }
