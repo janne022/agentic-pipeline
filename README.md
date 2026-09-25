@@ -33,6 +33,11 @@ hpipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.duckdb
 hpipe graph query KIND VALUE # query definitions, references, imports, or neighbors
 hpipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
+hpipe decisions list      # list decision records (--status / --scope / --json)
+hpipe decisions get KEY   # print one record, ## Decision body included (exit 3 if unknown)
+hpipe decisions set KEY ...  # write a record beside the feature it governs
+hpipe decisions index --write  # regenerate .hermes/decisions.json
+hpipe decisions check     # CI: the index matches the files and every record parses
 ```
 
 ### What `hpipe deps scan` verifies
@@ -165,10 +170,24 @@ Violation lines: `GATE:<rule>:<path>:<line>: <evidence>`.
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
--> `lint` -> `typecheck` -> `unit` -> `build` -> `contract-drift` -> `e2e`.
+-> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build`
+-> `contract-drift` -> `e2e`.
 
 Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them.
+
+## Decision records
+
+A decision the user made is a markdown file beside the feature it governs —
+`<feature-root>/docs/decisions/<key>.md`, or `<repo-root>/docs/decisions/` for
+a repo-wide record. There is no central store. Frontmatter is machine-readable;
+the `## Decision` section is written so an agent that reads only that section
+acts correctly. `.hermes/decisions.json` is a derived index: regenerate it with
+`hpipe decisions index --write` and `hpipe decisions check` fails on drift.
+
+Only an `accepted` record governs anything. A decision the user never actually
+made stays `proposed`; a `superseded` record is never edited or deleted, only
+replaced by a new key that names it in `--supersedes`.
 
 ## Status
 

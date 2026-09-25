@@ -55,6 +55,52 @@ def main(argv: list[str] | None = None) -> int:
                       help="local checkout for the ladder (D-M1 d)")
     p_md.add_argument("--base", default="origin/main")
 
+    p_dec = sub.add_parser(
+        "decisions", help="read, write and check decision records"
+    )
+    dec_sub = p_dec.add_subparsers(dest="decisions_command", required=True)
+
+    p_dec_list = dec_sub.add_parser("list", help="list decision records")
+    p_dec_list.add_argument("--repo", default=".", type=Path)
+    p_dec_list.add_argument("--status", choices=("proposed", "accepted",
+                                                 "rejected", "superseded"))
+    p_dec_list.add_argument("--scope", help="only records governing this path prefix")
+    p_dec_list.add_argument("--json", action="store_true")
+
+    p_dec_get = dec_sub.add_parser("get", help="print one record, body included")
+    p_dec_get.add_argument("key")
+    p_dec_get.add_argument("--repo", default=".", type=Path)
+    p_dec_get.add_argument("--json", action="store_true")
+
+    p_dec_set = dec_sub.add_parser("set", help="write a record beside its feature")
+    p_dec_set.add_argument("key")
+    p_dec_set.add_argument("--repo", default=".", type=Path)
+    p_dec_set.add_argument("--status", required=True,
+                           choices=("proposed", "accepted", "rejected"))
+    p_dec_set.add_argument("--scope", required=True)
+    p_dec_set.add_argument("--decided-by", required=True, dest="decided_by")
+    p_dec_set.add_argument("--decision", required=True)
+    p_dec_set.add_argument("--why", default="")
+    p_dec_set.add_argument("--rejected-because", default="",
+                           dest="rejected_because")
+    p_dec_set.add_argument("--revisit-when", default="", dest="revisit_when")
+    p_dec_set.add_argument("--supersedes", default=None)
+    p_dec_set.add_argument("--evidence", action="append", default=None)
+    p_dec_set.add_argument("--decided-at", default=None, dest="decided_at",
+                           help="ISO date; defaults to today")
+
+    p_dec_index = dec_sub.add_parser("index", help="regenerate .hermes/decisions.json")
+    p_dec_index.add_argument("--repo", default=".", type=Path)
+    p_dec_index.add_argument("--write", action="store_true",
+                             help="write the index; without it, report drift only")
+    p_dec_index.add_argument("--json", action="store_true")
+
+    p_dec_check = dec_sub.add_parser(
+        "check", help="CI: index matches the files and every record is parseable"
+    )
+    p_dec_check.add_argument("--repo", default=".", type=Path)
+    p_dec_check.add_argument("--json", action="store_true")
+
     p_deps = sub.add_parser(
         "deps", help="dependency decision evidence (.hermes/deps/)"
     )
@@ -94,14 +140,172 @@ def main(argv: list[str] | None = None) -> int:
 
     repo: Path = args.repo.resolve()
     if args.command == "check":
-        return _check(repo, args)
+        return _check(args.repo.resolve(), args)
     if args.command == "ci-template":
-        return _ci_template(repo)
+        return _ci_template(args.repo.resolve())
+    if args.command == "decisions":
+        return _decisions(args)
     if args.command == "init":
         return _init(repo)
     if args.command == "deps":
         return _deps_scan(repo, args)
     return _graph(repo, args)
+
+
+def _decisions(args) -> int:
+    from . import decisions as dec
+
+    repo = args.repo.resolve()
+    command = args.decisions_command
+
+    try:
+        if command == "list":
+            return _decisions_list(dec, repo, args)
+        if command == "get":
+            return _decisions_get(dec, repo, args)
+        if command == "set":
+            return _decisions_set(dec, repo, args)
+        if command == "index":
+            return _decisions_index(dec, repo, args)
+        return _decisions_check(dec, repo, args)
+    except dec.DecisionError as e:
+        print(f"decision error: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"decision error: {e}", file=sys.stderr)
+        return 2
+
+
+def _decisions_list(dec, repo: Path, args) -> int:
+    import json
+
+    records, _errors = dec.load_decisions(repo)
+    if args.status:
+        records = [r for r in records if r.status == args.status]
+    if args.scope:
+        records = [r for r in records
+                   if dec.scope_matches(r.scope, args.scope)
+                   or r.scope == "*" or args.scope.startswith(r.scope.rstrip("/") + "/")]
+    records = sorted(records, key=lambda r: r.key)
+
+    if args.json:
+        print(json.dumps([r.to_json() for r in records], indent=2, sort_keys=True))
+        return 0
+    if not records:
+        print("no decision records")
+        return 0
+    for record in records:
+        print(f"{record.key}\t{record.status}\t{record.scope}\t{record.path}")
+    return 0
+
+
+def _decisions_get(dec, repo: Path, args) -> int:
+    import json
+
+    records, _errors = dec.load_decisions(repo)
+    match = next((r for r in records if r.key == args.key), None)
+    if match is None:
+        print(
+            f"unknown decision key: {args.key} "
+            f"({len(records)} record(s) found; run `hpipe decisions list`)",
+            file=sys.stderr,
+        )
+        return 3
+    if args.json:
+        print(json.dumps(match.to_json(), indent=2, sort_keys=True))
+        return 0
+    print(f"{match.key} [{match.status}] scope={match.scope} decided_by="
+          f"{match.decided_by} on {match.decided_at}")
+    print(f"path: {match.path}")
+    if match.superseded_by:
+        print(f"superseded by: {match.superseded_by}")
+    for section in dec.SECTIONS:
+        print(f"\n## {section}\n\n{getattr(match, _section_attr(section))}")
+    return 0
+
+
+def _section_attr(section: str) -> str:
+    return section.lower().replace(" ", "_")
+
+
+def _decisions_set(dec, repo: Path, args) -> int:
+    import datetime as dt
+
+    path = dec.write_record(
+        repo,
+        args.key,
+        status=args.status,
+        decided_by=args.decided_by,
+        decided_at=args.decided_at or dt.date.today().isoformat(),
+        scope=args.scope,
+        decision=args.decision,
+        why=args.why,
+        rejected_because=args.rejected_because,
+        revisit_when=args.revisit_when,
+        supersedes=args.supersedes,
+        evidence=list(args.evidence or []),
+    )
+    # stdout stays clean for --json consumers: the follow-up hint is on stderr.
+    print(f"wrote {path.relative_to(repo).as_posix()}")
+    print(
+        "next: `hpipe decisions index --write` to refresh .hermes/decisions.json",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _decisions_index(dec, repo: Path, args) -> int:
+    import json
+
+    text = dec.index_text(repo)
+    index = repo / dec.INDEX_REL
+    current = index.read_text(encoding="utf-8") if index.exists() else None
+    drift = current != text
+
+    if args.write:
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text(text, encoding="utf-8")
+        print(f"wrote {dec.INDEX_REL} ({len(json.loads(text)['decisions'])} record(s))")
+        return 0
+    if args.json:
+        print(json.dumps({"drift": drift, "index": str(index)}, sort_keys=True))
+    elif drift:
+        print(f"index drift: {dec.INDEX_REL} does not match the records; "
+              f"run `hpipe decisions index --write`")
+    else:
+        print(f"index matches the records ({dec.INDEX_REL})")
+    return 1 if drift else 0
+
+
+def _decisions_check(dec, repo: Path, args) -> int:
+    import json
+
+    records, errors = dec.load_decisions(repo)
+    index = repo / dec.INDEX_REL
+    problems = list(errors)
+    drift = False
+    if records or index.exists():
+        fresh = dec.index_text(repo)
+        current = index.read_text(encoding="utf-8") if index.exists() else None
+        drift = current != fresh
+        if drift:
+            problems.append(
+                f"{dec.INDEX_REL}: index drift — committed index does not match a "
+                f"fresh regeneration; run `hpipe decisions index --write`"
+            )
+    if problems:
+        for problem in problems:
+            print(f"decision error: {problem}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "drift": drift, "errors": problems},
+                             indent=2, sort_keys=True))
+        return 1
+    if args.json:
+        print(json.dumps({"ok": True, "drift": False, "records": len(records)},
+                         indent=2, sort_keys=True))
+    else:
+        print(f"{len(records)} decision record(s): index matches the files")
+    return 0
 
 
 def _merge_decision_cmd(args) -> int:
