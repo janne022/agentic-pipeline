@@ -25,6 +25,65 @@ hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.d
 hpipe graph query KIND VALUE # query definitions, references, imports, or neighbors
 ```
 
+### Which diff `hpipe check` scans
+
+A gate that scans a fraction of the diff and reports PASS is worse than a
+gate that fails, because it manufactures evidence. So `hpipe check` resolves
+its base through a **named chain**, prints what it resolved and the exact
+command it ran, and records the same receipt in
+`.hermes/artifacts/last-check.json` under `diff`:
+
+```text
+diff source: git
+base: main (resolved via origin/HEAD)
+command: git diff --unified=0 main...HEAD
+command exit: 0
+scanned: 24 file(s), 5654 added / 2 removed line(s)
+```
+
+Resolution order, each step checked and named in the output:
+
+1. `--base <ref>`
+2. `base:` in `.hermes/pipeline.yaml`
+3. the target of `refs/remotes/origin/HEAD` (`git symbolic-ref`)
+4. `git remote show -n origin`'s HEAD branch
+5. `init.defaultBranch`, then the first remote-tracking branch
+6. otherwise: **exit 2**, naming every step that was tried
+
+There is deliberately **no `HEAD~1` fallback**. On a single-commit branch
+`HEAD~1` *is* the base, so a fallback returns the correct diff by accident
+and a partial scan is never noticed. A fallback that is accidentally right is
+never caught.
+
+`git remote set-head origin -a` is a workstation convenience, not the fix: it
+writes only `.git/refs/remotes/origin/HEAD`, is not committed, and never
+reaches a CI runner or a fresh clone. Steps 2 and 4 exist so the code does not
+need it.
+
+Three states, never conflated:
+
+| state | meaning | exit |
+|---|---|---|
+| `SCANNED` | the diff named files; the gates ran | `0` / `1` |
+| `EMPTY` | the branch genuinely has no changes against the base | `0` |
+| `ERROR` | the diff could not be obtained (bad ref, not a repository) | `2` |
+
+`EMPTY` is a fact about the branch, not a passing scan: no gate runs and the
+output says so. A `git diff` that exits non-zero is a failure to obtain
+evidence, not an empty diff — it exits `2` carrying its rc and stderr. It
+never becomes a scannable empty string.
+
+For CI, name the diff explicitly so the run is a receipt rather than an
+assertion:
+
+```bash
+hpipe check --diff-source origin/main...HEAD   # a ref range
+hpipe check --diff-source ci.patch             # a patch file
+```
+
+The generated workflow (and the vendored `run_gate.py`, via
+`HPIPE_DIFF_SOURCE`) does this automatically.
+
 ## Manifest
 
 Lives at `.hermes/pipeline.yaml` (repo root). A repo with NO manifest is

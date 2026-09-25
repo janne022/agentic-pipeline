@@ -48,6 +48,28 @@ def _pyyaml_pin(stacks: list[str]) -> str | None:
     return None
 
 
+def _diff_source_step(default_branch: str) -> list[str]:
+    """Name the diff for the CI run (card t_2f933f3c, D-DIFF.4).
+
+    A CI job that cannot say which diff it scanned is asserting, not
+    verifying. `github.event.pull_request.base.sha` is the merge base GitHub
+    would actually diff against, and a push-to-default run has no base to
+    name — so that run is told to resolve one and report it, rather than
+    being handed a `HEAD~1` default that is accidentally right on a
+    single-commit branch and wrong on every other one.
+    """
+    return [
+        "      - name: Resolve the diff source",
+        "        id: diff",
+        "        run: |",
+        "          if [ \"${{ github.event_name }}\" = \"pull_request\" ]; then",
+        "            echo \"source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD\" >> \"$GITHUB_OUTPUT\"",
+        "          else",
+        f"            echo \"source=origin/{default_branch}...HEAD\" >> \"$GITHUB_OUTPUT\"",
+        "          fi",
+    ]
+
+
 def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
     """Emit pipeline.yml text from the manifest's gate plan."""
     from .manifest import plan_gates
@@ -93,8 +115,16 @@ def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
             lines.append("      - name: Install pyyaml (pinned)")
             lines.append("        run: python -m pip install " + yaml_pin)
         if gate["kind"] == "generic":
+            # The vendored runner reads the diff itself; name it so the run
+            # is a receipt rather than an assertion (D-DIFF.4).
+            lines.extend(_diff_source_step(default_branch))
+            lines.append("      - name: Fetch the base ref")
+            lines.append("        run: git fetch --no-tags --quiet origin")
             lines.append("      - name: Run gate (vendored runner)")
-            lines.append("        run: python .hermes/pipeline/run_gate.py " + name)
+            lines.append("        env:")
+            lines.append('          HPIPE_DIFF_SOURCE: "${{ steps.diff.outputs.source }}"')
+            lines.append("        run: python .hermes/pipeline/run_gate.py "
+                         + name)
         else:
             workdir = gate.get("workdir", ".")
             if workdir not in (".", ""):

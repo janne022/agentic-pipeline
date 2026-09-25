@@ -71,3 +71,47 @@ class TestCITemplate:
         text = generate_workflow(m)
         # job keys quoted in the emitted YAML so `g0-laziness` survives
         assert '"g0-laziness":' in text or "g0-laziness:" in text
+
+
+class TestDiffSourceIsNamed:
+    """D-DIFF.4: CI states where its diff came from, and the value is recorded.
+
+    A CI job that cannot name its diff is asserting, not verifying.
+    """
+
+    def test_generic_jobs_name_their_diff_source(self, tmp_path):
+        m = manifest_with_all_gates(tmp_path)
+        text = generate_workflow(m)
+        assert "HPIPE_DIFF_SOURCE" in text
+        assert "Resolve the diff source" in text
+        # the PR path names the PR's own base ref
+        assert "github.event.pull_request.base.ref" in text
+
+    def test_push_path_names_the_default_branch(self, tmp_path):
+        text = (
+            "version: 1\n"
+            "repo: { owner: acme, name: widgets, default_branch: trunk }\n"
+        )
+        p = tmp_path / ".hermes" / "pipeline.yaml"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        m = load_validate(p)
+        generated = generate_workflow(m)
+        assert "origin/trunk...HEAD" in generated
+
+    def test_declared_jobs_do_not_get_a_diff_step(self, tmp_path):
+        """Only the generic gates read a diff; a lint job has none to name."""
+        m = manifest_with_all_gates(tmp_path)
+        text = generate_workflow(m)
+        lint_block = text.split('  "lint":')[1].split('  "typecheck":')[0]
+        assert "HPIPE_DIFF_SOURCE" not in lint_block
+
+    def test_generated_workflow_is_valid_yaml(self, tmp_path):
+        """The emitted YAML must still parse after the multi-line run block."""
+        m = manifest_with_all_gates(tmp_path)
+        wf = yaml.safe_load(generate_workflow(m))
+        g0_job = wf["jobs"]["g0-laziness"]
+        step_names = [s.get("name") for s in g0_job["steps"]]
+        assert "Resolve the diff source" in step_names
+        run_step = next(s for s in g0_job["steps"] if s.get("name") == "Run gate (vendored runner)")
+        assert "HPIPE_DIFF_SOURCE" in run_step["env"]
