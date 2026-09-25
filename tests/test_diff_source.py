@@ -203,6 +203,83 @@ class TestBaseResolutionScansFullDiff:
 class TestNoHeadOneFallback:
     """AC2: no resolvable base fails loudly. There is no HEAD~1 fallback."""
 
+    def test_verdict_does_not_depend_on_local_origin_head_state(
+        self, feature_repo, capsys, monkeypatch
+    ):
+        """The same commit gets the same verdict with and without origin/HEAD.
+
+        @qa-judge's Blocker 2, made into a test. The measurement on PR #15:
+        with a violation planted two commits back and an unrelated commit on
+        top, `HEAD~1...HEAD` saw 6 lines and `origin/main...HEAD` saw 2639 —
+        so the same tree, with the same violation, FAILed on one machine and
+        PASSed on the next, decided entirely by whether the local clone
+        happened to have `refs/remotes/origin/HEAD`.
+
+        The global config is neutralized as well, because that step can answer
+        "main" on a dev box and is absent on a CI runner. Without that, this
+        test passes on the workstation for the wrong reason and fails on the
+        runner for the right one — a test that needs a workstation quirk to
+        pass is a test that fails on the wrong box.
+
+        The assertion is on the SCANNED DIFF, not on the exit code: the defect
+        reported a passing ladder over six lines, and an exit-code assertion
+        is exactly what it satisfied.
+        """
+        # The violation lives in the FIRST feature commit; two more follow.
+        # A fallback to HEAD~1 scans only the last commit and misses it.
+        assert len(_git(feature_repo, "log", "--oneline").stdout.splitlines()) == 4
+
+        _git(feature_repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/heads/main")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+        with_head = main(["check", "--repo", str(feature_repo)])
+        with_out = capsys.readouterr().out
+        with_receipt = _receipt(feature_repo)
+
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        assert _git(feature_repo, "symbolic-ref", "--short",
+                    "refs/remotes/origin/HEAD").returncode != 0
+        without_head = main(["check", "--repo", str(feature_repo)])
+        without_out = capsys.readouterr().out
+        without_receipt = _receipt(feature_repo)
+
+        for out, receipt, shape in (
+            (with_out, with_receipt, "origin/HEAD present"),
+            (without_out, without_receipt, "origin/HEAD deleted"),
+        ):
+            # Both shapes must see the WHOLE diff, verdict included. A
+            # fallback that scans only HEAD~1 reports PASS here.
+            assert with_head == without_head == 1, (
+                f"{shape}: the planted violation must be reported either way")
+            assert "GATE:g0:empty-body" in out, (
+                f"{shape}: the gate did not scan the first feature commit")
+            assert receipt["state"] == "SCANNED", f"{shape}: {receipt['state']!r}"
+            assert "src/x.py" in receipt["files"], (
+                f"{shape}: a full scan names the file added in commit 1")
+            assert receipt["base"], f"{shape}: no base was resolved"
+            assert not receipt["command"].endswith("HEAD~1...HEAD"), (
+                f"{shape}: fell back to HEAD~1 — the exact Blocker 2 defect")
+
+        # And the two runs scanned the same base COMMIT, not merely a
+        # same-shaped receipt: the ref NAME differs between the two chain
+        # steps, so the commit is the property that must be stable.
+        def base_commit(receipt):
+            return _git(feature_repo, "rev-parse",
+                        f"{receipt['base']}^{{commit}}").stdout.strip()
+
+        assert base_commit(with_receipt) == base_commit(without_receipt)
+        assert with_receipt["files"] == without_receipt["files"]
+        assert with_receipt["added_lines"] == without_receipt["added_lines"]
+        # The two shapes resolve via different chain steps. Named, so a future
+        # change that collapses them is visible here rather than silent.
+        assert with_receipt["resolved_via"] == "origin/HEAD"
+        assert with_receipt["resolved_via"] != without_receipt["resolved_via"], (
+            f"deleting origin/HEAD must change HOW the base resolved "
+            f"({without_receipt['resolved_via']!r}) — if it does not, the "
+            "fixture is not exercising the path it claims to")
+
     def test_no_base_at_all_fails_loudly_and_names_what_it_tried(
         self, tmp_path, capsys, monkeypatch
     ):
