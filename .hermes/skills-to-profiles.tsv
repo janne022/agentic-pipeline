@@ -17,6 +17,7 @@
 #
 # A skill directory in skills/ with no row here is an error, not a skip:
 # scripts/sync-skills.sh refuses to run, so an install can never be half-declared.
+doc-index	.	backend-worker	frontend-worker	qa-judge
 frontend-ux	.	backend-worker	frontend-worker	qa-judge
 gatekeeper	.	backend-worker	frontend-worker	qa-judge
 pipeline-intake	software-development	backend-worker	frontend-worker	qa-judge
