@@ -1,0 +1,397 @@
+"""Tests for scripts/audit-profile-skills.sh (kanban card t_8cd7f94d).
+
+The script is the artifact that made this card's numbers reproducible, so the
+behaviors that matter are asserted against real invocations of it, never against
+a reading of its source. Every test builds a throwaway profile root under
+``tmp_path`` and runs the script as a subprocess, so the whole suite runs on a
+CI runner that has no Hermes profiles at all.
+
+Three properties are covered, in order of how badly a regression hurts:
+
+1. A pinned skill denied in ANY profile is a hard failure. Denying a skill a
+   live card pins is how a worker gets dispatched onto a task it cannot load
+   the brief for, so this is the one non-zero exit that must never be silent.
+2. Stale deny-list entries -- names that resolve to no installed skill -- are
+   reported, and the report distinguishes them from the live denials.
+3. Role-differentiated deny-lists are detected as such, and four identical
+   copies are reported as the defect they are.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "audit-profile-skills.sh"
+PROFILE_ROOT_ENV = "HERMES_PROFILE_ROOT"
+DEFAULT_PROFILE_ROOT_ENV = "HERMES_DEFAULT_PROFILE_ROOT"
+# The kanban board the pinned-skill check reads. Absent on a runner, and the
+# script must degrade to a stated skip rather than inventing a verdict.
+BOARD_DB_ENV = "HERMES_KANBAN_DB"
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("bash") is None, reason="bash is not available on this machine"
+)
+
+
+# --- fixtures: a throwaway profile root -------------------------------------
+
+
+def write_skill(skills_dir: Path, category: str, name: str) -> None:
+    d = skills_dir / category / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: fixture skill {name}\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+
+def write_config(
+    profile_dir: Path,
+    disabled: list[str],
+    enabled_plugins: list[str] | None = None,
+) -> None:
+    lines = [
+        "model:",
+        "  default: test/model",
+        "skills:",
+        "  creation_nudge_interval: 15",
+        "  disabled:",
+    ]
+    lines += [f"    - {name}" for name in disabled]
+    lines += [
+        "plugins:",
+        "  enabled:",
+    ]
+    lines += [f"    - {p}" for p in (enabled_plugins or [])]
+    lines += ["  disabled: []"]
+    (profile_dir / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def make_default_home(tmp_path: Path, live: list[tuple[str, str]]) -> Path:
+    home = tmp_path / "default-home"
+    skills = home / "skills"
+    skills.mkdir(parents=True)
+    for category, name in live:
+        write_skill(skills, category, name)
+    return home
+
+
+def make_profile_root(
+    tmp_path: Path,
+    profiles: dict[str, tuple[list[tuple[str, str]], list[str]]],
+) -> Path:
+    """profiles -> {name: (installed [(category, skill), ...], disabled [...])}"""
+    root = tmp_path / "profiles"
+    for name, (installed, disabled) in profiles.items():
+        pdir = root / name
+        (pdir / "skills").mkdir(parents=True)
+        for category, skill in installed:
+            write_skill(pdir / "skills", category, skill)
+        write_config(pdir, disabled)
+    return root
+
+
+def run_audit(
+    root: Path,
+    *,
+    default_home: Path | None = None,
+    board_db: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env[PROFILE_ROOT_ENV] = str(root)
+    env[DEFAULT_PROFILE_ROOT_ENV] = str(default_home or (root.parent / "default-home"))
+    if board_db is None:
+        env.pop(BOARD_DB_ENV, None)
+    else:
+        env[BOARD_DB_ENV] = board_db
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        ["bash", str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=ROOT,
+        check=False,
+    )
+
+
+def audit_json(result: subprocess.CompletedProcess[str]) -> dict:
+    """The machine-readable verdict block, parsed from the script's output.
+
+    The script prints `AUDIT-JSON:<json>` on its own line so a caller never has
+    to scrape prose; a test that parsed a table would break the day the human
+    format changes, and this file must keep working when it does.
+    """
+    lines = [ln for ln in result.stdout.splitlines() if ln.startswith("AUDIT-JSON:")]
+    assert len(lines) == 1, (
+        "the audit must print exactly one AUDIT-JSON line, got:\n" + result.stdout
+    )
+    return json.loads(lines[0][len("AUDIT-JSON:") :])
+
+
+# --- 1. the failure path that must never be silent --------------------------
+
+
+def test_denied_pinned_skill_fails_the_audit(tmp_path: Path) -> None:
+    """A live card pins `frontend-ux`; denying it must exit non-zero."""
+    default = make_default_home(
+        tmp_path,
+        [("software-development", "pipeline-worker"), ("root", "frontend-ux")],
+    )
+    board = tmp_path / "board.db"
+    board.write_text("", encoding="utf-8")
+    _seed_board(board, [("ready", ["frontend-ux"])])
+
+    root = make_profile_root(
+        tmp_path,
+        {"backend-worker": ([("root", "frontend-ux")], ["frontend-ux"])},
+    )
+    result = run_audit(root, default_home=default, board_db=str(board))
+    assert result.returncode != 0, (
+        "denying a skill that a live card pins must fail the audit; stdout was:\n"
+        + result.stdout
+    )
+    payload = audit_json(result)
+    assert payload["pinned_denied"], "the violation must be reported, not swallowed"
+    clash = payload["pinned_denied"][0]
+    assert clash["skill"] == "frontend-ux"
+    assert clash["profile"] == "backend-worker"
+    assert "frontend-ux" in result.stdout
+
+
+def test_audit_passes_when_pinned_skills_are_enabled(tmp_path: Path) -> None:
+    default = make_default_home(
+        tmp_path,
+        [("software-development", "pipeline-worker"), ("root", "frontend-ux")],
+    )
+    board = tmp_path / "board.db"
+    _seed_board(board, [("ready", ["frontend-ux"])])
+    root = make_profile_root(
+        tmp_path,
+        {"backend-worker": ([("root", "frontend-ux")], ["dogfood"])},
+    )
+    result = run_audit(root, default_home=default, board_db=str(board))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert audit_json(result)["pinned_denied"] == []
+
+
+def test_pinned_check_is_skipped_not_guessed_without_a_board(tmp_path: Path) -> None:
+    """No board -> `skipped`, never `passed`: the check found nothing to compare."""
+    default = make_default_home(tmp_path, [("root", "frontend-ux")])
+    root = make_profile_root(tmp_path, {"qa-judge": ([("root", "frontend-ux")], [])})
+    result = run_audit(root, default_home=default)
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = audit_json(result)
+    assert payload["pinned_check"] == "skipped", (
+        "with no board to read, the pinned check must report `skipped`"
+    )
+    assert "skipped" in result.stdout.lower()
+
+
+# --- 2. stale deny-list entries are reported, not silently tolerated ----------
+
+
+def test_stale_deny_entries_are_reported_and_distinct_from_live_denials(
+    tmp_path: Path,
+) -> None:
+    default = make_default_home(tmp_path, [("root", "kept")])
+    root = make_profile_root(
+        tmp_path,
+        {"qa-judge": ([("root", "kept")], ["kept", "retired-skill"])},
+    )
+    result = run_audit(root, default_home=default)
+    assert result.returncode == 0, (
+        "a stale entry is a cleanup item, not a failure: it denies nothing\n"
+        + result.stdout
+    )
+    payload = audit_json(result)
+    assert payload["stale_deny_entries"] == {"qa-judge": ["retired-skill"]}
+    assert payload["profiles"]["qa-judge"]["denied"] == 1, (
+        "only an INSTALLED skill counts toward the denied count"
+    )
+
+
+# --- 3. role differentiation is the point, so identical copies are a defect ---
+
+
+def test_four_identical_deny_lists_are_reported_as_a_defect(tmp_path: Path) -> None:
+    shared = ["aspire-azure-deployment", "petdex"]
+    installed = [("root", s) for s in ("kept", *shared)]
+    default = make_default_home(tmp_path, installed)
+    root = make_profile_root(
+        tmp_path,
+        {name: (installed, list(shared)) for name in ("planner", "backend-worker", "frontend-worker", "qa-judge")},
+    )
+    result = run_audit(root, default_home=default)
+    assert result.returncode != 0, (
+        "four byte-identical deny-lists are exactly the defect this audit exists "
+        "to catch; stdout was:\n" + result.stdout
+    )
+    payload = audit_json(result)
+    assert payload["identical_denylists"], "the shared copy must be named"
+    assert sorted(payload["identical_denylists"][0]["profiles"]) == [
+        "backend-worker",
+        "frontend-worker",
+        "planner",
+        "qa-judge",
+    ]
+
+
+def test_differing_deny_lists_pass_the_differentiation_check(tmp_path: Path) -> None:
+    a = [("root", s) for s in ("shared-skill", "planner-only", "planner-shared")]
+    b = [("root", s) for s in ("shared-skill", "planner-only", "worker-only")]
+    default = make_default_home(tmp_path, a + b)
+    root = make_profile_root(
+        tmp_path,
+        {"planner": (a, ["planner-only"]), "backend-worker": (b, ["worker-only"])},
+    )
+    result = run_audit(root, default_home=default)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert audit_json(result)["identical_denylists"] == []
+
+
+# --- guardrails: the script must not read paths it was not given --------------
+
+
+def test_refuses_a_missing_profile_root_with_exit_two(tmp_path: Path) -> None:
+    absent = tmp_path / "no-such-profiles"
+    result = run_audit(absent, default_home=make_default_home(tmp_path, []))
+    assert result.returncode == 2, (
+        "a configuration error is exit 2, not exit 1: a missing root is a bad "
+        "invocation, not a finding\n" + result.stdout + result.stderr
+    )
+    assert "profile root" in (result.stdout + result.stderr).lower()
+
+
+def test_refuses_a_missing_default_home_with_exit_two(tmp_path: Path) -> None:
+    root = make_profile_root(tmp_path, {"qa-judge": ([], [])})
+    result = run_audit(root, default_home=tmp_path / "no-such-default")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "default" in (result.stdout + result.stderr).lower()
+
+
+def test_missing_board_file_degrades_to_skipped_not_an_error(tmp_path: Path) -> None:
+    default = make_default_home(tmp_path, [("root", "kept")])
+    root = make_profile_root(tmp_path, {"qa-judge": ([("root", "kept")], [])})
+    result = run_audit(root, default_home=default, board_db=str(tmp_path / "gone.db"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert audit_json(result)["pinned_check"] == "skipped"
+
+
+# --- reproducibility: the numbers in the card are printed, not asserted -------
+
+
+def test_skill_identity_is_the_frontmatter_name_not_the_directory(
+    tmp_path: Path,
+) -> None:
+    """`skills.disabled` is matched against the frontmatter name.
+
+    The audit has to resolve an installed skill the way the runtime does. When
+    a directory name and its frontmatter `name:` differ -- `mlops/models/
+    audiocraft` declares `audiocraft-audio-generation` on this host -- reading
+    the directory would call a live deny "stale" and let a real denial through
+    the pinned-skill check. Both directions are asserted: a deny keyed by the
+    frontmatter name must count, and one keyed by the directory name must not.
+    """
+    default = make_default_home(
+        tmp_path, [("mlops/models", "audiocraft"), ("mlops/models", "segment-anything")]
+    )
+    # Point the fixture directories at frontmatter names the directory does not
+    # have, which is the real-world shape.
+    (default / "skills" / "mlops" / "models" / "audiocraft" / "SKILL.md").write_text(
+        "---\nname: audiocraft-audio-generation\ndescription: d\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (default / "skills" / "mlops" / "models" / "segment-anything" / "SKILL.md").write_text(
+        "---\nname: segment-anything-model\ndescription: d\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+    board = tmp_path / "board.db"
+    _seed_board(board, [("ready", ["audiocraft-audio-generation"])])
+
+    root = make_profile_root(
+        tmp_path,
+        {
+            "qa-judge": (
+                [("mlops/models", "audiocraft"), ("mlops/models", "segment-anything")],
+                ["audiocraft-audio-generation"],
+            )
+        },
+    )
+    (root / "qa-judge" / "skills" / "mlops" / "models" / "audiocraft" / "SKILL.md").write_text(
+        "---\nname: audiocraft-audio-generation\ndescription: d\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (root / "qa-judge" / "skills" / "mlops" / "models" / "segment-anything" / "SKILL.md").write_text(
+        "---\nname: segment-anything-model\ndescription: d\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+    result = run_audit(root, default_home=default, board_db=str(board))
+    payload = audit_json(result)
+    assert payload["profiles"]["qa-judge"]["denied"] == 1, (
+        "a deny keyed by the frontmatter name must count against an installed "
+        "skill whose DIRECTORY is named differently"
+    )
+    assert payload["stale_deny_entries"].get("qa-judge", []) == [], (
+        "the same deny must not also be reported as stale"
+    )
+    assert result.returncode != 0, (
+        "and it pins a live card, so the audit must fail"
+    )
+
+
+def test_reports_installed_and_archived_counts_separately(tmp_path: Path) -> None:
+    """.archive/ is inert for loading; counting it is what made the card's audit
+    look like a skills shortage in the first place."""
+    default = make_default_home(tmp_path, [("root", "live-one"), ("root", "live-two")])
+    archive = default / "skills" / ".archive" / "retired"
+    archive.mkdir(parents=True)
+    (archive / "SKILL.md").write_text("---\nname: retired\n---\n", encoding="utf-8")
+
+    root = tmp_path / "profiles"
+    pdir = root / "qa-judge"
+    (pdir / "skills" / "root").mkdir(parents=True)
+    write_skill(pdir / "skills", "root", "live-one")
+    write_config(pdir, [])
+    parchive = pdir / "skills" / ".archive" / "retired"
+    parchive.mkdir(parents=True)
+    (parchive / "SKILL.md").write_text("---\nname: retired\n---\n", encoding="utf-8")
+
+    result = run_audit(root, default_home=default)
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = audit_json(result)
+    assert payload["default"]["live"] == 2
+    assert payload["default"]["archived"] == 1
+    assert payload["profiles"]["qa-judge"]["live"] == 1
+    assert payload["profiles"]["qa-judge"]["archived"] == 1
+
+
+def _seed_board(db: Path, cards: list[tuple[str, list[str]]]) -> None:
+    """Write a minimal kanban DB with `tasks(id,status,skills)` and seed rows.
+
+    Written with sqlite3 rather than a fixture copy so the test does not depend
+    on a board file being present in the repository, and so the check under test
+    is exercised against the exact query the script runs.
+    """
+    import sqlite3
+
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, skills TEXT)")
+    for status, skills in cards:
+        con.execute(
+            "INSERT INTO tasks VALUES (?, ?, ?)",
+            (f"t_{len(cards)}_{status}", status, json.dumps(skills)),
+        )
+    con.commit()
+    con.close()
