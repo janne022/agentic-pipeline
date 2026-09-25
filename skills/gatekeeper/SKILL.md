@@ -8,7 +8,7 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [Review, Acceptance, CI, Kanban, GitHub]
-    related_skills: []
+    related_skills: [incoming-pr-review, requesting-code-review, pipeline-worker, frontend-ux]
 ---
 
 # Gatekeeper Skill
