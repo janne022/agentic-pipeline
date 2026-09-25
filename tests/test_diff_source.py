@@ -52,9 +52,10 @@ def feature_repo(tmp_path):
     (repo / "src").mkdir()
     # The violation this fixture exists to detect, planted in the FIRST feature
     # commit: a HEAD~1 scan never sees it, a base...HEAD scan does. An
-    # `empty-body` stub, not a TODO — the TODO rule carries an allow-pragma
-    # (`g0:allow:TODO <ref>`, verified to genuinely suppress), and a fixture
-    # whose violation is exempted cannot prove the ladder scanned anything.
+    # `empty-body` stub, not a todo-token: that rule carries an allow-pragma
+    # (`g0:allow:<token> <ref>`, verified to genuinely suppress), and a
+    # fixture whose violation is exempted cannot prove the ladder scanned
+    # anything.
     (repo / "src" / "x.py").write_text(
         "def handler():\n    pass\n"
     )
@@ -274,6 +275,69 @@ class TestNoHeadOneFallback:
         receipt = _receipt(feature_repo)
         assert "init.defaultBranch" in receipt["resolved_via"]
         assert receipt["base"] == "main"
+
+    def test_sideways_remote_branch_is_never_chosen_as_the_base(
+        self, feature_repo, capsys, monkeypatch
+    ):
+        """A remote branch that is NOT an ancestor of HEAD must never become
+        the diff base.
+
+        Found by running AC2's own evidence: with origin/HEAD removed and the
+        global config neutralized, the last chain step enumerated
+        refs/remotes, took the first name ALPHABETICALLY, and resolved to
+        `origin/fix/ci-push-trigger` — an unrelated open PR branch. That is a
+        sideways merge-base, so `git diff side...HEAD` reports the two
+        branches' combined divergence and the gates scan files belonging to
+        other people's PRs.
+
+        The card's own principle applies: a base that is silently wrong is
+        worse than no base, because the receipt names it and reads as
+        verified. Measured on this repo: 15 of 16 remote branches are
+        sideways and `origin/main` is the unique nearest ancestor.
+        """
+        _git(feature_repo, "update-ref", "--no-deref", "-d",
+             "refs/remotes/origin/HEAD")
+        # A genuinely sideways branch: a commit off main that is NOT in
+        # HEAD's history. It touches `other.txt`, which the feature branch
+        # never touches, so its presence in the scanned diff is proof that
+        # the base was sideways. It sorts BEFORE main, so alphabetical
+        # selection picks it.
+        head_before = _git(feature_repo, "rev-parse", "HEAD").stdout.strip()
+        _git(feature_repo, "checkout", "-q", "-b", "sideways", "main")
+        (feature_repo / "other.txt").write_text("someone else's work\n")
+        _git(feature_repo, "add", "-A")
+        _git(feature_repo, "commit", "-q", "-m", "unrelated work")
+        sideways = _git(feature_repo, "rev-parse", "HEAD").stdout.strip()
+        _git(feature_repo, "checkout", "-q", "-f", head_before)
+        assert _git(
+            feature_repo, "merge-base", "--is-ancestor", sideways, "HEAD"
+        ).returncode != 0, "fixture must be genuinely sideways"
+        _git(feature_repo, "update-ref", "refs/remotes/origin/aaa-other", sideways)
+        _git(feature_repo, "update-ref", "refs/remotes/origin/zzz-other",
+             "refs/remotes/origin/main")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        main(["check", "--repo", str(feature_repo)])
+        receipt = _receipt(feature_repo)
+        main_commit = _git(
+            feature_repo, "rev-parse", "refs/remotes/origin/main^{commit}"
+        ).stdout.strip()
+
+        assert _git(
+            feature_repo, "merge-base", "--is-ancestor", receipt["base"], "HEAD"
+        ).returncode == 0, (
+            f"base {receipt['base']!r} is not an ancestor of HEAD — a sideways "
+            "base scans the divergence between two branches, not this PR"
+        )
+        assert _base_commit(feature_repo, receipt) == main_commit, (
+            f"expected the main base {main_commit[:8]}, got "
+            f"{receipt['base']!r}"
+        )
+        assert "other.txt" not in receipt["files"], (
+            "a sideways branch's file reached the scanned diff, so the base "
+            f"was wrong: {receipt['base']!r} -> {receipt['files']}"
+        )
 
     def test_head_one_never_appears_as_a_scanned_source(self, feature_repo, capsys):
         _git(feature_repo, "update-ref", "--no-deref", "-d",
