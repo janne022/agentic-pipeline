@@ -57,6 +57,24 @@ is a large HTML page, try the `.md` variant once before reading it.** Never assu
 present — and never assume it is absent because the index did not advertise it. One request
 settles it; guessing either way is how a 942 KB page lands in your context.
 
+**The size gap is shell versus prose, not two encodings of one document.** On that site, two
+different doc paths return **byte-identical** HTML (`md5 2df826b0…` for both
+`/docs/components/button` and `/docs/components/base/button`), and their `.md` variants are
+likewise byte-identical to each other (`md5 4dd69643…`). So the 75× ratio is a client-rendered
+app shell plus its assets against a page of prose — not a formatting preference. Two
+consequences, and the second is the one that bites:
+
+- The prose is what you want in context; the bundle is mostly not documentation. Reading the
+  HTML is how a 942 KB payload evicts the context you needed.
+- **A 200 still means the page exists.** A path that does not exist 404s (`35 008 B` of error
+  HTML, a different md5), so the bundle being shared does not make status codes useless — but
+  never infer a page's content from its HTML size, and never assume two paths that answer 200
+  are two different documents.
+
+**A `.tsx` example is a third content form, and it has no `.md` sibling.** Example URLs on that
+same site serve raw source (`text/plain`), and appending `.md` returns 404. The `.md` rule
+covers pages, not source files: for code, fetch what the index names and read it as-is.
+
 **Root-relative links need a host.** `vitest.dev` writes its links as `/config.md`, not as
 absolute URLs. Resolving one without prepending the host fails to resolve at all.
 

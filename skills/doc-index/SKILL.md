@@ -8,7 +8,7 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [documentation, research, libraries, references, workflow]
-    related_skills: [pipeline-worker, repo-graph]
+    related_skills: [pipeline-worker]
 ---
 
 # Doc Index Skill
@@ -43,9 +43,15 @@ context is the failure mode, not the shortcut.
 | Need | Index to pull | Take |
 |---|---|---|
 | Anything not covered by the rows below | `<site>/llms.txt` | 1–3 pages |
-| A site's own agent tooling (a skills installer, a docs CLI) | Run it — it reads the project's own config and is more accurate than an index | 0 pages |
+| A site's own agent tooling (a skills installer, a docs CLI) | Run it first — it reads the project's own config, which an index cannot know | 0 pages |
+| A page that answers 200 but is a client-rendered shell | Fetch the same URL with `.md`; if that 404s, the site has no markdown for it | 1 page |
 | A site that ships no index | Fallback ladder: source in the installed package → docs route in the source tree → the search engine | 1–3 pages |
 | A question about a specific version | The versioned docs path, not the default branch docs | 1 page |
+
+**A project's own CLI beats the index, and it will hand you a URL the index never advertised.**
+That is the point: an index is written once for everyone, while the CLI reads *this* project's
+configuration. When the two disagree about a path, the CLI is the more correct one — the index
+cannot know a value that lives in your `components.json`.
 
 **The reference list in this table is not the feature list.** It tells you where to look;
 the pages that answer the question are yours to choose, and the index is not permission to
