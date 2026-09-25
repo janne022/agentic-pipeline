@@ -383,10 +383,66 @@ class TestRepoGraphCliAndFallback:
         assert main(["graph", "query", "--repo", str(repo), "imports", "python:fixture-repo/src/app.py"]) == 0
         assert json.loads(capsys.readouterr().out)
 
-    def test_missing_optional_dependencies_degrade_to_file_map(
+    def test_normal_snapshot_then_parser_loss_uses_separate_fallback_snapshot(
         self, tmp_path: Path, capsys
     ) -> None:
+        from hermes_pipeline.cli import main
+
         repo = _fixture_repo(tmp_path)
+        normal = build_graph(repo, incremental=False)
+        assert normal.backend == "duckdb"
+        assert normal.mode == "tier-a"
+        graph_dir = repo / ".hermes" / "graph"
+        assert (graph_dir / "repo.duckdb.state.json").is_file()
+
+        with patch.object(
+            sys.modules["hermes_pipeline.repo_graph.extract"],
+            "tier_a_available",
+            return_value=False,
+        ):
+            fallback = build_graph(repo)
+
+        assert fallback.backend == "sqlite"
+        assert fallback.mode == "stdlib"
+        assert fallback.files_indexed > 0
+        assert query_graph(fallback.store_path, "definition", "greet") == []
+        imports = query_graph(
+            fallback.store_path,
+            "imports",
+            "python:fixture-repo/src/app.py",
+        )
+        assert [(edge["dst"], edge["pass_name"]) for edge in imports] == [
+            (".service", "stdlib-regex")
+        ]
+
+        # A CLI query must follow the active fallback, not the older DuckDB file.
+        assert main(
+            [
+                "graph",
+                "query",
+                "--repo",
+                str(repo),
+                "imports",
+                "python:fixture-repo/src/app.py",
+            ]
+        ) == 0
+        cli_imports = json.loads(capsys.readouterr().out)
+        assert [(edge["dst"], edge["pass_name"]) for edge in cli_imports] == [
+            (".service", "stdlib-regex")
+        ]
+        state_files = list((repo / ".hermes" / "graph").glob("*state*.json"))
+        assert len(state_files) >= 2
+
+    def test_all_optional_dependencies_missing_after_snapshot_is_queryable(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        from hermes_pipeline.cli import main
+
+        repo = _fixture_repo(tmp_path)
+        normal = build_graph(repo, incremental=False)
+        assert normal.backend == "duckdb"
+        graph_dir = repo / ".hermes" / "graph"
+        assert (graph_dir / "repo.duckdb.state.json").is_file()
         real_import = __import__
 
         def blocked_import(name, *args, **kwargs):
@@ -403,19 +459,22 @@ class TestRepoGraphCliAndFallback:
             "tier_a_available",
             return_value=False,
         ), patch("builtins.__import__", side_effect=blocked_import):
-            report = build_graph(repo)
-            assert report.backend == "sqlite"
-            assert report.store_path.name == "repo.sqlite3"
-            assert report.mode == "stdlib"
-            assert report.files_indexed > 0
-            definitions = query_graph(report.store_path, "definition", "greet")
-            assert definitions == []
-            imports = query_graph(
-                report.store_path,
-                "imports",
-                "python:fixture-repo/src/app.py",
-            )
-            assert [(edge["dst"], edge["resolved"], edge["pass_name"]) for edge in imports] == [
-                (".service", "syntactic", "stdlib-regex")
-            ]
-        assert not (repo / ".hermes" / "graph" / "repo.duckdb").exists()
+            fallback = build_graph(repo)
+            assert fallback.backend == "sqlite"
+            assert fallback.store_path.name == "repo.sqlite3"
+            assert fallback.mode == "stdlib"
+            assert fallback.files_indexed > 0
+            assert fallback.store_path.is_file()
+            assert main(
+                [
+                    "graph",
+                    "query",
+                    "--repo",
+                    str(repo),
+                    "definition",
+                    "greet",
+                ]
+            ) == 0
+            assert json.loads(capsys.readouterr().out) == []
+        assert (graph_dir / "repo.duckdb").is_file()
+        assert (graph_dir / "repo.sqlite3").is_file()

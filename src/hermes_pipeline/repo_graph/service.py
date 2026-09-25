@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,6 +21,25 @@ def graph_store_path(repo: Path | str) -> Path:
 
 def graph_fallback_store_path(repo: Path | str) -> Path:
     return Path(repo).resolve() / ".hermes" / "graph" / "repo.sqlite3"
+
+
+def active_graph_store_path(repo: Path | str) -> Path:
+    """Return the store selected by the most recent successful build.
+
+    The marker is local derived state. A missing or stale marker falls back to
+    the normal DuckDB path; query callers still validate backend compatibility.
+    """
+    marker = Path(repo).resolve() / ".hermes" / "graph" / storage.ACTIVE_MARKER
+    if marker.is_file():
+        try:
+            selected = json.loads(marker.read_text(encoding="utf-8")).get("store")
+        except (OSError, ValueError, TypeError):
+            selected = None
+        if isinstance(selected, str):
+            candidate = Path(selected)
+            if candidate.is_file():
+                return candidate
+    return graph_store_path(repo)
 
 
 @dataclass(frozen=True)
