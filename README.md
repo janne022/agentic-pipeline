@@ -66,3 +66,9 @@ gates exist only when the manifest lists them.
 Local-only build: GitHub repo creation is PAT-blocked for janne022 (see
 kanban card). Branch `kanban/t_57ad76a2-p0-core` holds the work; push once
 github.com/janne022/hermes-pipeline exists.
+
+## Design docs
+
+- [Catalog spec](docs/catalog-spec.md) — the decision-keyed package and idiom
+  catalog: entry schema, query surface, provenance and staleness rules.
+  Specification only; no code.
