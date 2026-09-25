@@ -146,6 +146,25 @@ class TestRepoGraphProvenance:
         )
         assert {edge["pass_name"] for edge in edges} == {"structure"}
 
+    def test_parser_edges_record_their_pass_and_confidence(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        report = build_graph(repo)
+
+        edges = query_graph(
+            report.store_path,
+            "neighbors",
+            "python:fixture-repo/src/app.py",
+        )
+        call_edges = [edge for edge in edges if edge["type"] == "CALLS"]
+        import_edges = [edge for edge in edges if edge["type"] == "DEPENDS_ON"]
+
+        assert call_edges
+        assert import_edges
+        assert all(edge["pass_name"] == "parser-call" for edge in call_edges)
+        assert all(0.5 < edge["confidence"] <= 1.0 for edge in call_edges)
+        assert all(edge["pass_name"] == "parser-import" for edge in import_edges)
+        assert all(0.5 < edge["confidence"] <= 1.0 for edge in import_edges)
+
 
 class TestRepoGraphIdStability:
     def test_rebuild_keeps_the_same_path_keyed_ids(self, tmp_path: Path) -> None:
@@ -181,6 +200,103 @@ class TestRepoGraphIdStability:
         assert after[0]["span"] == [1, 2]
         assert [node["id"] for node in query_graph(second.store_path, "definition", "added")] == [
             "python:fixture-repo/src/app.py#added"
+        ]
+
+    def test_changed_file_replacement_removes_old_nodes_and_edges(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        first = build_graph(repo, incremental=False)
+        (repo / "src" / "app.py").write_text(
+            "def replacement(name: str) -> str:\n    return name\n",
+            encoding="utf-8",
+        )
+
+        second = build_graph(repo)
+
+        assert second.files_changed == ("src/app.py",)
+        assert query_graph(second.store_path, "definition", "greet") == []
+        assert [node["id"] for node in query_graph(
+            second.store_path, "definition", "replacement"
+        )] == ["python:fixture-repo/src/app.py#replacement"]
+        neighbors = query_graph(second.store_path, "neighbors", "file:fixture-repo/src/app.py")
+        edge_keys = [
+            (edge["src"], edge["dst"], edge["type"], edge["pass_name"], tuple(edge["span"] or ()))
+            for edge in neighbors
+        ]
+        assert len(edge_keys) == len(set(edge_keys))
+
+    def test_changed_file_append_replaces_its_partition_without_duplicates(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        build_graph(repo, incremental=False)
+        (repo / "src" / "app.py").write_text(
+            (repo / "src" / "app.py").read_text(encoding="utf-8")
+            + "\ndef appended() -> None:\n    pass\n",
+            encoding="utf-8",
+        )
+
+        second = build_graph(repo)
+
+        assert second.files_changed == ("src/app.py",)
+        assert query_graph(second.store_path, "definition", "greet")
+        assert [node["id"] for node in query_graph(
+            second.store_path, "definition", "appended"
+        )] == ["python:fixture-repo/src/app.py#appended"]
+        neighbors = query_graph(second.store_path, "neighbors", "file:fixture-repo/src/app.py")
+        assert len(neighbors) == len({(edge["src"], edge["dst"], edge["type"], edge["pass_name"]) for edge in neighbors})
+
+    def test_empty_changed_file_removes_old_symbols_but_keeps_file(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        build_graph(repo, incremental=False)
+        (repo / "src" / "app.py").write_text("", encoding="utf-8")
+
+        second = build_graph(repo)
+
+        assert second.files_changed == ("src/app.py",)
+        assert query_graph(second.store_path, "definition", "greet") == []
+        assert query_graph(second.store_path, "definition", "added") == []
+        assert query_graph(second.store_path, "neighbors", "file:fixture-repo/src/app.py")
+
+    def test_deleted_file_is_reported_and_removed_from_snapshot(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        build_graph(repo, incremental=False)
+        (repo / "src" / "service.py").unlink()
+
+        second = build_graph(repo)
+
+        assert second.files_removed == ("src/service.py",)
+        assert query_graph(second.store_path, "definition", "make_greeting") == []
+        assert query_graph(second.store_path, "neighbors", "python:fixture-repo/src/service.py") == []
+        assert query_graph(second.store_path, "definition", "greet")
+
+    def test_typescript_overload_signatures_have_distinct_stable_ids(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        _write(
+            repo / "web" / "overload.ts",
+            "export class Over {\n"
+            "  pick(value: string): string;\n"
+            "  pick(value: number): number;\n"
+            "  pick(value: unknown): unknown { return value; }\n"
+            "}\n",
+        )
+
+        first = build_graph(repo, incremental=False)
+        first_ids = [node["id"] for node in query_graph(first.store_path, "definition", "pick")]
+        second = build_graph(repo, incremental=False)
+        second_ids = [node["id"] for node in query_graph(second.store_path, "definition", "pick")]
+
+        assert len(first_ids) == 3
+        assert len(set(first_ids)) == 3
+        assert first_ids == second_ids
+
+    def test_references_resolve_bare_names_and_stable_definition_ids(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        report = build_graph(repo)
+        definition = query_graph(report.store_path, "definition", "greet")[0]
+        bare = query_graph(report.store_path, "references", "greet")
+        stable = query_graph(report.store_path, "references", definition["id"])
+
+        assert bare
+        assert [(edge["src"], edge["dst"], edge["type"]) for edge in stable] == [
+            (edge["src"], edge["dst"], edge["type"]) for edge in bare
         ]
 
     def test_same_named_methods_use_distinct_qualified_ids(self, tmp_path: Path) -> None:
@@ -230,6 +346,42 @@ class TestRepoGraphCliAndFallback:
                 "props": {"doc": "src/README.md"},
             }
         ]
+
+        code = main(
+            [
+                "graph",
+                "query",
+                "--repo",
+                str(repo),
+                "references",
+                "python:fixture-repo/src/app.py#greet",
+            ]
+        )
+        assert code == 0
+        assert json.loads(capsys.readouterr().out)
+
+    def test_file_map_fallback_keeps_sqlite_queryable_after_optional_parser_loss(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        from hermes_pipeline.cli import main
+
+        repo = _fixture_repo(tmp_path)
+        service_module = sys.modules["hermes_pipeline.repo_graph.service"]
+        extract_module = sys.modules["hermes_pipeline.repo_graph.extract"]
+        store_module = sys.modules["hermes_pipeline.repo_graph.store"]
+        with patch.object(service_module.extraction, "tier_a_available", return_value=False), patch.object(
+            store_module, "duckdb_available", return_value=False
+        ):
+            assert main(["graph", "build", "--repo", str(repo)]) == 0
+        build_payload = json.loads(capsys.readouterr().out)
+        assert build_payload["backend"] == "sqlite"
+        assert build_payload["mode"] == "stdlib"
+        assert build_payload["store"].endswith("repo.sqlite3")
+
+        # Query after the patched build as well: the CLI must select the actual
+        # backend rather than assuming that an optional dependency returned.
+        assert main(["graph", "query", "--repo", str(repo), "imports", "python:fixture-repo/src/app.py"]) == 0
+        assert json.loads(capsys.readouterr().out)
 
     def test_missing_optional_dependencies_degrade_to_file_map(
         self, tmp_path: Path, capsys

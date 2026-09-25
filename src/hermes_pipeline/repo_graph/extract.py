@@ -95,11 +95,12 @@ def extract_repository(
             if relative not in prior
             or prior[relative].digest != _digest(repo / relative)
         }
+        changed.update(prior_paths - current)
 
     files: dict[str, FileFacts] = {}
-    for relative in sorted(changed):
+    for relative in sorted(changed & current):
         files[relative] = extract_file(repo, relative, service)
-    removed = tuple(sorted(prior_paths - current)) if incremental else ()
+    removed = tuple(sorted((prior_paths - current))) if incremental else ()
     if not incremental or not prior:
         # No previous snapshot: retain every discovered file in state even
         # when a forced full build is empty.
@@ -185,6 +186,7 @@ def _parse_tier_a(
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
 
+    definitions: list[tuple[Any, str, str, list[int]]] = []
     for node in _walk(tree.root_node):
         definition_name = _definition_name(node, source)
         if definition_name:
@@ -204,19 +206,8 @@ def _parse_tier_a(
                         break
                 parent = parent.parent
             symbol_path = f"{owner}.{definition_name}" if owner else definition_name
-            symbol_id = f"{lang}:{service}/{relative}#{symbol_path}"
-            nodes.append(
-                GraphNode(
-                    symbol_id,
-                    definition_name,
-                    service,
-                    lang,
-                    symbol_type,
-                    relative,
-                    props,
-                    [node.start_point[0] + 1, node.end_point[0] + 1],
-                )
-            )
+            span = [node.start_point[0] + 1, node.end_point[0] + 1]
+            definitions.append((node, symbol_type, symbol_path, span))
         elif node.type in {"import_statement", "import_from_statement"}:
             target = _import_name(node, source)
             if target:
@@ -231,6 +222,28 @@ def _parse_tier_a(
                 edges.append(
                     GraphEdge(file_id, target, "CALLS", "syntactic", 0.6, "parser-call", [line, line])
                 )
+
+    # TypeScript overload signatures and implementations are separate tree-sitter
+    # definitions. Their source positions provide a deterministic discriminator
+    # without collapsing legal same-named symbols into one node.
+    counts: dict[str, int] = {}
+    for _, _, symbol_path, _ in definitions:
+        counts[symbol_path] = counts.get(symbol_path, 0) + 1
+    for node, symbol_type, symbol_path, span in definitions:
+        discriminator = f"@L{node.start_point[0] + 1}C{node.start_point[1]}" if counts[symbol_path] > 1 else ""
+        symbol_id = f"{lang}:{service}/{relative}#{symbol_path}{discriminator}"
+        nodes.append(
+            GraphNode(
+                symbol_id,
+                symbol_path.rsplit(".", 1)[-1],
+                service,
+                lang,
+                symbol_type,
+                relative,
+                props,
+                span,
+            )
+        )
 
     return FileFacts(lang, file_id, tuple(nodes), tuple(edges), props, digest)
 

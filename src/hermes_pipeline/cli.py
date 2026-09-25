@@ -57,9 +57,14 @@ def main(argv: list[str] | None = None) -> int:
 def _graph(repo: Path, args) -> int:
     import json
 
-    from .repo_graph import GraphError, build_graph, graph_store_path, query_graph
+    from .repo_graph import (
+        GraphError,
+        build_graph,
+        graph_fallback_store_path,
+        graph_store_path,
+        query_graph,
+    )
 
-    store = graph_store_path(repo)
     try:
         if args.graph_command == "build":
             report = build_graph(repo, incremental=not args.full)
@@ -75,6 +80,11 @@ def _graph(repo: Path, args) -> int:
                 "files_removed": list(report.files_removed),
             }, sort_keys=True))
         else:
+            duck_store = graph_store_path(repo)
+            fallback_store = graph_fallback_store_path(repo)
+            store = duck_store if duck_store.exists() else (
+                fallback_store if fallback_store.exists() else duck_store
+            )
             print(json.dumps(
                 query_graph(store, args.kind, args.value),
                 sort_keys=True,

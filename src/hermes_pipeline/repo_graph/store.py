@@ -15,6 +15,10 @@ DUCK = "duckdb"
 SQLITE = "sqlite"
 
 
+def _is_sqlite_path(path: Path) -> bool:
+    return path.suffix in {".sqlite", ".sqlite3", ".db"}
+
+
 class GraphStore:
     def __init__(self, path: Path, connection: Any, backend: str, mode: str) -> None:
         self.path = Path(path)
@@ -28,10 +32,13 @@ class GraphStore:
         if mode == "read":
             if not path.exists():
                 raise FileNotFoundError(path)
-            if duckdb_available():
-                import duckdb
+            if _is_sqlite_path(path) or not duckdb_available():
+                return cls(path, sqlite3.connect(path), SQLITE, mode)
+            import duckdb
 
-                return cls(path, duckdb.connect(str(path), read_only=True), DUCK, mode)
+            return cls(path, duckdb.connect(str(path), read_only=True), DUCK, mode)
+        if mode == "stdlib" or _is_sqlite_path(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
             return cls(path, sqlite3.connect(path), SQLITE, mode)
         if duckdb_available():
             import duckdb
@@ -54,13 +61,13 @@ class GraphStore:
             self.connection.execute("DELETE FROM edges")
             self.connection.execute("DELETE FROM files")
             prior = {}
-        elif not extracted.files:
-            # No changed files means a clean incremental refresh: keep the
-            # existing graph intact and only advance snapshot metadata.
-            self._write_snapshot(extracted, prior)
-            return self._report(extracted, snapshot_only=True)
         for path in extracted.removed_files:
-            self._delete_file(path)
+            self._delete_file(path, extracted.service)
+        if not extracted.files:
+            # A deletion-only refresh still changes the partition. Only a truly
+            # empty change set advances metadata without touching graph rows.
+            self._write_snapshot(extracted, prior)
+            return self._report(extracted, snapshot_only=not extracted.removed_files)
         self._upsert_file_rows(extracted)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
@@ -151,41 +158,44 @@ class GraphStore:
             for row in self.connection.execute("SELECT path, facts_json FROM files").fetchall()
         }
 
-    def _delete_file(self, relative: str) -> None:
+    def _delete_file(self, relative: str, service: str) -> None:
+        """Remove the complete old partition for one repository file.
+
+        File facts are the ownership boundary for an incremental update.  The
+        old symbols, both generated file nodes, and every edge touching that
+        partition must be removed before the new facts are inserted; deleting
+        only the new IDs leaves stale nodes after rename/replacement edits.
+        """
         rows = self.connection.execute(
             "SELECT facts_json FROM files WHERE path = ?", [relative]
         ).fetchall()
+        node_ids: set[str] = set()
         for (raw,) in rows:
             facts = json.loads(raw)
-            for node in facts.get("nodes", []):
-                self.connection.execute("DELETE FROM nodes WHERE id = ?", [node["id"]])
-                self.connection.execute(
-                    "DELETE FROM edges WHERE src = ? OR dst = ?", [node["id"], node["id"]]
-                )
-            file_id = facts.get("file_id")
-            if file_id:
-                self.connection.execute(
-                    "DELETE FROM edges WHERE src = ? OR dst = ?", [file_id, file_id]
-                )
+            node_ids.update(node["id"] for node in facts.get("nodes", []))
+            if facts.get("file_id"):
+                node_ids.add(facts["file_id"])
+        node_ids.update(
+            row[0]
+            for row in self.connection.execute(
+                "SELECT id FROM nodes WHERE file = ?", [relative]
+            ).fetchall()
+        )
+        node_ids.add(f"file:{service}/{relative}")
+        for node_id in sorted(node_ids):
+            self.connection.execute(
+                "DELETE FROM edges WHERE src = ? OR dst = ?", [node_id, node_id]
+            )
+        for node_id in sorted(node_ids):
+            self.connection.execute("DELETE FROM nodes WHERE id = ?", [node_id])
         self.connection.execute("DELETE FROM files WHERE path = ?", [relative])
 
     def _upsert_file_rows(self, extracted: ExtractedGraph) -> None:
         changed = set(extracted.files)
         for relative in sorted(changed):
+            # Replace, rather than merge, the whole file-owned partition.
+            self._delete_file(relative, extracted.service)
             facts = extracted.files[relative]
-            for node in facts.nodes:
-                self.connection.execute("DELETE FROM edges WHERE src = ? OR dst = ?", [node.id, node.id])
-                self.connection.execute("DELETE FROM nodes WHERE id = ?", [node.id])
-            for edge in facts.edges:
-                self.connection.execute(
-                    "DELETE FROM edges WHERE src = ? AND type IN ('CALLS', 'DEPENDS_ON')",
-                    [edge.src],
-                )
-            self.connection.execute(
-                "DELETE FROM edges WHERE src = ? AND type = 'CONTAINS'",
-                [f"file:{extracted.service}/{relative}"],
-            )
-            self.connection.execute("DELETE FROM files WHERE path = ?", [relative])
             for node in facts.nodes:
                 self.connection.execute(
                     "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -265,9 +275,16 @@ class GraphStore:
                 [value],
             )
         if kind == "references":
+            targets = {value}
+            bare_name = _stable_symbol_name(value)
+            if bare_name:
+                targets.add(bare_name)
+            placeholders = ", ".join("?" for _ in targets)
             return self._query_edges(
-                "SELECT * FROM edges WHERE (src = ? OR dst = ?) AND type IN ('CALLS', 'DEPENDS_ON') ORDER BY src, dst, pass_name",
-                [value, value],
+                f"SELECT * FROM edges WHERE (src IN ({placeholders}) OR dst IN ({placeholders})) "
+                "AND type IN ('CALLS', 'DEPENDS_ON') "
+                "ORDER BY src, dst, pass_name",
+                [*sorted(targets), *sorted(targets)],
             )
         if kind == "imports":
             return self._query_edges(
@@ -390,6 +407,22 @@ def _facts_dict(facts: FileFacts) -> dict[str, Any]:
         "props": facts.props,
         "digest": facts.digest,
     }
+
+
+def _stable_symbol_name(value: str) -> str | None:
+    """Return the raw extraction target for a stable node ID.
+
+    Syntactic calls currently retain their source spelling as evidence. A
+    query by stable ID must also find those raw-name edges, while callers can
+    still see exactly what the parser observed.
+    """
+    if "#" not in value:
+        return None
+    symbol_path = value.split("#", 1)[1]
+    # TypeScript overload discriminators are graph-only; strip them before
+    # comparing against the parser's raw call target.
+    symbol_path = symbol_path.split("@", 1)[0]
+    return symbol_path.rsplit(".", 1)[-1] or None
 
 
 def _json(value: Any) -> str:
