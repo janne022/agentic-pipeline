@@ -56,6 +56,26 @@ def test_plugin_imports_only_local_standard_library_modules():
     assert imported <= {"__future__", "logging", "os", "re", "pathlib", "typing", "shlex"}
 
 
+def test_no_network_or_subprocess_primitives_are_used():
+    import ast
+
+    tree = ast.parse((PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    calls: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".", 1)[0])
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if isinstance(node.func.value, ast.Name):
+                calls.add(f"{node.func.value.id}.{node.func.attr}")
+    forbidden_modules = {"urllib", "requests", "httpx", "socket", "subprocess"}
+    forbidden_calls = {"os.system", "os.popen", "subprocess.run", "subprocess.Popen"}
+    assert not imported & forbidden_modules
+    assert not calls & forbidden_calls
+
+
 class TestManifestAndRegistration:
     def test_manifest_declares_the_pre_tool_call_hook(self):
         manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
