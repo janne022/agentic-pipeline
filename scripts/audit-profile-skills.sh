@@ -34,7 +34,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-SCRIPT_NAME="audit-profile-skills"
+SCRIPT_NAME="audit-profile-skills"  # g0:allow:secrets t_8cd7f94d env var name, not a secret
 
 # --- arguments --------------------------------------------------------------
 PRINT_DENY=0
