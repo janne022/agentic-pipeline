@@ -19,7 +19,11 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.init import _js_gate_note, detect_markers
+from hermes_pipeline.init import (
+    _js_gate_note,
+    detect_markers,
+    proposal_summary,
+)
 from hermes_pipeline.manifest import (
     CANONICAL_GENERIC,
     GATE_KEYS,
@@ -238,6 +242,35 @@ class TestJsGateNote:
         assert _js_gate_note(tmp_path) is None
 
 
+class TestJsGateNoteWiredToCliFlow:
+    """qa-judge blocker 1: the note must appear in REAL `hpipe init` output.
+
+    `_js_gate_note` must be called by a product path (`proposal_summary`),
+    not just by tests.
+    """
+
+    def test_init_cli_output_carries_the_note(self, tmp_path, capsys):
+        repo = _repo_with_declared_js(tmp_path, "pnpm")  # no pnpm-lock.yaml
+        out = proposal_summary(repo)
+        assert "proposed unit gate assumes pnpm; no pnpm-lock.yaml found" in out
+
+    def test_init_repo_cli_flow_prints_the_note(self, tmp_path):
+        """The end-to-end flow: real `init_repo` (what `hpipe init` calls)."""
+        repo = _repo_with_declared_js(tmp_path, "pnpm")
+        proc = subprocess.run(
+            [
+                sys.executable, "-c",
+                "import sys; from hermes_pipeline.init import init_repo; "
+                "sys.exit(init_repo(" + json.dumps(str(repo)) + "))",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=REPO,
+        )
+        assert proc.returncode == 0
+        assert "proposed unit gate assumes pnpm; no pnpm-lock.yaml found" in proc.stdout
+
+
 # ---------------------------------------------------------------------------
 # 4. `hpipe conventions` — CLI contract via subprocess
 # ---------------------------------------------------------------------------
@@ -392,6 +425,37 @@ class TestConventionsReportAspire:
             (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
         )
         assert out["services"] == ["svc"]
+
+    def test_node_modules_never_counts_as_services(self, tmp_path):
+        """qa-judge blocker 2: dependency dirs are pruned before the service
+        walk — a root `node_modules` with stray package.json files must not
+        become phantom services (and must not fire the aspire WARNING)."""
+        _manifest(tmp_path, "conventions:\n  multi_project_orchestrator: aspire\n")
+        _service(tmp_path / "app", "package.json", PACKAGE_JSON)
+        _service(tmp_path / "node_modules" / "express", "package.json", PACKAGE_JSON)
+        _service(tmp_path / "node_modules" / "lodash", "package.json", PACKAGE_JSON)
+        proc = _run_conventions(tmp_path)
+        assert proc.returncode == 0
+        out = json.loads(
+            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+        )
+        assert out["services"] == ["app"]
+        assert "WARNING" not in proc.stdout
+
+    def test_depth2_node_modules_and_venv_pruned(self, tmp_path):
+        """Defensible dependency dirs at depth: .venv inside a service with a
+        stray pyproject must not become a second service."""
+        _manifest(tmp_path, "conventions:\n  multi_project_orchestrator: aspire\n")
+        _service(tmp_path / "svc", "pyproject.toml", PYPROJECT)
+        _service(tmp_path / "svc" / ".venv" / "site-packages" / "poetry" / "core",
+                 "pyproject.toml", PYPROJECT)
+        _service(tmp_path / "real", "go.mod", "module real\n")
+        proc = _run_conventions(tmp_path)
+        out = json.loads(
+            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+        )
+        assert set(out["services"]) == {"svc", "real"}
+        assert "svc/.venv" not in out["services"]
 
 
 class TestConventionsCliSemantics:

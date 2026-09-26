@@ -133,23 +133,38 @@ def _scan_python(root: Path) -> dict[str, str]:
     return found
 
 
+# Dependency/vendored directories that are never services (qa-judge round-1
+# blocker 2): a `package.json` inside `node_modules` is an installed
+# dependency, not a service the repo owns. Virtualenvs and build outputs
+# (`dist/`, `target/`, ...) carry the same stray-marker hazard for the same
+# reason.
+DEPENDENCY_DIR_NAMES = frozenset({
+    "node_modules", ".venv", "venv", "dist", "build", "target",
+})
+
+
 def _service_dirs(root: Path) -> list[str]:
     """Sibling directories holding a service marker, NOT nested inside one
     another (D-V5). A service marker inside an already-selected service's
     subtree does not make a new service: `web/api/pyproject.toml` inside the
     `web/` (package.json) service is one polyglot service, not two.
 
+    Dependency directories (`node_modules`, virtualenvs, build outputs) are
+    pruned first: a stray `package.json` under `node_modules/express/` is an
+    installed dependency, not a service the repo declares.
+
     A marker at the repo ROOT is the repo itself, not a sibling service dir.
     """
     candidates: set[str] = set()
-    for path in sorted(root.rglob("*")):
+    for path in root.rglob("*"):
+        rel_parts = path.relative_to(root).parts
+        if any(part in DEPENDENCY_DIR_NAMES for part in rel_parts[:-1]):
+            continue  # inside a dependency dir: not a declared service
         if not path.is_file() or path.parent == root:
             continue
         name = path.name
-        is_marker = name in SERVICE_MARKERS or name.endswith(SERVICE_MARKER_SUFFIXES)
-        if not is_marker:
-            continue
-        candidates.add(str(path.parent.relative_to(root)))
+        if name in SERVICE_MARKERS or name.endswith(SERVICE_MARKER_SUFFIXES):
+            candidates.add(str(path.parent.relative_to(root)))
     # Drop candidates strictly nested inside another candidate: the nesting
     # rule is load-bearing (D-V5).
     dirs = sorted(candidates, key=lambda d: (d.count("/"), d))
