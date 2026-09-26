@@ -42,7 +42,7 @@ DEFAULT_PROFILE_ROOT_ENV = "HERMES_DEFAULT_PROFILE_ROOT"  # g0:allow:secrets t_8
 BOARD_DB_ENV = "HERMES_KANBAN_DB"
 # The directory holding every board's kanban.db. A pin on ANY board constrains a
 # profile, so this is the honest input; see the two board-union tests below.
-BOARDS_ROOT_ENV = "HERMES_KANBAN_BOARDS_ROOT"
+BOARDS_ROOT_ENV = "HERMES_KANBAN_BOARDS_ROOT"  # g0:allow:secrets t_8cd7f94d env var name, not a secret
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None, reason="bash is not available on this machine"
