@@ -63,6 +63,63 @@ Inspect existing code, tests, and interfaces before choosing task boundaries. A 
 must name the contract it changes and the paths or components it is allowed to touch.
 Do not rely on another project's topology or a sibling worker's context.
 
+### 1b. Settle the dependency route before decomposition
+
+For every task that would add a package not already in the repository, settle the
+route first — the planner asks, Janne decides, and then the cards say so. Do not
+pick a package and proceed. A recommendation is not permission (see the
+`dependency-adoption` skill); this step extends that rule earlier in time: the
+feature's implementation does not start before the route is chosen, because
+choosing late is what produces the rework.
+
+Trigger: any task in the plan would add a dependency that is not already declared
+in the repository's manifests (`pyproject.toml`/`uv.lock` for Python,
+`package.json`/`pnpm-lock.yaml` for npm — both grammars in the same breath:
+backend and frontend follow the same gate). Ask once per feature, not once per
+package: a feature that needs three new packages is one decision with three rows.
+
+Do the research before asking, with evidence for every candidate, not only the
+favourite. For each ecosystem pull at least two candidates and record their
+popularity evidence: Python weekly downloads from the PyPI JSON API
+(`pypistats.org`/`pypi.org/pypi/<name>/json`), npm weekly downloads from
+`api.npmjs.org/downloads/point/last-week/<name>`. Then record the proposal in
+`.hermes/deps/<slug>.json`. A proposal without a record whose `popularity.state`
+is filled in is incomplete, and this step is over only when the record exists.
+
+`popularity.state` has exactly three values:
+
+- `popular` — above the manifest's configured threshold;
+- `below-threshold` — real evidence, but under the configured count;
+- `unverified` — no trustworthy count (brand-new or private package). Never
+  silently upgrade `unverified` to `popular`: state it, and let Janne decide.
+
+The thresholds are configured policy in the manifest, not facts; wherever a count
+appears in a card, say which configuration produced it.
+
+Then ask Janne exactly once for the whole feature, presenting both routes as
+legitimate neither framed as the default winner:
+
+- `package` — costs: supply-chain surface, a dependency bump, the cooldown
+  constraint, and a maintainer to rely on;
+- `self_implemented` — costs: the code and its tests are yours forever.
+
+Write the answer down: the chosen route, the reason, and Janne's answer go into
+the kanban card body and the eventual PR body — not only into chat. Work does
+not start before the answer lands; a decision that only existed in a session is
+not a decision, and a retry cannot re-ask. Toolchain defaults (e.g. pnpm, uv,
+aspire) live in the manifest's `conventions:` block — reference it as the single
+source of truth; do not restate defaults in prose here. If the block is absent,
+the honest fallback is: detect the toolchain from the repository and report
+missing conventions rather than inventing them.
+
+Micro-examples. Backend: a feature needs an HTML extractor — research two
+PyPI candidates, record both in `.hermes/deps/html-extract.json` with
+`popularity.state` from the live PyPI counts, ask Janne `package` or
+`self_implemented` with both costs, write his answer into the card body. Frontend:
+a table-heavy dashboard needs a grid — research two npm candidates, record both
+with `popularity.state` from the live `api.npmjs.org` weekly counts, ask once
+with both costs, write the answer into the card body.
+
 ### 2. Decompose by independently shippable behavior
 
 Split the request into the smallest vertical slices that can each be reviewed and
