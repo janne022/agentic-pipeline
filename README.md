@@ -24,6 +24,35 @@ and add `--check` to verify the installed copies without writing. It is
 idempotent — a second run over an up-to-date install rewrites the same bytes —
 and it refuses to run if a skill has no declared destination.
 
+A profile named on no row is a profile the mechanism can neither deliver to nor
+check, so its copies drift and only a hand write repairs them. Every row here
+names `planner` alongside the three worker profiles for that reason.
+
+The install also prunes a same-named copy sitting at a **different** depth in
+the profile it is installing to. A manifest row carries one depth for all its
+profiles, so adding a profile whose live install used another depth would
+otherwise leave two copies of one skill in that profile: the fresh one at the
+declared depth, and the older one still shadowing it. `--check` cannot see that
+— it diffs only the declared destination — so the profile would read as clean
+while it loaded the stale copy. The prune is scoped to the skill being
+installed, at one or two segments below `skills/`, and never crosses profiles.
+
+`cache/scratch/**` under a profile holds review worktrees, not installs. The
+script does not write there, `--check` does not read there, and the write guard
+below does not block there.
+
+### Writing to a profile's skills is blocked, by design
+
+`plugins/pipeline-guard` rule **G-D** refuses a write to
+`profiles/<name>/skills/**` — through `write_file`, `patch`, or a shell
+redirect, `cp`, `tee` or `sed -i`. An installed skill is the mechanism's
+output, not an edit surface: a profile-local edit exists in no commit, is
+invisible to the drift check, and is overwritten by the next sync. The refusal
+names the mechanism to use instead (`skills/<name>/` plus a manifest row, then
+`bash scripts/sync-skills.sh`) rather than only refusing. `bash
+scripts/sync-skills.sh` itself is allowed through, so the guard never blocks
+its own remedy. Set `PIPELINE_GUARD_DISABLE=1` to bypass deliberately.
+
 ## CLI
 
 ```bash
