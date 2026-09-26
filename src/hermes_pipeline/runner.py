@@ -33,6 +33,31 @@ def _gate_entry(name: str, kind: str, status: str, violations: list[str],
     }
 
 
+def format_gate_report(gate: dict[str, Any]) -> list[str]:
+    """The lines a reader of this run should see for one gate.
+
+    ONE implementation for TWO surfaces: the `hpipe` CLI and the vendored
+    `run_gate.py` that the generated CI workflow executes. When notes were
+    recorded but only the CLI printed them, a CI log could not distinguish
+    "the gate looked and decided" from "the rule never fired" — which is the
+    confusion card t_3b542ea9 D-ENT.3 exists to remove. The two surfaces must
+    not be able to disagree about what a run reported, so the formatting lives
+    here and both call it.
+
+    Notes are printed, not just recorded: `.hermes/artifacts/` is gitignored
+    and no workflow step uploads it, so a note that lives only in the artifact
+    is invisible to everyone who reads the run.
+    """
+    lines = [f"{gate['status']}: {gate['name']}"]
+    for line in gate["violations"]:
+        lines.append(f"  {line}")
+    for line in gate["warnings"]:
+        lines.append(f"  WARNING: {line}")
+    for line in gate.get("notes", []):
+        lines.append(f"  note: {line}")
+    return lines
+
+
 def run_checks(
     repo_root: Path,
     diff: str = "",

@@ -100,7 +100,7 @@ def _check(repo: Path, args) -> int:
         DiffResolutionError,
         read_diff,
     )
-    from .runner import run_checks
+    from .runner import format_gate_report, run_checks
 
     # Read the diff BEFORE any gate runs, and fail loudly if it cannot be
     # read. A gate ladder that scanned nothing must never look like one that
@@ -144,11 +144,11 @@ def _check(repo: Path, args) -> int:
         (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
     )
     for gate in artifact["gates"]:
-        print(f"{gate['status']}: {gate['name']}")
-        for line in gate["violations"]:
-            print(f"  {line}")
-        for line in gate["warnings"]:
-            print(f"  WARNING: {line}")
+        # One implementation, shared with the vendored CI runner: see
+        # `runner.format_gate_report`. Duplicating the format here is what let
+        # the two surfaces disagree about what a run reported.
+        for line in format_gate_report(gate):
+            print(line)
     return code
 
 

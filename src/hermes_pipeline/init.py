@@ -58,7 +58,7 @@ ROOT = HERE.parent.parent  # .hermes/pipeline -> repo root
 
 sys.path.insert(0, str(HERE))
 
-from runner import run_checks  # noqa: E402
+from runner import format_gate_report, run_checks  # noqa: E402
 
 
 def _declared_source():
@@ -253,10 +253,26 @@ def main() -> int:
         print("no gate ran: there is nothing to scan (EMPTY is not a pass).",
               file=sys.stderr)
         return 0
-    return run_checks(
+    code = run_checks(
         ROOT, diff=diff, pr_body=_pr_body(),
         all_gates=bool(gates), only=gates or None, diff_receipt=receipt,
     )
+    # Print the report from the artifact this run actually wrote, using the
+    # same formatter the `hpipe` CLI uses. CI reads THIS stdout: no workflow
+    # step uploads `.hermes/artifacts/`, so a note recorded but not printed
+    # here is invisible in CI — a reader of the log could not tell "the gate
+    # looked and decided" from "the rule never fired" (card t_3b542ea9
+    # D-ENT.3). Read the artifact rather than reusing `run_checks`' return
+    # value, so what is printed cannot drift from what was recorded.
+    out = ROOT / ".hermes" / "artifacts" / "last-check.json"
+    try:
+        gates_recorded = json.loads(out.read_text(encoding="utf-8"))["gates"]
+    except (OSError, ValueError, KeyError):
+        gates_recorded = []
+    for gate in gates_recorded:
+        for line in format_gate_report(gate):
+            print(line)
+    return code
 
 
 if __name__ == "__main__":
