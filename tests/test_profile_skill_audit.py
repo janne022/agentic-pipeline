@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -616,3 +617,87 @@ def test_recorded_denylists_cover_every_installed_skill_they_claim(
         assert "```" in text.split(f"### {profile}")[1].split("###")[0], (
             f"the {profile} list must be a literal block, so a reader can copy it"
         )
+
+
+DOC = ROOT / ".hermes" / "profile-skill-denylists.md"
+REAL_ANCHOR_TIMESTAMPS = {
+    "planner": "20260925-225438",
+    "frontend-worker": "20260925-214424",
+    "qa-judge": "20260925-225053",
+}
+# A filename timestamp looks like config.yaml.good.20260925-225438
+SNAPSHOT_NAME_RE = re.compile(r"config\.yaml\.good\.\d{8}-\d{6}")
+
+
+def doc_section(text: str, heading: str) -> str:
+    """Return the doc text under a '## <heading>' heading, up to the next '## '."""
+    start = text.index(f"## {heading}")
+    rest = text[start + len(f"## {heading}"):]
+    ends = [i for i in (rest.find("\n## "), rest.find("\n\u3002#")) if i != -1]
+    return rest[: min(ends)] if ends else rest
+
+
+def test_reverting_section_names_no_nonexistent_snapshot() -> None:
+    """Round-3 BLOCKING 1 (t_8cd7f94d): the Reverting section named four
+    snapshot files that existed nowhere on the host. Every snapshot filename
+    the section cites must be a plausible timestamped name, and -- so the pin
+    holds on any machine -- every REAL anchor the section names must also be
+    recorded in the host-independent fallback text that survives its loss.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    reverting = doc_section(text, "Reverting")
+    flat = " ".join(reverting.split())  # wraps must not hide a phrase
+    named = SNAPSHOT_NAME_RE.findall(reverting)
+    assert named, "the revert path must still name concrete snapshot files"
+    for profile, ts in REAL_ANCHOR_TIMESTAMPS.items():
+        assert f"config.yaml.good.{ts}" in reverting, (
+            f"the Reverting section must name {profile}'s REAL anchor "
+            f"config.yaml.good.{ts}; a wrong filename makes the documented "
+            "revert path a no-op"
+        )
+    assert "survives in no file" in flat and "backend-worker" in flat, (
+        "backend-worker's pre-first-edit state survives in no file on the "
+        "host; the doc must say so instead of implying a fourth anchor exists"
+    )
+
+
+def test_summary_table_matches_the_lists_it_summarizes() -> None:
+    """Round-3 BLOCKING 2 (t_8cd7f94d): the summary table carried pre-fix
+    numbers (planner 39) two edits behind the doc's own '### planner — 37
+    entries' header. The table's denied column must equal the entry count of
+    the per-profile list in the same file.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    # Summary-table row: | planner | 37 | 63 | -- denied then enabled. Anchored
+    # on the four profile names so the frontmatter-identity table cannot match.
+    summary_row = re.compile(
+        r"^\| (planner|backend-worker|frontend-worker|qa-judge) \| (\d+) \| \d+ \|",
+        re.M,
+    )
+    rows = dict(summary_row.findall(text))
+    assert set(rows) == set(REAL_ANCHOR_TIMESTAMPS) | {"backend-worker"}, (
+        f"the summary table must cover all four board profiles, found {sorted(rows)}"
+    )
+    for profile, denied in rows.items():
+        m = re.search(r"### " + re.escape(profile) + r"[^\n]*— (\d+) entries", text)
+        assert m, f"the doc must carry a '### {profile} — N entries' list header"
+        listed = int(m.group(1))
+        assert int(denied) == listed, (
+            f"summary table says {profile} denies {denied} but the doc's "
+            f"own list header says {listed}; two answers from one file is the "
+            "defect round-3 BLOCKING 2 pinned"
+        )
+
+
+def test_doc_carries_one_pinned_skill_list_not_two() -> None:
+    """Round-3 advisory 3 (t_8cd7f94d): two enumerated pinned-skill lists
+    disagreed with each other and with the live union. The load-bearing check
+    is the script; the prose must carry at most one enumeration and point at
+    the script for the rest.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    constraint = doc_section(text, "Constraint honored")
+    assert constraint.count("pipeline-worker") <= 1, (
+        "the Constraint section must enumerate the pinned set at most once; "
+        "two lists that disagree is worse than none (the script is the check)"
+    )

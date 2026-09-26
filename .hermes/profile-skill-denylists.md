@@ -39,13 +39,18 @@ from the default profile, and does not fight `scripts/sync-skills.sh`.
 All 20 stale entries were pruned in the same commit that added real ones, so
 every configured entry now resolves to an installed skill (audit: 0 stale).
 
-| profile | installed | denied | enabled (was) |
-|---|---|---|---|
-| planner | 96 | 39 | **57** (84) |
-| backend-worker | 95 | 33 | **62** (83) |
-| frontend-worker | 97 | 31 | **66** (85) |
-| qa-judge | 95 | 30 | **65** (83) |
-| default (untouched) | 88 | 13 | 75 |
+| profile | denied | enabled |
+|---|---|---|
+| planner | 37 | 63 |
+| backend-worker | 33 | 63 |
+| frontend-worker | 31 | 67 |
+| qa-judge | 30 | 65 |
+| default (untouched) | 13 | 75 |
+
+The `denied` column matches each profile's list below; the `enabled` column is
+a snapshot of 2026-09-26 — **live counts move as skills are installed**, so
+re-derive them with `scripts/audit-profile-skills.sh` (it prints LIVE, DENIED,
+ENABLED per profile) rather than trusting this table.
 
 Enabled counts were confirmed against the runtime itself
 (`tools.skills_tool._find_all_skills`), not only against the audit script.
@@ -248,15 +253,6 @@ This constraint changed the lists. The first pass denied `shadcn` and
 `web-ui-screenshots` for planner; `t_90df224d` on the smart-migrator board pins
 both, so they are now **enabled** for planner and its list is 37, not 39.
 
-No skill named in a pinned `skills=[...]` on a non-archived card is denied in
-any profile. Pinned across the live board: `pipeline-worker`, `pipeline-intake`,
-`gatekeeper`, `repo-graph`, `doc-index`, `frontend-ux`, `claim-integrity`,
-`code-graph-navigation-systems`, `dependency-adoption`, `gh-stack`,
-`github-pr-workflow`, `hermes-agent-skill-authoring`,
-`hermes-plugin-development`, `mcp-server-development`, `systematic-debugging`,
-`test-driven-development`. `scripts/audit-profile-skills.sh` fails if that
-ever stops being true.
-
 ## Archive cleanup
 
 The 4.3M `.archive/` duplicate inside each profile was removed
@@ -269,27 +265,36 @@ janne's retired-skill history and remains at 4.3M / 53 entries.
 **The pre-edit state is a real, named file — but not the newest one.** Hermes's
 config writer snapshots on *every* save, so the newest file in a profile's
 `backups/config/` is byte-identical to the current post-edit config and copying
-it back is a **no-op**. The pre-edit state is the shared 33-entry list all four
-profiles started from; the anchors below are snapshots that still hold exactly
-that list, verified by entry count (not by position, which later saves shift):
+it back is a **no-op**. The anchors below are snapshots that still hold exactly
+the shared 33-entry pre-edit list, verified by entry count and set membership
+(not by position, which later saves shift). Each was confirmed with `cmp` to
+DIFFER from the profile's current config, so a copy-back is a real revert:
 
 | profile | pre-edit snapshot (in `~/.hermes/profiles/<p>/backups/config/`) | entries |
 |---|---|---|
-| `planner` | `config.yaml.good.20260925-225313` | 33 |
-| `backend-worker` | `config.yaml.good.20260925-024541` | 33 |
-| `frontend-worker` | `config.yaml.good.20260925-024817` | 33 |
-| `qa-judge` | `config.yaml.good.20260925-024627` | 33 |
+| `planner` | `config.yaml.good.20260925-225438` | 33 |
+| `frontend-worker` | `config.yaml.good.20260925-214424` | 33 |
+| `qa-judge` | `config.yaml.good.20260925-225053` | 33 |
+
+**backend-worker is the honest exception: its pre-first-edit state survives in
+no file on this host.** Its earliest surviving snapshot
+(`config.yaml.good.20260926-052126`) already holds the post-first-edit list —
+the shared 33 minus its 20 stale entries plus the 20 real replacements — and
+every later snapshot matches it or the current config. Reverting
+backend-worker means reconstructing from this doc's recorded lists (the
+`### backend-worker` block above), not copying a snapshot back.
 
 ```bash
 # verify before you rely on it: the snapshot must DIFFER from the current config
-cmp -s ~/.hermes/profiles/planner/backups/config/<name> \
+cmp -s ~/.hermes/profiles/planner/backups/config/config.yaml.good.20260925-225438 \
        ~/.hermes/profiles/planner/config.yaml \
   && echo "STOP: that is the current config, not the pre-edit state"
 ```
 
-This card's own pre-edit copies are also saved at
+This card's own pre-second-edit copies are also saved at
 `~/.hermes/profiles/backend-worker/backups/t_8cd7f94d/<profile>.config.yaml.pre-t_8cd7f94d`,
-one file per profile, taken before the second edit. That directory is under
+one file per profile, taken before the second edit (39/33/31/30 entries for
+planner/backend-worker/frontend-worker/qa-judge). That directory is under
 `backups/`, **not** `cache/scratch/` — an earlier copy placed in scratch was
 pruned before the review found it, which is why the revert path is now pinned to
 a path that survives.
