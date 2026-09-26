@@ -166,7 +166,19 @@ The rule, stated so a renderer has no choice:
    plus an entry-level "moment still wins X" is read as *"always except X"* — the
    entry-level list names the exception, and the exception is a **narrowing**,
    never a widening. A renderer MUST print the exception, not drop it.
-5. If the two genuinely cannot be reconciled (the entry-level list *widens* the
+5. **The rendering order is fixed, so an implementer does not choose.** For each
+   candidate (the median first, then `current_answer`, then each entry in
+   `alternatives[]`): print that candidate's own `do_not_use_when` list **first**,
+   then — once, after the last candidate — the entry-level list as the floor,
+   labelled `avoid when:`. Where a per-candidate item is narrowed by the
+   entry-level list, print the **surviving exception on the candidate's own
+   line**, immediately after that candidate's list, and mark it as the
+   narrowing; the `avoid when:` floor line never restates it. Applied to §8.1's
+   `js-date-formatting`: the median prints its own `Always. … use dayjs or
+   date-fns` list, then the surviving exception as its own `except:` line, and
+   the entry-level floor prints once at the end as `avoid when:`. The exception
+   is therefore never folded into the floor and never printed twice.
+6. If the two genuinely cannot be reconciled (the entry-level list *widens* the
    advice), `hpipe catalog verify` exits non-zero: it is an authoring defect, not
    something to resolve by picking one.
 
@@ -467,7 +479,7 @@ in this section.
 | `repo_example` | object \| null | yes | `null` is allowed. A fabricated example is not. |
 | `repo_example.repo` | string | yes | `"janne022/skafferi"`. |
 | `repo_example.path` | string | yes | Repo-relative. |
-| `repo_example.ref` | string | yes | **The full pinned-URL form — see §3.6.1.** MUST match `^https://[^/]+/[^/]+/blob/[0-9a-f]{40}/.+`. **A floating branch name is invalid** — the example must not rot silently. |
+| `repo_example.ref` | string | yes | **The full pinned-URL form — see §3.6.1.** The normative rule is the prose in §3.6.1, not the regex here; the regex below is only an illustration of it. MUST be an `https://` URL of the form `https://<host>/<owner>/<repo>/blob/<40-hex>/<path>`. **A floating branch name is invalid** — the example must not rot silently. |
 | `repo_example.measured_at` | date | yes | When the example was last confirmed to exist at that ref. The measurement source for its 365-day window (§5.1); `updated_at` is not a substitute. |
 | `repo_example.note` | string | yes | What it demonstrates, and what it does *not*. |
 
@@ -508,6 +520,33 @@ The anti-rot guarantee is *strengthened*, not weakened — the URL states the
 commit, the path and the host, so it is checkable by opening it, and a loader
 rejects a `ref` whose 40-hex segment is absent. A bare SHA asserted the same
 commit with nothing to open.
+
+**The normative rule is this sentence, not the regex.** A `repo_example.ref` MUST
+be an `https://` URL with this shape, and a loader MUST reject anything else:
+
+```
+https://<host>/<owner>/<repo>/blob/<40-hex>/<path>
+```
+
+That is: exactly three path segments after the host (`owner`, `repo`, `blob`),
+then the 40-hex commit, then a non-empty path. The commit segment is what makes
+it non-rotting; a branch name in its place is invalid.
+
+The illustration below is **derived from the rule above, and an implementer
+who needs a regex should generate it from the shape, not transcribe it** — the
+first draft's regex allowed only two segments after the host and therefore
+rejected every pinned URL this document itself ships, which is the same defect
+class as B1 reintroduced by B1's own fix:
+
+```
+^https://[^/]+/[^/]+/[^/]+/blob/[0-9a-f]{40}/.+$
+```
+
+**Note for a regex author: the `2,3` quantifier form does not work here.** A
+tempting shorter spelling, `^(https://[^/]+){2,3}/blob/…`, requires the literal
+`https://` to repeat two or three times and therefore matches no URL at all
+(measured: `re.fullmatch` returns `None` for the §8.2 pin). Segments must be
+counted as *path* segments, not as repetitions of the scheme.
 
 **The pragma escape hatch is not available here, and an implementer must not
 look for one.** The gate honours `g0:allow:secrets <reference>` on a line
@@ -701,7 +740,11 @@ violates the document's own rules teaches the wrong rule.)
 
 A **fact flip** is an independent invalidation trigger, checked by comparing
 against the last recorded value: licence `spdx_ids` changed, `deprecated`
-flipped, upstream `median_answer` release stopped shipping. Licence change and
+flipped, upstream `median_answer` release stopped shipping. The last recorded
+value is the previous committed revision of that entry — `git log -p` on the
+entry path, or the loader's own previous run's output when the entry is
+generated — and **there is no fact flip when there is no prior version**, since
+a first write cannot flip a value that was never recorded. Licence change and
 `deprecated` flip force `stale` immediately, regardless of the date windows.
 
 ---
