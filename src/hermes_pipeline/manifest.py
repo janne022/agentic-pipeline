@@ -72,6 +72,8 @@ class Manifest:
     ci_contract: str | None = None
     db_guard_pattern: str = "test|ci"
     pnpm_minimum_release_age: int = 4320
+    deps_popularity: dict[str, int] = field(default_factory=dict)
+    deps_max_age_days: int = 90
     journeys_dir: str = ".hermes/journeys"
     axe: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict)
@@ -170,6 +172,32 @@ def load_validate(path: Path) -> Manifest:
     if not isinstance(min_age, int) or isinstance(min_age, bool):
         _err(errors, "supply_chain.pnpm_minimumReleaseAge: must be an integer")
 
+    # deps: block (t_57cd00ba D-E1, D-E5). A top-level configuration block for
+    # the `hpipe deps scan` subcommand — NOT a gate: it must never appear in
+    # GATE_KEYS, LADDER_ORDER, CANONICAL_GENERIC or ci.required_checks (D-E7).
+    # Unknown subkeys are ignored (open like the top level); the values that
+    # WOULD be silently misread are validated here.
+    deps = raw.get("deps") or {}
+    deps_errors_before = len(errors)
+    if not isinstance(deps, dict):
+        _err(errors, "deps: must be a mapping")
+        deps = {}
+    deps_popularity = {
+        **{eco: threshold for eco, threshold in DEPS_DEFAULT_POPULARITY.items()},
+        **(deps.get("popularity") or {}),
+    }
+    if isinstance(deps.get("popularity"), dict):
+        for eco, threshold in deps["popularity"].items():
+            if eco not in DEPS_DEFAULT_POPULARITY:
+                _err(errors, f"deps.popularity.{eco}: unknown ecosystem "
+                             f"(allowed: {', '.join(DEPS_DEFAULT_POPULARITY)})")
+            elif not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 0:
+                _err(errors, f"deps.popularity.{eco}: must be a non-negative integer")
+    deps_max_age_days = deps.get("max_age_days", 90)
+    if not isinstance(deps_max_age_days, int) or isinstance(deps_max_age_days, bool) \
+            or deps_max_age_days <= 0:
+        _err(errors, "deps.max_age_days: must be a positive integer")
+
     frontend = raw.get("frontend") or {}
     journeys_dir = frontend.get("journeys_dir", ".hermes/journeys")
     axe = frontend.get("axe")
@@ -192,6 +220,8 @@ def load_validate(path: Path) -> Manifest:
         ci_contract=contract,
         db_guard_pattern=db_pattern,
         pnpm_minimum_release_age=min_age,
+        deps_popularity=deps_popularity,
+        deps_max_age_days=deps_max_age_days,
         journeys_dir=journeys_dir,
         axe=axe,
         raw=raw,
@@ -208,6 +238,17 @@ CANONICAL_GENERIC = (
     "pr-checklist",
     "supply-chain",
 )
+
+# Popularity thresholds, per ecosystem, for `hpipe deps scan` (t_57cd00ba D-E5).
+# Stated POLICY, not measurement: npm weekly downloads, pypi monthly downloads,
+# nuget total downloads. Deliberately conservative — every package named in the
+# card clears these with headroom. Overridable per repo in the manifest:
+#
+#   deps:
+#     popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }
+#
+DEPS_DEFAULT_POPULARITY = {"npm": 1_000_000, "pypi": 100_000, "nuget": 1_000_000}
+DEPS_ECOSYSTEMS = tuple(DEPS_DEFAULT_POPULARITY)
 
 
 def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list[str]:
