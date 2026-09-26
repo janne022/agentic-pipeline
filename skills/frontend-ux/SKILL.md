@@ -236,9 +236,12 @@ region, so controls on the same line after `</form>` belong to what follows;
 `<Trash2 />` button is a miss; `ui-list-no-empty-state` fires only on a `.map()`
 whose JSX is on the same line or the lines its expression spans, and stays quiet
 for a collection that cannot be empty (`Array.from({length: n})`, a module
-CONSTANT, a render already wrapped in `{x ? … : null}`) and for a file that
+CONSTANT with or without a leading underscore, a render already wrapped in
+`{x ? … : null}`) and for a file that
 already carries a length guard, an `Empty*`/`No*` component, or a similar
-translation key. A `.filter(…)` result still fires — that is the R6 dead end.
+translation key. A `.filter(…)` result still fires, whether the binding is
+named `rows` or `_rows` — that is the R6 dead end; only a provably non-empty
+array literal, synthetic array, or object-key list silences it.
 
 **CI-blocking in v1.** When `frontend.journeys_dir` exists, its pre-check runs
 inside the declared `e2e` job: a `*.feature` stem with no `@journey:<stem>` tag
