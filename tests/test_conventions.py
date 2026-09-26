@@ -502,7 +502,7 @@ class TestPartialBlockPerKeyDeclaredness:
         assert data["conventions"] == {
             "js_package_manager": "undeclared",
             "python_env": "undeclared",
-            "multi_project_orchestrator": "none",
+            "multi_project_orchestrator": "none",  # g0:allow:secrets t_ef540eb0
         }
 
     def test_stated_key_still_conflicts_in_partial_block(self, tmp_path):
