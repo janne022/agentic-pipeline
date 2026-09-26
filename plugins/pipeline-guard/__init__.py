@@ -610,32 +610,52 @@ _PROFILE_SKILL_PATH_RE = re.compile(
     r"(?<![\w-])profiles/[^/\s]+/skills(?:/|$)"
 )
 
-# A shell can express the same hand write as a redirect, a `cp`, a `tee`, or a
-# `sed -i` in place. The redirect and `cp` shapes are matched by pattern, one
-# pattern per writer, so a match stays attributable to a named shape in the
-# refusal evidence.
+# A data flush through the shell (`>`, `>>`) names its destination inline, so
+# it is matched by pattern. It is checked over the WHOLE command, across every
+# stage, because it is not tied to a writer program: `sed -n 1,10p IN > OUT`
+# writes through the redirect the moment OUT is the thing being protected,
+# which is why a read-only sed with a redirect onto the profile tree is still
+# a writer.
 _SHELL_SKILL_WRITERS = (
     re.compile(r"(?<![\w>])>{1,2}(?!&)\s*\"?'?([^\s\"'|;]+)"),
-    re.compile(r"\bcp\b(?P<opts>(?:\s+-{1,2}[^\s]+)*)\s+(?:-\S+\s+)*(.+?)"
-               r"(?<![\s\\])\s+([^\s\"']+)(?:\s|$)"),
 )
 
-# In-place writers are read from the token stream instead of by pattern. Their
-# destination is a *file argument*, and a pattern cannot say which argument that
-# is: `sed -i s/a/b/ /path` and `sed -i -e 's/a/b/' /path` both have to yield
-# `/path`, and a `sed -i` written as `\b-i\b` matches nothing at all, because a
-# space and a hyphen are both non-word characters so there is no word boundary
-# between them. A hand edit as `sed -i s/45/295/ <profile copy>` therefore walked
-# straight past the rule while the pattern sat in the source looking correct.
-_INPLACE_WRITERS = frozenset({"sed", "tee"})
+# Writers whose destination is a *file argument* are read from the token
+# stream instead of by pattern: a pattern cannot say which argument that is
+# (`sed -i s/a/b/ /path` and `cp -t DIR SRC` differ in which operand is the
+# thing being written, and both shapes' wrong-side guesses walked past a rule
+# that read as correct). Each is parsed by its own manual semantics, below.
+#
+# `sed` is treated as a writer ONLY when the stage carries an in-place arm
+# (`-i`, `--in-place[=SUFFIX]`, packed short clusters like `-is/a/b/`)
+# and GNU's `-i~` suffix form). A sed with no in-place arm cannot modify
+# its file argument, and the read-only probe a reviewer runs against the
+# profile copy (`sed -n 1,10p <copy>`) must stay usable.
+#
+# `tee`'s default semantics *are* write, so it is unconditionally a writer
+# (`tee -a` appends, the same class of difference as `>>`, which is already
+# blocked).
+_TOKEN_WRITERS = frozenset({"sed", "tee", "cp"})
+
+# cp's dest-first arm: `-t DEST`, `-tDEST`, and `--target-directory[=DEST]`
+# name the destination; every remaining operand is a source. Without that
+# arm the destination is the LAST operand (the GNU/BSD dest-last form).
+_CP_DEST_LONG = "--target-directory"
+_CP_DEST_SHORT = "-t"
 
 # A command is a sequence of pipelines; each stage is an independent writer.
 _COMMAND_SEPARATORS = re.compile(r"[|;&\n]+|&&|\|\|")
 
 # Commands that write profile skill copies ON PURPOSE. The mechanism is the
 # documented path for delivering a skill; refusing it would make the guard
-# block its own remedy, which is a worse defect than the one it closes.
-_MECHANISM_COMMANDS = ("scripts/sync-skills.sh",)
+# block its own remedy, which is a worse defect than the one it closes. The
+# carve-out is anchored PER STAGE in `_stage_is_mechanism`, not by a substring
+# of the whole command: a compound command that names the mechanism and then
+# hand-writes a profile copy is exactly the shape a substring match wrongly
+# exempts.
+_MECHANISM_COMMAND = "scripts/sync-skills.sh"
+_MECHANISM_BASENAME = "sync-skills.sh"
+_MECHANISM_INTERPRETERS = frozenset({"bash", "sh", "dash", "ksh", "zsh", "source", "."})
 
 _SKILL_WRITE_REFUSAL = (
     "refused a hand write to a profile's installed skill copy: {path}. "
@@ -657,13 +677,14 @@ def _check_profile_skill_write(
     """Block a hand write to a profile's installed skill copy.
 
     Two entry shapes: a write tool naming a ``path``, and a shell command
-    whose writer names one. The refusal names the mechanism because a bare
-    "no" leaves the caller with no way through, and a guard that blocks
-    legitimate work is only tolerable if it says what to do instead.
+    whose writer names one. The rule is evaluated per command stage: the
+    mechanism carve-out protects only the stage whose own command words are
+    the mechanism, never a later stage that merely shares the command line
+    with it. The refusal names the mechanism because a bare "no" leaves the
+    caller with no way through, and a guard that blocks legitimate work is
+    only tolerable if it says what to do instead.
     """
     if not command and not isinstance(path, str):
-        return None
-    if any(marker in command for marker in _MECHANISM_COMMANDS):
         return None
 
     for candidate in _profile_skill_targets(command=command, path=path):
@@ -679,52 +700,143 @@ def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
         return []
 
     found: list[str] = []
+    # The redirect arm runs over the whole command, across every stage: a
+    # redirect is not tied to a writer program, so even a read-only stage
+    # whose redirect lands on the profile tree is a writer through it.
     for pattern in _SHELL_SKILL_WRITERS:
         for match in pattern.finditer(command):
             found.extend(_write_targets(match))
-    found.extend(_inplace_write_targets(command))
+    for stage in _COMMAND_SEPARATORS.split(command):
+        found.extend(_stage_write_targets(stage))
     return [target for target in dict.fromkeys(found) if _is_profile_skill_path(target)]
 
 
-def _inplace_write_targets(command: str) -> list[str]:
-    """File arguments of every in-place writer stage in `command`.
+def _write_targets(match: re.Match[str]) -> list[str]:
+    """The destination a redirect match names (group 1)."""
+    return [match.group(1)]
+
+
+def _stage_write_targets(stage: str) -> list[str]:
+    """File arguments every token-stream writer in this stage names.
 
     Splitting on the pipeline/sequence separators first is what makes this
-    sound: `cp` at the end of one stage is a different writer from `sed -i` at
-    the start of the next, and a stage that never names a writer contributes
-    nothing. Flags and scripts are skipped, and everything after the first bare
-    non-flag token is a file.
+    sound: `cp` at the end of one stage is a different writer from `sed -i`
+    at the start of the next, and a stage that never names a writer
+    contributes nothing.
+
+    The mechanism carve-out is anchored per stage: only a stage whose own
+    command words invoke the mechanism is exempt, so a compound command that
+    names the mechanism and then hand-writes is still evaluated stage by
+    stage.
     """
-    targets: list[str] = []
-    for stage in _COMMAND_SEPARATORS.split(command):
-        tokens = _shell_tokens(stage)
-        if not tokens:
-            continue
-        writer = Path(tokens[0]).name
-        if writer not in _INPLACE_WRITERS:
-            continue
-        # `sed` takes one script before its file arguments; `tee` takes none.
-        script_pending = writer == "sed"
-        for token in tokens[1:]:
-            if token.startswith("-"):
-                continue
-            if script_pending:
-                script_pending = False
-                continue
-            targets.append(token)
-    return targets
+    tokens = _shell_tokens(stage)
+    if not tokens:
+        return []
+    if _stage_is_mechanism(tokens):
+        return []
+    writer = Path(tokens[0]).name
+    if writer not in _TOKEN_WRITERS:
+        return []
+    if writer == "sed":
+        return _sed_write_targets(tokens)
+    if writer == "cp":
+        return _cp_write_targets(tokens)
+    return [token for token in tokens[1:] if not token.startswith("-")]
 
 
-def _write_targets(match: re.Match[str]) -> list[str]:
-    """The destination path(s) a single writer match names.
+def _stage_is_mechanism(tokens: list[str]) -> bool:
+    """True only when THIS stage's command words are the mechanism.
 
-    The redirect and tee/sed patterns capture exactly one destination; `cp`
-    captures the source and the destination last, so only the final group is
-    the thing being written.
+    Deliberately a token-level check, not a substring of the command: a
+    stage that merely mentions the mechanism later (or after a separator)
+    is not the mechanism.
     """
-    if match.re is _SHELL_SKILL_WRITERS[1]:
-        return [match.group(match.lastindex or 0)]
-    return [match.group(1)]
+    lead = Path(tokens[0]).name
+    if lead == _MECHANISM_BASENAME:
+        return True
+    interpreter = lead in _MECHANISM_INTERPRETERS
+    if not interpreter:
+        return False
+    for token in tokens[1:]:
+        if token.startswith("-"):
+            continue
+        if Path(token).name == _MECHANISM_BASENAME or _MECHANISM_COMMAND in token:
+            return True
+        # The interpreter's own script argument ends the interpreter words.
+        break
+    return False
+
+
+# sed has one in-place arm; everything else a stage can carry is compatible
+# with it. The byte after `i` distinguishes the bare flag from the packed
+# forms: `-is…` (GNU treats the rest as the suffix), `-i~`, `-ie`, all name
+# the same in-place writer, and so do `--in-place` and `--in-place=SUFFIX`.
+def _sed_has_inplace_arm(tokens: list[str]) -> bool:
+    for token in tokens[1:]:
+        if token == "--":
+            break
+        if token.startswith("--in-place"):
+            return True
+        if token.startswith("-i") and not token.startswith("--"):
+            return True
+    return False
+
+
+def _sed_write_targets(tokens: list[str]) -> list[str]:
+    """sed file arguments, or nothing when the stage cannot write in place.
+
+    Without the in-place arm sed is read-only: it cannot modify its file
+    argument, and blocking it would refuse the exact read-only probe a
+    reviewer runs against a profile copy. With the in-place arm the script
+    and the file arguments are both conservatively collected: the packed
+    shapes (`-is/a/b/ FILE`) also put the script inside a flag token, and
+    over-collecting a script token that is not a profile path is harmless
+    because the profile-path filter discards it.
+    """
+    if not _sed_has_inplace_arm(tokens):
+        return []
+    return [token for token in tokens[1:] if not token.startswith("-")]
+
+
+def _cp_write_targets(tokens: list[str]) -> list[str]:
+    """cp's destination per its own operand grammar.
+
+    With the dest-first arm (`-t DEST`, `-tDEST`, `--target-directory[=DEST]`)
+    the flagged directory is the destination and every other operand is a
+    source. Without it, the destination is the last operand (dest-last). The
+    old pattern modeled only dest-last and captured the SOURCE on the
+    dest-first shape.
+    """
+    operands: list[str] = []
+    dest: str | None = None
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            operands.extend(tokens[index + 1 :])
+            break
+        if token.startswith("--"):
+            if token == _CP_DEST_LONG and index + 1 < len(tokens):
+                dest = tokens[index + 1]
+                index += 1
+            elif token.startswith(_CP_DEST_LONG + "="):
+                dest = token[len(_CP_DEST_LONG) + 1 :]
+            index += 1
+            continue
+        if token == _CP_DEST_SHORT and index + 1 < len(tokens):
+            dest = tokens[index + 1]
+            index += 1
+            continue
+        if token.startswith("-") and len(token) > 1:
+            index += 1
+            continue
+        operands.append(token)
+        index += 1
+    if dest is None:
+        if not operands:
+            return []
+        dest = operands[-1]
+    return [dest]
 
 
 def _is_profile_skill_path(candidate: str) -> bool:
