@@ -45,7 +45,8 @@ your own PR, or claim completion from a local run.
 
 ## How to Run
 
-1. Orient from the card and repository, then create one task branch.
+1. Orient from the card and repository, then create one task branch, and run the
+   dependency pre-flight before the first code commit.
 2. Add a failing behavior test, implement the minimum, and refactor while green.
 3. Run the manifest ladder locally, open a PR with the required checklist and
    evidence, and wait for exact-head CI.
@@ -64,6 +65,21 @@ kanban task id, for example `kanban/<task-id>-<slug>`. Never commit or push to t
 default branch. A feature branch may be pushed only to its own remote ref; the PR is
 the vehicle for delivery. If a repository has no remote, stop and report that
 capability rather than pretending a PR exists.
+
+**Dependency pre-flight — run this before the first code commit.** If this task
+would add a dependency that is not already declared in the repository
+(`pyproject.toml`/`uv.lock` for Python, `package.json`/`pnpm-lock.yaml` for npm —
+this gate is frontend as much as backend), stop: do not choose, and do not start
+the feature. Surface the route question to the planner/Janne and wait for the
+answer to land in the card body. The routes are `package` and
+`self_implemented` — those exact values match the record schema in
+`.hermes/deps/<slug>.json`, whose `popularity.state` is one of `popular`,
+`below-threshold`, `unverified` (see intake step 1b); a card whose body already
+records a settled route does not re-ask (a retry re-reads the card, it does not
+interrupt Janne again). If the card names no route and no record exists, that is
+the stop condition, not an invitation to pick a sensible default. Toolchain
+defaults live in the manifest's `conventions:` block — report a missing block
+instead of inventing a toolchain.
 
 Re-read the card and acceptance criteria before each substantial change. If an
 acceptance item is ambiguous, comment the exact question and stop. If the requested
