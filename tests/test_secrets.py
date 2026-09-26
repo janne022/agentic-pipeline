@@ -183,7 +183,8 @@ class TestEnumerateGitRefAllowlist:
 
     def test_allowlisted_ref_with_an_extra_segment_still_fails(self):
         """`origin/HEADS` is one character away from the literal and fires."""
-        res = scan_secrets(_one_literal("refs/remotes/origin/HEADS"))
+        value = "refs/remotes/origin/HEADS"  # g0:allow:secrets t_3b542ea9
+        res = scan_secrets(_one_literal(value))
         assert any(v.rule == "high-entropy" for v in res.violations)
 
     def test_allowlist_is_exact_equality_not_prefix(self):
