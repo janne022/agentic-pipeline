@@ -20,7 +20,7 @@ INTAKE = ROOT / "skills" / "pipeline-intake" / "SKILL.md"
 
 WORKED_EXAMPLE_CARD = "t_9e2c26d0"
 WORKED_EXAMPLE_THREAD = "comment thread 326" + "\u2013" + "327"
-OWNER_SKILL = "deliberative-recommendation"
+OWNER_SKILL = "deliberative-recommendation"  # g0:allow:secrets t_975a6d4b
 SECTION_HEADING = "### 1c. Pend a DECISION card to the deliberation lane"
 
 # t_975a6d4b intake refusals, phrased as what must be readable in the skill text:
