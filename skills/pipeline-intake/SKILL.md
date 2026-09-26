@@ -242,6 +242,34 @@ bookkeeping — gets `local-only` at intake, not `OWNER/REPO`, because the
 satisfy. A missing or mismatched contract is a routing defect, not something for
 a worker to repair.
 
+**No contract without an evidence rule — `OWNER/REPO` alone is not the contract.**
+The acceptance kernel (`hermes_cli/kanban_pr_acceptance.py`) enforces *required*
+checks, so pin the contract only when one of these held at intake time, freshly
+verified this session:
+
+1. The repo's base branch requires at least one check:
+   `gh api repos/OWNER/REPO/rules/branches/<default>` — a ruleset with
+   `required_status_checks: []` does not count. **Or** the gate's
+   `all-runs-green` fallback policy (recorded in the receipt): every workflow run
+   at the exact head green; no run at the head is `missing`, not a pass.
+2. The **running install** can read check evidence. A fine-grained PAT gets 403
+   on `repos/…/commits/<sha>/check-runs` and Actions writes no legacy commit
+   status, so the gate falls back to the Actions API. Verify the fallback exists
+   in the **running install**, never in a worktree:
+   `grep -c 'actions/runs' <install>/hermes_cli/kanban_pr_acceptance.py`.
+
+If either layer fails, the card is structurally unsatisfiable no matter how green
+it is: route the infrastructure fix as its own card, and say plainly in the card
+body which layer blocks it. Never tell a worker to relabel a blocked card to
+`local-only` to get a green completion — that writes a false claim into the
+durable record.
+
+Both layers must be re-checked every session ("re-check each session"), and both
+blocker shapes have already bitten once: (a) the
+empty required-checks list, and (b) a fix merged on an upstream branch but not
+landed in the **running install** — a `grep` against a worktree lies about the
+live gate.
+
 ### 4. Author UI journeys when UI is touched
 
 For a user-visible change, add a Gherkin journey to the task body (or require the
