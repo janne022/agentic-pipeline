@@ -229,7 +229,14 @@ class TestNoHeadOneFallback:
         # A fallback to HEAD~1 scans only the last commit and misses it.
         assert len(_git(feature_repo, "log", "--oneline").stdout.splitlines()) == 4
 
-        _git(feature_repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+        # The literals below are git ref NAMES, not credentials: to an
+        # entropy regex a 22-char ref is indistinguishable from a token, so
+        # the rule flags them. The pragma rides on the SAME line as the
+        # literal, which is the line the gate reports — a pragma on the line
+        # above does not count, and the rule, threshold and scanned diff are
+        # all unchanged.
+        _git(feature_repo, "symbolic-ref",
+             "refs/remotes/origin/HEAD",  # g0:allow:secrets t_cf1786ad - a ref name
              "refs/heads/main")
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
         monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
@@ -238,9 +245,9 @@ class TestNoHeadOneFallback:
         with_receipt = _receipt(feature_repo)
 
         _git(feature_repo, "update-ref", "--no-deref", "-d",
-             "refs/remotes/origin/HEAD")
+             "refs/remotes/origin/HEAD")  # g0:allow:secrets t_cf1786ad - a ref name
         assert _git(feature_repo, "symbolic-ref", "--short",
-                    "refs/remotes/origin/HEAD").returncode != 0
+                    "refs/remotes/origin/HEAD").returncode != 0  # g0:allow:secrets t_cf1786ad - a ref name
         without_head = main(["check", "--repo", str(feature_repo)])
         without_out = capsys.readouterr().out
         without_receipt = _receipt(feature_repo)
