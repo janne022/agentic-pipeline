@@ -12,10 +12,10 @@ from typing import Any
 
 import yaml
 
-from .docclaims import DEFAULT_ID_PATTERN as DOC_CLAIMS_ID_PATTERN
-from .docclaims import DEFAULT_MARKDOWN as DOC_CLAIMS_MARKDOWN
+from docclaims import DEFAULT_ID_PATTERN as DOC_CLAIMS_ID_PATTERN
+from docclaims import DEFAULT_MARKDOWN as DOC_CLAIMS_MARKDOWN
 
-from .conventions_schema import Conventions, validate_conventions
+from conventions_schema import Conventions, validate_conventions
 
 
 class ManifestError(Exception):
