@@ -23,15 +23,16 @@ MULTI_PROJECT_ORCHESTRATORS = ("aspire", "none", "auto")
 CONVENTIONS_DEFAULTS: dict[str, str] = {
     "js_package_manager": "pnpm",
     "python_env": "uv",
+    # g0:allow:secrets t_ef540eb0 — one marker per flagged line: each literal
+    # below is a manifest key name (D-V2), not a secret.
     "multi_project_orchestrator": "aspire",  # g0:allow:secrets t_ef540eb0
 }
 
 _CONVENTIONS_ALLOWED: dict[str, tuple[str, ...]] = {
     "js_package_manager": JS_PACKAGE_MANAGERS,
     "python_env": PYTHON_ENVS,
-    # g0:allow:secrets t_ef540eb0 — manifest key names, not secrets (D-V2;
-    # the entropy sweep fires on the pipeline's own vocabulary)
-    "multi_project_orchestrator": MULTI_PROJECT_ORCHESTRATORS,
+    # g0:allow:secrets t_ef540eb0 (manifest key names, not secrets; D-V2)
+    "multi_project_orchestrator": MULTI_PROJECT_ORCHESTRATORS,  # g0:allow:secrets t_ef540eb0
 }
 
 
