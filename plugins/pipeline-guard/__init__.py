@@ -611,15 +611,26 @@ _PROFILE_SKILL_PATH_RE = re.compile(
 )
 
 # A shell can express the same hand write as a redirect, a `cp`, a `tee`, or a
-# `sed -i` in place. Each writer is matched separately: one pattern per writer
-# keeps a match attributable to a named shape in the refusal evidence.
+# `sed -i` in place. The redirect and `cp` shapes are matched by pattern, one
+# pattern per writer, so a match stays attributable to a named shape in the
+# refusal evidence.
 _SHELL_SKILL_WRITERS = (
     re.compile(r"(?<![\w>])>{1,2}(?!&)\s*\"?'?([^\s\"'|;]+)"),
     re.compile(r"\bcp\b(?P<opts>(?:\s+-{1,2}[^\s]+)*)\s+(?:-\S+\s+)*(.+?)"
                r"(?<![\s\\])\s+([^\s\"']+)(?:\s|$)"),
-    re.compile(r"\btee\b(?:\s+-{1,2}[^\s]+)*\s+(?:/[^\s]+\s+)*([^\s\"'|;]+)"),
-    re.compile(r"\bsed\b[^|;]*\b-i\b[^|;]*?([^\s\"';|]+)"),
 )
+
+# In-place writers are read from the token stream instead of by pattern. Their
+# destination is a *file argument*, and a pattern cannot say which argument that
+# is: `sed -i s/a/b/ /path` and `sed -i -e 's/a/b/' /path` both have to yield
+# `/path`, and a `sed -i` written as `\b-i\b` matches nothing at all, because a
+# space and a hyphen are both non-word characters so there is no word boundary
+# between them. A hand edit as `sed -i s/45/295/ <profile copy>` therefore walked
+# straight past the rule while the pattern sat in the source looking correct.
+_INPLACE_WRITERS = frozenset({"sed", "tee"})
+
+# A command is a sequence of pipelines; each stage is an independent writer.
+_COMMAND_SEPARATORS = re.compile(r"[|;&\n]+|&&|\|\|")
 
 # Commands that write profile skill copies ON PURPOSE. The mechanism is the
 # documented path for delivering a skill; refusing it would make the guard
@@ -671,7 +682,37 @@ def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
     for pattern in _SHELL_SKILL_WRITERS:
         for match in pattern.finditer(command):
             found.extend(_write_targets(match))
+    found.extend(_inplace_write_targets(command))
     return [target for target in dict.fromkeys(found) if _is_profile_skill_path(target)]
+
+
+def _inplace_write_targets(command: str) -> list[str]:
+    """File arguments of every in-place writer stage in `command`.
+
+    Splitting on the pipeline/sequence separators first is what makes this
+    sound: `cp` at the end of one stage is a different writer from `sed -i` at
+    the start of the next, and a stage that never names a writer contributes
+    nothing. Flags and scripts are skipped, and everything after the first bare
+    non-flag token is a file.
+    """
+    targets: list[str] = []
+    for stage in _COMMAND_SEPARATORS.split(command):
+        tokens = _shell_tokens(stage)
+        if not tokens:
+            continue
+        writer = Path(tokens[0]).name
+        if writer not in _INPLACE_WRITERS:
+            continue
+        # `sed` takes one script before its file arguments; `tee` takes none.
+        script_pending = writer == "sed"
+        for token in tokens[1:]:
+            if token.startswith("-"):
+                continue
+            if script_pending:
+                script_pending = False
+                continue
+            targets.append(token)
+    return targets
 
 
 def _write_targets(match: re.Match[str]) -> list[str]:
