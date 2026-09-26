@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "slug": "js-date-formatting",
+  "ecosystem": "npm",
+  "entry_kind": "idiom",
+  "decision": "Parse and format dates and times in a browser app",
+  "context": [
+    "react",
+    "node",
+    "browser"
+  ],
+  "tags": [
+    "date",
+    "datetime",
+    "formatting",
+    "i18n",
+    "timezone"
+  ],
+  "median_answer": {
+    "name": "moment",
+    "version_floor": "2.29.0",
+    "why": "By far the most frequent date library in JavaScript tutorials, Stack Overflow answers and training data up to ~2022, so it is what a model emits first by default.",
+    "still_reasonable": false,
+    "do_not_use_when": [
+      "Always. Its mutable global locale and moment objects mutate on use, which is the source of a long tail of timezone bugs; use dayjs or date-fns."
+    ]
+  },
+  "current_answer": {
+    "name": "dayjs",
+    "version_floor": "1.11.0",
+    "why": "Moment-compatible API on an immutable model, 6.6x smaller unpacked tree, and higher weekly downloads. Drop-in for most moment call sites.",
+    "when_to_pick": "Existing code already calls moment() and the migration cost is not worth paying; you want the smallest possible bundle addition.",
+    "do_not_use_when": [
+      "You need locale data beyond the default — dayjs locales are separately loaded and not bundled.",
+      "You want a tree-shakeable per-function API — that is date-fns."
+    ]
+  },
+  "alternatives": [
+    {
+      "name": "date-fns",
+      "version_floor": "4.0.0",
+      "why": "Immutable, tree-shakeable, per-function imports.",
+      "when_to_pick": "You want to import only the functions you use and care about bundle size; you are building a new codebase with no moment-shaped legacy.",
+      "do_not_use_when": [
+        "Unpacked tree is 10.9 MB — the largest of the three; and a drop-in moment replacement is not possible."
+      ]
+    },
+    {
+      "name": "luxon",
+      "version_floor": "3.0.0",
+      "why": "Strongest timezone/IANA story of the three.",
+      "when_to_pick": "Timezone correctness across DST and zones is the primary requirement.",
+      "do_not_use_when": [
+        "You do not need IANA zone maths; the API surface is larger for the common case."
+      ]
+    },
+    {
+      "name": "Intl.DateTimeFormat",
+      "version_floor": null,
+      "why": "Built into every modern runtime; zero dependencies, locale-correct by construction.",
+      "when_to_pick": "Formatting for display only, with no arithmetic, parsing or duration maths.",
+      "do_not_use_when": [
+        "You need parsing, durations, or arithmetic — it does none of those."
+      ]
+    }
+  ],
+  "do_not_use_when": [
+    "You need duration or interval arithmetic with a human-editable locale — moment still wins that specific case, and that is a reason to keep it, not to adopt it fresh.",
+    "You are starting a new codebase with no moment-shaped legacy and do not want a date library at all — Intl.DateTimeFormat covers display-only formatting with zero dependencies."
+  ],
+  "superseded": {
+    "from": "moment",
+    "to": [
+      "dayjs",
+      "date-fns",
+      "Intl.DateTimeFormat"
+    ],
+    "reason": "Immutable API and a 6.6x smaller unpacked tree at higher weekly downloads. Measured 2026-09-25 from registry.npmjs.org and api.npmjs.org: moment 2.31.0 = 4,497,001 B unpacked / 26,772,079 weekly downloads; dayjs 1.11.23 = 681,693 B / 51,325,671; date-fns 4.4.0 = 10,902,084 B / 73,978,665; luxon 3.7.2 = 4,592,735 B / 27,979,622.",
+    "evidence": [
+      {
+        "kind": "registry",
+        "url": "https://registry.npmjs.org/moment",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "versions.2.31.0.dist.unpackedSize",
+          "time.2.31.0"
+        ]
+      },
+      {
+        "kind": "registry",
+        "url": "https://registry.npmjs.org/dayjs",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "versions.1.11.23.dist.unpackedSize",
+          "time.1.11.23"
+        ]
+      },
+      {
+        "kind": "registry",
+        "url": "https://registry.npmjs.org/date-fns",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "versions.4.4.0.dist.unpackedSize"
+        ]
+      },
+      {
+        "kind": "downloads",
+        "url": "https://api.npmjs.org/downloads/point/last-week/moment",
+        "measured_at": "2026-09-25",
+        "value": 26772079
+      },
+      {
+        "kind": "downloads",
+        "url": "https://api.npmjs.org/downloads/point/last-week/dayjs",
+        "measured_at": "2026-09-25",
+        "value": 51325671
+      },
+      {
+        "kind": "downloads",
+        "url": "https://api.npmjs.org/downloads/point/last-week/date-fns",
+        "measured_at": "2026-09-25",
+        "value": 73978665
+      },
+      {
+        "kind": "repo-license-file",
+        "url": "https://github.com/iamkun/dayjs/blob/436bde0bcded312781cbe45dc2b0ef079a36d8e3/LICENSE",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "MIT"
+        ],
+        "content_head": "MIT License  Copyright (c) 2018-present, iamkun"
+      }
+    ],
+    "upstream_deprecated": false,
+    "upstream_deprecated_note": "registry.npmjs.org versions.2.31.0 has NO `deprecated` field and 2.31.0 shipped 2026-09-15. moment is not abandoned and this entry does not claim it is; declared licence is still MIT. The argument is the API model and tree size, both measured above."
+  },
+  "license": {
+    "spdx_ids": [
+      "MIT"
+    ],
+    "declared_source": "repo-license-file",
+    "class": "permissive",
+    "commercial_use": "permitted",
+    "verified": "verified",
+    "evidence": [
+      {
+        "kind": "repo-license-file",
+        "url": "https://github.com/iamkun/dayjs/blob/436bde0bcded312781cbe45dc2b0ef079a36d8e3/LICENSE",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "MIT"
+        ],
+        "content_head": "MIT License  Copyright (c) 2018-present, iamkun"
+      }
+    ]
+  },
+  "cost": {
+    "model": "free",
+    "self_hostable": true,
+    "free_tier": null,
+    "paid_from": null,
+    "notes": "",
+    "verified_at": "2026-09-25",
+    "verification": "verified"
+  },
+  "popularity": {
+    "state": "popular",
+    "value": "51325671",
+    "source": "npm:downloads/point/last-week",
+    "threshold": ">= 1000000/week",
+    "measured_at": "2026-09-25",
+    "evidence_ref": "janne022/hermes-pipeline#js-date-formatting@2026-09-25"
+  },
+  "deprecated": false,
+  "deprecated_note": "",
+  "maintainers": [
+    "iamkun"
+  ],
+  "last_release": "2026-08-17",
+  "works_in": {
+    "ecosystem": "npm",
+    "runtime": "node >= 12, all modern browsers",
+    "frameworks": [
+      "react",
+      "vue",
+      "svelte",
+      "next"
+    ],
+    "verified_at": "2026-09-25"
+  },
+  "repo_example": null,
+  "entry_state": "verified",
+  "provenance": {
+    "seeded_by": "planner",
+    "seeded_at": "2026-09-25",
+    "evidence_run": "docs/catalog-spec.md#8.5",
+    "source_card": "t_9e20fcd3"
+  },
+  "updated_at": "2026-09-25",
+  "reviewed_at": "2026-09-25",
+  "reviewed_by": "janne"
+}
