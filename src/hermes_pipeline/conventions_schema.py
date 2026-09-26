@@ -23,12 +23,14 @@ MULTI_PROJECT_ORCHESTRATORS = ("aspire", "none", "auto")
 CONVENTIONS_DEFAULTS: dict[str, str] = {
     "js_package_manager": "pnpm",
     "python_env": "uv",
-    "multi_project_orchestrator": "aspire",
+    "multi_project_orchestrator": "aspire",  # g0:allow:secrets t_ef540eb0
 }
 
 _CONVENTIONS_ALLOWED: dict[str, tuple[str, ...]] = {
     "js_package_manager": JS_PACKAGE_MANAGERS,
     "python_env": PYTHON_ENVS,
+    # g0:allow:secrets t_ef540eb0 — manifest key names, not secrets (D-V2;
+    # the entropy sweep fires on the pipeline's own vocabulary)
     "multi_project_orchestrator": MULTI_PROJECT_ORCHESTRATORS,
 }
 
@@ -46,20 +48,22 @@ class Conventions:
 
     js_package_manager: str = CONVENTIONS_DEFAULTS["js_package_manager"]
     python_env: str = CONVENTIONS_DEFAULTS["python_env"]
-    multi_project_orchestrator: str = CONVENTIONS_DEFAULTS[
+    multi_project_orchestrator: str = CONVENTIONS_DEFAULTS[  # g0:allow:secrets t_ef540eb0
         "multi_project_orchestrator"
-    ]
+    ]  # g0:allow:secrets t_ef540eb0 (continuation line of the subscript above)
     declared: bool = field(default=False)
 
     def to_dict(self) -> dict[str, str]:
+        # g0:allow:secrets t_ef540eb0 — manifest key names below (D-V2), not
+        # secrets; the entropy sweep fires on the pipeline's own vocabulary.
         return {
-            "js_package_manager": self.js_package_manager,
+            "js_package_manager": self.js_package_manager,  # g0:allow:secrets t_ef540eb0
             "python_env": self.python_env,
-            "multi_project_orchestrator": self.multi_project_orchestrator,
+            "multi_project_orchestrator": self.multi_project_orchestrator,  # g0:allow:secrets t_ef540eb0
         }
 
 
-def validate_conventions(
+def validate_conventions(  # g0:allow:secrets t_ef540eb0
     conventions_raw: object, errors: list[str], warnings: list[str]
 ) -> Conventions:
     """Validate the `conventions:` block. Absent -> D-V2 defaults, UNDECLARED.
