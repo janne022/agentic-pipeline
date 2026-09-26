@@ -31,18 +31,17 @@ SECRETS=src/hermes_pipeline/secrets.py
 RUNNER=src/hermes_pipeline/runner.py
 INIT=src/hermes_pipeline/init.py
 
-# The fix is captured as a patch so `git checkout --` can be undone and the fix
-# re-applied. A hash comparison alone would "verify" a revert that quietly
-# dropped the change under test.
-FIX_PATCH=$(mktemp /tmp/t3b542ea9-fix-XXXXXX.patch)
-git diff -- "$SECRETS" "$RUNNER" "$INIT" > "$FIX_PATCH"
-if [ ! -s "$FIX_PATCH" ]; then
-  echo "FATAL: no working-tree fix to protect — the revert step would restore"
-  echo "       pre-fix code and call it a match."
+# The fix is COMMITTED first, so `git checkout --` restores exactly the fixed
+# state and no patch juggling is needed. An earlier version captured the fix as
+# a patch, deleted it in an EXIT trap, and then failed to re-apply it — losing
+# the change under test. `git restore` from a commit that contains the fix
+# cannot fail that way.
+if ! git diff --quiet -- "$SECRETS" "$RUNNER" "$INIT"; then
+  echo "FATAL: uncommitted changes in the files under test — commit first, or"
+  echo "       the revert step restores pre-fix code and calls it a match."
   exit 8
 fi
-trap 'rm -f "$FIX_PATCH"' EXIT
-echo "protected fix patch: $(wc -l < "$FIX_PATCH") lines"
+echo "fix is committed at $(git rev-parse --short HEAD); revert is git checkout --"
 
 revendor() {
   uv run python -c "from pathlib import Path; from hermes_pipeline.init import vendor_pipeline; vendor_pipeline(Path('.'))" >/dev/null
@@ -101,14 +100,9 @@ PY
   run_tests
   rc=$?
 
-  # Revert to pristine HEAD, then RE-APPLY the fix. Per-file hash, and
-  # `git apply` is checked rather than silenced.
+  # Revert to the committed (fixed) state. The fix is in HEAD, so
+  # `git checkout --` restores it exactly; per-file hash proves it did.
   git checkout -- "$file"
-  if ! git apply "$FIX_PATCH" 2>/dev/null; then
-    echo "FATAL: could not restore the fix after reverting $file"
-    echo "       the saved fix patch is at: $FIX_PATCH"
-    exit 8
-  fi
   revendor
   after=$(cat "$file" | sha256sum | cut -c1-16)
 
@@ -126,8 +120,15 @@ PY
   fi
 }
 
+# Attack 1 must hit BOTH interpolations in the note. The original hardcoded the
+# rule twice ("exempted high-entropy literal" and "(rule: high-entropy)"), and
+# mutating only the first leaves "(rule: {rule})" intact — the receipt still
+# names the real rule, so the guard is green for the wrong reason. That is
+# exactly what the first run of this script reported as a false PASS.
 attack "rule interpolation reverted to the hardcoded high-entropy" \
   "$SECRETS" '{rule} literal at' 'high-entropy literal at'
+attack "rule in the receipt body reverted to high-entropy" \
+  "$SECRETS" '(rule: {rule}; enumerated' '(rule: high-entropy; enumerated'
 
 attack "notes dropped from format_gate_report" \
   "$RUNNER" '        lines.append(f"  note: {line}")' '        pass'
