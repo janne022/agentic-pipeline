@@ -55,6 +55,21 @@ def main(argv: list[str] | None = None) -> int:
                       help="local checkout for the ladder (D-M1 d)")
     p_md.add_argument("--base", default="origin/main")
 
+    p_deps = sub.add_parser(
+        "deps", help="dependency decision evidence (.hermes/deps/)"
+    )
+    deps_sub = p_deps.add_subparsers(dest="deps_command", required=True)
+    p_deps_scan = deps_sub.add_parser(
+        "scan",
+        help="verify decision records offline; --refresh re-queries sources",
+    )
+    p_deps_scan.add_argument("--repo", default=".", type=Path)
+    p_deps_scan.add_argument(
+        "--refresh", action="store_true",
+        help="the ONLY network path: re-query popularity and advisories, "
+             "rewrite .hermes/deps/*.json",
+    )
+
     p_me = sub.add_parser("merge-exec",
                           help="execute the merge a mergeable verdict allows")
     p_me.add_argument("--repo", type=str, required=True)
@@ -84,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
         return _ci_template(repo)
     if args.command == "init":
         return _init(repo)
+    if args.command == "deps":
+        return _deps_scan(repo, args)
     return _graph(repo, args)
 
 
@@ -120,6 +137,31 @@ def _merge_exec(repo, number, **kwargs):
     """Test seam; production path is mergedecide.merge_exec."""
     from .mergedecide import merge_exec
     return merge_exec(repo, number, **kwargs)
+
+
+def _deps_scan(repo: Path, args) -> int:
+    import sys as _sys
+
+    from .depsscan import run
+    from .manifest import ManifestError, load_validate
+
+    try:
+        manifest = load_validate(repo / ".hermes" / "pipeline.yaml")
+    except ManifestError as e:
+        for err in e.errors:
+            print(f"config error: {err}", file=_sys.stderr)
+        return 2
+
+    result = run(repo, manifest, refresh=args.refresh)
+    for line in result.lines:
+        print(line)
+    for line in result.notes:
+        print(f"note: {line}")
+    if result.findings:
+        print(f"findings: {len(result.findings)}")
+        for v in result.findings:
+            print(f"  {v.format()}")
+    return result.exit_code
 
 
 def _graph(repo: Path, args) -> int:

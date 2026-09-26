@@ -32,7 +32,44 @@ hpipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 hpipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.duckdb
 hpipe graph query KIND VALUE # query definitions, references, imports, or neighbors
+hpipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
 ```
+
+### What `hpipe deps scan` verifies
+
+Re-verifies the committed decision records under `.hermes/deps/<slug>.json`
+locally, with ZERO network: shape, required fields, decision completeness,
+threshold policy, evidence freshness. `--refresh` is the only network path —
+it re-queries popularity and advisories and rewrites the records.
+
+Popularity has three states, never collapsed:
+
+| state | meaning | exit |
+|---|---|---|
+| `popular` | raw value >= the manifest's configured threshold | `0` |
+| `below-threshold` | real evidence, under the threshold — a fact that routes to Janne, NOT a violation | `0` (with an accepting `reason` in the record) |
+| `unverified` | the registry said "not found", the query failed, or no measurement exists — never rendered as a zero | `0` |
+
+Findings (`GATE:deps:<rule>:...`) are advisory and land in this command's
+report and `.hermes/artifacts/last-deps-scan.json`; the `hpipe check` ladder
+never runs them and `ci.required_checks` never names them. Promotion to a FAIL
+gate is a follow-up, gated on a measured noise rate over real repos.
+
+A record with an OSV advisory match reports the advisory as its headline,
+whatever the popularity — popularity is not safety. When a record names a
+`replaces`, the OLD version is queried too on `--refresh`, so a bump that was
+supposed to take a fix cannot pass silently.
+
+Popularity thresholds are configured POLICY, defaulting in the manifest:
+
+```yaml
+deps:
+  popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }  # weekly/monthly/total
+  max_age_days: 90          # evidence older than this is a stale finding
+```
+
+The report prints source, raw value, threshold and `measured_at` per record
+and states that a threshold is policy, not a measurement of fitness.
 
 ### Which diff `hpipe check` scans
 
@@ -116,6 +153,9 @@ frontend:
   axe: true
 db_guard: { pattern: "test|ci" }
 supply_chain: { pnpm_minimumReleaseAge: 4320 }
+deps:
+  popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }
+  max_age_days: 90
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
 ```
 
