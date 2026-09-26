@@ -303,8 +303,8 @@ def typescript_bundle(
     if js_detector.status == "unknown":
         verdict = "unknown"
 
-    migrate = Option(id="migrate-to-typescript")
-    stay = Option(id="keep-javascript")
+    migrate = Option(id="migrate")
+    stay = Option(id="keep")
 
     _add_migration_benefits(migrate, navigation_detector, toolchain, now, offline)
     _add_migration_costs(migrate, untyped, sources, repo, toolchain, drift_detector, now, offline)
@@ -490,7 +490,7 @@ def _typescript_recommendation(
     else:
         cost_note = "no untyped dependencies were found"
     return (
-        "migrate-to-typescript",
+        "migrate",
         (
             "the untyped JavaScript surface is real and measurable"
             + f"; {cost_note}"
