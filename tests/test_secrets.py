@@ -164,25 +164,38 @@ class TestEnumerateGitRefAllowlist:
         because a reader who trusts it is told the gate's reason was a shape
         argument when it was a credential name.
 
-        Asserted through the public entry point, on the line the gate reads.
+        BOTH interpolations in the note are asserted, and separately. Each was
+        mutated on its own and the suite stayed green when only one was checked:
+        the note names the rule twice ("exempted {rule} literal" and
+        "(rule: {rule})"), and asserting one clause leaves the other free to
+        drift back to a hardcoded string. Asserted through the public entry
+        point, on the line the gate reads.
         """
         res = scan_secrets(_one_literal("refs/remotes/origin/HEAD"))
         exempted = [n for n in res.notes if "refs/remotes/origin/HEAD" in n]
         assert exempted, "the exemption was not reported at all"
+        # the entropy sweep is the rule that fires on a bare assignment
+        assert exempted[0].startswith("secrets: exempted high-entropy literal at"), (
+            f"the verb clause must carry the firing rule: {exempted[0]!r}"
+        )
         assert "rule: high-entropy" in exempted[0], (
-            f"the entropy rule is the one that fired here: {exempted[0]!r}"
+            f"the receipt body must carry the firing rule: {exempted[0]!r}"
         )
 
         # The same literal reached through the api-key rule must be reported as
-        # api-key. Before the fix this printed "rule: high-entropy" because the
+        # api-key, in BOTH clauses. Before the fix this printed
+        # "exempted high-entropy literal ... (rule: high-entropy)" because the
         # note hardcoded the string instead of interpolating `rule`.
         res = scan_secrets(_one_literal_line('api_key = "refs/remotes/origin/HEAD"'))
         exempted = [n for n in res.notes if "refs/remotes/origin/HEAD" in n]
         assert exempted, "the api-key-rule exemption was not reported at all"
-        assert "rule: api-key" in exempted[0], (
-            f"the api-key rule is the one that fired here: {exempted[0]!r}"
+        assert exempted[0].startswith("secrets: exempted api-key literal at"), (
+            f"the verb clause must name api-key, the rule that fired: {exempted[0]!r}"
         )
-        assert "rule: high-entropy" not in exempted[0], (
+        assert "rule: api-key" in exempted[0], (
+            f"the receipt body must name api-key, the rule that fired: {exempted[0]!r}"
+        )
+        assert "high-entropy" not in exempted[0], (
             f"the receipt credits a rule that did not fire: {exempted[0]!r}"
         )
 
