@@ -120,6 +120,65 @@ a table-heavy dashboard needs a grid — research two npm candidates, record bot
 with `popularity.state` from the live `api.npmjs.org` weekly counts, ask once
 with both costs, write the answer into the card body.
 
+### 1c. Pend a DECISION card to the deliberation lane
+
+DECISION/judgement cards route to `planner` and are run by the planner **as a room
+in-run**, not dispatched to a worker: seed spike → N vantage-point consults → one
+adversarial pass → synthesis posted as a comment on the card. This is a documented
+convention, not a card kind — the convention is the mechanism. No new card kind
+is introduced: no `deliberation` kind exists and none is added anywhere; no
+card kind is added by documenting this. One owner skill and one worked
+example name the convention:
+
+- Skill: `deliberative-recommendation` (the planner profile's
+  software-development skills). It owns the room's procedure: seed spike →
+  vantage-point consults → adversarial pass → synthesis; its vantage-point
+  table, noise and false-claim filters, and measured-vs-argued labelling are
+  defined there. Reference it by name; do not move or copy it here.
+- Worked example: the pipeline board card `t_9e2c26d0`, comment thread 326–327 —
+  seed collision probe → backend-worker + researcher consults → mandatory
+  adversarial pass (verdict SPLIT, delivered verbatim) → synthesis with dissent
+  intact. That thread is the demonstration run this section formalizes.
+
+Mechanism, as measured on the worked example (2026-09-26):
+
+- Consults are `delegate_task` children: parallel, isolated, synchronous return
+  (both consults returned in 33s and 111s). When the delegate budget is
+  exhausted (measured: 2 children per one-shot run), the fallback channel is
+  `hermes -p <profile> -z "<consult prompt>"` — isolated fresh context, verified
+  working on the demonstration run.
+- Concurrency: consults take ZERO board slots. `kanban.max_in_progress` is 1 on
+  this board (`config.yaml`) and must NOT be raised to run a panel. Only the
+  degraded mode — consults as board cards with real `parents` fan-in to the
+  synthesis — eats slots, and the card must state that cost.
+- The comment thread on the DECISION card is the durable room, so the room
+  survives compaction and reclaim: seed, consults, adversarial pass, and
+  synthesis all post there (the surfaced, verified state; chat is not).
+- Child summaries are consults — one input each, never verified fact. Board
+  writes stay with the planner.
+
+Intake refusals (mechanical, before any consult goes out):
+
+- Refuse a consult asking "do you agree?" — assign consults by vantage point;
+  each consult names the question its tooling actually answers (backend: what
+  breaks/costs/couples; researcher: outside evidence with citations; qa: what
+  would pass that should not; frontend: the user path).
+- Refuse a panel whose question is already settled by executed evidence — the
+  room is refused as theatre. Today that means: a card whose proof is an
+  executed command's exit code, an attached artifact, CI on the exact head, or
+  a record file the room would only restate.
+- The adversarial pass is mandatory and not waivable by the seed. Refuse a
+  synthesis with no adversarial pass recorded on the card; the pass argues the
+  OPPOSITE case at full strength, and its verdict (WIN/LOSE/SPLIT) is carried
+  verbatim into the synthesis even when it loses. Refuse a synthesis that
+  reports a split as consensus — a split is reported as a split, naming the
+  claim that would resolve it.
+- Refuse a synthesis that marks anything `accepted`. House defaults stay
+  `status: proposed` until janne chooses.
+
+Refusing at intake means: no consult is sent and no card re-routes — the ruling
+is posted on the card, and the card stays with the planner.
+
 ### 2. Decompose by independently shippable behavior
 
 Split the request into the smallest vertical slices that can each be reviewed and
