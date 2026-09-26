@@ -296,6 +296,17 @@ prune_shadow() {
     # Only a stray within one level of the declared depth is a shadow. A copy
     # deeper than that is not this script's to remove.
     [ "$depth" -le 2 ] || continue
+    # NOTE ON MUTATION COVERAGE (prune_gate.sh audits, review at 9e02619): the
+    # `-name "$skill"` filter on the find below and the `-maxdepth 3` cap are
+    # green-by-construction against mutation T2 ("drop the name check") and
+    # T3 ("drop the depth cap"): find's own flags already exclude other names
+    # and cap the depth, so removing the redundant in-loop node cannot make a
+    # test fail. That is a statement about where the property lives, NOT
+    # additional coverage: the suite would not notice these lines weaken,
+    # which is why T2/T3 are documented here rather than counted as traps.
+    # T1 (exclusion weakened), T4 (relative-depth basis removed) and T5
+    # (profile binding dropped) ARE red on mutation -- each removes a check
+    # the tests actually depend on.
     [ "$(basename -- "$candidate")" = "$skill" ] || continue
 
     if rm -rf -- "$candidate"; then
