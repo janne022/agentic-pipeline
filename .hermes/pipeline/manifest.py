@@ -15,6 +15,8 @@ import yaml
 from docclaims import DEFAULT_ID_PATTERN as DOC_CLAIMS_ID_PATTERN
 from docclaims import DEFAULT_MARKDOWN as DOC_CLAIMS_MARKDOWN
 
+from conventions_schema import Conventions, validate_conventions
+
 
 class ManifestError(Exception):
     """Config error — carries the list of human-readable error strings."""
@@ -130,6 +132,7 @@ class Manifest:
     journeys_dir: str = ".hermes/journeys"
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
+    conventions: Conventions = field(default_factory=Conventions)
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -274,6 +277,11 @@ def load_validate(path: Path) -> Manifest:
     if errors:
         raise ManifestError(errors)
 
+    conventions = validate_conventions(raw.get("conventions"), errors, warnings)
+
+    if errors:
+        raise ManifestError(errors)
+
     return Manifest(
         version=version,
         owner=(raw.get("repo") or {}).get("owner"),
@@ -292,6 +300,7 @@ def load_validate(path: Path) -> Manifest:
         journeys_dir=journeys_dir,
         axe=axe,
         doc_claims=doc_claims,
+        conventions=conventions,
         raw=raw,
         warnings=warnings,
     )

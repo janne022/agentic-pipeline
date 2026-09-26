@@ -12,6 +12,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
+from .manifest import ManifestError, load_validate
+
 # Frontend-ux PR checklist lines — VERBATIM from t_055d26be comment 3, section D.
 FRONTEND_UX_CHECKLIST = [
     "- [ ] journeys added/updated under `.hermes/journeys/` — every feature has failure + empty scenarios",
@@ -26,6 +29,7 @@ FRONTEND_UX_CHECKLIST = [
 
 VENDORED_MODULES = (
     "manifest.py",
+    "conventions_schema.py",
     "g0.py",
     "secrets.py",
     "dbguard.py",
@@ -302,8 +306,49 @@ if __name__ == "__main__":
 '''
 
 
+def _read_declared_conventions(repo_root: Path) -> "Conventions | None":
+    """The manifest's declared conventions, or None (no manifest / no block).
+
+    Never raises: a broken manifest is `hpipe check`'s exit-2 concern, not
+    `init`'s — a proposal is still more useful than a crash. But a manifest
+    that parses and declares a manager IS honoured, that is D-V3.
+    """
+    path = repo_root / ".hermes" / "pipeline.yaml"
+    if not path.exists():
+        return None
+    try:
+        manifest = load_validate(path)
+    except ManifestError:
+        return None
+    return manifest.conventions
+
+
+# unit gate command per declared JS manager (D-V2 vocabulary).
+_JS_UNIT_CMD = {
+    "pnpm": "pnpm test",
+    "npm": "npm test",
+    "yarn": "yarn test",
+    "bun": "bun test",
+}
+
+# The marker whose presence confirms the declared manager is really in use.
+_JS_LOCK_FOR = {
+    "pnpm": "pnpm-lock.yaml",
+    "npm": "package-lock.json",
+    "yarn": "yarn.lock",
+    "bun": "bun.lockb",
+}
+
+
 def detect_markers(repo_root: Path) -> dict[str, str]:
-    """Detect tool markers -> gate commands. Never invents without a marker."""
+    """Detect tool markers -> gate commands. Never invents without a marker.
+
+    The JS package manager is the DECLARED one when the manifest declares it
+    (D-V3): a repo that declares pnpm must never be proposed an `npm test`
+    gate, lockfile present or not — a proposed manifest is something a human
+    copies, and the first draft is what people keep. `auto` and an absent
+    declaration fall back to artifact detection exactly as before.
+    """
     repo_root = Path(repo_root)
     gates: dict[str, str] = {}
 
@@ -313,8 +358,7 @@ def detect_markers(repo_root: Path) -> dict[str, str]:
     elif (repo_root / "package.json").exists():
         pkg = _read_json(repo_root / "package.json")
         if pkg and "test" in (pkg.get("scripts") or {}):
-            lock = "pnpm-lock.yaml" if (repo_root / "pnpm-lock.yaml").exists() else None
-            gates["unit"] = "pnpm test" if lock else "npm test"
+            gates["unit"] = _js_unit_gate(repo_root)
 
     typecheck = _mypy_command(repo_root)
     if typecheck is None and (repo_root / "tsconfig.json").exists():
@@ -361,6 +405,43 @@ def _is_test_project(csproj: Path) -> bool:
     return ("Microsoft.NET.Test.Sdk" in text
             or re.search(r"<IsTestProject>\s*true\s*</IsTestProject>", text,
                          re.IGNORECASE) is not None)
+
+
+def _js_unit_gate(repo_root: Path) -> str:
+    """The unit gate for a package.json repo, honouring the declared manager.
+
+    Returns the command; when the declared manager's lockfile is absent, the
+    caller should surface that in init output (`_js_gate_note`).
+    """
+    conv = _read_declared_conventions(repo_root)
+    declared = conv.js_package_manager if conv is not None else None
+    if declared == "auto":
+        return _artifact_js_unit(repo_root)
+    if declared is not None and conv is not None and conv.is_declared("js_package_manager"):
+        return _JS_UNIT_CMD[declared]
+    # Undeclared (no manifest / no block / key absent): artifacts decide, as
+    # on the pre-conventions behaviour. The D-V2 default is a proposal `init`
+    # may state, never a fact about the repo — it must not override the
+    # repo's own lockfile.
+    return _artifact_js_unit(repo_root)
+
+
+def _artifact_js_unit(repo_root: Path) -> str:
+    lock = "pnpm-lock.yaml" if (repo_root / "pnpm-lock.yaml").exists() else None
+    return "pnpm test" if lock else "npm test"
+
+
+def _js_gate_note(repo_root: Path) -> str | None:
+    """Visible assumption for the proposed unit gate (D-V3): when the declared
+    manager's artifacts are absent, say so instead of silently substituting."""
+    conv = _read_declared_conventions(repo_root)
+    declared = conv.js_package_manager if conv is not None else None
+    if declared in (None, "auto"):
+        return None
+    lock = _JS_LOCK_FOR[declared]
+    if (repo_root / lock).exists():
+        return None
+    return f"proposed unit gate assumes {declared}; no {lock} found"
 
 
 def _read_json(path: Path):
