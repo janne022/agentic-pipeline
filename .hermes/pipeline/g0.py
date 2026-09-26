@@ -199,8 +199,13 @@ _TERNARY_LOOKAHEAD = 20
 _SYNTHETIC_RECEIVER_RE = re.compile(
     r"Array\s*\.\s*from\s*\(|Object\s*\.\s*(?:keys|values|entries)\s*\("
 )
-# A module-level CONSTANT, optionally `_`-prefixed (`_ROWS`, `_TIMES`) — a
-# leading underscore does not make an ALL-CAPS binding less constant.
+# A module-level CONSTANT. The optional leading underscore (`_ROWS`) is
+# hardening, not a corpus finding: the 114-file corpus contains no
+# underscore-prefixed `.map` receiver at all (grep over first-party TSX returns
+# zero; the only hits are vendored node_modules), and reverting this to
+# `^[A-Z][A-Z0-9_]*$` reproduces the probe output byte for byte. It is kept
+# because `_`-prefixed ALL-CAPS is still a CONSTANT by any reading, and a
+# leading underscore must not decide whether a collection is empty.
 _CONST_RECEIVER_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 # A local bound to a fixed array cannot be empty either. Only the provable
 # assignments qualify — a synthetic array, an object-key list, or a non-empty
