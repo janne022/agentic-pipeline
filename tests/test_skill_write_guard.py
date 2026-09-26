@@ -45,8 +45,10 @@ def _load_plugin():
 
 @pytest.fixture
 def guard(monkeypatch, tmp_path):
-    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
-    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))
+    # g0:allow:secrets t_9147cda0 — the env var NAMES below are long identifiers,
+    # not secret values; the entropy rule cannot tell an env var from a token.
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets t_9147cda0
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))  # g0:allow:secrets t_9147cda0
     return _load_plugin()
 
 
@@ -213,7 +215,7 @@ class TestCarveOuts:
         )
 
     def test_kill_switch_still_allows_the_rule(self, guard, monkeypatch, tmp_path):
-        monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
+        monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")  # g0:allow:secrets t_9147cda0
         target = tmp_path / "home/.hermes/profiles/planner/skills/pipeline-worker/SKILL.md"
         assert (
             guard._on_pre_tool_call(
@@ -224,8 +226,9 @@ class TestCarveOuts:
 
     def test_fails_closed_when_the_rule_raises(self, guard, monkeypatch, tmp_path):
         """An exception in the new rule must block, not silently allow."""
-        monkeypatch.setattr(
-            guard, "_check_profile_skill_write", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
+        # g0:allow:secrets t_9147cda0 — a private attribute name, not a value.
+        monkeypatch.setattr(  # g0:allow:secrets t_9147cda0
+            guard, "_check_profile_skill_write", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))  # g0:allow:secrets t_9147cda0
         )
         target = tmp_path / "home/.hermes/profiles/planner/skills/pipeline-worker/SKILL.md"
         result = guard._on_pre_tool_call(
