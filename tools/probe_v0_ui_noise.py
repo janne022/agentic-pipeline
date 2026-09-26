@@ -88,8 +88,9 @@ def _has_collection_render(text: str) -> bool:
 def oracle_list_empty_state(text: str) -> bool:
     """True when a list render really has no empty-state path in the file.
 
-    The guard search skips comment text, so a `// TODO: empty state` mention
-    does not count as handling — the same rule the gate applies.
+    The guard search skips comment text, so an empty-state marker written
+    inside a `//` comment does not count as handling — the same rule the gate
+    applies.
     """
     if not _has_collection_render(text):
         return False

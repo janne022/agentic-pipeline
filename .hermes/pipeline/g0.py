@@ -191,11 +191,17 @@ _TERNARY_LOOKAHEAD = 20
 # Receivers that cannot be empty: a synthetic `Array.from({ length: N })` and a
 # module-level CONSTANT. Neither is a collection a person can find empty, so R6
 # ("a blank area where a list should be") does not apply to them.
+#
+# The CONSTANT case is decided by `_CONST_RECEIVER_RE` below, not here. A blanket
+# `_\w+\.map(` clause used to stand in for it and silenced every underscore-named
+# receiver, which is a real R6 dead end: `const _rows = items.filter(…)` can
+# return nothing. Naming must not decide whether a collection is empty.
 _SYNTHETIC_RECEIVER_RE = re.compile(
-    r"Array\s*\.\s*from\s*\(|Object\s*\.\s*(?:keys|values|entries)\s*\(|"
-    r"_\w+\s*\.\s*map\s*\("
+    r"Array\s*\.\s*from\s*\(|Object\s*\.\s*(?:keys|values|entries)\s*\("
 )
-_CONST_RECEIVER_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# A module-level CONSTANT, optionally `_`-prefixed (`_ROWS`, `_TIMES`) — a
+# leading underscore does not make an ALL-CAPS binding less constant.
+_CONST_RECEIVER_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 # A local bound to a fixed array cannot be empty either. Only the provable
 # assignments qualify — a synthetic array, an object-key list, or a non-empty
 # array literal. `const rows = items.filter(…)` is deliberately NOT one of them:
