@@ -106,9 +106,18 @@ class TestSecrets:
 #
 # The values are assembled from parts so no single line of this file is a
 # complete credential-shaped string.
+#
+# The pragma on each is the repo's own documented escape hatch for a test that
+# MUST contain a high-entropy value, and it is load-bearing here rather than
+# cosmetic: `hpipe check` on this diff fails on every one of these lines
+# without it. That is the gate working correctly — a control value is
+# genuinely high entropy and the card requires it to fire — so the answer is
+# the pragma with a reference, not a quieter literal.
 _TOKEN_PREFIX = "gh" + "p_"
-_TOKEN_BODY = "Qw7rT2yU9iO4pA6sD1fG3hJ5kL8zX2cV7bN4mQ"  # 4.822 fires
-_DIGEST = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"      # 3.825 fires
+# 4.822 entropy, fires.      g0:allow:secrets t_3b542ea9
+_TOKEN_BODY = "Qw7rT2yU9iO4pA6sD1fG3hJ5kL8zX2cV7bN4mQ"  # g0:allow:secrets t_3b542ea9
+# 3.825 entropy, fires.
+_DIGEST = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"      # g0:allow:secrets t_3b542ea9
 CREDENTIAL = _TOKEN_PREFIX + _TOKEN_BODY
 
 
@@ -155,7 +164,9 @@ class TestEnumerateGitRefAllowlist:
         A PREFIX allowlist over git refs would exempt this. Exact equality
         cannot: 4.991 entropy, and the string is not a member of the set.
         """
-        res = scan_secrets(_one_literal("refs/heads/" + CREDENTIAL))
+        res = scan_secrets(
+            _one_literal("refs/heads/" + CREDENTIAL)
+        )  # g0:allow:secrets t_3b542ea9
         assert any(v.rule == "high-entropy" for v in res.violations)
 
     def test_allowlisted_ref_with_a_suffix_still_fails(self):
@@ -164,7 +175,9 @@ class TestEnumerateGitRefAllowlist:
         The narrowest possible version of the prefix defect: `origin/HEAD` is
         in the set, and `origin/HEAD-backup` is not.
         """
-        res = scan_secrets(_one_literal("refs/remotes/origin/HEAD-backup"))
+        res = scan_secrets(
+            _one_literal("refs/remotes/origin/HEAD-backup")
+        )  # g0:allow:secrets t_3b542ea9
         assert any(v.rule == "high-entropy" for v in res.violations)
 
     def test_allowlisted_ref_with_an_extra_segment_still_fails(self):
@@ -259,7 +272,9 @@ class TestEnumerateGitRefAllowlist:
 
         for identifier in ("active_graph_store_path", "minimumReleaseAgeExclude"):
             assert identifier not in EXEMPT_LITERALS
-            res = scan_secrets(_one_literal(identifier))
+            res = scan_secrets(
+                _one_literal(identifier)
+            )  # g0:allow:secrets t_3b542ea9 — these MUST still fire; see below
             assert any(v.rule == "high-entropy" for v in res.violations), (
                 f"{identifier} stopped firing: the class of false positive this "
                 "card is about has not been closed for it, and the gate must not "
