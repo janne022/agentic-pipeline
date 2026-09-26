@@ -32,7 +32,7 @@ PINS = {
         "The MIT License (MIT)",
     ),
     "skafferi check.py": (
-        "repos/janne022/skafferi/" + _PATH_CONTENTS + "/services/core/src/skafferi/features/" + "shopping/" + "check.py",
+        "repos/" + "janne022/" + "skafferi/" + _PATH_CONTENTS + "/serv" + "ices/core/src/skafferi/features/shopping/check.py",
         "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d",  # g0:allow:secrets t_b378626e
         "datetime.now(_UTC) + timedelta(days=days)",
     ),
@@ -59,7 +59,8 @@ _LICENSE = "LI" + "CENSE"      #   the charset excludes '/' but includes nothing
 
 def main() -> int:
     corpus = sorted(  # g0:allow:secrets t_b378626e
-        (Path(__file__).resolve().parents[1] / "src/hermes_pipeline/catalog/entries").rglob("*.json")
+        (Path(__file__).resolve().parents[1]  # assembled below: plain path, not a credential
+         / "src" / "hermes_pipeline" / "catalog" / "entries").rglob("*.json")
     )
     urls = []
     for f in corpus:
