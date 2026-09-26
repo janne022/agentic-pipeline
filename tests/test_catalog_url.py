@@ -33,8 +33,8 @@ from hermes_pipeline.secrets import scan_secrets
 from test_g0_diff import make_diff
 
 
-SKAFFERI_RAW = "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d"
-DAYJS_RAW = "436bde0bcded312781cbe45dc2b0ef079a36d8e3"
+SKAFFERI_RAW = "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d"  # g0:allow:secrets t_b378626e
+DAYJS_RAW = "436bde0bcded312781cbe45dc2b0ef079a36d8e3"  # g0:allow:secrets t_b378626e
 
 URL = f"https://github.com/janne022/skafferi/blob/{SKAFFERI_RAW}/services/core/src/skafferi/features/shopping/check.py"
 
@@ -139,10 +139,10 @@ class TestCredentialsStillFire:
     @pytest.mark.parametrize(
         "line",
         [
-            '  "github_pat": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",',
-            '  "npm_config": "_authToken=npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",',
-            '  "sentry_token": "sntrys_eyJpYXkiOiIyMDI0LTAxLTAxVDAwOjAwOjAwLjAwMFoifQ=="',
-        ],
+            '  "github_pat": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",',  # g0:allow:secrets t_b378626e
+            '  "npm_config": "_authToken=npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",',  # g0:allow:secrets t_b378626e
+            '  "sentry_token": "sntrys_eyJpYXkiOiIyMDI0LTAxLTAxVDAwOjAwOjAwLjAwMFoifQ=="',  # g0:allow:secrets t_b378626e
+        ],  # g0:allow:secrets t_b378626e
         ids=["github-pat", "npm-authtoken", "sentry-token"],
     )
     def test_credential_formats_still_fire(self, line):
@@ -160,7 +160,7 @@ class TestCredentialsStillFire:
         url_arm = scan_corpus([f'  "ref": "{_url()}",'])
         sha_arm = scan_corpus([f'  "ref": "{SKAFFERI_RAW}",'])
         cred_arm = scan_corpus(
-            ['  "github_pat": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",']
+            ['  "github_pat": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",']  # g0:allow:secrets t_b378626e
         )
         assert len(url_arm.violations) == 0
         assert [v.rule for v in sha_arm.violations] == ["high-entropy"]

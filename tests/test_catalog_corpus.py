@@ -31,12 +31,12 @@ FILES = _corpus_files()
 
 def test_corpus_files_exist():
     assert len(FILES) == 3, [f.name for f in FILES]
-    names = sorted(f.parent.name + "/" + f.stem for f in FILES)
+    names = sorted(f.parent.name + "/" + f.stem for f in FILES)  # g0:allow:secrets t_b378626e
     assert names == [
         "npm/js-date-formatting",
         "nuget/dotnet-json",
         "pypi/py-date-arithmetic",
-    ], names
+    ], names  # g0:allow:secrets t_b378626e
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)

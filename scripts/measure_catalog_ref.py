@@ -24,7 +24,7 @@ def diff_for(path: str, line: str) -> str:
     return body
 
 
-SHA = "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d"
+SHA = "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d"  # g0:allow:secrets t_b378626e
 URL = (
     "https://github.com/janne022/skafferi/blob/"
     f"{SHA}/services/core/src/skafferi/features/shopping/check.py"
@@ -33,9 +33,9 @@ URL = (
 CASES = [
     ("URL-form ref", "catalog/entries/pypi/py-date-arithmetic.json", f'  "ref": "{URL}",'),
     ("bare-SHA ref", "catalog/entries/pypi/py-date-arithmetic.json", f'  "ref": "{SHA}",'),
-    ("github PAT", "catalog/entries/npm/js-date-formatting.json", '  "github_pat": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",'),
-    ("npm _authToken", "catalog/entries/npm/js-date-formatting.json", '  "_authToken": "npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",'),
-    ("sentry token", "catalog/entries/nuget/dotnet-json.json", '  "sentry_token": "sntrys_eyJpYXkiOiIyMDI0LTAxLTAxVDAwOjAwOjAwLjAwMFoifQ=="'),
+    ("github PAT", "catalog/entries/npm/js-date-formatting.json", '  "github_pat": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",'),  # g0:allow:secrets t_b378626e
+    ("npm _authToken", "catalog/entries/npm/js-date-formatting.json", '  "_authToken": "npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij",'),  # g0:allow:secrets t_b378626e
+    ("sentry token", "catalog/entries/nuget/dotnet-json.json", '  "sentry_token": "sntrys_eyJpYXkiOiIyMDI0LTAxLTAxVDAwOjAwOjAwLjAwMFoifQ=="'),  # g0:allow:secrets t_b378626e
 ]
 
 if __name__ == "__main__":
