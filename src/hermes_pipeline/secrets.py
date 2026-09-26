@@ -49,6 +49,50 @@ PLACEHOLDERS = re.compile(
 ENTROPY_MIN = 20
 ENTROPY_THRESHOLD = 3.5  # bits/char for base64-ish charset variety
 
+# --- enumerated git-ref literals (card t_3b542ea9, D-ENT.1 / D-ENT.2) -------
+#
+# A git ref NAME is not a secret, but it is a high-entropy string by every
+# measure this rule uses: `refs/remotes/origin/HEAD` is 24 chars at 3.741
+# bits/char, over the 3.5 threshold, so writing one anywhere in a diff failed
+# a gate that had nothing to report. That is a false positive reachable by
+# anyone, on any line, in any file — and it held up a real PR for the class of
+# finding it was supposed to be able to see.
+#
+# The exemption is EXACT FULL-STRING EQUALITY against this set, and it is
+# deliberately not a prefix, a pattern, or a shape:
+#
+#   "refs/heads/" + <token>   4.991 entropy   a prefix allowlist exempts it
+#   "refs/tags/"  + <digest>  4.176 entropy   a prefix allowlist exempts it
+#
+# A prefix over git ref names would silence the two credential shapes most
+# likely to be pasted into a ref argument. A shape ("40 hex is a commit SHA")
+# is worse: it also matches a GitHub token body, an AWS secret and a base64
+# blob. Two enumerated literals cannot collide with a credential. A shape can,
+# which is why the withdrawn t_9c0890a2 was the opposite of this fix.
+#
+# Every entry states WHY it is here, and a new entry must arrive with a reason
+# beside it — a set that grows by pattern is the defect this replaced.
+# `EXEMPT_REASONS` is the authority; the frozenset is derived from it so the
+# two can never disagree.
+EXEMPT_REASONS: dict[str, str] = {
+    "refs/remotes/origin/HEAD": (
+        "the default-branch symref git creates on clone; 24 chars, 3.741 "
+        "entropy. Written by hand in diffsource.py, init.py and the vendored "
+        "runner, and present in 4 files of this tree."
+    ),
+    "HEAD": (
+        "the bare ref name git defines, and the target of the symref above; "
+        "4 chars, below ENTROPY_MIN today, listed so the set matches what it "
+        "claims to enumerate."
+    ),
+}
+
+# Membership is tested with `in` on a frozenset. `startswith`, `re`, a
+# substring test and case folding are all available in this file's imports and
+# all are wrong here; the type is the guard that makes reaching for one a
+# visible change rather than an invisible one.
+EXEMPT_LITERALS: frozenset[str] = frozenset(EXEMPT_REASONS)
+
 
 def _shannon_entropy(s: str) -> float:
     if not s:
@@ -74,6 +118,11 @@ def scan_secrets(diff_text: str) -> SecretsResult:
     Allowlist pragma (t_0b7d66f8 c7 §4): `g0:allow:secrets` plus a reference
     (kanban task id or issue #) allows the hit WITH a note; a pragma without
     a reference is itself a violation (pragma-no-reference).
+
+    The enumerated git-ref exemption (card t_3b542ea9, D-ENT.3) also reports a
+    note, naming the value and the rule it was exempt from. A silent exemption
+    is indistinguishable from the rule not having fired, which is the specific
+    confusion this card exists to remove.
     """
     result = SecretsResult()
     files = parse_diff(diff_text)
@@ -99,6 +148,13 @@ def scan_secrets(diff_text: str) -> SecretsResult:
             if rule is None:
                 continue
             if _is_placeholder(value or ""):
+                continue
+            if value in EXEMPT_LITERALS:
+                result.notes.append(
+                    f"secrets: exempted high-entropy literal at {f.path}:{line_no}: "
+                    f"{value!r} (rule: high-entropy; enumerated git ref, "
+                    f"card t_3b542ea9 D-ENT.2 — {EXEMPT_REASONS[value]})"
+                )
                 continue
             result.violations.append(
                 Violation(rule, f.path, line_no, _redact(text.strip()), gate="secrets")
