@@ -505,7 +505,11 @@ def proposal_summary(repo_root: Path) -> str:
     if not gates:
         return "no gate commands detected (no markers found)"
     order = ("lint", "typecheck", "unit", "build", "contract_drift", "e2e")
-    return "\n".join(f"{name}: {gates[name]}" for name in order if name in gates)
+    lines = [f"{name}: {gates[name]}" for name in order if name in gates]
+    note = _js_gate_note(repo_root)
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
 
 
 def _flat(text: str) -> str:
