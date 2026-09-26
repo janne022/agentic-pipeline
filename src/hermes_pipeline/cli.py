@@ -45,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
                       help="override frontend.journeys_dir (relative to --repo)")
     p_ux.add_argument("--json", action="store_true", dest="as_json")
 
+    p_conv = sub.add_parser(
+        "conventions",
+        help="report declared toolchain defaults vs detected artifacts (advisory)",
+    )
+    p_conv.add_argument("--repo", default=".", type=Path)
+
     p_graph = sub.add_parser("graph", help="build or query the local repository graph")
     graph_sub = p_graph.add_subparsers(dest="graph_command", required=True)
     p_graph_build = graph_sub.add_parser("build", help="build or refresh the graph")
@@ -236,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
         return _impact(repo, args)
     if args.command == "ux-report":
         return _ux_report(repo, args)
+    if args.command == "conventions":
+        return _conventions(repo)
     return _graph(repo, args)
 
 
@@ -444,6 +452,21 @@ def _merge_exec(repo, number, **kwargs):
     """Test seam; production path is mergedecide.merge_exec."""
     from .mergedecide import merge_exec
     return merge_exec(repo, number, **kwargs)
+
+
+def _conventions(repo: Path) -> int:
+    """`hpipe conventions` — advisory report, exit 0/2 (D-V7: no exit 1)."""
+    import sys as _sys
+
+    from .conventions import run_conventions
+    from .manifest import ManifestError
+
+    try:
+        return run_conventions(repo)
+    except ManifestError as e:
+        for err in e.errors:
+            print(f"config error: {err}", file=_sys.stderr)
+        return 2
 
 
 def _deps_scan(repo: Path, args) -> int:

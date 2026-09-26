@@ -53,11 +53,39 @@ class TestDetectMarkers:
         assert m["unit"] == "pnpm test"
 
     def test_package_json_without_pnpm_lock_yields_npm_test(self, tmp_path):
+        """Undeclared (no manifest, no conventions block): artifacts decide.
+
+        qa-judge round-6 blocker 1 (card t_20ad7065): the D-V2 default (pnpm)
+        is a proposal `hpipe init` may state, never a fact about the repo —
+        it must not override the repo's own artifacts. So a package.json repo
+        with no manifest and NO npm lockfile proposes `npm test`, exactly the
+        pre-conventions behaviour. An npm repo handed `pnpm test` was the
+        defect.
+        """
         (tmp_path / "package.json").write_text(
             '{"name": "x", "scripts": {"test": "vitest run"}}'
         )
         m = detect_markers(tmp_path)
         assert m["unit"] == "npm test"
+
+    def test_no_block_and_npm_lockfile_yields_npm_test_with_test_script(self, tmp_path):
+        """Regression (round-6 blocker 1): npm repo + package-lock.json, no
+        manifest, test script present -> `npm test`, never `pnpm test`."""
+        (tmp_path / "package.json").write_text(
+            '{"name": "x", "scripts": {"test": "vitest run"}}'
+        )
+        (tmp_path / "package-lock.json").write_text("{}")
+        m = detect_markers(tmp_path)
+        assert m["unit"] == "npm test"
+
+    def test_no_block_and_npm_lockfile_yields_npm_test_without_test_script(self, tmp_path):
+        """Regression (round-6 blocker 1): npm repo + package-lock.json, no
+        test script and no other marker -> no unit gate at all. The lockfile
+        decides WHICH manager, it never invents a gate."""
+        (tmp_path / "package.json").write_text('{"name": "x"}')
+        (tmp_path / "package-lock.json").write_text("{}")
+        m = detect_markers(tmp_path)
+        assert "unit" not in m
 
     def test_tsconfig_yields_tsc_noemit(self, tmp_path):
         (tmp_path / "tsconfig.json").write_text('{"compilerOptions": {}}')

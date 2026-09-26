@@ -61,6 +61,7 @@ hpipe init                 # propose a pipeline.yaml from markers, vendor the ru
                            # and gitignore .hermes/artifacts/ (the ladder's output)
 hpipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 hpipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
+hpipe conventions          # declared toolchain defaults vs detected artifacts (exit 0/2; advisory)
 hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.duckdb
 hpipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans
 hpipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
@@ -307,6 +308,10 @@ gates:
 frontend:
   journeys_dir: ".hermes/journeys"
   axe: true
+conventions:
+  js_package_manager: pnpm     # pnpm | npm | yarn | bun | auto (default pnpm)
+  python_env: uv               # uv | pip | poetry | conda | auto (default uv)
+  multi_project_orchestrator: aspire  # aspire | none | auto (default aspire)
 db_guard: { pattern: "test|ci" }
 supply_chain: { pnpm_minimumReleaseAge: 4320 }
 doc_claims:
@@ -318,6 +323,35 @@ deps:
   max_age_days: 90
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
 ```
+
+### Conventions
+
+The `conventions:` block is the repo's **declared** toolchain defaults, stated
+once and honoured by the pipeline. Absent means *undeclared* — the defaults
+above are what `hpipe init` proposes for a no-opinion repo, never facts about
+it.
+
+- `js_package_manager` — the unit gate `hpipe init` proposes for a
+  package.json repo is the **declared** manager (`pnpm test` for pnpm), even
+  when the lockfile is absent; init then prints the assumption
+  (`proposed unit gate assumes pnpm; no pnpm-lock.yaml found`). `auto` — and
+  an UNDECLARED repo (no manifest / no block / key absent) — falls back to
+  artifact detection: `pnpm test` only when `pnpm-lock.yaml` exists, else
+  `npm test`. The D-V2 default is a proposal for `init` to state, never a
+  fact about the repo, so it never overrides the repo's own lockfile.
+- `python_env` — declared env manager; `auto` defers to artifacts.
+- `multi_project_orchestrator` — `aspire` makes `hpipe conventions` WARN when
+  2+ sibling, non-nested service projects exist but no aspire integration is
+  detected (an `Aspire.AppHost` project reference, `aspire.json` /
+  `AppHost.csproj`, or a `.aspire/` directory). It is a report, never a gate.
+
+`hpipe conventions` reports declared vs detected: conflicts (a declared
+manager whose lockfile disagrees) are printed with both facts and never
+auto-resolved; undeclared keys are printed as `undeclared` with the detected
+artifacts as observed facts. It writes
+`.hermes/artifacts/last-conventions.json` and exits 0 (2 only for a broken
+manifest). Advisory only — it never changes `hpipe check`'s exit code or the
+gate list.
 
 Exit codes everywhere: `0` pass, `1` violation, `2` config error.
 Violation lines: `GATE:<rule>:<path>:<line>: <evidence>`.
