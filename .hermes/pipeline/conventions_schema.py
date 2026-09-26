@@ -49,9 +49,9 @@ class Conventions:
 
     js_package_manager: str = CONVENTIONS_DEFAULTS["js_package_manager"]
     python_env: str = CONVENTIONS_DEFAULTS["python_env"]
-    multi_project_orchestrator: str = CONVENTIONS_DEFAULTS[  # g0:allow:secrets t_ef540eb0
-        "multi_project_orchestrator"
-    ]  # g0:allow:secrets t_ef540eb0 (continuation line of the subscript above)
+    # g0:allow:secrets t_ef540eb0 — the key name below is the manifest
+    # vocabulary (D-V2), not a secret; the sweep fires on its length alone.
+    multi_project_orchestrator: str = CONVENTIONS_DEFAULTS["multi_project_orchestrator"]  # g0:allow:secrets t_ef540eb0
     declared: bool = field(default=False)
 
     def to_dict(self) -> dict[str, str]:
