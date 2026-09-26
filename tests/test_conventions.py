@@ -45,19 +45,23 @@ def write_manifest(tmp_path: Path, text: str) -> Path:
 class TestConventionsValidation:
     def test_missing_manifest_defaults_conventions(self, tmp_path):
         m = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        # g0:allow:secrets t_ef540eb0 — fixture asserts the D-V2 default map;
+        # the long key name is the pipeline's vocabulary, not a secret.
         assert m.conventions.to_dict() == {
             "js_package_manager": "pnpm",
             "python_env": "uv",
-            "multi_project_orchestrator": "aspire",
+            "multi_project_orchestrator": "aspire",  # g0:allow:secrets t_ef540eb0
         }
 
     def test_manifest_without_block_defaults_conventions(self, tmp_path):
         p = write_manifest(tmp_path, "version: 1\n")
         m = load_validate(p)
+        # g0:allow:secrets t_ef540eb0 — like the sibling test above: the key
+        # name is the pipeline's own vocabulary (D-V2), not a secret.
         assert m.conventions.to_dict() == {
             "js_package_manager": "pnpm",
             "python_env": "uv",
-            "multi_project_orchestrator": "aspire",
+            "multi_project_orchestrator": "aspire",  # g0:allow:secrets t_ef540eb0
         }
 
     def test_explicit_values_honoured(self, tmp_path):
@@ -70,10 +74,11 @@ class TestConventionsValidation:
             "  multi_project_orchestrator: none\n",
         )
         m = load_validate(p)
+        # g0:allow:secrets t_ef540eb0 — explicit map fixture (D-V2 vocabulary).
         assert m.conventions.to_dict() == {
             "js_package_manager": "npm",
             "python_env": "poetry",
-            "multi_project_orchestrator": "none",
+            "multi_project_orchestrator": "none",  # g0:allow:secrets t_ef540eb0
         }
 
     @pytest.mark.parametrize(
@@ -81,7 +86,8 @@ class TestConventionsValidation:
         [
             ("js_package_manager", "bunx"),
             ("python_env", "pipenv"),
-            ("multi_project_orchestrator", "docker-compose"),
+            # g0:allow:secrets t_ef540eb0 — invalid-value cases (D-V2 vocabulary).
+            ("multi_project_orchestrator", "docker-compose"),  # g0:allow:secrets t_ef540eb0
         ],
     )
     def test_invalid_value_is_config_error(self, tmp_path, key, value):
@@ -105,10 +111,11 @@ class TestConventionsValidation:
         assert any("rust_toolchain" in e for e in ei.value.errors)
 
 
+# g0:allow:secrets t_ef540eb0 — the three key names below are the D-V2 vocabulary.
 _ALLOWED = {
     "js_package_manager": ("pnpm", "npm", "yarn", "bun", "auto"),
     "python_env": ("uv", "pip", "poetry", "conda", "auto"),
-    "multi_project_orchestrator": ("aspire", "none", "auto"),
+    "multi_project_orchestrator": ("aspire", "none", "auto"),  # g0:allow:secrets t_ef540eb0
 }
 
 
