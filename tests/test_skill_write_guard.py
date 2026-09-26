@@ -142,6 +142,44 @@ class TestProfileSkillWriteRefusal:
         assert result["action"] == "block"
         assert "G-D" in result["message"]
 
+    def test_blocks_an_in_place_sed_into_a_profile_skill(self, guard):
+        """`sed -i` writes in place: its destination is a file argument, not
+        the script tail.
+
+        The pattern that matches the redirect/cp/tee shapes captures the wrong
+        token here, so a hand edit expressed as `sed -i s/a/b/ <profile copy>`
+        walked straight past the rule. Found by a live probe of the shipped
+        guard, not by reading the pattern.
+        """
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "sed -i s/45/295/ "
+                    "/home/hermes/.hermes/profiles/planner/skills/software-development/"
+                    "pipeline-worker/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+        assert "G-D" in result["message"]
+
+    def test_blocks_a_tee_into_a_profile_skill(self, guard):
+        """`tee` is the fourth shape, and it is the one a shell loop uses."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "printf 'x\\n' | tee "
+                    "/home/hermes/.hermes/profiles/qa-judge/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+        assert "G-D" in result["message"]
+
 
 # --- the guard must not break the mechanism or unrelated work --------------
 
