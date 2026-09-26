@@ -34,6 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
 
+    p_conv = sub.add_parser(
+        "conventions",
+        help="report declared toolchain defaults vs detected artifacts (advisory)",
+    )
+    p_conv.add_argument("--repo", default=".", type=Path)
+
     # Advisory only (card t_58efce76): reads and prints counts, never a gate and
     # never an entry in the ladder, so it cannot change `hpipe check`'s verdict.
     p_ux = sub.add_parser(
@@ -234,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         return _decisions(args)
     if args.command == "init":
         return _init(repo)
+    if args.command == "conventions":
+        return _conventions(repo)
     if args.command == "deps":
         return _deps_scan(repo, args)
     if args.command == "advise":
@@ -245,6 +253,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "conventions":
         return _conventions(repo)
     return _graph(repo, args)
+
+
+def _conventions(repo: Path) -> int:
+    """`hpipe conventions` — advisory report, exit 0/2 (D-V7: no exit 1)."""
+    import sys as _sys
+
+    from .conventions import run_conventions
+    from .manifest import ManifestError
+
+    try:
+        return run_conventions(repo)
+    except ManifestError as e:
+        for err in e.errors:
+            print(f"config error: {err}", file=_sys.stderr)
+        return 2
 
 
 def _decisions(args) -> int:

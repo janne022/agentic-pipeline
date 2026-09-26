@@ -282,6 +282,11 @@ def load_validate(path: Path) -> Manifest:
     if errors:
         raise ManifestError(errors)
 
+    conventions = validate_conventions(raw.get("conventions"), errors, warnings)
+
+    if errors:
+        raise ManifestError(errors)
+
     return Manifest(
         version=version,
         owner=(raw.get("repo") or {}).get("owner"),
