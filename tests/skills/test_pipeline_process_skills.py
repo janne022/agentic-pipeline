@@ -115,6 +115,43 @@ def test_intake_contains_binding_routing_template_and_decomposition_rules() -> N
     assert "cap 2 skills" in body
 
 
+def test_intake_pins_contract_only_when_acceptance_is_satisfiable() -> None:
+    """Contract-pin guidance must carry the two intake-time satisfiability checks.
+
+    The kernel enforces *required* checks (t_7a048f1e), so `OWNER/REPO` alone is
+    not the contract: the planner must verify, freshly at intake, that (1) the
+    base branch requires at least one check (a ruleset with an empty
+    required-checks list enforces nothing) or the all-runs-green fallback policy
+    is recorded, and (2) the running install can actually read check evidence —
+    probed in the installed gate file, never in a worktree copy.
+    """
+    _, body = _parts(INTAKE)
+    # Anchor: the new guidance sits with the contract paragraph, same place a
+    # planner reads when pinning.
+    anchor = "For every code card, set `completion_contract`"
+    assert anchor in body
+    anchor_at = body.index(anchor)
+    guidance_window = body[anchor_at : anchor_at + 6000]
+    # Decision 1 — evidence rule: the gh probe for required checks.
+    assert "gh api repos/OWNER/REPO/rules/branches/<default>" in guidance_window
+    assert "required_status_checks" in guidance_window
+    # Decision 1 — evidence rule: the install probe for readable evidence.
+    assert "grep -c 'actions/runs'" in guidance_window
+    assert "kanban_pr_acceptance.py" in guidance_window
+    assert "running install" in guidance_window and "worktree" in guidance_window
+    # Decision 1 — the fallback policy and the unsatisfiability consequence.
+    assert "all-runs-green" in guidance_window
+    assert "missing" in guidance_window
+    assert "structurally unsatisfiable" in guidance_window
+    # Decision 1 — the relabel prohibition, stated as a rule in the same block.
+    assert "local-only" in guidance_window
+    assert "durable record" in guidance_window
+    # Decision 2 — the recorded blocker shapes to re-check each session.
+    assert "re-check each session" in guidance_window
+    assert "empty required-checks list" in guidance_window
+    assert "running install" in guidance_window
+
+
 def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
     _, body = _parts(WORKER)
     for name in CANONICAL_DECLARED_CHECKS:
