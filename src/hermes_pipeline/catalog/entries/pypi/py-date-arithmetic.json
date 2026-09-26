@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "slug": "py-date-arithmetic",
+  "ecosystem": "pypi",
+  "entry_kind": "stdlib",
+  "decision": "Compute and format timezone-aware dates in a Python service",
+  "context": [
+    "python",
+    "fastapi",
+    "backend"
+  ],
+  "tags": [
+    "date",
+    "datetime",
+    "timezone",
+    "expiry",
+    "parsing",
+    "iso8601"
+  ],
+  "median_answer": {
+    "name": "python-dateutil",
+    "version_floor": "2.8.0",
+    "why": "The near-universal answer in Python tutorials and model output, and the most-installed of the three at 875M/month measured 2026-09-25.",
+    "still_reasonable": false,
+    "do_not_use_when": [
+      "You only need now()/timedelta()/isoformat() arithmetic on aware datetimes — the stdlib does that with no dependency, and this is the most common reason it gets added anyway."
+    ]
+  },
+  "current_answer": {
+    "name": "stdlib:datetime + zoneinfo",
+    "version_floor": null,
+    "why": "Since 3.9 zoneinfo reads the system tz database via the IANA keys, so zone correctness needs no dependency at all. Most 'date arithmetic' in a service is now(), timedelta() and isoformat().",
+    "when_to_pick": "The operation is now/timedelta/isoformat on aware datetimes — which is most expiry, timestamp and scheduling code.",
+    "do_not_use_when": [
+      "You need date parsing of arbitrary human input — reach for dateutil.parser or arrow there."
+    ]
+  },
+  "alternatives": [
+    {
+      "name": "arrow",
+      "version_floor": "1.3.0",
+      "why": "Cleaner human-readable parsing and formatting.",
+      "when_to_pick": "Parsing human-entered dates, or human-facing output with a library-chosen format.",
+      "do_not_use_when": [
+        "Arithmetic only — it adds a dependency for what datetime already does."
+      ]
+    },
+    {
+      "name": "pendulum",
+      "version_floor": "3.0.0",
+      "why": "Timezone-first API with sane defaults.",
+      "when_to_pick": "Timezone conversion is the dominant operation.",
+      "do_not_use_when": [
+        "Plain arithmetic on aware datetimes — the stdlib is smaller and has no maintenance risk."
+      ]
+    }
+  ],
+  "superseded": {
+    "from": "python-dateutil",
+    "to": [
+      "stdlib:datetime + zoneinfo"
+    ],
+    "reason": "For arithmetic on aware datetimes the median answer adds a dependency for behaviour the standard library already provides. zoneinfo has read the system IANA tz database since 3.9, so timezone correctness needs no package either. Measured 2026-09-25: python-dateutil 2.9.0.post0 last released 2024-03-01, and janne022/skafferi has no date library in its uv workspace at all while doing exactly this arithmetic.",
+    "evidence": [
+      {
+        "kind": "registry",
+        "url": "https://pypi.org/pypi/python-dateutil/json",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "info.version = 2.9.0.post0",
+          "urls[0].upload_time_iso_8601 = 2024-03-01T18:36:18"
+        ]
+      },
+      {
+        "kind": "repo-example",
+        "url": "janne022/skafferi@c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d:services/core/src/skafferi/features/shopping/check.py",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "datetime.now(_UTC) + timedelta(days=days)"
+        ]
+      }
+    ],
+    "upstream_deprecated": false,
+    "upstream_deprecated_note": "python-dateutil 2.9.0.post0 carries no deprecation marker and is still the most-installed of the three at 875M/month. It is NOT abandoned. The argument is that you should not add it for arithmetic at all, which is a narrower and more useful claim than 'it is deprecated'."
+  },
+  "do_not_use_when": [
+    "Adding a dependency for now()/timedelta()/isoformat() arithmetic — see current_answer.",
+    "Parsing human-entered dates with the stdlib alone — it is a documented anti-pattern."
+  ],
+  "license": {
+    "spdx_ids": [],
+    "declared_source": "trove-classifier",
+    "class": "unknown",
+    "commercial_use": "unknown",
+    "verified": "conflicting",
+    "evidence": [
+      {
+        "kind": "registry-metadata",
+        "url": "https://pypi.org/pypi/python-dateutil/json",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "info.license = 'Dual License'"
+        ]
+      },
+      {
+        "kind": "trove-classifier",
+        "url": "https://pypi.org/pypi/python-dateutil/json",
+        "measured_at": "2026-09-25",
+        "fields": [
+          "License :: OSI Approved :: Apache Software License",
+          "License :: OSI Approved :: BSD License"
+        ]
+      }
+    ]
+  },
+  "cost": {
+    "model": "free",
+    "self_hostable": true,
+    "free_tier": null,
+    "paid_from": null,
+    "notes": "",
+    "verified_at": "2026-09-25",
+    "verification": "verified"
+  },
+  "popularity": {
+    "state": "popular",
+    "value": "875M/month",
+    "source": "shields:pypi/dm",
+    "threshold": ">= 100000/month",
+    "measured_at": "2026-09-25",
+    "evidence_ref": "janne022/hermes-pipeline#py-date-arithmetic@2026-09-25"
+  },
+  "deprecated": false,
+  "deprecated_note": "",
+  "maintainers": [
+    "dateutil"
+  ],
+  "last_release": "2024-03-01",
+  "works_in": {
+    "ecosystem": "pypi",
+    "runtime": "python >= 3.9 for zoneinfo",
+    "frameworks": [],
+    "verified_at": "2026-09-25"
+  },
+  "repo_example": {
+    "repo": "janne022/skafferi",
+    "path": "services/core/src/skafferi/features/shopping/check.py",
+    "ref": "https://github.com/janne022/skafferi/blob/c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d/services/core/src/skafferi/features/shopping/check.py",
+    "note": "Expiry is `datetime.now(_UTC) + timedelta(days=days)` on aware datetimes — the stdlib answer, with no date library in the workspace. Demonstrates the current_answer; it does NOT demonstrate parsing, which is where a library earns its place."
+  },
+  "entry_state": "unverified",
+  "provenance": {
+    "seeded_by": "planner",
+    "seeded_at": "2026-09-25",
+    "evidence_run": "docs/catalog-spec.md#8.5",
+    "source_card": "t_9e20fcd3"
+  },
+  "updated_at": "2026-09-25",
+  "reviewed_at": null,
+  "reviewed_by": null
+}
