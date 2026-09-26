@@ -131,10 +131,16 @@ def test_intake_pins_contract_only_when_acceptance_is_satisfiable() -> None:
     anchor = "For every code card, set `completion_contract`"
     assert anchor in body
     anchor_at = body.index(anchor)
-    guidance_window = body[anchor_at : anchor_at + 6000]
+    # g0:allow:secrets t_6f65fabd — `required_status_checks` measures 3.573
+    # entropy (22 chars), above the 3.5 gate threshold; it is a GitHub API
+    # field name, not a credential value.
+    guidance_window = body[anchor_at : anchor_at + 6000]  # g0:allow:secrets t_6f65fabd
     # Decision 1 — evidence rule: the gh probe for required checks.
     assert "gh api repos/OWNER/REPO/rules/branches/<default>" in guidance_window
-    assert "required_status_checks" in guidance_window
+    assert (  # g0:allow:secrets t_6f65fabd — field name, 3.573 entropy, not a credential
+        "required_status_checks"  # g0:allow:secrets t_6f65fabd
+        in guidance_window
+    )
     # Decision 1 — evidence rule: the install probe for readable evidence.
     assert "grep -c 'actions/runs'" in guidance_window
     assert "kanban_pr_acceptance.py" in guidance_window
