@@ -147,6 +147,47 @@ class TestVendor:
         assert data["diff"]["declared"] == "HEAD~1...HEAD"
         assert data["diff"]["state"] == "SCANNED"
 
+    def test_vendored_runner_prints_the_exemption_note(self, tmp_path):
+        """CI reads the VENDORED runner's stdout, so the note must be there.
+
+        The generated workflow runs `.hermes/pipeline/run_gate.py`, not the
+        `hpipe` CLI, and it does not upload `.hermes/artifacts/`. A note that
+        only the CLI prints is invisible in CI — which is exactly where the
+        reader needs it, since that is where "the gate passed" is read.
+        """
+        checkout = tmp_path / "checkout_notes"
+        (checkout / ".hermes").mkdir(parents=True)
+        vendor_pipeline(checkout)
+        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=checkout, check=True)
+        (checkout / "a.txt").write_text("x\n")
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "add", "-A"], cwd=checkout, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "base"], cwd=checkout, check=True)
+        # The added line is the enumerated git-ref literal: exempt, but the
+        # receipt must name it on stdout.
+        (checkout / "probe.py").write_text(
+            'TARGET = "refs/remotes/origin/HEAD"\n'
+        )
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "add", "-A"], cwd=checkout, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "probe"], cwd=checkout, check=True)
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "HPIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "secrets"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "refs/remotes/origin/HEAD" in proc.stdout, (
+            "the vendored runner — the copy the generated CI workflow executes — "
+            "printed no exemption, so a CI log cannot tell 'the gate looked and "
+            "decided' from 'the rule never fired' (card t_3b542ea9 D-ENT.3)"
+        )
+
     def test_vendored_runner_refuses_to_guess_a_base(self, tmp_path):
         """No named diff and nothing to resolve is exit 2, never an empty scan.
 

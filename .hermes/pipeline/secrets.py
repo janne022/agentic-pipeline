@@ -154,8 +154,8 @@ def scan_secrets(diff_text: str) -> SecretsResult:
                 continue
             if value in EXEMPT_LITERALS:
                 result.notes.append(
-                    f"secrets: exempted high-entropy literal at {f.path}:{line_no}: "
-                    f"{value!r} (rule: high-entropy; enumerated git ref, "
+                    f"secrets: exempted {rule} literal at {f.path}:{line_no}: "
+                    f"{value!r} (rule: {rule}; enumerated git ref, "
                     f"card t_3b542ea9 D-ENT.2 — {EXEMPT_REASONS[value]})"
                 )
                 continue

@@ -126,6 +126,17 @@ def _one_literal(value: str) -> str:
     return make_diff([("src/probe.py", [f'TARGET = "{value}"\n'], [])])
 
 
+def _one_literal_line(line: str) -> str:
+    """A new file whose only content is a WHOLE source line.
+
+    Needed where the line itself selects the rule: the same literal passes as a
+    bare assignment (the entropy sweep decides) and fails as an `api_key = ...`
+    (PATTERNS decide first), and a test that cannot build the second line cannot
+    tell those two receipts apart.
+    """
+    return make_diff([("src/probe.py", [line + "\n"], [])])
+
+
 class TestEnumerateGitRefAllowlist:
     """D-ENT.1: exact full-string equality, never a prefix."""
 
@@ -143,6 +154,37 @@ class TestEnumerateGitRefAllowlist:
         res = scan_secrets(_one_literal("refs/remotes/origin/HEAD"))
         assert any("refs/remotes/origin/HEAD" in n for n in res.notes)
         assert any("high-entropy" in n for n in res.notes)
+
+    def test_receipt_names_the_rule_that_actually_fired(self):
+        """D-ENT.3 says "value + which rule", so the rule must be the real one.
+
+        `_match_line` tries `PATTERNS` before the entropy sweep, so a line whose
+        variable name matches the api-key rule reports `api-key` — not
+        `high-entropy`. A receipt naming the wrong rule is worse than no receipt,
+        because a reader who trusts it is told the gate's reason was a shape
+        argument when it was a credential name.
+
+        Asserted through the public entry point, on the line the gate reads.
+        """
+        res = scan_secrets(_one_literal("refs/remotes/origin/HEAD"))
+        exempted = [n for n in res.notes if "refs/remotes/origin/HEAD" in n]
+        assert exempted, "the exemption was not reported at all"
+        assert "rule: high-entropy" in exempted[0], (
+            f"the entropy rule is the one that fired here: {exempted[0]!r}"
+        )
+
+        # The same literal reached through the api-key rule must be reported as
+        # api-key. Before the fix this printed "rule: high-entropy" because the
+        # note hardcoded the string instead of interpolating `rule`.
+        res = scan_secrets(_one_literal_line('api_key = "refs/remotes/origin/HEAD"'))
+        exempted = [n for n in res.notes if "refs/remotes/origin/HEAD" in n]
+        assert exempted, "the api-key-rule exemption was not reported at all"
+        assert "rule: api-key" in exempted[0], (
+            f"the api-key rule is the one that fired here: {exempted[0]!r}"
+        )
+        assert "rule: high-entropy" not in exempted[0], (
+            f"the receipt credits a rule that did not fire: {exempted[0]!r}"
+        )
 
     def test_credential_shaped_literal_still_fails(self):
         """Control leg 1a. If this passes, the allowlist has swallowed a token."""

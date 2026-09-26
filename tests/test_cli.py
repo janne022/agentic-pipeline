@@ -13,6 +13,19 @@ TODO_DIFF = (
     "+# TODO finish this\n+return 1\n"
 )
 PR_BODY = "## Requirements\nmust pass\n\n## Acceptance\nproven\n"
+# A new file whose only content is the enumerated git-ref literal. Card
+# t_3b542ea9: exempt, with a note a reader must be able to see.
+EXEMPTED_REF_DIFF = (
+    "diff --git a/src/probe.py b/src/probe.py\n"
+    "--- a/src/probe.py\n+++ b/src/probe.py\n@@ -0,0 +1 @@\n"
+    '+TARGET = "refs/remotes/origin/HEAD"\n'
+)
+# A pragma-allowed hit, carrying the reference the gate requires.
+PRAGMA_DIFF = (
+    "diff --git a/src/probe.py b/src/probe.py\n"
+    "--- a/src/probe.py\n+++ b/src/probe.py\n@@ -0,0 +1 @@\n"
+    "+token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaa'  # g0:allow:secrets t_123\n"
+)
 
 
 def _write(repo, name, text):
@@ -50,6 +63,35 @@ class TestCheck:
         out = capsys.readouterr().out
         assert "g0-laziness" not in out
         assert "pr-checklist" in out
+
+
+class TestNotesReachTheUser:
+    """D-ENT.3: an exemption a reader cannot see is the failure mode.
+
+    The notes were recorded in the artifact only. `.hermes/artifacts/` is
+    gitignored, the generated workflow never uploads it, and the vendored
+    runner CI actually executes printed nothing at all — so on a CI log the
+    exemption was indistinguishable from the rule never having fired. These
+    assert the STDOUT a reader or CI actually gets, not the in-memory list.
+    """
+
+    def test_exemption_note_is_printed_on_stdout(self, tmp_path, capsys):
+        diff = _write(tmp_path, "d.patch", EXEMPTED_REF_DIFF)
+        assert main(["check", "--repo", str(tmp_path), "--diff", str(diff)]) == 0
+        out = capsys.readouterr().out
+        assert "PASS: secrets" in out
+        assert "refs/remotes/origin/HEAD" in out, (
+            "the exemption reached the artifact but not stdout, so a CI log "
+            "cannot distinguish 'the gate looked and decided' from 'the rule "
+            "never fired' (card t_3b542ea9 D-ENT.3)"
+        )
+
+    def test_pragma_note_is_printed_on_stdout(self, tmp_path, capsys):
+        """The pre-existing `g0:allow:secrets` note has the same invisibility."""
+        diff = _write(tmp_path, "d.patch", PRAGMA_DIFF)
+        assert main(["check", "--repo", str(tmp_path), "--diff", str(diff)]) == 0
+        out = capsys.readouterr().out
+        assert "allowed" in out and "secrets" in out
 
 
 class TestCITemplate:
