@@ -466,11 +466,18 @@ class TestUiListNoEmptyState:
 
         This is the case the removed blanket `_.map(` clause was standing in
         for; it must stay quiet on its own merits, not by naming convention.
+
+        The binding is a FUNCTION CALL on purpose. A literal like
+        `const _ROWS = [1, 2, 3]` is also silenced by `_fixed_binding`, which
+        would leave this assertion green even with the CONSTANT check deleted
+        — a test that cannot fail proves nothing. Calling `selectRows()` is not
+        a provably-non-empty assignment, so the only thing that can keep this
+        quiet is the CONSTANT branch itself.
         """
         res = g0_scan(
             ui_diff(
                 [
-                    "const _ROWS = [1, 2, 3];",
+                    "const _ROWS = selectRows();",
                     "export function Grid() {",
                     "  return <ul>{_ROWS.map((n) => <li key={n}>{n}</li>)}</ul>;",
                     "}",
@@ -479,6 +486,26 @@ class TestUiListNoEmptyState:
             stacks=["node"],
         )
         assert not findings(res, "ui-list-no-empty-state")
+
+    def test_lowercase_call_binding_still_warns(self):
+        """The fixture above is quiet because `_ROWS` is CONSTANT, not `_`.
+
+        The same call binding spelled `rows` has no such claim, so the rule
+        must fire: without this the pair above would pass under a pattern that
+        silenced every receiver regardless of case.
+        """
+        res = g0_scan(
+            ui_diff(
+                [
+                    "const rows = selectRows();",
+                    "export function Grid() {",
+                    "  return <ul>{rows.map((n) => <li key={n}>{n}</li>)}</ul>;",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert findings(res, "ui-list-no-empty-state")
 
     def test_mapped_list_without_empty_state_warns(self):
         res = g0_scan(
