@@ -1,6 +1,7 @@
 """secrets gate: gitleaks-style scan on ADDED lines only (fixed patterns)."""
 
 import subprocess
+from pathlib import Path
 
 from hermes_pipeline.secrets import scan_secrets
 from test_g0_diff import make_diff
@@ -213,6 +214,38 @@ class TestEnumerateGitRefAllowlist:
         from hermes_pipeline.secrets import EXEMPT_LITERALS
 
         assert "HEAD" in EXEMPT_LITERALS
+
+    def test_reachability_claim_in_the_reason_is_measured_not_asserted(self):
+        """The reason claims the literal is hand-written in source AND in the
+        vendored copy. Check that against the tree.
+
+        A count in prose is a claim with no owner, and this change is its own
+        proof: writing "7 files" into a comment was falsified by the three
+        files this very PR added, so the count was replaced with the property
+        that actually matters and cannot drift — the literal is present in the
+        module CI runs AND in its generated twin.
+
+        `.hermes/pipeline/secrets.py` is the copy the generated CI workflow
+        executes, so an exemption that reached only `src/` would be a fix in a
+        place that does not run.
+        """
+        from hermes_pipeline.secrets import EXEMPT_REASONS
+
+        reason = EXEMPT_REASONS["refs/remotes/origin/HEAD"]
+        assert "vendored" in reason, f"the reason no longer names the vendored copy: {reason!r}"
+
+        repo = Path(__file__).resolve().parent.parent
+        literal = "refs/remotes/origin/HEAD"
+        for relative in (
+            "src/hermes_pipeline/secrets.py",
+            ".hermes/pipeline/secrets.py",
+        ):
+            path = repo / relative
+            assert path.exists(), f"{relative} is gone, so the reason cannot hold"
+            assert literal in path.read_text(encoding="utf-8"), (
+                f"{literal} no longer appears in {relative}, so 'hand-written "
+                "across the source and its vendored copies' is now false"
+            )
 
     def test_non_git_identifier_is_not_in_the_allowlist(self):
         """Card acceptance: no non-git literal gets a quiet entry.

@@ -77,13 +77,16 @@ ENTROPY_THRESHOLD = 3.5  # bits/char for base64-ish charset variety
 EXEMPT_REASONS: dict[str, str] = {
     "refs/remotes/origin/HEAD": (
         "the default-branch symref git creates on clone; 24 chars, 3.741 "
-        "entropy. Written by hand in diffsource.py, init.py and the vendored "
-        "runner, and present in 4 files of this tree."
+        "entropy. Hand-written across the source AND its vendored copies "
+        "(diffsource.py, init.py, the vendored runner and manifest), so a "
+        "diff touching any of them used to fail the gate on its own contents."
     ),
     "HEAD": (
-        "the bare ref name git defines, and the target of the symref above; "
-        "4 chars, below ENTROPY_MIN today, listed so the set matches what it "
-        "claims to enumerate."
+        "the pseudoref git resolves in every repository, distinct from the "
+        "symref above (which points at refs/remotes/origin/<branch>, not at "
+        "HEAD). 4 chars, below ENTROPY_MIN today, so it fires on nothing; it "
+        "is listed because D-ENT.2 admits the refs git itself defines and "
+        "because a set that claims to enumerate should not omit one."
     ),
 }
 
