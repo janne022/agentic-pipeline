@@ -1,6 +1,6 @@
 name: pipeline-guard
-version: "0.1.0"
-description: "Pipeline enforcement gate (pre_tool_call): blocks default-branch pushes, evidence-free contract completions, and destructive database operations on unsafe names."
+version: "0.2.0"
+description: "Pipeline enforcement gate (pre_tool_call): blocks default-branch pushes, evidence-free contract completions, destructive database operations on unsafe names, and hand writes to a profile's installed skill copies."
 author: janne022
 kind: backend
 provides_hooks:
