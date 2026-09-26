@@ -127,6 +127,14 @@ def _nearest_ancestor(exclude):
        branch's own remote-tracking ref is exactly this, and in a
        `--single-branch` clone it is often the only ancestor ref present.
 
+    `exclude` is a THIRD guard, supplied by the caller, and it is not
+    redundant with the two above. Guard 2 only ever sees distance 0; the
+    self-ref sits at distance > 0 whenever a developer has unpushed local
+    commits, because `origin/<branch>` records the last *pushed* state. There
+    it is a genuine ancestor that passes guard 1 and is nearer than the real
+    base, so only `exclude` refuses it. Guard 2 covers the `--single-branch`
+    clone; the caller's `exclude` covers unpushed commits.
+
     Returns None when nothing qualifies, which is the correct outcome: the
     caller then fails loudly rather than inventing a base.
     """
