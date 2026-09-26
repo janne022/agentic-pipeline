@@ -134,7 +134,7 @@ class TestCredentialsStillFire:
     the half that distinguishes a data-shape fix from a weakened rule.
     """
 
-    GHP = "ghp_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv"  # github classic PAT shape
+    GHP = "ghp_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv"  # github classic PAT shape  # g0:allow:secrets t_b378626e
 
     @pytest.mark.parametrize(
         "line",
