@@ -146,19 +146,3 @@ def review_comments(
         rows.append({"author": login, "shas": shas,
                      "created_at": comment.get("created_at")})
     return rows
-
-
-def review_evidence(
-    repo: str, head_sha: str, *, sleep: Callable[[float], None] = _sleep
-) -> tuple[bool, ReviewEvidence]:
-    """D-M1(b) for one PR: is a non-author review comment naming `head_sha`?
-
-    Returns (present, ReviewEvidence). `present` is False when:
-    - a non-author commented but no comment cites this HEAD SHA (stale
-      review / review of an earlier head), or
-    - no non-author comment exists at all (no review).
-
-    The PR number is derived from the repo+sha pair by the caller; this
-    function takes the pair it was given and answers for it.
-    """
-    raise NotImplementedError  # composed in the decision engine next

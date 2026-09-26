@@ -21,8 +21,10 @@ Failures are named (`PullNumberError`, `SourceError`), never a silent
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +33,10 @@ from typing import Callable
 
 def _noop_sleep(seconds: float) -> None:
     return None
+
+
+def _run(*args, **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(*args, capture_output=True, text=True, check=False)
 
 
 def _git(repo: Path | str, *args: str) -> subprocess.CompletedProcess:
@@ -198,3 +204,88 @@ def check_conflicts(
 
 def _abort(wt: Path) -> None:
     _git(wt, "merge", "--abort")
+
+
+def _run_ladder_in_worktree(
+    repo_path: Path,
+    fetched_sha: str,
+    base: str = "origin/main",
+) -> tuple[int, list[tuple[str, str]]]:
+    """Run `hpipe check` against the PR's REAL diff, in a throwaway worktree.
+
+    D-M1(d): the ladder must judge the diff a reviewer would judge, i.e.
+    base...fetched-HEAD, not the local branch's latest guess at a base. A
+    worktree at `fetched_sha` is created, `hpipe check --diff-source
+    base...fetched` is run inside it, and (exit_code, named-check lines)
+    come back for the decision's evidence string.
+
+    Returns exit_code from the ladder and a list of (gate_name, status)
+    rows read from last-check.json; the artifact is the ladder's own
+    record, which is the same file CI's runner writes, so the local read
+    and the CI read cannot disagree.
+    """
+    worktree = None
+    try:
+        wt_dir = tempfile.mkdtemp(prefix="hpipe-ml-")
+        Path(wt_dir).rmdir()  # git wants to create the directory itself
+        proc = _run(
+            ["git", "-C", str(repo_path), "worktree", "add", "--detach",
+             wt_dir, fetched_sha]
+        )
+        if proc.returncode != 0:
+            return (
+                2,
+                [("ladder",
+                  f"FAIL: worktree add failed: {proc.stderr.strip()}")],
+            )
+        # `worktree add` prints `Preparing worktree (checking out '17fc8f4…')`
+        # on stderr and `worktree added at '<path>'` on stdout. The stdout
+        # line carries the created path; parsing stderr's last word instead
+        # yields the head SHA in parentheses.
+        wt_path = Path(_path_from_quotes(proc.stdout))
+        if not wt_path.is_dir():
+            return (
+                2,
+                [("ladder",
+                  f"FAIL: worktree path not found after add "
+                  f"({proc.stdout.strip() or proc.stderr.strip()})")],
+            )
+        uv = shutil.which("uv")
+        argv = ([uv, "run", "hpipe", "check"] if uv else
+                [str(Path(sys.executable).parent / "hpipe"), "check"])
+        proc2 = subprocess.run(
+            argv, cwd=wt_path, capture_output=True, text=True, check=False,
+            env={**os.environ, "HPIPE_BASE": base},
+        )
+        artifact = wt_path / ".hermes" / "artifacts" / "last-check.json"
+        checks: list[tuple[str, str]] = []
+        if artifact.exists():
+            try:
+                data = json.loads(artifact.read_text(encoding="utf-8"))
+                checks = [(g.get("name", "?"), g.get("status", "?"))
+                          for g in data.get("gates", [])]
+            except (json.JSONDecodeError, OSError):
+                checks.append(("artifact", "unreadable"))
+        else:
+            checks.append(("artifact", f"missing after exit {proc2.returncode}"))
+        return proc2.returncode, checks
+    finally:
+        if worktree is not None:
+            _run(["git", "-C", str(repo_path), "worktree", "remove",
+                  "--force", str(worktree)])
+            shutil.rmtree(worktree, ignore_errors=True)
+
+
+def _last_path_word(text: str) -> str:
+    tail = (text or "").strip().split()
+    return tail[-1] if tail else ""
+
+
+def _path_from_quotes(text: str) -> str:
+    """The path inside the first single-quoted token on stdout.
+
+    `git worktree add` ends its stdout with:  worktree added at '<path>'
+    """
+    import re
+    m = re.search(r"'([^']+)'", text or "")
+    return m.group(1) if m else ""

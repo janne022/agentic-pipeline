@@ -1,0 +1,346 @@
+"""mergedecide: D-M1 — the five-condition merge decision (t_690fe63b).
+
+Red-step tests: each names a behavior the rule requires. All reads go
+through monkeypatched subprocess seams (no live network); the live API
+probes that settled the designs live in test_mergeauth/test_mergerepo.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline import mergedecide
+from hermes_pipeline.mergeauth import SourceError
+from hermes_pipeline.mergedecide import (
+    BLOCKED,
+    MERGEABLE,
+    NOT_YET,
+    PullNumberError,
+    decide,
+)
+
+REPO = "janne022/hermes-pipeline"
+HEAD = "5ea89e3" + "0" * 33
+OTHER = "fe59d23" + "0" * 33
+
+
+class _Res:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _view(payload):
+    return _Res(stdout=json.dumps(payload))
+
+
+def make_script(monkeypatch, mapping):
+    """subprocess.run seam: dispatch on the first mapping key found in argv."""
+    def run(argv, **kw):
+        text = " ".join(str(a) for a in argv)
+        for key, responder in mapping.items():
+            if key in text:
+                out = responder(argv)
+                if isinstance(out, Exception):
+                    raise out
+                return out
+        return _Res(returncode=1, stderr=f"unmatched: {text}")
+    monkeypatch.setattr(subprocess, "run", run)
+    return run
+
+
+class StubLadder:
+    """_run_ladder_in_worktree seam: records calls without running git."""
+
+    def __init__(self, exit_code, checks):
+        self.exit_code = exit_code
+        self.checks = checks
+        self.calls = []
+
+    def __call__(self, repo_path, fetched, base):
+        self.calls.append((repo_path, fetched, base))
+        return self.exit_code, self.checks
+
+
+def stub_ladder_exit(monkeypatch, exit_code, checks):
+    stub = StubLadder(exit_code, checks)
+    monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", stub)
+    return stub
+
+
+GOOD_JOB = [{"name": "unit", "status": "completed", "conclusion": "success"}]
+GOOD_BODY = "## Requirements\nx\n\n## Acceptance\ny"
+
+
+def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
+           body=None, ladder=None, raise_head=None, runs=None,
+           jobs=None, fetch=None, repo_slug=None):
+    """All five evidence seams at once, plus head; each fresh per call."""
+    ladder = ladder if ladder is not None else StubLadder(0, [("unit", "PASS")])
+    monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
+    runs = runs if runs is not None else [
+        {"name": "ci", "run_number": 3, "id": 700}]
+    jobs = jobs if jobs is not None else GOOD_JOB
+    if fetch is not None:
+        monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD", fetch)
+    if repo_slug is not None:
+        monkeypatch.setattr(mergedecide, "_OVERRIDE_REPO", repo_slug)
+    return make_script(monkeypatch, {
+        "headRefOid": (
+            (lambda a: (_ for _ in ()).throw(raise_head)) if raise_head else
+            (lambda a: _view({"headRefOid": head}))
+        ),
+        "head_sha=": lambda a: _view({"workflow_runs": runs}),
+        "/jobs": lambda a: _view({"jobs": jobs}),
+        "/comments": lambda a: _view(review if review is not None else []),
+        "author": lambda a: _view({"author": {"login": "janne022"}}),
+        "mergeable": lambda a: _view(mergeable if mergeable is not None else {
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}),
+        '--json body': lambda a: _view({"body": body if body is not None else GOOD_BODY}),
+    })
+
+
+class TestVerdictShape:
+    """The verdict names every condition, met or not, with evidence."""
+
+    def test_five_conditions_present_in_order(self, monkeypatch):
+        _seams(monkeypatch)
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        assert [c.name for c in verdict.conditions] == [
+            "a-required-contexts", "b-review-comment", "c-mergeable",
+            "d-ladder", "e-pr-body",
+        ]
+
+    def test_all_met_yields_mergeable(self, monkeypatch):
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
+            repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
+        verdict = decide(REPO, 16, repo_path=Path("."),
+                         sleep=lambda s: None)
+        assert verdict.decision == MERGEABLE
+        assert all(c.met for c in verdict.conditions), \
+            "\n".join(f"{c.name}: {c.evidence}" for c in verdict.conditions)
+
+    def test_short_of_all_five_names_every_unmet(self, monkeypatch):
+        _seams(monkeypatch, review=[], body="## Gate evidence only",
+               repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
+        verdict = decide(REPO, 24, repo_path=Path("."),
+                         sleep=lambda s: None)
+        assert verdict.decision == NOT_YET
+        unmet = [c.name for c in verdict.unmet()]
+        assert set(unmet) == {"b-review-comment", "e-pr-body"}
+        for cond in verdict.unmet():
+            assert cond.evidence, f"{cond.name} carries no evidence"
+
+    def test_head_sha_read_and_reported(self, monkeypatch):
+        _seams(monkeypatch, body="")
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        assert verdict.head_sha == HEAD
+
+
+class TestContextRule:
+    """D-M1(a): required context green on the EXACT head SHA."""
+
+    def test_green_context_returns_met(self, monkeypatch):
+        _seams(monkeypatch, body="")
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        cond = [c for c in verdict.conditions
+                if c.name == "a-required-contexts"][0]
+        assert cond.met is True
+        assert "success" in cond.evidence and HEAD[:12] in cond.evidence
+
+    def test_no_runs_names_the_never_ran_context(self, monkeypatch):
+        # Real shape from recon: PR 12 triggered no ci run at its head,
+        # because the pipeline never ran there. The empty list is a fact
+        # about THIS SHA, not an error.
+        script = make_script(monkeypatch, {
+            "headRefOid": lambda a: _view({"headRefOid": HEAD}),
+            "head_sha=": lambda a: _view({"workflow_runs": []}),
+            "/comments": lambda a: _view([]),
+            "author": lambda a: _view({"author": {"login": "janne022"}}),
+            "mergeable": lambda a: _view({"mergeable": None}),
+            '--json body': lambda a: _view({"body": ""}),
+        })
+        stub_ladder_exit(monkeypatch, 0, [])
+        verdict = decide(REPO, 12, sleep=lambda s: None)
+        cond = [c for c in verdict.conditions
+                if c.name == "a-required-contexts"][0]
+        assert cond.met is False
+        assert "never run" in cond.evidence
+        assert "unit" in cond.evidence
+
+    def test_failing_job_is_not_met_with_its_conclusion(self, monkeypatch):
+        make_script(monkeypatch, {
+            "headRefOid": lambda a: _view({"headRefOid": HEAD}),
+            "head_sha=": lambda a: _view({"workflow_runs": [
+                {"name": "ci", "run_number": 3, "id": 700}]}),
+            "/jobs": lambda a: _view({"jobs": [
+                {"name": "unit", "status": "completed", "conclusion": "failure"}]}),
+            "/comments": lambda a: _view([]),
+            "author": lambda a: _view({"author": {"login": "janne022"}}),
+            "mergeable": lambda a: _view({"mergeable": None}),
+            '--json body': lambda a: _view({"body": ""}),
+        })
+        stub_ladder_exit(monkeypatch, 0, [])
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        cond = [c for c in verdict.conditions
+                if c.name == "a-required-contexts"][0]
+        assert cond.met is False
+        assert "failure" in cond.evidence
+
+    def test_actions_runs_failure_is_blocked_not_not_yet(self, monkeypatch):
+        def boom(argv):
+            raise SourceError("blocked: rate-limited: repos/.../actions/runs")
+        make_script(monkeypatch, {
+            "headRefOid": lambda a: _view({"headRefOid": HEAD}),
+            "head_sha=": boom,
+            "/comments": lambda a: _view([]),
+            "author": lambda a: _view({"author": {"login": "janne022"}}),
+            "mergeable": lambda a: _view({"mergeable": None}),
+            '--json body': lambda a: _view({"body": ""}),
+        })
+        stub_ladder_exit(monkeypatch, 0, [])
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        assert verdict.decision == BLOCKED
+        cond = [c for c in verdict.unmet()
+                if c.name == "a-required-contexts"][0]
+        assert cond.blocked is True
+
+
+class TestStaleReviewRule:
+    """A PR whose head moved after review is `not yet` — stale review."""
+
+    def test_moved_head_rejected_even_with_new_green(self, monkeypatch):
+        # Review names the OLD head; the head has since moved. Green CI on
+        # the new head does not rescue a stale review.
+        _seams(monkeypatch, head=OTHER, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
+            repo_slug=REPO, fetch=lambda p, repo, number: OTHER)
+        verdict = decide(REPO, 16, repo_path=Path("."),
+                         sleep=lambda s: None)
+        assert verdict.decision == NOT_YET
+        cond = [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+        assert cond.met is False
+        assert "stale" in cond.evidence.lower()
+        assert HEAD[:12] in cond.evidence
+
+    def test_review_of_the_current_head_is_met(self, monkeypatch):
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}])
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        cond = [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+        assert cond.met is True
+
+    def test_no_comments_names_the_author_exclusion(self, monkeypatch):
+        # Author's own comments are not an independent review (gatekeeper
+        # rule, card D-M1b). Only non-author comments count.
+        _seams(monkeypatch, review=[
+            {"user": {"login": "janne022"}, "body": f"reviewed {HEAD}"}, ],
+            mergeable={"mergeable": None})
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        cond = [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+        assert cond.met is False
+        assert "author" in cond.evidence
+
+
+class TestBlindCredentialRule:
+    """A blind credential is blocked, never mergeable."""
+
+    def test_unreadable_head_flips_to_blocked(self, monkeypatch):
+        _seams(monkeypatch, raise_head=PullNumberError(
+            f"gh pr view 16 --repo {REPO}: HTTP 404"))
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        assert verdict.decision == BLOCKED
+        assert verdict.unmet()[0].blocked is True
+
+    def test_missing_repo_path_is_blocked(self, monkeypatch):
+        _seams(monkeypatch, body="")
+        verdict = decide(REPO, 16, repo_path=None, sleep=lambda s: None)
+        assert verdict.decision == BLOCKED
+        d = [c for c in verdict.unmet() if c.name == "d-ladder"][0]
+        assert d.blocked is True
+
+    def test_ladder_failure_is_not_mergeable(self, monkeypatch):
+        _seams(monkeypatch, ladder=StubLadder(1, [
+            ("unit", "FAIL: GATE:g0:tests:1: placeholder-marker-string")]),
+            repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
+        verdict = decide(REPO, 16, repo_path=Path("."), sleep=lambda s: None)
+        assert verdict.decision == NOT_YET
+        d = [c for c in verdict.unmet() if c.name == "d-ladder"][0]
+        assert d.met is False and "FAIL" in d.evidence
+
+
+class TestLiveEvidenceRule:
+    """The verdict is computed from evidence read at RUN TIME."""
+
+    def test_changing_head_changes_the_verdict(self, monkeypatch):
+        # The same stubs aimed at two heads: the verdict must follow the
+        # head it was given, not a cached or card-supplied one.
+        for head in (HEAD, OTHER):
+            _seams(monkeypatch, head=head, review=[
+                {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}])
+            verdict = decide(REPO, 16, sleep=lambda s: None)
+            assert verdict.head_sha == head
+            b = [c for c in verdict.conditions
+                 if c.name == "b-review-comment"][0]
+            if head == HEAD:
+                assert b.met is True
+            else:
+                assert b.met is False and "stale" in b.evidence.lower()
+
+    def test_two_reads_same_stubs_deterministic_not_cached(self, monkeypatch):
+        _seams(monkeypatch, review=[])
+        first = decide(REPO, 16, sleep=lambda s: None)
+        second = decide(REPO, 16, sleep=lambda s: None)
+        assert first.decision == second.decision
+        assert first is not second
+
+
+class TestMergeableRule:
+    def test_unknown_mergeable_is_not_met_not_blocked(self, monkeypatch):
+        # `mergeable: UNKNOWN` encodes as null in gh --json. Polled, never
+        # resolved -> a named not-yet, not a silent pass.
+        def boom(argv):
+            raise SourceError(
+                "blocked: mergeable never resolved for PR #16; "
+                "last states seen: ['null', 'null']")
+        make_script(monkeypatch, {
+            "headRefOid": lambda a: _view({"headRefOid": HEAD}),
+            "head_sha=": lambda a: _view({"workflow_runs": [
+                {"name": "ci", "run_number": 3, "id": 700}]}),
+            "/jobs": lambda a: _view({"jobs": GOOD_JOB}),
+            "/comments": lambda a: _view([]),
+            "author": lambda a: _view({"author": {"login": "janne022"}}),
+            "mergeable": boom,
+            '--json body': lambda a: _view({"body": GOOD_BODY}),
+        })
+        stub_ladder_exit(monkeypatch, 0, [])
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        assert verdict.decision == BLOCKED
+        cond = [c for c in verdict.unmet() if c.name == "c-mergeable"][0]
+        assert cond.blocked is True
+
+
+class TestPrBodyRule:
+    def test_missing_requirements_heading_names_it(self, monkeypatch):
+        _seams(monkeypatch, body="## Gate evidence only", review=[])
+        verdict = decide(REPO, 24, sleep=lambda s: None)
+        cond = [c for c in verdict.conditions if c.name == "e-pr-body"][0]
+        assert cond.met is False
+        assert "Requirements" in cond.evidence
+
+    def test_ladder_records_its_calls(self, monkeypatch):
+        stub = StubLadder(0, [("unit", "PASS")])
+        _seams(monkeypatch, ladder=stub, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
+            repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
+        decide(REPO, 16, repo_path=Path("."), sleep=lambda s: None)
+        assert len(stub.calls) == 1

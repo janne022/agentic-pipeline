@@ -47,16 +47,75 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_graph_query.add_argument("value", nargs="?", default="")
 
-    args = parser.parse_args(argv)
-    repo: Path = args.repo.resolve()
+    p_md = sub.add_parser("merge-decision",
+                          help="D-M1 verdict: mergeable / not yet / blocked")
+    p_md.add_argument("--repo", required=True, help="owner/name on GitHub")
+    p_md.add_argument("--pr", type=int, required=True)
+    p_md.add_argument("--repo-path", type=Path, default=Path("."),
+                      help="local checkout for the ladder (D-M1 d)")
+    p_md.add_argument("--base", default="origin/main")
 
+    p_me = sub.add_parser("merge-exec",
+                          help="execute the merge a mergeable verdict allows")
+    p_me.add_argument("--repo", type=str, required=True)
+    p_me.add_argument("--pr", type=int, required=True)
+    p_me.add_argument("--repo-path", type=Path, default=Path("."))
+    p_me.add_argument("--base", default="origin/main")
+    p_me.add_argument("--confirm", action="store_true",
+                      help="actually run; without it, print the verdict only")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "merge-decision":
+        return _merge_decision_cmd(args)
+    if args.command == "merge-exec":
+        return _merge_exec_cmd(args)
+
+    repo: Path = args.repo.resolve()
     if args.command == "check":
         return _check(repo, args)
     if args.command == "ci-template":
         return _ci_template(repo)
     if args.command == "init":
         return _init(repo)
+    if args.command == "merge-decision":
+        return _merge_decision_cmd(args)
+    if args.command == "merge-exec":
+        return _merge_exec_cmd(args)
     return _graph(repo, args)
+
+
+def _merge_decision_cmd(args) -> int:
+    import json
+
+    from .mergedecide import MERGEABLE
+
+    verdict = _decide(args.repo, args.pr, repo_path=args.repo_path.resolve(),
+                      base=args.base)
+    print(json.dumps(verdict.to_dict(), indent=2, sort_keys=True))
+    return 0 if verdict.decision == MERGEABLE else 1
+
+
+def _merge_exec_cmd(args) -> int:
+    import json
+
+    outcome = _merge_exec(args.repo, args.pr,
+                          repo_path=args.repo_path.resolve(),
+                          base=args.base, confirm=args.confirm)
+    print(json.dumps(outcome, indent=2, sort_keys=True, default=str))
+    return 0 if outcome.get("ok") else 3
+
+
+def _decide(repo, number, **kwargs):
+    """Test seam; production path is mergedecide.decide."""
+    from .mergedecide import decide
+    return decide(repo, number, **kwargs)
+
+
+def _merge_exec(repo, number, **kwargs):
+    """Test seam; production path is mergedecide.merge_exec."""
+    from .mergedecide import merge_exec
+    return merge_exec(repo, number, **kwargs)
 
 
 def _graph(repo: Path, args) -> int:

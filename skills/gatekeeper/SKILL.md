@@ -79,9 +79,19 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 8. If a criterion fails, call `kanban_request_changes` with concrete required
    changes. Do not approve, complete, force-complete, or merge while a required
    criterion or gate is unresolved.
-9. On approval, rebase-merge (never a merge commit and never a squash), wait for and
-   verify the resulting default-branch state, then call `kanban_complete` with a
-   structured summary and metadata. If the task remains in a review lane, use the
+9. On approval, the merge decision is mechanical, not yours to re-derive by hand:
+   run `hpipe merge-decision --repo <o/r> --pr <n>` (repo `janne022/hermes-pipeline`
+   or the target repo). It prints `mergeable`, `not yet`, or `blocked` with live,
+   per-condition evidence at the exact head SHA — the same five conditions this
+   skill's review loop checks (required contexts at the head, a non-author review
+   comment citing that head, mergeability, the gate ladder against the real PR
+   diff, PR body headings). If it says `not yet`, name the returned unmet
+   conditions; do not hand-write a second merge checklist. If it says
+   `mergeable`, `hpipe merge-exec --repo <o/r> --pr <n> --confirm` performs the
+   rebase-merge (never a merge commit and never a squash), re-checks the verdict
+   immediately before acting, and asserts the resulting default-branch state.
+   Verify its printed landed SHA, then call `kanban_complete` with a structured
+   summary and metadata. If the task remains in a review lane, use the
    appropriate review transition rather than silently completing it.
 
 Each step is complete only when its evidence is recorded in the PR comment or task
