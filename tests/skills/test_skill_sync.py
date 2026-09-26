@@ -36,7 +36,11 @@ SKIP_REASON = (
 
 # Profiles the manifest may name. A declared profile with no directory under the
 # profile root is an error, not a skip: the install is then incomplete.
-KNOWN_PROFILES = ("backend-worker", "frontend-worker", "qa-judge")
+#
+# `planner` was absent from this tuple and from every manifest row until card
+# t_9147cda0, which meant the sync script could neither deliver to it nor check
+# it: its copies were repaired by hand and the repair existed in no commit.
+KNOWN_PROFILES = ("backend-worker", "frontend-worker", "planner", "qa-judge")
 
 
 # --- manifest reading -------------------------------------------------------

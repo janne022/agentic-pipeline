@@ -18,6 +18,11 @@
 # A skill directory ANYWHERE under skills/ (at the top level or nested under a
 # category directory) with no row here is an error, not a skip:
 # scripts/sync-skills.sh refuses to run, so an install can never be half-declared.
+#
+# A profile that is absent from a row is a profile the mechanism cannot deliver
+# to and cannot check. That is why `planner` is named on these rows: until card
+# t_9147cda0 it appeared in none of them, so its copies were delivered by hand,
+# landed in no commit, and drifted.
 # The scan is recursive and a failure names the path relative to skills/, not
 # just the directory name, so two directories of one name are distinguishable.
 #
@@ -27,12 +32,12 @@
 # `<install-depth> = .` are independent facts about two different trees. Two
 # skills sharing a directory name are refused by the script and by the tests,
 # because one row cannot declare both.
-doc-index	.	backend-worker	frontend-worker	qa-judge
-frontend-ux	.	backend-worker	frontend-worker	qa-judge
-gatekeeper	.	backend-worker	frontend-worker	qa-judge
-pipeline-intake	software-development	backend-worker	frontend-worker	qa-judge
-pipeline-worker	software-development	backend-worker	frontend-worker	qa-judge
-repo-graph	.	backend-worker	frontend-worker	qa-judge
+doc-index	.	backend-worker	frontend-worker	planner	qa-judge
+frontend-ux	.	backend-worker	frontend-worker	planner	qa-judge
+gatekeeper	.	backend-worker	frontend-worker	planner	qa-judge
+pipeline-intake	software-development	backend-worker	frontend-worker	planner	qa-judge
+pipeline-worker	software-development	backend-worker	frontend-worker	planner	qa-judge
+repo-graph	.	backend-worker	frontend-worker	planner	qa-judge
 frontend-inspiration-sources	.	frontend-worker
 abstraction-and-evaluation	software-development	backend-worker	frontend-worker	qa-judge
 clean-architecture	software-development	backend-worker	frontend-worker	qa-judge

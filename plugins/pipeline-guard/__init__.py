@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 _RULE_COMPLETION = "G-B2"
 _RULE_DEFAULT_BRANCH = "G-A"
 _RULE_DATABASE = "G-C"
+_RULE_PROFILE_SKILL = "G-D"
 _RULE_WORKSPACE_ESCAPE = "G-B3"
 _RULE_EVIDENCE = "G-B4"
 _INTERNAL_ERROR = {
@@ -593,6 +594,113 @@ def _current_pr_head(number: int) -> str | None:
     return head_sha if _SHA_RE.fullmatch(head_sha) else None
 
 
+# Tools that put caller-supplied bytes at a caller-named path. A rule wired
+# into one of them only is a rule the others walk past, so the whole set is
+# named here and `test_dispatch_reaches_the_rule_for_every_write_tool` asserts
+# each one is actually routed.
+_SKILL_WRITE_TOOLS = frozenset(
+    {"write_file", "patch", "edit_file", "str_replace_editor"}
+)
+
+# A profile's installed skill copies live under <root>/profiles/<name>/skills/.
+# The trailing ``skills/`` is the boundary: a profile's memories, sessions and
+# caches are its own working state, not installs, and guarding them would make
+# the profile unusable.
+_PROFILE_SKILL_PATH_RE = re.compile(
+    r"(?<![\w-])profiles/[^/\s]+/skills(?:/|$)"
+)
+
+# A shell can express the same hand write as a redirect, a `cp`, a `tee`, or a
+# `sed -i` in place. Each writer is matched separately: one pattern per writer
+# keeps a match attributable to a named shape in the refusal evidence.
+_SHELL_SKILL_WRITERS = (
+    re.compile(r"(?<![\w>])>{1,2}(?!&)\s*\"?'?([^\s\"'|;]+)"),
+    re.compile(r"\bcp\b(?P<opts>(?:\s+-{1,2}[^\s]+)*)\s+(?:-\S+\s+)*(.+?)"
+               r"(?<![\s\\])\s+([^\s\"']+)(?:\s|$)"),
+    re.compile(r"\btee\b(?:\s+-{1,2}[^\s]+)*\s+(?:/[^\s]+\s+)*([^\s\"'|;]+)"),
+    re.compile(r"\bsed\b[^|;]*\b-i\b[^|;]*?([^\s\"';|]+)"),
+)
+
+# Commands that write profile skill copies ON PURPOSE. The mechanism is the
+# documented path for delivering a skill; refusing it would make the guard
+# block its own remedy, which is a worse defect than the one it closes.
+_MECHANISM_COMMANDS = ("scripts/sync-skills.sh",)
+
+_SKILL_WRITE_REFUSAL = (
+    "refused a hand write to a profile's installed skill copy: {path}. "
+    "Installed skills are the mechanism's output, not an edit surface -- a "
+    "profile-local edit exists in no commit and is overwritten by the next "
+    "sync, and it is the direction the drift check cannot see. Edit the "
+    "source and run the mechanism instead: change `skills/<name>/` in the "
+    "repository, declare the destination in `.hermes/skills-to-profiles.tsv` "
+    "(a profile with no row is never delivered or checked), then run "
+    "`bash scripts/sync-skills.sh`. If this skill belongs in the repository, "
+    "say so and open a card for it -- do not promote a local edit into an "
+    "unvetted artifact. To bypass deliberately, set PIPELINE_GUARD_DISABLE=1."
+)
+
+
+def _check_profile_skill_write(
+    *, command: str = "", path: Any = None
+) -> dict[str, str] | None:
+    """Block a hand write to a profile's installed skill copy.
+
+    Two entry shapes: a write tool naming a ``path``, and a shell command
+    whose writer names one. The refusal names the mechanism because a bare
+    "no" leaves the caller with no way through, and a guard that blocks
+    legitimate work is only tolerable if it says what to do instead.
+    """
+    if not command and not isinstance(path, str):
+        return None
+    if any(marker in command for marker in _MECHANISM_COMMANDS):
+        return None
+
+    for candidate in _profile_skill_targets(command=command, path=path):
+        return _block(_RULE_PROFILE_SKILL, _SKILL_WRITE_REFUSAL.format(path=candidate))
+    return None
+
+
+def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
+    """Every path in this call that lands inside a profile's skills/ tree."""
+    if isinstance(path, str) and _is_profile_skill_path(path):
+        return [path]
+    if not command:
+        return []
+
+    found: list[str] = []
+    for pattern in _SHELL_SKILL_WRITERS:
+        for match in pattern.finditer(command):
+            found.extend(_write_targets(match))
+    return [target for target in dict.fromkeys(found) if _is_profile_skill_path(target)]
+
+
+def _write_targets(match: re.Match[str]) -> list[str]:
+    """The destination path(s) a single writer match names.
+
+    The redirect and tee/sed patterns capture exactly one destination; `cp`
+    captures the source and the destination last, so only the final group is
+    the thing being written.
+    """
+    if match.re is _SHELL_SKILL_WRITERS[1]:
+        return [match.group(match.lastindex or 0)]
+    return [match.group(1)]
+
+
+def _is_profile_skill_path(candidate: str) -> bool:
+    """True for an installed-copy path, false for a review worktree.
+
+    Both shapes are decided by the same anchored pattern rather than by a
+    substring: an install is `profiles/<name>/skills/...`, and a review
+    worktree is `profiles/<name>/cache/scratch/...`, whose `skills/` belongs
+    to a checkout and is never loaded by the profile. A `cache/scratch` test
+    for "anywhere in the string" would exempt a real install whose ancestor
+    directory happened to be named that -- which is exactly what happened
+    here while this rule was being written, because this host's TMPDIR is
+    itself a scratch directory.
+    """
+    return bool(_PROFILE_SKILL_PATH_RE.search(str(candidate).replace("\\", "/").strip("\"'")))
+
+
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
     """Return a hard block directive, or ``None`` to allow the tool call."""
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":
@@ -610,9 +718,12 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 _check_default_branch_push(command)
                 or _check_workspace_escape(command)
                 or _check_database(command)
+                or _check_profile_skill_write(command=command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
+        if tool_name in _SKILL_WRITE_TOOLS:
+            return _check_profile_skill_write(path=arguments.get("path"))
         return None
     except Exception:
         logger.warning("pipeline-guard rule raised; failing closed", exc_info=True)

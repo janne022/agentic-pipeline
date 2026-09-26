@@ -247,6 +247,67 @@ if [ "${#undeclared[@]}" -gt 0 ]; then
 fi
 
 # --- install ----------------------------------------------------------------
+# Prune a same-named skill that sits at a DIFFERENT depth in the profile being
+# installed to. The manifest row carries one depth for every profile it names,
+# so adding a profile whose live install used a different depth would leave two
+# copies of one skill in that profile -- the shadow the manifest header forbids
+# ("Duplicating a category-installed skill at the root would shadow the copy the
+# profile loads"). `--check` cannot see it either: it diffs only the declared
+# destination, so the stray read as clean while the profile loaded the older one.
+#
+# Scoped to the exact skill being installed, at depth 1 and 2 below skills/ only,
+# so nothing else in the profile's tree is ever a candidate. A skill the script
+# did not just write is a hand-placed copy at the wrong depth, which is never
+# what the profile should be resolving.
+prune_shadow() {
+  local profile_dir="$1" skill="$2" install_depth="$3"
+  local skills_root="$profile_dir/skills"
+  local profile_name candidate rel depth
+
+  [ -d "$skills_root" ] || return 0
+  profile_name="$(basename -- "$profile_dir")"
+  [ -n "$install_depth" ] || install_depth="."
+
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    # Count the segments below skills/ rather than globbing for them. A
+    # `case "$x" in "$root"/*/*/"$skill")` looks like it means "one or two
+    # levels down" and does not: `*` crosses slashes, so it also matches four
+    # levels down and would prune a skill the profile legitimately keeps
+    # deeper. The depth is counted from the RELATIVE path: the number of
+    # separators in it is one less than the number of segments. Padding it
+    # with sentinel slashes and counting those instead is off by two on every
+    # shape -- `doc-index` reads as 3 and `research/doc-index` as 4, so a
+    # depth-2 stray is never pruned at all.
+    rel="${candidate#"$skills_root"/}"
+    depth=$(( $(printf '%s' "$rel" | tr -cd '/' | wc -c) + 1 ))
+
+    # The destination this run just wrote is not a shadow; it IS the install.
+    # Skipping by depth here matters as much as by name: for a nested skill the
+    # destination itself is two segments deep, so a prune that only excluded
+    # `rel == skill` would delete the copy it had just made and the install
+    # would silently deliver nothing.
+    if [ "$install_depth" = "." ]; then
+      [ "$rel" = "$skill" ] && continue
+    else
+      [ "$rel" = "$install_depth/$skill" ] && continue
+    fi
+
+    # Only a stray within one level of the declared depth is a shadow. A copy
+    # deeper than that is not this script's to remove.
+    [ "$depth" -le 2 ] || continue
+    [ "$(basename -- "$candidate")" = "$skill" ] || continue
+
+    if rm -rf -- "$candidate"; then
+      echo "prune    $skill -> $profile_name: removed a shadowing copy at ${candidate#"$profile_dir"/}"
+    else
+      echo "sync-skills: $skill -> $profile_name: cannot remove the shadowing copy at $candidate" >&2
+      return 1
+    fi
+  done < <(find "$skills_root" -mindepth 1 -maxdepth 3 -type d -name "$skill" 2>/dev/null)
+  return 0
+}
+
 installed=0
 skipped=0
 failed=0
@@ -301,6 +362,7 @@ for i in "${!ROW_SKILLS[@]}"; do
       failed=1
       continue
     fi
+    prune_shadow "$profile_dir" "$skill" "$depth"
     echo "install  $skill -> $profile: $dest"
     installed=$((installed + 1))
   done
