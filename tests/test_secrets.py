@@ -164,9 +164,8 @@ class TestEnumerateGitRefAllowlist:
         A PREFIX allowlist over git refs would exempt this. Exact equality
         cannot: 4.991 entropy, and the string is not a member of the set.
         """
-        res = scan_secrets(
-            _one_literal("refs/heads/" + CREDENTIAL)
-        )  # g0:allow:secrets t_3b542ea9
+        prefixed = "refs/heads/" + CREDENTIAL  # g0:allow:secrets t_3b542ea9
+        res = scan_secrets(_one_literal(prefixed))
         assert any(v.rule == "high-entropy" for v in res.violations)
 
     def test_allowlisted_ref_with_a_suffix_still_fails(self):
@@ -175,9 +174,11 @@ class TestEnumerateGitRefAllowlist:
         The narrowest possible version of the prefix defect: `origin/HEAD` is
         in the set, and `origin/HEAD-backup` is not.
         """
-        res = scan_secrets(
-            _one_literal("refs/remotes/origin/HEAD-backup")
-        )  # g0:allow:secrets t_3b542ea9
+        # The pragma must sit on the line HOLDING the literal: the gate
+        # `continue`s the whole scanned line, so a trailing comment on a
+        # closing paren exempts nothing and the literal still fires.
+        value = "refs/remotes/origin/HEAD-backup"  # g0:allow:secrets t_3b542ea9
+        res = scan_secrets(_one_literal(value))
         assert any(v.rule == "high-entropy" for v in res.violations)
 
     def test_allowlisted_ref_with_an_extra_segment_still_fails(self):
@@ -204,8 +205,8 @@ class TestEnumerateGitRefAllowlist:
         assert "refs/remotes/origin/HEAD" in EXEMPT_LITERALS
 
         extends_by_prefix = (
-            "refs/heads/" + CREDENTIAL,
-            "refs/remotes/origin/HEAD-backup",
+            "refs/heads/" + CREDENTIAL,  # g0:allow:secrets t_3b542ea9
+            "refs/remotes/origin/HEAD-backup",  # g0:allow:secrets t_3b542ea9
         )
         for value in extends_by_prefix:
             assert value not in EXEMPT_LITERALS
@@ -215,7 +216,9 @@ class TestEnumerateGitRefAllowlist:
                 "refs/heads/"
             ), f"{value} no longer demonstrates the prefix defect it is here for"
 
-        contains_as_substring = "see refs/remotes/origin/HEAD for details"
+        contains_as_substring = (
+            "see refs/remotes/origin/HEAD for details"  # g0:allow:secrets t_3b542ea9
+        )
         assert contains_as_substring not in EXEMPT_LITERALS
         assert "refs/remotes/origin/HEAD" in contains_as_substring
         assert not contains_as_substring.startswith("refs/remotes/origin/HEAD")
@@ -270,11 +273,12 @@ class TestEnumerateGitRefAllowlist:
         """
         from hermes_pipeline.secrets import EXEMPT_LITERALS
 
-        for identifier in ("active_graph_store_path", "minimumReleaseAgeExclude"):
+        for identifier in (
+            "active_graph_store_path",  # g0:allow:secrets t_3b542ea9
+            "minimumReleaseAgeExclude",  # g0:allow:secrets t_3b542ea9
+        ):
             assert identifier not in EXEMPT_LITERALS
-            res = scan_secrets(
-                _one_literal(identifier)
-            )  # g0:allow:secrets t_3b542ea9 — these MUST still fire; see below
+            res = scan_secrets(_one_literal(identifier))
             assert any(v.rule == "high-entropy" for v in res.violations), (
                 f"{identifier} stopped firing: the class of false positive this "
                 "card is about has not been closed for it, and the gate must not "
