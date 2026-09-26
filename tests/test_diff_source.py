@@ -548,52 +548,231 @@ class TestNoHeadOneFallback:
         assert _git(repo, "rev-list", "--count",
                     f"{resolved}...HEAD").stdout.strip() == "1"
 
-    def test_call_site_exclude_is_defence_in_depth_not_the_fix(self, tmp_path):
-        """Which guard actually fixes the self-ref defect? Measured, not claimed.
+    def test_pushed_work_behind_unpushed_commits_is_still_scanned(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The self-ref at distance > 0: the call-site exclude is load-bearing.
 
-        Two guards exist: the step's own distance-0 rejection, and the
-        call-site `exclude` of the self-ref by name. Card t_1a5bf7be asks for
-        mutation evidence, and the first mutation run showed the honest
-        result — removing the call-site `exclude` leaves every test green,
-        because the distance-0 guard already rejects the self-ref in all of
-        them (measured across 24 generated topologies, decisive in 0).
+        Every other fixture in this file plants the branch's own
+        remote-tracking ref AT HEAD, where the step's distance-0 guard already
+        refuses it. That is why a mutation run over 24 generated topologies
+        measured the call-site `exclude` as "decisive in 0 of them": none of
+        those topologies could separate the two guards. This one can.
 
-        Asserted BEHAVIOURALLY, never by reading the source: the parent card's
-        acceptance forbids a test that inspects a `.py` file's contents, and a
-        test that asserts on the text of the fix is testing the text, not the
-        behaviour. The claim here is that the self-ref is refused with the
-        exclude supplied AND with it withheld, which is precisely why the
-        call-site argument is redundant today.
+        The topology is a developer with unpushed local commits.
+        `origin/feature` records the last PUSHED state, so it sits at distance
+        > 0 — a genuine ancestor, and one the distance-0 guard never inspects.
+        Measured by `uv run python tools/probe_unpushed_cli.py`, which runs
+        this exact topology end to end through the CLI and prints both
+        variants: `origin/feature` distance 1, `origin/main` distance 2, both
+        `merge-base --is-ancestor` rc=0, and the base resolves to
+        `origin/main` with the exclude and `origin/feature` without it.
+        Nothing here quotes a figure the probe does not print, so a change to
+        either side shows up as a failing number rather than a stale comment.
+
+        So the two guards cover different failures and neither is redundant:
+
+        * the **distance-0 rejection** is what saves a `--single-branch`
+          clone, where the self-ref is the only ancestor ref present;
+        * the **call-site exclude** is what stops a real base from losing to
+          the branch's own last-pushed ref, silently under-scanning the
+          already-pushed part of the diff.
+
+        The assertion is the scanned diff, not the ref name: a committed,
+        pushed g0 violation must be reported. With the exclude removed the
+        base becomes `origin/feature`, the pushed file drops out of the scan
+        entirely, and the real violation turns into `PASS` with exit 0 — the
+        receipt still naming a base and still reading as verified.
         """
-        from hermes_pipeline import diffsource
-
-        repo = tmp_path / "guards"
+        repo = tmp_path / "unpushed"
         repo.mkdir()
         _git(repo, "init", "-q", "-b", "main")
         _git(repo, "config", "user.name", "t")
         _git(repo, "config", "user.email", "t@example.com")
-        (repo / "a.txt").write_text("x\n")
+        (repo / "a.txt").write_text("base\n")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "base")
-        # On a branch whose name matches the ref, so `_self_refs` is asking
-        # about the ref this fixture plants. (A checkout left on `main` would
-        # look for `origin/main` and find nothing, which asserts nothing.)
-        _git(repo, "checkout", "-q", "-b", "feature")
-        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        main_commit = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "update-ref", "refs/remotes/origin/main", main_commit)
 
-        # The self-ref is recognised as such...
-        assert "origin/feature" in diffsource._self_refs(repo)
-        # ...and refused by the step on distance alone, with NO exclude passed.
-        # This is the measurement behind "defence in depth, not the fix": if a
-        # future change makes the exclude load-bearing, this assertion fails
-        # and the docstring on _default_branch must be updated to match.
-        assert diffsource._nearest_ancestor(repo) is None, (
-            "the distance-0 guard alone no longer refuses the self-ref, so the "
-            "call-site exclude has become load-bearing — update the "
-            "_default_branch docstring, which currently says otherwise"
+        _git(repo, "checkout", "-q", "-b", "feature")
+        src = repo / "src"
+        src.mkdir()
+        # The violation lands in a commit that gets PUSHED, so it is inside
+        # the region only a real base can see.
+        (src / "handler.py").write_text("def handler():\n    pass\n")
+        (repo / "pushed.txt").write_text("committed and pushed\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "pushed: violation")
+
+        # The self-ref now records the last PUSHED state...
+        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        # ...and this commit is never pushed. That gap is the whole topology.
+        (src / "local_only.py").write_text("VALUE = 1\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "local, not pushed")
+
+        # The fixture must actually express the topology, or the assertions
+        # below would pass for the wrong reason.
+        assert _git(repo, "rev-list", "--count",
+                    "origin/feature...HEAD").stdout.strip() == "1", (
+            "the self-ref must be at distance > 0 — at distance 0 the step's "
+            "own guard rejects it and the call-site exclude is untestable here"
         )
+        assert _git(repo, "merge-base", "--is-ancestor",
+                    "origin/feature", "HEAD").returncode == 0
+        assert _git(repo, "merge-base", "--is-ancestor",
+                    "origin/main", "HEAD").returncode == 0
+        assert _git(repo, "rev-list", "--count",
+                    "origin/main...HEAD").stdout.strip() == "2"
+        assert _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD").returncode != 0
+
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        code = main(["check", "--repo", str(repo)])
+        out = capsys.readouterr().out
+        receipt = _receipt(repo)
+
+        # The self-ref is a genuine ancestor here, so only the call-site
+        # exclude stands between it and the base.
+        assert receipt["base"] != "origin/feature", (
+            "the branch's own remote ref became the base — it is a genuine "
+            "ancestor at distance 1, so the distance-0 guard cannot reject it "
+            "and only the call-site exclude can. The already-pushed part of "
+            f"the diff is then never scanned: {receipt}"
+        )
+        assert _base_commit(repo, receipt) == main_commit
+        # The pushed file is the one a `origin/feature` base would drop.
+        assert "pushed.txt" in receipt["files"], (
+            "a committed, pushed file fell outside the scanned diff — the base "
+            f"is too near: {receipt['base']!r} -> {receipt['files']}"
+        )
+        assert "src/handler.py" in receipt["files"]
+        assert receipt["state"] == "SCANNED"
+        # A real violation inside the diff must be reported, not passed over.
+        assert "GATE:g0:empty-body" in out
+        assert "PASS: g0-laziness" not in out
+        assert code == 1
+
+    def test_distance_zero_guard_covers_the_single_branch_clone(
+        self, tmp_path, monkeypatch
+    ):
+        """The distance-0 guard is the load-bearing one where the self-ref is
+        the only ancestor ref — the `--single-branch` clone shape.
+
+        This is the other half of the pairing, asserted separately because the
+        two guards cover different topologies and a fixture that models only
+        one of them cannot tell which one is doing the work. Here the exclude
+        is deliberately NOT passed: the self-ref is refused on distance alone,
+        so the rejection has to live in the step, one omitted argument away
+        from regressing silently.
+        """
+        from hermes_pipeline import diffsource
+
+        repo = tmp_path / "single_branch"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.com")
+        (repo / "a.txt").write_text("base\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "checkout", "-q", "-b", "feature")
+        (repo / "src").mkdir()
+        (repo / "src" / "x.py").write_text("def handler():\n    pass\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "c1 violation")
+        # The `--single-branch` shape: one ref under refs/remotes, and it is
+        # the branch's own, sitting at distance 0.
+        _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        assert _git(repo, "for-each-ref", "--format=%(refname:short)",
+                    "refs/remotes").stdout.split() == ["origin/feature"]
+        assert _git(repo, "rev-list", "--count",
+                    "origin/feature...HEAD").stdout.strip() == "0"
+
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+        assert diffsource._nearest_ancestor(repo) is None, (
+            "the step no longer refuses the self-ref on distance alone, so the "
+            "distance-0 guard is gone and only the call-site exclude remains — "
+            "in a --single-branch clone there is no other candidate to lose to"
+        )
+
+    def test_each_guard_covers_a_topology_the_other_does_not(self, tmp_path):
+        """Neither guard is redundant; each is decisive in a case the other
+        cannot reach.
+
+        Two fixtures, two answers, and the point of the pair is that they
+        DISAGREE. If both guards were redundant, both fixtures would resolve
+        the same way with and without the exclude; the measurement below is
+        the one that separates them.
+
+        * distance 0 (single-branch clone): the step's own guard refuses the
+          self-ref, so the exclude changes nothing.
+        * distance 1 (unpushed commits): the self-ref is a genuine ancestor
+          the step's own guard never inspects, so ONLY the exclude refuses it.
+        """
+        from hermes_pipeline import diffsource
+
+        # --- Case 1: distance 0. Both paths decline. ---
+        at_tip = tmp_path / "at_tip"
+        at_tip.mkdir()
+        _git(at_tip, "init", "-q", "-b", "main")
+        _git(at_tip, "config", "user.name", "t")
+        _git(at_tip, "config", "user.email", "t@example.com")
+        (at_tip / "a.txt").write_text("base\n")
+        _git(at_tip, "add", "-A")
+        _git(at_tip, "commit", "-q", "-m", "base")
+        _git(at_tip, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        assert diffsource._nearest_ancestor(at_tip) is None
         assert diffsource._nearest_ancestor(
-            repo, exclude=diffsource._self_refs(repo)) is None
+            at_tip, exclude=diffsource._self_refs(at_tip)) is None
+
+        # --- Case 2: distance 1, with a real base present. The answers
+        # diverge, and the divergence is the claim. ---
+        behind = tmp_path / "behind"
+        behind.mkdir()
+        _git(behind, "init", "-q", "-b", "main")
+        _git(behind, "config", "user.name", "t")
+        _git(behind, "config", "user.email", "t@example.com")
+        (behind / "a.txt").write_text("base\n")
+        _git(behind, "add", "-A")
+        _git(behind, "commit", "-q", "-m", "base")
+        _git(behind, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(behind, "checkout", "-q", "-b", "feature")
+        (behind / "pushed.txt").write_text("pushed\n")
+        _git(behind, "add", "-A")
+        _git(behind, "commit", "-q", "-m", "pushed")
+        _git(behind, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        (behind / "local.txt").write_text("local\n")
+        _git(behind, "add", "-A")
+        _git(behind, "commit", "-q", "-m", "local, not pushed")
+
+        with_exclude = diffsource._nearest_ancestor(
+            behind, exclude=diffsource._self_refs(behind))
+        without_exclude = diffsource._nearest_ancestor(behind)
+
+        assert with_exclude == "origin/main", (
+            "with the self-ref excluded the nearest real ancestor must win; "
+            f"got {with_exclude!r}"
+        )
+        assert without_exclude == "origin/feature", (
+            "expected the self-ref to win WITHOUT the exclude — if this fails, "
+            "the fixture no longer separates the two guards and the test above "
+            f"is asserting nothing. Got {without_exclude!r}"
+        )
+        # And the consequence: the without-exclude base is strictly nearer, so
+        # the diff it produces is a strict subset of the one we want scanned.
+        behind_only = _git(
+            behind, "diff", "--name-only", "origin/feature...HEAD").stdout.split()
+        main_only = _git(
+            behind, "diff", "--name-only", "origin/main...HEAD").stdout.split()
+        assert set(behind_only) < set(main_only), (
+            "the self-ref base must yield a strict subset of the real base's "
+            f"diff, or nothing is being silently dropped: {behind_only} vs {main_only}"
+        )
 
     def test_head_one_never_appears_as_a_scanned_source(self, feature_repo, capsys):
         _git(feature_repo, "update-ref", "--no-deref", "-d",

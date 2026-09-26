@@ -254,8 +254,18 @@ def _nearest_ancestor(repo: Path, exclude: set[str] | None = None) -> str | None
        remote-tracking ref is exactly this, and in a `--single-branch` clone it
        is frequently the only ancestor ref present — so without this guard the
        whole diff is scanned as `0 file(s)` and the ladder exits 0 having run
-       no gate at all. `exclude` lets the caller rule the self-ref out by name
-       as well; neither guard is a substitute for the other.
+       no gate at all.
+
+    `exclude` is a THIRD guard, supplied by the caller, and it is not
+    redundant with the two above. This rejection only ever sees distance 0;
+    the self-ref sits at distance > 0 whenever a developer has unpushed local
+    commits, because `origin/<branch>` records the last *pushed* state. There
+    the self-ref is a genuine ancestor that passes guard 1, and it is nearer
+    than the real base, so only the caller's `exclude` refuses it. Guard 2 is
+    what covers the `--single-branch` clone; the caller's `exclude` is what
+    covers unpushed commits. Each is mutation-pinned in
+    `tests/test_diff_source.py` and neither substitutes for the other — see
+    `_default_branch` for the measured CLI run of each.
 
     So this step ranks by distance instead of by name, and a repository whose
     base is not present locally simply does not resolve here — which is the
@@ -325,22 +335,44 @@ def _default_branch(repo: Path) -> str | None:
     resolves here — and the receipt records which step decided.
 
     The nearest-ancestor step is handed the branch's own remote-tracking ref
-    to exclude. That exclusion is DEFENCE IN DEPTH, not the fix, and the
-    distinction is measured rather than asserted (card t_1a5bf7be): removing
-    this argument leaves every test in `tests/test_diff_source.py` green,
-    because the step's own distance-0 guard already rejects the self-ref.
-    Across 24 generated topologies — self-ref present or absent, `main`
-    present or absent, sideways refs present or absent, attached and detached
-    HEAD — the exclude was decisive in **0** of them.
+    to exclude, and that exclusion is LOAD-BEARING — not redundant defence in
+    depth. An earlier revision of this docstring claimed the opposite ("that
+    exclusion is DEFENCE IN DEPTH, not the fix", "decisive in 0 of 24
+    topologies"). That claim was false: all 24 generated topologies planted
+    the self-ref at distance 0, where the step's own guard already refuses
+    it, so none of them could separate the two guards.
 
-    It is kept anyway, and the reason matters for the next reader: the
-    parameter is what the original defect was *about* (it existed in the
-    signature while no caller passed it, which is what let a 1714-line diff
-    scan as zero files), and removing a guard because today's other guard
-    happens to cover the same case is how a single careless edit leaves one
-    protection instead of two. What must not be claimed is that this line
-    fixes anything on its own — the distance-0 rejection inside
-    `_nearest_ancestor` is the load-bearing guard, and it is mutation-verified.
+    Both guards are load-bearing, each in its own topology:
+
+    * **Distance > 0 (unpushed local commits).** `origin/<branch>` records
+      the last PUSHED state, so a developer ahead of it has a genuine
+      ancestor at distance 1 that the distance-0 guard never inspects. Only
+      the call-site `exclude` stops it winning the nearest-first ranking over
+      the real base. Measured on this tree with
+      `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null`, so the
+      nearest-ancestor step is the rung that resolves
+      (`uv run python tools/probe_unpushed_cli.py`): `origin/feature`
+      distance 1, `origin/main` distance 2, both `merge-base --is-ancestor`
+      rc=0, and one CLI run per variant, differing by this argument alone:
+
+          WITH    exclude -> base origin/main    scanned 3 file(s)  FAIL: g0-laziness  EXIT=1
+          WITHOUT exclude -> base origin/feature scanned 1 file(s)  PASS: g0-laziness  EXIT=0
+
+      A committed, pushed g0 violation becomes a pass, and the receipt still
+      names a base and reads as verified.
+
+    * **Distance 0 (`--single-branch` clone).** The self-ref is the only
+      ancestor ref present, and nothing else can be excluded by name in a way
+      that matters — the step's own distance-0 rejection is what refuses it
+      there, and it is one omitted argument away from regressing silently.
+
+    Each is pinned by its own test, and the pair is asserted to *disagree*:
+    `test_pushed_work_behind_unpushed_commits_is_still_scanned`,
+    `test_distance_zero_guard_covers_the_single_branch_clone`, and
+    `test_each_guard_covers_a_topology_the_other_does_not` in
+    `tests/test_diff_source.py`. Removing the exclude fails the first;
+    removing the distance-0 guard fails the second. Neither guard may be
+    deleted as redundant — measured, the pair has no redundant member.
     """
     proc = _git(repo, "config", "--get", "init.defaultBranch")
     if proc.returncode == 0 and proc.stdout.strip():
