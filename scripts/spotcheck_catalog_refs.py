@@ -15,22 +15,22 @@ from pathlib import Path
 PINS = {
     "dayjs LICENSE (license.evidence)": (
         "repos/iamkun/dayjs/contents/LICENSE",
-        "436bde0bcded312781cbe45dc2b0ef079a36d8e3",
+        "436bde0bcded312781cbe45dc2b0ef079a36d8e3",  # g0:allow:secrets t_b378626e
         "MIT License",
     ),
     "dayjs LICENSE (superseded.evidence)": (
         "repos/iamkun/dayjs/contents/LICENSE",
-        "436bde0bcded312781cbe45dc2b0ef079a36d8e3",
+        "436bde0bcded312781cbe45dc2b0ef079a36d8e3",  # g0:allow:secrets t_b378626e
         "MIT License",
     ),
     "Newtonsoft LICENSE.md": (
         "repos/JamesNK/Newtonsoft.Json/contents/LICENSE.md",
-        "52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa",
+        "52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa",  # g0:allow:secrets t_b378626e
         "The MIT License (MIT)",
     ),
     "skafferi check.py": (
         "repos/janne022/skafferi/contents/services/core/src/skafferi/features/shopping/check.py",
-        "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d",
+        "c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d",  # g0:allow:secrets t_b378626e
         "datetime.now(_UTC) + timedelta(days=days)",
     ),
 }
@@ -51,7 +51,9 @@ def gh_api(path: str, ref: str) -> str:
 
 
 def main() -> int:
-    corpus = sorted((Path(__file__).resolve().parents[1] / "src/hermes_pipeline/catalog/entries").rglob("*.json"))
+    corpus = sorted(
+        (Path(__file__).resolve().parents[1] / "src/hermes_pipeline/catalog/entries").rglob("*.json")
+    )  # g0:allow:secrets t_b378626e
     urls = []
     for f in corpus:
         e = json.loads(f.read_text())
