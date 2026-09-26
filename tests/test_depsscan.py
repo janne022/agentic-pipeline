@@ -281,8 +281,8 @@ class TestRouteSemantics:
         assert code == 1
         artifact_data = json.loads(artifact(tmp_path))
         rules = [f for r in artifact_data["records"] for f in r["findings"]]
-        assert any("deps-record-incomplete" in f for f in rules)
-        assert "deps-record-incomplete" in capsys.readouterr().out
+        assert any("deps-incomplete" in f for f in rules)
+        assert "deps-incomplete" in capsys.readouterr().out
 
     def test_package_below_threshold_without_reason_is_incomplete(self, tmp_path):
         write_manifest(tmp_path)
@@ -303,7 +303,7 @@ class TestRouteSemantics:
         code = main(["deps", "scan", "--repo", str(tmp_path)])
         assert code == 1
         out = capsys.readouterr().out
-        assert "deps-record-incomplete" in out
+        assert "deps-incomplete" in out
 
     def test_package_route_requires_chosen_version(self, tmp_path):
         write_manifest(tmp_path)

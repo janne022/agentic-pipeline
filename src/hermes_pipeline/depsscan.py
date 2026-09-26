@@ -239,13 +239,13 @@ def check_record(obj, stem: str, thresholds: dict[str, int], max_age_days: int,
         # The point of the question is that self-implementation is a legitimate
         # answer: no popularity block is REQUIRED. It needs the reason only.
         if not (isinstance(reason, str) and reason.strip()):
-            _fail(findings, "deps-record-incomplete", stem,
+            _fail(findings, "deps-incomplete", stem,
                   "route self_implemented requires a non-empty `reason`")
         return slug
 
     # route == package
     if pop is None or not pop.get("state"):
-        _fail(findings, "deps-record-incomplete", stem,
+        _fail(findings, "deps-incomplete", stem,
               "route package requires a chosen.popularity block with a state")
         return slug
 
@@ -258,7 +258,7 @@ def check_record(obj, stem: str, thresholds: dict[str, int], max_age_days: int,
     if stored_state == "below-threshold" and not (
         isinstance(reason, str) and reason.strip()
     ):
-        _fail(findings, "deps-record-incomplete", stem,
+        _fail(findings, "deps-incomplete", stem,
               "package route with state below-threshold requires a `reason` "
               "naming why janne accepted it — below-threshold is not a "
               "violation, but an unexplained acceptance is incomplete")
