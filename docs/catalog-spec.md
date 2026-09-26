@@ -117,7 +117,7 @@ newline variance. `slug` is `^[a-z0-9]+(-[a-z0-9]+)*$` and MUST equal the
 | `schema_version` | int | yes | `1`. Bumped only on a breaking field change; the loader refuses a version it does not know. |
 | `slug` | string | yes | Stable identity. Never reused for a different decision. |
 | `ecosystem` | enum | yes | `npm` \| `pypi` \| `nuget`. Matches `t_57cd00ba` D-E4 exactly. |
-| `entry_kind` | enum | yes | `idiom` (the median is actively wrong — §3.2.1 rows 3 and 4) \| `package` (the median is either the current answer, or still a defensible one — §3.2.1 rows 1 and 2) \| `stdlib` (the correct answer is the standard library — see §7.2). **`package` does NOT mean "median and current are equal"** — a previous draft said that, and it made §8.3's own `dotnet-json` example invalid, because there the median ≠ current and the median is still the right call. `entry_kind` records *what kind of record this is*, not whether the two names differ; that distinction is `still_reasonable`, and §3.2.1 is the single table that assigns both. |
+| `entry_kind` | enum | yes | `idiom` (the median is actively wrong — §3.2.1 row 3) \| `package` (the median is either the current answer, or still a defensible one — §3.2.1 rows 1 and 2) \| `stdlib` (the correct answer is the standard library — see §7.2). **`package` does NOT mean "median and current are equal"** — a previous draft said that, and it made §8.3's own `dotnet-json` example invalid, because there the median ≠ current and the median is still the right call. `entry_kind` records *what kind of record this is*, not whether the two names differ; that distinction is `still_reasonable`, and §3.2.1 is the single table that assigns both. |
 | `decision` | string | yes | **The key.** One sentence, present tense, the *problem*: `"Parse and format dates and times in a browser app"`. Not `"about dates"`, not a package name. |
 | `context` | string[] | yes | Where this decision arises: `["react", "node", "browser"]`. Free vocabulary, but every value SHOULD be a term that also appears in some repo's manifest or stack list. |
 | `tags` | string[] | yes | Normalised search terms, lowercase, `snake_case`, no spaces: `["date", "timezone", "formatting", "i18n"]`. These are what `match --need` hits. |
@@ -173,11 +173,19 @@ The rule, stated so a renderer has no choice:
    labelled `avoid when:`. Where a per-candidate item is narrowed by the
    entry-level list, print the **surviving exception on the candidate's own
    line**, immediately after that candidate's list, and mark it as the
-   narrowing; the `avoid when:` floor line never restates it. Applied to §8.1's
-   `js-date-formatting`: the median prints its own `Always. … use dayjs or
-   date-fns` list, then the surviving exception as its own `except:` line, and
-   the entry-level floor prints once at the end as `avoid when:`. The exception
-   is therefore never folded into the floor and never printed twice.
+   narrowing; the `avoid when:` floor line never restates it. Concretely: the
+   entry-level item that names the exception is *consumed by* the candidate's
+   `except:` line (it is printed there, as the narrowing), and the floor prints
+   the entry-level items that remain — the ones that are not the narrowing. The
+   exception is therefore never folded into the floor and never printed twice.
+   Worked instance — §8.1's `js-date-formatting`: the median prints its own
+   `Always. … use dayjs or date-fns` list, then the surviving exception as its
+   own `except:` line, then `current` and each alternative print their own
+   lists, and the entry-level floor prints once at the end as `avoid when:`,
+   carrying the entry-level list's remaining item ("You are starting a new
+   codebase with no moment-shaped legacy … Intl.DateTimeFormat covers
+   display-only formatting with zero dependencies") — the floor is
+   decision-level and never carries per-candidate content.
 6. If the two genuinely cannot be reconciled (the entry-level list *widens* the
    advice), `hpipe catalog verify` exits non-zero: it is an authoring defect, not
    something to resolve by picking one.
@@ -501,17 +509,18 @@ violations: 1
 
 **The mechanism, precisely, so nobody rediscovers it as a bug.** `secrets.py:121`
 matches a **quote-delimited** `[A-Za-z0-9+/=_-]{20,}` literal whose Shannon
-entropy is ≥ 3.5. All three pinned SHAs this spec carries are above that
-threshold as bare literals (measured: dayjs LICENSE **3.8037**, Newtonsoft
-LICENSE **3.5971**, skafferi `c15ab9ab` **3.6964**), so *every one of them* trips
-the rule if written bare. The other four pins in this document are safe for one
-reason only: they sit **inside a URL**, where the surrounding `https://…`
-characters mean the literal is not quote-delimited on both sides, so the regex
-does not match.
+entropy is ≥ 3.5. All four pinned SHAs this spec carries are above that
+threshold as bare literals (measured 2026-09-26: dayjs LICENSE **3.8037**,
+moment LICENSE **3.5649**, Newtonsoft LICENSE **3.5971**, skafferi `c15ab9ab`
+**3.6964**), so *every one of them* trips the rule if written bare. The other
+three pins in this document are safe for one reason only: they sit **inside a
+URL**, where the surrounding `https://…` characters mean the literal is not
+quote-delimited on both sides, so the regex does not match.
 
 | SHA | entropy | bare literal | inside a URL |
 |---|---|---|---|
 | dayjs `436bde0b…` | 3.8037 | **matches** | no match |
+| moment `791a476c…` | 3.5649 | **matches** | no match |
 | Newtonsoft `52fa3aef…` | 3.5971 | **matches** | no match |
 | skafferi `c15ab9ab…` | 3.6964 | **matches** | no match |
 
@@ -1090,21 +1099,41 @@ plus a pinned licence file.
 js-date-formatting  npm  [idiom]  VERIFIED
   decision : Parse and format dates and times in a browser app
   median   : moment 2.29.0+        (most frequent in training data; not recommended)
+    do not : Always. Its mutable global locale and moment objects mutate on use,
+             which is the source of a long tail of timezone bugs; use dayjs or
+             date-fns.
+    except : You need duration or interval arithmetic with a human-editable
+             locale — moment still wins that specific case, and that is a reason
+             to keep it, not to adopt it fresh.
   current  : dayjs 1.11.0+         MIT/free/published
+    do not : You need locale data beyond the default — dayjs locales are
+             separately loaded and not bundled.
+    do not : You want a tree-shakeable per-function API — that is date-fns.
   also     : date-fns, luxon, Intl.DateTimeFormat
+    do not : Unpacked tree is 10.9 MB — the largest of the three; and a drop-in
+             moment replacement is not possible.
+    do not : You do not need IANA zone maths; the API surface is larger for the
+             common case.
+    do not : You need parsing, durations, or arithmetic — it does none of those.
   superseded: moment -> dayjs, date-fns, Intl.DateTimeFormat
   why      : immutable API, 6.6x smaller tree, higher weekly downloads
   note     : moment is NOT deprecated upstream and 2.31.0 shipped 2026-09-15;
              do not describe it as abandoned.
-  avoid when: mutable-global timezone bugs matter; bundle size is not the constraint
+  avoid when: You are starting a new codebase with no moment-shaped legacy and
+              do not want a date library at all — Intl.DateTimeFormat covers
+              display-only formatting with zero dependencies.
   evidence : 7 items, measured 2026-09-25
   advisories: not evaluated here — run `hpipe deps scan --refresh` for the version you pin.
 ```
 
-**Note the ordering:** `median` above `current`, and the `note` that prevents
-the entry from being summarised as "moment is dead". The entry is honest about
-its own strongest counter-argument, because an entry that oversells will be
-corrected into uselessness the first time someone checks.
+**Note the ordering:** `median` above `current`, the median's own `do not` list
+first and then the surviving `except` — exactly the per-candidate order §3.2
+rule 5 requires — a `do not` list under every candidate, and the entry-level
+floor printed once at the end as `avoid when:`, never restating the exception.
+The `note` after `median` that prevents the entry from being summarised as
+"moment is dead" is unchanged. The entry is honest about its own strongest
+counter-argument, because an entry that oversells will be corrected into
+uselessness the first time someone checks.
 
 ### 8.2 Worked example 2 — pypi, the licence mess
 
@@ -1334,13 +1363,13 @@ implementer's time:
 ### 8.4 Worked example 4 — the filter that must come back empty
 
 ```
-$ hpipe catalog match --need "postgres connection pooling" --ecosystem npm \
-    --license-class permissive --cost paid
-no curated entry for: "postgres connection pooling"
---need "postgres connection pooling"      3 of 3   (narrowed by 0)
---ecosystem npm                           1 of 3   (narrowed by 2)
+$ hpipe catalog match --need "expiry calculation" --ecosystem pypi \
+    --license-class permissive --cost free
+no curated entry for: "expiry calculation"
+--need "expiry calculation"               1 of 3   (narrowed by 2)
+--ecosystem pypi                          1 of 1   (narrowed by 0)
 --license-class permissive                0 of 1   (narrowed by 1)  <- emptied the set
---cost paid                               0 of 0   (narrowed by 0)
+--cost free                               0 of 0   (narrowed by 0)
 Nothing has been recommended because nothing matched. To research this decision:
   hpipe catalog seed <slug>
 ```
@@ -1360,11 +1389,13 @@ Two things this fixes from an earlier draft, which printed
 emptied anything**, so the example did not demonstrate the rule it existed to
 demonstrate:
 
-- The `0 of 0` was vacuous. Here `--need` matches 3 of the 3 entries, so the
-  funnel has real counts to narrow, and the emptying stage is a real one:
-  `--license-class permissive` takes 1 → 0.
+- The `0 of 0` was vacuous. Here `--need` matches 1 of the 3 entries
+  (`py-date-arithmetic`, whose tags contain `expiry`), so the funnel has real
+  counts to narrow, and the emptying stage is a real one:
+  `--license-class permissive` takes 1 → 0 because the entry's licence is
+  `unknown` (§8.2) — an unknown licence is not a permissive one.
 - The narrative is the one a user actually hits: a plausible decision, a
-  matching set, and a licence or cost filter that legitimately rules all of it
+  matching set, and a licence filter that legitimately rules all of it
   out. That is a **correct and useful** empty result, not a missing entry — which
   is exactly the distinction the line has to carry.
 
