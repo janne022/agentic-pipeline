@@ -442,6 +442,44 @@ class TestUiListNoEmptyState:
         )
         assert findings(res, "ui-list-no-empty-state")
 
+    def test_underscore_prefixed_filtered_collection_still_warns(self):
+        """A receiver's spelling must not decide whether R6 applies.
+
+        The doc claims a `.filter(…)` result still fires. An underscore-prefixed
+        binding is the same dead end with a different name, so it fires too.
+        """
+        res = g0_scan(
+            ui_diff(
+                [
+                    "export function SearchResults({ items, term }) {",
+                    "  const _rows = items.filter((i) => i.title.includes(term));",
+                    "  return <ul>{_rows.map((r) => <li key={r.id}>{r.title}</li>)}</ul>;",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert findings(res, "ui-list-no-empty-state")
+
+    def test_underscore_prefixed_constant_stays_quiet(self):
+        """`_ROWS` is a module CONSTANT, not a collection a person can empty.
+
+        This is the case the removed blanket `_.map(` clause was standing in
+        for; it must stay quiet on its own merits, not by naming convention.
+        """
+        res = g0_scan(
+            ui_diff(
+                [
+                    "const _ROWS = [1, 2, 3];",
+                    "export function Grid() {",
+                    "  return <ul>{_ROWS.map((n) => <li key={n}>{n}</li>)}</ul>;",
+                    "}",
+                ]
+            ),
+            stacks=["node"],
+        )
+        assert not findings(res, "ui-list-no-empty-state")
+
     def test_mapped_list_without_empty_state_warns(self):
         res = g0_scan(
             ui_diff(

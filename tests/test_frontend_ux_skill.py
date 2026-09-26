@@ -146,12 +146,22 @@ def test_v0_rule_boundaries_match_the_engine() -> None:
         ui(['<button type="button" onClick={x}>', "  <Trash2 />", "</button>"]),
         "ui-icon-button-no-label",
     )
-    # "a .filter(…) result still fires"
+    # "a .filter(…) result still fires" — the receiver's spelling must not
+    # decide it, so the underscore-prefixed binding fires as well
     assert warns(
         ui([
             "export function R({ items, term }) {",
             "  const rows = items.filter((i) => i.title.includes(term));",
             "  return <ul>{rows.map((r) => <li key={r.id}>{r.title}</li>)}</ul>;",
+            "}",
+        ]),
+        "ui-list-no-empty-state",
+    )
+    assert warns(
+        ui([
+            "export function R2({ items, term }) {",
+            "  const _rows = items.filter((i) => i.title.includes(term));",
+            "  return <ul>{_rows.map((r) => <li key={r.id}>{r.title}</li>)}</ul>;",
             "}",
         ]),
         "ui-list-no-empty-state",
