@@ -181,6 +181,266 @@ class TestProfileSkillWriteRefusal:
         assert "G-D" in result["message"]
 
 
+class TestReviewBlockerRegressions:
+    """The four shapes the re-verified review proved live at `9e02619`.
+
+    Each is asserted through the real hook entry point on the VERDICT (block
+    dict vs None), not on a message substring: the review found all four by
+    probing exactly that way, and the shipped Ten asserted only shapes the
+    author had already modeled.
+    """
+
+    # --- B1: cp's GNU dest-first form -----------------------------------
+
+    def test_blocks_cp_t_dest_first_form(self, guard):
+        """`cp -t DEST SRC` writes into DEST first; a cp that only models
+        dest-last extracted the SOURCE as its target here."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -t /home/hermes/.hermes/profiles/planner/skills/doc-index/ "
+                    "/tmp/src.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_cp_t_dest_first_with_two_sources(self, guard):
+        """With `-t`, every trailing operand is a source; the profile
+        directory named after `-t` is the one thing being written."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -t /home/hermes/.hermes/profiles/planner/skills/doc-index/ "
+                    "/tmp/a.md /tmp/b.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_cp_long_target_directory_form(self, guard):
+        """GNU `cp --target-directory=DIR SRC` is the same dest-first arm."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp --target-directory="
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/ /tmp/src.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_allows_cp_from_a_profile_copy_to_a_non_profile_path(self, guard):
+        """Reading a profile copy (a backup, a diff) is not a write: only the
+        destination is extracted, so `cp <profile copy> /tmp/x` stays allowed."""
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="terminal",
+                args={
+                    "command": (
+                        "cp /home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md "
+                        "/tmp/backup.md"
+                    )
+                },
+            )
+            is None
+        )
+
+    # --- B2: packed short flags ----------------------------------------
+
+    def test_blocks_packed_i_with_script_cluster(self, guard):
+        """`sed -is/a/b/ FILE`: shlex yields one packed `-i…` token, GNU/BSD
+        both accept it, and the old reader consumed the file as the script."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "sed -is/a/b/ "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_packed_i_tilde_suffix(self, guard):
+        """GNU sed also accepts `-i~` (suffix form) as a packed token."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "sed -i~s/a/b/ "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_packed_i_with_separate_script(self, guard):
+        """`-i<cluster>` followed by a separate script still writes in place."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "sed -i~ 's/a/b/' "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_long_in_place_option(self, guard):
+        """`--in-place` and its suffixed form name the same writer."""
+        for token in ("--in-place", "--in-place=.bak"):
+            result = guard._on_pre_tool_call(
+                tool_name="terminal",
+                args={
+                    "command": (
+                        f"sed {token} s/a/b/ "
+                        "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                    )
+                },
+            )
+            assert result is not None, token
+            assert result["action"] == "block", token
+
+    # --- B3: the carve-out is per stage, not a whole-command substring ---
+
+    def test_blocks_mechanism_named_then_hand_edit_semicolon(self, guard):
+        """`bash scripts/sync-skills.sh; sed -i … <profile copy>`: naming the
+        mechanism in one stage never exempts the next one."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "bash scripts/sync-skills.sh; "
+                    "sed -i s/a/b/ "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_mechanism_named_then_hand_edit_and_and(self, guard):
+        """Same smuggle through `&&`."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "bash scripts/sync-skills.sh && "
+                    "sed -i s/a/b/ "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_mechanism_named_then_hand_write_by_redirect(self, guard):
+        """The redirect arm also stays live in the shadow of the mechanism."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "bash scripts/sync-skills.sh; "
+                    "cat /tmp/w.md > "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_mechanism_stage_inside_a_pipeline_does_not_leak(self, guard):
+        """A mechanism-named stage and an unrelated writing stage around a
+        pipe: only the mechanism stage is carved out."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "bash scripts/sync-skills.sh | "
+                    "tee /home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    # --- B4: read-only sed is not a writer ------------------------------
+
+    def test_allows_a_read_only_sed_over_a_profile_copy(self, guard):
+        """`sed -n` has no in-place arm: it cannot modify the file, and the
+        read-only probe a reviewer runs must stay usable."""
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="terminal",
+                args={
+                    "command": (
+                        "sed -n 1,10p "
+                        "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                    )
+                },
+            )
+            is None
+        )
+
+    def test_allows_a_read_only_substitution_print_over_a_profile_copy(self, guard):
+        """`sed '/45/s//295/'` without -i prints; it must not refuse."""
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="terminal",
+                args={
+                    "command": (
+                        "sed '/45/s//295/' "
+                        "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                    )
+                },
+            )
+            is None
+        )
+
+    def test_allows_read_only_sed_with_a_non_profile_redirect(self, guard):
+        """`sed -n … > /tmp/out` writes nothing a guard owns; the redirect
+        target is not the profile tree."""
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="terminal",
+                args={
+                    "command": (
+                        "sed -n 1,10p "
+                        "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md "
+                        "> /tmp/out.md"
+                    )
+                },
+            )
+            is None
+        )
+
+    def test_still_blocks_a_redirect_onto_a_profile_copy(self, guard):
+        """A read-only sed stage with a redirect ONTO the profile tree is a
+        writer through its redirect, not through sed."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cat /tmp/src.md > "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+
 # --- the guard must not break the mechanism or unrelated work --------------
 
 
