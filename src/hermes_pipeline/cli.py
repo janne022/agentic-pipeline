@@ -58,6 +58,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_graph_query.add_argument("value", nargs="?", default="")
 
+    p_advise = sub.add_parser(
+        "advise", help="read-only evidence bundle for a migration or architecture decision"
+    )
+    p_advise.add_argument(
+        "--signal", required=True, choices=("typescript", "architecture"),
+        help="which decision to gather evidence for",
+    )
+    p_advise.add_argument("--repo", default=".", type=Path)
+    p_advise.add_argument("--json", action="store_true", help="emit the JSON contract")
+    p_advise.add_argument(
+        "--refresh", action="store_true",
+        help="allow registry lookups for the typescript signal (offline by default)",
+    )
+
     p_md = sub.add_parser("merge-decision",
                           help="D-M1 verdict: mergeable / not yet / blocked")
     p_md.add_argument("--repo", required=True, help="owner/name on GitHub")
@@ -168,6 +182,8 @@ def main(argv: list[str] | None = None) -> int:
         return _init(repo)
     if args.command == "deps":
         return _deps_scan(repo, args)
+    if args.command == "advise":
+        return _advise(repo, args)
     if args.command == "impact":
         return _impact(repo, args)
     if args.command == "ux-report":
@@ -405,6 +421,27 @@ def _deps_scan(repo: Path, args) -> int:
         for v in result.findings:
             print(f"  {v.format()}")
     return result.exit_code
+
+
+def _advise(repo: Path, args) -> int:
+    import json
+
+    from .advise import AdviceError, build_advice, current_typescript, render_bundle
+
+    try:
+        offline = not args.refresh
+        toolchain = current_typescript(offline=offline) if args.signal == "typescript" else None
+        bundle = build_advice(
+            repo, args.signal, offline=offline, toolchain=toolchain,
+        )
+    except AdviceError as exc:
+        print(f"advise error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"advise error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(bundle, indent=2, sort_keys=True) if args.json else render_bundle(bundle))
+    return 0
 
 
 def _graph(repo: Path, args) -> int:

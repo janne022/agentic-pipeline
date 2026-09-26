@@ -40,6 +40,8 @@ hpipe decisions set KEY ...  # write a record beside the feature it governs
 hpipe decisions index --write  # regenerate .hermes/decisions.json
 hpipe decisions check     # CI: the index matches the files and every record parses
 hpipe impact PATH|SYMBOL  # advisory review surface: the change's bounded closure
+hpipe advise --signal typescript   # evidence for a TypeScript migration decision
+hpipe advise --signal architecture # evidence for an architecture reshape decision
 ```
 
 ### What the graph's history queries answer
@@ -208,6 +210,46 @@ hpipe check --diff-source ci.patch             # a patch file
 
 The generated workflow (and the vendored `run_gate.py`, via
 `HPIPE_DIFF_SOURCE`) does this automatically.
+
+## `hpipe advise` — evidence bundles, not decisions
+
+```bash
+hpipe advise --signal typescript [--repo .] [--json] [--refresh]
+hpipe advise --signal architecture [--repo .] [--json]
+```
+
+`advise` gathers the evidence a decision is made *from*, so nobody argues a
+migration out of model memory. It records nothing and decides nothing — writing
+the outcome is a decision record, whose `--evidence` field takes the `hpipe
+advise` invocation, so the record and the bundle are linked by construction.
+
+Two signals:
+
+- **`typescript`** runs four deterministic detectors and reports each one,
+  including the ones that did not fire: `js-without-ts`, `ts-version-drift`,
+  `untyped-deps` (one `blocked_by` entry per untyped package, never a summary),
+  and `agent-navigation-gain` (how many graph edges are `syntactic` with
+  confidence below 0.7 — the navigation evidence a typed codebase upgrades).
+- **`architecture`** classifies the current shape from directory structure,
+  naming the directories that decided it, then prices the switch into each
+  target *against that classified state*. Ambiguous structure yields
+  `verdict: unknown` and names the inconclusive signal.
+
+Rules the code enforces on every bundle:
+
+- every `detected`, `benefit`, `cost` and `blocked_by` entry carries a
+  non-empty `evidence` string — `validate_bundle` raises otherwise;
+- `recommendation.confidence` is capped at **0.8**, and the human rendering
+  labels it advisory. The tool informs; a human decides;
+- `as_of` and `evidence_age_hours` are measured from the *oldest* fact in the
+  bundle, so advice built on a week-old registry lookup says so.
+
+`--json` is the contract; the human rendering is a convenience. Runs are
+**read-only**: the working tree stays byte-identical and a graph snapshot is
+never rebuilt. The `architecture` signal performs no network I/O at all. The
+`typescript` signal is offline by default; `--refresh` allows npm registry
+lookups for the per-package "does it publish types?" question, which is the one
+narrow interface `hpipe deps scan` is expected to absorb.
 
 ## Manifest
 
