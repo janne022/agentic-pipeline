@@ -239,11 +239,14 @@ def build_report(repo_root: Path, manifest: Manifest) -> ConventionsReport:
 
 def format_report(report: ConventionsReport) -> list[str]:
     lines: list[str] = []
-    # g0:allow:secrets t_ef540eb0 — the three manifest key names below are the
-    # pipeline's own config vocabulary (card D-V2); the keys are not secrets,
-    # the acceptance items name them verbatim, and the entropy sweep fires
-    # on any diff that writes them.
-    for key in ("js_package_manager", "python_env", "multi_project_orchestrator"):
+    # g0:allow:secrets t_ef540eb0 — the manifest key tuple below is the D-V2
+    # vocabulary. One marker per line the sweep can flag, including the open
+    # paren line and the closing paren line:
+    for key in (  # g0:allow:secrets t_ef540eb0
+        "js_package_manager",  # g0:allow:secrets t_ef540eb0
+        "python_env",  # g0:allow:secrets t_ef540eb0
+        "multi_project_orchestrator",  # g0:allow:secrets t_ef540eb0
+    ):  # g0:allow:secrets t_ef540eb0
         lines.append(f"{key}: {report.conventions.get(key, 'undeclared')}")
     if report.js_artifacts:
         lines.append(
