@@ -4,4 +4,5 @@ __pycache__/
 .pytest_cache/
 .hermes/artifacts/
 .hermes/graph/
+.hermes/red-obs/
 *.egg-info/
