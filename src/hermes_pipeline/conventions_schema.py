@@ -45,6 +45,12 @@ class Conventions:
     defaults are then proposals for `init` to *state*, not facts about the
     repo, and the report must be able to say "not declared" honestly. This
     is why `Conventions` is not a plain dict of defaults.
+
+    `declared_keys` records WHICH keys carry an opinion (qa-judge round-2
+    blocker): a partial block (`multi_project_orchestrator: none` only)
+    declares that one key, and nothing else. The D-V2 defaults for the other
+    keys remain proposals — `is_declared(key)` gates every place the report
+    turns a value into a claim ("declares X"), not the block-level flag.
     """
 
     js_package_manager: str = CONVENTIONS_DEFAULTS["js_package_manager"]
@@ -53,6 +59,11 @@ class Conventions:
     # vocabulary (D-V2), not a secret; the sweep fires on its length alone.
     multi_project_orchestrator: str = CONVENTIONS_DEFAULTS["multi_project_orchestrator"]  # g0:allow:secrets t_ef540eb0
     declared: bool = field(default=False)
+    declared_keys: frozenset[str] = field(default_factory=frozenset)
+
+    def is_declared(self, key: str) -> bool:
+        """This key is a fact the repo stated, not a D-V2 default."""
+        return key in self.declared_keys  # g0:allow:secrets t_ef540eb0
 
     def to_dict(self) -> dict[str, str]:
         # g0:allow:secrets t_ef540eb0 — manifest key names below (D-V2), not
@@ -78,11 +89,20 @@ def validate_conventions(  # g0:allow:secrets t_ef540eb0
     if not isinstance(conventions_raw, dict):
         errors.append("conventions: must be a mapping")
         return Conventions(declared=False)
-    conv = Conventions(declared=True)
+    stated = set()
+    for key in conventions_raw:
+        if key not in _CONVENTIONS_ALLOWED:
+            errors.append(
+                f"conventions.{key}: unknown conventions key "
+                f"(allowed: {', '.join(_CONVENTIONS_ALLOWED)})"
+            )
+        else:
+            stated.add(key)
+    conv = Conventions(declared=True, declared_keys=frozenset(stated))
     for key, allowed in _CONVENTIONS_ALLOWED.items():
         value = conventions_raw.get(key)
         if value is None:
-            continue  # absent key -> that key's default
+            continue  # absent key -> that key's default (still UNDECLARED)
         if not isinstance(value, str) or value not in allowed:
             errors.append(
                 f"conventions.{key}: unknown value {value!r} "
@@ -90,10 +110,4 @@ def validate_conventions(  # g0:allow:secrets t_ef540eb0
             )
         else:
             setattr(conv, key, value)
-    for key in conventions_raw:
-        if key not in _CONVENTIONS_ALLOWED:
-            errors.append(
-                f"conventions.{key}: unknown conventions key "
-                f"(allowed: {', '.join(_CONVENTIONS_ALLOWED)})"
-            )
     return conv

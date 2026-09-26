@@ -458,6 +458,72 @@ class TestConventionsReportAspire:
         assert "svc/.venv" not in out["services"]
 
 
+class TestPartialBlockPerKeyDeclaredness:
+    """qa-judge round-2 blocker: declaredness is PER KEY, not per block.
+
+    A manifest that declares only `multi_project_orchestrator: none` expresses
+    an opinion on ONE key. The D-V2 defaults for the other keys are proposals,
+    not facts — the report must never claim the repo "declares" them (D-V9:
+    never present detected behaviour as a violation; D-V2: the card must not
+    decide for a repo that has expressed no opinion on that key).
+    """
+
+    def _run(self, tmp_path: Path, block: str):
+        _manifest(tmp_path, block)
+        (tmp_path / "package-lock.json").write_text("{}")
+        return _run_conventions(tmp_path)
+
+    def test_undeclared_js_in_partial_block_has_no_conflict(self, tmp_path):
+        """Repro of the round-2 blocker: block declares only the orchestrator,
+        so js_package_manager is UNDECLARED — the npm lockfile is an observed
+        fact, not a conflict against a fabricated `declares pnpm`."""
+        proc = self._run(
+            tmp_path, "conventions:\n  multi_project_orchestrator: none\n"
+        )
+        assert proc.returncode == 0
+        assert "CONFLICT" not in proc.stdout
+        assert "declares pnpm" not in proc.stdout
+        assert "declares uv" not in proc.stdout
+        assert "package-lock.json" in proc.stdout  # still an observed fact
+
+    def test_partial_block_display_is_undeclared_for_unstated_keys(self, tmp_path):
+        _manifest(tmp_path, "conventions:\n  multi_project_orchestrator: none\n")
+        proc = _run_conventions(tmp_path)
+        assert proc.returncode == 0
+        assert "js_package_manager: undeclared" in proc.stdout
+        assert "python_env: undeclared" in proc.stdout
+
+    def test_partial_block_artifact_json_is_undeclared_for_unstated_keys(self, tmp_path):
+        _manifest(tmp_path, "conventions:\n  multi_project_orchestrator: none\n")
+        _run_conventions(tmp_path)
+        data = json.loads(
+            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+        )
+        assert data["conventions"] == {
+            "js_package_manager": "undeclared",
+            "python_env": "undeclared",
+            "multi_project_orchestrator": "none",
+        }
+
+    def test_stated_key_still_conflicts_in_partial_block(self, tmp_path):
+        """A key the repo DID declare still conflicts with a foreign lockfile."""
+        proc = self._run(tmp_path, "conventions:\n  js_package_manager: pnpm\n")
+        assert proc.returncode == 0
+        assert "CONFLICT" in proc.stdout
+        assert "declares pnpm" in proc.stdout
+
+    def test_stated_default_value_is_not_a_fabricated_declaration(self, tmp_path):
+        """Declaring the VALUE that happens to equal the default is a real
+        declaration: `js_package_manager: pnpm` + package-lock.json still
+        conflicts (the declaration is the repo's own line, not the default)."""
+        proc = self._run(tmp_path, "conventions:\n  js_package_manager: pnpm\n")
+        assert proc.returncode == 0
+        assert (
+            "CONFLICT: conventions.js_package_manager declares "
+            "pnpm; repo artifacts: package-lock.json" in proc.stdout
+        )
+
+
 class TestConventionsCliSemantics:
     def test_bad_manifest_exit_2(self, tmp_path):
         _manifest(tmp_path, "conventions:\n  js_package_manager: bunx\n")
