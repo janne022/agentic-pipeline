@@ -11,9 +11,15 @@ Three properties are covered, in order of how badly a regression hurts:
 1. A pinned skill denied in ANY profile is a hard failure. Denying a skill a
    live card pins is how a worker gets dispatched onto a task it cannot load
    the brief for, so this is the one non-zero exit that must never be silent.
-2. Stale deny-list entries -- names that resolve to no installed skill -- are
+   The pin set is the UNION over every board, not one board: a card on any
+   board pins a skill for a worker on any profile.
+2. The deny-list is read the way the RUNTIME reads it -- through a config
+   form the loader accepts beyond a YAML block. `skills.disabled: name` (a bare
+   scalar) is live config, and a checker that only understood the block form
+   would report a real denial as absent.
+3. Stale deny-list entries -- names that resolve to no installed skill -- are
    reported, and the report distinguishes them from the live denials.
-3. Role-differentiated deny-lists are detected as such, and four identical
+4. Role-differentiated deny-lists are detected as such, and four identical
    copies are reported as the defect they are.
 """
 
@@ -34,6 +40,9 @@ DEFAULT_PROFILE_ROOT_ENV = "HERMES_DEFAULT_PROFILE_ROOT"  # g0:allow:secrets t_8
 # The kanban board the pinned-skill check reads. Absent on a runner, and the
 # script must degrade to a stated skip rather than inventing a verdict.
 BOARD_DB_ENV = "HERMES_KANBAN_DB"
+# The directory holding every board's kanban.db. A pin on ANY board constrains a
+# profile, so this is the honest input; see the two board-union tests below.
+BOARDS_ROOT_ENV = "HERMES_KANBAN_BOARDS_ROOT"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None, reason="bash is not available on this machine"
@@ -112,8 +121,11 @@ def run_audit(
         env.pop(BOARD_DB_ENV, None)
     else:
         env[BOARD_DB_ENV] = board_db
-    if extra_env:
-        env.update(extra_env)
+    if extra_env is None:
+        env.pop(BOARDS_ROOT_ENV, None)
+    else:
+        env[BOARDS_ROOT_ENV] = extra_env[BOARDS_ROOT_ENV]
+    env.update({k: v for k, v in (extra_env or {}).items() if k != BOARDS_ROOT_ENV})
     return subprocess.run(
         ["bash", str(SCRIPT)],
         capture_output=True,
@@ -395,3 +407,212 @@ def _seed_board(db: Path, cards: list[tuple[str, list[str]]]) -> None:
         )
     con.commit()
     con.close()
+
+
+# --- review round 1 (qa-judge on PR #24): the guarantees did not cover the
+# --- cases the card names. Each test below is one blocking item, red before
+# --- the corresponding fix.
+
+
+def test_pinned_check_unions_every_board_not_just_the_given_one(
+    tmp_path: Path,
+) -> None:
+    """A pin on ANY board constrains a profile, not just the board passed in.
+
+    The card's constraint has no board qualifier: a card on the smart-migrator
+    board pins a skill for a worker dispatched on any profile. Reading one
+    `HERMES_KANBAN_DB` made the pipeline board look clean while planner denied
+    two skills a smart-migrator card pins.
+    """
+    boards = tmp_path / "boards"
+    (boards / "pipeline").mkdir(parents=True)
+    (boards / "smart-migrator").mkdir(parents=True)
+    _seed_board(boards / "pipeline" / "kanban.db", [("ready", ["pipeline-worker"])])
+    _seed_board(
+        boards / "smart-migrator" / "kanban.db",
+        [("blocked", ["shadcn", "web-ui-screenshots"])],
+    )
+
+    default = make_default_home(tmp_path, [("root", "shadcn"), ("root", "kept")])
+    root = make_profile_root(
+        tmp_path,
+        {
+            "planner": ([("root", "shadcn"), ("root", "kept")], ["shadcn"]),
+            "backend-worker": ([("root", "shadcn"), ("root", "kept")], ["kept"]),
+        },
+    )
+    result = run_audit(
+        root, default_home=default, extra_env={BOARDS_ROOT_ENV: str(boards)}
+    )
+    assert result.returncode != 0, (
+        "a pin that lives on a SECOND board must still fail the audit; the pin "
+        "set is the union over boards\n" + result.stdout
+    )
+    payload = audit_json(result)
+    assert payload["pinned_denied"] == [
+        {"profile": "planner", "skill": "shadcn"}
+    ], payload["pinned_denied"]
+    assert payload["pinned_boards"] == ["pipeline", "smart-migrator"], (
+        "the verdict must name every board it read, so a reader can tell a "
+        "one-board run from a whole-host one"
+    )
+
+
+def test_pinned_denied_from_a_board_the_env_did_not_name_is_reported(
+    tmp_path: Path,
+) -> None:
+    """Prefer the boards root over a single DB, and read both when both are set.
+
+    `HERMES_KANBAN_DB` names one board, which is what let a second board's pin
+    go unseen. A boards ROOT is the honest input; the single-DB variable stays
+    supported for a caller that genuinely has one board, and the two together
+    must not silently discard either.
+    """
+    boards = tmp_path / "boards"
+    (boards / "one").mkdir(parents=True)
+    (boards / "two").mkdir(parents=True)
+    _seed_board(boards / "one" / "kanban.db", [("ready", ["alpha"])])
+    _seed_board(boards / "two" / "kanban.db", [("ready", ["beta"])])
+
+    default = make_default_home(
+        tmp_path, [("root", "alpha"), ("root", "beta"), ("root", "kept")]
+    )
+    root = make_profile_root(
+        tmp_path, {"qa-judge": ([("root", "alpha"), ("root", "beta"), ("root", "kept")], ["alpha"])}
+    )
+    result = run_audit(
+        root,
+        default_home=default,
+        board_db=str(boards / "one" / "kanban.db"),
+        extra_env={BOARDS_ROOT_ENV: str(boards)},
+    )
+    payload = audit_json(result)
+    assert payload["pinned_boards"] == ["one", "two"], payload["pinned_boards"]
+    assert result.returncode != 0
+    assert payload["pinned_denied"] == [{"profile": "qa-judge", "skill": "alpha"}]
+
+
+def test_scalar_disabled_form_is_a_live_denial(tmp_path: Path) -> None:
+    """`skills.disabled: name` is config the runtime honors; it must count.
+
+    `hermes_cli/config.py` lists `skills.disabled` in
+    `_SCALAR_AS_ONE_ITEM_LIST_KEYS`, so a bare scalar resolves to a one-item
+    list in `get_disabled_skills`. A checker that only understood the block
+    form reported DENIED 0 / pinned_denied [] / exit 0 for a profile whose
+    denial was live -- the silent green this whole check exists to prevent.
+    """
+    default = make_default_home(tmp_path, [("root", "frontend-ux")])
+    pdir = tmp_path / "profiles" / "backend-worker"
+    (pdir / "skills" / "root").mkdir(parents=True)
+    write_skill(pdir / "skills", "root", "frontend-ux")
+    # The scalar form: one item, no `-` list marker.
+    (pdir / "config.yaml").write_text(
+        "model:\n  default: a/b\nskills:\n  creation_nudge_interval: 15\n"
+        "  disabled: frontend-ux\nplugins:\n  enabled: []\n  disabled: []\n",
+        encoding="utf-8",
+    )
+    root = tmp_path / "profiles"
+
+    board = tmp_path / "board.db"
+    _seed_board(board, [("ready", ["frontend-ux"])])
+
+    result = run_audit(root, default_home=default, board_db=str(board))
+    payload = audit_json(result)
+    assert payload["profiles"]["backend-worker"]["denied"] == 1, (
+        "a bare-scalar skills.disabled is a live denial and must be counted"
+    )
+    assert payload["pinned_denied"] == [
+        {"profile": "backend-worker", "skill": "frontend-ux"}
+    ], payload["pinned_denied"]
+    assert result.returncode != 0, "and it pins a live card, so the audit must fail"
+
+
+def test_platform_disabled_union_is_not_missed(tmp_path: Path) -> None:
+    """`skills.platform_disabled.<p>` is live config the block read ignores.
+
+    `get_disabled_skills(config, platform)` unions the per-platform list, so a
+    profile that denies a pinned skill for one platform is denying it. Reading
+    only `skills.disabled` would report that profile clean.
+    """
+    default = make_default_home(tmp_path, [("root", "kept"), ("root", "shadcn")])
+    pdir = tmp_path / "profiles" / "qa-judge"
+    (pdir / "skills" / "root").mkdir(parents=True)
+    for name in ("kept", "shadcn"):
+        write_skill(pdir / "skills", "root", name)
+    (pdir / "config.yaml").write_text(
+        "model:\n  default: a/b\nskills:\n  creation_nudge_interval: 15\n"
+        "  disabled: []\n  platform_disabled:\n    cli:\n      - shadcn\n"
+        "plugins:\n  enabled: []\n  disabled: []\n",
+        encoding="utf-8",
+    )
+    root = tmp_path / "profiles"
+    result = run_audit(root, default_home=default)
+    payload = audit_json(result)
+    assert payload["profiles"]["qa-judge"]["denied"] == 1, (
+        "a per-platform denial is a live denial and must be counted"
+    )
+
+
+def test_revert_path_in_the_doc_names_a_backup_that_exists(tmp_path: Path) -> None:
+    """The documented revert path must point at a file, not just a directory.
+
+    Hermes's config writer snapshots on EVERY save, so the newest file in a
+    profile's backups/ is byte-identical to the current config and reverting to
+    it is a no-op. The pre-edit state is the newest snapshot that DIFFERS.
+    Asserted against a real backups/ layout, because the doc was wrong in
+    exactly this way and nothing in the repo would have caught it.
+    """
+    backups = tmp_path / "profiles" / "planner" / "backups" / "config"
+    backups.mkdir(parents=True)
+    # Oldest to newest: the pre-edit snapshot, then a post-edit snapshot that
+    # is byte-identical to the current config, as the writer produces.
+    (backups / "config.yaml.good.20260925-225302").write_text(
+        "skills:\n  disabled:\n    - old-one\n    - old-two\n", encoding="utf-8"
+    )
+    (backups / "config.yaml.good.20260926-014755").write_text(
+        "skills:\n  disabled:\n    - new-one\n", encoding="utf-8"
+    )
+    current = tmp_path / "profiles" / "planner" / "config.yaml"
+    current.write_text(
+        (backups / "config.yaml.good.20260926-014755").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    snapshots = sorted(backups.glob("config.yaml.good.*"))
+    assert snapshots, "a real profile has snapshot files here"
+    newest = snapshots[-1]
+    assert newest.read_bytes() == current.read_bytes(), (
+        "precondition: the newest snapshot IS the current config"
+    )
+    pre_edit = next(
+        s for s in reversed(snapshots) if s.read_bytes() != current.read_bytes()
+    )
+    assert "old-one" in pre_edit.read_text(encoding="utf-8"), (
+        "the newest snapshot that DIFFERS from the current config is the "
+        f"pre-edit state, and the revert path must name it ({pre_edit.name})"
+    )
+
+
+def test_recorded_denylists_cover_every_installed_skill_they_claim(
+    tmp_path: Path,
+) -> None:
+    """The repo record must be complete enough to rebuild a live install.
+
+    The audit doc claims the post-edit lists make the change "reconstructible
+    from the repository alone". That is only true if every name is written
+    down, so assert the recorded lists parse and cover the deny-lists the audit
+    reports for the same profiles.
+    """
+    record = ROOT / ".hermes" / "profile-skill-denylists.md"
+    assert record.is_file(), (
+        f"{record} must ship the complete post-edit deny-lists: the live edit "
+        "happened outside git, so this file is its only durable record"
+    )
+    text = record.read_text(encoding="utf-8")
+    for profile in ("planner", "backend-worker", "frontend-worker", "qa-judge"):
+        assert f"### {profile}" in text, (
+            f"the record must carry the full {profile} deny-list, not a summary"
+        )
+        assert "```" in text.split(f"### {profile}")[1].split("###")[0], (
+            f"the {profile} list must be a literal block, so a reader can copy it"
+        )

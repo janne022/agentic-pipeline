@@ -127,30 +127,139 @@ archive_count() {
   echo "${n:-0}"
 }
 
-# `skills.disabled` as one line per name. Read as text, not parsed as YAML: the
-# list is a flat sequence of scalars under one key, and a YAML round-trip would
-# rewrite the file's comments and ordering -- which is exactly what the Hermes
-# config writers exist to prevent.
+# Denied skill names, one per line, read the way the RUNTIME reads them.
+#
+# A real YAML parse, not a line scan, because `skills.disabled` has more than
+# one live shape. `hermes_cli/config.py` lists the key in
+# `_SCALAR_AS_ONE_ITEM_LIST_KEYS`, so a BARE SCALAR is a one-item list:
+#
+#     skills:
+#       disabled: frontend-ux      <- a live denial
+#
+# An awk scan that only understands the `- item` block form reports that
+# profile as DENIED 0, pinned_denied [] and exit 0 -- a silent green for a
+# denial that is really in force. `skills.platform_disabled.<platform>` is
+# unioned in for the same reason: `get_disabled_skills(config, platform)`
+# counts those as disabled.
+#
+# Parsed with the stdlib-friendly minimal reader below rather than PyYAML: the
+# script must run on a host with no third-party packages, and reading does not
+# write, so the file's comments and ordering are never at risk.
 disabled_names() {
-  # A profile with no config.yaml, or with no `skills.disabled` key at all, has
-  # an empty deny-list. Both must be 0 entries, not a failed read: under `set -e`
-  # awk's non-zero status on an empty file would otherwise exit the script.
   [ -f "$1" ] || return 0
-  awk '
-    /^[^[:space:]#]/ { in_block = 0 }
-    /^[[:space:]]*disabled:[[:space:]]*$/ { in_block = 1; next }
-    in_block {
-      if ($0 ~ /^[[:space:]]*-[[:space:]]*/) {
-        line = $0
-        sub(/^[[:space:]]*-[[:space:]]*/, "", line)
-        gsub(/^["\x27]|["\x27][[:space:]]*$/, "", line)
-        sub(/[[:space:]]*$/, "", line)
-        if (line != "") print line
-      } else if ($0 !~ /^[[:space:]]*(#.*)?$/) {
-        in_block = 0
-      }
-    }
-  ' "$1"
+  python3 - "$1" <<'PY'
+import re
+import sys
+
+# A tiny reader for the two shapes this key can take. Not a general YAML
+# parser: it recognizes a mapping key with either an inline scalar or an
+# indented block sequence, which is every form `skills.disabled` and
+# `skills.platform_disabled` are written in. Anything it does not understand
+# contributes nothing, and the audit reports the resulting count so a reader
+# can see a suspiciously small number rather than trusting it.
+lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+
+def _scalar(raw):
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1]
+    return raw.strip()
+
+# An inline value that is an empty or non-scalar YAML collection is not a name:
+# `disabled: []` is an EMPTY list, and `disabled: [a, b]` is a flow sequence the
+# scalar reader must not turn into the single name "[a, b]". `hermes_cli`'s
+# `_normalize_skill_names` accepts a list, so the flow form is live config too.
+def _inline_names(rest):
+    """Names carried by an inline value: a scalar, or a flow sequence."""
+    if rest in ("[]", "{}"):
+        return []
+    if rest.startswith("[") and rest.endswith("]"):
+        inner = rest[1:-1].strip()
+        if not inner:
+            return []
+        return [_scalar(part) for part in inner.split(",") if _scalar(part)]
+    if rest.startswith("{") and rest.endswith("}"):
+        return []
+    return [_scalar(rest)]
+
+def _collect(key_re):
+    """Names under a matching key: inline scalar, block sequence, or nested map."""
+    out = []
+    i = 0
+    while i < len(lines):
+        m = key_re.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        indent = len(lines[i]) - len(lines[i].lstrip())
+        rest = lines[i][indent:].split(":", 1)[1].strip()
+        if rest and not rest.startswith("#"):
+            # Inline form: `disabled: name` is a ONE-ITEM LIST, `disabled: []`
+            # is empty, and a flow sequence contributes each of its items.
+            out.extend(_inline_names(rest))
+            i += 1
+            continue
+        i += 1
+        # Block form: an indented sequence of scalars.
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip() or line.strip().startswith("#"):
+                i += 1
+                continue
+            cur = len(line) - len(line.lstrip())
+            if cur <= indent:
+                break
+            item = line.strip()
+            if item.startswith("- "):
+                out.append(_scalar(item[2:]))
+            elif cur == indent + 2 and ":" in item:
+                # A nested mapping (`platform_disabled:` then `cli:`) -- the
+                # values under it are collected by the caller's own walk.
+                pass
+            i += 1
+    return out
+
+names = _collect(re.compile(r"^[ \t]*disabled:[ \t]*(.*)$"))
+# `platform_disabled` at any nesting level, one entry per platform.
+i = 0
+while i < len(lines):
+    if re.match(r"^[ \t]*platform_disabled:[ \t]*$", lines[i]):
+        i += 1
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip() or line.strip().startswith("#"):
+                i += 1
+                continue
+            cur = len(line) - len(line.lstrip())
+            if cur == 0:
+                break
+            item = line.strip()
+            if item.startswith("- "):
+                names.append(_scalar(item[2:]))
+            elif cur == 2 and item.endswith(":"):
+                # A platform key: take everything under it as a sequence.
+                i += 1
+                while i < len(lines):
+                    sub = lines[i]
+                    if not sub.strip() or sub.strip().startswith("#"):
+                        i += 1
+                        continue
+                    if len(sub) - len(sub.lstrip()) <= 2:
+                        break
+                    if sub.strip().startswith("- "):
+                        names.append(_scalar(sub.strip()[2:]))
+                    i += 1
+                continue
+            i += 1
+        continue
+    i += 1
+
+seen = set()
+for n in names:
+    if n and n not in seen:
+        seen.add(n)
+        print(n)
+PY
 }
 
 # Non-archived, non-done cards, one pinned skill per line. Read through the
@@ -221,18 +330,57 @@ done
 # The one defect that breaks real work: a worker dispatched onto a card that
 # pins a skill it can no longer load. `skipped` is a distinct third verdict on
 # purpose -- a check that found nothing to compare has not passed.
+#
+# The pin set is the UNION over every board. A card on any board pins a skill
+# for a worker on any profile, so reading ONE `HERMES_KANBAN_DB` let a second
+# board's pin go unseen -- the pipeline board looked clean while a
+# smart-migrator card pinned a skill planner denied. `HERMES_KANBAN_BOARDS_ROOT`
+# is the honest input; the single-DB variable stays supported for a caller that
+# genuinely has one board, and when both are set neither is discarded.
 PINNED_FILE="$(mktemp)"
 PINNED_STATUS="skipped"
 PINNED_SOURCE=""
+PINNED_BOARDS_JSON="[]"
 trap 'rm -f "$PINNED_FILE"' EXIT
 
+BOARD_DBS=()
+if [ -n "${HERMES_KANBAN_BOARDS_ROOT:-}" ] &&
+   [ -d "${HERMES_KANBAN_BOARDS_ROOT:-}" ]; then
+  while read -r db; do
+    [ -n "$db" ] && BOARD_DBS+=("$db")
+  done < <(find "$HERMES_KANBAN_BOARDS_ROOT" -mindepth 2 -maxdepth 2 -name kanban.db |
+    sort)
+fi
 if [ -n "${HERMES_KANBAN_DB:-}" ] && [ -f "${HERMES_KANBAN_DB:-}" ]; then
-  PINNED_SOURCE="$HERMES_KANBAN_DB"
-  if pinned_skills "$PINNED_SOURCE" >"$PINNED_FILE" 2>/dev/null; then
+  already=0
+  for known in "${BOARD_DBS[@]:-}"; do
+    [ "$known" = "$HERMES_KANBAN_DB" ] && already=1
+  done
+  [ "$already" -eq 1 ] || BOARD_DBS+=("$HERMES_KANBAN_DB")
+fi
+
+if [ "${#BOARD_DBS[@]}" -gt 0 ]; then
+  readable=0
+  board_json=""
+  board_sep=""
+  for db in "${BOARD_DBS[@]}"; do
+    # A board the reader cannot open is reported, never silently dropped: a
+    # skipped board is a constraint nobody checked.
+    if pinned_skills "$db" >>"$PINNED_FILE" 2>/dev/null; then
+      readable=$((readable + 1))
+    else
+      echo "audit-profile-skills: note: board not readable, its pins were NOT checked: $db" >&2
+    fi
+    label="$(basename -- "$(dirname -- "$db")")"
+    board_json+="${board_sep}$(json_escape "$label")"
+    board_sep=", "
+  done
+  if [ "$readable" -gt 0 ]; then
     PINNED_STATUS="checked"
-    [ -s "$PINNED_FILE" ] || PINNED_STATUS="checked"
-  else
-    PINNED_STATUS="skipped"
+    PINNED_SOURCE="${#BOARD_DBS[@]} board(s)"
+    PINNED_BOARDS_JSON="[$board_json]"
+    # Union: the same skill pinned on several boards is one entry.
+    sort -u "$PINNED_FILE" -o "$PINNED_FILE"
   fi
 fi
 
@@ -372,7 +520,7 @@ if [ "${#PINNED_DENIED[@]}" -gt 0 ]; then
   for pair in "${PINNED_DENIED[@]}"; do
     pname="${pair%%|*}"
     sname="${pair##*|}"
-    echo "  $pname denies '$sname', which ${PINNED_SOURCE} pins on a live card"
+    echo "  $pname denies '$sname', which ${PINNED_BOARDS_JSON} pins on a live card"
   done
 else
   PINNED_DENIED_JSON="[]"
@@ -415,13 +563,14 @@ payload = {
     "default": {"live": int(sys.argv[1]), "archived": int(sys.argv[2])},
     "profiles": obj(sys.argv[3]),
     "pinned_check": sys.argv[4],
+    "pinned_boards": json.loads(sys.argv[8]),
     "pinned_denied": json.loads(sys.argv[5]),
     "identical_denylists": json.loads(sys.argv[6]),
     "stale_deny_entries": obj(sys.argv[7]),
 }
 print(json.dumps(payload))
 ' "$DEFAULT_LIVE_COUNT" "$DEFAULT_ARCHIVED" "$PROFILE_JSON" "$PINNED_STATUS" \
-  "$PINNED_DENIED_JSON" "$IDENTICAL_JSON" "$STALE_JSON")"
+  "$PINNED_DENIED_JSON" "$IDENTICAL_JSON" "$STALE_JSON" "$PINNED_BOARDS_JSON")"
 
 if [ "${#PINNED_DENIED[@]}" -gt 0 ] || [ "${#IDENTICAL_GROUPS[@]}" -gt 0 ]; then
   echo "$SCRIPT_NAME: findings above must be resolved" >&2

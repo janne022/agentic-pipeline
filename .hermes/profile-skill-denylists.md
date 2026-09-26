@@ -70,7 +70,183 @@ Enabled counts were confirmed against the runtime itself
 - **frontend-worker** is the only role that authors UI, so it keeps the whole
   creative cluster and denies only `excalidraw`.
 
+### planner — 37 entries
+
+```yaml
+skills:
+  disabled:
+    - aspire-azure-deployment
+    - aspire-polyglot
+    - audiocraft-audio-generation
+    - chashack-admin
+    - competitor-news-monitor
+    - dead-code-removal
+    - design-md
+    - discord-bot-ts
+    - document-to-action-items
+    - dogfood
+    - email-inbox-triage
+    - evaluating-llms-harness
+    - excalidraw
+    - frontend-polish
+    - heartmula
+    - hermes-mcp-provisioning
+    - huggingface-hub
+    - jupyter-live-kernel
+    - llama-cpp
+    - meeting-action-items
+    - milton-knowledge-base
+    - openhue
+    - pantry-meal-planner
+    - petdex
+    - polymarket
+    - popular-web-designs
+    - product-price-monitor
+    - segment-anything-model
+    - serving-llms-vllm
+    - simplify-code
+    - sketch
+    - smart-migrator
+    - swedish-grocery-apis
+    - touchdesigner-mcp
+    - weekly-review-planning
+    - weights-and-biases
+    - yuanbao
+```
+
+### backend-worker — 33 entries
+
+```yaml
+skills:
+  disabled:
+    - aspire-azure-deployment
+    - aspire-polyglot
+    - audiocraft-audio-generation
+    - chashack-admin
+    - competitor-news-monitor
+    - design-md
+    - discord-bot-ts
+    - document-to-action-items
+    - email-inbox-triage
+    - evaluating-llms-harness
+    - excalidraw
+    - heartmula
+    - hermes-mcp-provisioning
+    - huggingface-hub
+    - jupyter-live-kernel
+    - llama-cpp
+    - meeting-action-items
+    - milton-knowledge-base
+    - openhue
+    - pantry-meal-planner
+    - petdex
+    - polymarket
+    - popular-web-designs
+    - product-price-monitor
+    - segment-anything-model
+    - serving-llms-vllm
+    - sketch
+    - smart-migrator
+    - swedish-grocery-apis
+    - touchdesigner-mcp
+    - weekly-review-planning
+    - weights-and-biases
+    - yuanbao
+```
+
+### frontend-worker — 31 entries
+
+```yaml
+skills:
+  disabled:
+    - aspire-azure-deployment
+    - aspire-polyglot
+    - audiocraft-audio-generation
+    - chashack-admin
+    - competitor-news-monitor
+    - discord-bot-ts
+    - document-to-action-items
+    - email-inbox-triage
+    - evaluating-llms-harness
+    - excalidraw
+    - heartmula
+    - hermes-mcp-provisioning
+    - huggingface-hub
+    - jupyter-live-kernel
+    - llama-cpp
+    - meeting-action-items
+    - milton-knowledge-base
+    - openhue
+    - pantry-meal-planner
+    - petdex
+    - polymarket
+    - product-price-monitor
+    - segment-anything-model
+    - serving-llms-vllm
+    - sketch
+    - smart-migrator
+    - swedish-grocery-apis
+    - touchdesigner-mcp
+    - weekly-review-planning
+    - weights-and-biases
+    - yuanbao
+```
+
+### qa-judge — 30 entries
+
+```yaml
+skills:
+  disabled:
+    - aspire-azure-deployment
+    - aspire-polyglot
+    - audiocraft-audio-generation
+    - chashack-admin
+    - competitor-news-monitor
+    - discord-bot-ts
+    - document-to-action-items
+    - email-inbox-triage
+    - evaluating-llms-harness
+    - heartmula
+    - hermes-mcp-provisioning
+    - huggingface-hub
+    - jupyter-live-kernel
+    - llama-cpp
+    - meeting-action-items
+    - milton-knowledge-base
+    - openhue
+    - pantry-meal-planner
+    - petdex
+    - polymarket
+    - product-price-monitor
+    - segment-anything-model
+    - serving-llms-vllm
+    - sketch
+    - smart-migrator
+    - swedish-grocery-apis
+    - touchdesigner-mcp
+    - weekly-review-planning
+    - weights-and-biases
+    - yuanbao
+```
+
 ### Constraint honored
+
+No skill named in a pinned `skills=[...]` on a non-archived card **on any board**
+is denied in any profile. The pin set is the union over every board under
+`~/.hermes/kanban/boards/*/kanban.db` — a card on the smart-migrator board pins a
+skill for a worker on any profile, so a check that read one board proved
+nothing. Measured across all five boards: 19 skills pinned
+(`claim-integrity`, `code-graph-navigation-systems`, `dependency-adoption`, `frontend-ux`, `gatekeeper`, `gh-stack`, `github-pr-workflow`, `hermes-agent-skill-authoring`, `hermes-plugin-development`, `impeccable`, `incoming-pr-review`, `mcp-server-development`, `pipeline-intake`, `pipeline-worker`, `repo-graph`, `shadcn`, `systematic-debugging`, `test-driven-development`, `web-ui-screenshots`).
+
+`scripts/audit-profile-skills.sh` unions every board it finds and fails if this
+ever stops being true. It takes `HERMES_KANBAN_BOARDS_ROOT` (the honest input);
+`HERMES_KANBAN_DB` still names a single board for a caller that has one, and
+when both are set neither is discarded. A board it cannot read is **named on
+stderr**, never dropped in silence.
+
+This constraint changed the lists. The first pass denied `shadcn` and
+`web-ui-screenshots` for planner; `t_90df224d` on the smart-migrator board pins
+both, so they are now **enabled** for planner and its list is 37, not 39.
 
 No skill named in a pinned `skills=[...]` on a non-archived card is denied in
 any profile. Pinned across the live board: `pipeline-worker`, `pipeline-intake`,
@@ -90,19 +266,46 @@ janne's retired-skill history and remains at 4.3M / 53 entries.
 
 ## Reverting
 
-Per-profile pre-edit `config.yaml` copies were saved before the edit. To
-restore one profile, copy its saved file back over
-`~/.hermes/profiles/<name>/config.yaml`. The deny-lists in this file are the
-complete post-edit state, so the change is reconstructible from the repository
-alone even if the profile copies are gone.
+**The pre-edit state is a real, named file — but not the newest one.** Hermes's
+config writer snapshots on *every* save, so the newest file in a profile's
+`backups/config/` is byte-identical to the current post-edit config and copying
+it back is a **no-op**. The pre-edit state is the shared 33-entry list all four
+profiles started from; the anchors below are snapshots that still hold exactly
+that list, verified by entry count (not by position, which later saves shift):
+
+| profile | pre-edit snapshot (in `~/.hermes/profiles/<p>/backups/config/`) | entries |
+|---|---|---|
+| `planner` | `config.yaml.good.20260925-225313` | 33 |
+| `backend-worker` | `config.yaml.good.20260925-024541` | 33 |
+| `frontend-worker` | `config.yaml.good.20260925-024817` | 33 |
+| `qa-judge` | `config.yaml.good.20260925-024627` | 33 |
+
+```bash
+# verify before you rely on it: the snapshot must DIFFER from the current config
+cmp -s ~/.hermes/profiles/planner/backups/config/<name> \
+       ~/.hermes/profiles/planner/config.yaml \
+  && echo "STOP: that is the current config, not the pre-edit state"
+```
+
+This card's own pre-edit copies are also saved at
+`~/.hermes/profiles/backend-worker/backups/t_8cd7f94d/<profile>.config.yaml.pre-t_8cd7f94d`,
+one file per profile, taken before the second edit. That directory is under
+`backups/`, **not** `cache/scratch/` — an earlier copy placed in scratch was
+pruned before the review found it, which is why the revert path is now pinned to
+a path that survives.
+
 
 ## Re-checking
 
 ```bash
-bash scripts/sync-skills.sh --check     # repo skills vs installed copies
-bash scripts/audit-profile-skills.sh    # counts, stale entries, identical lists, pinned skills
+# The boards root is REQUIRED for the pinned check. Without it the audit
+# reports `pinned_check: "skipped"` and exits 0 -- green that means nothing.
+HERMES_KANBAN_BOARDS_ROOT=~/.hermes/kanban/boards \
+  bash scripts/audit-profile-skills.sh
 ```
 
-Both exit `0` on this host. The audit exits `1` on a finding (a pinned skill
-denied, or two profiles sharing a byte-identical deny-list) and `2` on a bad
-invocation, so "green" can never mean "found nothing to check".
+Exit `0` on this host. `1` on a finding (a pinned skill denied, or two profiles
+sharing a byte-identical deny-list), `2` on a bad invocation. The verdict names
+the boards it read in `pinned_boards`, so a one-board run is visibly not a
+whole-host one. `bash scripts/sync-skills.sh --check` is a separate gate: it
+compares this repo's own skills against the installed copies.
