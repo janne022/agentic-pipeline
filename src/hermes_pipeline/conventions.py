@@ -192,8 +192,12 @@ def _aspire_artifact(root: Path) -> str | None:
 def build_report(repo_root: Path, manifest: Manifest) -> ConventionsReport:
     root = Path(repo_root)
     conv = manifest.conventions
+    # Declaredness is PER KEY (qa-judge round-2 blocker): a partial block
+    # expresses an opinion on ONE key; the other keys show their D-V2
+    # default as `undeclared` — a default is a proposal, not a claim.
     declared_view = {
-        k: (v if conv.declared else "undeclared") for k, v in conv.to_dict().items()
+        k: (v if conv.is_declared(k) else "undeclared")
+        for k, v in conv.to_dict().items()
     }
     report = ConventionsReport(conventions=declared_view)
 
@@ -201,9 +205,9 @@ def build_report(repo_root: Path, manifest: Manifest) -> ConventionsReport:
     report.python_artifacts = _scan_python(root)
 
     # --- conflicts (D-V6): declared vs artifacts, reported, never fixed ----
-    # An UNDECLARED repo gets observed facts only (D-V9): no defaults-driven
+    # An UNDECLARED KEY gets observed facts only (D-V9): no defaults-driven
     # conflict, no warning — detection is never presented as a violation.
-    js_decl = conv.js_package_manager if conv.declared else None
+    js_decl = conv.js_package_manager if conv.is_declared("js_package_manager") else None
     if js_decl is not None and js_decl != "auto":
         foreign = sorted(a for a, m in report.js_artifacts.items() if m != js_decl)
         if foreign:
@@ -215,7 +219,7 @@ def build_report(repo_root: Path, manifest: Manifest) -> ConventionsReport:
                 Conflict("js_package_manager", "auto", sorted(report.js_artifacts))
             )
 
-    py_decl = conv.python_env if conv.declared else None
+    py_decl = conv.python_env if conv.is_declared("python_env") else None
     if py_decl is not None and py_decl != "auto":
         foreign = sorted(
             a for a, m in report.python_artifacts.items() if m != py_decl
@@ -230,11 +234,16 @@ def build_report(repo_root: Path, manifest: Manifest) -> ConventionsReport:
             )
 
     # --- services + aspire (D-V4/D-V5) -------------------------------------
-    # The aspire rule is declaration-driven (D-V4): a repo with no opinion
-    # gets facts, never a warning about a convention it never stated.
+    # The aspire rule is declaration-driven (D-V4): a KEY the repo has no
+    # opinion on gets facts, never a warning about a convention it never
+    # stated.
     report.services = _service_dirs(root)
     report.aspire_artifact = _aspire_artifact(root)
-    orch = conv.multi_project_orchestrator if conv.declared else None
+    orch = (
+        conv.multi_project_orchestrator
+        if conv.is_declared("multi_project_orchestrator")  # g0:allow:secrets t_ef540eb0
+        else None
+    )
     if orch == "aspire" and len(report.services) >= 2:
         if report.aspire_artifact is None:
             report.warnings.append(
