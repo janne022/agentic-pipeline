@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 _RULE_COMPLETION = "G-B2"
 _RULE_DEFAULT_BRANCH = "G-A"
 _RULE_DATABASE = "G-C"
+_RULE_WORKSPACE_ESCAPE = "G-B3"
+_RULE_EVIDENCE = "G-B4"
 _INTERNAL_ERROR = {
     "action": "block",
     "message": "pipeline-guard internal error (fail-closed)",
@@ -317,12 +319,109 @@ def _unquote(identifier: str) -> str:
     return identifier
 
 
+def _looks_like_path(token: str) -> bool:
+    """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
+    return token.startswith(("/", "./", "../", "~")) or "/" in token
+
+
+def _git_targets(command: str) -> list[tuple[str, str]]:
+    """Return ``(condition, target)`` for git invocations that name a filesystem target."""
+    targets: list[tuple[str, str]] = []
+    for match in re.finditer(r"\bgit\b", command, re.IGNORECASE):
+        tokens = _shell_tokens(command[match.end() :])
+        for index, token in enumerate(tokens[:-1]):
+            if token == "-C":
+                targets.append(("git -C", tokens[index + 1]))
+        push = next((i for i, token in enumerate(tokens) if token == "push"), None)
+        if push is None:
+            continue
+        for token in tokens[push + 1 :]:
+            if token.startswith("-"):
+                continue
+            if _looks_like_path(token):
+                targets.append(("git push destination", token))
+            break
+    targets.extend(_cd_targets(command))
+    return targets
+
+
+def _cd_targets(command: str) -> list[tuple[str, str]]:
+    """``cd <path> && git ...`` redirects the git target just as ``-C`` does."""
+    targets: list[tuple[str, str]] = []
+    for match in re.finditer(r"\bcd\b", command, re.IGNORECASE):
+        tail = command[match.end() :]
+        if not re.search(r"\bgit\b", tail):
+            continue
+        target = next(
+            (token for token in _shell_tokens(tail) if _looks_like_path(token)),
+            "",
+        )
+        if target:
+            targets.append(("git after cd", target))
+    return targets
+
+
+def _resolve_target(workspace: Path, target: str) -> Path:
+    path = Path(os.path.expanduser(target))
+    return path if path.is_absolute() else workspace / path
+
+
+def _check_workspace_escape(command: str) -> dict[str, str] | None:
+    """Refuse a git command aimed outside the worker's own workspace.
+
+    ``workspace_kind=dir`` legitimately points at a shared clone, so a work tree
+    at the workspace is not itself the violation: only a target that resolves out
+    of the workspace is.
+    """
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip()  # g0:allow:secrets t_f213080e
+    if not workspace or not re.search(r"\bgit\b", command, re.IGNORECASE):
+        return None
+    root = Path(workspace)
+    if not (root / ".git").exists():
+        # Not a clone: there is no repository to escape from (the scratch case).
+        return None
+    inside = root.resolve()
+    for condition, target in _git_targets(command):
+        resolved = _resolve_target(inside, target).resolve()
+        if not resolved.is_relative_to(inside):
+            return _block(
+                _RULE_WORKSPACE_ESCAPE,
+                f"refused {condition} {target!r}: it resolves to {resolved}, outside the "
+                f"worker workspace {inside}. Run git against the workspace clone, or ask the "
+                "planner for a card whose workspace is that directory.",
+            )
+    # ponytail: --git-dir/--work-tree/GIT_DIR env overrides and a work tree reached
+    # through a symlinked parent are not resolved; parse those flags if an escape
+    # through them is ever observed.
+    return None
+
+
+def _check_stated_evidence(args: Mapping[str, Any]) -> dict[str, str] | None:
+    """Refuse a ``done`` that states nothing, on the local-only / no-contract path.
+
+    Evidence-shaped, not truth-verifying: the guard is stdlib-only and offline, so
+    it can only require that the worker *state* something for a reviewer to check.
+    """
+    summary = args.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        return None
+    # ponytail: a non-empty summary of any length proves nothing about the work;
+    # score it (length, changed files, evidence keys) when a repeatable quality
+    # floor is worth the false positives.
+    return _block(
+        _RULE_EVIDENCE,
+        "refused a completion with no stated evidence: summary is empty or whitespace-only "
+        "on a local-only/no-contract card. State what changed and how it was verified; "
+        "independent verification is the reviewer's job.",
+    )
+
+
 def _check_completion(args: Mapping[str, Any]) -> dict[str, str] | None:
     if not os.environ.get("HERMES_KANBAN_TASK", "").strip():
         return None
     contract = _manifest_contract()
     if not contract or contract == "local-only":
-        return None
+        return _check_stated_evidence(args)
     repo_contract = _PR_URL_RE.fullmatch(contract)
     if repo_contract:
         contract = repo_contract.group(1)
@@ -430,7 +529,11 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                     _RULE_DEFAULT_BRANCH,
                     "refused a terminal call without a readable command string.",
                 )
-            return _check_default_branch_push(command) or _check_database(command)
+            return (
+                _check_default_branch_push(command)
+                or _check_workspace_escape(command)
+                or _check_database(command)
+            )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
         return None

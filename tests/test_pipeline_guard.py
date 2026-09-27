@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -232,6 +233,126 @@ class TestCompletionEvidence:
         ) is None
 
 
+class TestWorkspaceEscape:
+    """G-B3: a git command whose target resolves outside the worker's workspace."""
+
+    @pytest.fixture
+    def workspace_repos(self, guard, monkeypatch, tmp_path):
+        """Workspace is a live clone (the ``dir``-kind case); ``outside`` is a sibling."""
+        inside = tmp_path / "workspace"
+        outside = tmp_path / "elsewhere"
+        for path in (inside, outside):
+            path.mkdir()
+            subprocess.run(["git", "init", "-q", str(path)], check=True)
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(inside))  # g0:allow:secrets t_f213080e
+        return inside, outside
+
+    def test_blocks_git_c_escaping_the_workspace(self, guard, workspace_repos):
+        inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": f"git -C {outside} status"}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+        assert str(inside) in result["message"]
+        assert str(outside) in result["message"]
+
+    def test_blocks_push_to_a_remote_outside_the_workspace(self, guard, workspace_repos):
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": f"git push {outside} HEAD:refs/heads/feat/x"},
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+        assert str(outside) in result["message"]
+
+    def test_blocks_relative_git_c_escaping_the_workspace(self, guard, workspace_repos):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "git -C ../elsewhere status"}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    def test_allows_command_targeting_the_workspace_clone(self, guard, workspace_repos):
+        inside, _outside = workspace_repos
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": f"git -C {inside} push origin HEAD:refs/heads/feat/x"},
+        ) is None
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": "git push origin HEAD:refs/heads/feat/x"},
+        ) is None
+
+    def test_allows_escaping_target_outside_any_work_tree(self, guard, tmp_path):
+        """The common scratch case: the workspace is not a clone, so there is nothing to escape."""
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": f"git -C {plain} init"}
+        ) is None
+
+    def test_blocks_cd_escaping_the_workspace(self, guard, workspace_repos):
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": f"cd {outside} && git status"}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    def test_does_not_block_non_git_commands(self, guard, workspace_repos):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "ls -la ../elsewhere"}
+        ) is None
+
+
+class TestCompletionEvidenceShape:
+    """G-B4: a ``done`` must state evidence even on the local-only path."""
+
+    @pytest.fixture
+    def local_only_task(self, guard, monkeypatch, tmp_path):
+        manifest = tmp_path / ".hermes" / "pipeline.yaml"
+        manifest.parent.mkdir()
+        manifest.write_text("version: 1\nci:\n  contract: local-only\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
+        return guard
+
+    @pytest.mark.parametrize("summary", ["", "   ", "\n\t "])
+    def test_blocks_evidence_free_completion(self, local_only_task, summary):
+        result = local_only_task._on_pre_tool_call(
+            tool_name="kanban_complete", args={"summary": summary, "metadata": {}}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B4]")
+        assert "summary" in result["message"]
+
+    def test_blocks_evidence_free_completion_without_a_manifest(self, guard, monkeypatch):
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
+        result = guard._on_pre_tool_call(
+            tool_name="kanban_complete", args={"metadata": {}}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B4]")
+
+    def test_allows_stated_summary_on_local_only(self, local_only_task):
+        assert local_only_task._on_pre_tool_call(
+            tool_name="kanban_complete", args={"summary": "did the thing", "metadata": {}}
+        ) is None
+
+    def test_contract_path_keeps_g_b2_not_a_g_b4_message(self, guard, monkeypatch, tmp_path):
+        """G-B2 owns the contract path; G-B4 must not shadow its message with a confusing one."""
+        manifest = tmp_path / ".hermes" / "pipeline.yaml"
+        manifest.parent.mkdir()
+        manifest.write_text("version: 1\nci:\n  contract: janne022/hermes-pipeline\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
+        result = guard._on_pre_tool_call(
+            tool_name="kanban_complete", args={"summary": "", "metadata": {}}
+        )
+        assert "G-B2" in result["message"]
+        assert "G-B4" not in result["message"]
+
+
 class TestDestructiveDatabaseGuard:
     def test_blocks_production_database(self, guard):
         result = guard._on_pre_tool_call(
@@ -299,6 +420,39 @@ class TestKillSwitchAndFailClosed:
     def test_kill_switch_allows_every_rule(self, guard, monkeypatch, tool_name, args):
         monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
         assert guard._on_pre_tool_call(tool_name=tool_name, args=args) is None
+
+    @pytest.mark.parametrize(
+        "rule",
+        ["_check_workspace_escape", "_check_stated_evidence"],
+    )
+    def test_kill_switch_allows_new_rules(self, guard, monkeypatch, rule, tmp_path):
+        inside = tmp_path / "workspace"
+        inside.mkdir()
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(inside))  # g0:allow:secrets t_f213080e
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
+        if rule == "_check_workspace_escape":
+            (inside / ".git").mkdir()
+            tool, args = "terminal", {"command": "git -C ../elsewhere status"}
+        else:
+            tool, args = "kanban_complete", {"summary": "", "metadata": {}}
+        monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")  # g0:allow:secrets t_f213080e
+        assert guard._on_pre_tool_call(tool_name=tool, args=args) is None
+
+    @pytest.mark.parametrize("rule", ["_check_workspace_escape", "_check_stated_evidence"])
+    def test_new_rules_fail_closed_on_an_internal_error(self, guard, monkeypatch, rule, tmp_path):
+        (tmp_path / ".git").mkdir()
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))  # g0:allow:secrets t_f213080e
+
+        def explode(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(guard, rule, explode)
+        tool = "terminal" if rule == "_check_workspace_escape" else "kanban_complete"
+        assert guard._on_pre_tool_call(tool_name=tool, args={"command": "git status"}) == {
+            "action": "block",
+            "message": "pipeline-guard internal error (fail-closed)",
+        }
 
     def test_rule_exception_returns_legible_fail_closed_block(self, guard, monkeypatch):
         def explode(_command):
