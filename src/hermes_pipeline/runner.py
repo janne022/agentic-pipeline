@@ -551,6 +551,11 @@ def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] 
     return None
 
 
+def _cell(value: Any) -> str:
+    """One markdown table cell: a pipe in the value is escaped, not literal."""
+    return "`" + str(value).replace("|", r"\|") + "`"
+
+
 def format_run_summary(
     gates: list[dict[str, Any]], diff_receipt: dict[str, Any] | None
 ) -> str:
@@ -582,11 +587,13 @@ def format_run_summary(
     lines += ["| gate | status | detail |", "| --- | --- | --- |"]
     for gate in gates:
         detail = gate["violations"] or gate.get("notes") or gate.get("warnings") or []
-        # One row per line of detail: a table cell cannot hold a newline, and
-        # a silently truncated cell is a violation that reads as prose.
-        cells = [f"| `{gate['name']}` | **{gate['status']}** | {d} |"
-                 for d in ([f"`{x}`" for x in detail] or ["—"])]
-        lines += cells
+        # Markdown splits a table row on `|`, and a violation embeds a
+        # rendered excerpt of the offending line — so code under review
+        # containing a pipe would silently add a column and the row would no
+        # longer line up with its header. Backticks do not protect a pipe.
+        rows = [f"| `{gate['name']}` | **{gate['status']}** | {_cell(d)} |"
+                for d in detail]
+        lines += rows or [f"| `{gate['name']}` | **{gate['status']}** | — |"]
     return "\n".join(lines) + "\n"
 
 
