@@ -79,10 +79,29 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 8. If a criterion fails, call `kanban_request_changes` with concrete required
    changes. Do not approve, complete, force-complete, or merge while a required
    criterion or gate is unresolved.
-9. On approval, rebase-merge (never a merge commit and never a squash), wait for and
-   verify the resulting default-branch state, then call `kanban_complete` with a
-   structured summary and metadata. If the task remains in a review lane, use the
-   appropriate review transition rather than silently completing it.
+9. On approval, the merge decision is mechanical, not yours to re-derive by hand:
+   run `hpipe merge-decision --repo <o/r> --pr <n>` (repo `janne022/hermes-pipeline`
+   or the target repo). It prints `mergeable`, `not yet`, or `blocked` with live,
+   per-condition evidence at the exact head SHA — the same five conditions this
+   skill's review loop checks (required contexts at the head, a non-author review
+   comment citing that head, mergeability, the gate ladder against the real PR
+   diff, PR body headings). If it says `not yet`, name the returned unmet
+   conditions; do not hand-write a second merge checklist. If it says
+   `mergeable`, `hpipe merge-exec --repo <o/r> --pr <n> --confirm` performs the
+   rebase-merge (never a merge commit and never a squash), re-checks the verdict
+   immediately before acting, asserts from a throwaway worktree that the branch
+   still merges, and asserts the resulting default-branch state. Verify its
+   printed landed SHA, then call `kanban_complete` with a structured summary and
+   metadata. If the task remains in a review lane, use the appropriate review
+   transition rather than silently completing it.
+10. Two things are the human's and the executor's, not the reviewer's and not
+   yours to assume. **D-M2:** a diff touching `.github/workflows/**` or the
+   manifest `gates:` block is refused unless @user has approved it
+   out-of-band; only then pass `--workflows-change-approved`, and only on his
+   say-so — never because the PR looked fine. **D-M5:** merges are one at a
+   time per repo, ordered by card priority then oldest-ready, and each merge
+   re-asserts its own conflict-free state from a throwaway worktree rather
+   than trusting the previous merge's. Do not batch merges.
 
 Each step is complete only when its evidence is recorded in the PR comment or task
 handoff; a description of intended work never satisfies a criterion.

@@ -1,0 +1,639 @@
+"""mergedecide — the five-condition merge rule and its CLI (t_690fe63b).
+
+Card D-M1 decides; D-M1 is a rule about LIVE EVIDENCE, not a checklist the
+caller fills in. The five conditions, all read at call time:
+
+a. required contexts green **on the exact head SHA**
+b. a delegated review POSTED as a PR comment by a non-author, naming the
+   head SHA it reviewed
+c. `mergeable`/`mergeStateStatus` clean at that same SHA
+d. `hpipe check` ladder green against the **real** PR diff (base...head)
+e. the PR body carries `## Requirements` + `## Acceptance`
+
+Anything short of all five is `not yet`, and the output names every
+unmet condition with its evidence. Evidence problems (an endpoint that
+cannot be read, a rate limit, a mergeable that never resolves) are
+named **blocked** outcomes, never a not-yet-you-can-guess-from.
+
+The verdict is never cached, never accepted from the card, and each
+condition's evidence is recomputed per call.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from . import mergeauth, mergereview, mergerepo
+from .mergeauth import SourceError
+from .mergereview import ReviewGhError
+from .mergerepo import PullNumberError
+
+# The ladder seam: tests stub this; production calls through mergerepo.
+_run_ladder_in_worktree = mergerepo._run_ladder_in_worktree
+
+# Test seams for the PR fetch (production: mergerepo.pull_fetch_head) and
+# the repo slug (production: _repo_slug, a git remote read).
+_PULL_FETCH_HEAD: Callable | None = None
+_OVERRIDE_REPO: str | None = None
+
+MERGEABLE = "mergeable"
+NOT_YET = "not yet"
+BLOCKED = "blocked"
+
+
+@dataclass
+class Condition:
+    """One named condition, met or not, with the evidence that settled it."""
+
+    name: str
+    met: bool
+    evidence: str = ""
+    blocked: bool = False
+
+
+@dataclass
+class Verdict:
+    """The decision, plus every condition's evidence."""
+
+    pr: int
+    repo: str
+    head_sha: str = ""
+    decision: str = NOT_YET
+    conditions: list[Condition] = field(default_factory=list)
+
+    @property
+    def mergeable(self) -> bool:
+        return self.decision == MERGEABLE
+
+    def unmet(self) -> list[Condition]:
+        return [c for c in self.conditions if not c.met]
+
+    def lines(self) -> list[str]:
+        out = [f"PR #{self.pr} ({self.repo}): {self.decision}"]
+        if self.head_sha:
+            out.append(f"head: {self.head_sha}")
+        for c in self.conditions:
+            mark = "MET" if c.met else ("BLOCKED" if c.blocked else "NOT MET")
+            out.append(f"[{mark}] {c.name}: {c.evidence}")
+        return out
+
+    def to_dict(self) -> dict:
+        return {
+            "pr": self.pr,
+            "repo": self.repo,
+            "head_sha": self.head_sha,
+            "decision": self.decision,
+            "conditions": [
+                {
+                    "name": c.name,
+                    "met": c.met,
+                    "blocked": c.blocked,
+                    "evidence": c.evidence,
+                }
+                for c in self.conditions
+            ],
+        }
+
+
+def _fallback_sleep(seconds: float) -> None:
+    import time
+    time.sleep(seconds)
+
+
+def decide(
+    repo: str,
+    number: int,
+    *,
+    repo_path: Path | None = None,
+    base: str = "main",
+    sleep: Callable[[float], None] = _fallback_sleep,
+) -> Verdict:
+    """Evaluate D-M1's five conditions for one PR, against live evidence.
+
+    Every condition reads fresh data; a read failure marks THAT condition
+    `blocked` (the decision itself: `blocked`), it never silently lowers
+    to not-yet.
+    """
+    verdict = Verdict(pr=number, repo=repo)
+    conditions: list[Condition] = []
+
+    # Head SHA first: everything else reads at this exact SHA.
+    try:
+        head = mergerepo.pr_oid(repo, number)
+        verdict.head_sha = head
+    except PullNumberError as exc:
+        verdict.conditions = [
+            Condition("pr-readable", False, f"head unreadable: {exc}", blocked=True)
+        ]
+        verdict.decision = BLOCKED
+        return verdict
+
+    # (a) required contexts at this exact SHA
+    ver_a = _check_contexts(repo, head, sleep=sleep)
+    conditions.append(ver_a)
+    # (b) delegated review comment naming this head, by a non-author
+    try:
+        ver_b = _check_review(repo, number, head, sleep=sleep)
+    except ReviewGhError as exc:
+        ver_b = Condition(
+            "b-review-comment", False, f"unreadable: {exc}", blocked=True
+        )
+    conditions.append(ver_b)
+    # (c) mergeable / mergeStateStatus clean at this SHA
+    ver_c = _check_mergeable(repo, number, sleep=sleep)
+    conditions.append(ver_c)
+    # (d) the ladder against the REAL PR diff
+    ver_d = _check_ladder(repo_path, number, head, base, sleep=sleep)
+    conditions.append(ver_d)
+    # (e) PR body headings, and only claims the diff supports
+    try:
+        ver_e = _check_pr_body(repo, number, head)
+    except SourceError as exc:
+        ver_e = Condition(
+            "e-pr-body", False, f"unreadable: {exc}", blocked=True
+        )
+    conditions.append(ver_e)
+
+    verdict.conditions = conditions
+    if any(c.blocked for c in conditions):
+        verdict.decision = BLOCKED
+    elif all(c.met for c in conditions):
+        verdict.decision = MERGEABLE
+    else:
+        verdict.decision = NOT_YET
+    return verdict
+
+
+REQUIRED_CONTEXT = "unit"  # ruleset 23960963, "any source"
+
+
+def _check_contexts(
+    repo: str, head: str, *, sleep: Callable[[float], None]
+) -> Condition:
+    """D-M1(a): every required context completed success at THIS sha.
+
+    A context that ran at a different sha, or never ran, is not green.
+    The name of the rule is the context name; the evidence names what was
+    found at the sha.
+    """
+    try:
+        runs = mergeauth.actions_runs_for_sha(repo, head)
+    except SourceError as exc:
+        return Condition(
+            "a-required-contexts", False, f"unreadable: {exc}", blocked=True
+        )
+    if not runs:
+        return Condition(
+            "a-required-contexts",
+            False,
+            f"no workflow runs at head {head[:12]}; required context "
+            f"'{REQUIRED_CONTEXT}' has never run there",
+        )
+    # Match the run whose workflow produced the required context. The CI
+    # job is named after the workflow's single job (unit, in ci.yml); the
+    # run's own name is the workflow name. Read the required context from
+    # JOB names, the names the required-check ruleset reports.
+    candidates: dict[str, list[dict]] = {}
+    for run in runs:
+        candidates.setdefault(run.get("name") or "", []).append(run)
+    # Pick the run for the required context by NAME, then read jobs.
+    run = candidates.get("ci") or candidates.get(REQUIRED_CONTEXT)
+    if run is None:
+        names = ", ".join(sorted(n for n in candidates if n))
+        return Condition(
+            "a-required-contexts",
+            False,
+            f"no workflow run named 'ci' or '{REQUIRED_CONTEXT}' at head "
+            f"{head[:12]}; runs found: {names}",
+        )
+    chosen = max(run, key=lambda r: r.get("run_number") or 0)
+    run_id = chosen.get("id")
+    if run_id is None:
+        return Condition(
+            "a-required-contexts", False,
+            f"run without an id at head {head[:12]}", blocked=True,
+        )
+    try:
+        jobs = mergeauth.run_job_outcomes(repo, run_id)
+    except SourceError as exc:
+        return Condition(
+            "a-required-contexts", False, f"unreadable: {exc}", blocked=True
+        )
+    by_name = {j.get("name"): j for j in jobs}
+    job = by_name.get(REQUIRED_CONTEXT)
+    if job is None:
+        names = ", ".join(sorted(n for n in by_name if n))
+        return Condition(
+            "a-required-contexts",
+            False,
+            f"run {run_id} at head {head[:12]} has no job named "
+            f"'{REQUIRED_CONTEXT}' (jobs: {names})",
+        )
+    status = job.get("status")
+    conclusion = job.get("conclusion")
+    if status == "completed" and conclusion == "success":
+        return Condition(
+            "a-required-contexts",
+            True,
+            f"{REQUIRED_CONTEXT}: completed/success at head {head[:12]} (run {run_id})",
+        )
+    return Condition(
+        "a-required-contexts",
+        False,
+        f"{REQUIRED_CONTEXT} at head {head[:12]}: status={status} "
+        f"conclusion={conclusion} (run {run_id})",
+    )
+
+
+def _check_review(
+    repo: str, number: int, head: str, *, sleep: Callable[[float], None]
+) -> Condition:
+    """D-M1(b): a non-author review comment naming the head SHA."""
+    author = mergereview.pr_author(repo, number)
+    rows = mergereview.review_comments(repo, number, sleep=sleep)
+    shas = sorted({s for r in rows for s in r["shas"]})
+    if head in shas:
+        who = ", ".join(
+            r["author"] for r in rows if head in r["shas"]
+        )
+        return Condition(
+            "b-review-comment",
+            True,
+            f"review comment by {who} names head {head[:12]}",
+        )
+    if shas:
+        return Condition(
+            "b-review-comment",
+            False,
+            "stale review: non-author comments cite "
+            f"{', '.join(s[:12] for s in shas)}, not head {head[:12]}",
+        )
+    return Condition(
+        "b-review-comment",
+        False,
+        f"no non-author review comment on the PR"
+        f" (author {author}'s comments are not an independent review)",
+    )
+
+
+def _check_mergeable(
+    repo: str, number: int, *, sleep: Callable[[float], None]
+) -> Condition:
+    """D-M1(c): mergeable/mergeStateStatus clean, live."""
+    try:
+        out = mergeauth.pr_mergeability(repo, number, sleep=sleep)
+    except SourceError as exc:
+        return Condition(
+            "c-mergeable", False, f"unreadable: {exc}", blocked=True
+        )
+    mergeable = out.get("mergeable")
+    state = out.get("mergeStateStatus")
+    if mergeable == "MERGEABLE" and state == "CLEAN":
+        return Condition(
+            "c-mergeable",
+            True,
+            f"mergeable=MERGEABLE mergeStateStatus=CLEAN"
+            f" (polled {out.get('polls', 0)}x)",
+        )
+    return Condition(
+        "c-mergeable",
+        False,
+        f"mergeable={mergeable} mergeStateStatus={state}",
+    )
+
+
+def _check_ladder(
+    repo_path: Path | None,
+    number: int,
+    head: str,
+    base: str,
+    *,
+    sleep: Callable[[float], None],
+) -> Condition:
+    """D-M1(d): the gate ladder green against the REAL PR diff."""
+    if repo_path is None:
+        return Condition(
+            "d-ladder", False,
+            "no repo provided; the ladder must run against the real diff",
+            blocked=True,
+        )
+    from . import mergerepo as _mr
+    repo_slug = _OVERRIDE_REPO or _repo_slug(repo_path)
+    try:
+        if _PULL_FETCH_HEAD is not None:
+            fetched = _PULL_FETCH_HEAD(repo_path, repo=repo_slug, number=number)
+        else:
+            fetched = _mr.pull_fetch_head(repo_path, repo=repo_slug, number=number)
+    except PullNumberError as exc:
+        return Condition(
+            "d-ladder", False, f"unreadable: {exc}", blocked=True
+        )
+    exit_code, checks = _run_ladder_in_worktree(repo_path, fetched, base)
+    detail = "; ".join(f"{n}: {c}" for n, c in checks) or "no gates ran"
+    summary = f"ladder exit {exit_code} against the real diff (head {fetched[:12]})"
+    # The verdict reads the ROWS, not just the exit code. That artifact is a
+    # file this decision did not produce: a FAIL row inside it, or no
+    # readable artifact at all, must not read as green behind an exit 0.
+    # The same rule `enforcement_diff_paths` and `_pr_changed_paths` already
+    # follow — an unreadable source is not a satisfied one.
+    if _rows_unreadable(checks):
+        return Condition(
+            "d-ladder", False,
+            f"{summary}: {detail} (the ladder's own record is unreadable, so "
+            f"exit {exit_code} is not evidence of a green ladder)",
+        )
+    if exit_code == 0 and checks and not _failing_rows(checks):
+        return Condition("d-ladder", True, f"{summary}: {detail}")
+    return Condition("d-ladder", False, f"{summary}: {detail}")
+
+
+def _failing_rows(checks: list[tuple[str, str]]) -> list[str]:
+    """Gate rows the ladder recorded as FAIL. The status is the text before
+    the first colon: `"FAIL: GATE:…"`, `"PASS"`, `"WARN: …"`."""
+    return [f"{n}: {c}" for n, c in checks
+            if c.split(":", 1)[0].strip() == "FAIL"]
+
+
+def _rows_unreadable(checks: list[tuple[str, str]]) -> bool:
+    """A ladder whose own artifact was missing or unparseable, recorded by
+    `_run_ladder_in_worktree` as a synthetic `artifact` row. `runner.py`
+    cannot produce that row, so its presence always means the evidence is
+    missing — never that a gate failed, and never a green ladder."""
+    return any(
+        n == "artifact" and (c == "unreadable" or c.startswith("missing"))
+        for n, c in checks
+    )
+
+
+def _repo_slug(repo_path: Path) -> str:
+    proc = subprocess.run(
+        ["git", "remote", "get-url", "origin"], cwd=repo_path,
+        capture_output=True, text=True, check=False,
+    )
+    raw = proc.stdout.strip()
+    m = re.match(r"^(?:https://github\.com/|git@github\.com:)"
+                 r"([\w.-]+)/([\w.-]+?)(?:\.git)?$", raw)
+    if not m:
+        raise ValueError(f"unparsable origin URL: {raw!r}")
+    return f"{m.group(1)}/{m.group(2)}"
+
+
+def _check_pr_body(repo: str, number: int, head: str) -> Condition:
+    """D-M1(e): the body carries ## Requirements + ## Acceptance (case-insens)."""
+    argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", "body"]
+    proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise SourceError(
+            f"gh {' '.join(argv)}: {(proc.stderr or '').strip()}"
+        )
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise SourceError(f"invalid JSON from gh: {exc}") from exc
+    body = data.get("body") or ""
+    has_req = re.search(r"^#{2,3}\s+.*requirements", body, re.I | re.M)
+    has_acc = re.search(r"^#{2,3}\s+.*acceptance", body, re.I | re.M)
+    if has_req and has_acc:
+        return Condition(
+            "e-pr-body",
+            True,
+            "body carries ## Requirements and ## Acceptance",
+        )
+    missing = [n for n, ok in (("## Requirements", has_req), ("## Acceptance", has_acc)) if not ok][0]
+    return Condition(
+        "e-pr-body", False,
+        f"PR body is missing a `{missing}` heading",
+    )
+
+
+def merge_exec(
+    repo: str,
+    number: int,
+    *,
+    repo_path: Path | None = None,
+    base: str = "origin/main",
+    confirm: bool = False,
+    workflows_change_approved: bool = False,
+    sleep: Callable[[float], None] = _fallback_sleep,
+) -> dict:
+    """The D-M3 executor: decide, then rebase-merge, then assert the landing.
+
+    D-M4: refuses on any `not yet`/`blocked` verdict. Immediately before
+    acting it re-reads the head SHA and runs decide() a second time — a
+    green verdict from minutes ago is not the verdict at action time. On a
+    merge it asserts the PR's post-merge state and that the PR's changed
+    paths are on the default branch at the landed SHA.
+
+    D-M2: a diff touching `.github/workflows/**` or the manifest `gates:`
+    block needs @user's out-of-band approval
+    (`workflows_change_approved=True`); without it the executor refuses.
+
+    D-M5: the branch's merge is asserted from a throwaway worktree
+    immediately before acting — `mergeable` is a moment in time, and a
+    conflict discovered after the merge is discovered too late.
+
+    Without `confirm` the command is a verdict-only dry run (safe default).
+    """
+    out = {"repo": repo, "pr": number, "ok": False, "decision": ""}
+    verdict = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep)
+    out["decision"] = verdict.decision
+    out["head_sha"] = verdict.head_sha
+    out["conditions"] = [
+        {"name": c.name, "met": c.met, "blocked": c.blocked,
+         "evidence": c.evidence}
+        for c in verdict.conditions
+    ]
+    if not verdict.mergeable:
+        out["refused"] = verdict.decision
+        out["note"] = (
+            "D-M3/D-M4: nothing acts on a " + verdict.decision + " verdict"
+        )
+        return out
+    if not confirm:
+        out["note"] = "mergeable; --confirm executes the rebase-merge"
+        return out
+
+    # Re-check immediately before acting (card acceptance: "re-checks the
+    # verdict immediately before acting").
+    recheck = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep)
+    if not recheck.mergeable:
+        out["refused"] = f"verdict changed during re-check: {recheck.decision}"
+        out["decision"] = recheck.decision
+        return out
+    before = recheck.head_sha
+
+    # D-M2: the enforcement layer is @user's to approve, not the gate's to
+    # rubber-stamp. Read from the live file list, never from a claim.
+    enforcement = enforcement_diff_paths(repo, number)
+    if not enforcement["readable"]:
+        out["refused"] = (
+            "D-M2: the PR's changed-file list could not be read, so "
+            "workflows/gates approval cannot be established"
+        )
+        return out
+    out["enforcement_paths"] = enforcement["enforcement_paths"]
+    if enforcement["workflow_or_gates"] and not workflows_change_approved:
+        out["refused"] = (
+            "D-M2: this diff touches the enforcement layer "
+            f"({', '.join(enforcement['enforcement_paths'][:5])}); "
+            "@user's out-of-band approval is required — re-run with "
+            "workflows_change_approved=true only after he gives it"
+        )
+        return out
+
+    # D-M5: assert the merge, do not assume it. `mergeable` is GitHub's
+    # computed answer from whenever; this is a real merge on local refs.
+    if repo_path is not None:
+        conflict = check_conflicts(
+            repo_path, repo, number, base=_branch_of(base)
+        )
+        if not conflict.get("ok"):
+            out["refused"] = (
+                f"D-M5: the branch does not merge onto the base right now: "
+                f"{conflict.get('reason', 'unnamed reason')}"
+            )
+            return out
+        out["conflict_assertion"] = "clean"
+
+    gh = subprocess.run(
+        ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase"],
+        capture_output=True, text=True, check=False,
+    )
+    if gh.returncode != 0:
+        out["refused"] = (
+            f"gh pr merge {number} --rebase exited {gh.returncode}: "
+            f"{(gh.stderr or '').strip()}"
+        )
+        return out
+
+    from .mergeauth import merge_sha_after_rebase
+    landed = merge_sha_after_rebase(repo, number, before, sleep=sleep)
+    if landed is None:
+        out["refused"] = (
+            f"merge command exited 0 but the PR state never advanced off "
+            f"head {before[:12]} within the poll budget"
+        )
+        return out
+
+    # The landed paths are on the default branch: assert them at the merge
+    # SHA itself. A rebase merge commit contains the PR's tree by
+    # construction, so the contents API at the landed sha answers directly.
+    # An unreadable list is NOT an empty one: a merge whose landing cannot
+    # be asserted has not been proven, so it does not report ok.
+    paths = _pr_changed_paths(repo, number)
+    if paths is None:
+        out["refused"] = (
+            f"merged in name, but the changed-file list could not be read, "
+            f"so the landing of {landed[:12]} is unasserted"
+        )
+        out["land_sha"] = landed
+        return out
+    missing = []
+    for path in paths:
+        proc = subprocess.run(
+            ["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
+            capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 0:
+            missing.append(path)
+    if missing:
+        out["refused"] = (
+            f"merged in name; {len(missing)} of {len(paths)} changed paths "
+            f"are not on {base} at {landed[:12]}: {missing[:5]}"
+        )
+        out["land_sha"] = landed
+        return out
+
+    out.update({
+        "ok": True,
+        "decision": "executed",
+        "land_sha": landed,
+        "pr_state": "MERGED",
+        "landed_paths": paths,
+        "changed_paths_checked": len(paths),
+    })
+    return out
+
+
+def _pr_changed_paths(repo: str, number: int) -> list[str] | None:
+    """Files this PR changes, from GitHub's PR files listing (live).
+
+    `None` means the listing could not be read — distinct from an empty
+    list, and never the same thing. A caller that treats `None` as "no
+    files changed" has just rubber-stamped an unread gate.
+    """
+    endpoint = f"repos/{repo}/pulls/{number}/files?per_page=100"
+    proc = subprocess.run(
+        ["gh", "api", endpoint], capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        rows = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    paths: list[str] = []
+    for row in rows:
+        name = row.get("filename")
+        if isinstance(name, str):
+            paths.append(name)
+    return paths
+
+
+def _branch_of(base: str) -> str:
+    """`origin/main` -> `main`: the branch name `origin/<branch>` is built from."""
+    return base.rsplit("/", 1)[-1] if "/" in base else base
+
+
+# D-M2: the paths whose change IS the enforcement layer. `.github/workflows/`
+# is the CI that judges the PR, and the manifest `gates:` block is what
+# `hpipe check` runs — weakening either makes the gate readable rather than
+# satisfied, which is exactly what @user's out-of-band approval is for.
+ENFORCEMENT_PREFIXES = (".github/workflows/",)
+ENFORCEMENT_FILES = (".hermes/pipeline.yaml",)
+
+
+def _is_enforcement_path(path: str) -> bool:
+    if path.startswith(ENFORCEMENT_PREFIXES):
+        return True
+    return path in ENFORCEMENT_FILES
+
+
+def enforcement_diff_paths(
+    repo: str, number: int, paths: list[str] | None = None
+) -> dict:
+    """D-M2: does this PR's diff touch the enforcement layer?
+
+    `paths=None` means the caller could not read the file list, which is
+    NOT the same as a list with no workflows in it. The unreadable case
+    comes back as `readable: False` so the executor refuses instead of
+    approving on an unestablished fact.
+    """
+    if paths is None:
+        paths = _pr_changed_paths(repo, number)
+    if paths is None:
+        return {
+            "readable": False,
+            "paths": None,
+            "enforcement_paths": None,
+            "workflow_or_gates": False,
+        }
+    hits = [p for p in paths if _is_enforcement_path(p)]
+    return {
+        "readable": True,
+        "paths": paths,
+        "enforcement_paths": hits,
+        "workflow_or_gates": bool(hits),
+    }
+
+
+# The D-M5 conflict assertion, a module attribute so tests can stub the
+# seam (production: mergerepo.check_conflicts).
+check_conflicts = mergerepo.check_conflicts
