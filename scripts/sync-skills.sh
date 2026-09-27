@@ -9,6 +9,7 @@
 # Usage:
 #   bash scripts/sync-skills.sh                    # install
 #   bash scripts/sync-skills.sh --check            # verify only, install nothing
+#   bash scripts/sync-skills.sh --check --ref <r>  # verify against a named ref
 #
 # Environment:
 #   HERMES_PROFILE_ROOT   directory holding the worker profile directories
@@ -18,6 +19,14 @@
 # Safe to run while a worker is mid-task: it replaces each destination skill
 # directory in one step, from the repo, and touches no profile it was not told
 # to install to.
+#
+# --check resolves a ref (--ref, else HEAD) and verifies the install against
+# THAT ref's tree, not the working tree. A working-tree comparison can go green
+# on a stale checkout and certify an install that differs from the commit the
+# pipeline ships from -- measured on 2026-09-27, `main` one merge behind
+# origin/main reported all 19 destinations `ok` while three `gatekeeper` copies
+# were byte-identical to the older commit. The resolved ref is printed, so a
+# green run is always bound to the tree it actually certified.
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,12 +34,19 @@ MANIFEST="$REPO_ROOT/.hermes/skills-to-profiles.tsv"
 SKILLS_DIR="$REPO_ROOT/skills"
 
 CHECK_ONLY=0
-for arg in "$@"; do
-  case "$arg" in
+CHECK_REF=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --check) CHECK_ONLY=1 ;;
+    --ref)
+      shift
+      [ "$#" -gt 0 ] || { echo "sync-skills: --ref needs a value" >&2; exit 2; }
+      CHECK_REF="$1"
+      ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
-    *) echo "sync-skills: unknown argument: $arg" >&2; exit 2 ;;
+    *) echo "sync-skills: unknown argument: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 # --- locate the profiles root ----------------------------------------------
@@ -54,6 +70,68 @@ fi
 if [ ! -d "$SKILLS_DIR" ]; then
   echo "sync-skills: skills directory not found: $SKILLS_DIR" >&2
   exit 2
+fi
+
+# --- resolve the ref that --check certifies --------------------------------
+# Only --check needs a tree to compare against; an install always reads the
+# working tree, because that is the bytes it is about to write.
+#
+# A check that compares the working tree can be green on a stale checkout: the
+# install then matches commit A while the ref the pipeline ships from holds
+# commit B, and every destination reports `ok`. So --check extracts the named
+# ref's own tree (--ref, else HEAD) into a temp dir and compares the install
+# against THAT. An unresolvable ref or a non-git directory is exit 2 -- a
+# configuration error, never a pass by absence.
+CHECK_TREE=""
+CHECK_LABEL=""
+cleanup_check_tree() {
+  [ -n "$CHECK_TREE" ] && rm -rf -- "$CHECK_TREE"
+  return 0
+}
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  if ! git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "sync-skills: $REPO_ROOT is not a git checkout; cannot resolve a ref to" >&2
+    echo "              verify against (pass --ref with a pre-extracted tree, or" >&2
+    echo "              run this from a clone). Refusing to report a pass it" >&2
+    echo "              cannot substantiate." >&2
+    exit 2
+  fi
+  CHECK_REF="${CHECK_REF:-HEAD}"
+  if ! CHECK_TREE="$(mktemp -d)"; then
+    echo "sync-skills: cannot create a temporary directory for the ref tree" >&2
+    exit 2
+  fi
+  trap cleanup_check_tree EXIT
+  if ! git -C "$REPO_ROOT" archive "$CHECK_REF" skills >"$CHECK_TREE/tree.tar" 2>/dev/null; then
+    echo "sync-skills: cannot resolve ref '$CHECK_REF' in $REPO_ROOT" >&2
+    echo "              (fetch it, or pass --ref with a ref this clone has)" >&2
+    exit 2
+  fi
+  if ! tar -x -f "$CHECK_TREE/tree.tar" -C "$CHECK_TREE" 2>/dev/null; then
+    echo "sync-skills: cannot read the tree of ref '$CHECK_REF'" >&2
+    exit 2
+  fi
+  rm -f -- "$CHECK_TREE/tree.tar"
+  if [ ! -d "$CHECK_TREE/skills" ]; then
+    echo "sync-skills: ref '$CHECK_REF' has no skills/ tree to verify against" >&2
+    exit 2
+  fi
+  # An uncommitted change under skills/ is invisible to a ref comparison by
+  # construction, and silently certifying the committed tree while an edit sits
+  # in the working tree is the pass-by-absence this check exists to prevent.
+  # Refuse and name the cause rather than reporting a verdict about other bytes.
+  if [ -n "$(git -C "$REPO_ROOT" status --porcelain -- skills 2>/dev/null)" ]; then
+    echo "sync-skills: skills/ has uncommitted changes in the working tree, so" >&2
+    echo "              --check cannot certify a ref. Commit the change, or run" >&2
+    echo "              the install (without --check) to write the working tree." >&2
+    exit 2
+  fi
+  # Print the ref on every verdict, so a green run is bound to the tree it
+  # certified and a stale green is readable as one.
+  CHECK_LABEL="$(git -C "$REPO_ROOT" rev-parse --short "$CHECK_REF" 2>/dev/null || echo "$CHECK_REF") ($CHECK_REF)"
+  CHECK_SKILLS_DIR="$CHECK_TREE/skills"
+else
+  CHECK_SKILLS_DIR="$SKILLS_DIR"
 fi
 
 # --- read the manifest ------------------------------------------------------
@@ -124,7 +202,7 @@ for i in "${!ROW_SKILLS[@]}"; do
   skill="${ROW_SKILLS[$i]}"
   depth="${ROW_DEPTHS[$i]}"
   profiles="${ROW_PROFILES[$i]}"
-  src="$SKILLS_DIR/$skill"
+  src="$CHECK_SKILLS_DIR/$skill"
 
   if [ ! -f "$src/SKILL.md" ]; then
     echo "sync-skills: manifest declares '$skill' but skills/$skill/SKILL.md does not exist" >&2
@@ -179,10 +257,10 @@ fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
   if [ "$skipped" -ne 0 ]; then
-    echo "sync-skills: drift found; run without --check to install" >&2
+    echo "sync-skills: drift found against ref $CHECK_LABEL; run without --check to install" >&2
     exit 1
   fi
-  echo "sync-skills: check passed; every declared copy matches the repo"
+  echo "sync-skills: check passed at ref $CHECK_LABEL; every declared copy matches"
   exit 0
 fi
 
