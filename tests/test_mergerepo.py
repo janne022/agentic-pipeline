@@ -19,6 +19,10 @@ from hermes_pipeline.mergerepo import PullNumberError
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 PR15_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
+# THIS checkout, derived rather than hardcoded: these tests run real git
+# against the working repo, and a fixed absolute path turns silently into
+# "fatal: not a git repository" wherever the clone lives.
+CHECKOUT = Path(__file__).resolve().parent.parent
 
 
 def _run(args, **kw):
@@ -93,7 +97,7 @@ class TestPrOid:
 class TestPullFetchHead:
     @requires_gh
     def test_live_fetch_of_pr27(self):
-        path = Path("/home/hermes/projects/hermes-pipeline")  # g0:allow:secrets t_690fe63b
+        path = CHECKOUT
         oid = mergerepo.pull_fetch_head(path, REPO, 27)
         assert oid
         assert oid.startswith("17fc8f4")
@@ -131,7 +135,7 @@ class TestCheckConflictsLive:
     @requires_gh
     def test_pr27_currently_merges_clean(self):
         out = mergerepo.check_conflicts(
-            Path("/home/hermes/projects/hermes-pipeline"), REPO, 27  # g0:allow:secrets t_690fe63b
+            CHECKOUT, REPO, 27  # g0:allow:secrets t_690fe63b
         )
         # Recon: PR 27 is MERGEABLE/CLEAN today. If that flips, the assert
         # has measured reality, not broken the test.
@@ -146,7 +150,7 @@ class TestCheckConflictsLive:
         # services/core/pyproject.toml. That repo's clone is not here, so
         # this asserts the NAMED-REASON shape on a synthetic conflict.
         out = mergerepo.check_conflicts(
-            Path("/home/hermes/projects/hermes-pipeline"), REPO, 27  # g0:allow:secrets t_690fe63b
+            CHECKOUT, REPO, 27  # g0:allow:secrets t_690fe63b
         )
         assert out["ok"] is True  # the positive arm; conflict arm is seam-tested
 

@@ -124,6 +124,29 @@ def pull_fetch_head(
     )
 
 
+def fetch_base(repo_path: Path, base: str) -> tuple[bool, str]:
+    """Read the CURRENT base, not the one this clone remembers.
+
+    D-M5 exists because "it merged cleanly last time" is not evidence about
+    now: the previous merge moves the base, and a worktree built at the
+    local `origin/<base>` asserts against a ref the server may have moved
+    past. Returns (ok, reason).
+    """
+    branch = _branch_of(base)
+    proc = _git(repo_path, "fetch", "--quiet", "origin", branch)
+    if proc.returncode != 0:
+        return False, (
+            f"fetch of the base '{branch}' failed: "
+            f"{(proc.stderr or '').strip()}"
+        )
+    return True, ""
+
+
+def _branch_of(base: str) -> str:
+    """`origin/main` -> `main`: the branch a remote fetch takes."""
+    return base.rsplit("/", 1)[-1] if "/" in base else base
+
+
 def check_conflicts(
     repo_path: Path,
     repo: str,
@@ -139,12 +162,23 @@ def check_conflicts(
     that matters is a merge on THIS machine's refs, failing loudly on any
     surprise. Returns {"ok": True, "merge_sha": "<tree>"} on success and
     {"ok": False, "reason": "..."} otherwise, never raising.
+
+    The base is FETCHED first. Without that fetch this asserted against a
+    stale local `origin/<base>` and reported `ok: True` for a merge that
+    in fact conflicts — precisely the "do not assume it still holds after
+    the previous merge" case D-M5 exists for. A base that cannot be read is
+    `ok: False` naming the fetch, never an optimistic default.
     """
     result: dict = {}
     root = workdir_root or Path(tempfile.mkdtemp(prefix="hpipe-mc-"))
     owned = workdir_root is None
     try:
         wt = root / f"pr-{number}-merge-check"
+        base_ok, base_why = fetch_base(repo_path, base)
+        if not base_ok:
+            result["ok"] = False
+            result["reason"] = f"base not readable: {base_why}"
+            return result
         init = _git(repo_path, "worktree", "prune")
         if init.returncode != 0:
             result["ok"] = False
@@ -223,7 +257,20 @@ def _run_ladder_in_worktree(
     record, which is the same file CI's runner writes, so the local read
     and the CI read cannot disagree.
     """
-    worktree = None
+    worktree: Path | None = None
+    # The base the caller named is READ, not remembered: `--base
+    # origin/main` resolves a LOCAL ref, so a worktree at a stale
+    # `origin/main` judges the diff against a base the server has moved
+    # past — the same root cause as the D-M5 stale-base defect. Checked
+    # before the worktree exists, so an unreadable base costs no worktree.
+    base_ok, base_why = fetch_base(repo_path, base)
+    if not base_ok:
+        return (
+            2,
+            [("ladder",
+              f"FAIL: the base {base} is not readable, so the ladder would "
+              f"judge a remembered base: {base_why}")],
+        )
     try:
         wt_dir = tempfile.mkdtemp(prefix="hpipe-ml-")
         Path(wt_dir).rmdir()  # git wants to create the directory itself
@@ -242,6 +289,11 @@ def _run_ladder_in_worktree(
         # line carries the created path; parsing stderr's last word instead
         # yields the head SHA in parentheses.
         wt_path = Path(_path_from_quotes(proc.stdout))
+        # Registered HERE, so the `finally` below can see it: a leaked
+        # registration outlives the directory, `git worktree prune` reclaims
+        # none of it, and this is the hot path (merge_exec decides twice per
+        # merge; the backlog card drains 9 PRs through it).
+        worktree = wt_path
         if not wt_path.is_dir():
             return (
                 2,

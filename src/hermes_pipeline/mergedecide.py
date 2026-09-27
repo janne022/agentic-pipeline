@@ -16,8 +16,7 @@ cannot be read, a rate limit, a mergeable that never resolves) are
 named **blocked** outcomes, never a not-yet-you-can-guess-from.
 
 The verdict is never cached, never accepted from the card, and each
-condition's evidence is recomputed per call. The `--as-of` flag exists
-for tests to time-travel deterministically; production callers omit it.
+condition's evidence is recomputed per call.
 """
 
 from __future__ import annotations
@@ -336,15 +335,38 @@ def _check_ladder(
         )
     exit_code, checks = _run_ladder_in_worktree(repo_path, fetched, base)
     detail = "; ".join(f"{n}: {c}" for n, c in checks) or "no gates ran"
-    if exit_code == 0 and checks:
+    summary = f"ladder exit {exit_code} against the real diff (head {fetched[:12]})"
+    # The verdict reads the ROWS, not just the exit code. That artifact is a
+    # file this decision did not produce: a FAIL row inside it, or no
+    # readable artifact at all, must not read as green behind an exit 0.
+    # The same rule `enforcement_diff_paths` and `_pr_changed_paths` already
+    # follow — an unreadable source is not a satisfied one.
+    if _rows_unreadable(checks):
         return Condition(
-            "d-ladder", True,
-            f"ladder exit {exit_code} against the real diff "
-            f"(head {fetched[:12]}): {detail}",
+            "d-ladder", False,
+            f"{summary}: {detail} (the ladder's own record is unreadable, so "
+            f"exit {exit_code} is not evidence of a green ladder)",
         )
-    return Condition(
-        "d-ladder", False,
-        f"ladder exit {exit_code} against the real diff (head {fetched[:12]}): {detail}",
+    if exit_code == 0 and checks and not _failing_rows(checks):
+        return Condition("d-ladder", True, f"{summary}: {detail}")
+    return Condition("d-ladder", False, f"{summary}: {detail}")
+
+
+def _failing_rows(checks: list[tuple[str, str]]) -> list[str]:
+    """Gate rows the ladder recorded as FAIL. The status is the text before
+    the first colon: `"FAIL: GATE:…"`, `"PASS"`, `"WARN: …"`."""
+    return [f"{n}: {c}" for n, c in checks
+            if c.split(":", 1)[0].strip() == "FAIL"]
+
+
+def _rows_unreadable(checks: list[tuple[str, str]]) -> bool:
+    """A ladder whose own artifact was missing or unparseable, recorded by
+    `_run_ladder_in_worktree` as a synthetic `artifact` row. `runner.py`
+    cannot produce that row, so its presence always means the evidence is
+    missing — never that a gate failed, and never a green ladder."""
+    return any(
+        n == "artifact" and (c == "unreadable" or c.startswith("missing"))
+        for n, c in checks
     )
 
 
