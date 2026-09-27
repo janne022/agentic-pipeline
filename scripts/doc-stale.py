@@ -90,6 +90,14 @@ def check_doc(path, root="."):
     with open(path, encoding="utf-8", errors="replace") as fh:
         fm, _body = split_frontmatter(fh.read())
     rel = os.path.relpath(path, root)
+
+    # The template is not a doc: its `covers:` are placeholders that name nothing, so it
+    # would report BROKEN forever. Measured 2026-09-27 on `uv run pytest` / the pulse
+    # check. Exempt it by name -- one line, rather than inventing an "is a template" key
+    # that then needs documenting.
+    if os.path.basename(path).startswith("_"):
+        return {"doc": rel, "state": "template", "why": "template, not a doc"}
+
     covers = fm.get("covers") or []
     if isinstance(covers, str):
         covers = [covers]
@@ -170,7 +178,10 @@ def main():
             continue
         r = check_doc(d, a.root)
         results.append(r)
-        if r["state"] != "ok":
+        # `template` is neither ok nor a problem: it is not a doc. Counting it would make
+        # the gate permanently red, and a check that always fails is a check that gets
+        # ignored.
+        if r["state"] not in ("ok", "template"):
             bad += 1
 
     if a.json:
