@@ -1,0 +1,189 @@
+"""tests for mergereview: the delegated-review-as-PR-comment evidence.
+
+D-M1(b) shape, reduced to unit tests on the gh-seam:
+
+- the author readout comes from `gh pr view --json author`;
+- the comment readout comes from `gh api .../issues/<n>/comments`;
+- an AUTHOR comment never counts as a review;
+- SHA citation decides WHICH head a review covers, and a review of one
+  SHA does not cover another (the stale-review acceptance);
+- unreadable sources raise, named, and never look like "no review".
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+
+from hermes_pipeline.mergereview import (
+    ReviewEvidence,
+    ReviewGhError,
+    issue_comments,
+    pr_author,
+    review_comments,
+)
+
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+
+AUTHOR = "janne022"
+OTHER_A = "reviewer-one"
+OTHER_B = "reviewer-two"
+
+PROJECT_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
+OTHER_SHA = "d" * 40
+
+
+def gh_api_json(payload):
+    """An ok `gh api` completion returning `payload` as JSON."""
+    return subprocess.CompletedProcess(
+        [], 0, stdout=json.dumps(payload), stderr=""
+    )
+
+
+def gh_view_json(payload):
+    return subprocess.CompletedProcess(
+        [], 0, stdout=json.dumps(payload), stderr=""
+    )
+
+
+def comment_row(login, body, created="2026-09-26T10:00:00Z"):
+    return {
+        "user": {"login": login},
+        "body": body,
+        "created_at": created,
+    }
+
+
+class _RunScript:
+    """Return queued CompletedProcesses in order, recording argv."""
+
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.argvs: list[list[str]] = []
+
+    def __call__(self, argv, capture_output=True, text=True, check=False):
+        self.argvs.append(list(argv))
+        return self.outputs.pop(0)
+
+
+class TestPrAuthor:
+    def test_author_read_via_pr_view_json(self, monkeypatch):
+        script = _RunScript([
+            gh_view_json({"author": {"login": AUTHOR}}),
+        ])
+        monkeypatch.setattr(subprocess, "run", script)
+        assert pr_author(REPO, 15) == AUTHOR
+        argv = script.argvs[0]
+        assert argv[:2] == ["gh", "pr"] and "view" in argv
+        assert "author" in argv
+
+    def test_unreadable_author_raises_named(self, monkeypatch):
+        script = _RunScript([
+            subprocess.CompletedProcess(
+                [], 1, stdout="", stderr="gh: HTTP 404: no such PR"
+            ),
+        ])
+        monkeypatch.setattr(subprocess, "run", script)
+        with pytest.raises(ReviewGhError) as ei:
+            pr_author(REPO, 404)
+        assert "gh pr view" in str(ei.value)
+
+
+class TestIssueComments:
+    def test_ok_list_is_returned(self, monkeypatch):
+        rows = [comment_row(AUTHOR, "note")]
+        script = _RunScript([gh_api_json(rows)])
+        monkeypatch.setattr(subprocess, "run", script)
+        assert issue_comments(REPO, 15) == rows
+        assert script.argvs[0][2] == f"repos/{REPO}/issues/15/comments?per_page=100"
+
+    def test_transient_http_403_is_retried_then_succeeds(self, monkeypatch):
+        sleeps = []
+        ok = gh_api_json([comment_row(OTHER_A, "lgtm")])
+        fail = subprocess.CompletedProcess(
+            [], 1, stdout="", stderr="gh: API rate limit exceeded ... (HTTP 403)"
+        )
+        script = _RunScript([fail, fail, ok])
+        monkeypatch.setattr(subprocess, "run", script)
+        got = issue_comments(
+            REPO, 15, sleep=lambda s: sleeps.append(s)
+        )
+        assert got and got[0]["user"]["login"] == OTHER_A
+        assert sleeps == [2.0, 4.0]
+
+    def test_rate_limit_budget_exhaustion_says_blocked(self, monkeypatch):
+        fail = subprocess.CompletedProcess(
+            [], 1, stdout="", stderr="gh: API rate limit exceeded (HTTP 403)"
+        )
+        # attempts=3: the failure is queued 3 times, all consumed
+        script = _RunScript([fail] * 3)
+        monkeypatch.setattr(subprocess, "run", script)
+        with pytest.raises(ReviewGhError) as ei:
+            issue_comments(
+                REPO, 15, attempts=3, sleep=lambda s: None
+            )
+        assert "blocked" in str(ei.value)
+
+    def test_permanent_404_raises_without_retry(self, monkeypatch):
+        fail = subprocess.CompletedProcess(
+            [], 1, stdout="", stderr="gh: Not Found (HTTP 404)"
+        )
+        script = _RunScript([fail])
+        monkeypatch.setattr(subprocess, "run", script)
+        with pytest.raises(ReviewGhError) as ei:
+            issue_comments(REPO, 999999, sleep=lambda s: None)
+        assert "404" in str(ei.value)
+
+
+class TestReviewComments:
+    """Comment filtering: author comments are not reviews."""
+
+    @pytest.fixture
+    def pr_view_ok(self, monkeypatch):
+        """First call (gh pr view) sees janne022 as author.
+
+        The real call sequence is [author read, comments read]; a static
+        lambda cannot tell them apart, so the queued script does: first
+        argv wins, second argv wins, and the fixture is undone after.
+        """
+
+        def _run(argv, **kw):
+            if "pr" in argv and "view" in argv:
+                return gh_view_json({"author": {"login": AUTHOR}})
+            return gh_api_json(
+                self._rows  # set per-test BEFORE review_comments() runs
+            )
+
+        monkeypatch.setattr(subprocess, "run", _run)
+
+    def test_author_comments_are_excluded(self, pr_view_ok, monkeypatch):
+        self._rows = [
+            comment_row(AUTHOR, f"Reviewed SHA {PROJECT_HEAD}"),
+            comment_row(OTHER_A, f"Reviewed SHA {PROJECT_HEAD}"),
+        ]
+        got = review_comments(REPO, 15)
+        authors = [r["author"] for r in got]
+        assert OTHER_A in authors
+        assert AUTHOR not in authors
+
+    def test_only_sha_citing_rows_carry_shas(self, pr_view_ok, monkeypatch):
+        self._rows = [
+            comment_row(OTHER_A, "a general thank-you, no sha"),
+            comment_row(OTHER_B, f"reviewed head {PROJECT_HEAD} ok"),
+        ]
+        got = review_comments(REPO, 15)
+        no_sha = [r for r in got if not r["shas"]]
+        ok = [r for r in got if r["shas"]]
+        assert no_sha and ok
+        assert PROJECT_HEAD in ok[0]["shas"]
+
+    _rows: list = []
+
+
+class TestReviewEvidenceDataclass:
+    def test_citations_for_is_the_per_sha_lookup(self):
+        ev = ReviewEvidence(present=True, per_sha={PROJECT_HEAD: [OTHER_A]})
+        assert ev.citations_for(PROJECT_HEAD) == [OTHER_A]
+        assert ev.citations_for(OTHER_SHA) == []
