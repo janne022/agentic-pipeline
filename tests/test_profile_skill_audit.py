@@ -1164,6 +1164,13 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
     The lists are the record; this section is a claim about them, so it is held
     against them the same way the summary table and the `— N entries` headers
     are.
+
+    Round 10 found the follow-on shape: the sets were held but the section's
+    NUMERALS were not. A subset check catches a dropped name and never a
+    changed count, so `All 36 … 30 common … 6 only-some` and the bullet's
+    "13 inherited / 17 added" drifted freely — four of five numeral mutations
+    left every test green. They are parsed and compared to the same
+    derivation now.
     """
     lists = recorded_denylists()
     text = DOC.read_text(encoding="utf-8")
@@ -1201,12 +1208,54 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
     assert not (enumerated - common), (
         f"the bullet names skills no profile denies: {sorted(enumerated - common)}"
     )
+
+    # Round-10 BLOCKING: the guard above holds the section's SETS but never
+    # reads its lead sentence, so every numeral in it drifted freely -- four of
+    # five numeral mutations left all 27 tests green. A subset check catches a
+    # dropped name, never a changed count, so the counts need their own
+    # assertion against the same derivation.
+    #
+    # "All N denied names" is the UNION, not planner's list. They are both 36
+    # today because planner happens to deny everything anyone denies; the
+    # sentence's own arithmetic (N == common + only-some) is what makes it a
+    # claim about the union, so that is what it is held against.
+    only_some = set().union(*lists.values()) - common
+    lead = re.search(
+        r"All (\d+) denied names split into \*\*(\d+) common to all four\*\* and "
+        r"\*\*(\d+) that only some deny\*\*",
+        flat,
+    )
+    assert lead, f"the section must state its split; found: {flat[:200]!r}"
+    assert (int(lead.group(1)), int(lead.group(2)), int(lead.group(3))) == (
+        len(only_some) + len(common),
+        len(common),
+        len(only_some),
+    ), (
+        "the lead sentence disagrees with the recorded lists: it states "
+        f"{lead.group(1)}/{lead.group(2)}/{lead.group(3)}; the lists give "
+        f"{len(common) + len(only_some)}/{len(common)}/{len(only_some)}"
+    )
+
+    # The baseline and the count added on top of it are one clause, so they are
+    # read together -- and read HERE rather than by the loose "this number
+    # appears somewhere in the section" search this replaces, which held the
+    # wrong numeral just as well as the right one.
     if inherited is not None:
         baseline = common & inherited
-        assert re.search(rf"\b{len(baseline)}\b", flat), (
-            f"the bullet's baseline is {len(baseline)} inherited names; the "
-            f"section states another number beside an enumeration of "
-            f"{len(added_common)} added names"
+        clause = re.search(
+            r"in addition to the (\d+) the profiles inherited\): (\d+)", flat
+        )
+        assert clause, (
+            "the 'common to all four' bullet must state its baseline and how "
+            f"many names it added; found: {flat[:200]!r}"
+        )
+        assert (int(clause.group(1)), int(clause.group(2))) == (
+            len(baseline),
+            len(added_common),
+        ), (
+            f"the bullet states {clause.group(1)} inherited and "
+            f"{clause.group(2)} added; the lists give {len(baseline)} inherited "
+            f"and {len(added_common)} added"
         )
 
     # "planner only" is a claim about a set, so it is held as one. Naming a
