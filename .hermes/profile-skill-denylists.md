@@ -57,23 +57,41 @@ Enabled counts were confirmed against the runtime itself
 
 ### Why the lists differ
 
-- **Common to all four** (in addition to the 13 already denied): the
-  project-specific and personal-assistant skills — `chashack-admin`,
-  `pantry-meal-planner`, `product-price-monitor`, `swedish-grocery-apis`,
-  `discord-bot-ts`, `aspire-azure-deployment`, `aspire-polyglot`,
-  `huggingface-hub`, `llama-cpp`, `petdex` — plus `smart-migrator`,
-  `weekly-review-planning`, `document-to-action-items`.
-- **planner only** also denies `design-md`, `web-ui-screenshots`,
-  `dogfood`, `dead-code-removal`, `simplify-code` and the creative/mlops
-  clusters. It plans and reviews; it does not author UI or run cleanup passes.
-  `impeccable` is deliberately **kept** — design thinking applies when planning
-  a UI feature, not only when implementing one.
-- **qa-judge vs backend-worker** differ on `design-md`, `excalidraw`,
-  `popular-web-designs`: the reviewer judges a UI diff against real design
-  systems; the backend worker implements a service. Both keep `frontend-ux`,
-  `shadcn` and `impeccable` for reviewing UI diffs.
+All 36 denied names split into **30 common to all four** and **6 that only some
+deny**, and every one of the 6 is a role judgment rather than a stale entry.
+The sets below are the ones the four `### <profile>` lists in this file
+actually hold; `tests/test_profile_skill_audit.py` derives them from those lists
+and fails if this prose and they disagree.
+
+- **Common to all four** (in addition to the 13 the profiles inherited): 17
+  further names, denied by every board role. Ten are the project-specific and
+  personal-assistant skills — `chashack-admin`, `pantry-meal-planner`,
+  `product-price-monitor`, `swedish-grocery-apis`, `discord-bot-ts`,
+  `aspire-azure-deployment`, `aspire-polyglot`, `huggingface-hub`, `llama-cpp`,
+  `petdex` — and seven more: `smart-migrator`, `weekly-review-planning`,
+  `document-to-action-items`, `evaluating-llms-harness`, `jupyter-live-kernel`,
+  `segment-anything-model`, `serving-llms-vllm`. None is a board role's work.
+- **planner** denies three more that no other profile denies:
+  `dead-code-removal`, `dogfood` and `simplify-code`. It plans and reviews; it
+  does not run cleanup passes or exploratory QA against a live app.
+- **impeccable stays enabled for every profile**, planner included, because
+  design thinking applies when planning a UI feature and not only when
+  implementing one. `frontend-ux` and `shadcn` are enabled everywhere for the
+  same reason: a board profile reviews UI diffs, not only authors them.
+- **qa-judge vs backend-worker** differ on three names, all denied by the
+  backend worker and not by the reviewer: `design-md`, `excalidraw`,
+  `popular-web-designs`. The reviewer judges a UI diff against real design
+  systems, so it keeps the reference and UI-capture skills; the backend worker
+  implements a service.
 - **frontend-worker** is the only role that authors UI, so it keeps the whole
-  creative cluster and denies only `excalidraw`.
+  creative cluster. It denies `excalidraw` (as planner and backend-worker do)
+  but keeps `design-md` and `popular-web-designs`, which the other two deny.
+
+Two earlier revisions of this section were wrong, in ways the lists contradict:
+it named `web-ui-screenshots` as denied by planner (no profile denies it — a
+non-archived card pins it), and it called `design-md` planner-only while the
+next bullet claimed qa-judge and backend-worker differed on it, which is only
+true because backend-worker denies it too.
 
 ### planner — 36 entries
 
@@ -357,3 +375,34 @@ sharing a byte-identical deny-list), `2` on a bad invocation. The verdict names
 the boards it read in `pinned_boards`, so a one-board run is visibly not a
 whole-host one. `bash scripts/sync-skills.sh --check` is a separate gate: it
 compares this repo's own skills against the installed copies.
+
+### What `sync-skills.sh --check` reports, and whose drift it is
+
+A **separate** gate from the audit, and it is **not** clean on this host — a
+fact that moves with `main`, so it is recorded per measurement rather than as a
+standing claim. What this card's own diff does **not** touch is `skills/`: its
+three files are the audit script, its tests and this record.
+
+At head `b940b54` the check reports **9** DRIFT lines — `frontend-ux` x3,
+`pipeline-intake` x3, `pipeline-worker` x3 — while the same check against
+`origin/main` itself reports **3**, all `gatekeeper`. Both directions were
+measured, not inferred:
+
+| at | DRIFT lines | direction | whose |
+|---|---|---|---|
+| branch `b940b54` | 9 (`frontend-ux`, `pipeline-intake`, `pipeline-worker`) | the branch is 22 commits behind `main`, and `main` moved all three `skills/` trees after the branch point, so the branch carries the **older** copy while the **live install matches `origin/main`** | branch staleness |
+| `origin/main` (`34497e0`) | 3 (`gatekeeper`) | the live install predates `main`'s `34497e0` commit, which moved `skills/gatekeeper` | a `main`-side install gap |
+
+**Neither set is this card's regression, and neither is fixed by running the
+install from this branch** — that would overwrite three *newer* live skills with
+this branch's older copies and undo `t_be0c5375` board-wide. The first is fixed
+by rebasing (follow-up card `t_14b3c5ec`); the second is a `main`-side install
+gap that needs its own owner and must not be re-attributed to this PR after the
+rebase. **Re-run `--check` at whatever head actually merges**: a rebase that
+does not clear the first is a new finding, and the card's own acceptance allows
+the drift to be re-explained in a comment instead, which is what this section
+is.
+
+**The drift this card WAS opened for is genuinely fixed**: at `b940b54` and on
+`origin/main`, all three `gatekeeper ->` destinations that the card named as
+DRIFT now report `ok`.
