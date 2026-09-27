@@ -28,16 +28,20 @@ def _setup_steps(stacks: list[str]) -> list[dict[str, Any]]:
     host, not assumed. Full history is the fix, so it is the default the
     generator emits.
     """
-    steps: list[dict[str, str]] = [
+    steps: list[dict[str, Any]] = [
         {
             "uses": "actions/checkout@v4",
             "with": {"fetch-depth": "0"},
         },
     ]
     if "python" in stacks:
+        # `uses` and `with` are ONE step. Splitting them into two list items
+        # emits a `with`-only step, which is not a step at all: GitHub rejects
+        # the whole workflow at parse time with zero jobs and a run
+        # conclusion of `startup_failure` — measured on PR #38, where
+        # `yaml.safe_load` was happy and Actions was not.
         steps += [
-            {"uses": "actions/setup-python@v5"},
-            {"with": {
+            {"uses": "actions/setup-python@v5", "with": {
                 "python-version": "3.12",
                 "cache": "pip",
             }},
