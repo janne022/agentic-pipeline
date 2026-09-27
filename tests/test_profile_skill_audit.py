@@ -1131,3 +1131,107 @@ def test_printed_stale_counter_is_held_not_only_the_json_field(tmp_path: Path) -
     assert sum(int(b[3]) for b in blocks) == sum(len(v) for v in stale_json.values()), (
         "the printed counters and the JSON field must never disagree"
     )
+
+
+# --- review round 8 (qa-judge on PR #24, head b940b54): the "Why the lists
+# --- differ" prose is false, self-contradictory, and no test held it.
+
+
+def recorded_denylists() -> dict[str, set[str]]:
+    """Every profile's recorded deny-list as a set, keyed by profile."""
+    text = DOC.read_text(encoding="utf-8")
+    return {p: set(recorded_denylist(text, p)) for p in BOARD_PROFILES}
+
+
+def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
+    """Round-8 BLOCKING: the section was wrong, contradicted itself, unheld.
+
+    Three measured errors, all in prose that no test read:
+
+    1. it claimed planner denies `web-ui-screenshots`. No profile does; it is
+       enabled in all four, because a non-archived card pins it. The name was
+       never in the planner list in any commit on this branch.
+    2. it called `design-md` "planner only" while the very next bullet claims
+       qa-judge and backend-worker differ ON it -- only true because backend
+       denies it too. planner and backend-worker both deny it.
+    3. its "common to all four" bullet enumerated 13 new names over a baseline
+       it also called 13, leaving 17 unaccounted: `evaluating-llms-harness`,
+       `jupyter-live-kernel`, `segment-anything-model`, `serving-llms-vllm`
+       among them.
+
+    Deleting the whole section left 26 tests green. So each enumerated set is
+    now DERIVED from the recorded lists and compared to what the prose claims.
+    The lists are the record; this section is a claim about them, so it is held
+    against them the same way the summary table and the `— N entries` headers
+    are.
+    """
+    lists = recorded_denylists()
+    text = DOC.read_text(encoding="utf-8")
+    section = doc_section(text, "Why the lists differ")
+    flat = " ".join(section.split())
+
+    common = set.intersection(*lists.values())
+    inherited = set(
+        disabled_names_via_script(Path.home() / ".hermes" / "config.yaml")
+    ) if (Path.home() / ".hermes" / "config.yaml").is_file() else set()
+    added_common = common - inherited
+    others = set().union(*(lists[p] for p in BOARD_PROFILES if p != "planner"))
+    planner_only = lists["planner"] - others
+
+    # The baseline is read from the record, not asserted: the "13 already
+    # denied" the section leans on is `common & inherited`, and the section
+    # must not understate how many names it added on top of it.
+    enumerated = set(re.findall(r"`([a-z0-9][a-z0-9-]*)`", flat)) & common
+    assert added_common <= enumerated, (
+        "the 'common to all four' bullet omits skills all four deny: "
+        f"{sorted(added_common - enumerated)}"
+    )
+    assert not (enumerated - common), (
+        f"the bullet names skills no profile denies: {sorted(enumerated - common)}"
+    )
+    if inherited:
+        baseline = common & inherited
+        assert re.search(rf"\b{len(baseline)}\b", flat), (
+            f"the bullet's baseline is {len(baseline)} inherited names; the "
+            f"section states another number beside an enumeration of "
+            f"{len(added_common)} added names"
+        )
+
+    # "planner only" is a claim about a set, so it is held as one. Naming a
+    # skill some OTHER profile also denies makes the bullet false -- which is
+    # exactly how `design-md` and `web-ui-screenshots` were wrong.
+    planner_only_claim = _claimed_set(section, "planner")
+    assert planner_only_claim == planner_only, (
+        "the 'planner only' bullet must be exactly the set planner denies and "
+        f"no other profile does. derived: {sorted(planner_only)}; "
+        f"claimed: {sorted(planner_only_claim)}"
+    )
+    assert planner_only, (
+        "the derived planner-only set is empty; if the lists converge, this "
+        "section's reasoning about role differences no longer describes them"
+    )
+
+    qa_only = _claimed_set(section, "qa-judge vs backend-worker")
+    # The bullet reads "all denied by the backend worker and not by the
+    # reviewer", so the direction is backend-worker minus qa-judge. Asserting
+    # the other way round is the same confusion the section itself made: it
+    # called `design-md` planner-only while claiming these two differ on it.
+    derived_qa = lists["backend-worker"] - lists["qa-judge"]
+    assert qa_only == derived_qa, (
+        "the 'qa-judge vs backend-worker' bullet must name exactly the skills "
+        f"backend-worker denies and qa-judge does not. derived: "
+        f"{sorted(derived_qa)}; claimed: {sorted(qa_only)}"
+    )
+
+
+def _claimed_set(section: str, bullet: str) -> set[str]:
+    """The backticked skill names a '**...**' bullet claims about the lists.
+
+    A bullet that names no skills returns an empty set, which the caller then
+    compares against the derived set -- so deleting the enumeration is a
+    failure, not a silent pass. Restricting to the bullet keeps one bullet's
+    names from satisfying another's claim.
+    """
+    m = re.search(r"\*\*[^*]*" + re.escape(bullet) + r"[^*]*\*\*(.*?)(?=\n- \*\*|\n\n|\Z)", section, re.S)
+    assert m, f"the section must carry a '**{bullet}**' bullet"
+    return set(re.findall(r"`([a-z0-9][a-z0-9-]*)`", m.group(1)))
