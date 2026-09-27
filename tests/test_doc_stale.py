@@ -1,0 +1,128 @@
+"""doc-stale.py must flag a doc whose code moved on, and stay quiet otherwise.
+
+The whole feature rests on one property: change a covered file, the doc goes STALE.
+If that ever silently stops happening the check is worse than useless -- it reports
+"ok" for a doc that lies. So the mutation is asserted directly, not simulated.
+"""
+import importlib.util
+import pathlib
+import subprocess
+import sys
+
+_SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+_TOOL = _SCRIPTS / "doc-stale.py"
+
+spec = importlib.util.spec_from_file_location("doc_stale", _TOOL)
+assert spec is not None and spec.loader is not None
+ds = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ds)
+
+DOC = """---
+doc_id: demo
+kind: feature
+covers:
+  - src/demo.py
+---
+
+# Demo
+
+What it does.
+"""
+
+
+def _write(tmp, code="VALUE = 1\n"):
+    (tmp / "src").mkdir(parents=True, exist_ok=True)
+    (tmp / "src" / "demo.py").write_text(code)
+    d = tmp / "docs" / "demo.md"
+    d.parent.mkdir(parents=True, exist_ok=True)
+    d.write_text(DOC)
+    return d
+
+
+class TestDocStale:
+    def test_unpinned_before_stamping(self, tmp_path):
+        d = _write(tmp_path)
+        assert ds.check_doc(d, str(tmp_path))["state"] == "UNPINNED"
+
+    def test_ok_after_stamping(self, tmp_path):
+        d = _write(tmp_path)
+        ds.stamp(d, str(tmp_path))
+        assert ds.check_doc(d, str(tmp_path))["state"] == "ok"
+
+    def test_STALE_when_covered_code_changes(self, tmp_path):
+        """The property the feature exists for."""
+        d = _write(tmp_path)
+        ds.stamp(d, str(tmp_path))
+        (tmp_path / "src" / "demo.py").write_text("VALUE = 2\n")
+        r = ds.check_doc(d, str(tmp_path))
+        assert r["state"] == "STALE", r
+        assert r["stated"] != r["actual"]
+
+    def test_STALE_when_covered_file_is_deleted(self, tmp_path):
+        """Deleting the code must not leave the doc looking fresh."""
+        d = _write(tmp_path)
+        ds.stamp(d, str(tmp_path))
+        (tmp_path / "src" / "demo.py").unlink()
+        assert ds.check_doc(d, str(tmp_path))["state"] == "BROKEN"
+
+    def test_not_stale_when_an_uncovered_file_changes(self, tmp_path):
+        """Only the files a doc claims to describe can make it stale."""
+        d = _write(tmp_path)
+        ds.stamp(d, str(tmp_path))
+        (tmp_path / "src" / "other.py").write_text("X = 1\n")
+        assert ds.check_doc(d, str(tmp_path))["state"] == "ok"
+
+    def test_nofiles_is_flagged(self, tmp_path):
+        p = tmp_path / "docs" / "bare.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# No frontmatter at all\n")
+        assert ds.check_doc(p, str(tmp_path))["state"] == "NOFILES"
+
+    def test_stamp_is_idempotent(self, tmp_path):
+        d = _write(tmp_path)
+        first, _ = ds.stamp(d, str(tmp_path))
+        second, _ = ds.stamp(d, str(tmp_path))
+        assert first == second
+
+    def test_fingerprint_is_order_independent(self, tmp_path):
+        (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src" / "a.py").write_text("A=1\n")
+        (tmp_path / "src" / "b.py").write_text("B=1\n")
+        assert (ds.fingerprint(["src/a.py", "src/b.py"], str(tmp_path))
+                == ds.fingerprint(["src/b.py", "src/a.py"], str(tmp_path)))
+
+    def test_cli_exits_nonzero_when_stale(self, tmp_path):
+        d = _write(tmp_path)
+        subprocess.run([sys.executable, str(_TOOL), "--stamp", str(d)],
+                       cwd=tmp_path, capture_output=True)
+        (tmp_path / "src" / "demo.py").write_text("VALUE = 99\n")
+        p = subprocess.run([sys.executable, str(_TOOL), "docs"],
+                           cwd=tmp_path, capture_output=True, text=True)
+        assert p.returncode == 1, p.stdout
+        assert "STALE" in p.stdout
+
+    def test_frontmatter_without_trailing_newline_is_tolerated(self):
+        fm, _ = ds.split_frontmatter("---\na: 1\nb: 2\n---body follows")
+        assert fm == {"a": "1", "b": "2"}
+    def test_stamp_writes_into_frontmatter_not_prose(self, tmp_path):
+        """A doc that DOCUMENTS the fingerprint key must still be stamped correctly.
+
+        Measured 2026-09-27: docs/doc-standard.md mentions `fingerprint:` eight times in
+        its prose. A whole-file `re.sub(count=1)` replaced the first one in the BODY, so
+        stamp() returned a value, the tool printed STAMPED, and the check then reported
+        UNPINNED. The stamp has to be confined to the frontmatter block.
+        """
+        d = tmp_path / "docs" / "self.md"
+        d.parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src" / "m.py").write_text("X = 1\n")
+        d.write_text(
+            "---\ndoc_id: self\nkind: reference\ncovers:\n  - src/m.py\n---\n\n"
+            "# Self\n\nThe key is written as `fingerprint: sha256:...` and stamped with\n"
+            "`fingerprint: <stamped by --stamp>`. A prose mention looks like this:\n"
+            "fingerprint: NOT_A_REAL_VALUE\n")
+        val, err = ds.stamp(d, str(tmp_path))
+        assert err is None and val
+        assert ds.check_doc(d, str(tmp_path))["state"] == "ok"
+        body = d.read_text().split("---", 2)[2]
+        assert "NOT_A_REAL_VALUE" in body, "the prose must be left alone"
