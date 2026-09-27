@@ -324,40 +324,109 @@ def _looks_like_path(token: str) -> bool:
     return token.startswith(("/", "./", "../", "~")) or "/" in token
 
 
+_SHELL_PUNCTUATION = "();<>|&\n"
+_SHELL_SEPARATORS = {
+    "&&", "||", "|&", ";", ";;", ";&", "|", "&", "(", ")", "<", ">", "<<", ">>", "<<<", "\n",
+}
+# Words that wrap a command rather than being one; the real command follows them.
+_COMMAND_WRAPPERS = {"command", "env", "exec", "nohup", "sudo", "time"}
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """Drop heredoc bodies: a body is stdin data, never a command word."""
+    terminator = ""
+    kept: list[str] = []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                terminator = ""
+            continue
+        kept.append(line)
+        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
+        if marker:
+            terminator = marker.group(1)
+    return "\n".join(kept)
+
+
+def _command_segments(command: str) -> list[list[str]]:
+    """Split a command line into one token list per command.
+
+    Quoting has to be resolved before a word can be called a command word: a
+    ``git`` or ``cd`` inside a commit message is data, and this repo's own
+    commits talk about both.
+    """
+    try:
+        import shlex
+
+        tokens: list[str] = []
+        # A newline is a command separator, but shlex eats it as whitespace:
+        # tokenize line by line so `cd /out\n git status` is two commands.
+        for line in _strip_heredoc_bodies(command).splitlines():
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+            lexer.commenters = "#"
+            line_tokens = list(lexer)
+            if line_tokens:
+                tokens.extend(line_tokens)
+                tokens.append("\n")
+    except ValueError:
+        # Unbalanced quotes: one opaque segment, so a later real target still counts.
+        return [_shell_tokens(command)]
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in _SHELL_SEPARATORS:
+            if current:
+                segments.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _command_index(segment: list[str]) -> int:
+    """Index of the command a segment runs, past env assignments and wrappers."""
+    index = 0
+    while index < len(segment):
+        token = segment[index]
+        if _ENV_ASSIGNMENT_RE.match(token) or token in _COMMAND_WRAPPERS:
+            index += 1
+            while index < len(segment) and segment[index].startswith("-"):
+                index += 1
+            continue
+        break
+    return index
+
+
 def _git_targets(command: str) -> list[tuple[str, str]]:
     """Return ``(condition, target)`` for git invocations that name a filesystem target."""
+    commands = [
+        (index, segment)
+        for segment in _command_segments(command)
+        if (index := _command_index(segment)) < len(segment)
+    ]
+    words = [segment[index].lower() for index, segment in commands]
     targets: list[tuple[str, str]] = []
-    for match in re.finditer(r"\bgit\b", command, re.IGNORECASE):
-        tokens = _shell_tokens(command[match.end() :])
-        for index, token in enumerate(tokens[:-1]):
-            if token == "-C":
-                targets.append(("git -C", tokens[index + 1]))
-        push = next((i for i, token in enumerate(tokens) if token == "push"), None)
-        if push is None:
-            continue
-        for token in tokens[push + 1 :]:
-            if token.startswith("-"):
-                continue
-            if _looks_like_path(token):
-                targets.append(("git push destination", token))
-            break
-    targets.extend(_cd_targets(command))
-    return targets
-
-
-def _cd_targets(command: str) -> list[tuple[str, str]]:
-    """``cd <path> && git ...`` redirects the git target just as ``-C`` does."""
-    targets: list[tuple[str, str]] = []
-    for match in re.finditer(r"\bcd\b", command, re.IGNORECASE):
-        tail = command[match.end() :]
-        if not re.search(r"\bgit\b", tail):
-            continue
-        target = next(
-            (token for token in _shell_tokens(tail) if _looks_like_path(token)),
-            "",
-        )
-        if target:
-            targets.append(("git after cd", target))
+    for (index, segment), word in zip(commands, words):
+        if word == "git":
+            arguments = segment[index + 1 :]
+            for position, token in enumerate(arguments):
+                if token == "-C" and position + 1 < len(arguments):
+                    targets.append(("git -C", arguments[position + 1]))
+            push = next((i for i, token in enumerate(arguments) if token == "push"), None)
+            if push is not None:
+                for token in arguments[push + 1 :]:
+                    if token.startswith("-"):
+                        continue
+                    if _looks_like_path(token):
+                        targets.append(("git push destination", token))
+                    break
+        elif word == "cd" and "git" in words:
+            target = next((t for t in segment[index + 1 :] if _looks_like_path(t)), "")
+            if target:
+                targets.append(("git after cd", target))
     return targets
 
 
@@ -390,9 +459,15 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
                 f"worker workspace {inside}. Run git against the workspace clone, or ask the "
                 "planner for a card whose workspace is that directory.",
             )
-    # ponytail: --git-dir/--work-tree/GIT_DIR env overrides and a work tree reached
-    # through a symlinked parent are not resolved; parse those flags if an escape
-    # through them is ever observed.
+    # ponytail: known ceilings, all fail-open, none of them observed in practice.
+    #   - a target behind an unexpanded shell variable (`git -C "$DIR"`, `cd "$DIR"`)
+    #     resolves as a literal `$DIR`; upgrade with os.path.expandvars/os.environ.
+    #   - `-c core.worktree=/outside` and --git-dir/--work-tree/GIT_DIR env overrides
+    #     are not parsed; upgrade by scanning `-c` and `--git-dir`/`--work-tree` values.
+    #   - `cd /outside && git -C /workspace ...` is refused even though the git target
+    #     is in-workspace: the cd did change where the command runs. Deliberate; keep it
+    #     unless a real in-workspace command of that shape shows up.
+    #   - a work tree reached through a symlinked parent compares resolved paths only.
     return None
 
 

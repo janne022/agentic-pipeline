@@ -306,6 +306,69 @@ class TestWorkspaceEscape:
             tool_name="terminal", args={"command": "ls -la ../elsewhere"}
         ) is None
 
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git commit -am 'do not use git -C {outside} anymore' && git status",
+            "git commit -am 'revert the git push {outside} attempt' && git status",
+            "git commit -am 'remove cd step, mirror {outside}' && git status",
+            "git commit -F - <<'EOF'\ndrop the git -C {outside} detour\nEOF",
+            'git commit -am "git -C {outside} was the old shape"',
+            "echo 'cd {outside} && git status'",
+        ],
+    )
+    def test_allows_a_path_mentioned_in_prose(self, guard, workspace_repos, template):
+        """A path named in a message is data, not a command target.
+
+        This repo's own commits discuss ``git -C`` and ``cd``; a refusal rule
+        that blocks those commits is broken.
+        """
+        _inside, outside = workspace_repos
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": template.format(outside=outside)}
+        ) is None
+
+    def test_blocks_a_real_escape_alongside_prose(self, guard, workspace_repos):
+        """Masking prose must not mask a real target later in the same line."""
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": f"git commit -am 'drop git -C {outside}' && git -C {outside} status"},
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "FOO=1 git -C {outside} status",
+            "sudo git -C {outside} status",
+            "env FOO=1 git -C {outside} status",
+            "nohup git -C {outside} status",
+            "cd {outside}\n\ngit status",
+            "cd {outside}; git status",
+            "(cd {outside} && git status)",
+        ],
+    )
+    def test_blocks_escape_past_a_wrapper_or_separator(self, guard, workspace_repos, template):
+        """A wrapper, assignment or line break is not a way around the rule."""
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": template.format(outside=outside)}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    def test_blocks_escape_after_unbalanced_quotes(self, guard, workspace_repos):
+        """A broken quote must not swallow the rest of the line into data."""
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": f"git commit -am 'unbalanced ' && git -C {outside} status"},
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
 
 class TestCompletionEvidenceShape:
     """G-B4: a ``done`` must state evidence even on the local-only path."""
