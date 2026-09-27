@@ -340,6 +340,12 @@ class TestCompletionEvidenceShape:
             tool_name="kanban_complete", args={"summary": "did the thing", "metadata": {}}
         ) is None
 
+    def test_allows_result_only_completion(self, local_only_task):
+        """``result`` is the tool's documented fallback for ``summary``; mirror it."""
+        assert local_only_task._on_pre_tool_call(
+            tool_name="kanban_complete", args={"result": "did the thing", "metadata": {}}
+        ) is None
+
     def test_contract_path_keeps_g_b2_not_a_g_b4_message(self, guard, monkeypatch, tmp_path):
         """G-B2 owns the contract path; G-B4 must not shadow its message with a confusing one."""
         manifest = tmp_path / ".hermes" / "pipeline.yaml"

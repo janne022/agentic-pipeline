@@ -399,20 +399,21 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
 def _check_stated_evidence(args: Mapping[str, Any]) -> dict[str, str] | None:
     """Refuse a ``done`` that states nothing, on the local-only / no-contract path.
 
-    Evidence-shaped, not truth-verifying: the guard is stdlib-only and offline, so
-    it can only require that the worker *state* something for a reviewer to check.
+    Evidence is ``summary``, else ``result`` (the tool's documented fallback) —
+    mirrors the install's own ``_gate_empty_completion``, which accepts either.
     """
-    summary = args.get("summary")
-    if isinstance(summary, str) and summary.strip():
-        return None
+    for field in ("summary", "result"):
+        value = args.get(field)
+        if isinstance(value, str) and value.strip():
+            return None
     # ponytail: a non-empty summary of any length proves nothing about the work;
     # score it (length, changed files, evidence keys) when a repeatable quality
     # floor is worth the false positives.
     return _block(
         _RULE_EVIDENCE,
-        "refused a completion with no stated evidence: summary is empty or whitespace-only "
-        "on a local-only/no-contract card. State what changed and how it was verified; "
-        "independent verification is the reviewer's job.",
+        "refused a completion with no stated evidence: summary (or result) is empty or "
+        "whitespace-only on a local-only/no-contract card. State what changed and how it was "
+        "verified; independent verification is the reviewer's job.",
     )
 
 
