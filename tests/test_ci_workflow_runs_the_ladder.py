@@ -75,7 +75,9 @@ def _ci_checkout(tmp_path: Path, name: str) -> Path:
     checkout.mkdir()
     target = checkout / ".hermes" / "pipeline"
     target.mkdir(parents=True, exist_ok=True)
-    for src in sorted((REPO / ".hermes" / "pipeline").iterdir()):
+    for src in sorted((REPO / ".hermes" / "pipeline").rglob("*.py")):
+        # rglob, not iterdir: running the runner from this directory leaves a
+        # `__pycache__` behind, and a directory is not a file to copy.
         (target / src.name).write_text(src.read_text(encoding="utf-8"),
                                        encoding="utf-8")
     (checkout / ".hermes" / "pipeline.yaml").write_text(
