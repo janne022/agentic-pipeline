@@ -22,7 +22,9 @@ ROOT = HERE.parent.parent  # .hermes/pipeline -> repo root
 
 sys.path.insert(0, str(HERE))
 
-from runner import format_gate_report, run_checks  # noqa: E402
+from runner import (
+    format_gate_report, format_run_summary, run_checks, write_step_summary,
+)  # noqa: E402
 
 
 def _declared_source():
@@ -61,6 +63,17 @@ def _read_diff():
             "base": spec.split("...", 1)[0], "resolved_via": "--diff-source",
             "command": f"git diff --unified=0 {spec}", "returncode": 0,
         }
+        # The declared path is the one CI actually takes, and until now it
+        # was the only path that did NOT say what it scanned (card
+        # t_9e963c3f, D-CI.2). A gate that cannot name its own diff is
+        # asserting, not verifying — and the log is the only evidence CI
+        # keeps, since no step uploads `.hermes/artifacts/`.
+        print(f"base: {receipt['base']}", file=sys.stderr)
+        print(f"command: {receipt['command']}", file=sys.stderr)
+        if not proc.stdout.strip():
+            receipt["state"] = "EMPTY"
+            receipt["state_reason"] = f"no changes in the declared range {spec}"
+            print(f"EMPTY (no changes in {spec})", file=sys.stderr)
         return proc.stdout, receipt
 
     base, via = _resolve_base()
@@ -238,12 +251,20 @@ def main() -> int:
     # value, so what is printed cannot drift from what was recorded.
     out = ROOT / ".hermes" / "artifacts" / "last-check.json"
     try:
-        gates_recorded = json.loads(out.read_text(encoding="utf-8"))["gates"]
+        artifact = json.loads(out.read_text(encoding="utf-8"))
+        gates_recorded = artifact["gates"]
     except (OSError, ValueError, KeyError):
-        gates_recorded = []
+        artifact, gates_recorded = {}, []
     for gate in gates_recorded:
         for line in format_gate_report(gate):
             print(line)
+    # The workflow summary is where a reader of the run looks first, and it
+    # is the only place a SKIP can be told apart from a gate that never
+    # fired (card t_9e963c3f, D-CI.3). Written from the SAME artifact the
+    # log was printed from, so the two cannot disagree.
+    write_step_summary(
+        format_run_summary(gates_recorded, artifact.get("diff", receipt))
+    )
     return code
 
 

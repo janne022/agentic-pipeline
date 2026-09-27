@@ -41,18 +41,18 @@ class TestCITemplate:
     def test_pull_request_and_push_triggers(self, tmp_path):
         m = manifest_with_all_gates(tmp_path)
         wf = yaml.safe_load(generate_workflow(m))
-        assert set(wf[True]) == {"pull_request", "push"} or "pull_request" in str(wf)
         # triggers parsed under on: (yaml 1.1 key mangling guard)
         trig = wf.get("on") or wf.get(True) or {}
-        assert "pull_request" in trig
+        assert set(trig) == {"pull_request", "push"}
         push = trig.get("push") or {}
         assert "branches" in push
 
     def test_push_variant_omits_pr_checklist_job(self, tmp_path):
         m = manifest_with_all_gates(tmp_path)
-        text = generate_workflow(m)
+        wf = yaml.safe_load(generate_workflow(m))
         # the push variant is expressed as a condition on the pr-checklist job
-        assert "github.event_name == 'push'" in text
+        assert wf["jobs"]["pr-checklist"]["if"] == \
+            "github.event_name == 'pull_request'"
 
     def test_timeout_minutes_from_gatespec(self, tmp_path):
         text = (
@@ -83,11 +83,14 @@ class TestDiffSourceIsNamed:
         m = manifest_with_all_gates(tmp_path)
         text = generate_workflow(m)
         assert "HPIPE_DIFF_SOURCE" in text
-        assert "Resolve the diff source" in text
+        assert "Resolve and fetch the diff source" in text
         # the PR path names the PR's own base ref
         assert "github.event.pull_request.base.ref" in text
+        # and the push path names the SHA the push actually moved over,
+        # because origin/<default>...HEAD is empty by construction
+        assert "github.event.before" in text
 
-    def test_push_path_names_the_default_branch(self, tmp_path):
+    def test_push_path_names_the_push_base(self, tmp_path):
         text = (
             "version: 1\n"
             "repo: { owner: acme, name: widgets, default_branch: trunk }\n"
@@ -97,14 +100,19 @@ class TestDiffSourceIsNamed:
         p.write_text(text)
         m = load_validate(p)
         generated = generate_workflow(m)
-        assert "origin/trunk...HEAD" in generated
+        # the default branch still selects WHICH pushes run; it is not the diff
+        assert "trunk" in generated
+        assert "refs/remotes/origin/push-base...HEAD" in generated
 
     def test_declared_jobs_do_not_get_a_diff_step(self, tmp_path):
         """Only the generic gates read a diff; a lint job has none to name."""
         m = manifest_with_all_gates(tmp_path)
-        text = generate_workflow(m)
-        lint_block = text.split('  "lint":')[1].split('  "typecheck":')[0]
-        assert "HPIPE_DIFF_SOURCE" not in lint_block
+        wf = yaml.safe_load(generate_workflow(m))
+        lint_steps = [s.get("name") for s in wf["jobs"]["lint"]["steps"]]
+        assert "Resolve and fetch the diff source" not in lint_steps
+        assert not any(
+            "HPIPE_DIFF_SOURCE" in str(s) for s in wf["jobs"]["lint"]["steps"]
+        )
 
     def test_generated_workflow_is_valid_yaml(self, tmp_path):
         """The emitted YAML must still parse after the multi-line run block."""
@@ -112,6 +120,6 @@ class TestDiffSourceIsNamed:
         wf = yaml.safe_load(generate_workflow(m))
         g0_job = wf["jobs"]["g0-laziness"]
         step_names = [s.get("name") for s in g0_job["steps"]]
-        assert "Resolve the diff source" in step_names
+        assert "Resolve and fetch the diff source" in step_names
         run_step = next(s for s in g0_job["steps"] if s.get("name") == "Run gate (vendored runner)")
         assert "HPIPE_DIFF_SOURCE" in run_step["env"]

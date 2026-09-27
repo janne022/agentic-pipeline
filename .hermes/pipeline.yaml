@@ -1,0 +1,21 @@
+version: 1
+
+# The gate ladder's own gate plan (card t_9e963c3f).
+#
+# `unit` is declared because it is a REQUIRED context in the `main` ruleset
+# (23960963) and therefore has to be a job CI actually runs. The five generic
+# gates are implicit — they are always planned — and the generated workflow
+# emits one job per gate, so this file is what makes the ladder exist in CI at
+# all. Regenerate the workflow with `uv run hpipe ci-template` after editing.
+repo:
+  owner: janne022
+  name: hermes-pipeline
+  default_branch: main
+
+stacks: [python]
+
+gates:
+  unit: { cmd: "uv run pytest -q" }
+
+ci:
+  contract: janne022/hermes-pipeline
