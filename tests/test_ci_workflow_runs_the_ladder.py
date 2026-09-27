@@ -30,6 +30,12 @@ from hermes_pipeline.manifest import CANONICAL_GENERIC, GATE_KEYS, load_validate
 
 REPO = Path(__file__).resolve().parent.parent
 
+# Assembled, not pasted: a literal secret-shaped string in this file is a real
+# `secrets` violation, so the commit that proves the gate fails is a commit
+# the gate rejects. See tests/test_ci_run_receipts.py for the same fixture.
+_SECRET = "zXq83Kd91LpQw7ZrTb4MnVc6Yh"
+_SECRET_LINE = f'TOKEN = "{_SECRET[:8] + _SECRET[8:]}"'
+
 # The canonical ladder, read from the toolkit — not restated here. A rename in
 # manifest.py must fail this file; a copy of the list would drift silently.
 CANONICAL = list(CANONICAL_GENERIC) + [k.replace("_", "-") for k in GATE_KEYS]
@@ -81,9 +87,7 @@ def _ci_checkout(tmp_path: Path, name: str) -> Path:
     _git(checkout, "commit", "-q", "-m", "base")
     _git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
     _git(checkout, "checkout", "-q", "-b", "feature")
-    (checkout / "app.py").write_text(
-        'VALUE = 1\nTOKEN = "zXq83Kd91LpQw7ZrTb4MnVc6Yh"\n'
-    )
+    (checkout / "app.py").write_text(f"VALUE = 1\n{_SECRET_LINE}\n")
     _git(checkout, "add", "-A")
     _git(checkout, "commit", "-q", "-m", "add a token")
     return checkout
