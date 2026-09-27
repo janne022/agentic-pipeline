@@ -1,3 +1,14 @@
+---
+doc_id: comment-standard
+kind: reference
+title: Comment and documentation standard
+status: current
+covers:
+  - scripts/comment-budget.py
+  - tests/test_comment_budget_gate.py
+fingerprint: sha256:1d949ecc0aa7a13fc399fe3b7d95ee9fa3efbca532759348655a4c1494e3c568
+---
+
 # Comment and documentation standard
 
 **Rule:** code carries the contract. Markdown beside the feature carries the WHY.
