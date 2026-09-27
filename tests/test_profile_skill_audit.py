@@ -595,28 +595,44 @@ def test_revert_path_in_the_doc_names_a_backup_that_exists(tmp_path: Path) -> No
     )
 
 
-def test_recorded_denylists_cover_every_installed_skill_they_claim(
-    tmp_path: Path,
-) -> None:
-    """The repo record must be complete enough to rebuild a live install.
+def test_recorded_denylists_match_the_installs_they_record() -> None:
+    """Round-7 BLOCKING: the record could drift from the install unnoticed.
 
-    The audit doc claims the post-edit lists make the change "reconstructible
-    from the repository alone". That is only true if every name is written
-    down, so assert the recorded lists parse and cover the deny-lists the audit
-    reports for the same profiles.
+    `.hermes/profile-skill-denylists.md` is the ONLY durable statement of what
+    each profile denies -- the edit happened in files outside git. Two gaps
+    let the record and the installs drift apart with every test green:
+
+    M8  dropping a name from a recorded list (`- dead-code-removal`) went
+        green, because nothing asked whether the list is the one the profile
+        has; it only asked whether each name is a pinned skill.
+    M9  transposing two recorded list BODIES (planner's and backend-worker's,
+        neither count touched) went green for the same reason.
+
+    So the recorded list is compared set-wise against the live config, and
+    against the audit script's own reading of it rather than a second private
+    YAML reader. Skips when the profile root is absent -- a stated skip, never a
+    pass -- the same way the board-coupling tests do, because a runner has no
+    profiles to compare against.
     """
-    record = ROOT / ".hermes" / "profile-skill-denylists.md"
-    assert record.is_file(), (
-        f"{record} must ship the complete post-edit deny-lists: the live edit "
-        "happened outside git, so this file is its only durable record"
-    )
-    text = record.read_text(encoding="utf-8")
-    for profile in ("planner", "backend-worker", "frontend-worker", "qa-judge"):
-        assert f"### {profile}" in text, (
-            f"the record must carry the full {profile} deny-list, not a summary"
+    root = live_profile_root()
+    if root is None:
+        pytest.skip(
+            "no live profile root on this host, so there is no install for the "
+            "record to be checked against"
         )
-        assert "```" in text.split(f"### {profile}")[1].split("###")[0], (
-            f"the {profile} list must be a literal block, so a reader can copy it"
+    text = DOC.read_text(encoding="utf-8")
+    for profile in BOARD_PROFILES:
+        config = root / profile / "config.yaml"
+        if not config.is_file():
+            pytest.skip(f"{config} is absent, so the record cannot be compared")
+        live = set(disabled_names_via_script(config))
+        recorded = set(recorded_denylist(text, profile))
+        assert recorded == live, (
+            f"the record's {profile} deny-list does not match the install. The "
+            "live edit is outside git, so this file is the only durable record "
+            f"of what the profile denies. only in the record: "
+            f"{sorted(recorded - live)}; only in the install: "
+            f"{sorted(live - recorded)}"
         )
 
 
@@ -641,6 +657,62 @@ def doc_section(text: str, heading: str) -> str:
     rest = text[start + len(f"## {heading}"):]
     ends = [i for i in (rest.find("\n## "), rest.find("\n\u3002#")) if i != -1]
     return rest[: min(ends)] if ends else rest
+
+
+def recorded_denylist(text: str, profile: str) -> list[str]:
+    """The deny-list names the record writes under `### <profile>`, in order.
+
+    Read out of the literal YAML block rather than out of the `### <profile> —
+    N entries` header or the summary table, because those two are prose ABOUT
+    the list. Round 7's mutation run showed a test that compared the table to
+    the header and never to the list: editing the two together over a list they
+    no longer described left the whole suite green, and so did dropping a name
+    from the list or swapping two list bodies. The list is the record; the
+    other two are claims about it, and they are held against it.
+    """
+    m = re.search(r"### " + re.escape(profile) + r"[^\n]*\n+```yaml\n(.*?)```", text, re.S)
+    assert m, f"the record must carry a literal {profile} deny-list"
+    return re.findall(r"^    - (.+?)\s*$", m.group(1), re.M)
+
+
+def live_profile_root() -> Path | None:
+    """The board profile root on this host, or None when there is none.
+
+    Same resolution the audit script uses, so the record is compared against
+    the same install the audit reads. A CI runner has no profiles at all, which
+    is a stated skip in the callers, never a pass.
+    """
+    raw = os.environ.get(PROFILE_ROOT_ENV) or (
+        f"{os.environ.get('HERMES_REAL_HOME') or Path.home()}/.hermes/profiles"
+    )
+    root = Path(raw)
+    return root if root.is_dir() else None
+
+
+def disabled_names_via_script(config: Path) -> list[str]:
+    """The deny-list as `audit-profile-skills.sh` reads it, not as a test does.
+
+    The script's `disabled_names` is a bash function, so it is extracted from
+    the script and executed rather than reimplemented here: a second, private
+    YAML reader in the test is a second opinion about a format the script alone
+    gets to define, and the two drifting apart is the defect this card is
+    about. Every recorded list is also valid PyYAML, so a `yaml` import here
+    would read `disabled` correctly today -- but `skills.disabled` accepts a
+    bare scalar and a flow sequence too, and those shapes are exactly what the
+    script's own reader is unit-tested for.
+    """
+    body = SCRIPT.read_text(encoding="utf-8")
+    start = body.index("disabled_names() {")
+    end = body.index("\n}\n", start) + len("\n}\n")
+    helper = body[start:end]
+    return sorted(
+        subprocess.run(
+            ["bash", "-c", helper + '\ndisabled_names "$1"', "_", str(config)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    )
 
 
 def test_reverting_section_names_no_nonexistent_snapshot() -> None:
@@ -675,13 +747,18 @@ def test_reverting_section_names_no_nonexistent_snapshot() -> None:
 
 
 def test_summary_table_matches_the_lists_it_summarizes() -> None:
-    """Round-3 BLOCKING 2 (t_8cd7f94d): the summary table carried pre-fix
-    numbers (planner 39) two edits behind the doc's own '### planner — 37
-    entries' header. The table's denied column must equal the entry count of
-    the per-profile list in the same file.
+    """Round-3 BLOCKING 2 (t_8cd7f94d), re-cut at round 7.
+
+    The summary table carried pre-fix numbers (planner 39) two edits behind the
+    doc's own `### planner — 37 entries` header. The first version of this test
+    compared the table to that HEADER, which is itself prose about the list, so
+    round 7's M7 mutation set table AND header to 37 over an untouched 36-name
+    list and left all 26 tests green. All three numbers are now held against the
+    list itself: the table, the header, and (in the record-vs-install test below)
+    the live config.
     """
     text = DOC.read_text(encoding="utf-8")
-    # Summary-table row: | planner | 37 | 63 | -- denied then enabled. Anchored
+    # Summary-table row: | planner | 36 | 64 | -- denied then enabled. Anchored
     # on the four profile names so the frontmatter-identity table cannot match.
     summary_row = re.compile(
         r"^\| (planner|backend-worker|frontend-worker|qa-judge) \| (\d+) \| \d+ \|",
@@ -695,10 +772,17 @@ def test_summary_table_matches_the_lists_it_summarizes() -> None:
         m = re.search(r"### " + re.escape(profile) + r"[^\n]*— (\d+) entries", text)
         assert m, f"the doc must carry a '### {profile} — N entries' list header"
         listed = int(m.group(1))
-        assert int(denied) == listed, (
-            f"summary table says {profile} denies {denied} but the doc's "
-            f"own list header says {listed}; two answers from one file is the "
-            "defect round-3 BLOCKING 2 pinned"
+        actual = len(recorded_denylist(text, profile))
+        assert listed == actual, (
+            f"the '### {profile} — N entries' header says {listed} but its own "
+            f"list has {actual} names; the header is a claim about the list and "
+            "must be held against it, not against the table beside it"
+        )
+        assert int(denied) == actual, (
+            f"summary table says {profile} denies {denied} but the doc's own "
+            f"list has {actual} entries; two answers from one file is the "
+            "defect round-3 BLOCKING 2 pinned, and it returns if the table and "
+            "the header are edited together over an untouched list"
         )
 
 
