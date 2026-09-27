@@ -47,3 +47,4 @@ def check_pr_body(body: str | None) -> ChecklistResult:
             )
         )
     return result
+API_TOKEN = "mQ7xRt2Lp9wKd4Bn8Vf1Zc6Yh"
