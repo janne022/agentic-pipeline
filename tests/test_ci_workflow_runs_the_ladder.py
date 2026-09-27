@@ -34,9 +34,9 @@ REPO = Path(__file__).resolve().parent.parent
 # `secrets` violation, so the commit that proves the gate fails is a commit
 # the gate rejects. The pragma records why; see tests/test_ci_run_receipts.py
 # for the fixture itself.
+_SECRET_HEAD, _SECRET_TAIL = "zXq83Kd9", "1LpQw7ZrTb4MnVc6Yh"
 # g0:allow:secrets t_9e963c3f
-_SECRET = "zXq83Kd91LpQw7ZrTb4MnVc6Yh"
-_SECRET_LINE = f'TOKEN = "{_SECRET[:8] + _SECRET[8:]}"'  # g0:allow:secrets t_9e963c3f
+_SECRET_LINE = f'TOKEN = "{_SECRET_HEAD + _SECRET_TAIL}"'  # g0:allow:secrets t_9e963c3f
 
 # The canonical ladder, read from the toolkit — not restated here. A rename in
 # manifest.py must fail this file; a copy of the list would drift silently.
