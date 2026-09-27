@@ -16,6 +16,7 @@ cannot print one thing and record another.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -168,6 +169,35 @@ class TestSkipsAreReportedAsSkips:
         assert proc.returncode == 1
         text = summary.read_text(encoding="utf-8")
         assert "FAIL" in text, f"the failing gate is not marked FAIL:\n{text}"
+
+    def test_a_pipe_in_a_violation_cannot_break_the_table(self, tmp_path):
+        """A detail containing `|` must not add a column to the table.
+
+        The violation text embeds a rendered excerpt of the offending line,
+        so a `|` in the code under review lands in the cell. Markdown splits
+        cells on `|`, so an unescaped one turns one cell into two and the
+        rendered row no longer lines up with its header — the record stops
+        being readable as the thing it records.
+        """
+        from hermes_pipeline.runner import format_run_summary
+
+        gates = [{
+            "name": "secrets",
+            "kind": "generic",
+            "status": "FAIL",
+            "violations": ["GATE:secrets:api-key:a|b.py:1: x = 1"],
+            "warnings": [],
+            "notes": [],
+        }]
+        text = format_run_summary(gates, None)
+        header = next(ln for ln in text.splitlines() if ln.startswith("| gate"))
+        row = next(ln for ln in text.splitlines() if ln.startswith("| `secrets`"))
+        # count only the pipes that actually separate cells
+        cells = lambda ln: len(re.split(r"(?<!\\)\|", ln)) - 2
+        assert cells(row) == cells(header), (
+            f"the row has {cells(row)} cells, the header has {cells(header)}:"
+            f"\n{text}"
+        )
 
 
 class TestNoSummaryIsNotAPass:
