@@ -50,7 +50,9 @@ def _checkout(tmp_path: Path) -> Path:
     checkout.mkdir()
     target = checkout / ".hermes" / "pipeline"
     target.mkdir(parents=True, exist_ok=True)
-    for src in sorted((REPO / ".hermes" / "pipeline").iterdir()):
+    for src in sorted((REPO / ".hermes" / "pipeline").rglob("*.py")):
+        # `rglob("*.py")` because running the runner from this very directory
+        # leaves a `__pycache__` behind, and a directory is not a file.
         (target / src.name).write_text(src.read_text(encoding="utf-8"),
                                        encoding="utf-8")
     (checkout / ".hermes" / "pipeline.yaml").write_text(
