@@ -3,7 +3,14 @@
 One job per gate; job names EXACTLY the canonical names (C1). Triggers:
 pull_request (opened/synchronize/reopened) + push to default_branch. The push
 variant omits pr-checklist (expressed as a job-level `if` condition).
-Per-job checkout then per-stack setup steps; timeout-minutes from the GateSpec.
+ONE checkout per job (fetch-depth 0 where a diff needs a merge base), then
+per-stack setup steps; timeout-minutes from the GateSpec.
+
+The document is built as data and serialised by pyyaml rather than assembled
+from indented strings: the previous hand-rolled emitter had to be told not to
+emit a blank line after `jobs:` because one would re-root every job key at
+the top level of the parsed document, which is a class of bug a serializer
+does not have (card t_9e963c3f).
 """
 
 from __future__ import annotations
@@ -59,6 +66,11 @@ _UV_VERSION_FALLBACK = "0.12.19"
 
 _USES_RE = re.compile(r"^([\w.-]+/[\w.-]+)@v(\d+)")
 _UV_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+$")
+
+# Pinned; flagged for janne's dep review (D9). The vendored runner imports
+# yaml and nothing else outside the stdlib, so this is the whole dependency
+# surface of a gate job.
+PYYAML_PIN = "pyyaml==6.0.3"
 
 
 def _dotnet_declared_tfm(repo_root: Path | None) -> str | None:
@@ -181,7 +193,24 @@ def _uses(alias: str, majors: dict[str, int]) -> str:
     return f"{name}@v{max(floor, majors.get(name, 0))}"
 
 
-def _uv_setup_steps(uv_ref: str, uv_version: str) -> list[str]:
+def _checkout(full_history: bool, majors: dict[str, int]) -> dict[str, Any]:
+    """The checkout step, at full depth only where the diff reader needs it.
+
+    `actions/checkout` is depth-1 by default, which leaves no merge base — and
+    the generic gates diff `origin/<base>...HEAD`, which needs one (card
+    t_6493ed91). The declared gates read the working tree only. `fetch-depth: 0`
+    is not optional for the generic gates, measured on this host (card
+    t_9e963c3f): in the shallow clone `git diff <base>...HEAD` exits 128 and
+    the gate has nothing to scan. ONE checkout per job (card t_ae1fef92): a
+    second stack entry is a second toolchain, not a second clone.
+    """
+    step: dict[str, Any] = {"uses": _uses("checkout", majors)}
+    if full_history:
+        step["with"] = {"fetch-depth": "0"}
+    return step
+
+
+def _uv_setup_steps(uv_ref: str, uv_version: str) -> list[dict[str, Any]]:
     """The pinned uv install v1 was missing (card t_e14ae0d5).
 
     With no uv setup emitted, a consumer has to bootstrap uv itself, and the
@@ -190,25 +219,7 @@ def _uv_setup_steps(uv_ref: str, uv_version: str) -> list[str]:
     supply-chain posture is a cooldown. The ref and version are the repo's own
     pin where it has one (`_repo_actions`), the documented fallback otherwise.
     """
-    return [
-        f"      - uses: {uv_ref}",
-        "        with:",
-        f'          version: "{uv_version}"',
-    ]
-
-
-def _checkout(full_history: bool, majors: dict[str, int]) -> list[str]:
-    """The checkout step, at full depth only where the diff reader needs it.
-
-    `actions/checkout` is depth-1 by default, which leaves no merge base — and
-    the generic gates diff `origin/<base>...HEAD`, which needs one (card
-    t_6493ed91). The declared gates read the working tree only.
-    """
-    steps = [f"      - uses: {_uses('checkout', majors)}"]
-    if full_history:
-        steps += ["        with:", "          fetch-depth: 0"]
-    return steps
-
+    return [{"uses": uv_ref, "with": {"version": uv_version}}]
 
 
 def _node_manifest_dir(repo_root: Path | None) -> Path | None:
@@ -227,7 +238,7 @@ def _node_manifest_dir(repo_root: Path | None) -> Path | None:
     return None
 
 
-def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[str]:
+def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[dict[str, Any]]:
     """pnpm + node setup pointed at the repo's manifest, wherever it lives.
 
     Every field is read from the checkout: `package_json_file` (pnpm/action-setup
@@ -242,53 +253,52 @@ def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[st
     node_action = _uses("node", majors)
     if manifest_dir is None or root is None:
         return [
-            f"      - uses: {pnpm}",
-            f"      - uses: {node_action}",
-            "        with:",
-            "          node-version: 22",
-            "          cache: pnpm",
+            {"uses": pnpm},
+            {"uses": node_action, "with": {
+                "node-version": "22",
+                "cache": "pnpm",
+            }},
         ]
     rel = ""
     if root != manifest_dir:
         rel = manifest_dir.relative_to(root).as_posix() + "/"
 
-    steps = [f"      - uses: {pnpm}"]
+    setup: dict[str, Any] = {"uses": pnpm}
     if rel:
-        steps += [
-            "        with:",
-            f"          package_json_file: {rel}package.json",
-        ]
+        setup["with"] = {"package_json_file": f"{rel}package.json"}
     nvmrc = manifest_dir / ".nvmrc"
-    node = [
-        f"          node-version-file: {rel}.nvmrc"
-        if nvmrc.exists()
-        else "          node-version: 22",
-        "          cache: pnpm",
-    ]
+    node: dict[str, Any] = {
+        "node-version": "22",
+        "cache": "pnpm",
+    }
+    if nvmrc.exists():
+        node["node-version-file"] = f"{rel}.nvmrc"
+        del node["node-version"]
     if rel:
         # the root default resolves pnpm-lock.yaml; a subdirectory must say where
         lock = next((lf for lf in NODE_LOCKFILES if (manifest_dir / lf).exists()), None)
-        node.append(f"          cache-dependency-path: {rel}{lock or 'pnpm-lock.yaml'}")
-    return steps + [f"      - uses: {node_action}", "        with:", *node]
+        node["cache-dependency-path"] = f"{rel}{lock or 'pnpm-lock.yaml'}"
+    return [setup, {"uses": node_action, "with": node}]
 
 
 def _setup_steps(
     stacks: list[str],
     repo_root: Path | None = None,
     full_history: bool = False,
-) -> list[str]:
+) -> list[dict[str, Any]]:
+    """Checkout + interpreter setup, as data (card t_9e963c3f).
+
+    A gate scans a diff, and a `base...HEAD` diff needs a merge base, so the
+    generic gates get `fetch-depth: 0` (see `_checkout`).
+    """
     majors, uv_ref, uv_version = _repo_actions(repo_root)
-    # ONE checkout per job, whatever `stacks` says (card t_ae1fef92): a second
-    # stack entry is a second toolchain, not a second clone. Emitted inside
-    # each stack branch below, a two-stack repo checked out twice per job —
-    # twice at full depth for the generic gates.
-    steps: list[str] = _checkout(full_history, majors)
+    steps: list[dict[str, Any]] = [_checkout(full_history, majors)]
     if "python" in stacks:
         steps += [
-            f"      - uses: {_uses('python', majors)}",
-            "        with:",
-            "          python-version: '3.12'",
-            "          cache: pip",
+            {"uses": _uses("python", majors), "with": {
+                "python-version": "3.12",
+                "cache": "pip",
+            }},
         ]
         steps += _uv_setup_steps(uv_ref, uv_version)
     if "node" in stacks:
@@ -296,47 +306,94 @@ def _setup_steps(
     if "dotnet" in stacks:
         sdk = _dotnet_sdk_version(repo_root)
         if sdk:
-            steps += [
-                f"      - uses: {_uses('dotnet', majors)}",
-                "        with:",
-                f"          dotnet-version: '{sdk}.x'",
-            ]
+            steps += [{
+                "uses": _uses("dotnet", majors),
+                "with": {"dotnet-version": f"{sdk}.x"},
+            }]
         # No csproj and no global.json -> no setup-dotnet step at all. A
         # hardcoded '9.0.x' here is what made a net10.0 repo unbuildable.
     return steps
 
 
-def _pyyaml_pin(stacks: list[str]) -> str | None:
-    if "python" in stacks:
-        return "pyyaml==6.0.3"  # D9: pinned, flagged for janne's dep review
-    return None
+def _pyyaml_install() -> list[dict[str, str]]:
+    """The vendored runner is Python and pyyaml is its only dependency.
 
-
-def _diff_source_step() -> list[str]:
-    """Name the diff for the CI run (cards t_2f933f3c, t_82bbec73, D-DIFF.4).
-
-    A CI job that cannot say which diff it scanned is asserting, not
-    verifying. The PR path names the PR's own base ref. A push-to-default run
-    has a base too: `github.event.before`, the previous tip of the pushed ref,
-    so the push variant names the pushed range `before..HEAD`.
-
-    Two dots, not three: this board rebase-merges, which rewrites history, so
-    `before` is not an ancestor of HEAD. A three-dot spec would take the
-    merge-base, fall back to an older common commit, and widen the diff to
-    already-merged work — a false-positive source on main. The old
-    `origin/<default>...HEAD` was worse still: on a push that ref IS HEAD, so
-    every post-merge run scanned 0 files and passed.
+    Emitted for every generic job regardless of the declared stacks: a repo
+    declaring `stacks: [node]` still runs a Python gate, and a gate job that
+    cannot import yaml dies before a single gate runs — which reads as a
+    failure of the code under review rather than of the job (card
+    t_9e963c3f, measured).
     """
-    return [
-        "      - name: Resolve the diff source",
-        "        id: diff",
-        "        run: |",
-        "          if [ \"${{ github.event_name }}\" = \"pull_request\" ]; then",
-        "            echo \"source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD\" >> \"$GITHUB_OUTPUT\"",
-        "          else",
-        "            echo \"source=${{ github.event.before }}..HEAD\" >> \"$GITHUB_OUTPUT\"",
-        "          fi",
-    ]
+    return [{
+        "name": "Install pyyaml (pinned)",
+        "run": "python -m pip install " + PYYAML_PIN,
+    }]
+
+
+def _diff_source_step() -> list[dict[str, Any]]:
+    """Name the diff for the CI run and fetch the ref it names.
+
+    One step, because the refspec and the diff that consumes it must be
+    computed from the same variable — splitting them across two steps means
+    threading one through `$GITHUB_OUTPUT` and hoping the two halves stay in
+    step. Both were separately wrong (card t_9e963c3f, measured):
+
+    - the fetch. A bare `git fetch --no-tags --quiet origin` (the previous
+      step) does not create `origin/<base>` in the narrow-refspec clone
+      actions/checkout configures for a pull_request event, so the diff named
+      a ref that did not exist and the diff exited 128. The refspec is named
+      explicitly, and it always populates a remote-tracking ref so both
+      events diff the same shape: `refs/remotes/origin/<name>...HEAD`.
+    - the diff base. The PR path names the PR's own base ref. A push-to-
+      default run has a base too: `github.event.before`, the previous tip of
+      the pushed ref. Two dots, not three: this board rebase-merges, which
+      rewrites history, so `before` is not an ancestor of HEAD. A three-dot
+      spec would take the merge-base and widen the diff to already-merged
+      work (card t_82bbec73); the previous `origin/<default>...HEAD` was
+      worse still — on a push that ref IS HEAD, so every post-merge run
+      scanned 0 files (card t_9e963c3f). A branch-creation push has an
+      all-zero `before`; the fetch then fails loudly, which is the correct
+      outcome because there is no base to scan against.
+    """
+    return [{
+        "name": "Resolve and fetch the diff source",
+        "id": "diff",
+        "run": (
+            'if [ "${{ github.event_name }}" = "pull_request" ]; then\n'
+            '  base="${{ github.event.pull_request.base.ref }}"\n'
+            "  spec=+refs/heads/${base}:refs/remotes/origin/${base}\n"
+            "  source=refs/remotes/origin/${base}...HEAD\n"
+            "else\n"
+            '  base="${{ github.event.before }}"\n'
+            "  spec=+${base}:refs/remotes/origin/push-base\n"
+            "  source=refs/remotes/origin/push-base..HEAD\n"
+            "fi\n"
+            'git fetch --no-tags --quiet origin "$spec"\n'
+            'echo "source=${source}" >> "$GITHUB_OUTPUT"\n'
+            'echo "base=${base}" >> "$GITHUB_OUTPUT"'
+        ),
+    }]
+
+
+class _WorkflowDumper(yaml.SafeDumper):
+    """Keeps a multi-line `run:` shell block readable as a literal block.
+
+    Only strings that actually contain a newline are styled: registering this
+    for `str` wholesale quotes every mapping KEY too, which turns a workflow
+    a human reads while debugging a red run into noise.
+    """
+
+
+def _literal_when_multiline(dumper, data: str):
+    if "\n" in data:
+        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data)
+
+
+# Registered on the SUBCLASS, not on yaml.SafeDumper: add_representer mutates
+# the class it is called on, and doing that to the global SafeDumper would
+# change how every other yaml.dump in this process formats a string.
+_WorkflowDumper.add_representer(str, _literal_when_multiline)
 
 
 def generate_workflow(manifest, repo_root: Path | None = None) -> str:
@@ -353,38 +410,17 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     stacks = manifest.stacks or []
     default_branch = manifest.default_branch or "main"
 
-    lines: list[str] = []
-    lines.append("# Generated by hpipe ci-template — do not edit by hand.")
-    lines.append("name: pipeline")
-    lines.append("")
-    lines.append("on:")
-    lines.append("  pull_request:")
-    lines.append("    types: [opened, synchronize, reopened]")
-    lines.append("  push:")
-    lines.append("    branches:")
-    lines.append(f"      - {default_branch}")
-    lines.append("")
-    lines.append("permissions:")
-    lines.append("  contents: read")
-    lines.append("")
-
-    yaml_pin = _pyyaml_pin(stacks)
-
-    # NOTE: no blank line after `jobs:` — one would end the block mapping and
-    # re-root every job key at top level in the parsed YAML.
-    lines.append("jobs:")
-
+    jobs: dict[str, Any] = {}
     for gate in plan:
         name = gate["name"]
-        lines.append(f'  "{name}":')
-        lines.append(f"    name: {name}")
-        lines.append("    runs-on: ubuntu-latest")
-        lines.append(f"    timeout-minutes: {gate.get('timeout_minutes', 15)}")
+        job: dict[str, Any] = {
+            "name": name,
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": gate.get("timeout_minutes", 15),
+        }
         if name == "pr-checklist":
             # Push variant omits pr-checklist: run only on pull_request.
-            lines.append("    if: github.event_name == 'pull_request'")
-            lines.append("    # push variant omits this job: github.event_name == 'push' skips it")
-        lines.append("    steps:")
+            job["if"] = "github.event_name == 'pull_request'"
         # doc-claims is declared (it needs the manifest's file set) but
         # toolkit-implemented like a generic gate, so it runs through the
         # vendored runner — the branch that emits `run: {gate['cmd']}` has no
@@ -394,33 +430,57 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             gate["kind"] == "generic"
             or name in ("doc-claims", "contract-orphans")
         )
-        lines.extend(_setup_steps(stacks, repo_root, full_history=needs_history))
-        if yaml_pin:
-            lines.append("      - name: Install pyyaml (pinned)")
-            lines.append("        run: python -m pip install " + yaml_pin)
+        steps: list[dict[str, Any]] = _setup_steps(
+            stacks, repo_root, full_history=needs_history
+        )
         if needs_history:
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
-            lines.extend(_diff_source_step())
-            lines.append("      - name: Fetch the base ref")
-            lines.append("        run: git fetch --no-tags --quiet origin")
-            lines.append("      - name: Run gate (vendored runner)")
-            lines.append("        env:")
-            lines.append('          HPIPE_DIFF_SOURCE: "${{ steps.diff.outputs.source }}"')
-            lines.append("        run: python .hermes/pipeline/run_gate.py "
-                         + name)
+            steps += _diff_source_step()
+            steps += _pyyaml_install()
+            steps.append({
+                "name": "Run gate (vendored runner)",
+                "env": {"HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}"},
+                "run": f"python .hermes/pipeline/run_gate.py {name}",
+            })
         else:
             workdir = gate.get("workdir", ".")
-            lines.append(f"      - name: Run {name}")
+            run_step: dict[str, Any] = {
+                "name": f"Run {name}",
+                "run": gate["cmd"],
+            }
             # `working-directory` is a key of THIS step's mapping, so it must
-            # follow the `- name:` line; emitted above it, it attached to the
-            # previous step (the pinned-pyyaml install, or the diff-source
-            # step of a generic job) — the P6a pilot defect (t_17e366ac).
+            # follow the `- name:` entry, not precede it (P6a pilot defect,
+            # t_17e366ac — under a serializer there is no ordering class of
+            # bug, but the value still belongs to the run step).
             if workdir not in (".", ""):
-                lines.append("        working-directory: " + workdir)
-            lines.append(f"        run: {gate['cmd']}")
+                run_step["working-directory"] = workdir
+            steps.append(run_step)
             if name == "e2e" and gate.get("services"):
-                lines.append("        # compose up/down handled by the runner")
-        lines.append("")
+                steps.append({
+                    "name": "Compose up/down handled by the runner",
+                    "run": "true",
+                })
+        job["steps"] = steps
+        jobs[name] = job
 
-    return "\n".join(lines)
+    document = {
+        "name": "pipeline",
+        "on": {
+            "pull_request": {"types": ["opened", "synchronize", "reopened"]},
+            "push": {"branches": [default_branch]},
+        },
+        "permissions": {"contents": "read"},
+        "jobs": jobs,
+    }
+
+    body = yaml.dump(
+        document,
+        Dumper=_WorkflowDumper,
+        sort_keys=False,
+        default_flow_style=False,
+        width=1000,
+    )
+    return (
+        "# Generated by hpipe ci-template — do not edit by hand.\n" + body
+    )

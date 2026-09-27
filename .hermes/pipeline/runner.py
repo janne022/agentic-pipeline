@@ -542,6 +542,65 @@ def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] 
     return None
 
 
+def format_run_summary(
+    gates: list[dict[str, Any]], diff_receipt: dict[str, Any] | None
+) -> str:
+    """The run as one markdown block: the diff, then every gate.
+
+    A reader of a CI run asks two questions — what was scanned, and did every
+    gate actually run? — and the answer to the second is not "the run was
+    green". `db-guard`, `pr-checklist` and `supply-chain` legitimately SKIP on
+    a repo with no governed scope, and a summary that only listed failures
+    would render those skips invisible, so "all gates green" and "three
+    gates did not run" would be the same text.
+
+    `SKIP` rows carry the reason, because an unexplained skip cannot be told
+    apart from a rule that never fired.
+    """
+    lines: list[str] = ["## Gate ladder", ""]
+    if diff_receipt:
+        base = diff_receipt.get("base") or "unresolved"
+        command = diff_receipt.get("command") or "no diff command recorded"
+        lines += [
+            f"- base: `{base}`",
+            f"- command: `{command}`",
+            f"- state: `{diff_receipt.get('state', 'unknown')}`",
+            "",
+        ]
+    if not gates:
+        lines.append("_no gate ran (an empty ladder is not a pass)_")
+        return "\n".join(lines) + "\n"
+    lines += ["| gate | status | detail |", "| --- | --- | --- |"]
+    for gate in gates:
+        detail = gate["violations"] or gate.get("notes") or gate.get("warnings") or []
+        # One row per line of detail: a table cell cannot hold a newline, and
+        # a silently truncated cell is a violation that reads as prose.
+        cells = [f"| `{gate['name']}` | **{gate['status']}** | {d} |"
+                 for d in ([f"`{x}`" for x in detail] or ["—"])]
+        lines += cells
+    return "\n".join(lines) + "\n"
+
+
+def write_step_summary(text: str, env: Any = None) -> bool:
+    """Append the run summary to `$GITHUB_STEP_SUMMARY` when CI set one.
+
+    Returns whether it was written. Absence of the variable is the normal
+    local case and is not an error; an unwritable path is also not the run's
+    verdict — the log carries the same report, and a reporting problem must
+    not be able to turn a real FAIL into a green run or vice versa.
+    """
+    env = os.environ if env is None else env
+    path = env.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return False
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text if text.endswith("\n") else text + "\n")
+    except OSError:
+        return False
+    return True
+
+
 def _write_artifact(repo_root: Path, data: dict[str, Any]) -> None:
     artifacts = repo_root / ".hermes" / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
