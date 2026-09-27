@@ -284,26 +284,14 @@ def _run_ladder_in_worktree(
                 [("ladder",
                   f"FAIL: worktree add failed: {proc.stderr.strip()}")],
             )
-        # `worktree add` prints `Preparing worktree (checking out '17fc8f4…')`
-        # on stderr and `worktree added at '<path>'` on stdout. The stdout
-        # line carries the created path; parsing stderr's last word instead
-        # yields the head SHA in parentheses.
-        created = _path_from_quotes(proc.stdout)
-        if not created:
-            # No path is not a path named ".". `Path("")` is the CWD, and
-            # the `finally` below rmtree's what it is given — during pytest
-            # the CWD is the repo root, so an unparsed stdout deleted the
-            # checkout (measured: 18 failed / 23 errors in CI on files the
-            # tree does contain). Nothing was created, so there is nothing
-            # to clean up and nothing was judged.
-            return (
-                2,
-                [("ladder",
-                  "FAIL: worktree add printed no path, so the diff was "
-                  f"never judged (stdout: {proc.stdout.strip() or 'empty'}; "
-                  f"stderr: {proc.stderr.strip() or 'empty'})")],
-            )
-        wt_path = Path(created)
+        # The worktree path is the one THIS function made and handed to git
+        # two lines above. Reading it back out of git's output was a parse
+        # that never worked: `worktree added at '<path>'` goes to STDERR
+        # (measured: stdout carries only `HEAD is now at <sha>`), so the
+        # regex always found nothing, `Path("")` was the CWD, and the
+        # `finally` rmtree'd it. The path we passed in is the path that
+        # exists — no parsing, no guessing, nothing to fail.
+        wt_path = Path(wt_dir)
         # Registered HERE, so the `finally` below can see it: a leaked
         # registration outlives the directory, `git worktree prune` reclaims
         # none of it, and this is the hot path (merge_exec decides twice per
@@ -349,13 +337,3 @@ def _run_ladder_in_worktree(
             # vanished path is skipped, never resolved against the CWD.
             if worktree.is_absolute() and worktree.is_dir():
                 shutil.rmtree(worktree, ignore_errors=True)
-
-
-def _path_from_quotes(text: str) -> str:
-    """The path inside the first single-quoted token on stdout.
-
-    `git worktree add` ends its stdout with:  worktree added at '<path>'
-    """
-    import re
-    m = re.search(r"'([^']+)'", text or "")
-    return m.group(1) if m else ""

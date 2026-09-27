@@ -1,53 +1,62 @@
-"""The ladder's worktree cleanup must never reach the CWD (t_690fe63b).
+"""The ladder must use the worktree path it made, not one parsed from git
+output (t_690fe63b).
 
-Root cause of the red CI on 150d515. `_run_ladder_in_worktree` reads the
-worktree path out of `git worktree add`'s STDOUT. When stdout carries no
-quoted path, `_path_from_quotes` returns "" and `Path("")` is `Path(".")` —
-the process CWD, which under pytest is the repo root. The `finally` then ran
+Root cause of the red CI on 150d515. `_run_ladder_in_worktree` used to read
+the created worktree path back out of `git worktree add`'s STDOUT:
 
-    shutil.rmtree(Path("."), ignore_errors=True)
+    wt_path = Path(_path_from_quotes(proc.stdout))
 
-and deleted the checkout. Measured: the repo root empty except
-.pytest_cache, 18 failed / 23 errors in CI on files that exist in the tree,
-and the ladder still reported exit 0.
+`worktree added at '<path>'` goes to STDERR, not stdout (measured: stdout
+carries only `HEAD is now at <sha>`), so the regex always found nothing,
+`Path("")` is `Path(".")` — the process CWD — and the `finally` ran
+`shutil.rmtree(Path("."), ignore_errors=True)`. Under pytest the CWD is the
+repo root, so the checkout was deleted: 18 failed / 23 errors in CI on
+files the tree does contain, .pytest_cache the only survivor.
 
-Two rules, one per defect:
-
-1. An unparseable path is a FAIL row, never a directory to delete. The
-   cleanup runs on a path this function created, and that path must be an
-   absolute existing directory.
-2. A ladder that never ran is not exit 0 — "no worktree" must not read as
-   a green D-M1(d).
+The fix is not a better parse. The function mkdtemp's the path and hands
+it to git two lines earlier; that path IS the worktree. These tests pin
+that the path cleaned up is the one that was requested, whatever git
+prints — and that the cleanup only ever sees an absolute real directory.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path
 
 from hermes_pipeline import mergerepo
 
 _HEAD = "a" * 40
+
+# What git really prints. The path line is on STDERR; stdout has no path.
+_REAL_STDOUT = "HEAD is now at 17fc8f4\n"
+_REAL_STDERR = "Preparing worktree (detached HEAD 17fc8f4)\n"
 
 
 def _Res(rc=0, stdout="", stderr=""):
     return type("R", (), {"returncode": rc, "stdout": stdout, "stderr": stderr})()
 
 
-def _ladder_seams(monkeypatch, add_stdout, add_rc=0):
+def _ladder_seams(monkeypatch, add_stdout=_REAL_STDOUT, add_stderr=_REAL_STDERR,
+                  add_rc=0):
     """Stub every git/subprocess seam the ladder runs on.
 
     Two signatures, because there are two call sites: `_git(repo, *args)`
     takes the repo first, `_run(argv, *args)` takes the whole argv. One
-    stub for both records the wrong call — the defect that let the empty
-    stdout (and the CWD rmtree) through in the first place.
+    stub for both records the wrong call — the mistake that hid the
+    empty-stdout path in the first place.
     """
     def fake_git(repo, *args, **kw):
         return _Res(0)
 
     def fake_run(argv, *a, **kw):
         if "worktree" in argv and "add" in argv:
-            return _Res(add_rc, add_stdout)
+            if add_rc:
+                return _Res(add_rc, add_stdout, add_stderr)
+            # argv is [git, -C, repo, worktree, add, --detach, <path>, <sha>]
+            Path(argv[-2]).mkdir(parents=True, exist_ok=True)
+            return _Res(0, _REAL_STDOUT, _REAL_STDERR)
         return _Res(0)
 
     monkeypatch.setattr(mergerepo, "_git", fake_git)
@@ -55,13 +64,13 @@ def _ladder_seams(monkeypatch, add_stdout, add_rc=0):
     monkeypatch.setattr(mergerepo.subprocess, "run", lambda *a, **kw: _Res(0))
 
 
-def test_cwd_survives_a_worktree_add_that_prints_no_path(monkeypatch, tmp_path):
+def test_cwd_survives_the_ladder_run(monkeypatch, tmp_path):
     """The regression itself. Nothing outside our own worktree may vanish."""
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     canary = repo / "src" / "keep.py"
     canary.write_text("alive")
-    _ladder_seams(monkeypatch, "Preparing worktree\n")
+    _ladder_seams(monkeypatch)
 
     cwd = os.getcwd()
     os.chdir(repo)
@@ -71,16 +80,47 @@ def test_cwd_survives_a_worktree_add_that_prints_no_path(monkeypatch, tmp_path):
         os.chdir(cwd)
 
     assert canary.exists(), (
-        "the ladder cleanup deleted the CWD: git's stdout carried no "
-        f"quoted path, Path('') is '.', and the finally rmtree'd it "
+        "the ladder cleanup deleted the CWD: the worktree path was parsed "
+        f"out of git's stdout, which never carries it, so Path('') is '.' "
+        f"and the finally rmtree'd it "
         f"({sorted(p.name for p in repo.iterdir())})"
     )
 
 
-def test_unparseable_worktree_path_is_a_named_failure_row(monkeypatch,
+def test_the_cleanup_uses_the_path_git_was_asked_to_create(monkeypatch,
                                                            tmp_path):
-    """Not exit 0 either: no worktree means the diff was never judged."""
-    _ladder_seams(monkeypatch, "Preparing worktree\n")
+    """The path is the one we made — not whatever git echoed, or did not."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _ladder_seams(monkeypatch)
+
+    requested: list[str] = []
+    removed: list[str] = []
+
+    def fake_run(argv, *a, **kw):
+        if "worktree" in argv and "add" in argv:
+            # argv is [git, -C, repo, worktree, add, --detach, <path>, <sha>]
+            Path(argv[-2]).mkdir(parents=True, exist_ok=True)
+            requested.append(str(argv[-2]))
+            return _Res(0, _REAL_STDOUT, _REAL_STDERR)
+        if "worktree" in argv and "remove" in argv:
+            removed.append(str(argv[-1]))
+        return _Res(0)
+
+    monkeypatch.setattr(mergerepo, "_run", fake_run)
+    mergerepo._run_ladder_in_worktree(repo, _HEAD, "origin/main")
+
+    assert requested, "no worktree add was issued"
+    assert removed == requested, (
+        f"cleanup removed {removed}, but the worktree created was "
+        f"{requested} — the two must be the same path, or the removal is "
+        "guessing at a directory"
+    )
+
+
+def test_a_failed_worktree_add_is_not_exit_zero(monkeypatch, tmp_path):
+    """A ladder that never ran is not a green D-M1(d)."""
+    _ladder_seams(monkeypatch, add_rc=128, add_stderr="fatal: bad revision\n")
     rc, checks = mergerepo._run_ladder_in_worktree(
         tmp_path, _HEAD, "origin/main"
     )
@@ -94,12 +134,12 @@ def test_unparseable_worktree_path_is_a_named_failure_row(monkeypatch,
 def test_cleanup_refuses_a_relative_path(monkeypatch, tmp_path):
     """Defence in depth: rmtree never gets a relative path.
 
-    Even if a future edit reintroduces a bad parse, the one irreversible
-    call in this module is never handed `.` or an empty path.
+    The one irreversible call in this module is never handed `.`, an empty
+    path, or anything it did not create.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
-    _ladder_seams(monkeypatch, "worktree added at 'relative/path'\n")
+    _ladder_seams(monkeypatch)
 
     touched: list[str] = []
     real_rmtree = shutil.rmtree
@@ -114,15 +154,27 @@ def test_cleanup_refuses_a_relative_path(monkeypatch, tmp_path):
     assert not bad, f"rmtree was handed a relative path: {bad}"
 
 
-def test_a_real_absolute_worktree_is_still_removed(monkeypatch, tmp_path):
-    """The leak fix must survive the guard: the happy path still cleans up."""
+def test_a_real_worktree_is_created_and_removed(monkeypatch, tmp_path):
+    """The happy path: the worktree exists while the ladder runs, and is
+    gone after. merge_exec decides twice per merge and the backlog card
+    drains 9 PRs through it, so a leak here is not cheap."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    wt = tmp_path / "wt-ladder"
-    wt.mkdir()
-    _ladder_seams(monkeypatch, f"worktree added at '{wt}'")
+    _ladder_seams(monkeypatch)
+
+    live: list[str] = []
+
+    def fake_hpipe(argv, **kw):
+        # the ladder runs with cwd = the worktree, so the worktree is
+        # observable from inside the subprocess call
+        live.append(str(kw.get("cwd") or os.getcwd()))
+        return _Res(0)
+
+    monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
     mergerepo._run_ladder_in_worktree(repo, _HEAD, "origin/main")
-    assert not wt.exists(), (
-        f"the ladder worktree leaked at {wt} — merge_exec decides twice "
+    assert live, "the ladder subprocess was never invoked"
+    assert os.path.isabs(live[0]), f"ladder ran in a relative dir: {live[0]}"
+    assert not os.path.isdir(live[0]), (
+        f"the ladder worktree leaked: {live[0]} — merge_exec decides twice "
         "per merge and the backlog card drains 9 PRs through it"
     )

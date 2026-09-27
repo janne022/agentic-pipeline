@@ -257,19 +257,17 @@ def test_ladder_green_is_still_met(monkeypatch):
 def test_ladder_worktree_is_removed_after_every_call(monkeypatch, tmp_path):
     """`worktree = None` was never reassigned, so the `finally` cleanup was
     dead code and every merge-decision leaked a registered worktree."""
-    wt = tmp_path / "wt-ladder"
-    wt.mkdir()
     removes: list[list[str]] = []
 
-    # `worktree add` is `_run(argv)`, not `_git(repo, *args)`: a seam on
-    # the wrong one returns empty stdout, the ladder's path parse yields "",
-    # `Path("")` is the CWD, and the finally rmtree's it.
+    # `worktree add` is `_run(argv)`, not `_git(repo, *args)`. The ladder
+    # uses the path it requested, so the seam creates it there.
     def fake_git(repo, *args, **kw):
         return _Res(0)
 
     def fake_run(argv, *a, **kw):
+        # argv is [git, -C, repo, worktree, add, --detach, <path>, <sha>]
         if "worktree" in argv and "add" in argv:
-            return _Res(0, f"worktree added at '{wt}'")
+            Path(argv[-2]).mkdir(parents=True, exist_ok=True)
         if "worktree" in argv and "remove" in argv:
             removes.append(list(argv))
         return _Res(0)
@@ -282,4 +280,7 @@ def test_ladder_worktree_is_removed_after_every_call(monkeypatch, tmp_path):
         f"the ladder worktree was never removed: {removes} — every "
         f"merge-decision leaks a registered worktree (measured 15 -> 17)"
     )
-    assert not wt.exists(), f"the ladder worktree leaked at {wt}"
+    removed = [str(c[-1]) for c in removes if "remove" in c]
+    assert removed and not Path(removed[0]).exists(), (
+        f"the ladder worktree leaked at {removed[0]}"
+    )

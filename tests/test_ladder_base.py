@@ -12,6 +12,8 @@ The fix is to pass the base as the argument the CLI actually reads.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from hermes_pipeline import mergerepo
 
 BASE = "origin/main"
@@ -25,8 +27,6 @@ def _capture(monkeypatch, tmp_path):
     argv under test), `_run`/`_git` are the worktree plumbing.
     """
     seen = {}
-    wt = tmp_path / "wt-ladder"
-    wt.mkdir()
 
     def fake_hpipe(argv, **kw):
         seen["argv"] = list(argv)
@@ -39,18 +39,14 @@ def _capture(monkeypatch, tmp_path):
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     def fake_run(argv, *a, **kw):
-        # `worktree add` is `_run(argv)`, not `_git(repo, *args)`, and the
-        # ladder reads the created path out of its stdout. A seam on the
-        # wrong one returns empty stdout, and an unparsed path is `Path(".")`
-        # — the CWD, which the `finally` then rmtree's.
+        # `worktree add` is `_run(argv)`, not `_git(repo, *args)`. argv is
+        # [git, -C, repo, worktree, add, --detach, <path>, <sha>], so the
+        # path is argv[-2]. The ladder uses the path it requested, so
+        # nothing has to be echoed back here — and whatever used to be
+        # echoed was parsed from the wrong stream into `Path(".")`, which
+        # the `finally` then rmtree'd.
         if "worktree" in argv and "add" in argv:
-            return type(
-                "P", (), {
-                    "returncode": 0,
-                    "stdout": f"worktree added at '{wt}'",
-                    "stderr": "",
-                }
-            )()
+            Path(argv[-2]).mkdir(parents=True, exist_ok=True)
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
