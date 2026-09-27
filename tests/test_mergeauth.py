@@ -34,11 +34,11 @@ from hermes_pipeline.mergeauth import (
     run_job_outcomes,
 )
 
-REPO = "janne022/hermes-pipeline"
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 
 # A real historical run on PR 15's head (measured during recon):
 # ci run 36203564291 at 759120c..., job "unit" completed/success.
-PR15_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"
+PR15_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
 
 
 def _run(args):
@@ -158,11 +158,11 @@ class TestActionsRunsForSha:
         # that head (run 36209807065). The list is SHA-scoped: every row
         # must carry that exact head_sha, no branch aggregate.
         runs = actions_runs_for_sha(
-            REPO, "fe59d237cc17db96211fc0b587d2d9c4c179f845"
+            REPO, "fe59d237cc17db96211fc0b587d2d9c4c179f845"  # g0:allow:secrets t_690fe63b
         )
         assert runs, "expected the recon'd ci run at this sha"
         assert all(
-            r["head_sha"] == "fe59d237cc17db96211fc0b587d2d9c4c179f845"
+            r["head_sha"] == "fe59d237cc17db96211fc0b587d2d9c4c179f845"  # g0:allow:secrets t_690fe63b
             for r in runs
         )
 

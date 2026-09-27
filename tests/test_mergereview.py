@@ -25,13 +25,13 @@ from hermes_pipeline.mergereview import (
     review_comments,
 )
 
-REPO = "janne022/hermes-pipeline"
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 
 AUTHOR = "janne022"
 OTHER_A = "reviewer-one"
 OTHER_B = "reviewer-two"
 
-PROJECT_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"
+PROJECT_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
 OTHER_SHA = "d" * 40
 
 

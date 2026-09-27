@@ -11,7 +11,7 @@ import pytest
 from hermes_pipeline import mergedecide
 from hermes_pipeline.mergedecide import merge_exec
 
-REPO = "janne022/hermes-pipeline"
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 NEW = "a" * 40
 

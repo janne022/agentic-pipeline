@@ -10,7 +10,7 @@ import pytest
 
 from hermes_pipeline import cli, mergedecide
 
-REPO = "janne022/hermes-pipeline"
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 
 

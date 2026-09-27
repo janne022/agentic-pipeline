@@ -23,7 +23,7 @@ from hermes_pipeline.mergedecide import (
     decide,
 )
 
-REPO = "janne022/hermes-pipeline"
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 OTHER = "fe59d23" + "0" * 33
 
