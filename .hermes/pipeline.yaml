@@ -15,6 +15,13 @@ repo:
 stacks: [python]
 
 gates:
+  # `uv run`, matching the toolchain this repo actually pins (uv.lock,
+  # exclude-newer). uv itself is installed by the workflow's own setup, not
+  # here: measured on PR #38, `uv: command not found` (exit 127) in the job,
+  # and `pipx`/`python -m pip` are equally unavailable to the local ladder,
+  # which runs this same command through /bin/sh inside a uv venv that has no
+  # pip. A gate command that only works in CI is a gate the local ladder
+  # cannot run.
   unit: { cmd: "uv run pytest -q" }
 
 ci:
