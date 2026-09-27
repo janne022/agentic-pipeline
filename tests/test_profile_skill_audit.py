@@ -734,6 +734,135 @@ def test_doc_carries_one_pinned_skill_list_not_two() -> None:
     )
 
 
+# --- review round 6 (qa-judge on PR #24, head 56879f1): the one enumeration the
+# --- test above allows is the WRONG one, and no test held the recorded lists.
+
+
+def live_pinned_skills() -> set[str]:
+    """The pin set the card puts in scope: union over every board, done included.
+
+    `status NOT IN ('archived')` is the card's own wording and the script's own
+    query -- `archived` is the only status it excuses. A `done` card is still
+    non-archived, so its pins bind. Returns an empty set when no board is
+    readable, which the caller turns into a skip rather than a pass.
+    """
+    import sqlite3
+
+    boards = sorted(
+        Path(os.path.expanduser("~/.hermes/kanban/boards")).glob("*/kanban.db")
+    )
+    pinned: set[str] = set()
+    for db in boards:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT COALESCE(skills,'') FROM tasks "
+                "WHERE status IS NULL OR status NOT IN ('archived')"
+            ).fetchall()
+        except sqlite3.Error:
+            con.close()
+            continue
+        con.close()
+        for (blob,) in rows:
+            if not blob:
+                continue
+            try:
+                names = json.loads(blob)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(names, list):
+                pinned.update(n for n in names if isinstance(n, str) and n)
+    return pinned
+
+
+def doc_pin_enumeration() -> tuple[int, set[str]]:
+    """(stated count, enumerated names) from the Constraint honored section."""
+    text = DOC.read_text(encoding="utf-8")
+    constraint = " ".join(doc_section(text, "Constraint honored").split())
+    runs = re.findall(
+        r"`[a-z0-9][a-z0-9-]*`(?:,\s*`[a-z0-9][a-z0-9-]*`)+", constraint
+    )
+    assert len(runs) == 1, (
+        "the Constraint section must carry exactly one enumeration of the pin "
+        f"set, found {len(runs)}"
+    )
+    stated = re.search(r"\*\*(\d+)\*\* skills are pinned", constraint)
+    assert stated, (
+        "the Constraint section must state the pin count it enumerates, so a "
+        "reader can tell the number from the list beside it"
+    )
+    return int(stated.group(1)), set(re.findall(r"`([a-z0-9][a-z0-9-]*)`", runs[0]))
+
+
+def test_doc_pin_count_and_list_match_the_non_archived_union() -> None:
+    """Round-6 BLOCKING: the doc said 13, and enumerated the NON-DONE set.
+
+    The previous revision of this file asserted only that the Constraint section
+    carries AT MOST ONE enumeration, so it passed on an enumeration that was the
+    wrong population: the doc stated 13 and listed exactly the 13 skills pinned
+    on NON-DONE cards, under a heading and a sentence that both say
+    non-archived. The 13 `done`-only pins -- including `frontend-polish`, the
+    very skill the round-5 fix was about -- were absent from the record.
+
+    "At most one list" is not "one correct list", and a count that agrees with
+    its own list is not a count that is right: 13 was self-consistent and
+    wrong. So both halves are held against the boards themselves -- the stated
+    count AND the enumerated names must equal the union a non-archived card
+    pins. This is a moving target by nature (a new card adds a pin), which is
+    the point: the record is a claim about a database outside this repo, and
+    this is the only thing in the suite that can say the claim went stale.
+
+    Skips when no board is readable, which is a stated skip, never a pass.
+    """
+    pinned = live_pinned_skills()
+    if not pinned:
+        pytest.skip("no readable kanban board on this host; the pin set is unknown")
+    stated, enumerated = doc_pin_enumeration()
+    assert stated == len(pinned), (
+        f"the record states {stated} skills pinned on non-archived cards, but "
+        f"the boards hold {len(pinned)}. Either the record is stale or the "
+        "deny-lists are: `done` cards are non-archived, so the population is "
+        "every board minus the archived ones, not minus the done ones too"
+    )
+    assert enumerated == pinned, (
+        "the enumeration must be the same set as the count beside it; "
+        f"only in the doc: {sorted(enumerated - pinned)}; "
+        f"only on the boards: {sorted(pinned - enumerated)}"
+    )
+
+
+def test_recorded_denylists_are_held_against_the_pinned_skill_constraint() -> None:
+    """Round-6 advisory: the recorded lists satisfied nothing.
+
+    The live edit happens outside git, so `.hermes/profile-skill-denylists.md`
+    is the only durable record of what each profile denies. The script catches a
+    violation in a live CONFIG, but re-adding `frontend-polish` to the doc's
+    planner block left every test green: the record could deny the one skill
+    the card's hard constraint forbids and the suite would not notice.
+
+    The recorded lists are therefore checked against the same pin set the
+    script computes, so the record and the installs cannot drift apart.
+    """
+    pinned = live_pinned_skills()
+    if not pinned:
+        pytest.skip("no readable kanban board on this host; the pin set is unknown")
+    text = DOC.read_text(encoding="utf-8")
+    for profile in BOARD_PROFILES:
+        m = re.search(
+            r"### " + re.escape(profile) + r"[^\n]*\n+```yaml\n(.*?)```", text, re.S
+        )
+        assert m, f"the record must carry a literal {profile} deny-list"
+        recorded = set(re.findall(r"^    - (.+?)\s*$", m.group(1), re.M))
+        clash = recorded & pinned
+        assert not clash, (
+            f"the RECORDED {profile} deny-list denies {sorted(clash)}, which a "
+            "non-archived card pins. The live edit is outside git, so this file "
+            "is the only durable record of what the profile denies -- a record "
+            "that contradicts the card's hard constraint is as false as a live "
+            "config that does"
+        )
+
+
 # --- review round 5 (qa-judge on PR #24, head 1428f8c): the doc asserted things
 # --- that were false at that head, and the tests could not catch any of them.
 # --- B1: the revert anchors no longer existed, and the guard certified them
