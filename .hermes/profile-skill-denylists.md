@@ -259,6 +259,18 @@ this paragraph stale and
 is added. That is the intended direction. A record that quietly keeps a stale
 number is what rounds 2, 5 and 6 each caught here.
 
+**The record is held against the installs, not only against itself.** Every
+`### <profile>` list above is compared set-wise with what that profile's
+`config.yaml` actually denies
+(`test_recorded_denylists_match_the_installs_they_record`), and the summary
+table and each `— N entries` header are held against the list they summarize.
+Two earlier revisions checked the table against the header and the lists
+against the pin set only, so a name could be dropped from a list, or two lists
+transposed, and the whole suite stayed green — the record drifting from the
+installs it exists to document, invisibly. Reads the deny-list through the
+audit script's own `disabled_names`, so there is one reader of that format,
+not a second private one that can disagree.
+
 An earlier revision of this section filtered `done` cards out as well, which
 checked less than the constraint while claiming to check it — and then
 enumerated the wrong population. Both errors pointed the same way: `done` is
