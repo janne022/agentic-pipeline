@@ -41,7 +41,7 @@ every configured entry now resolves to an installed skill (audit: 0 stale).
 
 | profile | denied | enabled |
 |---|---|---|
-| planner | 37 | 63 |
+| planner | 36 | 64 |
 | backend-worker | 33 | 63 |
 | frontend-worker | 31 | 67 |
 | qa-judge | 30 | 65 |
@@ -63,7 +63,7 @@ Enabled counts were confirmed against the runtime itself
   `discord-bot-ts`, `aspire-azure-deployment`, `aspire-polyglot`,
   `huggingface-hub`, `llama-cpp`, `petdex` — plus `smart-migrator`,
   `weekly-review-planning`, `document-to-action-items`.
-- **planner only** also denies `shadcn`, `frontend-polish`, `web-ui-screenshots`,
+- **planner only** also denies `design-md`, `web-ui-screenshots`,
   `dogfood`, `dead-code-removal`, `simplify-code` and the creative/mlops
   clusters. It plans and reviews; it does not author UI or run cleanup passes.
   `impeccable` is deliberately **kept** — design thinking applies when planning
@@ -75,7 +75,7 @@ Enabled counts were confirmed against the runtime itself
 - **frontend-worker** is the only role that authors UI, so it keeps the whole
   creative cluster and denies only `excalidraw`.
 
-### planner — 37 entries
+### planner — 36 entries
 
 ```yaml
 skills:
@@ -93,7 +93,6 @@ skills:
     - email-inbox-triage
     - evaluating-llms-harness
     - excalidraw
-    - frontend-polish
     - heartmula
     - hermes-mcp-provisioning
     - huggingface-hub
@@ -236,12 +235,26 @@ skills:
 
 ### Constraint honored
 
-No skill named in a pinned `skills=[...]` on a non-archived card **on any board**
-is denied in any profile. The pin set is the union over every board under
-`~/.hermes/kanban/boards/*/kanban.db` — a card on the smart-migrator board pins a
+No skill named in a pinned `skills=[...]` on a **non-archived** card **on any
+board** is denied in any profile. "Non-archived" is the card's own wording and
+`archived` is the only status it excuses — a `done` card is still non-archived,
+so its pins are still binding. The pin set is the union over every board under
+`~/.hermes/kanban/boards/*/kanban.db`: a card on the smart-migrator board pins a
 skill for a worker on any profile, so a check that read one board proved
-nothing. Measured across all five boards: 19 skills pinned
-(`claim-integrity`, `code-graph-navigation-systems`, `dependency-adoption`, `frontend-ux`, `gatekeeper`, `gh-stack`, `github-pr-workflow`, `hermes-agent-skill-authoring`, `hermes-plugin-development`, `impeccable`, `incoming-pr-review`, `mcp-server-development`, `pipeline-intake`, `pipeline-worker`, `repo-graph`, `shadcn`, `systematic-debugging`, `test-driven-development`, `web-ui-screenshots`).
+nothing. Measured across all five boards, **13** skills are pinned on
+non-archived cards (`code-graph-navigation-systems`, `data-intensive-design`,
+`frontend-ux`, `gatekeeper`, `github-pr-workflow`,
+`hermes-agent-skill-authoring`, `impeccable`, `mcp-server-development`,
+`pipeline-intake`, `pipeline-worker`, `shadcn`, `two-tier-migration-design`,
+`web-ui-screenshots`).
+
+An earlier revision of this section filtered `done` cards out as well, which
+checked less than the constraint while claiming to check it: `frontend-polish` is
+pinned by the `done` card `t_1cc09958` and was denied for planner, so under the
+card's wording that was a violation the audit reported as clean. The script's
+query now matches this paragraph exactly; widening it immediately found the
+clash, and `frontend-polish` is now **enabled** for planner (its list is 36, not
+37). The enumeration below is a reading aid only — the script is the check.
 
 `scripts/audit-profile-skills.sh` unions every board it finds and fails if this
 ever stops being true. It takes `HERMES_KANBAN_BOARDS_ROOT` (the honest input);
@@ -262,43 +275,47 @@ janne's retired-skill history and remains at 4.3M / 53 entries.
 
 ## Reverting
 
-**The pre-edit state is a real, named file — but not the newest one.** Hermes's
-config writer snapshots on *every* save, so the newest file in a profile's
-`backups/config/` is byte-identical to the current post-edit config and copying
-it back is a **no-op**. The anchors below are snapshots that still hold exactly
-the shared 33-entry pre-edit list, verified by entry count and set membership
-(not by position, which later saves shift). Each was confirmed with `cmp` to
-DIFFER from the profile's current config, so a copy-back is a real revert:
+**The durable revert path is this card's own copy, not a config backup.**
+`~/.hermes/profiles/backend-worker/backups/t_8cd7f94d/<profile>.config.yaml.pre-t_8cd7f94d`
+holds one full config per board profile, taken before the second edit
+(39/33/31/30 entries for planner/backend-worker/frontend-worker/qa-judge). It is
+a **sibling of** `backups/config/`, so Hermes's snapshot rotation never touches
+it, and it is under `backups/` rather than `cache/scratch/`, which is pruned.
 
-| profile | pre-edit snapshot (in `~/.hermes/profiles/<p>/backups/config/`) | entries |
-|---|---|---|
-| `planner` | `config.yaml.good.20260925-225438` | 33 |
-| `frontend-worker` | `config.yaml.good.20260925-214424` | 33 |
-| `qa-judge` | `config.yaml.good.20260925-225053` | 33 |
+**Why this section names no file under `backups/config/`.** Hermes's config
+writer snapshots on *every* save and keeps only `updates.backup_keep` (5) per
+reason — `hermes_cli/config_backups.py` prunes with
+`for stale in [dest, *existing][keep:]`. A snapshot filename therefore has a
+shelf life measured in config saves, not in days. Two earlier revisions of this
+file named such anchors: round 3 named four filenames that existed nowhere, and
+round 4 replaced them with four that were correct on 2026-09-26 and had all
+rotated out of existence by round 5 while this file still pointed at them. A
+revert path built on that directory is not a revert path, so none is named here.
 
-**backend-worker is the honest exception: its pre-first-edit state survives in
-no file on this host.** Its earliest surviving snapshot
-(`config.yaml.good.20260926-052126`) already holds the post-first-edit list —
-the shared 33 minus its 20 stale entries plus the 20 real replacements — and
-every later snapshot matches it or the current config. Reverting
-backend-worker means reconstructing from this doc's recorded lists (the
-`### backend-worker` block above), not copying a snapshot back.
+The snapshot directory is still *evidence*, not an anchor: the newest snapshot in
+a profile's `backups/config/` is byte-identical to the current config, so copying
+it back is a **no-op**.
+
+**The pre-first-edit state survives in the untouched default profile.** The four
+profiles began from an identical 33-entry deny-list, of which 20 entries named
+skills that are no longer installed. `~/.hermes/config.yaml` was never edited by
+this card (the default profile is out of scope) and still holds that same
+33-entry list, so it is a durable copy of the pre-first-edit state that no backup
+rotation can destroy. To recover it, read `skills.disabled` from
+`~/.hermes/config.yaml` and write it to a profile.
 
 ```bash
-# verify before you rely on it: the snapshot must DIFFER from the current config
-cmp -s ~/.hermes/profiles/planner/backups/config/config.yaml.good.20260925-225438 \
-       ~/.hermes/profiles/planner/config.yaml \
-  && echo "STOP: that is the current config, not the pre-edit state"
+# Verify an anchor BEFORE relying on it. Testing existence first is the whole
+# point: `cmp -s <missing> <current> && echo STOP || echo passed` prints
+# "guard passed" and exits 0, because cmp exits 2 on a missing file and the
+# `||` branch swallows it.
+anchor=~/.hermes/profiles/backend-worker/backups/t_8cd7f94d/planner.config.yaml.pre-t_8cd7f94d
+current=~/.hermes/profiles/planner/config.yaml
+[ -f "$anchor" ] || { echo "MISSING: $anchor"; exit 1; }
+cmp -s "$anchor" "$current" \
+  && echo "STOP: that is the current config, not the pre-edit state" \
+  || echo "guard passed: $anchor is a real revert for planner"
 ```
-
-This card's own pre-second-edit copies are also saved at
-`~/.hermes/profiles/backend-worker/backups/t_8cd7f94d/<profile>.config.yaml.pre-t_8cd7f94d`,
-one file per profile, taken before the second edit (39/33/31/30 entries for
-planner/backend-worker/frontend-worker/qa-judge). That directory is under
-`backups/`, **not** `cache/scratch/` — an earlier copy placed in scratch was
-pruned before the review found it, which is why the revert path is now pinned to
-a path that survives.
-
 
 ## Re-checking
 

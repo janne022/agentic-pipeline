@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -620,11 +621,16 @@ def test_recorded_denylists_cover_every_installed_skill_they_claim(
 
 
 DOC = ROOT / ".hermes" / "profile-skill-denylists.md"
-REAL_ANCHOR_TIMESTAMPS = {
-    "planner": "20260925-225438",
-    "frontend-worker": "20260925-214424",
-    "qa-judge": "20260925-225053",
-}
+# The board profiles this card pruned. Formerly keyed by the `backups/config/`
+# timestamps the doc used to name; those files rotated out of existence (round
+# 5) and the doc no longer depends on them, so what remains is just the set of
+# profiles the record must cover.
+BOARD_PROFILES = (
+    "planner",
+    "backend-worker",
+    "frontend-worker",
+    "qa-judge",
+)
 # A filename timestamp looks like config.yaml.good.20260925-225438
 SNAPSHOT_NAME_RE = re.compile(r"config\.yaml\.good\.\d{8}-\d{6}")
 
@@ -638,26 +644,33 @@ def doc_section(text: str, heading: str) -> str:
 
 
 def test_reverting_section_names_no_nonexistent_snapshot() -> None:
-    """Round-3 BLOCKING 1 (t_8cd7f94d): the Reverting section named four
-    snapshot files that existed nowhere on the host. Every snapshot filename
-    the section cites must be a plausible timestamped name, and -- so the pin
-    holds on any machine -- every REAL anchor the section names must also be
-    recorded in the host-independent fallback text that survives its loss.
+    """Round-3 BLOCKING 1 (t_8cd7f94d), superseded by round 5.
+
+    Round 3's fix asserted that the Reverting section names concrete
+    timestamped `backups/config/` snapshots. Round 5 proved that assertion
+    itself was the defect: those files are pruned to `backup_keep` per reason and
+    rotate out of existence, so requiring the doc to name one guarantees a
+    future round finds a dangling reference. Requiring a rot-prone filename is
+    not a stronger pin, it is a scheduled failure.
+
+    The replacement invariant is `test_doc_does_not_name_a_rot_prone_snapshot_
+    anchor`: the section must NOT name a `backups/config/` file, must explain
+    why, and must point at this card's own `backups/t_8cd7f94d/` copies. What is
+    still pinned here is that every snapshot filename the section *does* mention
+    (including in the explanation of why they rot) is well-formed, and that the
+    section still tells a reader where the pre-first-edit state lives.
     """
     text = DOC.read_text(encoding="utf-8")
     reverting = doc_section(text, "Reverting")
     flat = " ".join(reverting.split())  # wraps must not hide a phrase
-    named = SNAPSHOT_NAME_RE.findall(reverting)
-    assert named, "the revert path must still name concrete snapshot files"
-    for profile, ts in REAL_ANCHOR_TIMESTAMPS.items():
-        assert f"config.yaml.good.{ts}" in reverting, (
-            f"the Reverting section must name {profile}'s REAL anchor "
-            f"config.yaml.good.{ts}; a wrong filename makes the documented "
-            "revert path a no-op"
+    for ts in SNAPSHOT_NAME_RE.findall(reverting):
+        assert re.fullmatch(r"config\.yaml\.good\.\d{8}-\d{6}", ts), (
+            f"{ts} is cited in the Reverting section but is not a timestamped "
+            "snapshot name; the doc must not imply it is a usable anchor"
         )
-    assert "survives in no file" in flat and "backend-worker" in flat, (
-        "backend-worker's pre-first-edit state survives in no file on the "
-        "host; the doc must say so instead of implying a fourth anchor exists"
+    assert "pre-first-edit" in flat, (
+        "the Reverting section must still say where the pre-first-edit state "
+        "lives, not merely that a snapshot directory is unusable"
     )
 
 
@@ -675,7 +688,7 @@ def test_summary_table_matches_the_lists_it_summarizes() -> None:
         re.M,
     )
     rows = dict(summary_row.findall(text))
-    assert set(rows) == set(REAL_ANCHOR_TIMESTAMPS) | {"backend-worker"}, (
+    assert set(rows) == set(BOARD_PROFILES), (
         f"the summary table must cover all four board profiles, found {sorted(rows)}"
     )
     for profile, denied in rows.items():
@@ -694,10 +707,214 @@ def test_doc_carries_one_pinned_skill_list_not_two() -> None:
     disagreed with each other and with the live union. The load-bearing check
     is the script; the prose must carry at most one enumeration and point at
     the script for the rest.
+
+    Counting OCCURRENCES of one name is too narrow -- round 5's advisory showed
+    a second enumeration of a DIFFERENT skill left this green -- so the
+    assertion counts enumeration markers (a run of backticked names) instead.
     """
     text = DOC.read_text(encoding="utf-8")
-    constraint = doc_section(text, "Constraint honored")
-    assert constraint.count("pipeline-worker") <= 1, (
+    constraint = " ".join(doc_section(text, "Constraint honored").split())
+    # One enumeration = a RUN of two or more backticked skill names in a row.
+    #
+    # Both earlier attempts at this assertion were too narrow, in opposite
+    # directions. Counting occurrences of one literal name (round 3/4) let a
+    # second enumeration of DIFFERENT skills through -- round 5's advisory.
+    # Anchoring on parentheses (an intermediate attempt) was narrower still: a
+    # second list written without brackets is invisible to it. A floor of three
+    # then let a two-item list through. Two is the real floor -- a one-item
+    # mention is prose, a two-item run is a list -- and a mutation run confirms
+    # each of those.
+    enumerations = re.findall(
+        r"`[a-z0-9][a-z0-9-]*`(?:,\s*`[a-z0-9][a-z0-9-]*`)+", constraint
+    )
+    assert len(enumerations) <= 1, (
         "the Constraint section must enumerate the pinned set at most once; "
-        "two lists that disagree is worse than none (the script is the check)"
+        f"found {len(enumerations)} enumerations, and two of them can disagree "
+        f"with each other and with the script:\n{enumerations}"
+    )
+
+
+# --- review round 5 (qa-judge on PR #24, head 1428f8c): the doc asserted things
+# --- that were false at that head, and the tests could not catch any of them.
+# --- B1: the revert anchors no longer existed, and the guard certified them
+# --- anyway. B2: the pinned check was narrower than the card's own constraint.
+
+
+def test_doc_does_not_name_a_rot_prone_snapshot_anchor() -> None:
+    """B1: a `backups/config/` filename is not a durable revert anchor.
+
+    `hermes_cli/config_backups.py` keeps only `updates.backup_keep` snapshots
+    per reason (default 5) and snapshots on EVERY save, so any filename named
+    in the doc has a shelf life measured in config saves. Round 3 named four
+    wrong files; round 4 replaced them with four that were correct on
+    2026-09-26; by round 5 every one had rotated out of existence while the doc
+    still pointed at them. A revert path built on that directory is not a revert
+    path, so the doc must not depend on one.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    reverting = doc_section(text, "Reverting")
+    flat = " ".join(reverting.split())
+    assert not SNAPSHOT_NAME_RE.search(reverting), (
+        "the Reverting section must not name a file under backups/config/: "
+        "hermes_cli/config_backups.py keeps only backup_keep (5) snapshots per "
+        "reason and snapshots on every save, so any named filename rots out of "
+        "existence. Point at this card's own backups/t_8cd7f94d/ copies, which "
+        "are a SIBLING of backups/config/ and are never swept"
+    )
+    assert "backup_keep" in flat or "rotat" in flat, (
+        "the Reverting section must say WHY the snapshot directory is not a "
+        "revert path, or the next reader re-derives the same dead anchor"
+    )
+    assert "t_8cd7f94d/" in reverting, (
+        "the durable revert path -- this card's own backups/t_8cd7f94d/<profile>"
+        ".config.yaml.pre-t_8cd7f94d copies -- must be the one the doc names"
+    )
+
+
+def test_documented_revert_guard_fails_on_a_missing_anchor() -> None:
+    """B1, second half: the guard the doc handed the reader certified nothing.
+
+    Round 5 ran the documented command verbatim against an anchor that had
+    already been deleted. `cmp` exits 2 on a missing file, the `||` branch
+    swallowed it, and the command printed the reassuring "guard passed" and
+    exited 0. A guard that cannot fail is worse than no guard, so the Reverting
+    section must test existence BEFORE comparing -- and a replica of that guard
+    must actually go red on a missing file.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    reverting = doc_section(text, "Reverting")
+    assert "-e " in reverting or "-f " in reverting, (
+        "the documented revert guard must test that the file EXISTS before "
+        "comparing it: `cmp -s missing current && echo STOP || echo passed` "
+        "prints 'guard passed' and exits 0 for a file that is not there"
+    )
+
+    def guard(anchor: Path, current: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                '[ -f "$1" ] || { echo "MISSING: $1"; exit 1; }\n'
+                'cmp -s "$1" "$2" && echo "STOP: that is the current config" '
+                '|| echo "guard passed"',
+                "_",
+                str(anchor),
+                str(current),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        current = d / "config.yaml"
+        current.write_text("skills:\n  disabled:\n    - live\n", encoding="utf-8")
+        gone = guard(d / "config.yaml.good.19990101-000000", current)
+        assert gone.returncode != 0, (
+            "a guard over a MISSING anchor must fail; it printed "
+            f"{gone.stdout.strip()!r} and exited 0"
+        )
+        assert "MISSING" in gone.stdout, gone.stdout
+        identical = guard(current, current)
+        assert "STOP" in identical.stdout, (
+            "copying the current config back is a no-op and must be caught"
+        )
+        pre_edit = d / "pre-edit.yaml"
+        pre_edit.write_text("skills:\n  disabled:\n    - old\n", encoding="utf-8")
+        real = guard(pre_edit, current)
+        assert real.returncode == 0 and "passed" in real.stdout, real.stdout
+
+
+def test_pinned_check_covers_done_cards_as_the_card_requires(tmp_path: Path) -> None:
+    """B2: the script's filter was narrower than the card's own constraint.
+
+    The card's constraint is "never deny a skill pinned on a non-ARCHIVED card";
+    the script filtered `NOT IN ('done','archived')`, so a `done` card escaped.
+    That gap is load-bearing: `frontend-polish` is pinned by done card
+    `t_1cc09958` and is denied for planner, so the card's clause is violated
+    while the script reports `pinned_denied: []` and exits 0.
+    """
+    boards = tmp_path / "boards"
+    (boards / "pipeline").mkdir(parents=True)
+    _seed_board(
+        boards / "pipeline" / "kanban.db",
+        [("done", ["frontend-polish"]), ("archived", ["archived-only"])],
+    )
+
+    default = make_default_home(
+        tmp_path,
+        [("root", "frontend-polish"), ("root", "archived-only"), ("root", "kept")],
+    )
+    root = make_profile_root(
+        tmp_path,
+        {
+            "planner": (
+                [("root", "frontend-polish"), ("root", "archived-only"), ("root", "kept")],
+                ["frontend-polish"],
+            )
+        },
+    )
+    result = run_audit(
+        root, default_home=default, extra_env={BOARDS_ROOT_ENV: str(boards)}
+    )
+    payload = audit_json(result)
+    assert payload["pinned_denied"] == [{"profile": "planner", "skill": "frontend-polish"}], (
+        "a skill pinned by a DONE (non-archived) card must still be checked -- "
+        "the card's constraint qualifies only on 'non-archived':\n" + result.stdout
+    )
+    assert result.returncode != 0
+    assert "archived-only" not in json.dumps(payload), (
+        "an ARCHIVED card is out of scope in both the card and the script; it is "
+        "the only status the check may ignore"
+    )
+
+
+def test_printed_stale_counter_is_held_not_only_the_json_field(tmp_path: Path) -> None:
+    """Round-1 A1, still open at round 5: the PRINTED counter had no test.
+
+    `test_stale_deny_entries_are_reported_and_distinct_from_live_denials`
+    asserts the JSON field only. Forcing the per-profile `stale` counter to 0
+    left all 20 tests green, so the human-facing number -- the one the card's
+    AC4 evidence quotes -- was unheld.
+    """
+    default = make_default_home(tmp_path, [("root", "kept")])
+    root = make_profile_root(
+        tmp_path,
+        {
+            "qa-judge": ([("root", "kept")], ["kept", "retired-a", "retired-b"]),
+            "planner": ([("root", "kept")], ["kept"]),
+        },
+    )
+    result = run_audit(root, default_home=default)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    blocks = re.findall(
+        r"^(\S+)\s+\d+\s+\d+\s+\d+\s+\d+\n"
+        r"\s*skills\.disabled entries: (\d+) configured, (\d+) installed-and-denied, (\d+) stale$",
+        result.stdout,
+        re.M,
+    )
+    assert blocks, "the audit must print a per-profile stale counter:\n" + result.stdout
+    # Each block is (profile, configured, installed-and-denied, stale); the
+    # profile-relative triple is the last three, so `stale` is index 2.
+    by_profile = {b[0]: tuple(int(x) for x in b[1:]) for b in blocks}
+    _CONFIGURED, _DENIED, _STALE = 0, 1, 2
+
+    stale_json = audit_json(result)["stale_deny_entries"]
+    assert by_profile["qa-judge"][_STALE] == len(stale_json.get("qa-judge", [])), (
+        "the PRINTED stale counter must count entries that resolve to nothing: "
+        f"qa-judge has {by_profile['qa-judge'][_STALE]} stale, the JSON has "
+        f"{len(stale_json.get('qa-judge', []))}"
+    )
+    assert by_profile["qa-judge"][_STALE] == 2, (
+        "qa-judge denies two retired names, the printed line said "
+        f"{by_profile['qa-judge'][_STALE]}"
+    )
+    assert by_profile["planner"][_STALE] == 0, (
+        "a profile with no stale entries must PRINT 0 rather than omit the "
+        f"number: {by_profile['planner']}"
+    )
+    assert sum(int(b[3]) for b in blocks) == sum(len(v) for v in stale_json.values()), (
+        "the printed counters and the JSON field must never disagree"
     )
