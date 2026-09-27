@@ -91,6 +91,54 @@ class TestRunChecks:
         data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
         assert [g["name"] for g in data["gates"]] == ["secrets"]
 
+    def test_a_gate_name_that_is_not_in_the_plan_is_a_config_error(self, tmp_path):
+        """An `only=` name that matches nothing is exit 2, never exit 0.
+
+        Measured before this test existed: `only=["secret-scan"]` (a typo, or
+        a name that exists nowhere) filtered the plan to empty, and an empty
+        plan is indistinguishable from a clean run — `gates: []`, exit 0, on a
+        diff that contained a real `secrets` hit. A CI job whose name is not
+        in the ladder therefore reported green having run nothing.
+
+        Exit 2 is the config-error code the runner already uses for a manifest
+        it cannot trust; a caller naming a gate that does not exist is that
+        class of mistake, and it must not read as a pass.
+        """
+        repo = make_repo(tmp_path, 'version: 1\ngates:\n  unit: { cmd: "true" }\n')
+        code = run_checks(repo, diff=CLEAN_DIFF, only=["secret-scan"])
+        assert code == 2, (
+            f"an unknown gate name exited {code}: an empty plan is a config "
+            "error, not a clean run"
+        )
+        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        assert data["gates"] == []
+
+    def test_a_known_gate_this_repo_did_not_declare_is_also_exit_2(self, tmp_path):
+        """A name in the toolkit but absent from this manifest is the same error.
+
+        `lint` is a real gate name that this manifest does not declare, so the
+        plan has no `lint` entry to filter to. Reporting that as a pass would
+        mean a CI job for `lint` went green on a repo that never configured it.
+        """
+        repo = make_repo(tmp_path, 'version: 1\ngates:\n  unit: { cmd: "true" }\n')
+        code = run_checks(repo, diff=CLEAN_DIFF, only=["lint"])
+        assert code == 2, (
+            f"a known-but-undeclared gate name exited {code}: no gate ran, so "
+            "it cannot be reported as a pass"
+        )
+
+    def test_a_subset_that_does_run_still_exits_its_own_verdict(self, tmp_path):
+        """The guard must not turn a real selection into an error.
+
+        Regression guard for the test above: `only=` filtering is how every
+        generated CI job invokes the ladder, so a fix that rejected all
+        subsets would break the workflow this card exists to wire up.
+        """
+        repo = make_repo(tmp_path, 'version: 1\ngates:\n  unit: { cmd: "true" }\n')
+        assert run_checks(repo, diff=CLEAN_DIFF, only=["secrets"]) == 0
+        assert run_checks(repo, diff=CLEAN_DIFF, only=["secrets", "unit"]) == 0
+        assert run_checks(repo, diff=CLEAN_DIFF) == 0, "the full ladder still runs"
+
     def test_declared_gate_inherits_parent_env(self, tmp_path):
         """A tool on the parent PATH must be visible to declared-gate
         subprocesses: env={**os.environ, **gate.env} — the environment is
