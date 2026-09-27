@@ -1171,10 +1171,21 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
     flat = " ".join(section.split())
 
     common = set.intersection(*lists.values())
-    inherited = set(
-        disabled_names_via_script(Path.home() / ".hermes" / "config.yaml")
-    ) if (Path.home() / ".hermes" / "config.yaml").is_file() else set()
-    added_common = common - inherited
+    # The 13-name baseline is the DEFAULT profile's pre-edit deny-list. It is
+    # host state, so it is read only when it exists -- and the whole
+    # `added_common` branch is gated on it. Without that gate a CI runner (no
+    # `~/.hermes/config.yaml`) computed `inherited = set()`, so `added_common`
+    # became ALL 30 common names and the bullet was asked to enumerate the
+    # inherited 13 as well. It failed on the first run, which is how it was
+    # found: a claim that only holds on the host that wrote it is a claim the
+    # merge-gating run cannot check.
+    default_config = Path.home() / ".hermes" / "config.yaml"
+    inherited = (
+        set(disabled_names_via_script(default_config))
+        if default_config.is_file()
+        else None
+    )
+    added_common = common - inherited if inherited is not None else set()
     others = set().union(*(lists[p] for p in BOARD_PROFILES if p != "planner"))
     planner_only = lists["planner"] - others
 
@@ -1182,14 +1193,15 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
     # denied" the section leans on is `common & inherited`, and the section
     # must not understate how many names it added on top of it.
     enumerated = set(re.findall(r"`([a-z0-9][a-z0-9-]*)`", flat)) & common
-    assert added_common <= enumerated, (
-        "the 'common to all four' bullet omits skills all four deny: "
-        f"{sorted(added_common - enumerated)}"
-    )
+    if inherited is not None:
+        assert added_common <= enumerated, (
+            "the 'common to all four' bullet omits skills all four deny: "
+            f"{sorted(added_common - enumerated)}"
+        )
     assert not (enumerated - common), (
         f"the bullet names skills no profile denies: {sorted(enumerated - common)}"
     )
-    if inherited:
+    if inherited is not None:
         baseline = common & inherited
         assert re.search(rf"\b{len(baseline)}\b", flat), (
             f"the bullet's baseline is {len(baseline)} inherited names; the "
