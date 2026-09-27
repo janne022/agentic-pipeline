@@ -216,6 +216,70 @@ additional metadata when available. The triple is an auditable claim checked aga
 the contract; it is not permission to bypass CI. A `local-only` task may use the
 same PR fields when it has a PR, but it has no repository CI contract.
 
+### Scope is the WRITE TARGET, never a metadata field
+
+A card's `completion_contract` is a **claim about where its work lands, and it is
+routinely mislabelled**. `local-only` appears on cards that plainly ship to a
+janne-owned repo. Do not classify scope from the contract, a title, or a keyword
+match. Classify it from where the card WRITES:
+
+```bash
+grep -oE 'janne022/[a-z-]+'          <<<"$body"   # repo the card names
+grep -oE '/home/hermes/[^\s`)>,]+'    <<<"$body"   # absolute write targets
+```
+
+Then check `workspace_kind` / `workspace_path`. A card with `workspace_kind=dir`
+and `workspace_path=/home/hermes/projects/hermes-pipeline` is in scope whatever
+its contract says. Park a card as out-of-scope only when the write target, the
+workspace, and the contract all agree it is external — and the live hermes-agent
+install is always external: it is the tree the gateway executes from, so changes
+go to a worktree and a PR, never a commit in place.
+
+**Every bulk state change gets a per-item verification pass before you report it.**
+"Blocked 14 cards" and "correctly blocked 14 cards" are different claims, and only
+the first is verified by the exit code. Re-read each item's body against the rule
+above *before* the change goes down, not after janne asks why. A wrong reason
+written into a card is worse than no change, because the next reader trusts it.
+
+## Attach the PR in the completion contract, as the LAST step
+
+`completion_contract` is the link the whole delivery chain hangs off. Set it to the PR
+URL on **every** card that produces a PR, and make attaching it the **final** step of
+the work — after the fix is pushed, never as a plan stated at the start.
+
+```bash
+# AT CREATION (the supported path -- only `create` accepts the flag):
+hermes kanban create "<title>" --completion-contract "https://github.com/janne022/<repo>/pull/<n>"
+
+# AFTER the PR exists: there is NO supported setter. `hermes kanban edit` has no
+# --completion-contract (verified against main 2026-09-27: `grep completion_contract`
+# in hermes_cli/kanban.py binds it only from args.completion_contract, which `create`
+# populates and `edit` does not). Open the PR at or immediately after card creation --
+# do not create a card with an empty or local-only contract and plan to attach the
+# number later. A card with no PR-shaped contract is invisible to the delivery gate.
+```
+
+Why last: a contract pointing at a PR that does not exist yet, or at the pre-fix head,
+makes every downstream reader certify the wrong tree. Push first, read the number back
+from `gh pr view --json url`, then set it.
+
+**`done` on the card is the merge trigger.** `~/.hermes/scripts/merge-on-done.py` polls
+done cards with a PR-shaped contract and merges — but ONLY when it can measure all of:
+mergeable at the current head, a delegated review comment **that names the current head
+sha** and whose verdict is approval, and CI green **at that exact head**. It refuses
+otherwise and says which predicate failed. Dry run by default; `--apply` to merge.
+
+Three things that make a naive version dangerous, all measured here:
+
+- **Author identity cannot prove delegation.** Every agent posts through janne's own
+  token, so PR #34 had 3 comments all authored by `janne022` and 0 formal reviews.
+  Identify a review by a verdict marker in its **headline**, never by author.
+- **Never substring-match `APPROVE`.** PR #31's review headline read *"round 1:
+  changes requested"*, it listed two verified blocking defects, and its body still
+  contained the word APPROVE. A vocabulary test would have merged it.
+- **`tasks.result` is empty on every done card.** A done card is not evidence. Do not
+  gate a merge on it, and do not read `done` as proof the work landed.
+
 ## Stack
 
 A large feature ships as an ordered chain of PRs, each one a layer a reviewer can
