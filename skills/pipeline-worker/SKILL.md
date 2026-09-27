@@ -214,14 +214,19 @@ same PR fields when it has a PR, but it has no repository CI contract.
 ### Scope, contracts, and the merge trigger
 
 - **Scope is the WRITE TARGET**, never `completion_contract` — it is routinely
-  mislabelled. The live hermes-agent install is always external: worktree and PR.
+  mislabelled.
 - **Attach the PR to the contract LAST**, after the fix is pushed. Only `kanban create`
   accepts the flag; `edit` has none.
 - **`done` triggers `merge-on-done.py`**: mergeable at head, a review naming that head
   sha with an approval verdict, CI green at that exact head. `--apply` to merge.
 - **Review traps:** author cannot prove delegation (all post as `janne022`), so match a
-  verdict marker in the **headline**; never substring-match `APPROVE`; `done` is not
-  evidence.
+  verdict marker in the **headline**; never substring-match `APPROVE`.
+
+```bash
+grep -oE 'janne022/[a-z0-9-]+' <<<"$body"
+grep -oE '[^[:space:]`)>,]*hermes[^[:space:]`)>,]*' <<<"$body"
+grep -oE '[^[:space:]`)>,]*home[^[:space:]`)>,]*' <<<"$body"   # non-empty → out of scope
+```
 
 ## Stack
 
