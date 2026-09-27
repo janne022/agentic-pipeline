@@ -262,11 +262,17 @@ for n in names:
 PY
 }
 
-# Non-archived, non-done cards, one pinned skill per line. Read through the
+# Non-archived cards, one pinned skill per line. Read through the
 # python3 stdlib `sqlite3` module rather than the `sqlite3` CLI: the CLI is not
 # installed on every host, and a check that silently degrades to `skipped`
 # because of a missing binary is a check nobody can rely on. python3 is already
 # a hard dependency of this script.
+#
+# `done` is IN SCOPE. The card's constraint is "never deny a skill pinned on a
+# non-archived card", and this used to filter `NOT IN ('done','archived')`,
+# which checked strictly less than the constraint while claiming to check it --
+# the round-5 finding. `archived` is the only status out of scope in both the
+# card and this query.
 pinned_skills() {
   local db="$1"
   [ -f "$db" ] || return 1
@@ -279,7 +285,7 @@ con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 try:
     rows = con.execute(
         "SELECT COALESCE(skills,'') FROM tasks "
-        "WHERE status NOT IN ('done','archived')"
+        "WHERE status IS NULL OR status NOT IN ('archived')"
     ).fetchall()
 except sqlite3.Error:
     # No such table, or a board written by a version that renamed it. Not a
@@ -507,7 +513,7 @@ fi
 echo
 PINNED_DENIED_JSON=""
 if [ "${#PINNED_DENIED[@]}" -gt 0 ]; then
-  echo "FINDING pinned-skill-denied: a live card pins a skill that is denied here."
+  echo "FINDING pinned-skill-denied: a non-archived card pins a skill that is denied here."
   PINNED_DENIED_JSON="["
   sep=""
   for pair in "${PINNED_DENIED[@]}"; do
@@ -520,7 +526,7 @@ if [ "${#PINNED_DENIED[@]}" -gt 0 ]; then
   for pair in "${PINNED_DENIED[@]}"; do
     pname="${pair%%|*}"
     sname="${pair##*|}"
-    echo "  $pname denies '$sname', which ${PINNED_BOARDS_JSON} pins on a live card"
+    echo "  $pname denies '$sname', which ${PINNED_BOARDS_JSON} pins on a non-archived card"
   done
 else
   PINNED_DENIED_JSON="[]"
