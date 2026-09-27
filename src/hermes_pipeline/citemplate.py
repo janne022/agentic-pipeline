@@ -77,6 +77,21 @@ def _pyyaml_install() -> list[dict[str, str]]:
     }]
 
 
+def _uv_install() -> list[dict[str, str]]:
+    """Put uv on PATH for a python-stack job.
+
+    A repo that pins its toolchain in `uv.lock` writes its declared gate
+    commands as `uv run ...`, and a job that does not provide uv fails with
+    `uv: command not found` (exit 127) — measured on PR #38. `pipx` needs no
+    Python of its own and is what this repo's pre-existing ci.yml already
+    uses, so the two agree.
+    """
+    return [{
+        "name": "Install uv",
+        "run": "pipx install uv",
+    }]
+
+
 def _diff_source_steps() -> list[dict]:
     """Name the diff for the CI run and fetch the ref it names.
 
@@ -178,6 +193,10 @@ def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
             })
         else:
             workdir = gate.get("workdir", ".")
+            # A declared gate runs the repo's own command, which for a uv
+            # project is `uv run ...`; the job has to provide uv first.
+            if "python" in stacks and "uv" in gate["cmd"]:
+                steps += _uv_install()
             run_step: dict[str, Any] = {
                 "name": f"Run {name}",
                 "run": gate["cmd"],
