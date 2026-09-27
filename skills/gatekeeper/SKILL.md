@@ -89,10 +89,19 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
    conditions; do not hand-write a second merge checklist. If it says
    `mergeable`, `hpipe merge-exec --repo <o/r> --pr <n> --confirm` performs the
    rebase-merge (never a merge commit and never a squash), re-checks the verdict
-   immediately before acting, and asserts the resulting default-branch state.
-   Verify its printed landed SHA, then call `kanban_complete` with a structured
-   summary and metadata. If the task remains in a review lane, use the
-   appropriate review transition rather than silently completing it.
+   immediately before acting, asserts from a throwaway worktree that the branch
+   still merges, and asserts the resulting default-branch state. Verify its
+   printed landed SHA, then call `kanban_complete` with a structured summary and
+   metadata. If the task remains in a review lane, use the appropriate review
+   transition rather than silently completing it.
+10. Two things are the human's and the executor's, not the reviewer's and not
+   yours to assume. **D-M2:** a diff touching `.github/workflows/**` or the
+   manifest `gates:` block is refused unless @user has approved it
+   out-of-band; only then pass `--workflows-change-approved`, and only on his
+   say-so — never because the PR looked fine. **D-M5:** merges are one at a
+   time per repo, ordered by card priority then oldest-ready, and each merge
+   re-asserts its own conflict-free state from a throwaway worktree rather
+   than trusting the previous merge's. Do not batch merges.
 
 Each step is complete only when its evidence is recorded in the PR comment or task
 handoff; a description of intended work never satisfies a criterion.

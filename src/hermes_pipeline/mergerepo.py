@@ -21,7 +21,6 @@ Failures are named (`PullNumberError`, `SourceError`), never a silent
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -253,9 +252,13 @@ def _run_ladder_in_worktree(
         uv = shutil.which("uv")
         argv = ([uv, "run", "hpipe", "check"] if uv else
                 [str(Path(sys.executable).parent / "hpipe"), "check"])
+        # The base goes on the command line, the way `hpipe check --base`
+        # actually reads it. Setting HPIPE_BASE instead would be a comment:
+        # no code reads that variable, so the caller's named base would be
+        # dropped and the ladder would resolve its own.
+        argv = [*argv, "--base", base]
         proc2 = subprocess.run(
             argv, cwd=wt_path, capture_output=True, text=True, check=False,
-            env={**os.environ, "HPIPE_BASE": base},
         )
         artifact = wt_path / ".hermes" / "artifacts" / "last-check.json"
         checks: list[tuple[str, str]] = []
@@ -274,11 +277,6 @@ def _run_ladder_in_worktree(
             _run(["git", "-C", str(repo_path), "worktree", "remove",
                   "--force", str(worktree)])
             shutil.rmtree(worktree, ignore_errors=True)
-
-
-def _last_path_word(text: str) -> str:
-    tail = (text or "").strip().split()
-    return tail[-1] if tail else ""
 
 
 def _path_from_quotes(text: str) -> str:

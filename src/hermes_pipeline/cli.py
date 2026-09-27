@@ -63,6 +63,12 @@ def main(argv: list[str] | None = None) -> int:
     p_me.add_argument("--base", default="origin/main")
     p_me.add_argument("--confirm", action="store_true",
                       help="actually run; without it, print the verdict only")
+    p_me.add_argument(
+        "--workflows-change-approved", action="store_true",
+        dest="workflows_change_approved",
+        help="D-M2: record @user's out-of-band approval for a diff that "
+             "touches .github/workflows/** or the manifest gates: block",
+    )
 
     args = parser.parse_args(argv)
 
@@ -78,10 +84,6 @@ def main(argv: list[str] | None = None) -> int:
         return _ci_template(repo)
     if args.command == "init":
         return _init(repo)
-    if args.command == "merge-decision":
-        return _merge_decision_cmd(args)
-    if args.command == "merge-exec":
-        return _merge_exec_cmd(args)
     return _graph(repo, args)
 
 
@@ -101,7 +103,9 @@ def _merge_exec_cmd(args) -> int:
 
     outcome = _merge_exec(args.repo, args.pr,
                           repo_path=args.repo_path.resolve(),
-                          base=args.base, confirm=args.confirm)
+                          base=args.base, confirm=args.confirm,
+                          workflows_change_approved=(
+                              args.workflows_change_approved))
     print(json.dumps(outcome, indent=2, sort_keys=True, default=str))
     return 0 if outcome.get("ok") else 3
 

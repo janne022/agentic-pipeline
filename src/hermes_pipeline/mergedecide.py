@@ -396,6 +396,7 @@ def merge_exec(
     repo_path: Path | None = None,
     base: str = "origin/main",
     confirm: bool = False,
+    workflows_change_approved: bool = False,
     sleep: Callable[[float], None] = _fallback_sleep,
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
@@ -405,6 +406,14 @@ def merge_exec(
     green verdict from minutes ago is not the verdict at action time. On a
     merge it asserts the PR's post-merge state and that the PR's changed
     paths are on the default branch at the landed SHA.
+
+    D-M2: a diff touching `.github/workflows/**` or the manifest `gates:`
+    block needs @user's out-of-band approval
+    (`workflows_change_approved=True`); without it the executor refuses.
+
+    D-M5: the branch's merge is asserted from a throwaway worktree
+    immediately before acting — `mergeable` is a moment in time, and a
+    conflict discovered after the merge is discovered too late.
 
     Without `confirm` the command is a verdict-only dry run (safe default).
     """
@@ -436,6 +445,39 @@ def merge_exec(
         return out
     before = recheck.head_sha
 
+    # D-M2: the enforcement layer is @user's to approve, not the gate's to
+    # rubber-stamp. Read from the live file list, never from a claim.
+    enforcement = enforcement_diff_paths(repo, number)
+    if not enforcement["readable"]:
+        out["refused"] = (
+            "D-M2: the PR's changed-file list could not be read, so "
+            "workflows/gates approval cannot be established"
+        )
+        return out
+    out["enforcement_paths"] = enforcement["enforcement_paths"]
+    if enforcement["workflow_or_gates"] and not workflows_change_approved:
+        out["refused"] = (
+            "D-M2: this diff touches the enforcement layer "
+            f"({', '.join(enforcement['enforcement_paths'][:5])}); "
+            "@user's out-of-band approval is required — re-run with "
+            "workflows_change_approved=true only after he gives it"
+        )
+        return out
+
+    # D-M5: assert the merge, do not assume it. `mergeable` is GitHub's
+    # computed answer from whenever; this is a real merge on local refs.
+    if repo_path is not None:
+        conflict = check_conflicts(
+            repo_path, repo, number, base=_branch_of(base)
+        )
+        if not conflict.get("ok"):
+            out["refused"] = (
+                f"D-M5: the branch does not merge onto the base right now: "
+                f"{conflict.get('reason', 'unnamed reason')}"
+            )
+            return out
+        out["conflict_assertion"] = "clean"
+
     gh = subprocess.run(
         ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase"],
         capture_output=True, text=True, check=False,
@@ -458,8 +500,17 @@ def merge_exec(
 
     # The landed paths are on the default branch: assert them at the merge
     # SHA itself. A rebase merge commit contains the PR's tree by
-    # construction, so `git ls-tree` at the landed sha answers directly.
+    # construction, so the contents API at the landed sha answers directly.
+    # An unreadable list is NOT an empty one: a merge whose landing cannot
+    # be asserted has not been proven, so it does not report ok.
     paths = _pr_changed_paths(repo, number)
+    if paths is None:
+        out["refused"] = (
+            f"merged in name, but the changed-file list could not be read, "
+            f"so the landing of {landed[:12]} is unasserted"
+        )
+        out["land_sha"] = landed
+        return out
     missing = []
     for path in paths:
         proc = subprocess.run(
@@ -473,6 +524,7 @@ def merge_exec(
             f"merged in name; {len(missing)} of {len(paths)} changed paths "
             f"are not on {base} at {landed[:12]}: {missing[:5]}"
         )
+        out["land_sha"] = landed
         return out
 
     out.update({
@@ -486,21 +538,80 @@ def merge_exec(
     return out
 
 
-def _pr_changed_paths(repo: str, number: int) -> list[str]:
-    """Files this PR changes, from GitHub's PR files listing (live)."""
+def _pr_changed_paths(repo: str, number: int) -> list[str] | None:
+    """Files this PR changes, from GitHub's PR files listing (live).
+
+    `None` means the listing could not be read — distinct from an empty
+    list, and never the same thing. A caller that treats `None` as "no
+    files changed" has just rubber-stamped an unread gate.
+    """
     endpoint = f"repos/{repo}/pulls/{number}/files?per_page=100"
     proc = subprocess.run(
         ["gh", "api", endpoint], capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
-        return []
+        return None
     try:
         rows = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return []
+        return None
+    if not isinstance(rows, list):
+        return None
     paths: list[str] = []
     for row in rows:
         name = row.get("filename")
         if isinstance(name, str):
             paths.append(name)
     return paths
+
+
+def _branch_of(base: str) -> str:
+    """`origin/main` -> `main`: the branch name `origin/<branch>` is built from."""
+    return base.rsplit("/", 1)[-1] if "/" in base else base
+
+
+# D-M2: the paths whose change IS the enforcement layer. `.github/workflows/`
+# is the CI that judges the PR, and the manifest `gates:` block is what
+# `hpipe check` runs — weakening either makes the gate readable rather than
+# satisfied, which is exactly what @user's out-of-band approval is for.
+ENFORCEMENT_PREFIXES = (".github/workflows/",)
+ENFORCEMENT_FILES = (".hermes/pipeline.yaml",)
+
+
+def _is_enforcement_path(path: str) -> bool:
+    if path.startswith(ENFORCEMENT_PREFIXES):
+        return True
+    return path in ENFORCEMENT_FILES
+
+
+def enforcement_diff_paths(
+    repo: str, number: int, paths: list[str] | None = None
+) -> dict:
+    """D-M2: does this PR's diff touch the enforcement layer?
+
+    `paths=None` means the caller could not read the file list, which is
+    NOT the same as a list with no workflows in it. The unreadable case
+    comes back as `readable: False` so the executor refuses instead of
+    approving on an unestablished fact.
+    """
+    if paths is None:
+        paths = _pr_changed_paths(repo, number)
+    if paths is None:
+        return {
+            "readable": False,
+            "paths": None,
+            "enforcement_paths": None,
+            "workflow_or_gates": False,
+        }
+    hits = [p for p in paths if _is_enforcement_path(p)]
+    return {
+        "readable": True,
+        "paths": paths,
+        "enforcement_paths": hits,
+        "workflow_or_gates": bool(hits),
+    }
+
+
+# The D-M5 conflict assertion, a module attribute so tests can stub the
+# seam (production: mergerepo.check_conflicts).
+check_conflicts = mergerepo.check_conflicts
