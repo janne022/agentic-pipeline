@@ -126,3 +126,21 @@ class TestDocStale:
         assert ds.check_doc(d, str(tmp_path))["state"] == "ok"
         body = d.read_text().split("---", 2)[2]
         assert "NOT_A_REAL_VALUE" in body, "the prose must be left alone"
+    def test_template_is_exempt(self, tmp_path):
+        """`_template.md` has placeholder `covers:` that name nothing.
+
+        Measured 2026-09-27: it reported BROKEN forever, which would make the gate
+        permanently red and get it ignored -- a check that always fails is not a check.
+        """
+        d = tmp_path / "docs" / "_template.md"
+        d.parent.mkdir(parents=True, exist_ok=True)
+        d.write_text("---\ndoc_id: x\ncovers:\n  - <path/to/module.py>\n---\n\n# T\n")
+        assert ds.check_doc(d, str(tmp_path))["state"] == "template"
+
+    def test_template_does_not_fail_the_cli(self, tmp_path):
+        d = tmp_path / "docs" / "_template.md"
+        d.parent.mkdir(parents=True, exist_ok=True)
+        d.write_text("---\ncovers:\n  - nope.py\n---\n")
+        p = subprocess.run([sys.executable, str(_TOOL), "docs"],
+                           cwd=tmp_path, capture_output=True, text=True)
+        assert p.returncode == 0, p.stdout
