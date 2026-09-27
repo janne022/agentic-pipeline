@@ -21,7 +21,7 @@ jobs:
       with:
         fetch-depth: '0'
     - uses: actions/setup-python@v5
-    - with:
+      with:
         python-version: '3.12'
         cache: pip
     - name: Resolve and fetch the diff source
@@ -54,7 +54,7 @@ jobs:
       with:
         fetch-depth: '0'
     - uses: actions/setup-python@v5
-    - with:
+      with:
         python-version: '3.12'
         cache: pip
     - name: Resolve and fetch the diff source
@@ -87,7 +87,7 @@ jobs:
       with:
         fetch-depth: '0'
     - uses: actions/setup-python@v5
-    - with:
+      with:
         python-version: '3.12'
         cache: pip
     - name: Resolve and fetch the diff source
@@ -121,7 +121,7 @@ jobs:
       with:
         fetch-depth: '0'
     - uses: actions/setup-python@v5
-    - with:
+      with:
         python-version: '3.12'
         cache: pip
     - name: Resolve and fetch the diff source
@@ -154,7 +154,7 @@ jobs:
       with:
         fetch-depth: '0'
     - uses: actions/setup-python@v5
-    - with:
+      with:
         python-version: '3.12'
         cache: pip
     - name: Resolve and fetch the diff source
@@ -187,7 +187,7 @@ jobs:
       with:
         fetch-depth: '0'
     - uses: actions/setup-python@v5
-    - with:
+      with:
         python-version: '3.12'
         cache: pip
     - name: Run unit
