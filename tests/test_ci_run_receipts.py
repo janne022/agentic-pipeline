@@ -27,14 +27,14 @@ REPO = Path(__file__).resolve().parent.parent
 # A secret-shaped line the `secrets` gate must fail on, ASSEMBLED rather than
 # pasted. Written out, the literal is itself a real `secrets` violation in
 # this test file, so the commit that adds the test that proves the gate fails
-# is a commit the gate rejects. Assembling it is not enough on its own — the
-# two halves are each still secret-shaped — so BOTH lines carry the documented
-# allow pragma, which records why this line is here. The gate still sees a
-# genuine api-key literal in the diff it scans, because the fixture builds
-# the line the same way a real commit would contain it.
+# is a commit the gate rejects. Assembling is not enough on its own — each
+# half is still secret-shaped — so the pieces are joined only where they are
+# used, at a line that carries the documented allow pragma recording why it is
+# here. The gate still sees a genuine api-key literal in the diff it scans,
+# because the fixture builds the line the same way a real commit would.
+_SECRET_HEAD, _SECRET_TAIL = "zXq83Kd9", "1LpQw7ZrTb4MnVc6Yh"
 # g0:allow:secrets t_9e963c3f
-_SECRET = "zXq83Kd91LpQw7ZrTb4MnVc6Yh"
-_SECRET_LINE = f'TOKEN = "{_SECRET[:8] + _SECRET[8:]}"'  # g0:allow:secrets t_9e963c3f
+_SECRET_LINE = f'TOKEN = "{_SECRET_HEAD + _SECRET_TAIL}"'  # g0:allow:secrets t_9e963c3f
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
