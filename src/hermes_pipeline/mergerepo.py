@@ -288,7 +288,22 @@ def _run_ladder_in_worktree(
         # on stderr and `worktree added at '<path>'` on stdout. The stdout
         # line carries the created path; parsing stderr's last word instead
         # yields the head SHA in parentheses.
-        wt_path = Path(_path_from_quotes(proc.stdout))
+        created = _path_from_quotes(proc.stdout)
+        if not created:
+            # No path is not a path named ".". `Path("")` is the CWD, and
+            # the `finally` below rmtree's what it is given — during pytest
+            # the CWD is the repo root, so an unparsed stdout deleted the
+            # checkout (measured: 18 failed / 23 errors in CI on files the
+            # tree does contain). Nothing was created, so there is nothing
+            # to clean up and nothing was judged.
+            return (
+                2,
+                [("ladder",
+                  "FAIL: worktree add printed no path, so the diff was "
+                  f"never judged (stdout: {proc.stdout.strip() or 'empty'}; "
+                  f"stderr: {proc.stderr.strip() or 'empty'})")],
+            )
+        wt_path = Path(created)
         # Registered HERE, so the `finally` below can see it: a leaked
         # registration outlives the directory, `git worktree prune` reclaims
         # none of it, and this is the hot path (merge_exec decides twice per
@@ -328,7 +343,12 @@ def _run_ladder_in_worktree(
         if worktree is not None:
             _run(["git", "-C", str(repo_path), "worktree", "remove",
                   "--force", str(worktree)])
-            shutil.rmtree(worktree, ignore_errors=True)
+            # The one irreversible call in this module, so it gets the
+            # narrowest guard: only a path this function created — absolute,
+            # existing, and named — is ever handed to rmtree. A relative or
+            # vanished path is skipped, never resolved against the CWD.
+            if worktree.is_absolute() and worktree.is_dir():
+                shutil.rmtree(worktree, ignore_errors=True)
 
 
 def _path_from_quotes(text: str) -> str:

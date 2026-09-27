@@ -261,16 +261,17 @@ def test_ladder_worktree_is_removed_after_every_call(monkeypatch, tmp_path):
     wt.mkdir()
     removes: list[list[str]] = []
 
-    def fake_run(argv, *a, **kw):
-        if "worktree" in argv and "remove" in argv:
-            removes.append(list(argv))
+    # `worktree add` is `_run(argv)`, not `_git(repo, *args)`: a seam on
+    # the wrong one returns empty stdout, the ladder's path parse yields "",
+    # `Path("")` is the CWD, and the finally rmtree's it.
+    def fake_git(repo, *args, **kw):
         return _Res(0)
 
-    def fake_git(repo, *args):
-        if "worktree" in args and "add" in args:
+    def fake_run(argv, *a, **kw):
+        if "worktree" in argv and "add" in argv:
             return _Res(0, f"worktree added at '{wt}'")
-        if "worktree" in args and "remove" in args:
-            removes.append(list(args))
+        if "worktree" in argv and "remove" in argv:
+            removes.append(list(argv))
         return _Res(0)
 
     monkeypatch.setattr(mergerepo, "_run", fake_run)
@@ -281,3 +282,4 @@ def test_ladder_worktree_is_removed_after_every_call(monkeypatch, tmp_path):
         f"the ladder worktree was never removed: {removes} — every "
         f"merge-decision leaks a registered worktree (measured 15 -> 17)"
     )
+    assert not wt.exists(), f"the ladder worktree leaked at {wt}"

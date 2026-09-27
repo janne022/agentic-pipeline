@@ -12,22 +12,21 @@ The fix is to pass the base as the argument the CLI actually reads.
 
 from __future__ import annotations
 
-import subprocess
-from pathlib import Path
-
 from hermes_pipeline import mergerepo
 
 BASE = "origin/main"
 
 
 def _capture(monkeypatch, tmp_path):
-    """Run the real function, capture the hpipe argv + env it would use.
+    """Run the real function, capture the hpipe argv it would use.
 
     Two distinct seams, one per call site, or the capture records the
     wrong call: `subprocess.run` is where the ladder runs (that is the
     argv under test), `_run`/`_git` are the worktree plumbing.
     """
     seen = {}
+    wt = tmp_path / "wt-ladder"
+    wt.mkdir()
 
     def fake_hpipe(argv, **kw):
         seen["argv"] = list(argv)
@@ -36,25 +35,27 @@ def _capture(monkeypatch, tmp_path):
             "P", (), {"returncode": 0, "stdout": "", "stderr": ""}
         )()
 
-    def fake_plumbing(argv, **kw):
+    def fake_git(repo, *args, **kw):
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-    monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
-    # `_git(repo_path, *args)` takes the repo first, and a base fetch must
-    # succeed here so the ladder reaches its `--base` assertion.
-    def fake_git(repo, *args, **kw):
-        if "worktree" in args and "add" in args:
+    def fake_run(argv, *a, **kw):
+        # `worktree add` is `_run(argv)`, not `_git(repo, *args)`, and the
+        # ladder reads the created path out of its stdout. A seam on the
+        # wrong one returns empty stdout, and an unparsed path is `Path(".")`
+        # — the CWD, which the `finally` then rmtree's.
+        if "worktree" in argv and "add" in argv:
             return type(
                 "P", (), {
                     "returncode": 0,
-                    "stdout": "worktree added at '/tmp/fake-wt'",
+                    "stdout": f"worktree added at '{wt}'",
                     "stderr": "",
                 }
             )()
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
     monkeypatch.setattr(mergerepo, "_git", fake_git)
-    monkeypatch.setattr(mergerepo, "_run", fake_plumbing)
-    Path("/tmp/fake-wt").mkdir(exist_ok=True)
+    monkeypatch.setattr(mergerepo, "_run", fake_run)
     return seen
 
 
