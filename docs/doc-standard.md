@@ -1,0 +1,113 @@
+---
+doc_id: doc-standard
+kind: reference
+title: Feature documentation standard
+status: current
+covers:
+  - scripts/doc-stale.py
+  - tests/test_doc_stale.py
+  - docs/_template.md
+fingerprint: sha256:efbc6ea2ead28096fa694a1cc56f1532cdea8a84dcaca0ff0e0ffac05c32f2a9
+---
+
+# Feature documentation standard
+
+**Code carries the contract. Markdown beside the feature carries the WHY.**
+
+This is the template every feature doc follows, and the rule that keeps it honest.
+`docs/comment-standard.md` covers the other half — when prose belongs in a markdown file
+rather than a comment.
+
+## The template
+
+Copy `docs/_template.md`. It is a real file with the headings filled in as guidance, not
+a schema:
+
+```bash
+cp docs/_template.md docs/my-feature.md    # then edit every heading
+```
+
+Its sections, and why each exists:
+
+| section | why it is there |
+|---|---|
+| What it does | one paragraph, reader's terms. If it needs a list it is two documents. |
+| Why it exists | the problem, and what you cannot do without it |
+| Using it | the smallest example that works, copied from a real run |
+| Design decisions | one bullet per decision, each linking its record |
+| Behaviour worth knowing | truncation, caps, ordering, failure modes |
+| Known limitations | what it does **not** do — this stops the next agent assuming a capability that is not there |
+| Changing it | the invariants a contributor must keep true |
+| Verification | a command and its result, not a promise |
+| Change log | only what a reader relied on |
+
+**Known limitations is the one that earns the document.** A limitation you hide is a bug
+you have not written yet, and it is the section a future agent reads to decide whether
+the feature already does what it is about to build.
+
+## Staleness is deterministic, not a convention
+
+An agent that forgets to update a doc is the normal case, so "please keep the docs
+updated" does not work. `scripts/doc-stale.py` makes it arithmetic.
+
+A doc declares the files it describes, and records a fingerprint of their content:
+
+```yaml
+---
+doc_id: graph-projection
+kind: feature
+covers:
+  - src/hermes_pipeline/repo_graph/service.py
+fingerprint: sha256:dda39c5e7dcffb1d34c6c522def1636ab7f281abec520bf92dd3827f12a243cc
+---
+```
+
+```bash
+scripts/doc-stale.py docs                 # check: ok / STALE / UNPINNED / BROKEN / NOFILES
+scripts/doc-stale.py docs --stamp         # re-fingerprint after a deliberate update
+scripts/doc-stale.py docs --json          # for tooling
+```
+
+Exit code is 1 if anything is not `ok`, so it drops into the gate ladder as a gate.
+
+| state | meaning |
+|---|---|
+| `ok` | fingerprint matches the current content of every covered file |
+| `STALE` | a covered file changed since the fingerprint was taken |
+| `UNPINNED` | no fingerprint yet — run `--stamp` |
+| `BROKEN` | a covered file does not exist (renamed or deleted) |
+| `NOFILES` | declares no `covers:` — a doc that cannot be checked |
+
+Four properties, each covered by a test in `tests/test_doc_stale.py`:
+
+- **Content, not mtime.** A `git checkout` or a rebase does not make a doc stale, because
+  the fingerprint is over bytes. A doc that survives a rebase is correct.
+- **Only claimed files.** Changing a file the doc does not list leaves it `ok`. A doc is
+  stale because of what it claims, not because its directory moved.
+- **Deletion counts.** A deleted covered file is `BROKEN`, not `ok` — otherwise deleting
+  the code leaves the doc looking fresh, which is the exact failure this exists to catch.
+- **Reproducible offline.** The fingerprint is a sha256 over sorted `(path, content)`
+  pairs, computable from a clean checkout with no network and no memory of the last run.
+
+## The rule for agents
+
+When a change touches a file listed in some doc's `covers`, that doc is now STALE, and
+the same PR must either re-stamp it (`--stamp`, when the doc's text is still true) or
+update its text. A green PR that leaves a STALE doc is incomplete.
+
+If the change makes the doc *wrong* rather than merely incomplete, fix the text first,
+then stamp. Stamping a doc you did not read is how a doc rots with a fresh timestamp.
+
+## Queries
+
+PR #37 (`DOCUMENTED_BY` / `RATIONALE_FOR` / `SUPERSEDES`) puts these docs in the repo
+graph, so a symbol resolves to the markdown that documents it:
+
+```bash
+hpipe graph query --repo . documentation <symbol-id>
+hpipe graph query --repo . decision <path-prefix-or-key>
+```
+
+Both return navigation evidence, not proof — the referenced markdown must still be read
+before acting on it. A decision record that a superseded record points away from is one
+the reader will not contradict.
