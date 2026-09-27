@@ -27,6 +27,7 @@ and green after the fix:
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from hermes_pipeline import mergerepo, mergedecide
@@ -137,17 +138,66 @@ class _StubLadder:
         return self.exit_code, self.checks
 
 
+HEAD = "5ea89e3" + "0" * 33
+GOOD_BODY = "## Requirements\nx\n\n## Acceptance\ny"
+
+
+def _seams(monkeypatch, ladder, review, body, repo_slug):
+    """Every evidence seam green except the one under test.
+
+    A local copy of test_mergedecide's seam builder: importing it from
+    there made this file's result depend on whether that file was
+    collected in the same session.
+    """
+    import json
+
+    class _Res:
+        def __init__(self, returncode=0, stdout="", stderr=""):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def _view(payload):
+        return _Res(stdout=json.dumps(payload))
+
+    def run(argv, **kw):
+        text = " ".join(str(a) for a in argv)
+        for key, responder in {
+            "headRefOid": lambda a: _view({"headRefOid": HEAD}),
+            "head_sha=": lambda a: _view({"workflow_runs": [
+                {"name": "ci", "run_number": 3, "id": 700}]}),
+            "/jobs": lambda a: _view({"jobs": [
+                {"name": "unit", "status": "completed",
+                 "conclusion": "success"}]}),
+            "/comments": lambda a: _view(review),
+            "author": lambda a: _view({"author": {"login": "janne022"}}),
+            "mergeable": lambda a: _view({
+                "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}),
+            "--json body": lambda a: _view({"body": body}),
+        }.items():
+            if key in text:
+                out = responder(argv)
+                if isinstance(out, Exception):
+                    raise out
+                return out
+        return _Res(returncode=1, stderr=f"unmatched: {text}")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
+    monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD",
+                        lambda p, repo, number: HEAD)
+    monkeypatch.setattr(mergedecide, "_OVERRIDE_REPO", repo_slug)
+
+
 def _decide_with_ladder(monkeypatch, exit_code, checks):
     """decide() with every condition green except the ladder, so the ladder
     is the only thing that can move the verdict."""
-    from test_mergedecide import HEAD, GOOD_BODY, _seams
     _seams(
         monkeypatch,
-        ladder=_StubLadder(exit_code, checks),
-        review=[{"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
-        body=GOOD_BODY,
-        repo_slug=REPO,
-        fetch=lambda p, repo, number: HEAD,
+        _StubLadder(exit_code, checks),
+        [{"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
+        GOOD_BODY,
+        REPO,
     )
     return mergedecide.decide(REPO, 16, repo_path=Path("."),
                               sleep=lambda s: None)

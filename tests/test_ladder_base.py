@@ -21,19 +21,28 @@ BASE = "origin/main"
 
 
 def _capture(monkeypatch, tmp_path):
-    """Run the real function, capture the hpipe argv + env it would use."""
+    """Run the real function, capture the hpipe argv + env it would use.
+
+    Two distinct seams, one per call site, or the capture records the
+    wrong call: `subprocess.run` is where the ladder runs (that is the
+    argv under test), `_run`/`_git` are the worktree plumbing.
+    """
     seen = {}
 
-    def fake_run(argv, **kw):
+    def fake_hpipe(argv, **kw):
         seen["argv"] = list(argv)
         seen["env"] = kw.get("env") or {}
         return type(
             "P", (), {"returncode": 0, "stdout": "", "stderr": ""}
         )()
 
-    monkeypatch.setattr(mergerepo.subprocess, "run", fake_run)
-    # worktree add + the dir must exist for the function to proceed.
-    def fake_git(args, **kw):
+    def fake_plumbing(argv, **kw):
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
+    # `_git(repo_path, *args)` takes the repo first, and a base fetch must
+    # succeed here so the ladder reaches its `--base` assertion.
+    def fake_git(repo, *args, **kw):
         if "worktree" in args and "add" in args:
             return type(
                 "P", (), {
@@ -42,9 +51,9 @@ def _capture(monkeypatch, tmp_path):
                     "stderr": "",
                 }
             )()
-        return type("P", (), {"returncode": 1, "stdout": "", "stderr": ""})()
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
     monkeypatch.setattr(mergerepo, "_git", fake_git)
-    monkeypatch.setattr(mergerepo, "_run", fake_git)
+    monkeypatch.setattr(mergerepo, "_run", fake_plumbing)
     Path("/tmp/fake-wt").mkdir(exist_ok=True)
     return seen
 
