@@ -422,7 +422,12 @@ class TestVendor:
         committed_pipeline = Path(__file__).resolve().parent.parent / ".hermes" / "pipeline"
         target = checkout / ".hermes" / "pipeline"
         target.mkdir(parents=True, exist_ok=True)
-        for src in sorted(committed_pipeline.iterdir()):
+        for src in sorted(committed_pipeline.rglob("*.py")):
+            # rglob("*.py"), not iterdir(): this repo's own `.hermes/pipeline/`
+            # gains a `__pycache__` the moment the vendored runner is executed
+            # from it — which is what CI now does on every push, and what this
+            # worktree does by construction. Reading that directory as a file
+            # failed both of the tests that use this helper.
             (target / src.name).write_text(src.read_text(encoding="utf-8"),
                                            encoding="utf-8")
         (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
