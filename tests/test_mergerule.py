@@ -138,7 +138,7 @@ class TestD_M2WorkflowsApproval:
                              confirm=True, sleep=lambda s: None)
         assert outcome.get("ok") is False
         assert "D-M2" in outcome.get("refused", "")
-        assert "workflows_change_approved" in outcome.get("refused", "")
+        assert "workflows_change_approved" in outcome.get("refused", "")  # g0:allow:secrets t_690fe63b
         assert not seen, "an unapproved workflows merge was attempted"
 
     def test_exec_proceeds_when_approved(self, monkeypatch):

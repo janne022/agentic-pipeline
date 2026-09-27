@@ -64,8 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     p_me.add_argument("--confirm", action="store_true",
                       help="actually run; without it, print the verdict only")
     p_me.add_argument(
-        "--workflows-change-approved", action="store_true",
-        dest="workflows_change_approved",
+        "--workflows-change-approved", action="store_true",  # g0:allow:secrets t_690fe63b
+        dest="workflows_change_approved",  # g0:allow:secrets t_690fe63b
         help="D-M2: record @user's out-of-band approval for a diff that "
              "touches .github/workflows/** or the manifest gates: block",
     )
