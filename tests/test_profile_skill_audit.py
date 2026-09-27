@@ -1178,32 +1178,30 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
     flat = " ".join(section.split())
 
     common = set.intersection(*lists.values())
-    # The 13-name baseline is the DEFAULT profile's pre-edit deny-list. It is
-    # host state, so it is read only when it exists -- and the whole
-    # `added_common` branch is gated on it. Without that gate a CI runner (no
-    # `~/.hermes/config.yaml`) computed `inherited = set()`, so `added_common`
-    # became ALL 30 common names and the bullet was asked to enumerate the
-    # inherited 13 as well. It failed on the first run, which is how it was
-    # found: a claim that only holds on the host that wrote it is a claim the
-    # merge-gating run cannot check.
-    default_config = Path.home() / ".hermes" / "config.yaml"
-    inherited = (
-        set(disabled_names_via_script(default_config))
-        if default_config.is_file()
-        else None
-    )
-    added_common = common - inherited if inherited is not None else set()
     others = set().union(*(lists[p] for p in BOARD_PROFILES if p != "planner"))
     planner_only = lists["planner"] - others
-
-    # The baseline is read from the record, not asserted: the "13 already
-    # denied" the section leans on is `common & inherited`, and the section
-    # must not understate how many names it added on top of it.
-    enumerated = set(re.findall(r"`([a-z0-9][a-z0-9-]*)`", flat)) & common
-    if inherited is not None:
-        assert added_common <= enumerated, (
-            "the 'common to all four' bullet omits skills all four deny: "
-            f"{sorted(added_common - enumerated)}"
+    # The 13-name baseline is the DEFAULT profile's pre-edit deny-list. It used
+    # to be read from the host's `~/.hermes/config.yaml` under an `is_file()`
+    # guard, which meant the whole clause check below was skipped on a CI
+    # runner -- round 12 showed both its numeral mutations MISSED there. A claim
+    # that only holds on the host that wrote it is a claim the merge-gating run
+    # cannot check, so the baseline is now arithmetic over the recorded lists
+    # instead: it is whatever `common` holds that the bullet does not enumerate.
+    # Round 12 measured that this equals the host's `common & inherited`, and
+    # that cross-check is kept below where the file exists.
+    enumerated = _claimed_set(section, "Common to all four")
+    added_common = enumerated
+    baseline = common - enumerated
+    # Cross-check against the host's real default profile when it is there. The
+    # default deny-list carries 20 stale names no profile denies any more, so
+    # only its intersection with `common` is comparable.
+    default_config = Path.home() / ".hermes" / "config.yaml"
+    if default_config.is_file():
+        host_inherited = set(disabled_names_via_script(default_config))
+        assert common & host_inherited == baseline, (
+            "the record's inherited baseline disagrees with the default profile's "
+            f"own deny-list. record: {sorted(baseline)}; "
+            f"default: {sorted(common & host_inherited)}"
         )
     assert not (enumerated - common), (
         f"the bullet names skills no profile denies: {sorted(enumerated - common)}"
@@ -1239,24 +1237,22 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
     # The baseline and the count added on top of it are one clause, so they are
     # read together -- and read HERE rather than by the loose "this number
     # appears somewhere in the section" search this replaces, which held the
-    # wrong numeral just as well as the right one.
-    if inherited is not None:
-        baseline = common & inherited
-        clause = re.search(
-            r"in addition to the (\d+) the profiles inherited\): (\d+)", flat
-        )
-        assert clause, (
-            "the 'common to all four' bullet must state its baseline and how "
-            f"many names it added; found: {flat[:200]!r}"
-        )
-        assert (int(clause.group(1)), int(clause.group(2))) == (
-            len(baseline),
-            len(added_common),
-        ), (
-            f"the bullet states {clause.group(1)} inherited and "
-            f"{clause.group(2)} added; the lists give {len(baseline)} inherited "
-            f"and {len(added_common)} added"
-        )
+    # wrong numeral just as well as the right one. Unconditional since round 12:
+    # both operands are now derived from the recorded lists, so this no longer
+    # depends on the default profile's `config.yaml` and runs in CI too.
+    clause = re.search(r"in addition to the (\d+) the profiles inherited\): (\d+)", flat)
+    assert clause, (
+        "the 'common to all four' bullet must state its baseline and how "
+        f"many names it added; found: {flat[:200]!r}"
+    )
+    assert (int(clause.group(1)), int(clause.group(2))) == (
+        len(baseline),
+        len(added_common),
+    ), (
+        f"the bullet states {clause.group(1)} inherited and "
+        f"{clause.group(2)} added; the lists give {len(baseline)} inherited "
+        f"and {len(added_common)} added"
+    )
 
     # "planner only" is a claim about a set, so it is held as one. Naming a
     # skill some OTHER profile also denies makes the bullet false -- which is
@@ -1282,6 +1278,72 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
         "the 'qa-judge vs backend-worker' bullet must name exactly the skills "
         f"backend-worker denies and qa-judge does not. derived: "
         f"{sorted(derived_qa)}; claimed: {sorted(qa_only)}"
+    )
+
+
+# --- review round 12 (qa-judge on PR #24, head 11b5a23): the record
+# --- contradicted its own table, and the clause guard round 11 added lives
+# --- only in the region CI skips.
+
+DRIFT_SECTION = "What `sync-skills.sh --check` reports, and whose drift it is"
+
+
+def test_drift_section_never_claims_ok_at_a_ref_its_table_calls_drift() -> None:
+    """Round-12 BLOCKING: the record contradicted its own table.
+
+    The section's table attributes 3 DRIFT lines to `origin/main`, all
+    `gatekeeper`, and calls that a `main`-side install gap. Fourteen lines later
+    it said those same three destinations "now report `ok` ... **and on
+    `origin/main`**". Both cannot hold, and the claim to disbelieve is refuted
+    by the check the section itself tells the reader to run:
+
+        branch  11b5a23   ok     gatekeeper -> backend-worker/frontend-worker/qa-judge
+        main    34497e0   DRIFT  gatekeeper -> backend-worker/frontend-worker/qa-judge
+
+    Nothing held it: no test read this section, and the round-7/8/10/11 guards
+    hold counts and sets, not which ref a prose sentence cites.
+
+    What is asserted is deliberately NOT "which ref is clean" -- that moves with
+    `main`, and the card requires re-measurement at whatever head merges. It is
+    the durable invariant: a sentence may not report a destination `ok` at a ref
+    that the section's own table attributes DRIFT lines to. Both rows are in one
+    section, so the sentence is refuted by the paragraph above it, with no
+    checkout and no `main` to compare against.
+    """
+    section = doc_section(DOC.read_text(encoding="utf-8"), DRIFT_SECTION)
+    flat = " ".join(section.split())
+
+    # The ref each table row attributes DRIFT lines to. A row is
+    # | at | DRIFT lines | direction | whose | -- the first cell names the ref.
+    table = re.findall(r"^\| ([^|]+?) \| [^|]*?\(?[^|]*?\)? \|", section, re.M)
+    assert table, "the drift section must keep the table it reasons from"
+    blamed = [cell for cell in table if "origin/main" in cell]
+    assert blamed, (
+        "the drift table must still attribute DRIFT lines to `origin/main`; if "
+        "that row is gone, this guard's premise changed and it must be re-cut"
+    )
+
+    # Every "now report `ok`" claim, checked against the refs its OWN sentence
+    # cites. Scoping to the sentence rather than to the nearest backtick matters:
+    # the claim reads "at `b940b54` and on `origin/main`, all three
+    # `gatekeeper ->` destinations ... now report `ok`", so the nearest
+    # backtick is the skill arrow and the refs are further left in the clause.
+    checked = 0
+    for claim in re.finditer(r"now report `ok`", flat):
+        sentence = flat[flat.rfind(". ", 0, claim.start()) + 2 : claim.end()]
+        cited = re.findall(r"`([^`]+)`", sentence)
+        checked += 1
+        assert "origin/main" not in cited, (
+            "the repair claim cites `origin/main`"
+            f" ({cited}) in the same sentence that reports the destinations `ok`, "
+            "but this section's own table attributes 3 gatekeeper DRIFT lines to "
+            "`origin/main`. Scoping the claim to the ref it was measured at is "
+            "true; widening it to a ref the table calls DRIFT is refuted by the "
+            "very check the section tells the reader to run."
+        )
+    assert checked, (
+        "the drift section must still contain the repair claim this guard holds; "
+        "none was found, so the guard is not reading anything"
     )
 
 

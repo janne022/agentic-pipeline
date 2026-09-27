@@ -403,6 +403,11 @@ does not clear the first is a new finding, and the card's own acceptance allows
 the drift to be re-explained in a comment instead, which is what this section
 is.
 
-**The drift this card WAS opened for is genuinely fixed**: at `b940b54` and on
-`origin/main`, all three `gatekeeper ->` destinations that the card named as
-DRIFT now report `ok`.
+**The drift this card WAS opened for is genuinely fixed**: at the branch head
+measured above (`b940b54`), all three `gatekeeper ->` destinations that the card
+named as DRIFT now report `ok`. That claim is scoped to that ref on purpose. The
+row above attributes the 3 `gatekeeper` DRIFT lines to `origin/main` instead,
+and it is the ref they still show on — the live install matches this branch's
+copy, which `main`'s `34497e0` has since moved. Running the install from `main`
+would repair it, and that is a `main`-side install gap with its own owner, not
+part of this PR.
