@@ -26,7 +26,9 @@ import pytest
 import yaml
 
 from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import CANONICAL_GENERIC, GATE_KEYS, load_validate
+from hermes_pipeline.manifest import (
+    CANONICAL_GENERIC, GATE_KEYS, LADDER_ORDER, load_validate,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -251,6 +253,31 @@ class TestJobNamesAreCanonical:
     A rename upstream must fail here rather than silently desynchronising
     CI's check names from the names a ruleset requires.
     """
+
+    def test_the_ladder_the_runner_executes_is_the_ladder_ci_names_jobs_after(
+        self, tmp_path
+    ):
+        """CANONICAL_GENERIC (what CI calls) and LADDER_ORDER (what runs) agree.
+
+        `hpipe ci-template` names one job per `CANONICAL_GENERIC` entry, and
+        `run_checks` builds its plan from `LADDER_ORDER`. Two lists, one
+        ladder: a gate added to only one of them produces a CI job that
+        cannot pass (the name is not in the plan — see
+        `test_a_gate_name_that_is_not_in_the_plan_is_a_config_error`) or a
+        gate that runs and is never reported. Because both feeds are the same
+        ladder, this is asserted rather than left to review.
+
+        The review that prompted this named `runner.GENERIC_ORDER` as the
+        second list; that constant is dead code — nothing reads it, and
+        `LADDER_ORDER` is what `plan_gates` iterates.
+        """
+        generic_in_plan = [name for name, kind in LADDER_ORDER if kind == "generic"]
+        assert generic_in_plan == list(CANONICAL_GENERIC), (
+            f"the generic gates CI names jobs after ({list(CANONICAL_GENERIC)}) "
+            f"are not the generic gates the runner executes ({generic_in_plan}); "
+            "a job for a gate the runner cannot plan exits 2, and a gate the "
+            "runner plans with no job is one no reviewer sees in the checks list"
+        )
 
     def test_generated_job_names_equal_the_toolkit_list(self, tmp_path):
         wf = yaml.safe_load(generate_workflow(_manifest(tmp_path)))

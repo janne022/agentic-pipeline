@@ -114,6 +114,28 @@ def run_checks(
 
     plan = plan_gates(manifest)
     if only:
+        # An `only=` name that selects nothing means the caller asked for a gate
+        # this repo cannot run. Filtering it away leaves an empty plan, and an
+        # empty plan is indistinguishable from a clean run: `gates: []`, exit
+        # 0, on a diff that may contain a real hit. Since every generated CI job
+        # invokes the ladder with its own name as the sole `only=` value, that
+        # is a green job that ran nothing — the exact defect card t_9e963c3f
+        # exists to remove, one layer down. Exit 2 is this runner's existing
+        # config-error code (an untrustworthy manifest); a caller naming a gate
+        # that is not in the plan is the same class of mistake.
+        planned = {g["name"] for g in plan}
+        unknown = [name for name in only if name not in planned]
+        if unknown:
+            _write_artifact(repo_root, {
+                "exit_code": 2,
+                "errors": [
+                    f"unknown or undeclared gate(s) requested: {', '.join(unknown)}; "
+                    f"this repo's plan has: {', '.join(sorted(planned))}"
+                ],
+                "gates": [],
+                "diff": _receipt_or_none(diff_receipt, base_ref),
+            })
+            return 2
         plan = [g for g in plan if g["name"] in only]
 
     results: list[dict[str, Any]] = []
