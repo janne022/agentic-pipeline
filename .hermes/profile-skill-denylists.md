@@ -241,20 +241,32 @@ board** is denied in any profile. "Non-archived" is the card's own wording and
 so its pins are still binding. The pin set is the union over every board under
 `~/.hermes/kanban/boards/*/kanban.db`: a card on the smart-migrator board pins a
 skill for a worker on any profile, so a check that read one board proved
-nothing. Measured across all five boards, **13** skills are pinned on
-non-archived cards (`code-graph-navigation-systems`, `data-intensive-design`,
-`frontend-ux`, `gatekeeper`, `github-pr-workflow`,
-`hermes-agent-skill-authoring`, `impeccable`, `mcp-server-development`,
-`pipeline-intake`, `pipeline-worker`, `shadcn`, `two-tier-migration-design`,
+nothing. Measured across all five boards on 2026-09-27, **26** skills are pinned
+on non-archived cards (`acceptance-criterion-design`, `claim-integrity`,
+`code-graph-navigation-systems`, `data-intensive-design`,
+`deliberative-recommendation`, `dependency-adoption`, `frontend-polish`,
+`frontend-ux`, `gatekeeper`, `gh-stack`, `github-issues`, `github-pr-workflow`,
+`hermes-agent-skill-authoring`, `hermes-plugin-development`, `impeccable`,
+`incoming-pr-review`, `mcp-server-development`, `pipeline-intake`,
+`pipeline-worker`, `repo-graph`, `shadcn`, `stale-toolchain-verification`,
+`systematic-debugging`, `test-driven-development`, `two-tier-migration-design`,
 `web-ui-screenshots`).
 
+That enumeration is a **reading aid, not the check** — the script is the check.
+It is also a snapshot: the board grows, so a new card that pins a skill makes
+this paragraph stale and
+`test_doc_pin_count_and_list_match_the_non_archived_union` red until the name
+is added. That is the intended direction. A record that quietly keeps a stale
+number is what rounds 2, 5 and 6 each caught here.
+
 An earlier revision of this section filtered `done` cards out as well, which
-checked less than the constraint while claiming to check it: `frontend-polish` is
-pinned by the `done` card `t_1cc09958` and was denied for planner, so under the
-card's wording that was a violation the audit reported as clean. The script's
-query now matches this paragraph exactly; widening it immediately found the
-clash, and `frontend-polish` is now **enabled** for planner (its list is 36, not
-37). The enumeration below is a reading aid only — the script is the check.
+checked less than the constraint while claiming to check it — and then
+enumerated the wrong population. Both errors pointed the same way: `done` is
+not an excuse, so the count and the list must both be the non-`done`-filtered
+union. Widening the query immediately found the clash that the narrow filter
+was hiding (`frontend-polish`, pinned by the `done` card `t_1cc09958`, denied
+for planner). `frontend-polish` is now **enabled** for planner, and the count
+above was re-derived from the boards rather than inherited.
 
 `scripts/audit-profile-skills.sh` unions every board it finds and fails if this
 ever stops being true. It takes `HERMES_KANBAN_BOARDS_ROOT` (the honest input);
@@ -262,9 +274,11 @@ ever stops being true. It takes `HERMES_KANBAN_BOARDS_ROOT` (the honest input);
 when both are set neither is discarded. A board it cannot read is **named on
 stderr**, never dropped in silence.
 
-This constraint changed the lists. The first pass denied `shadcn` and
+This constraint changed the lists twice. The first pass denied `shadcn` and
 `web-ui-screenshots` for planner; `t_90df224d` on the smart-migrator board pins
-both, so they are now **enabled** for planner and its list is 37, not 39.
+both, so they are now **enabled** for planner — 39 entries down to 37. The
+`frontend-polish` fix took it to the **36** its list and the summary table both
+carry today.
 
 ## Archive cleanup
 
