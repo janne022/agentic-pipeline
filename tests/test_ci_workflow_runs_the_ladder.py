@@ -299,3 +299,31 @@ class TestJobNamesAreCanonical:
             "`hpipe ci-template`; CI runs the committed file, so a change "
             "made only in the generator is a change in a place that does not run"
         )
+
+    def test_every_step_is_a_step(self, tmp_path):
+        """A step runs an action or a command — never neither.
+
+        GitHub rejects a workflow containing a step with no `uses` and no
+        `run` at PARSE time: the whole file fails, zero jobs are created, and
+        the run reports `startup_failure` with no failing job to point at.
+        This is not hypothetical — PR #38 shipped exactly that, because
+        `yaml.safe_load` accepts a `with`-only mapping happily and the
+        structural assertions above cannot tell the difference.
+        """
+        for stacks in ([], ["python"], ["node"], ["dotnet"],
+                       ["python", "node", "dotnet"]):
+            p = tmp_path / ".hermes" / "pipeline.yaml"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(
+                "version: 1\n"
+                f"stacks: {stacks}\n"
+                'gates:\n  unit: { cmd: "pytest -q" }\n',
+                encoding="utf-8",
+            )
+            wf = yaml.safe_load(generate_workflow(load_validate(p)))
+            for gate, job in wf["jobs"].items():
+                for i, step in enumerate(job["steps"]):
+                    assert "uses" in step or "run" in step, (
+                        f"stacks={stacks} job '{gate}' step {i} is neither a "
+                        f"`uses` nor a `run` step: {step}"
+                    )
