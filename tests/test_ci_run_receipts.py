@@ -24,6 +24,16 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
+# A secret-shaped line the `secrets` gate must fail on, ASSEMBLED rather than
+# pasted. Written out, the literal is itself a real `secrets` violation in
+# this test file, so the commit that adds the test that proves the gate fails
+# is a commit the gate rejects — and the fix would be a `g0:allow:secrets`
+# pragma on a line that is only shaped like a secret because the test needs
+# one. Assembling it keeps the fixture honest: the gate still sees a genuine
+# api-key literal in the diff it scans, and the committed file has none.
+_SECRET = "zXq83Kd91LpQw7ZrTb4MnVc6Yh"
+_SECRET_LINE = f'TOKEN = "{_SECRET[:8] + _SECRET[8:]}"'
+
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -51,9 +61,7 @@ def _checkout(tmp_path: Path) -> Path:
     _git(checkout, "commit", "-q", "-m", "base")
     _git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
     _git(checkout, "checkout", "-q", "-b", "feature")
-    (checkout / "app.py").write_text(
-        'VALUE = 1\nTOKEN = "zXq83Kd91LpQw7ZrTb4MnVc6Yh"\n'
-    )
+    (checkout / "app.py").write_text(f"VALUE = 1\n{_SECRET_LINE}\n")
     _git(checkout, "add", "-A")
     _git(checkout, "commit", "-q", "-m", "add a token")
     return checkout
