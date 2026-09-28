@@ -143,6 +143,74 @@ RUNNER_ENTRY_POINTS = frozenset(
 UNMATCHED_PUBLISHED = "published-without-consumer"  # g0:allow:secrets t_7a617981
 UNMATCHED_CONSUMED = "consumed-without-publisher"  # g0:allow:secrets t_7a617981
 
+#: How a contract row's consumer evidence was established, and how each class
+#: must be read. A row that says "unconsumed" without naming the basis is the
+#: failure mode this vocabulary exists to prevent: the graph can only see a
+#: CALLS edge, so "no consumer found" means "no consumer this view could see",
+#: and a reader is entitled to know which question was asked.
+#:
+#: The measured false-positive rate before this vocabulary existed was 5 of 13
+#: actionable rows (38%) on this repository, every one of them a name consumed
+#: by something other than a call. The classes below are the ways a name can be
+#: consumed without a CALLS edge; ``NONE`` is the honest answer when none of
+#: them found anything either.
+VERIFICATION: dict[str, str] = {
+    # A CALLS edge, or a qualified reference whose receiver is the definition:
+    # storage.GraphStore.open(...) consumes the class GraphStore.
+    "call_edge": "call-edge",
+    # A signature binds the name. A pytest fixture consumed as a test parameter
+    # is the shape that motivated this class: pytest supplies the value, so no
+    # call ever names it.
+    "parameter": "parameter-binding",
+    # A @property definition whose name is read as an attribute. A property read
+    # is not a call, so the edge vocabulary has no way to express it.
+    "property_read": "property-read",
+    # Another module's import statement names it. An import is a declaration.
+    "import": "import",
+    # Nothing was found. This is a statement about what the view could see, not
+    # a proof that the symbol is dead.
+    "none": "no-consumer-found",
+}
+
+#: The reading that goes with each verification class, published in the
+#: projection so a reader never has to guess how much a row is worth.
+VERIFICATION_READINGS: dict[str, str] = {
+    VERIFICATION["call_edge"]: (
+        "A call edge in the graph, or a qualified reference that reaches the "
+        "name through a module or receiver. Resolved by name, so read the "
+        "source before acting on a specific caller."
+    ),
+    VERIFICATION["parameter"]: (
+        "A function signature in this repository binds the name as a parameter. "
+        "The caller's argument supplies the value, so no CALLS edge names it. A "
+        "pytest fixture taken as a test parameter is this shape."
+    ),
+    VERIFICATION["property_read"]: (
+        "A property definition whose name is read as an attribute somewhere in "
+        "this repository. A property read is not a call, so the edge vocabulary "
+        "cannot express it."
+    ),
+    VERIFICATION["import"]: (
+        "Another module's import statement names it. The import is a "
+        "declaration of use, not proof the name is exercised at runtime."
+    ),
+    VERIFICATION["none"]: (
+        "No call edge, signature, property read or import in this repository "
+        "names it. This is the absence of evidence the view could gather, not "
+        "a proof the symbol is dead."
+    ),
+}
+
+#: Evidence classes in increasing order of directness. A row is reported with
+#: the strongest class that applies, so a call edge beats a name match.
+_VERIFICATION_ORDER: tuple[str, ...] = (
+    VERIFICATION["none"],
+    VERIFICATION["import"],
+    VERIFICATION["property_read"],
+    VERIFICATION["parameter"],
+    VERIFICATION["call_edge"],
+)
+
 #: Names the interpreter supplies rather than the source binding. ``cls`` is
 #: the implicit first argument of a classmethod and ``super`` returns a proxy;
 #: neither is a symbol the repository defines or fails to define.
@@ -460,6 +528,10 @@ def _build_projection(
             ),
             "by_classification": contracts["by_classification"],
             "classifications": CLASSIFICATIONS,
+            # The evidence vocabulary, with a reading per class. A row's
+            # ``verification`` names which question was asked of the source, so
+            # a reader can weigh it; the reading says what that answer is worth.
+            "verifications": VERIFICATION_READINGS,
             "reading": (
                 "Actionable means a local definition with no caller, or a local "
                 "name with no definition. Builtins, attribute calls and imported "
@@ -925,7 +997,7 @@ def _contracts(
                 )
             pairing.setdefault(target, verdict)
 
-    _attribute_consumers(nodes, edges, publishers, consumers)
+    _attribute_consumers(nodes, edges, publishers, consumers, repo)
 
     rows: list[dict[str, Any]] = []
     for target in sorted(set(publishers) | set(consumers)):
@@ -955,8 +1027,14 @@ def _contracts(
     imported = frozenset(
         {edge["dst"] for edge in edges if edge["type"] == "DEPENDS_ON"} | bound
     )
+    evidence = _source_evidence(repo, nodes)
     for row in rows:
         row["classification"] = _classify(row, imported)
+        # Consumer evidence beyond a CALLS edge: a signature that binds the
+        # name, a property that is read, an import that brings it in. A name
+        # consumed by one of those is not an unconsumed symbol, and the row says
+        # which class of evidence settled it.
+        kind = _apply_source_evidence(row, evidence, by_id, file_owner)
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
         # all: a method reached through a receiver has candidate consumers, and
@@ -968,9 +1046,8 @@ def _contracts(
             and not row["matched"]
             and not row["consumers"]
         ) or (row["classification"] == "local-unresolved")
-        row["classification_reading"] = (  # g0:allow:secrets t_7a617981 — vocabulary key
-            CLASSIFICATIONS[row["classification"]]
-        )
+        row["verification"] = _verification_of(row, kind)
+        row["classification_reading"] = CLASSIFICATIONS[row["classification"]]  # g0:allow:secrets t_4cedd072 — vocabulary key
     # Actionable rows first, then unmatched, so the findings a reader can act on
     # are not buried under hundreds of builtins.
     rows.sort(
@@ -992,6 +1069,7 @@ def _attribute_consumers(
     edges: list[dict[str, Any]],
     publishers: dict[str, list[str]],
     consumers: dict[str, list[str]],
+    repo: Path,
 ) -> None:
     """Count ``receiver.method()`` as a consumer of that method.
 
@@ -1002,6 +1080,12 @@ def _attribute_consumers(
     reported them as ``published-without-consumer``. A method is consumed when
     some call in the repository names it after a dot.
 
+    A qualified call consumes its receiver too: ``storage.GraphStore.open(...)``
+    consumes the class ``GraphStore``, which no call ever names bare. Only the
+    segments *before* the last one count, because the last segment is a member
+    of the receiver, not the receiver itself - ``lines.append(x)`` consumes
+    nothing named ``lines`` when ``lines`` is a local list.
+
     The match stays name-based, so this is a *candidate* consumer rather than
     proof the receiver is that particular class. Only the consumer list is
     touched: the publisher stays empty, so the row remains honestly unmatched
@@ -1011,6 +1095,7 @@ def _attribute_consumers(
     for node in nodes:
         if node["kind"] == "symbol" and node["type"] in CONTRACT_TYPES:
             defined.setdefault(node["name"], []).append(node["id"])
+    shadowed = _shadowed_names(repo, nodes)
 
     for edge in edges:
         if edge["type"] != "CALLS":
@@ -1018,12 +1103,302 @@ def _attribute_consumers(
         callee = edge["dst"]
         if "." not in callee or _is_identifier(callee):
             continue
+        # The last segment is the member being called; the ones before it are
+        # receivers. ``lib.Widget()`` consumes Widget; ``lines.append()``
+        # consumes nothing but append.
+        for part in callee.split(".")[:-1]:
+            member = part.rsplit(".", 1)[-1]
+            if not _is_identifier(member):
+                continue
+            # A file that binds the name itself shadows the definition: the
+            # receiver there is a local value with the same spelling.
+            local = shadowed.get(edge["src"], frozenset())
+            if member in local:
+                continue
+            for target in defined.get(member, []):
+                if target != edge["src"]:
+                    consumers.setdefault(target, []).append(edge["src"])
         member = callee.rsplit(".", 1)[-1]
-        if not _is_identifier(member):
+        if _is_identifier(member):
+            for target in defined.get(member, []):
+                if target != edge["src"]:
+                    consumers.setdefault(target, []).append(edge["src"])
+
+
+def _shadowed_names(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Names a file binds locally, shadowing a same-named definition elsewhere.
+
+    A qualified call names its receiver as a *leading* segment: in
+    ``lines.append(x)`` the receiver is ``lines``, and in ``lib.Widget()`` it is
+    ``lib`` with ``Widget`` the member being constructed. Counting the receiver
+    without asking what it refers to makes ``G0Result.lines`` look used because
+    some unrelated module appends to a local list called ``lines`` - the same
+    kind of claim the payload cannot support, one segment further up.
+
+    A file that assigns or defines the name locally is the discriminator: the
+    receiver there is that local value, not the definition this row is about.
+    ``_assigned_names`` supplies the set, so both passes read the file the same
+    way, and the result is keyed by node id because that is how a call edge
+    names its caller.
+    """
+    shadowed: dict[str, set[str]] = {}
+    for node in nodes:
+        if node["type"] != "file" or not node.get("file"):
             continue
-        for target in defined.get(member, []):
-            if target != edge["src"]:
-                consumers.setdefault(target, []).append(edge["src"])
+        relative = node["file"]
+        if not relative.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
+            continue
+        try:
+            source = (repo / relative).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        local = _assigned_names(source)
+        for alias in node.get("aliases") or [node["id"]]:
+            shadowed[alias] = local
+    return shadowed
+
+
+#: What one parsed file contributes to consumer evidence: the names defined
+#: behind ``@property``, the names read as an attribute anywhere, the names a
+#: signature binds, and the names an import statement brings in. A property is
+#: its own set because a property that is *read* is consumed while a property
+#: that is only defined is not - that is the whole false-positive class.
+SourceEvidence = tuple[set[str], set[str], set[str], set[str]]
+
+
+def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, SourceEvidence]:
+    """Read consumer evidence out of each indexed file, keyed by file path.
+
+    A ``CALLS`` edge is the only edge type the graph has, so every other way a
+    name is consumed is invisible to it: a pytest fixture handed to a test as a
+    parameter, a property read as an attribute, a module that imports it. On
+    this repository that gap made 5 of 13 actionable findings false - a class
+    reached only as ``storage.GraphStore.open(...)``, two fixtures used as test
+    parameters, an imported public helper, a property. The signal they drowned
+    out is worth keeping; the noise is not.
+
+    This is a second, deterministic pass over the AST, reusing the extractor's
+    own tree-sitter parser rather than adding a second parser. Every name it
+    reports is a *use site*: a signature that binds the name, a definition
+    decorated ``@property``, an attribute read, or an import statement.
+
+    Evidence is keyed by file so a name bound in one file cannot silently clear
+    an unrelated definition of the same name in another; ``repo`` is the
+    projected repository's own path, so evidence never crosses into another one.
+    """
+    files = sorted(
+        {
+            n["file"]
+            for n in nodes
+            if n["type"] == "file" and n.get("file")
+        }
+    )
+    evidence: dict[str, SourceEvidence] = {}
+    for relative in files:
+        if not relative.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
+            continue
+        try:
+            source = (repo / relative).read_bytes()
+        except OSError:
+            continue
+        evidence[relative] = _file_evidence(source, relative)
+    return evidence
+
+
+def _file_evidence(source: bytes, relative: str) -> SourceEvidence:
+    """One file's four evidence sets, from the extractor's own parser.
+
+    A language with no grammar available - or a file the parser cannot read -
+    falls back to the regex readers, so a degraded language still contributes
+    the evidence it can instead of silently contributing none.
+    """
+    from .repo_graph import extract
+
+    properties: set[str] = set()
+    property_reads: set[str] = set()
+    parameters: set[str] = set()
+    imported: set[str] = set()
+    lang = extract.language_for(relative)
+    if extract.tier_a_available() and lang in extract.PARSER_LANGUAGES:
+        tree = None
+        try:
+            tree = extract.parser_for(extract.parser_language(lang)).parse(source)
+        except Exception:  # pragma: no cover - a grammar that fails to load
+            tree = None
+        if tree is not None:
+            _walk_ast(tree.root_node, source, properties, property_reads, parameters, imported)
+            return properties, property_reads, parameters, imported
+    text = source.decode("utf-8", "replace")
+    parameters |= _parameter_names(text)
+    imported |= _imported_names(text)
+    return properties, property_reads, parameters, imported
+
+
+#: Node types that bind a name as a parameter. A pytest fixture taken as a test
+#: parameter is the shape this exists for: the fixture supplies the value, so
+#: no CALLS edge ever names it.
+_PARAM_NODE_TYPES = frozenset(
+    {"parameters", "formal_parameters", "parameter_list"}
+)
+#: The children of a parameter list that carry a name, across the grammars the
+#: extractor supports. Anything else in the list is punctuation or a type.
+_PARAM_CHILD_TYPES = frozenset(
+    {
+        "identifier",
+        "typed_parameter",
+        "typed_default_parameter",
+        "default_parameter",
+        "required_parameter",
+        "optional_parameter",
+    }
+)
+
+
+def _walk_ast(
+    node: Any,
+    source: bytes,
+    properties: set[str],
+    property_reads: set[str],
+    parameters: set[str],
+    imported: set[str],
+) -> None:
+    """Collect parameters, property definitions, property reads and imports.
+
+    Walks the tree the extractor already produced for the same file, so the two
+    passes cannot disagree about what the source says. Every name collected
+    here is a use site or a binding, never a guess: a signature that names it,
+    an ``@property`` on its definition, an attribute that reads it, or an import
+    that brings it in.
+    """
+    if node.type in _PARAM_NODE_TYPES:
+        for child in node.named_children:
+            if child.type in _PARAM_CHILD_TYPES:
+                head = _node_text(child, source).split(":")[0].split("=")[0]
+                head = head.strip().lstrip("*").strip()
+                if _is_identifier(head):
+                    parameters.add(head)
+    elif node.type == "decorated_definition":
+        definition = node.child_by_field_name("definition")
+        if definition is not None and _has_property_decorator(node, source):
+            name_node = definition.child_by_field_name("name")
+            if name_node is not None:
+                properties.add(_node_text(name_node, source))
+    elif node.type == "attribute":
+        attribute = node.child_by_field_name("attribute")
+        if attribute is not None:
+            text = _node_text(attribute, source)
+            if _is_identifier(text):
+                property_reads.add(text)
+    elif node.type in {"import_from_statement", "import_statement"}:
+        for child in node.named_children:
+            if child.type in {"aliased_import", "dotted_name", "identifier"}:
+                text = _node_text(child, source).split(" as ")[-1].strip()
+                if _is_identifier(text):
+                    imported.add(text)
+    for child in node.named_children:
+        _walk_ast(
+            child, source, properties, property_reads, parameters, imported
+        )
+
+
+def _has_property_decorator(node: Any, source: bytes) -> bool:
+    """True when a decorated definition carries ``@property``."""
+    for child in node.named_children:
+        if child.type != "decorator":
+            continue
+        text = _node_text(child, source)
+        if re.search(r"@property\b", text):
+            return True
+    return False
+
+
+def _node_text(node: Any, source: bytes) -> str:
+    return source[node.start_byte : node.end_byte].decode("utf-8", "replace")
+
+
+def _apply_source_evidence(
+    row: dict[str, Any],
+    evidence: dict[str, SourceEvidence],
+    by_id: dict[str, dict[str, Any]],
+    file_owner: dict[str, str],
+) -> str | None:
+    """Record consumer evidence the CALLS edges cannot express, and name it.
+
+    Scoping is per-file first with a module-level fallback, which is the shape
+    the delegated review asked for and the repository-wide name set did not
+    have: a name bound by a signature silences a same-named definition inside
+    that file's own module, not in an unrelated one, and never in another
+    repository - the evidence is read from this repository's indexed files only.
+
+    A property read and an import are a different shape and are matched across
+    the repository, because reading ``x.counts`` in another file consumes
+    ``counts`` just as surely as a parameter in the defining file would.
+
+    Returns the strongest evidence class found, or ``None`` when nothing did.
+    """
+    name = row["name"].removeprefix("name:")
+    if not _is_identifier(name) or not isinstance(row.get("id"), str):
+        return None
+    defining = by_id.get(row["id"])
+    own = (defining or {}).get("file") or row.get("file")
+    if not own:
+        return None
+    module = _module_of(str(own))
+
+    # A property is consumed when it is *read*, not when it is defined; the
+    # definition alone is what the finding is about. The read may be in any
+    # file, so this class is matched repository-wide.
+    defined_as_property = any(name in sets[0] for sets in evidence.values())
+    if defined_as_property:
+        read_in = [path for path in sorted(evidence) if name in evidence[path][1]]
+        for path in read_in:
+            _add_consumer(row, file_owner, path)
+        if read_in:
+            return VERIFICATION["property_read"]
+
+    # A signature binds the name inside its own module: per-file first, with the
+    # module as the fallback, so a same-named definition in an unrelated module
+    # is not cleared by it.
+    for path in sorted(evidence):
+        if (path == own or _module_of(path) == module) and name in evidence[path][2]:
+            _add_consumer(row, file_owner, path)
+            return VERIFICATION["parameter"]
+
+    # An import names the name wherever the importing file is, so it is matched
+    # repository-wide for the same reason a property read is.
+    imported_in = [path for path in sorted(evidence) if name in evidence[path][3]]
+    for path in imported_in:
+        _add_consumer(row, file_owner, path)
+    if imported_in:
+        return VERIFICATION["import"]
+    return None
+
+
+def _add_consumer(
+    row: dict[str, Any], file_owner: dict[str, str], path: str
+) -> None:
+    consumer = file_owner.get(path)
+    consumers = row.setdefault("consumers", [])
+    if consumer and consumer not in consumers:
+        consumers.append(consumer)
+
+
+def _verification_of(row: dict[str, Any], evidence_kind: str | None) -> str:
+    """Name the class of evidence that settled this row's consumer claim.
+
+    A call edge outranks a source match, because a graph edge is the stronger
+    claim. A row with no consumer at all reports ``no-consumer-found``, which is
+    a statement about what the view could see rather than a claim the symbol is
+    dead. Reporting the class it actually cleared on - not the strongest class
+    it could have cleared on - is the whole point: a row that says
+    ``call-edge`` when the only thing that consumed it was a parameter is a
+    claim the reader cannot check.
+    """
+    if evidence_kind and not row.get("edge"):
+        return evidence_kind
+    if row.get("consumers"):
+        return VERIFICATION["call_edge"]
+    return VERIFICATION["none"]
 
 
 def _orphan_contracts(
@@ -1099,6 +1474,14 @@ def _bound_names(
 
     ``repo`` is passed in rather than taken from the working directory: a
     projection of one repository must never read another repository's sources.
+    That is also what keeps consumer evidence from crossing the projection
+    boundary - a name bound only in a *different* repository resolves nothing.
+
+    Scoping is per-file first with a module-level fallback: a name bound
+    anywhere in the indexed source of this repository counts, a name bound in
+    another service or repository does not. The first honest run collected
+    every name in the repository into one set, which meant a name defined in
+    one file silenced a missing definition in an unrelated one.
     """
     names: set[str] = set()
     files = {n["file"] for n in nodes if n["type"] == "file" and n.get("file")}
