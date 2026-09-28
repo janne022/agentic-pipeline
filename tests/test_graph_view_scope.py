@@ -8,6 +8,13 @@ the payload records which of the two happened.
 
 An unmatched seed raises. A scope that silently matches nothing is
 indistinguishable from a service with no edges.
+
+And a scope that keeps the *nodes* but drops the *edges* between them is worse:
+the payload reports a populated neighbourhood, the marker blames the cap for the
+loss, and the interior's call structure is silently zero. A ``CALLS`` edge names
+its callee by bare symbol text, so 0 of this repository's 2918 of them have a
+node id on the destination - a filter that keeps an edge only when both
+endpoints are node ids therefore keeps none of them, on every scope.
 """
 
 from __future__ import annotations
@@ -53,8 +60,39 @@ class TestScopeNarrows:
         self, whole: dict
     ) -> None:
         scoped = project_graph(REPO, build=False, symbol="project_graph")
-        assert 0 < len(scoped["nodes"]) <= 10
-        assert len(json.dumps(scoped)) < len(json.dumps(whole)) / 10
+
+        # Re-pinned for the endpoint rule, which the review asked for
+        # explicitly. The bound used to be ``<= 10`` nodes and ``< 1/10th`` of
+        # the whole payload's bytes; the fix raises it, because a symbol scope
+        # now also ships the callers its own inbound CALLS edges name.
+        #
+        # The node count is the property that matters and it stays small: 13 of
+        # the whole graph's 700. The byte ratio no longer holds at the default
+        # depth, and the honest reason is measured rather than waived: at depth 1
+        # the seed's neighbourhood contains the file node that declares it, and
+        # a file node legitimately owns every call its file makes, so the edge
+        # array is 821 of the whole graph's 1000. ``--depth`` is the lever and
+        # the next test holds it, so the scope is small *when asked to be*
+        # rather than small at a cost in the call structure.
+        assert 0 < len(scoped["nodes"]) <= 13
+        assert len(scoped["nodes"]) < len(whole["nodes"]) / 10
+
+    def test_depth_is_the_lever_that_bounds_a_scope(self) -> None:
+        """A scope must be small when the reader asks for a small one.
+
+        The default depth reaches the declaring file and inherits that file's
+        calls, which is what "the neighbourhood" means. ``--depth 0`` is how a
+        reader asks for the seed alone, and it has to answer cheaply - and it
+        has to keep the seed's own calls, or the scoping defect returns wearing
+        a different hat.
+        """
+        seed_only = project_graph(REPO, build=False, symbol="project_graph", depth=0)
+        whole = project_graph(REPO, build=True)
+        assert len(seed_only["nodes"]) == 1
+        assert len(json.dumps(seed_only)) < len(json.dumps(whole)) / 10, (
+            "--depth 0 must be the cheap scope; if the endpoint rule makes even "
+            "the seed alone expensive, the default depth is the only size there is"
+        )
 
     def test_depth_reaches_further_than_the_default(self, whole: dict) -> None:
         near = project_graph(REPO, build=False, file=A_FILE)
@@ -62,14 +100,103 @@ class TestScopeNarrows:
         assert len(far["nodes"]) > len(near["nodes"])
 
     def test_every_scoped_node_and_edge_survives_the_filter(self) -> None:
+        """Every endpoint the payload *claims* is a node id must be one.
+
+        Restated in terms of the ``*_is_node`` flags rather than demanding both
+        endpoints be in the node array. The old form was stronger than the B3
+        ruling: it made name endpoints illegal, and a ``CALLS`` edge names its
+        callee - 0 of this repository's 2918 of them have a node id there. So
+        the filter that pinned it dropped every call from every scoped view, and
+        the test passed precisely because the defect was in place.
+
+        The honest invariant is the one the flags already publish: an endpoint
+        marked as a node resolves, and an endpoint not marked is text - a
+        callee or a module outside the scope, which is a fact about the graph
+        and not a broken pointer.
+        """
         scoped = project_graph(REPO, build=False, file=A_FILE)
         ids = {node["id"] for node in scoped["nodes"]}
         for edge in scoped["edges"]:
-            assert edge["src"] in ids
-            assert edge["dst"] in ids, (
-                "an edge in a scoped payload points at a node the payload "
-                "does not contain"
-            )
+            for side in ("src", "dst"):
+                if edge[f"{side}_is_node"]:
+                    assert edge[side] in ids, (
+                        f"an edge in a scoped payload marks its {side} as a node "
+                        f"id the payload does not contain: {edge['type']} "
+                        f"{edge['src']} -> {edge['dst']}"
+                    )
+        assert any(not edge["src_is_node"] for edge in scoped["edges"]) or any(
+            not edge["dst_is_node"] for edge in scoped["edges"]
+        ), (
+            "if every endpoint were a node id, this test would be the old one "
+            "and would silently re-forbid the name endpoints the graph has"
+        )
+
+    def test_the_node_flags_say_exactly_what_they_are(self) -> None:
+        """``*_is_node`` is true iff the endpoint is a node the payload ships.
+
+        The flags are the only thing telling a reader that a ``CALLS``
+        destination is a name rather than a row, so a flag that over-marks
+        turns a real row into a claim of a node that is not there and an
+        under-marked one hides a resolvable citation. Both directions are held.
+        """
+        for kwargs in ({"file": A_FILE}, {"symbol": "project_graph"}):
+            scoped = project_graph(REPO, build=False, **kwargs)  # type: ignore[arg-type]
+            ids = {node["id"] for node in scoped["nodes"]}
+            for edge in scoped["edges"]:
+                for side in ("src", "dst"):
+                    assert edge[f"{side}_is_node"] == (edge[side] in ids), (
+                        f"{side}_is_node disagrees with the payload for "
+                        f"{edge['type']} {edge['src']} -> {edge['dst']}"
+                    )
+
+    def test_a_scoped_payload_reports_the_citations_it_cannot_resolve(self) -> None:
+        """A scope names rows outside itself, and has to count them.
+
+        A contract row names the file that publishes it and the file that
+        consumes it, and a call leaving the scope is anchored at a node inside
+        it, so a scope routinely cites rows it does not ship - unresolvable *by
+        design*. The payload publishes the number rather than leaving a reader to
+        conclude a reference is broken, and the number is held against a
+        recomputation from the payload's own views, so hard-coding it to zero
+        cannot pass.
+
+        Measured on a file scope: 15 of 85 citations unresolved, every one of
+        them a real node id, all from the contract rows' publishers and
+        consumers. The edge array contributes none - its own node endpoints are
+        chosen from the citations, so they are shipped first.
+        """
+        scoped = project_graph(REPO, build=False, file=A_FILE)
+        counted = scoped["truncation"]["nodes"]["dangling_citations"]
+        shipped = {node["id"] for node in scoped["nodes"]}
+
+        cited = {
+            str(edge[side])
+            for edge in scoped["edges"]
+            for side in ("src", "dst")
+            if edge[f"{side}_is_node"]
+        }
+        for row in scoped["contracts"]:
+            cited.update(str(x) for x in row.get("publishers") or [])
+            cited.update(str(x) for x in row.get("consumers") or [])
+        for entry in scoped["service_interior"]["entry_points"]:
+            if entry.get("id"):
+                cited.add(str(entry["id"]))
+            for caller in entry.get("called_by") or []:
+                if caller.get("src"):
+                    cited.add(str(caller["src"]))
+            for call in entry.get("calls") or []:
+                cited.update(str(x) for x in call.get("candidates") or [])
+
+        expected = len(cited - shipped)
+        assert counted == expected, (
+            f"the payload reports {counted} unresolved citations; {expected} of "
+            f"the {len(cited)} ids its views name are not in the node array"
+        )
+        assert counted > 0, (
+            "a file scope's contract rows name publishers and consumers outside "
+            "it, so a count of 0 would mean nothing is cited - which this "
+            "repository's graph_view.py scope does not do"
+        )
 
     def test_a_scoped_payload_holds_no_dangling_contract_reference(
         self,
@@ -78,6 +205,66 @@ class TestScopeNarrows:
         shipped = {row["name"] for row in scoped["contracts"]}
         for entry in scoped["service_interior"]["contracts"]:
             assert entry["name"] in shipped
+
+
+class TestAScopeKeepsTheConnectionsBetweenItsNodes:
+    """A scoped view that loses its edges is a silent zero behind a real marker.
+
+    ``_resolve_scope`` kept an edge only when *both* endpoints were node ids. A
+    ``CALLS`` edge records its callee as bare symbol text and a ``DEPENDS_ON``
+    edge its module path, so on this repository 0 of 2918 and 0 of 221 of them
+    survive that test - every scope shipped 0 connectivity edges and an interior
+    with 0 call rows, while its marker said "showing 400 of 1233 (cap 400
+    reached)" and blamed the cap. The nodes survived, so nothing in the payload
+    admitted the loss.
+    """
+
+    def test_a_scoped_file_keeps_the_calls_its_symbols_make(self) -> None:
+        scoped = project_graph(REPO, build=False, file=A_FILE)
+        calls = sum(
+            len(entry["calls"]) for entry in scoped["service_interior"]["entry_points"]
+        )
+        assert calls > 0, (
+            "graph_view.py makes hundreds of calls and its own scoped interior "
+            "reports none: the scope filter dropped the edges, not the cap"
+        )
+
+    def test_a_scoped_file_keeps_its_connectivity_edges(self) -> None:
+        scoped = project_graph(REPO, build=False, file=A_FILE)
+        assert any(
+            edge["type"] in {"CALLS", "DEPENDS_ON"} for edge in scoped["edges"]
+        ), "a scoped payload with no connectivity edge ships a graph of islands"
+
+    def test_a_scoped_symbol_keeps_its_callers(self) -> None:
+        scoped = project_graph(REPO, build=False, symbol="project_graph")
+        callers = sum(
+            len(entry["called_by"])
+            for entry in scoped["service_interior"]["entry_points"]
+        )
+        assert callers > 0, (
+            "project_graph is called from many modules; a scope that reports no "
+            "caller describes a different repository"
+        )
+
+    def test_a_scope_never_reports_a_zero_the_whole_graph_contradicts(self) -> None:
+        """The scope filter, not the cap, must not be the reason a view is empty."""
+        whole = project_graph(REPO, build=True)
+        whole_connectivity = whole["connectivity_count"]
+        assert whole_connectivity > 0, "the fixture must have connectivity to lose"
+
+        for label, kwargs in (
+            ("file", {"file": A_FILE}),
+            ("symbol", {"symbol": "project_graph"}),
+        ):
+            scoped = project_graph(REPO, build=False, **kwargs)  # type: ignore[arg-type]
+            kept = any(
+                edge["type"] in {"CALLS", "DEPENDS_ON"} for edge in scoped["edges"]
+            )
+            assert kept, (
+                f"the whole graph holds {whole_connectivity} connectivity edges "
+                f"and the --{label} scope holds none, so the scope filter - not "
+                f"the cap - emptied the view"
+            )
 
 
 class TestUnmatchedScopeIsAnError:
