@@ -1229,17 +1229,14 @@ def _file_evidence(source: bytes, relative: str) -> SourceEvidence:
             _walk_ast(tree.root_node, source, properties, property_reads, parameters, imported)
             return properties, property_reads, parameters, imported
     text = source.decode("utf-8", "replace")
-    parameters |= _parameter_names(text)
+    # The same body-consumption rule the AST path applies, in the blunt form a
+    # language with no grammar allows: a name that appears again after the
+    # signature is one the body uses. Binding alone is not evidence.
+    parameters |= {n for n in _parameter_names(text) if text.count(n) > 1}
     imported |= _imported_names(text)
     return properties, property_reads, parameters, imported
 
 
-#: Node types that bind a name as a parameter. A pytest fixture taken as a test
-#: parameter is the shape this exists for: the fixture supplies the value, so
-#: no CALLS edge ever names it.
-_PARAM_NODE_TYPES = frozenset(
-    {"parameters", "formal_parameters", "parameter_list"}
-)
 #: The children of a parameter list that carry a name, across the grammars the
 #: extractor supports. Anything else in the list is punctuation or a type.
 _PARAM_CHILD_TYPES = frozenset(
@@ -1254,6 +1251,30 @@ _PARAM_CHILD_TYPES = frozenset(
 )
 
 
+def _body_uses(node: Any, source: bytes) -> set[str]:
+    """Identifiers the function body itself uses, minus attribute names.
+
+    An attribute names a member of some receiver, not the identifier the
+    receiver was bound to, so ``return thing.x`` is not the body using a
+    parameter called ``x``. Every other identifier in the body counts: that is
+    the whole of D-CON.1's "bound in a signature *and* consumed in that
+    function's body".
+    """
+    used: set[str] = set()
+    members: set[str] = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type == "attribute":
+            member = current.child_by_field_name("attribute")
+            if member is not None:
+                members.add(_node_text(member, source))
+        elif current.type == "identifier":
+            used.add(_node_text(current, source))
+        stack.extend(current.named_children)
+    return used - members
+
+
 def _walk_ast(
     node: Any,
     source: bytes,
@@ -1266,17 +1287,26 @@ def _walk_ast(
 
     Walks the tree the extractor already produced for the same file, so the two
     passes cannot disagree about what the source says. Every name collected
-    here is a use site or a binding, never a guess: a signature that names it,
-    an ``@property`` on its definition, an attribute that reads it, or an import
-    that brings it in.
+    here is a use site or a binding, never a guess: a signature that names it
+    *and whose body uses it*, an ``@property`` on its definition, an attribute
+    that reads it, or an import that brings it in.
+
+    A signature alone is not a binding the view can act on. ``def decoy(x):``
+    with a body that never mentions ``x`` binds nothing anyone can observe, and
+    treating it as evidence cleared a ``@property`` that nothing reads - a
+    false negative, the card's own defect class arriving through the fix.
     """
-    if node.type in _PARAM_NODE_TYPES:
-        for child in node.named_children:
-            if child.type in _PARAM_CHILD_TYPES:
-                head = _node_text(child, source).split(":")[0].split("=")[0]
-                head = head.strip().lstrip("*").strip()
-                if _is_identifier(head):
-                    parameters.add(head)
+    signature = node.child_by_field_name("parameters")
+    body = node.child_by_field_name("body")
+    if signature is not None and body is not None:
+        used = _body_uses(body, source)
+        for child in signature.named_children:
+            if child.type not in _PARAM_CHILD_TYPES:
+                continue
+            head = _node_text(child, source).split(":")[0].split("=")[0]
+            head = head.strip().lstrip("*").strip()
+            if _is_identifier(head) and head in used:
+                parameters.add(head)
     elif node.type == "decorated_definition":
         definition = node.child_by_field_name("definition")
         if definition is not None and _has_property_decorator(node, source):

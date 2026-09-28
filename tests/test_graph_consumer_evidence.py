@@ -30,6 +30,10 @@ class Widget:
     def size(self) -> int:
         return self.total
 
+    @property
+    def orphan_size(self) -> int:
+        return self.total
+
 
 def with_property() -> Widget:
     return Widget()
@@ -45,6 +49,10 @@ import src.lib as lib
 
 def build() -> lib.Widget:
     return lib.Widget()
+
+
+def decoy(orphan_size: int) -> int:
+    return 0
 """
 
 READER = """
@@ -91,6 +99,20 @@ def test_uses_gamma(gamma_fixture: int) -> None:
     assert gamma_fixture == 3
 """
 
+CONFTEST = """
+import pytest
+
+
+@pytest.fixture
+def delta_fixture() -> int:
+    return 4
+"""
+
+CROSS_FILE_TESTS = """
+def test_uses_delta(delta_fixture: int) -> None:
+    assert delta_fixture == 4
+"""
+
 
 def _write(path: Path, content: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +146,9 @@ def _evidence_repo(root: Path) -> Path:
     _write(repo / "src" / "lib.py", LIBRARY)
     _write(repo / "src" / "registry.py", REGISTRY)
     _write(repo / "src" / "reader.py", READER)
+    _write(repo / "tests" / "conftest.py", CONFTEST)
     _write(repo / "tests" / "test_fixtures.py", FIXTURE_TESTS)
+    _write(repo / "tests" / "test_cross_file.py", CROSS_FILE_TESTS)
     return _commit(repo)
 
 
@@ -181,6 +205,43 @@ class TestPropertyReadEvidence:
         # names it: a property read is not a call.
         assert rows["size"]["actionable"] is False
         assert rows["size"]["verification"] == VERIFICATION["property_read"]
+
+
+class TestParameterBindingNeedsBodyConsumption:
+    def test_a_property_nobody_reads_is_still_reported(self, evidence: dict) -> None:
+        rows = _rows(evidence)
+
+        # orphan_size is defined behind @property and read by nothing. A
+        # signature elsewhere in the module declares a parameter of the same
+        # name whose body never uses it, which binds the *parameter*, not the
+        # property. Clearing the property on that basis is a false negative -
+        # a real dead symbol dropped to improve a rate, which is the failure
+        # this view is being fixed for.
+        assert rows["orphan_size"]["actionable"] is True, (
+            "a @property that is never read was cleared by an unrelated "
+            "same-named parameter"
+        )
+        assert rows["orphan_size"]["verification"] == VERIFICATION["none"]
+
+    def test_a_signature_that_does_not_use_its_parameter_binds_nothing(
+        self, evidence: dict
+    ) -> None:
+        rows = _rows(evidence)
+
+        # decoy(orphan_size) is a definition in its own right that nothing
+        # calls. It is not evidence for any other row either.
+        assert rows["decoy"]["actionable"] is True
+
+    def test_a_fixture_taken_from_another_file_in_the_module_still_resolves(
+        self, evidence: dict
+    ) -> None:
+        rows = _rows(evidence)
+
+        # delta_fixture lives in tests/conftest.py and is consumed in
+        # tests/test_fixtures.py. Two files, one module: the module fallback is
+        # what keeps this resolving, and the body of the test uses the value.
+        assert rows["delta_fixture"]["actionable"] is False
+        assert rows["delta_fixture"]["verification"] == VERIFICATION["parameter"]
 
 
 class TestImportEvidence:
