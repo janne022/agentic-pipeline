@@ -99,6 +99,46 @@ def test_uses_gamma(gamma_fixture: int) -> None:
     assert gamma_fixture == 3
 """
 
+#: A second class that owns a member of the same name. ``Entity.status`` and
+#: ``Payload.status`` are different members of different types, so a bare
+#: ``payload.status`` read says nothing about the property on Entity.
+ENTITY = """
+class Entity:
+    @property
+    def status(self) -> str:
+        return "new"
+"""
+
+DTO = """
+class Payload:
+    def __init__(self) -> None:
+        self.status = "new"
+"""
+
+DTO_READER = """
+from src.dto import Payload
+
+
+def describe(payload: Payload) -> str:
+    return payload.status
+"""
+
+#: Two modules that each define a function of the same name, and a third that
+#: imports one of them. Only the imported one is resolved by that import.
+OURS = """
+def helper() -> int:
+    return 1
+"""
+
+THEIRS = """
+def helper() -> int:
+    return 2
+"""
+
+IMPORTER = """
+from src.theirs import helper
+"""
+
 CONFTEST = """
 import pytest
 
@@ -159,6 +199,16 @@ def evidence(tmp_path: Path) -> dict:
 
 def _rows(view: dict) -> dict[str, dict]:
     return {row["name"]: row for row in view["contracts"]}
+
+
+def _by_name_and_file(view: dict) -> dict[tuple[str, str], dict]:
+    """Rows keyed by name *and* defining file.
+
+    Two modules can define the same name, and the guard under test is exactly
+    the one that tells those two rows apart, so a name-only key would let one
+    row's verdict stand in for the other's.
+    """
+    return {(row["name"], row.get("file")): row for row in view["contracts"]}
 
 
 class TestParameterBindingEvidence:
@@ -255,6 +305,86 @@ class TestImportEvidence:
             VERIFICATION["import"],
         }
         assert rows["with_property"]["actionable"] is False
+
+
+class TestEvidenceNeedsItsOwnOwner:
+    """A same-named member of another type is not a consumer.
+
+    The ``CALLS`` path learned this the hard way and grew ``_shadowed_names``:
+    ``lines.append(x)`` on a local list must not make ``G0Result.lines`` look
+    used. The two evidence classes this view adds are matched repository-wide by
+    bare name, so the same defect arrives one path over - a DTO field
+    ``Payload.status`` clears ``Entity.status``, and an unrelated module's
+    ``from theirs import helper`` clears ``ours.helper``. Both are false
+    negatives: a real dead symbol silently dropped, which is the failure this
+    card exists to close.
+    """
+
+    @pytest.fixture
+    def entity_repo(self, tmp_path: Path) -> Path:
+        repo = tmp_path / "entity-repo"
+        _write(repo / "src" / "entity.py", ENTITY)
+        _write(repo / "src" / "dto.py", DTO)
+        _write(repo / "src" / "dto_reader.py", DTO_READER)
+        return _commit(repo)
+
+    @pytest.fixture
+    def import_repo(self, tmp_path: Path) -> Path:
+        repo = tmp_path / "import-repo"
+        _write(repo / "src" / "ours.py", OURS)
+        _write(repo / "src" / "theirs.py", THEIRS)
+        _write(repo / "src" / "importer.py", IMPORTER)
+        return _commit(repo)
+
+    def test_a_dto_field_of_the_same_name_is_not_a_property_read(
+        self, entity_repo: Path
+    ) -> None:
+        rows = _rows(project_graph(entity_repo, build=True))
+
+        # Entity.status is a @property nobody reads. Payload.status is an
+        # attribute of an unrelated class, read as ``payload.status``.
+        assert rows["status"]["actionable"] is True, (
+            "a @property that nobody reads was cleared by a same-named field "
+            "on an unrelated type"
+        )
+        assert rows["status"]["verification"] == VERIFICATION["none"]
+
+    def test_a_genuine_read_of_the_property_still_clears_it(
+        self, entity_repo: Path
+    ) -> None:
+        # The other side of the guard: after it, a real read of the property
+        # must still clear the row. A guard that stops the class firing would
+        # pass the test above while putting the false positives back.
+        repo = entity_repo.parent / "genuine-repo"
+        _write(repo / "src" / "entity.py", ENTITY)
+        _write(repo / "src" / "dto.py", DTO)
+        _write(repo / "src" / "dto_reader.py", DTO_READER)
+        _write(
+            repo / "src" / "entity_reader.py",
+            "from src.entity import Entity\n\n\n"
+            "def describe(entity: Entity) -> str:\n    return entity.status\n",
+        )
+        rows = _rows(project_graph(_commit(repo), build=True))
+
+        assert rows["status"]["actionable"] is False
+        assert rows["status"]["verification"] == VERIFICATION["property_read"]
+
+    def test_an_import_of_a_same_named_name_in_another_module_is_not_a_consumer(
+        self, import_repo: Path
+    ) -> None:
+        rows = _by_name_and_file(project_graph(import_repo, build=True))
+
+        # src/importer.py imports theirs.helper. ours.helper is dead, imported
+        # by nobody: a name is resolved by the module that defines it, not by
+        # any same-named name anywhere in the repository.
+        assert rows[("helper", "src/ours.py")]["actionable"] is True, (
+            "a function imported by nobody was cleared by an unrelated module "
+            "importing a same-named function"
+        )
+        assert rows[("helper", "src/ours.py")]["verification"] == VERIFICATION["none"]
+        # The imported one is genuinely consumed, so the guard is the only
+        # thing separating the two rows and must not clear both.
+        assert rows[("helper", "src/theirs.py")]["actionable"] is False
 
 
 class TestTruePositivesSurvive:
