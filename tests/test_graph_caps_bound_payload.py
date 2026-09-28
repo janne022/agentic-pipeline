@@ -41,6 +41,18 @@ def interior_rows(view: dict) -> int:
     )
 
 
+def tree_rows(view: dict) -> int:
+    """Every row the system tree ships, spine included.
+
+    The marker counted only file and symbol rows, so the service root and one
+    module row per directory were free and the array ran past its own cap.
+    """
+    def count(node: dict) -> int:
+        return 1 + sum(count(child) for child in node.get("children") or [])
+
+    return count(view["system_tree"])
+
+
 class TestCapsBoundThePayload:
     def test_contracts_array_respects_its_own_cap(self, real: dict) -> None:
         cap = real["caps"]["contracts"]
@@ -60,6 +72,11 @@ class TestCapsBoundThePayload:
             "nodes": len(real["nodes"]),
             "edges": len(real["edges"]),
             "service_interior": interior_rows(real),
+            # The tree shipped file and symbol rows against the cap but not the
+            # spine, so it held 524 rows under a cap of 500 while reporting
+            # "showing 500". The sweep that found B5 listed every other capped
+            # array and not this one.
+            "system_tree": tree_rows(real),
         }
         for name, length in pairs.items():
             cap = real["caps"].get(name)
@@ -88,6 +105,35 @@ class TestCapsBoundThePayload:
             )
             assert info["shown"] <= info["cap"]
 
+    def test_the_tree_marker_agrees_with_the_rows_it_ships(self, real: dict) -> None:
+        # The tree was the one capped array the sweep never walked. Its marker
+        # counted file and symbol rows; the tree also ships a service root and a
+        # module row per directory, so it held 524 rows under a cap of 500 and
+        # reported exactly the cap.
+        info = real["truncation"]["system_tree"]
+        rows = tree_rows(real)
+        assert info["shown"] == rows, (
+            f"the tree reports showing {info['shown']} but ships {rows} rows, "
+            "spine included"
+        )
+        assert info["shown"] <= info["cap"]
+        assert info["truncated"] is (info["shown"] < info["total"])
+
+    def test_a_capped_tree_does_not_blame_the_type_filter(self, real: dict) -> None:
+        # The tree contains no edges, so the type filter cannot explain a gap in
+        # it. The round-4 clause appended to every truncated entry whose cap did
+        # not bite, which made a cap-bound tree name a cause it cannot have.
+        info = real["truncation"]["system_tree"]
+        assert info["limited_by_cap"] is True, (
+            f"the tree ships {info['shown']} of {info['total']} against a cap of "
+            f"{info['cap']}; if the cap does not bind, the fixture is stale and "
+            "the assertion below tests nothing"
+        )
+        assert "type filter" not in info["reading"], (
+            f"reading is {info['reading']!r}: the tree ships no edges, so the "
+            "type filter is not a cause of anything in it"
+        )
+
     def test_the_interior_marker_agrees_with_the_rows_it_ships(
         self, real: dict
     ) -> None:
@@ -105,6 +151,32 @@ class TestCapsBoundThePayload:
         )
         assert info["truncated"] is (info["shown"] < info["total"])
         assert info["shown"] <= info["cap"]
+
+    def test_the_interior_publishes_the_entry_point_population(self, real: dict) -> None:
+        """The advisory: rows are counted, the things they hang off were not.
+
+        The interior spends its cap on rows, so 44 of 1196 public callables
+        shipped as entry points while ``total: 5640`` was a row count. A reader
+        could not tell a sample from the whole population.
+
+        The two fields are compared against each other, not merely checked for
+        being present: mutating the population down to the number shipped makes
+        the view look complete when it is a sample, which is the claim this
+        field exists to prevent.
+        """
+        interior = real["service_interior"]
+        assert "entry_point_population" in interior, (
+            "the interior must publish the population it sampled from; without "
+            "it, 'showing N of M' describes rows and the reader cannot tell "
+            "whether the entry points beside them are a sample or all of them"
+        )
+        assert interior["entry_point_population"] > len(interior["entry_points"]), (
+            f"the interior shipped {len(interior['entry_points'])} of "
+            f"{interior['entry_point_population']} candidates; a population "
+            "equal to the number shown is a view that claims to be complete "
+            "while a cap cut the rest"
+        )
+        assert interior["entry_points_shown"] == len(interior["entry_points"])
 
     def test_forcing_a_cap_to_one_bounds_the_payload(self, real: dict) -> None:
         from hermes_pipeline import graph_view

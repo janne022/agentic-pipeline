@@ -668,10 +668,24 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
             continue
         modules.setdefault(_module_of(node["file"]), []).append(node)
 
-    total = len(nodes)
-    budget = cap
+    # The population is counted in the unit the marker reports: the service
+    # root, one row per module directory, one per file, one per symbol.
+    # ``len(nodes)`` was neither - it counted node kinds the tree never
+    # renders and no spine row at all - so ``shown`` and ``total`` were two
+    # different units and the reader could not check the marker against the
+    # array the way they can for the interior and the edges.
+    # Only symbols under a rendered file count: an orphan symbol has no file
+    # row to sit in, so counting it would report rows the tree cannot ship.
+    offered = [
+        (f, by_file.get(f["file"], [])) for files in modules.values() for f in files
+    ]
+    total = 1 + len(modules) + sum(1 + len(symbols) for _, symbols in offered)
+    # The service root is a row like any other. It was free, which is how the
+    # tree shipped 524 rows against a cap of 500 while reporting "showing 500".
+    budget = cap - 1
+    shown = 1
+    opened: set[str] = set()
     module_children: list[dict[str, Any]] = []
-    shown = 0
 
     # Every module is offered one file before any module is offered a second.
     # Filling greedily in name order spent the whole cap on the first few
@@ -686,15 +700,27 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
             if budget <= 0 or not queue:
                 continue
             file_node = queue.pop(0)
+            # A module row is a row. It is charged to the file that opens it,
+            # once, so a directory's second file costs only its own row. The
+            # spine is what made the excess grow with the module count: 24
+            # rows here, 1.9x the cap on a 400-module tree.
+            module = _module_of(file_node["file"])
+            new_module = 0 if module in opened else 1
+            if budget < 1 + new_module:
+                # Skipped whole rather than half-shipped: the file would have
+                # no module row to sit under, and a later, smaller file can
+                # still spend the budget this one did not fit in.
+                continue
+            opened.add(module)
             symbols = sorted(
                 by_file.get(file_node["file"], []), key=lambda n: n["id"]
             )
-            take = min(len(symbols), max(budget - 1, 0))
+            take = min(len(symbols), budget - 1 - new_module)
             children = [_tree_symbol(s) for s in symbols[:take]]
-            # A file node plus its own symbols both consume the budget, so the
-            # marker can never claim to show more rows than the cap allows.
-            budget -= 1 + take
-            shown += 1 + take
+            # Every row the tree ships is charged, so the marker counts exactly
+            # what a reader counting rows finds.
+            budget -= 1 + new_module + take
+            shown += 1 + new_module + take
             _tree_file_row(module_children, file_node, children)
 
     tree = {
@@ -712,7 +738,15 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
         "tree": tree,
         "shown": shown,
         "total": total,
-        "truncation": _truncation(shown, total, cap),
+        # The tree's budget binds whenever a file was left un-offered, which is
+        # not the same as filling it to the brim: a file skipped because its
+        # module row did not fit stops the walk at 499 of 500 and leaves a
+        # reader told the cap never bit. The interior has the same shape - it
+        # skips an entry point that does not fit - so the marker asks the walk
+        # rather than the arithmetic.
+        "truncation": _truncation(
+            shown, total, cap, cap_bound=shown < total
+        ),
     }
 
 
@@ -906,6 +940,13 @@ def _service_interior(
     view = {
         "service": snapshot.repo,
         "entry_points": entry_points,
+        # The marker counts rows; this counts the things the rows hang off.
+        # Without it the reader sees 44 entry points and "showing 400 of 5640"
+        # and cannot tell whether 44 of 1196 callables are a sample or all of
+        # them - the same "a claim the reader cannot check" defect the row
+        # counts above were fixed for.
+        "entry_point_population": len(chosen),
+        "entry_points_shown": len(entry_points),
         "contracts": [
             {
                 "name": row["name"],
@@ -924,7 +965,12 @@ def _service_interior(
         "total": total,
         # ``shown`` counts every row the view ships - entry points, their call
         # rows and their caller rows - so the marker and the array are the same
-        # unit and a reader can check one against the other.
+        # unit and a reader can check one against the other. The arithmetic
+        # below is enough here, unlike the tree: a candidate that does not fit
+        # is skipped and a smaller one usually follows it, so the budget fills
+        # to the cap. Swept every cap from 5 to 115 against this repository and
+        # against a fixture built for the shape - the interior only ever lands
+        # short when nothing was cut in the first place.
         "truncation": _truncation(shown, total, cap),
     }
 
@@ -1586,6 +1632,7 @@ def _truncation(
     cap: int,
     *,
     by_type: dict[str, int] | None = None,
+    cap_bound: bool | None = None,
 ) -> dict[str, Any]:
     """Report shown-of-total for one bounded view.
 
@@ -1601,17 +1648,27 @@ def _truncation(
     edge array reads as "the cap cut N more of the same kind" when it may in
     fact have removed a whole type, which the reader cannot see from the rows
     that are present.
+
+    ``cap_bound`` is the caller's own answer to "did the cap do this?", for a
+    view that skips rows that do not fit rather than filling the budget to the
+    brim. The tree stops at 499 of a 500 budget because the next file needs a
+    module row it cannot afford: rows were cut *by* the cap without it ever
+    being reached, and the arithmetic would say ``limited_by_cap: false`` and
+    blame the type filter - a cause the tree cannot have, since it ships no
+    edges.
     """
+    if cap_bound is None:
+        cap_bound = min(shown, cap) == cap and total > cap
     visible = min(shown, cap)
     report = {
         "shown": visible,
         "total": total,
         "truncated": visible < total,
         "cap": cap,
-        "limited_by_cap": visible == cap and total > cap,
+        "limited_by_cap": cap_bound,
         "reading": (
             f"showing {visible} of {total}"
-            + (f" (cap {cap} reached)" if visible == cap and total > cap else "")
+            + (f" (cap {cap} reached)" if cap_bound else "")
             # "truncated" with the cap untroubled means something other than
             # the cap removed rows, and the reader cannot work out what from
             # the numbers alone. It said "showing 667 of 3034" next to an
@@ -1619,7 +1676,7 @@ def _truncation(
             # said the gap was the type filter.
             + (
                 " (gap is the type filter, not the cap)"
-                if visible < total and not (visible == cap and total > cap)
+                if visible < total and not cap_bound
                 else ""
             )
         ),
