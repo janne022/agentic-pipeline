@@ -143,6 +143,13 @@ class TestRealRepositoryFalsePositiveRate:
     which made ``lines.append(x)`` on a local list look like a use of
     ``G0Result.lines``. That is the same defect one segment further up, so the
     receiver is now checked against what the calling file actually binds.
+
+    A rate over false *positives* cannot see a false *negative*, so the guards
+    are pinned by their own tests rather than by this number: a same-named
+    member of an unrelated type must not clear a property, and an import must
+    not clear a same-named definition in another module. Both were live defects
+    in this card's own fix, caught in review, and both are measured against
+    the card's defect class rather than against its rate.
     """
 
     #: False findings measured on this repository, each with the evidence class
