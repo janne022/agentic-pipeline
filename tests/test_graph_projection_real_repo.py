@@ -133,7 +133,7 @@ class TestRealRepositoryFalsePositiveRate:
     ``storage.GraphStore.open(...)``, and a public helper imported by a test.
     Consumer evidence now covers parameter binding, qualified references,
     property reads and imports, so the measured rate has to stay under the
-    ceiling.
+    ceiling below.
 
     Two rows the card named did not survive checking and are deliberately *not*
     cleared here. ``Snapshot.counts`` and ``G0Result.lines`` are read by nothing
@@ -162,13 +162,21 @@ class TestRealRepositoryFalsePositiveRate:
     #: Pinning them keeps a future pass from "fixing" a real finding.
     KNOWN_TRUE_POSITIVES: tuple[str, ...] = ("as_query_dict", "counts", "lines")
 
-    #: Ceiling on the false-positive rate of the actionable set. One in five.
-    #: The measured rate before this work was 9% over a population of 44; the
-    #: ceiling is set at 20% so a genuine regression of more than a few rows is
-    #: visible before the set stops being readable, while ordinary churn in a
-    #: 40-row set does not redden the build. The value is a decision; this test
-    #: is the measurement it rests on.
-    CEILING = 0.999
+    #: Ceiling on the false-positive rate of the actionable set, as
+    #: ``false actionables / actionables``. The value is a decision; this test
+    #: is the measurement it rests on, so the ceiling has to be *below* the
+    #: pre-fix rate or it cannot tell the fixed view from the broken one.
+    #:
+    #: Measured: 0 false in 33 actionables today; 3 in 44 (6.8%) with the
+    #: source-evidence pass disabled; 4 in 44 (9%) in the first hand-checked
+    #: run. The ceiling is set at 5% for that reason, not at the 20% the card
+    #: suggested: at 20% a completely reverted view still passes, which is
+    #: exactly what a reviewer's mutation demonstrated. At 5% the gate
+    #: tolerates one known false positive in a 33-row set - a single
+    #: regression in a real codebase - and fails on the reverted one. Above
+    #: roughly 20 actionables the same 5% stops tolerating even one, because
+    #: 1/20 is 5%: that is what a rate does, and it is the right direction.
+    CEILING = 0.05
 
     def _false_rate(self, real: dict) -> tuple[float, list[str]]:
         """The measured false-positive rate of the actionable set, and the names."""
@@ -179,16 +187,18 @@ class TestRealRepositoryFalsePositiveRate:
         return (len(false) / len(actionable) if actionable else 0.0), false
 
     def test_the_rate_test_itself_can_fail(self, real: dict) -> None:
-        # A rate assertion that cannot fail is decoration. Two things are
-        # checked here, both about the measurement rather than the code under
-        # test. First, that a known false positive reintroduced into the
-        # actionable set does move the rate - otherwise the ceiling is
-        # decoration. Second, that the assertion reads the measurement by
-        # running it against a ceiling nothing can satisfy.
+        # A rate assertion that cannot fail is decoration. Both checks here are
+        # about the measurement rather than the code under test. First, that a
+        # known false positive reintroduced into the actionable set moves the
+        # rate - otherwise the ceiling cannot see a regression. Second, and
+        # this is the one that bites: that the *committed* CEILING rejects that
+        # polluted population. Asserting against a temporary ceiling would
+        # only prove that zero is above zero, which is true of any threshold
+        # ever written.
         #
-        # The fixture is a real projection, so the reintroduced row is added to
-        # a copy: the point is the arithmetic over a population containing a
-        # false positive, not a second extraction.
+        # The fixture is a real projection, so the reintroduced rows are added
+        # to a copy: the point is the arithmetic over a population containing
+        # false positives, not a second extraction.
         base, _ = self._false_rate(real)
         reintroduced = {
             **real,
@@ -204,12 +214,8 @@ class TestRealRepositoryFalsePositiveRate:
             "reintroducing a known false positive did not raise the measured "
             "rate, so the ceiling cannot detect a regression"
         )
-        self.CEILING = 0.0
-        try:
-            with pytest.raises(AssertionError, match="exceeds"):
-                self._assert_within_ceiling(polluted, names)
-        finally:
-            self.CEILING = 0.20
+        with pytest.raises(AssertionError, match="exceeds"):
+            self._assert_within_ceiling(polluted, names)
 
     def _assert_within_ceiling(self, rate: float, false: list[str]) -> None:
         assert rate <= self.CEILING, (
@@ -218,7 +224,9 @@ class TestRealRepositoryFalsePositiveRate:
             "reporting a claim the source does not support."
         )
 
-    def test_the_actionable_set_is_at_most_two_tenths_false(self, real: dict) -> None:
+    def test_the_actionable_set_is_at_most_one_twentieth_false(
+        self, real: dict
+    ) -> None:
         rate, false = self._false_rate(real)
         self._assert_within_ceiling(rate, false)
 
