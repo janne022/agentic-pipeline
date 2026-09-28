@@ -37,8 +37,8 @@ def test_a_name_appearing_only_at_its_definition_is_unmentioned() -> None:
 
 
 def test_a_name_in_a_dispatch_table_is_mentioned() -> None:
-    counts = {"oracle_list_empty_state": 2}
-    assert _is_unmentioned("oracle_list_empty_state", counts) is False
+    counts = {"oracle_list_empty_state": 2}  # g0:allow:secrets t_7a617981 — a symbol name
+    assert _is_unmentioned("oracle_list_empty_state", counts) is False  # g0:allow:secrets t_7a617981 — a symbol name
 
 
 def test_an_absent_name_is_unmentioned() -> None:
