@@ -40,15 +40,16 @@ from .repo_graph import store as storage
 #:
 #: ``nodes`` is larger than ``system_tree`` on purpose. The tree is a rendering
 #: of the node array, so every id it names has to be a row the array ships; the
-#: interior's entry points, callers and call candidates, and the contract
-#: publishers and consumers, cite rows of their own on top of the tree. Measured
-#: on this repository those come to 559 distinct rows, so a 500-row array left
-#: 59 of the payload's own citations unresolvable - a reader following an id
-#: found nothing and could not tell a cut from an absence. The extra 50 rows
-#: cost about 50 KB and make ``truncation.nodes.dangling_citations`` 0 here.
+#: interior's entry points, callers and call candidates, the contract
+#: publishers and consumers, and the edge array's own node endpoints cite rows
+#: of their own on top of the tree. Measured on this repository those come to
+#: 665 distinct rows, so a 500-row array left 165 of the payload's own
+#: citations unresolvable - a reader following an id found nothing and could
+#: not tell a cut from an absence. The extra 100 rows cost about 25 KB and make
+#: ``truncation.nodes.dangling_citations`` 0 here.
 NODE_CAPS: dict[str, int] = {
     "system_tree": 500,
-    "nodes": 600,
+    "nodes": 700,
     "service_interior": 400,
     "contracts": 250,
     "edges": 1000,
@@ -406,6 +407,15 @@ def _build_projection(
     if scope is not None:
         nodes, edges = scope
 
+    # Which endpoints are node ids is a fact about *this* neighbourhood, so it
+    # is settled after scope rather than before it. Scoping can drop the node an
+    # endpoint named, and a flag left over from the full graph would keep
+    # claiming a citation the payload no longer has.
+    in_scope = {node["id"] for node in nodes}
+    for edge in edges:
+        edge["src_is_node"] = edge["src"] in in_scope
+        edge["dst_is_node"] = edge["dst"] in in_scope
+
     connectivity = [e for e in edges if e["type"] in CONNECTIVITY_EDGES]
 
     files = [n for n in nodes if n["type"] == "file"]
@@ -441,14 +451,14 @@ def _build_projection(
     # The tree is reserved first because it is the view with the most rows; the
     # interior and the contract rim are small enough to fit in what is left, and
     # any shortfall is reported rather than absorbed silently.
-    node_rows, _reserved = _nodes_for_citations(
-        nodes, _cited_node_ids(system_tree, interior, contracts_rows)
-    )
-    dangling_citations = len(
-        _cited_node_ids(system_tree, interior, contracts_rows)
-        - {node["id"] for node in node_rows}
-    )
+    # The edges are capped *before* the citation set is taken. Only the rows
+    # that ship can be read, so a citation the payload dropped is not a
+    # citation; taking the set first counted 66 CONTAINS rows the cap had
+    # already cut, and the node array paid to keep them.
     edge_rows = _capped_by_type(edges, NODE_CAPS["edges"])
+    cited = _cited_node_ids(system_tree, interior, contracts_rows, edge_rows)
+    node_rows, _reserved = _nodes_for_citations(nodes, cited)
+    dangling_citations = len(cited - {node["id"] for node in node_rows})
     edge_by_type = _count_by(edges, "type")
     edge_truncation = _truncation(
         len(edge_rows), len(edges), NODE_CAPS["edges"], by_type=edge_by_type
@@ -691,6 +701,11 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
         "kind": "service",
         "id": f"service:{nodes[0]['service'] if nodes else 'unknown'}",
         "name": nodes[0]["service"] if nodes else "unknown",
+        # The spine rows are labels the tree synthesises; no node carries these
+        # ids. A reader who resolves one against ``nodes`` finds nothing and
+        # concludes the module is absent from the graph, so the row says what
+        # it is instead of wearing an id that looks resolvable.
+        "synthetic": True,
         "children": module_children,
     }
     return {
@@ -717,6 +732,8 @@ def _tree_file_row(
             "id": f"module:{module}",
             "name": module,
             "file_count": 0,
+            # See the service row: this id names a grouping the tree invented.
+            "synthetic": True,
             "children": [],
         }
         module_children.append(entry)
@@ -1565,6 +1582,16 @@ def _truncation(
         "reading": (
             f"showing {visible} of {total}"
             + (f" (cap {cap} reached)" if visible == cap and total > cap else "")
+            # "truncated" with the cap untroubled means something other than
+            # the cap removed rows, and the reader cannot work out what from
+            # the numbers alone. It said "showing 667 of 3034" next to an
+            # edge array reporting "showing 1000 of 4827", and neither number
+            # said the gap was the type filter.
+            + (
+                " (gap is the type filter, not the cap)"
+                if visible < total and not (visible == cap and total > cap)
+                else ""
+            )
         ),
     }
     if by_type is not None:
@@ -1576,6 +1603,7 @@ def _cited_node_ids(
     system_tree: dict[str, Any] | None,
     interior: dict[str, Any],
     contract_rows: list[dict[str, Any]],
+    edge_rows: list[dict[str, Any]] | None = None,
 ) -> set[str]:
     """Every node id the other views name, so the node array can resolve them.
 
@@ -1584,6 +1612,8 @@ def _cited_node_ids(
     citations have to be known before the array that answers them is cut.
     ``system_tree`` is optional because the tree's own cap is computed from
     this set - it is sized on what the interior and the contracts need.
+    ``edge_rows`` is optional for the same reason: the edges are capped
+    independently and the flag they carry marks their node endpoints.
     """
     cited: set[str] = set()
 
@@ -1608,6 +1638,17 @@ def _cited_node_ids(
     for row in contract_rows:
         cited.update(str(x) for x in row.get("publishers") or [])
         cited.update(str(x) for x in row.get("consumers") or [])
+    # The edge array is a view too, and it names node ids on both endpoints.
+    # It was missing here once, so the payload reported
+    # ``dangling_citations: 0`` beside 66 CONTAINS edges pointing at rows the
+    # array had cut. Only endpoints the producer marked as node citations
+    # count: a ``DEPENDS_ON`` dst of ``hermes_pipeline.g0`` is import text and
+    # no node id, and treating it as one inflates the count with rows that do
+    # not exist.
+    for edge in edge_rows or []:
+        for side in ("src", "dst"):
+            if edge.get(f"{side}_is_node"):
+                cited.add(str(edge[side]))
     return cited
 
 

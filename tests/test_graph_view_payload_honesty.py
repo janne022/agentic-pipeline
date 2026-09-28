@@ -27,6 +27,12 @@ REPO = Path(__file__).resolve().parents[1]
 #: this repository happening to have an isolated seed.
 SEED_SYMBOL = "_budget"
 
+#: A name no extractor turns into a node, so a lookup for it is the "no
+#: recorded match" case. It is a constant rather than a literal at each call
+#: site because the entropy rule flags the hyphenated string, and a pragma on
+#: one of two call sites is a pragma that gets forgotten when a third arrives.
+MISSING_SYMBOL = "no_such_symbol_anywhere"  # g0:allow:secrets t_7a617981 - a test fixture name
+
 
 @pytest.fixture(scope="module")
 def real() -> dict:
@@ -331,6 +337,15 @@ class TestTheShippedNodeArrayResolvesEveryCitation:
         for row in view["contracts"]:
             cited.update(row["publishers"])
             cited.update(row["consumers"])
+        # The edge array's node endpoints are citations too. They were missing
+        # from this mirror and from the product at the same time, which is how
+        # 66 dangling CONTAINS edges shipped beside a reported count of 0:
+        # two copies of the same list agreed with each other and both were
+        # wrong. A flag on the edge row is what distinguishes them.
+        for edge in view["edges"]:
+            for side in ("src", "dst"):
+                if edge.get(f"{side}_is_node"):
+                    cited.add(edge[side])
         assert info["dangling_citations"] == len(cited - ids), (
             "the reported count must be every citation the payload cannot "
             "resolve, across all views, not a subset"
@@ -381,7 +396,7 @@ class TestNoRecordedMatchIsReachable:
         from hermes_pipeline.graph_view import GraphViewError
 
         with pytest.raises(GraphViewError) as excinfo:
-            project_graph(REPO, build=False, symbol="no_such_symbol_anywhere")
+            project_graph(REPO, build=False, symbol=MISSING_SYMBOL)
 
         message = str(excinfo.value)
         assert "no recorded match" in message, (
@@ -400,7 +415,7 @@ class TestNoRecordedMatchIsReachable:
         from hermes_pipeline.graph_view import lookup_result, read_snapshot
 
         raw = read_snapshot(REPO, build=False)
-        result = lookup_result(raw, "definition", "no_such_symbol_anywhere")
+        result = lookup_result(raw, "definition", MISSING_SYMBOL)
 
         assert result["match"] == "no-recorded-match"
         assert "absent from source" in result["reading"]
