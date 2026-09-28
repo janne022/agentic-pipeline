@@ -12,6 +12,14 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
+    # `refactor` owns its own flag surface end to end, so its arguments never
+    # pass through the top-level parser's option table.
+    if argv and argv[0] == "refactor":
+        from .refactor_rename import rename_main
+
+        rest = list(argv[1:])
+        return rename_main(rest[1:] if rest and rest[0] == "rename" else rest)
+
     parser = argparse.ArgumentParser(prog="hpipe")
     sub = parser.add_subparsers(dest="command", required=True)
 
