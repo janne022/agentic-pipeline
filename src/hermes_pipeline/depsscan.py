@@ -23,8 +23,10 @@ a record with a real advisory into a clean one, nor defeat the staleness
 check. Only a source that actually ANSWERED may replace evidence — including
 answering "no advisories", which is how a resolved fix gets recorded, and
 answering "no such package", which is how an unpublished or typo'd package
-clears a popularity claim it can no longer support. A record that has never
-been measured still records `unverified`, so a query failure never becomes a
+clears a popularity claim it can no longer support. A 200 that is not a count
+is not an answer: shields wears that shape for an upstream rate limit, and it
+must not be committed as a measurement either. A record that has never been
+measured still records `unverified`, so a query failure never becomes a
 finding.
 
 Advisory, never a gate, in this cycle (D-E7): findings are emitted in
@@ -418,12 +420,19 @@ def _query_popularity(ecosystem: str, name: str):
         return payload, status
     if ecosystem in ("pypi", "nuget") and isinstance(payload, dict) \
             and isinstance(payload.get("value"), str):
-        if SHIELDS_NOT_FOUND_RE.search(payload.get("value", "")):
+        value = payload["value"]
+        if SHIELDS_NOT_FOUND_RE.search(value):
             # shields answers "no such package" with HTTP 200 and a body, so
             # this answer is only visible here — same fact as a 404.
-            return _FetchFailure(
-                f"registry says: {payload.get('value')!r}", answered=True
-            ), status
+            return _FetchFailure(f"registry says: {value!r}", answered=True), status
+        if _parse_count(value) is None:
+            # A 200 that is not a count is NOT a measurement. shields wears
+            # this for an upstream rate limit ("rate limited by upstream
+            # service" — the exact observation the three states exist for,
+            # D-E3). It learned nothing, so it must neither overwrite the
+            # committed value nor re-stamp measured_at, which would defeat
+            # the staleness gate from outside CI (D-E2).
+            return _FetchFailure(f"not a count: {value!r}"), status
         return payload, status
     host = "api.npmjs.org" if ecosystem == "npm" else "img.shields.io"
     return _FetchFailure(f"unrecognised response shape from {host}"), status
@@ -543,7 +552,8 @@ def refresh_record(obj: dict, thresholds: dict[str, int], today_iso: str,
             # `popular` forever on the strength of a withdrawn number.
             _mark_not_found()
         else:
-            _mark_unverified(f"registry query failed ({_note_for(payload)})")
+            _mark_unverified(f"registry did not answer with a count: "
+                             f"{_note_for(payload)}")
     else:
         value, not_found = _extract_value(ecosystem, payload)
         if not_found:

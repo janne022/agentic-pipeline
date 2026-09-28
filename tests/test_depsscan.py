@@ -518,6 +518,60 @@ class TestRefusedUnknown:
         assert pop["state"] == "unverified"
         assert pop["value"] is None
 
+    def test_shields_non_count_body_keeps_the_last_measured_evidence(self, tmp_path):
+        """B3: a 200 that is not a count is not a measurement.
+
+        shields answers an upstream rate limit with HTTP 200 and
+        `{"value": "rate limited by upstream service"}` — verified live, and
+        the exact observation the three states exist for (D-E3). Stamping a
+        fresh measured_at over a stale reading defeats the staleness gate
+        from outside CI, so a non-count must never be written to `value`.
+        """
+        stale = (date.today() - timedelta(days=400)).isoformat()
+        write_manifest(tmp_path)
+        measured = make_record()
+        measured["chosen"]["popularity"]["measured_at"] = stale
+        write_record(tmp_path, "httpx", measured)
+        # Same answer meeting a record that was never measured.
+        fresh = make_record(slug="mystery", name="zzz-not-a-real-pkg-xyz")
+        fresh["chosen"]["popularity"] = {
+            "state": "unverified", "source": "shields:pypi/dm", "value": None,
+            "threshold": "100000/month", "measured_at": stale,
+        }
+        write_record(tmp_path, "mystery", fresh)
+        assert main(["deps", "scan", "--repo", str(tmp_path)]) == 1, (
+            "control: a 400-day-old record is a stale finding"
+        )
+
+        def respond(request, timeout=None):
+            if "api.osv.dev" in request.full_url:
+                return FakeResponse({})
+            return FakeResponse({"value": "rate limited by upstream service"})
+
+        self._run_refresh(tmp_path, respond)
+        pops = {
+            slug: json.loads(
+                (tmp_path / ".hermes" / "deps" / f"{slug}.json").read_text()
+            )["chosen"]["popularity"]
+            for slug in ("httpx", "mystery")
+        }
+        assert pops["httpx"]["value"] == "150K/month", (
+            "a rate-limit body is not a measurement — the measured value "
+            "must survive"
+        )
+        assert pops["httpx"]["state"] == "popular"
+        assert pops["httpx"]["measured_at"] == stale, (
+            "nothing was measured, so measured_at must not be re-stamped"
+        )
+        assert pops["httpx"]["last_attempt_at"] == date.today().isoformat()
+        assert pops["mystery"]["value"] is None, (
+            "never-measured: an unknown is a null, never the string that "
+            "failed to be a count"
+        )
+        assert main(["deps", "scan", "--repo", str(tmp_path)]) == 1, (
+            "the staleness gate must still fire after a non-count answer"
+        )
+
     def test_a_transport_failure_still_preserves_measured_evidence(self, tmp_path):
         """The other half, and the fix B1 was: a source that FAILED learned
         nothing, so the committed measurement survives."""
