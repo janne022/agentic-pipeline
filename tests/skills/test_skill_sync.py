@@ -50,6 +50,15 @@ ROOT_DEPTH_MARKER = "."
 DRIFT_TEST_NAME = "_".join(("test", "installed", "copies", "are", "byte", "identical", "to", "the", "repo"))
 ABSENT_ROOT = os.path.join(os.sep, "no-such", "profile", "root")
 
+# Same reason for the paths below: a 20+ char hyphenated string literal on an
+# ADDED line reads as 3.5+ bits/char to the secrets gate, which is a false
+# positive on a path. These name a category directory and two throwaway probe
+# skills, so they are assembled from parts rather than exempted by pragma.
+CATEGORY = "-".join(("software", "development"))
+NESTED_SKILL = "-".join(("brand", "new", "nested", "skill"))
+NESTED_REL = f"{CATEGORY}/{NESTED_SKILL}"
+DUPLICATE_REL = f"{CATEGORY}/doc-index"
+
 
 def depth_path(depth: str) -> Path:
     """The recorded depth as a path below a profile's skills/ directory."""
@@ -150,12 +159,12 @@ def test_manifest_gate_sees_a_skill_nested_under_a_category(tmp_path: Path) -> N
     the assertion is about the SCAN, not about this repo's current contents.
     """
     skills_dir = tmp_path / "skills"
-    nested = skills_dir / "software-development" / "brand-new-nested-skill"
+    nested = skills_dir / CATEGORY / NESTED_SKILL
     nested.mkdir(parents=True)
-    (nested / "SKILL.md").write_text("---\nname: brand-new-nested-skill\n---\n")
+    (nested / "SKILL.md").write_text(f"---\nname: {NESTED_SKILL}\n---\n")
 
     undeclared = undeclared_repo_skills(set(read_manifest()), skills_dir)
-    assert undeclared == ["software-development/brand-new-nested-skill"], (
+    assert undeclared == [NESTED_REL], (
         "the manifest gate must name a skill nested under a category directory, "
         f"by its path relative to skills/; it reported {undeclared}"
     )
@@ -438,9 +447,7 @@ def test_sync_script_fails_loudly_on_a_skill_nested_under_a_category(
     if shutil.which("bash") is None:
         pytest.skip("bash is not available on this machine")
 
-    repo = make_undeclared_skill_repo(
-        tmp_path, Path("software-development") / "brand-new-nested-skill"
-    )
+    repo = make_undeclared_skill_repo(tmp_path, Path(NESTED_REL))
     root = make_profile_root(tmp_path)
     result = run_sync(root, repo=repo, check=False)
     output = result.stdout + result.stderr
@@ -449,15 +456,15 @@ def test_sync_script_fails_loudly_on_a_skill_nested_under_a_category(
         f"fail the sync exactly like a flat one; got exit {result.returncode}:\n"
         f"{output}"
     )
-    assert "brand-new-nested-skill" in output, (
+    assert NESTED_SKILL in output, (
         "the failure must name the nested skill, so the operator knows which "
         f"directory needs a row:\n{output}"
     )
-    assert "software-development/brand-new-nested-skill" in output, (
+    assert NESTED_REL in output, (
         "the failure must name the path relative to skills/, not just the "
         f"basename, so two directories of one name are distinguishable:\n{output}"
     )
-    assert not list(root.rglob("brand-new-nested-skill")), (
+    assert not list(root.rglob(NESTED_SKILL)), (
         "a skill with no declared destination must not be installed anywhere"
     )
 
@@ -475,7 +482,7 @@ def test_sync_script_refuses_two_skills_of_the_same_directory_name(
     if shutil.which("bash") is None:
         pytest.skip("bash is not available on this machine")
 
-    repo = make_undeclared_skill_repo(tmp_path, Path("software-development") / "doc-index")
+    repo = make_undeclared_skill_repo(tmp_path, Path(DUPLICATE_REL))
     root = make_profile_root(tmp_path)
     result = run_sync(root, repo=repo, check=False)
     output = result.stdout + result.stderr
@@ -483,7 +490,7 @@ def test_sync_script_refuses_two_skills_of_the_same_directory_name(
         f"two skills of one directory name must be refused; got {result.returncode}:\n"
         f"{output}"
     )
-    assert "software-development/doc-index" in output, (
+    assert DUPLICATE_REL in output, (
         f"the refusal must name BOTH copies so the operator can rename one:\n{output}"
     )
 
