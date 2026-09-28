@@ -22,6 +22,10 @@ IGNORED_PARTS = {
 }
 PARSER_LANGUAGES = {"python", "typescript", "tsx"}
 
+#: Parsers memoised per grammar. Building one re-derives the whole grammar
+#: table, and the contract view parses the same files the extractor did.
+_PARSERS: dict[int, Any] = {}
+
 
 @dataclass(frozen=True)
 class ExtractedGraph:
@@ -44,6 +48,42 @@ def tier_a_available() -> bool:
     except ImportError:
         return False
     return True
+
+
+def parser_language(lang: str) -> Any:
+    """Load the tree-sitter grammar for one of ``PARSER_LANGUAGES``.
+
+    Exposed rather than inlined in the parser so a second consumer of the same
+    grammar - the contract view's consumer-evidence pass - cannot drift from
+    the extractor about which grammar a language gets. Loading a grammar is
+    cheap after the first call but not free, so results are memoised.
+    """
+    import tree_sitter
+
+    if lang == "python":
+        import tree_sitter_python
+
+        return tree_sitter.Language(tree_sitter_python.language())
+    import tree_sitter_typescript
+
+    raw = (
+        tree_sitter_typescript.language_typescript()
+        if lang == "typescript"
+        else tree_sitter_typescript.language_tsx()
+    )
+    return tree_sitter.Language(raw)
+
+
+def parser_for(language: Any) -> Any:
+    """A tree-sitter parser for a language, memoised per grammar object."""
+    import tree_sitter
+
+    key = id(language)
+    cached = _PARSERS.get(key)
+    if cached is None:
+        cached = tree_sitter.Parser(language)
+        _PARSERS[key] = cached
+    return cached
 
 
 def discover_files(repo: Path) -> list[str]:
@@ -164,24 +204,9 @@ def _parse_tier_a(
     props: dict[str, Any],
     digest: str,
 ) -> FileFacts:
-    import tree_sitter
-
-    if lang == "python":
-        import tree_sitter_python
-
-        language = tree_sitter.Language(tree_sitter_python.language())
-    else:
-        import tree_sitter_typescript
-
-        raw_language = (
-            tree_sitter_typescript.language_typescript()
-            if lang == "typescript"
-            else tree_sitter_typescript.language_tsx()
-        )
-        language = tree_sitter.Language(raw_language)
-
+    language = parser_language(lang)
     source = path.read_bytes()
-    tree = tree_sitter.Parser(language).parse(source)
+    tree = parser_for(language).parse(source)
     file_id = _file_id(lang, service, relative)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []

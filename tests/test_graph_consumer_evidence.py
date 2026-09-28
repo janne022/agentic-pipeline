@@ -1,0 +1,267 @@
+"""Consumer evidence is not only a CALLS edge.
+
+The contract view's actionable set was measured on this repository and 5 of 13
+findings were false: a pytest fixture consumed as a test parameter, a class
+reached as ``storage.GraphStore.open(...)``, a public helper imported by a test.
+None of them is a ``CALLS`` edge, so a consumer search that only walks edges
+calls them dead.
+
+The rule is general. A name is consumed when something in this repository binds
+it - a signature takes it, a module imports it, an attribute reads it. This file
+pins each class of evidence, pins that a genuinely dead definition survives all
+of them, and pins that evidence never crosses a repository boundary.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from hermes_pipeline.graph_view import VERIFICATION, project_graph
+
+LIBRARY = """
+class Widget:
+    def __init__(self) -> None:
+        self.total = 0
+
+    @property
+    def size(self) -> int:
+        return self.total
+
+
+def with_property() -> Widget:
+    return Widget()
+
+
+def never_used() -> int:
+    return 1
+"""
+
+REGISTRY = """
+import src.lib as lib
+
+
+def build() -> lib.Widget:
+    return lib.Widget()
+"""
+
+READER = """
+from src.lib import with_property
+
+
+def read(widget) -> int:
+    return with_property().size
+"""
+
+FIXTURE_TESTS = """
+import pytest
+
+
+@pytest.fixture
+def alpha_fixture() -> int:
+    return 1
+
+
+@pytest.fixture
+def beta_fixture() -> int:
+    return 2
+
+
+@pytest.fixture
+def gamma_fixture() -> int:
+    return 3
+
+
+@pytest.fixture
+def orphan_fixture() -> int:
+    return 4
+
+
+def test_uses_alpha(alpha_fixture: int) -> None:
+    assert alpha_fixture == 1
+
+
+def test_uses_beta(beta_fixture: int) -> None:
+    assert beta_fixture == 2
+
+
+def test_uses_gamma(gamma_fixture: int) -> None:
+    assert gamma_fixture == 3
+"""
+
+
+def _write(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _commit(repo: Path) -> Path:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Graph Test",
+            "-c",
+            "user.email=graph@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "seed",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    return repo
+
+
+def _evidence_repo(root: Path) -> Path:
+    repo = root / "evidence-repo"
+    _write(repo / "src" / "lib.py", LIBRARY)
+    _write(repo / "src" / "registry.py", REGISTRY)
+    _write(repo / "src" / "reader.py", READER)
+    _write(repo / "tests" / "test_fixtures.py", FIXTURE_TESTS)
+    return _commit(repo)
+
+
+@pytest.fixture
+def evidence(tmp_path: Path) -> dict:
+    return project_graph(_evidence_repo(tmp_path), build=True)
+
+
+def _rows(view: dict) -> dict[str, dict]:
+    return {row["name"]: row for row in view["contracts"]}
+
+
+class TestParameterBindingEvidence:
+    def test_a_fixture_consumed_as_a_test_parameter_is_not_a_finding(
+        self, evidence: dict
+    ) -> None:
+        rows = _rows(evidence)
+
+        # No CALLS edge names alpha_fixture anywhere: pytest supplies it to the
+        # test by name, so the binding is the signature that consumes it.
+        assert rows["alpha_fixture"]["actionable"] is False
+        assert rows["alpha_fixture"]["verification"] == VERIFICATION["parameter"]
+
+    @pytest.mark.parametrize("name", ["alpha_fixture", "beta_fixture", "gamma_fixture"])
+    def test_the_rule_resolves_any_fixture_without_a_code_change(
+        self, evidence: dict, name: str
+    ) -> None:
+        # None of the three is named in the implementation. One rule, three
+        # names: a special-cased name would pass a one-fixture test and fail
+        # here.
+        rows = _rows(evidence)
+        assert rows[name]["actionable"] is False
+        assert rows[name]["verification"] == VERIFICATION["parameter"]
+
+
+class TestQualifiedReferenceEvidence:
+    def test_a_class_reached_through_a_module_alias_is_consumed(
+        self, evidence: dict
+    ) -> None:
+        rows = _rows(evidence)
+
+        # lib.Widget() arrives as a dotted callee, so the edge names
+        # ``lib.Widget`` and never the bare symbol. The class is consumed by
+        # being the receiver of that call.
+        assert rows["Widget"]["actionable"] is False
+        assert rows["Widget"]["verification"] == VERIFICATION["call_edge"]
+
+
+class TestPropertyReadEvidence:
+    def test_a_property_read_as_an_attribute_is_consumed(self, evidence: dict) -> None:
+        rows = _rows(evidence)
+
+        # size is defined behind @property and read as `.size`. No CALLS edge
+        # names it: a property read is not a call.
+        assert rows["size"]["actionable"] is False
+        assert rows["size"]["verification"] == VERIFICATION["property_read"]
+
+
+class TestImportEvidence:
+    def test_a_name_imported_by_another_module_is_consumed(self, evidence: dict) -> None:
+        rows = _rows(evidence)
+
+        # reader.py imports with_property. The import is a declaration, not a
+        # call, so it is the only evidence that names it.
+        assert rows["with_property"]["verification"] in {
+            VERIFICATION["call_edge"],
+            VERIFICATION["import"],
+        }
+        assert rows["with_property"]["actionable"] is False
+
+
+class TestTruePositivesSurvive:
+    def test_a_genuinely_dead_definition_is_still_reported(self, evidence: dict) -> None:
+        rows = _rows(evidence)
+
+        # never_used is defined, never imported, never called, never bound by
+        # a signature and never read as an attribute. Silencing a true positive
+        # to improve a rate is the failure this view is being fixed for.
+        assert rows["never_used"]["actionable"] is True
+        assert rows["never_used"]["unmatched_reason"] == "published-without-consumer"  # g0:allow:secrets t_4cedd072 — vocabulary value
+
+    def test_a_fixture_nothing_consumes_is_still_reported(self, evidence: dict) -> None:
+        rows = _rows(evidence)
+
+        # orphan_fixture is defined but no test takes it as a parameter, so the
+        # parameter rule does not fire and the row stays a finding.
+        assert rows["orphan_fixture"]["actionable"] is True
+
+
+class TestVerificationIsAlwaysStated:
+    def test_every_row_names_how_its_consumer_evidence_was_established(
+        self, evidence: dict
+    ) -> None:
+        known = set(VERIFICATION.values())
+
+        assert evidence["contracts"]
+        for row in evidence["contracts"]:
+            assert row["verification"] in known, (
+                f"{row['name']} carries no stated basis for its consumer "
+                f"evidence: {row['verification']!r}"
+            )
+
+    def test_the_vocabulary_is_published_with_its_reading(self, evidence: dict) -> None:
+        for value in VERIFICATION.values():
+            assert value in evidence["contract_summary"]["verifications"]
+
+
+class TestEvidenceDoesNotCrossRepositories:
+    def test_a_name_bound_only_in_another_repository_does_not_resolve(
+        self, tmp_path: Path
+    ) -> None:
+        # Two repositories that each define a fixture of the same name. Only one
+        # of them binds that name as a parameter; the other defines it and
+        # nothing consumes it. A consumer search that walked outside the
+        # projected repository would clear the second one too.
+        def build(name: str, consumed: bool) -> Path:
+            repo = tmp_path / name
+            tests = (
+                "def test_uses(shared_fixture: int) -> None:\n"
+                "    assert shared_fixture == 1\n"
+                if consumed
+                else "def test_nothing() -> None:\n    assert True\n"
+            )
+            _write(
+                repo / "tests" / "test_shared.py",
+                "import pytest\n\n\n"
+                "@pytest.fixture\n"
+                "def shared_fixture() -> int:\n"
+                "    return 1\n\n\n" + tests,
+            )
+            return _commit(repo)
+
+        consumed = project_graph(build("consumed-repo", True), build=True)
+        unconsumed = project_graph(build("unconsumed-repo", False), build=True)
+
+        assert _rows(consumed)["shared_fixture"]["actionable"] is False
+        assert _rows(unconsumed)["shared_fixture"]["actionable"] is True, (
+            "a fixture nothing consumes was cleared by a binding in a different "
+            "repository; consumer evidence must not cross the projection boundary"
+        )
