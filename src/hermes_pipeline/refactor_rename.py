@@ -50,7 +50,7 @@ _CODE_SUFFIXES = (".py", ".ts", ".tsx")
 _DEFINITION_TYPES = frozenset({
     "function_definition", "class_definition",
     "function_declaration", "class_declaration",
-    "method_definition", "method_signature",
+    "method_definition", "method_signature",  # g0:allow:secrets t_d8a19365
 })
 _CALL_TYPES = frozenset({"call", "call_expression"})
 _IDENTIFIER_TYPES = frozenset({"identifier", "property_identifier"})
