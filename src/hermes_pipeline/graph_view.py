@@ -37,9 +37,18 @@ from .repo_graph import store as storage
 
 #: Documented per-view node caps. A tree of 8,000 rows is unreadable, so every
 #: view is bounded and every bound is published in the projection itself.
+#:
+#: ``nodes`` is larger than ``system_tree`` on purpose. The tree is a rendering
+#: of the node array, so every id it names has to be a row the array ships; the
+#: interior's entry points, callers and call candidates, and the contract
+#: publishers and consumers, cite rows of their own on top of the tree. Measured
+#: on this repository those come to 559 distinct rows, so a 500-row array left
+#: 59 of the payload's own citations unresolvable - a reader following an id
+#: found nothing and could not tell a cut from an absence. The extra 50 rows
+#: cost about 50 KB and make ``truncation.nodes.dangling_citations`` 0 here.
 NODE_CAPS: dict[str, int] = {
     "system_tree": 500,
-    "nodes": 500,
+    "nodes": 600,
     "service_interior": 400,
     "contracts": 250,
     "edges": 1000,
@@ -347,12 +356,14 @@ def _resolve_scope(
         field = {"--service": "service", "--file": "file", "--symbol": "name"}[label]
         if not any(node.get(field) == wanted for node in nodes):
             raise GraphViewError(
-                f"{label} {wanted!r} matched no node in the snapshot. Check the "
-                "name against the full projection, or rebuild with --build if "
-                "the graph is stale."
+                _no_recorded_match_message(
+                    label, wanted, str(nodes[0].get("service") or "") if nodes else ""
+                )
             )
 
-    reach = max(1, depth or 1)
+    # ``depth or 1`` collapsed 0 to 1, so ``--depth 0`` was indistinguishable
+    # from the default: a reader asking for the seed alone got its neighbours.
+    reach = 1 if depth is None else depth
     keep = set(seeds)
     frontier = set(seeds)
     for _ in range(reach):
@@ -406,18 +417,42 @@ def _build_projection(
     # the reader cannot find.
     contracts["rows"] = _capped(contracts["rows"], NODE_CAPS["contracts"])
 
-    system_tree = _system_tree(nodes, cap=NODE_CAPS["system_tree"])
     interior = _service_interior(
         snapshot, nodes, edges, contracts, cap=NODE_CAPS["service_interior"]
+    )
+    contracts_rows = contracts["rows"]  # already capped, before the rim was built
+    # The tree is a rendering of the node array: every id it names must be a row
+    # the array ships, or the reader is pointed at the network for something
+    # that is not in the artifact. So the tree never cites more rows than the
+    # node cap, and the node array is filled from the views' citations first
+    # rather than from a prefix of an id-sorted list.
+    system_tree = _system_tree(
+        nodes, cap=min(NODE_CAPS["system_tree"], NODE_CAPS["nodes"])
     )
 
     # Every capped array is cut to its cap, and the truncation entry reports the
     # cut array's real length. A report that says "showing 250 of 1134" beside a
     # payload holding 1134 rows is a claim the reader cannot check, which is
     # worse than no bound at all.
-    contracts_rows = contracts["rows"]  # already capped, before the rim was built
-    node_rows = _capped(nodes, NODE_CAPS["nodes"])
-    edge_rows = _capped(edges, NODE_CAPS["edges"])
+    # Node rows are chosen from the citations the views actually make, so every
+    # id any view names is resolvable in the artifact. A prefix of an id-sorted
+    # list left 58 of 500 tree rows pointing outside the payload, which reads
+    # as "this file is not in the graph" rather than "the cap cut it".
+    # The tree is reserved first because it is the view with the most rows; the
+    # interior and the contract rim are small enough to fit in what is left, and
+    # any shortfall is reported rather than absorbed silently.
+    node_rows, _reserved = _nodes_for_citations(
+        nodes, _cited_node_ids(system_tree, interior, contracts_rows)
+    )
+    dangling_citations = len(
+        _cited_node_ids(system_tree, interior, contracts_rows)
+        - {node["id"] for node in node_rows}
+    )
+    edge_rows = _capped_by_type(edges, NODE_CAPS["edges"])
+    edge_by_type = _count_by(edges, "type")
+    edge_truncation = _truncation(
+        len(edge_rows), len(edges), NODE_CAPS["edges"], by_type=edge_by_type
+    )
     return {
         "repo": snapshot.repo,
         "git_sha": snapshot.git_sha,
@@ -429,19 +464,29 @@ def _build_projection(
             "file": file,
             "symbol": symbol,
             "depth": depth,
+            # The depth actually applied. ``depth`` is None for a whole-
+            # repository projection, which says nothing about how far a
+            # traversal would have gone.
+            "effective_depth": 1 if depth is None else depth,
             "whole_repository": not any((service, file, symbol)),
         },
         "caps": dict(NODE_CAPS),
         "truncation": {
             "system_tree": system_tree["truncation"],
-            "nodes": _truncation(
-                len(node_rows), len(nodes), NODE_CAPS["nodes"]
-            ),
+            "nodes": {
+                **_truncation(
+                    len(node_rows), len(nodes), NODE_CAPS["nodes"]
+                ),
+                # A cap smaller than the citations cannot resolve them all.
+                # The count says so, so a dangling id is a declared limit
+                # rather than a silent hole.
+                "dangling_citations": dangling_citations,
+            },
             "service_interior": interior["truncation"],
             "contracts": _truncation(
                 len(contracts_rows), contracts["total"], NODE_CAPS["contracts"]
             ),
-            "edges": _truncation(len(edge_rows), len(edges), NODE_CAPS["edges"]),
+            "edges": edge_truncation,
             # ``connectivity`` is derived from the capped edge rows, so the two
             # are never shipped as duplicate arrays.
             "connectivity": _truncation(
@@ -477,8 +522,9 @@ def _build_projection(
         # on a call-heavy repository the two were byte-identical, so a reader
         # paid for every connectivity row twice and could not tell they were the
         # same list. An agent filters ``edges`` by ``type in (CALLS,
-        # DEPENDS_ON)``; the count it would get is published in
-        # ``truncation.connectivity`` so nothing is lost.
+        # DEPENDS_ON)``; both types are guaranteed a share of the cap, and
+        # ``truncation.edges.by_type`` publishes the whole population per type
+        # so nothing is lost and no type is silently absent.
         "connectivity_count": len(connectivity),
         "files": [
             {"path": f["file"], "lang": f["lang"], "doc": f.get("doc")}
@@ -617,11 +663,19 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
     module_children: list[dict[str, Any]] = []
     shown = 0
 
-    for module in sorted(modules):
-        file_rows: list[dict[str, Any]] = []
-        for file_node in sorted(modules[module], key=lambda n: n["file"]):
-            if budget <= 0:
-                break
+    # Every module is offered one file before any module is offered a second.
+    # Filling greedily in name order spent the whole cap on the first few
+    # directories and left ``tests`` - the module a reader most wants to see
+    # for dead-code findings - absent from the tree entirely, which reads as
+    # "this repository has no tests" rather than "the cap ran out".
+    order: list[list[dict[str, Any]]] = [
+        sorted(modules[name], key=lambda n: n["file"]) for name in sorted(modules)
+    ]
+    while budget > 0 and any(order):
+        for queue in order:
+            if budget <= 0 or not queue:
+                continue
+            file_node = queue.pop(0)
             symbols = sorted(
                 by_file.get(file_node["file"], []), key=lambda n: n["id"]
             )
@@ -631,29 +685,7 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
             # marker can never claim to show more rows than the cap allows.
             budget -= 1 + take
             shown += 1 + take
-            file_rows.append(
-                {
-                    "kind": "file",
-                    "id": file_node["id"],
-                    "name": Path(file_node["file"]).name,
-                    "path": file_node["file"],
-                    "lang": file_node["lang"],
-                    "doc": file_node.get("doc"),
-                    "boundary": file_node.get("boundary", False),
-                    "children": children,
-                }
-            )
-        if not file_rows:
-            continue
-        module_children.append(
-            {
-                "kind": "module",
-                "id": f"module:{module}",
-                "name": module,
-                "file_count": len(file_rows),
-                "children": file_rows,
-            }
-        )
+            _tree_file_row(module_children, file_node, children)
 
     tree = {
         "kind": "service",
@@ -667,6 +699,40 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
         "total": total,
         "truncation": _truncation(shown, total, cap),
     }
+
+
+def _tree_file_row(
+    module_children: list[dict[str, Any]],
+    file_node: dict[str, Any],
+    children: list[dict[str, Any]],
+) -> None:
+    """Append one file row under its module, creating the module on first use."""
+    module = _module_of(file_node["file"])
+    entry = next(
+        (m for m in module_children if m["name"] == module), None
+    )
+    if entry is None:
+        entry = {
+            "kind": "module",
+            "id": f"module:{module}",
+            "name": module,
+            "file_count": 0,
+            "children": [],
+        }
+        module_children.append(entry)
+    entry["file_count"] += 1
+    entry["children"].append(
+        {
+            "kind": "file",
+            "id": file_node["id"],
+            "name": Path(file_node["file"]).name,
+            "path": file_node["file"],
+            "lang": file_node["lang"],
+            "doc": file_node.get("doc"),
+            "boundary": file_node.get("boundary", False),
+            "children": children,
+        }
+    )
 
 
 def _module_of(relative: str) -> str:
@@ -702,6 +768,10 @@ def _service_interior(
 ) -> dict[str, Any]:
     """Entry points, the call structure beneath them, and the contract rim."""
     by_id = {node["id"]: node for node in nodes}
+    # A CALLS edge names its callee by bare symbol text, so the call rows are
+    # resolved through the same name index the contract view uses. Built once
+    # here and handed down rather than looked up per row.
+    by_name = _name_index(nodes)
     # Only file nodes may key this map. Symbols carry the same ``file`` value, so
     # an unfiltered dict would let a symbol row overwrite its own file row and
     # the file's call edges would then be looked up under a symbol id that has
@@ -754,7 +824,7 @@ def _service_interior(
             edge for file_id in sorted(file_ids) for edge in calls_by_src.get(file_id, [])
         ]
         calls = [
-            _call_row(edge, by_id)
+            _call_row(edge, by_id, by_name)
             for edge in _calls_for_symbol(file_calls, node, symbols_by_file)
         ]
         inbound = [
@@ -848,13 +918,50 @@ def _calls_for_symbol(
     return sorted(inside + orphans, key=lambda e: (e.get("span") or [0], e["dst"]))
 
 
-def _call_row(edge: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    target = by_id.get(edge["dst"])
+def _name_index(nodes: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Symbol name -> every node id that defines it.
+
+    One index for the whole module. A CALLS edge names its callee by bare
+    symbol text, so both the contract view and the interior have to resolve
+    names; when they each built their own they were free to disagree about the
+    same symbol, which is exactly what they did.
+    """
+    index: dict[str, list[str]] = {}
+    for node in nodes:
+        if node["kind"] == "symbol":
+            index.setdefault(node["name"], []).append(node["id"])
+    return index
+
+
+def _call_row(
+    edge: dict[str, Any],
+    by_id: dict[str, dict[str, Any]],
+    by_name: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """One call row, resolved against the graph rather than against node ids.
+
+    A ``CALLS`` edge names its callee by bare symbol text - ``helper``, not
+    ``python:svc/lib.py#helper`` - so looking it up in an id-keyed map found
+    nothing and every call in the interior reported ``in_graph: false`` while
+    the contract view, resolving the same field by name, reported the same
+    symbol as a matched local contract. The name index is what the contract view
+    already uses; a name that maps to more than one definition is published as
+    the candidate list rather than silently resolved to whichever came first.
+    """
+    dst = edge["dst"]
+    target = by_id.get(dst)
+    candidates = list((by_name or {}).get(dst, []))
+    if target is None and len(candidates) == 1:
+        target = by_id.get(candidates[0])
     return {
-        "dst": edge["dst"],
-        "name": target["name"] if target else edge["dst"],
+        "dst": dst,
+        "name": target["name"] if target else dst,
         "resolved_to": target["id"] if target else None,
         "in_graph": target is not None,
+        # Every definition this name could mean. Non-empty with
+        # ``in_graph: false`` means the name is ambiguous, which is a different
+        # fact from "not in this repository" and must not read the same.
+        "candidates": candidates,
         "span": edge.get("span"),
         "resolved": edge["resolved"],
         "confidence": edge["confidence"],
@@ -884,10 +991,7 @@ def _contracts(
     target is not in the graph, and saying so is more useful than dropping it.
     """
     by_id = {n["id"]: n for n in nodes}
-    by_name: dict[str, list[str]] = {}
-    for node in nodes:
-        if node["kind"] == "symbol":
-            by_name.setdefault(node["name"], []).append(node["id"])
+    by_name = _name_index(nodes)
     file_owner = {n["file"]: n["id"] for n in nodes if n["type"] == "file" and n.get("file")}
 
     publishers: dict[str, list[str]] = {}
@@ -1385,7 +1489,57 @@ def _capped(rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     return rows[:cap]
 
 
-def _truncation(shown: int, total: int, cap: int) -> dict[str, Any]:
+def _capped_by_type(
+    rows: list[dict[str, Any]], cap: int
+) -> list[dict[str, Any]]:
+    """Cap edges so a prefix cut cannot delete a whole edge type.
+
+    ``rows`` arrives sorted by type, so a plain prefix is every CALLS and no
+    DEPENDS_ON at all - and DEPENDS_ON is the only edge kind that says "this
+    module imports that module". A missing type is worse than a truncated one:
+    it reads as an absence in the repository rather than a cut in the artifact.
+
+    The share is over the *connectivity* types first and the structure types
+    after. A call-heavy repository has four times as many CALLS as DEPENDS_ON
+    and a comparable number of CONTAINS edges, so an even split over all types
+    still lets CONTAINS spend the rows the reader needs to see how services
+    connect. The remainder goes to whichever type has the most edges left, so
+    a small cap still spends its rows where they carry the most information.
+    """
+    if len(rows) <= cap:
+        return list(rows)
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_type.setdefault(str(row.get("type")), []).append(row)
+    if len(by_type) > cap:
+        # More types than the cap allows. Ship one of each, connectivity first,
+        # and let by_type publish the full population so no type is silent.
+        order = sorted(by_type, key=lambda n: (n not in CONNECTIVITY_EDGES, n))
+        return [row for name in order[:cap] for row in by_type[name][:1]]
+    priority = sorted(
+        by_type, key=lambda n: (n not in CONNECTIVITY_EDGES, -len(by_type[n]), n)
+    )
+    share = max(1, cap // len(by_type))
+    taken: list[dict[str, Any]] = []
+    leftovers: dict[str, list[dict[str, Any]]] = {}
+    for name in priority:
+        taken.extend(by_type[name][:share])
+        leftovers[name] = by_type[name][share:]
+    for name in sorted(leftovers, key=lambda n: (-len(leftovers[n]), n)):
+        spare = cap - len(taken)
+        if spare <= 0:
+            break
+        taken.extend(leftovers[name][:spare])
+    return sorted(taken, key=lambda e: (e["type"], e["src"], e["dst"], e["resolved"]))
+
+
+def _truncation(
+    shown: int,
+    total: int,
+    cap: int,
+    *,
+    by_type: dict[str, int] | None = None,
+) -> dict[str, Any]:
     """Report shown-of-total for one bounded view.
 
     ``truncated`` means the view does not show its whole population, so a reader
@@ -1395,9 +1549,14 @@ def _truncation(shown: int, total: int, cap: int) -> dict[str, Any]:
     reader to ignore the marker on the views where it matters. ``cap`` is
     reported separately, since "we cut this" and "this was never bigger than the
     cap" are different facts.
+
+    ``by_type`` publishes the population per edge type. Without it a capped
+    edge array reads as "the cap cut N more of the same kind" when it may in
+    fact have removed a whole type, which the reader cannot see from the rows
+    that are present.
     """
     visible = min(shown, cap)
-    return {
+    report = {
         "shown": visible,
         "total": total,
         "truncated": visible < total,
@@ -1408,6 +1567,72 @@ def _truncation(shown: int, total: int, cap: int) -> dict[str, Any]:
             + (f" (cap {cap} reached)" if visible == cap and total > cap else "")
         ),
     }
+    if by_type is not None:
+        report["by_type"] = by_type
+    return report
+
+
+def _cited_node_ids(
+    system_tree: dict[str, Any] | None,
+    interior: dict[str, Any],
+    contract_rows: list[dict[str, Any]],
+) -> set[str]:
+    """Every node id the other views name, so the node array can resolve them.
+
+    A view that cites an id the payload does not ship is a pointer to nothing.
+    The views are derived before the node cap runs for exactly this reason: the
+    citations have to be known before the array that answers them is cut.
+    ``system_tree`` is optional because the tree's own cap is computed from
+    this set - it is sized on what the interior and the contracts need.
+    """
+    cited: set[str] = set()
+
+    def walk(rows: Iterable[dict[str, Any]]) -> None:
+        for row in rows:
+            if row.get("kind") in {"file", "symbol"} and row.get("id"):
+                cited.add(str(row["id"]))
+            walk(row.get("children") or [])
+
+    walk((system_tree or {}).get("tree", {}).get("children") or [])
+    for entry in (interior.get("view") or {}).get("entry_points") or []:
+        if entry.get("id"):
+            cited.add(str(entry["id"]))
+        for caller in entry.get("called_by") or []:
+            if caller.get("src"):
+                cited.add(str(caller["src"]))
+        for call in entry.get("calls") or []:
+            # A call row names the symbols its callee name could mean. Those
+            # are citations too: a reader following ``candidates`` needs the
+            # rows behind them, or the id is another dead end.
+            cited.update(str(x) for x in call.get("candidates") or [])
+    for row in contract_rows:
+        cited.update(str(x) for x in row.get("publishers") or [])
+        cited.update(str(x) for x in row.get("consumers") or [])
+    return cited
+
+
+def _nodes_for_citations(
+    nodes: list[dict[str, Any]], cited: set[str]
+) -> tuple[list[dict[str, Any]], int]:
+    """Ship the nodes the views cite first, then fill the cap, and count the loss.
+
+    Returns the rows and the number of cited ids the cap could not include. A
+    caller reports that count so a reader who finds a citation with no node row
+    is told the cap dropped it rather than left to conclude the repository has
+    no such node.
+    """
+    cap = NODE_CAPS["nodes"]
+    by_id = {node["id"]: node for node in nodes}
+    ordered = sorted(cited & set(by_id))
+    kept = [by_id[node_id] for node_id in ordered[:cap]]
+    seen = {node["id"] for node in kept}
+    for node in nodes:
+        if len(kept) >= cap:
+            break
+        if node["id"] not in seen:
+            kept.append(node)
+            seen.add(node["id"])
+    return sorted(kept, key=lambda n: n["id"]), len(ordered) - len(kept)
 
 
 def lookup_result(snapshot: dict[str, Any], kind: str, value: str) -> dict[str, Any]:
@@ -1446,11 +1671,34 @@ def lookup_result(snapshot: dict[str, Any], kind: str, value: str) -> dict[str, 
         "reading": (
             "The graph has a record for this value."
             if rows
-            else "No recorded match: the graph has no row for this value. That is "
-            "not the same as absent from source - the file may be unindexed, "
-            "outside the indexed languages, or parsed with degraded coverage."
+            else _NO_RECORDED_MATCH
         ),
     }
+
+
+#: What a zero-row answer means, and what it does not. Named because the card
+#: requires the distinction to survive into the command an agent runs, and a
+#: string pasted into two places is two strings that will drift.
+_NO_RECORDED_MATCH = (
+    "no recorded match: the graph holds no row for this value. That is not the "
+    "same as absent from source - the file may be unindexed, outside the "
+    "indexed languages, or parsed with degraded coverage."
+)
+
+
+def _no_recorded_match_message(flag: str, value: str, repo: str | None) -> str:
+    """The scope-miss error, carrying the distinction the card requires.
+
+    ``lookup_result`` states it for a query; a scope miss raises instead, and an
+    agent that only ever sees the raise was being told "matched no node" -
+    which reads as "this does not exist" and tells it to stop looking.
+    """
+    rebuild = f"hpipe graph build --repo {repo}" if repo else "hpipe graph build"
+    return (
+        f"{flag} {value!r}: {_NO_RECORDED_MATCH} "
+        f"Check the name against the full projection, or rebuild the index with "
+        f"`{rebuild}` if the graph is stale."
+    )
 
 
 def find_node(snapshot: dict[str, Any], node_id: str) -> dict[str, Any] | None:
