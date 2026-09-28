@@ -158,6 +158,36 @@ class TestDanglingCitationsCoversTheEdgeArray:
         )
 
 
+class TestATruncatedMarkerExplainsItself:
+    def test_a_gap_the_cap_did_not_cause_says_so(self, real: dict) -> None:
+        # ``truncation.connectivity`` reported "showing 667 of 3034" with
+        # ``limited_by_cap: false`` and no explanation, while the edge array
+        # beside it said "showing 1000 of 4827 (cap 1000 reached)". Neither
+        # number said the 667-vs-1000 gap was the type filter, so a reader
+        # could not reconcile the two reports.
+        info = real["truncation"]["connectivity"]
+        assert info["truncated"] is True
+        assert info["limited_by_cap"] is False, (
+            "this repository's connectivity gap is the type filter; if the cap "
+            "now bites, the fixture is stale and the assertion below is not "
+            "testing what it claims"
+        )
+        assert "type filter" in info["reading"], (
+            f"reading is {info['reading']!r}: truncated with the cap "
+            "untroubled must name the other cause, or 'truncated' is a claim "
+            "the reader cannot check"
+        )
+
+    def test_a_gap_the_cap_did_cause_says_that_instead(self, real: dict) -> None:
+        info = real["truncation"]["edges"]
+        assert info["limited_by_cap"] is True
+        assert "cap" in info["reading"]
+        assert "type filter" not in info["reading"], (
+            "the edge array is capped, not type-filtered; naming the wrong "
+            "cause is worse than naming none"
+        )
+
+
 class TestTheSpineIsNotAClaimedNodeId:
     def test_a_module_row_says_it_is_a_spine_label(self, real: dict) -> None:
         # 23 module rows shipped ids like 'module:scripts' that exist in no
