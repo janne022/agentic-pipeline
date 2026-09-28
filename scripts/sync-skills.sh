@@ -173,22 +173,53 @@ fi
 # --- every repo skill must have a declared destination ----------------------
 # Refusing to run is the point: a skill nobody declared a destination for is
 # exactly how a hand-copy silently stops reaching a profile.
+#
+# The scan is RECURSIVE and matches on the skill directory's basename. A skill
+# added under a category directory is a real skill here -- the manifest already
+# records `software-development` as a legitimate depth, and two of this repo's
+# skills install that way -- so a top-level-only scan cannot see it, and a guard
+# that cannot see a skill reports success about bytes it never read. Measured on
+# a clean copy of this repo at ccf83b2e5d: a skill at
+# skills/software-development/<name>/SKILL.md with no manifest row exited 0,
+# printed 19 install lines, and installed zero files for that skill.
+#
+# Failures name the path RELATIVE to skills/, because the manifest keys a skill
+# by its bare directory name: with two directories of one name in play, a
+# basename alone does not say which copy needs the row.
 undeclared=()
-for dir in "$SKILLS_DIR"/*/; do
-  [ -d "$dir" ] || continue
-  [ -f "$dir/SKILL.md" ] || continue
-  skill="$(basename -- "$dir")"
+# basename -> path relative to skills/, resolved by the SAME walk the undeclared
+# check uses, so the install reads the skill the guard checked. A skill is found
+# at any depth; the install destination is the manifest's recorded depth, which
+# is a fact about the PROFILE's layout, not about where the repo keeps it.
+declare -A SKILL_SRC=()
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  rel="${file#"$SKILLS_DIR/"}"       # <category>/<name>/SKILL.md
+  rel="${rel%/SKILL.md}"            # <category>/<name>
+  skill="${rel##*/}"                # the manifest's key
+  if [ -n "${SKILL_SRC[$skill]:-}" ]; then
+    echo "sync-skills: skills/${SKILL_SRC[$skill]} and skills/$rel both hold a" >&2
+    echo "              SKILL.md, and the manifest keys a skill by its directory" >&2
+    echo "              name ('$skill'), so one row cannot declare both. Rename" >&2
+    echo "              one of them; installing the wrong copy silently is the" >&2
+    echo "              defect this refuses." >&2
+    exit 1
+  fi
+  SKILL_SRC[$skill]="$rel"
   found=0
   for declared in "${ROW_SKILLS[@]}"; do
     if [ "$declared" = "$skill" ]; then found=1; break; fi
   done
   if [ "$found" -eq 0 ]; then
-    undeclared+=("$skill")
+    undeclared+=("$rel")
   fi
-done
+done < <(find "$SKILLS_DIR" -type f -name SKILL.md | sort)
 
 if [ "${#undeclared[@]}" -gt 0 ]; then
-  echo "sync-skills: no declared install destination for: ${undeclared[*]}" >&2
+  echo "sync-skills: no declared install destination for:" >&2
+  for rel in "${undeclared[@]}"; do
+    echo "                skills/$rel" >&2
+  done
   echo "              add a row to .hermes/skills-to-profiles.tsv" >&2
   exit 1
 fi
@@ -202,13 +233,16 @@ for i in "${!ROW_SKILLS[@]}"; do
   skill="${ROW_SKILLS[$i]}"
   depth="${ROW_DEPTHS[$i]}"
   profiles="${ROW_PROFILES[$i]}"
-  src="$CHECK_SKILLS_DIR/$skill"
-
-  if [ ! -f "$src/SKILL.md" ]; then
-    echo "sync-skills: manifest declares '$skill' but skills/$skill/SKILL.md does not exist" >&2
+  # `${SKILL_SRC[$skill]:-}` is the unset-safe form; under `set -u` a bare
+  # `${SKILL_SRC[$skill]}` on a row whose skill is absent from skills/ is an
+  # unbound-variable abort, which would replace the real diagnosis with noise.
+  rel="${SKILL_SRC[$skill]:-}"
+  if [ -z "$rel" ] || [ ! -f "$CHECK_SKILLS_DIR/$rel/SKILL.md" ]; then
+    echo "sync-skills: manifest declares '$skill' but no skills/**/$skill/SKILL.md exists" >&2
     failed=1
     continue
   fi
+  src="$CHECK_SKILLS_DIR/$rel"
 
   # shellcheck disable=SC2086 # profile list is deliberately split into words
   for profile in $profiles; do
