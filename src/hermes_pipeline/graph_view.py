@@ -1202,6 +1202,11 @@ def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, Sourc
         }
     )
     evidence: dict[str, SourceEvidence] = {}
+    # Whether the tree root is itself a package decides how far a relative
+    # import may climb (see ``_absolute_module``), and it is a fact about the
+    # repository, not about the file - so it is read once here and passed down
+    # rather than re-derived per file.
+    root_is_package = (repo / "__init__.py").is_file()
     for relative in files:
         if not relative.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
             continue
@@ -1209,11 +1214,13 @@ def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, Sourc
             source = (repo / relative).read_bytes()
         except OSError:
             continue
-        evidence[relative] = _file_evidence(source, relative)
+        evidence[relative] = _file_evidence(source, relative, root_is_package)
     return evidence
 
 
-def _file_evidence(source: bytes, relative: str) -> SourceEvidence:
+def _file_evidence(
+    source: bytes, relative: str, root_is_package: bool = False
+) -> SourceEvidence:
     """One file's four evidence sets, from the extractor's own parser.
 
     A language with no grammar available - or a file the parser cannot read -
@@ -1242,6 +1249,7 @@ def _file_evidence(source: bytes, relative: str) -> SourceEvidence:
                 parameters,
                 imported,
                 relative,
+                root_is_package,
             )
             # A bare receiver names a class only where the source says so -
             # ``def read(payload: Payload)`` or ``server = _Server(...)``.
@@ -1315,6 +1323,7 @@ def _walk_ast(
     parameters: set[str],
     imported: set[tuple[str, str]],
     relative: str,
+    root_is_package: bool,
 ) -> None:
     """Collect parameters, property definitions, property reads and imports.
 
@@ -1357,15 +1366,26 @@ def _walk_ast(
                 )
                 property_reads.add((text, receiver_text))
     elif node.type in {"import_from_statement", "import_statement"}:
-        _collect_imports(node, source, imported, relative)
+        _collect_imports(node, source, imported, relative, root_is_package)
     for child in node.named_children:
         _walk_ast(
-            child, source, properties, property_reads, parameters, imported, relative
+            child,
+            source,
+            properties,
+            property_reads,
+            parameters,
+            imported,
+            relative,
+            root_is_package,
         )
 
 
 def _collect_imports(
-    node: Any, source: bytes, imported: set[tuple[str, str]], relative: str
+    node: Any,
+    source: bytes,
+    imported: set[tuple[str, str]],
+    relative: str,
+    root_is_package: bool,
 ) -> None:
     """Record ``(bound name, source module)`` for one import statement.
 
@@ -1391,7 +1411,9 @@ def _collect_imports(
     if module_node is None:
         return
     if module_node.type == "relative_import":
-        module = _absolute_module(_node_text(module_node, source), relative)
+        module = _absolute_module(
+            _node_text(module_node, source), relative, root_is_package
+        )
         if not module:
             return
     elif module_node.type == "dotted_name":
@@ -1410,7 +1432,7 @@ def _collect_imports(
             imported.add((name, module))
 
 
-def _absolute_module(statement: str, relative: str) -> str:
+def _absolute_module(statement: str, relative: str, root_is_package: bool) -> str:
     """Resolve ``.theirs`` / ``..pkg`` against the importing file's package.
 
     The rule was read off the import system rather than from memory: from
@@ -1421,13 +1443,26 @@ def _absolute_module(statement: str, relative: str) -> str:
     check against the definition's own file, so a relative import is
     evidence about the module it names and about nothing else.
 
+    How far the climb may go was measured against the import system rather
+    than assumed, with a reachable target at every level so the only variable
+    was the climb itself. At a file ``d`` directories below the tree root, the
+    legal dot counts are ``1..d`` when the root is not a package and
+    ``1..d + 1`` when it is - a root ``__init__.py`` is the one thing that
+    makes a single dot legal there, and CPython confirms both halves. Past
+    that, the statement raises "attempted relative import beyond top-level
+    package" and names no module at all, so it is evidence for nothing.
+
+    The guard matters because a climb past the boundary does not fail loudly:
+    it yields a *single-segment* module name, and a single segment matches
+    every same-named file at any depth. One rejected statement was clearing
+    three unrelated dead symbols, each with a confident ``verification=import``.
+
     Two shapes name a package rather than a module inside one, and
     ``_module_resolves`` matches neither: a bare ``.`` (``from . import x``)
     and a statement naming a package's own ``__init__``. They are a pre-existing
     limit of that guard, not of this resolution, and a missing ``__init__`` row
     is a finding this view already reports - so they are left rather than
-    widened here. Dots climbing past the repository root likewise name nothing
-    resolvable, and produce nothing rather than a guess.
+    widened here.
     """
     dots = len(statement) - len(statement.lstrip("."))
     # The base is the directory the importing file sits in. That is the right
@@ -1436,9 +1471,9 @@ def _absolute_module(statement: str, relative: str) -> str:
     # because ``__init__`` is not a directory level but the module sitting in
     # the last one, and the suffix is already dropped.
     base = list(PurePosixPath(relative).with_suffix("").parts[:-1])
-    climbed = base[: len(base) - (dots - 1)]
-    if len(climbed) != len(base) - (dots - 1):
+    if dots > len(base) + (1 if root_is_package else 0):
         return ""
+    climbed = base[: len(base) - (dots - 1)]
     tail = statement[dots:]
     return ".".join([*climbed, *(tail.split(".") if tail else [])])
 

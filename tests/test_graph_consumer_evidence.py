@@ -335,6 +335,29 @@ REL_PACKAGE = {
     # package, not a module inside __init__.
     "four/__init__.py": "from .service import helper\n",
     "four/service.py": "def helper() -> int:\n    return 6\n",
+    # Over-climbing statements. The tree root is not a package here, so src/
+    # is the top-level package and N dots are legal only up to the file's own
+    # depth (measured against the import system: at depth d under a
+    # non-package root, 1..d dots are legal and d+1 is not).
+    "user.py": "from ..theirs import helper\n",
+    "over/deep/user.py": "from ....theirs import helper\n",
+    # The same-named modules those two statements must NOT reach.
+    "theirs.py": "def helper() -> int:\n    return 7\n",
+    "over/deep/theirs.py": "def helper() -> int:\n    return 8\n",
+    "over/deep/deeper/theirs.py": "def helper() -> int:\n    return 9\n",
+}
+
+#: The same boundary from the other side: at the repository root, one dot is
+#: legal only when the root is itself a package. Measured against the import
+#: system rather than assumed - a guard that reads the root as a non-package
+#: drops a real consumer, which is the same defect pointed the other way. Kept
+#: in its own fixture because a root ``__init__.py`` would make every
+#: over-climbing case in REL_PACKAGE legal too, which is the opposite of the
+#: point those cases make.
+ROOT_PACKAGE = {
+    "__init__.py": "",
+    "root_user.py": "from .theirs import helper\n",
+    "theirs.py": "def helper() -> int:\n    return 10\n",
 }
 
 
@@ -426,6 +449,121 @@ class TestRelativeImportEvidence:
         # three-dot import in src/three/deep/user.py names.
         assert rel_rows[("helper", "src/one/theirs.py")]["actionable"] is False
         assert rel_rows[("helper", "src/three/other.py")]["actionable"] is True
+
+    @pytest.mark.parametrize(
+        ("statement", "own"),
+        [
+            # src/user.py is at depth 1 under a non-package root, so two dots
+            # are one too many; src/over/deep/user.py is at depth 3, so four
+            # are. Each must reach nothing - and a single-segment module name
+            # used to reach *every* same-named file at any depth.
+            ("from ..theirs import helper", "src/theirs.py"),
+            ("from ..theirs import helper", "src/over/deep/theirs.py"),
+            ("from ..theirs import helper", "src/over/deep/deeper/theirs.py"),
+            ("from ....theirs import helper", "src/theirs.py"),
+            ("from ....theirs import helper", "src/over/deep/deeper/theirs.py"),
+        ],
+    )
+    def test_a_dot_count_cpython_rejects_evidence_for_nothing(
+        self, rel_rows: dict[tuple[str, str], dict], statement: str, own: str
+    ) -> None:
+        # The tree root is not a package, so src/ is the top-level package and
+        # CPython raises "attempted relative import beyond top-level package"
+        # for both statements. The view used to climb anyway, land on a
+        # single-segment module name and let the string-suffix match clear
+        # *every* same-named file at any depth - one statement, several rows,
+        # all falsely dropped. That is a dead symbol dropped on a confident
+        # claim: the fourth round this class appeared on, and the one the card
+        # exists to close.
+        row = rel_rows[("helper", own)]
+
+        assert row["actionable"] is True, (
+            f"{own} was cleared by ``{statement}``, which CPython rejects: an "
+            "over-climbing relative import names no module at all"
+        )
+        assert row["verification"] == VERIFICATION["none"]
+
+    def test_a_root_package_makes_one_dot_legal(self, tmp_path: Path) -> None:
+        # The other side of the same boundary. With a root __init__.py CPython
+        # accepts ``from .theirs import helper`` in root_user.py; without one it
+        # raises "no known parent package". A guard that assumed the root was
+        # never a package would drop a real consumer - the same defect pointed
+        # the other way, and the reason the rule reads the root from the tree
+        # rather than assuming it.
+        repo = tmp_path / "root-repo"
+        for relative, content in ROOT_PACKAGE.items():
+            _write(repo / relative, content)
+        rows = _by_name_and_file(project_graph(_commit(repo), build=True))
+
+        assert rows[("helper", "theirs.py")]["actionable"] is False, (
+            "a root-level module is consumed by a one-dot relative import when "
+            "the repository root is a package, which CPython accepts"
+        )
+        assert rows[("helper", "theirs.py")]["verification"] == VERIFICATION["import"]
+
+
+class TestKnownOverMatchIsDeclared:
+    """A single-segment module matches every same-named stem. Still true.
+
+    ``_module_resolves`` compares a dotted module against a slash-separated
+    stem as a *string suffix*, so a module that resolves to one segment
+    matches ``theirs.py``, ``src/theirs.py`` and every other depth at once.
+    A legal root one-dot import therefore clears a ``src/theirs.py`` that
+    CPython never reaches.
+
+    This is **not** the class round 5 fixed: it needs a *legal* statement, it
+    dates from ``86d81ac`` (before relative imports were resolved at all), and
+    on this repository it fires on 0 rows - every one of its 83 single-segment
+    import records names a stdlib or third-party module. The asymmetry is
+    deliberate and stated in the PR body: a rejected statement must name
+    nothing (BLOCKING 5, fixed), and tightening the legal one-segment case
+    would drop ``from theirs import helper`` resolving to a root
+    ``theirs.py``, which CPython accepts and which this repo's own layout
+    depends on.
+
+    It is pinned here so the limit is a claim the suite makes, not something a
+    reader has to rediscover: if a future change tightens this, these go red
+    and the PR body has to be updated with them.
+    """
+
+    @pytest.fixture
+    def shadowed_repo(self, tmp_path: Path) -> Path:
+        repo = tmp_path / "shadow-repo"
+        for relative, content in ROOT_PACKAGE.items():
+            _write(repo / relative, content)
+        _write(repo / "src" / "__init__.py", "")
+        _write(repo / "src" / "theirs.py", "def helper() -> int:\n    return 12\n")
+        return _commit(repo)
+
+    def test_a_legal_one_segment_import_reaches_a_row_it_does_not_name(
+        self, shadowed_repo: Path
+    ) -> None:
+        rows = _by_name_and_file(project_graph(shadowed_repo, build=True))
+
+        # The declared limit, asserted so it cannot change silently.
+        assert rows[("helper", "src/theirs.py")]["actionable"] is False, (
+            "the one-segment over-match no longer fires: _module_resolves now "
+            "matches a module as path segments. Update this test and the PR "
+            "body's stated asymmetry together - and check that a root "
+            "``from theirs import helper`` still resolves, or the fix has "
+            "dropped a real consumer instead"
+        )
+
+    def test_the_same_class_is_reachable_from_an_absolute_import(
+        self, shadowed_repo: Path
+    ) -> None:
+        # Confirms the limit is in the module guard and predates relative
+        # import resolution: the identical over-match fires without a single
+        # relative statement in the tree.
+        repo = shadowed_repo.parent / "absolute-repo"
+        _write(repo / "__init__.py", "")
+        _write(repo / "theirs.py", "def helper() -> int:\n    return 1\n")
+        _write(repo / "src" / "__init__.py", "")
+        _write(repo / "src" / "theirs.py", "def helper() -> int:\n    return 2\n")
+        _write(repo / "user.py", "from theirs import helper\n")
+        rows = _by_name_and_file(project_graph(_commit(repo), build=True))
+
+        assert rows[("helper", "src/theirs.py")]["actionable"] is False
 
 
 class TestEvidenceNeedsItsOwnOwner:
