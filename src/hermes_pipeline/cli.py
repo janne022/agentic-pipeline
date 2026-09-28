@@ -167,7 +167,11 @@ def main(argv: list[str] | None = None) -> int:
         "--depth",
         type=int,
         default=None,
-        help="traversal depth from a --file or --symbol seed (default 1)",
+        help=(
+            "traversal depth from a --file or --symbol seed (default 1). "
+            "depth 0 is the seed alone; from a --file seed the first step is "
+            "the file's own symbols, so 0 and 1 coincide"
+        ),
     )
 
     p_deps = sub.add_parser(
