@@ -14,12 +14,9 @@ import subprocess
 import sys
 
 TESTS = [
-    "tests/test_refactor_rename.py::TestConcreteSyntaxEdit::"  # g0:allow:secrets t_d8a19365
-    "test_odd_alignment_survives_and_only_the_identifier_moves",
-    "tests/test_refactor_rename.py::TestConcreteSyntaxEdit::"  # g0:allow:secrets t_d8a19365
-    "test_a_comment_on_the_definition_line_is_not_renamed",
-    "tests/test_refactor_rename.py::TestReportedOnly::"
-    "test_string_comment_and_markdown_are_listed_and_untouched",  # g0:allow:secrets t_d8a19365
+    "tests/test_refactor_rename.py::TestConcreteSyntaxEdit::test_odd_alignment_survives_and_only_the_identifier_moves",  # g0:allow:secrets t_d8a19365
+    "tests/test_refactor_rename.py::TestConcreteSyntaxEdit::test_a_comment_on_the_definition_line_is_not_renamed",  # g0:allow:secrets t_d8a19365
+    "tests/test_refactor_rename.py::TestReportedOnly::test_string_comment_and_markdown_are_listed_and_untouched",  # g0:allow:secrets t_d8a19365
 ]
 
 TARGET = "src/hermes_pipeline/refactor_rename.py"
