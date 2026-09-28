@@ -187,6 +187,26 @@ class TestATruncatedMarkerExplainsItself:
             "cause is worse than naming none"
         )
 
+    def test_a_capped_interior_does_not_blame_the_type_filter(self, real: dict) -> None:
+        # The interior's rows are entry points and their call rows, so raising
+        # only this cap moves the number: 100->15, 200->24, 400->57, 4000->929.
+        # The cap IS the binding constraint, yet the round-4 type-filter clause
+        # was appended to every truncated entry whose cap did not bite, and the
+        # interior shipped 407 rows against a cap of 400. M2 - making the
+        # reading name the cap when the cap binds - passed 106 tests with this
+        # defect present, because the clause was pinned only for connectivity
+        # and edges.
+        info = real["truncation"]["service_interior"]
+        assert info["limited_by_cap"] is True, (
+            f"the interior ships {info['shown']} of {info['total']} rows "
+            f"against a cap of {info['cap']}; if the cap does not bind, the "
+            "fixture is stale and the assertion below tests nothing"
+        )
+        assert "type filter" not in info["reading"], (
+            f"reading is {info['reading']!r}: the interior is bounded by its "
+            "cap, so naming the type filter is naming the wrong cause"
+        )
+
 
 class TestTheSpineIsNotAClaimedNodeId:
     def test_a_module_row_says_it_is_a_spine_label(self, real: dict) -> None:
