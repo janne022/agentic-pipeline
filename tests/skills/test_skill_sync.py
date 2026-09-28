@@ -79,9 +79,17 @@ def read_manifest() -> dict[str, tuple[str, tuple[str, ...]]]:
     return entries
 
 
-def repo_skill_dirs() -> list[str]:
+def repo_skill_dirs(root: Path = SKILLS_DIR) -> list[str]:
+    """Every skill directory in `root`, as a root-relative path, at ANY depth.
+
+    Recursive on purpose. A non-recursive scan cannot see a skill added under a
+    category directory, so that skill is missing from the manifest gate while
+    the gate reports success -- the "green by absence" defect this module
+    exists to prevent. The manifest keys a skill by its directory name, so the
+    caller matches on the basename of each path returned here.
+    """
     return sorted(
-        p.name for p in SKILLS_DIR.iterdir() if (p / "SKILL.md").is_file()
+        str(p.parent.relative_to(root)) for p in root.glob("**/SKILL.md")
     )
 
 
@@ -98,14 +106,25 @@ def manifest_files(skill: str) -> list[str]:
 # --- the gate: manifest structure (runs everywhere) -------------------------
 
 
+def undeclared_repo_skills(
+    declared: set[str], skills_dir: Path = SKILLS_DIR
+) -> list[str]:
+    """Repo skill paths with no manifest row, as root-relative paths."""
+    return sorted(
+        rel for rel in repo_skill_dirs(skills_dir) if Path(rel).name not in declared
+    )
+
+
 def test_manifest_declares_every_repo_skill() -> None:
     """A repo skill with no declared destination must fail loudly, not be skipped.
 
     This is the check that turns a hand-copy into a mechanism: adding a skill
-    directory without declaring where it installs is a build failure.
+    directory without declaring where it installs is a build failure. The scan
+    covers every DEPTH, so a skill added under a category directory is caught
+    exactly like a flat one -- and the message names the full relative path, so
+    an operator with two directories of the same name knows which to declare.
     """
-    declared = set(read_manifest())
-    undeclared = sorted(set(repo_skill_dirs()) - declared)
+    undeclared = undeclared_repo_skills(set(read_manifest()))
     assert not undeclared, (
         "skills present in the repo but absent from "
         f"{MANIFEST.name}: {undeclared}. Add a row declaring the install "
@@ -115,9 +134,50 @@ def test_manifest_declares_every_repo_skill() -> None:
 
 def test_manifest_declares_only_existing_repo_skills() -> None:
     declared = set(read_manifest())
-    nonexistent = sorted(declared - set(repo_skill_dirs()))
+    existing = {Path(rel).name for rel in repo_skill_dirs()}
+    nonexistent = sorted(declared - existing)
     assert not nonexistent, (
         f"{MANIFEST.name} declares skills that are not in the repo: {nonexistent}"
+    )
+
+
+def test_manifest_gate_sees_a_skill_nested_under_a_category(tmp_path: Path) -> None:
+    """The hole this module was measured to have, pinned shut.
+
+    A non-recursive scan cannot see `skills/<category>/<name>/SKILL.md`, so that
+    skill was missing from the gate while the gate reported success: exit 0, and
+    the script installed nothing for it. Exercised on a throwaway skills tree so
+    the assertion is about the SCAN, not about this repo's current contents.
+    """
+    skills_dir = tmp_path / "skills"
+    nested = skills_dir / "software-development" / "brand-new-nested-skill"
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_text("---\nname: brand-new-nested-skill\n---\n")
+
+    undeclared = undeclared_repo_skills(set(read_manifest()), skills_dir)
+    assert undeclared == ["software-development/brand-new-nested-skill"], (
+        "the manifest gate must name a skill nested under a category directory, "
+        f"by its path relative to skills/; it reported {undeclared}"
+    )
+
+
+def test_no_two_repo_skills_share_a_directory_name() -> None:
+    """One manifest row is one key, so two directories of that name are ambiguous.
+
+    Reaching it takes nesting: `skills/foo/` and `skills/<category>/foo/` can
+    both hold a SKILL.md. The manifest key is a bare directory name, so one row
+    would satisfy both and the other directory would never install -- a silent
+    drop reached by exactly the route this module now scans. Refuse the repo
+    state instead of guessing which copy the row meant.
+    """
+    by_name: dict[str, list[str]] = {}
+    for rel in repo_skill_dirs():
+        by_name.setdefault(Path(rel).name, []).append(rel)
+    duplicated = {n: rels for n, rels in by_name.items() if len(rels) > 1}
+    assert not duplicated, (
+        "these skills share a directory name, and the manifest keys a skill by "
+        f"that name, so one row cannot declare both: {duplicated}. Rename one of "
+        "them; installing the wrong copy silently is the defect this guards."
     )
 
 
@@ -333,8 +393,109 @@ def test_sync_script_preserves_the_nested_category_layout(tmp_path: Path) -> Non
             assert (root / profile / "skills" / skill).is_dir()
 
 
+def make_undeclared_skill_repo(tmp_path: Path, where: Path) -> Path:
+    """A repo copy with one extra skill at `where` (a path under skills/)."""
+    repo = tmp_path / "repo"
+    shutil.copytree(
+        ROOT,
+        repo,
+        ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"),
+    )
+    skill_dir = repo / "skills" / where
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {where.name}\n---\nbody\n", encoding="utf-8"
+    )
+    return repo
+
+
 def test_sync_script_fails_loudly_on_an_undeclared_skill(tmp_path: Path) -> None:
     """A skill with no recorded destination is an error, never a silent skip."""
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not available on this machine")
+
+    repo = make_undeclared_skill_repo(tmp_path, Path("brand-new-skill"))
+    root = make_profile_root(tmp_path)
+    result = run_sync(root, repo=repo, check=False)
+    assert result.returncode != 0, "an undeclared skill must fail the sync"
+    assert "brand-new-skill" in (result.stdout + result.stderr), (
+        "the failure must name the skill that has no declared destination"
+    )
+
+
+def test_sync_script_fails_loudly_on_a_skill_nested_under_a_category(
+    tmp_path: Path,
+) -> None:
+    """The measured defect, pinned shut: exit 0 while a nested skill installs nowhere.
+
+    Reproduced 2026-09-28 against a clean copy of this repo at `ccf83b2e5d`:
+    `skills/software-development/brand-new-nested-skill/SKILL.md` made the
+    script exit 0, print 19 install lines, and install ZERO files for that
+    skill, because the undeclared guard only looked at the top level of
+    skills/. A guard that cannot see a skill is a guard that reports success
+    about the skills it never read.
+    """
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not available on this machine")
+
+    repo = make_undeclared_skill_repo(
+        tmp_path, Path("software-development") / "brand-new-nested-skill"
+    )
+    root = make_profile_root(tmp_path)
+    result = run_sync(root, repo=repo, check=False)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, (
+        "a skill nested under a category directory with no manifest row must "
+        f"fail the sync exactly like a flat one; got exit {result.returncode}:\n"
+        f"{output}"
+    )
+    assert "brand-new-nested-skill" in output, (
+        "the failure must name the nested skill, so the operator knows which "
+        f"directory needs a row:\n{output}"
+    )
+    assert "software-development/brand-new-nested-skill" in output, (
+        "the failure must name the path relative to skills/, not just the "
+        f"basename, so two directories of one name are distinguishable:\n{output}"
+    )
+    assert not list(root.rglob("brand-new-nested-skill")), (
+        "a skill with no declared destination must not be installed anywhere"
+    )
+
+
+def test_sync_script_refuses_two_skills_of_the_same_directory_name(
+    tmp_path: Path,
+) -> None:
+    """One manifest key, two directories: installing one silently drops the other.
+
+    Only reachable now that the scan is recursive -- `skills/foo/` and
+    `skills/<category>/foo/` both hold a SKILL.md. One row satisfies both, and
+    the copy the row did not mean installs nowhere while the script reports
+    success. Refuse instead of guessing.
+    """
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not available on this machine")
+
+    repo = make_undeclared_skill_repo(tmp_path, Path("software-development") / "doc-index")
+    root = make_profile_root(tmp_path)
+    result = run_sync(root, repo=repo, check=False)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, (
+        f"two skills of one directory name must be refused; got {result.returncode}:\n"
+        f"{output}"
+    )
+    assert "software-development/doc-index" in output, (
+        f"the refusal must name BOTH copies so the operator can rename one:\n{output}"
+    )
+
+
+def test_sync_script_names_a_declared_skill_that_is_missing_from_the_repo(
+    tmp_path: Path,
+) -> None:
+    """A row with no skill behind it is a diagnosis, not an unbound-variable abort.
+
+    Under `set -u` a bare `${arr[key]}` read for an absent key kills the script
+    with a shell error instead of the message that says which row is wrong.
+    """
     if shutil.which("bash") is None:
         pytest.skip("bash is not available on this machine")
 
@@ -344,17 +505,15 @@ def test_sync_script_fails_loudly_on_an_undeclared_skill(tmp_path: Path) -> None
         repo,
         ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"),
     )
-    (repo / "skills" / "brand-new-skill").mkdir()
-    (repo / "skills" / "brand-new-skill" / "SKILL.md").write_text(
-        "---\nname: brand-new-skill\n---\nbody\n", encoding="utf-8"
-    )
-
+    shutil.rmtree(repo / "skills" / "gatekeeper")
     root = make_profile_root(tmp_path)
     result = run_sync(root, repo=repo, check=False)
-    assert result.returncode != 0, "an undeclared skill must fail the sync"
-    assert "brand-new-skill" in (result.stdout + result.stderr), (
-        "the failure must name the skill that has no declared destination"
+    output = result.stdout + result.stderr
+    assert "gatekeeper" in output, f"the failure must name the missing skill:\n{output}"
+    assert "unbound variable" not in output, (
+        f"a missing declared skill must be a diagnosis, not a shell abort:\n{output}"
     )
+    assert result.returncode == 1, f"expected exit 1, got {result.returncode}:\n{output}"
 
 
 def test_sync_script_repairs_a_mutated_installed_byte(tmp_path: Path) -> None:

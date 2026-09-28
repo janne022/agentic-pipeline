@@ -15,8 +15,18 @@
 # profiles    worker profile directories below $HERMES_PROFILE_ROOT.
 # depth       path below <profile>/skills/; `.` is the root itself.
 #
-# A skill directory in skills/ with no row here is an error, not a skip:
+# A skill directory ANYWHERE under skills/ (at the top level or nested under a
+# category directory) with no row here is an error, not a skip:
 # scripts/sync-skills.sh refuses to run, so an install can never be half-declared.
+# The scan is recursive and a failure names the path relative to skills/, not
+# just the directory name, so two directories of one name are distinguishable.
+#
+# <skill> is the skill DIRECTORY's name, at whatever depth it sits in the repo.
+# <install-depth> is NOT that depth: it is where the PROFILE already resolves the
+# skill, and the source is found at any depth. `skills/<category>/<name>/` and
+# `<install-depth> = .` are independent facts about two different trees. Two
+# skills sharing a directory name are refused by the script and by the tests,
+# because one row cannot declare both.
 doc-index	.	backend-worker	frontend-worker	qa-judge
 frontend-ux	.	backend-worker	frontend-worker	qa-judge
 gatekeeper	.	backend-worker	frontend-worker	qa-judge
