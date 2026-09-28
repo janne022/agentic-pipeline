@@ -130,6 +130,11 @@ BUILTIN_NAMES = BUILTIN_NAMES | frozenset(_NOT_IMPLEMENTED_NAMES)
 #: ``test_*`` definition with no caller is expected rather than a finding.
 TEST_NAME_PREFIXES = ("test_", "Test")
 
+#: Path components that mark a module as test scaffolding rather than shipped
+#: code. A test module's definitions are supplied to the code under test, not
+#: called by it, so "nobody calls this" is the norm there and not a finding.
+TEST_DIR_NAMES = frozenset({"tests", "test", "spec", "__tests__"})
+
 #: Definitions a framework reaches by convention rather than through a caller in
 #: this repository: a console-script entry point, or a plugin registration hook.
 RUNNER_ENTRY_POINTS = frozenset(
@@ -951,7 +956,7 @@ def _contracts(
     # definition node for it: an imported name arrives from another module, and
     # an assignment binds a local. Presenting either as a missing definition is
     # a false positive, and on a real repository it is the dominant one.
-    bound = _bound_names(repo, nodes)
+    bound, mentions = _bound_names(repo, nodes)
     imported = frozenset(
         {edge["dst"] for edge in edges if edge["type"] == "DEPENDS_ON"} | bound
     )
@@ -967,6 +972,7 @@ def _contracts(
             row["classification"] == "local-contract"
             and not row["matched"]
             and not row["consumers"]
+            and _is_unmentioned(row["name"], mentions)
         ) or (row["classification"] == "local-unresolved")
         row["classification_reading"] = (  # g0:allow:secrets t_7a617981 — vocabulary key
             CLASSIFICATIONS[row["classification"]]
@@ -1087,20 +1093,27 @@ def _import_publisher(
 
 def _bound_names(
     repo: Path, nodes: list[dict[str, Any]]
-) -> frozenset[str]:
-    """Names the source binds without a definition node in the graph.
+) -> tuple[frozenset[str], dict[str, int]]:
+    """What the source says that the graph does not, in one pass over it.
 
-    A ``from dataclasses import asdict, field`` statement is recorded as one
-    ``DEPENDS_ON`` edge to the *module*; the imported names themselves never
-    become nodes. The same is true of a name bound by an assignment, which the
-    call extractor sees as a call and the definition extractor does not. Reading
-    the import statements back out of the indexed files is what lets those
-    names be classified as bound rather than missing.
+    Two things come out of the same read, because both need the file list and
+    both are answered by looking at the text:
+
+    * ``bound`` - names the source binds without a definition node. A
+      ``from dataclasses import asdict, field`` statement is recorded as one
+      ``DEPENDS_ON`` edge to the *module*; the imported names themselves never
+      become nodes. The same is true of a name bound by an assignment, which
+      the call extractor sees as a call and the definition extractor does not.
+    * ``mentions`` - how often each bare identifier occurs. A symbol reached
+      without a call edge (a dispatch-table value, a registry entry) has no
+      consumer, and this is what tells a dead definition from a merely
+      uncalled one.
 
     ``repo`` is passed in rather than taken from the working directory: a
     projection of one repository must never read another repository's sources.
     """
     names: set[str] = set()
+    mentions: dict[str, int] = {}
     files = {n["file"] for n in nodes if n["type"] == "file" and n.get("file")}
     for relative in sorted(f for f in files if f.endswith((".py", ".ts", ".js"))):
         try:
@@ -1109,7 +1122,15 @@ def _bound_names(
             continue
         names.update(_imported_names(source))
         names.update(_assigned_names(source))
-    return frozenset(names)
+        for word in _IDENTIFIER_RE.findall(source):
+            mentions[word] = mentions.get(word, 0) + 1
+    return frozenset(names), mentions
+
+
+#: A bare identifier, for counting how often a name is written in the source.
+#: Deliberately not a word boundary: ``is_empty`` also occurs inside
+#: ``is_empty_check``, and over-counting can only under-report, never invent.
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 
 
 _IMPORT_RE = re.compile(
@@ -1179,12 +1200,27 @@ def _classify(
     """
     name = row["name"]
     bare = name.removeprefix("name:")
+    # A call expression is a callee, not a symbol. Classifying it by its
+    # resolved callable keeps ``type("P", (), {...})`` out of the missing-
+    # contract set, which is where a builtin call expression would otherwise
+    # land. Checked before the attribute test because an expression can contain
+    # a dot and still be a call.
+    if not _is_identifier(name):
+        invoked = _call_expression_builtin(name)
+        if invoked is not None:
+            if invoked in BUILTIN_NAMES or invoked in IMPLICIT_RECEIVERS:
+                return "stdlib-or-builtin"
+            return "attribute-call" if _is_attribute_call(invoked) else (
+                "external"
+            )
     if "." in name and not _is_identifier(name):
         return "attribute-call"
     # Runner-invoked is checked before the in-graph test: a test method *is* a
     # real definition, so testing membership first would classify every one of
     # them as an unconsumed local contract and bury the actual findings.
-    if _is_test_name(bare) or _is_runner_entry_point(bare, row):
+    if _is_test_name(bare) or _is_runner_entry_point(bare, row) or (
+        row.get("in_graph") and _is_test_module(row.get("file") or "")
+    ):
         return "runner-invoked"
     if row["in_graph"]:
         return "local-contract"
@@ -1207,6 +1243,39 @@ def _is_attribute_call(name: str) -> bool:
     return not _is_identifier(name)
 
 
+def _call_expression_builtin(name: str) -> str | None:
+    """The builtin a recorded call expression invokes, if that is what it is.
+
+    A mock helper written as ``type("P", (), {...})`` puts the whole call
+    expression in the graph as a callee. It is not a symbol, so it can never
+    have a definition to find, and reporting it as a missing contract is a
+    finding about the report. The callable being invoked is the name that
+    matters, so ``type(...)`` is answered by the builtin ``type`` and a
+    ``obj.method(...)`` expression by nothing here.
+    """
+    head, sep, rest = name.partition("(")
+    if not sep or not rest.rstrip().endswith(")"):
+        return None
+    return head.strip() if _is_identifier(head.strip()) else None
+
+
+
+def _is_unmentioned(name: str, mentions: dict[str, int]) -> bool:
+    """True when nothing in the repository names ``name`` but its definition.
+
+    A definition can be reached without a call edge - bound as a dict value in a
+    dispatch table, stored in a registry, passed as a default argument. The
+    call extractor records no ``CALLS`` edge for any of those, so a consumer
+    list is empty and the symbol reads as a contract nothing uses. Counting
+    occurrences of the bare name is the same check the surrounding comment
+    already claimed to be doing.
+
+    An absent name is reported as unmentioned rather than mentioned, so missing
+    data can never silence a row.
+    """
+    return mentions.get(name, 0) <= 1
+
+
 def _is_identifier(name: str) -> bool:
     return bool(name) and (name[0].isalpha() or name[0] == "_") and all(
         c.isalnum() or c == "_" for c in name
@@ -1216,6 +1285,22 @@ def _is_identifier(name: str) -> bool:
 def _is_test_name(name: str) -> bool:
     """A pytest-style definition the runner invokes by name."""
     return name.startswith(TEST_NAME_PREFIXES) or name.endswith("_test")
+
+
+def _is_test_module(relative: str) -> bool:
+    """True for a file that is a test module rather than shipped code.
+
+    A test helper - a monkeypatch fake, a fixture, a stub server - is supplied
+    to the code under test instead of being called by it, so the call extractor
+    records no consumer for it and the definition reads as a contract nothing
+    uses. ``_is_test_name`` cannot catch those: the names are ``fake_git`` and
+    ``boom``, not ``test_*``. The file is the signal.
+    """
+    parts = relative.replace("\\", "/").split("/")
+    return any(p in TEST_DIR_NAMES for p in parts[:-1]) or (
+        Path(relative).stem in TEST_DIR_NAMES
+        or Path(relative).name.startswith("test_")
+    )
 
 
 def _is_runner_entry_point(name: str, row: dict[str, Any]) -> bool:
