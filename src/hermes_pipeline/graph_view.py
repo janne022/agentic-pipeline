@@ -1234,7 +1234,15 @@ def _file_evidence(source: bytes, relative: str) -> SourceEvidence:
         except Exception:  # pragma: no cover - a grammar that fails to load
             tree = None
         if tree is not None:
-            _walk_ast(tree.root_node, source, properties, property_reads, parameters, imported)
+            _walk_ast(
+                tree.root_node,
+                source,
+                properties,
+                property_reads,
+                parameters,
+                imported,
+                relative,
+            )
             # A bare receiver names a class only where the source says so -
             # ``def read(payload: Payload)`` or ``server = _Server(...)``.
             # Resolving here, where the file's text is in hand, is what lets
@@ -1306,6 +1314,7 @@ def _walk_ast(
     property_reads: set[tuple[str, str]],
     parameters: set[str],
     imported: set[tuple[str, str]],
+    relative: str,
 ) -> None:
     """Collect parameters, property definitions, property reads and imports.
 
@@ -1348,14 +1357,16 @@ def _walk_ast(
                 )
                 property_reads.add((text, receiver_text))
     elif node.type in {"import_from_statement", "import_statement"}:
-        _collect_imports(node, source, imported)
+        _collect_imports(node, source, imported, relative)
     for child in node.named_children:
         _walk_ast(
-            child, source, properties, property_reads, parameters, imported
+            child, source, properties, property_reads, parameters, imported, relative
         )
 
 
-def _collect_imports(node: Any, source: bytes, imported: set[tuple[str, str]]) -> None:
+def _collect_imports(
+    node: Any, source: bytes, imported: set[tuple[str, str]], relative: str
+) -> None:
     """Record ``(bound name, source module)`` for one import statement.
 
     The module is the point. ``from src.theirs import helper`` is evidence
@@ -1365,22 +1376,71 @@ def _collect_imports(node: Any, source: bytes, imported: set[tuple[str, str]]) -
     bare ``import os`` have no source module to name, so they contribute
     nothing here; the graph's own DEPENDS_ON edges already carry module
     imports, and a name from a third-party package is not a local definition.
+
+    A relative statement names its module only against the importing file's
+    own package, so ``relative`` is what makes one resolvable at all:
+    ``from .theirs import helper`` in ``pkg/user.py`` is a ``relative_import``
+    node, not the ``dotted_name`` an absolute statement produces, and its
+    leading dots carry the level. Dropping those statements reported a
+    genuinely consumed symbol as unconsumed - a false negative, the class of
+    claim this view is being fixed for.
     """
-    if node.type == "import_from_statement":
-        module_node = node.children[1] if len(node.children) > 1 else None
-        if module_node is None or module_node.type != "dotted_name":
+    if node.type != "import_from_statement":
+        return
+    module_node = node.children[1] if len(node.children) > 1 else None
+    if module_node is None:
+        return
+    if module_node.type == "relative_import":
+        module = _absolute_module(_node_text(module_node, source), relative)
+        if not module:
             return
+    elif module_node.type == "dotted_name":
         module = _node_text(module_node, source)
-        for child in node.named_children:
-            if child is module_node or child.type not in {
-                "aliased_import",
-                "dotted_name",
-                "identifier",
-            }:
-                continue
-            name = _node_text(child, source).split(" as ")[-1].strip()
-            if _is_identifier(name):
-                imported.add((name, module))
+    else:
+        return
+    for child in node.named_children:
+        if child is module_node or child.type not in {
+            "aliased_import",
+            "dotted_name",
+            "identifier",
+        }:
+            continue
+        name = _node_text(child, source).split(" as ")[-1].strip()
+        if _is_identifier(name):
+            imported.add((name, module))
+
+
+def _absolute_module(statement: str, relative: str) -> str:
+    """Resolve ``.theirs`` / ``..pkg`` against the importing file's package.
+
+    The rule was read off the import system rather than from memory: from
+    ``a/b/c/pkg/deep/``, ``.theirs`` is ``a.b.c.pkg.deep.theirs``,
+    ``..theirs`` is ``a.b.c.pkg.theirs`` and ``...theirs`` is ``a.b.c.theirs``
+    - N dots climb N-1 levels out of the importing file's *own directory*.
+    The result is a dotted path the existing ``_module_resolves`` guard can
+    check against the definition's own file, so a relative import is
+    evidence about the module it names and about nothing else.
+
+    Two shapes name a package rather than a module inside one, and
+    ``_module_resolves`` matches neither: a bare ``.`` (``from . import x``)
+    and a statement naming a package's own ``__init__``. They are a pre-existing
+    limit of that guard, not of this resolution, and a missing ``__init__`` row
+    is a finding this view already reports - so they are left rather than
+    widened here. Dots climbing past the repository root likewise name nothing
+    resolvable, and produce nothing rather than a guess.
+    """
+    dots = len(statement) - len(statement.lstrip("."))
+    # The base is the directory the importing file sits in. That is the right
+    # base for a package's ``__init__`` too - in ``pkg/__init__.py`` a leading
+    # dot names ``pkg/service.py`` and does not climb out of the package -
+    # because ``__init__`` is not a directory level but the module sitting in
+    # the last one, and the suffix is already dropped.
+    base = list(PurePosixPath(relative).with_suffix("").parts[:-1])
+    climbed = base[: len(base) - (dots - 1)]
+    if len(climbed) != len(base) - (dots - 1):
+        return ""
+    tail = statement[dots:]
+    return ".".join([*climbed, *(tail.split(".") if tail else [])])
 
 
 def _has_property_decorator(node: Any, source: bytes) -> bool:

@@ -307,6 +307,127 @@ class TestImportEvidence:
         assert rows["with_property"]["actionable"] is False
 
 
+#: One name at three directory depths, each consumed by a relative statement
+#: with the dot count Python actually resolves to it. The rule was read off the
+#: import system rather than from memory: from ``a/b/c/pkg/deep/``, ``.theirs``
+#: is ``a.b.c.pkg.deep.theirs``, ``..theirs`` is ``a.b.c.pkg.theirs`` and
+#: ``...theirs`` is ``a.b.c.theirs`` - N dots climb N-1 levels out of the
+#: importing file's own directory. At every depth a same-named module the
+#: statement does *not* name is the control: that is what keeps the module
+#: guard honest, so resolving the dots cannot hand every same-named symbol to
+#: one import.
+REL_PACKAGE = {
+    "one/__init__.py": "",
+    "one/theirs.py": "def helper() -> int:\n    return 1\n",
+    "one/sibling.py": "def helper() -> int:\n    return 2\n",
+    "one/user.py": "from .theirs import helper\n",
+    "two/__init__.py": "",
+    "two/theirs.py": "def helper() -> int:\n    return 3\n",
+    "two/deep/__init__.py": "",
+    "two/deep/user.py": "from ..theirs import helper\n",
+    "three/__init__.py": "",
+    "three/theirs.py": "def helper() -> int:\n    return 4\n",
+    "three/other.py": "def helper() -> int:\n    return 5\n",
+    "three/deep/__init__.py": "",
+    "three/deep/deeper/__init__.py": "",
+    "three/deep/deeper/user.py": "from ...theirs import helper\n",
+    # A package's own __init__: `.service` there names a module *inside* the
+    # package, not a module inside __init__.
+    "four/__init__.py": "from .service import helper\n",
+    "four/service.py": "def helper() -> int:\n    return 6\n",
+}
+
+
+class TestRelativeImportEvidence:
+    """A relative import names a module only against its own package.
+
+    ``from .theirs import helper`` is a ``relative_import`` node, not the
+    ``dotted_name`` an absolute statement produces. When the collector recorded
+    only ``dotted_name`` it returned before recording anything, and a genuinely
+    consumed symbol was reported as unconsumed with a confident
+    ``no-consumer-found`` - the same false negative this evidence class has
+    already produced twice, reintroduced by the very guard that fixed the
+    first one.
+
+    Resolving the dots is the whole of the fix, and it is scoped to the
+    importing file's own package: ``from .theirs import helper`` in
+    ``one/user.py`` reaches only ``one/theirs.py`` and nothing else.
+    """
+
+    @pytest.fixture
+    def rel_repo(self, tmp_path: Path) -> Path:
+        repo = tmp_path / "rel-repo"
+        for relative, content in REL_PACKAGE.items():
+            _write(repo / "src" / relative, content)
+        return _commit(repo)
+
+    @pytest.fixture
+    def rel_rows(self, rel_repo: Path) -> dict[tuple[str, str], dict]:
+        return _by_name_and_file(project_graph(rel_repo, build=True))
+
+    @pytest.mark.parametrize(
+        ("own", "dots"),
+        [
+            ("src/one/theirs.py", "from .theirs import helper"),
+            ("src/two/theirs.py", "from ..theirs import helper"),
+            ("src/three/theirs.py", "from ...theirs import helper"),
+        ],
+    )
+    def test_a_module_imported_relatively_is_consumed(
+        self, rel_rows: dict[tuple[str, str], dict], own: str, dots: str
+    ) -> None:
+        row = rel_rows[("helper", own)]
+
+        assert row["actionable"] is False, (
+            f"a helper consumed by ``{dots}`` in a sibling module was reported "
+            f"as unconsumed: that statement names {own}"
+        )
+        assert row["verification"] == VERIFICATION["import"]
+
+    @pytest.mark.parametrize(
+        "own",
+        [
+            "src/one/sibling.py",
+            "src/three/other.py",
+        ],
+    )
+    def test_a_same_named_definition_in_another_module_stays_a_finding(
+        self, rel_rows: dict[tuple[str, str], dict], own: str
+    ) -> None:
+        # The control the module guard exists for, at each dot depth: rounds
+        # 1-3 found this exact shape on the CALLS path, and the relative form
+        # must not hand every same-named symbol in the package to one import.
+        row = rel_rows[("helper", own)]
+
+        assert row["actionable"] is True, (
+            f"the function in {own} is imported by nobody and was cleared by a "
+            "relative import naming a different module"
+        )
+        assert row["verification"] == VERIFICATION["none"]
+
+    def test_a_relative_import_in_a_package_init_is_consumed(
+        self, rel_rows: dict[tuple[str, str], dict]
+    ) -> None:
+        row = rel_rows[("helper", "src/four/service.py")]
+
+        assert row["actionable"] is False, (
+            "``from .service import helper`` in a package's own __init__ names "
+            "four/service.py; the __init__ is the package, so the leading dot "
+            "does not climb out of it"
+        )
+        assert row["verification"] == VERIFICATION["import"]
+
+    def test_a_relative_import_does_not_cross_into_another_package(
+        self, rel_rows: dict[tuple[str, str], dict]
+    ) -> None:
+        # Each package is reached only by the dot count its own depth needs, so
+        # the statements cannot stand in for one another: the one-dot import in
+        # src/one/user.py does not reach src/three/theirs.py, which only the
+        # three-dot import in src/three/deep/user.py names.
+        assert rel_rows[("helper", "src/one/theirs.py")]["actionable"] is False
+        assert rel_rows[("helper", "src/three/other.py")]["actionable"] is True
+
+
 class TestEvidenceNeedsItsOwnOwner:
     """A same-named member of another type is not a consumer.
 
