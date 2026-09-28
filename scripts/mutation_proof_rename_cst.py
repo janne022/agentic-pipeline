@@ -19,7 +19,7 @@ TESTS = [
     "tests/test_refactor_rename.py::TestConcreteSyntaxEdit::"
     "test_a_comment_on_the_definition_line_is_not_renamed",
     "tests/test_refactor_rename.py::TestReportedOnly::"
-    "test_string_comment_and_markdown_are_listed_and_untouched",
+    "test_string_comment_and_markdown_are_listed_and_untouched",  # g0:allow:secrets t_d8a19365
 ]
 
 TARGET = "src/hermes_pipeline/refactor_rename.py"
