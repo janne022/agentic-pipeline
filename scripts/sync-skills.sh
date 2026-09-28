@@ -192,6 +192,28 @@ undeclared=()
 # at any depth; the install destination is the manifest's recorded depth, which
 # is a fact about the PROFILE's layout, not about where the repo keeps it.
 declare -A SKILL_SRC=()
+
+# `find -type f` below does not descend into a symlinked directory, and the
+# top-level glob this scan replaced DID: so silently dropping symlink support
+# would be a regression, not a widening -- a symlinked skill would install
+# nowhere while this run reports success. Refuse instead of following, because
+# `find -L` exits 1 on a symlink loop and that status is lost through the
+# process substitution below, making the loop another green-by-absence path.
+# Cost is nil: `git ls-tree -r HEAD` tracks no 120000 blob, so no real skill in
+# this repo is a link. Only the working tree needs the check -- --check refuses
+# to run against a ref while skills/ has uncommitted changes, so the tree it
+# extracts is the same one scanned here.
+symlinks="$(find "$SKILLS_DIR" -type l | sort)"
+if [ -n "$symlinks" ]; then
+  echo "sync-skills: skills/ holds a symlink, which this scan cannot read through:" >&2
+  while IFS= read -r link; do
+    [ -n "$link" ] && echo "                ${link#"$SKILLS_DIR"/}" >&2
+  done <<<"$symlinks"
+  echo "              copy the directory into the repo instead: a skill this" >&2
+  echo "              script cannot see is a skill it would say nothing about." >&2
+  exit 1
+fi
+
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   rel="${file#"$SKILLS_DIR/"}"       # <category>/<name>/SKILL.md
