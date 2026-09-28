@@ -822,13 +822,16 @@ def _service_interior(
         if node["kind"] == "symbol" and node.get("file"):
             symbols_by_file.setdefault(node["file"], []).append(node)
 
-    total = len(chosen)
-    kept = chosen[:cap]
-    shown = 0
-    entry_points: list[dict[str, Any]] = []
-    for node in kept:
-        if shown >= cap:
-            break
+    # Every candidate's own call edges and callers are derived up front, so the
+    # marker can report the population it did not ship rather than a prefix of
+    # the candidates it did. The earlier shape capped the candidates and derived
+    # each row's children only for the ones it kept, so ``total`` was the
+    # candidate count and ``shown`` a different unit from the array - the
+    # marker-agreement test could not compare the two without re-deriving the
+    # shipped rows, which is exactly the duplication that hid the defect.
+    calls_per_entry: list[list[dict[str, Any]]] = []
+    inbound_per_entry: list[list[dict[str, Any]]] = []
+    for node in chosen:
         owner_file = node.get("file")
         file_ids = (
             set(file_by_path.get(owner_file, {}).get("aliases", []))
@@ -840,17 +843,41 @@ def _service_interior(
         file_calls = [
             edge for file_id in sorted(file_ids) for edge in calls_by_src.get(file_id, [])
         ]
-        calls = [
-            _call_row(edge, by_id, by_name)
-            for edge in _calls_for_symbol(file_calls, node, symbols_by_file)
-        ]
-        inbound = [
-            edge
-            for edge in edges
-            if edge["type"] == "CALLS"
-            and (edge["dst"] == node["name"] or edge["dst"] == node["id"])
-        ]
-        shown += 1 + len(calls)
+        calls_per_entry.append(
+            _calls_for_symbol(file_calls, node, symbols_by_file)
+        )
+        inbound_per_entry.append(
+            [
+                edge
+                for edge in edges
+                if edge["type"] == "CALLS"
+                and (edge["dst"] == node["name"] or edge["dst"] == node["id"])
+            ]
+        )
+
+    total = len(chosen) + sum(
+        len(c) + len(i) for c, i in zip(calls_per_entry, inbound_per_entry)
+    )
+    shown = 0
+    entry_points: list[dict[str, Any]] = []
+    for node, own_calls, inbound in zip(
+        chosen, calls_per_entry, inbound_per_entry
+    ):
+        owner_file = node.get("file")
+        calls = [_call_row(edge, by_id, by_name) for edge in own_calls]
+        # The cap is spent on rows, not on entry points. The view ships an
+        # entry point, its call rows and its caller rows, so counting only the
+        # entry points let it overshoot the cap (57 + 350 = 407 against 400)
+        # and then report the entry-point count as the marker - a capped view
+        # reading as a type-filtered one. A row is the unit now, including
+        # ``called_by``, so the caller's rows stop being a second undeclared
+        # bound with no truncation entry of their own.
+        rows = 1 + len(calls) + len(inbound)
+        if shown + rows > cap:
+            # Skipped rather than broken: a later, smaller entry point can
+            # still spend the budget that this one did not fit in.
+            continue
+        shown += rows
         entry_points.append(
             {
                 "id": node["id"],
@@ -871,7 +898,7 @@ def _service_interior(
                         "confidence": e["confidence"],
                         "verified": e["verified"],
                     }
-                    for e in inbound[:cap]
+                    for e in inbound
                 ],
             }
         )
@@ -895,7 +922,10 @@ def _service_interior(
         "view": view,
         "shown": shown,
         "total": total,
-        "truncation": _truncation(len(entry_points), total, cap),
+        # ``shown`` counts every row the view ships - entry points, their call
+        # rows and their caller rows - so the marker and the array are the same
+        # unit and a reader can check one against the other.
+        "truncation": _truncation(shown, total, cap),
     }
 
 

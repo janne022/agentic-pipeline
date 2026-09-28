@@ -26,6 +26,21 @@ def real() -> dict:
     return project_graph(REPO, build=True)
 
 
+def interior_rows(view: dict) -> int:
+    """Every row the interior ships: entry points, call rows and caller rows.
+
+    The marker counted only entry points, so it reported ``shown: 57`` beside a
+    payload holding 407 rows against a cap of 400. ``called_by`` counts because
+    the rows are in the payload: a reader counting what they were given counts
+    them, and they were separately sliced by ``inbound[:cap]`` with no
+    truncation entry of their own.
+    """
+    entries = view["service_interior"]["entry_points"]
+    return sum(
+        1 + len(entry["calls"]) + len(entry["called_by"]) for entry in entries
+    )
+
+
 class TestCapsBoundThePayload:
     def test_contracts_array_respects_its_own_cap(self, real: dict) -> None:
         cap = real["caps"]["contracts"]
@@ -44,6 +59,7 @@ class TestCapsBoundThePayload:
             "contracts": len(real["contracts"]),
             "nodes": len(real["nodes"]),
             "edges": len(real["edges"]),
+            "service_interior": interior_rows(real),
         }
         for name, length in pairs.items():
             cap = real["caps"].get(name)
@@ -71,6 +87,24 @@ class TestCapsBoundThePayload:
                 f"{name} reports showing {info['shown']} but ships {len(rows)}"
             )
             assert info["shown"] <= info["cap"]
+
+    def test_the_interior_marker_agrees_with_the_rows_it_ships(
+        self, real: dict
+    ) -> None:
+        # The interior was the only capped array whose marker disagreed with
+        # its rows: it counted entry points while shipping entry points *and*
+        # their call rows, so 57 entry points + 350 call rows = 407 shipped
+        # against a cap of 400 was reported as "showing 57 of 1190 (gap is the
+        # type filter, not the cap)" - a cap-bound view reading as a filter.
+        info = real["truncation"]["service_interior"]
+        rows = interior_rows(real)
+        assert info["shown"] == rows, (
+            f"the interior reports showing {info['shown']} but ships {rows} "
+            f"rows ({len(real['service_interior']['entry_points'])} entry points "
+            "and their call rows)"
+        )
+        assert info["truncated"] is (info["shown"] < info["total"])
+        assert info["shown"] <= info["cap"]
 
     def test_forcing_a_cap_to_one_bounds_the_payload(self, real: dict) -> None:
         from hermes_pipeline import graph_view
