@@ -17,7 +17,12 @@ SYMBOL = "python:{service}/src/hermes_pipeline/g0.py#_pragma_reference"
 NEW = "_allow_pragma_reference"
 
 
+LAST_PAYLOAD: dict = {}
+
+
 def run(label: str, argv: list[str]) -> int:
+    """Run one command, print it verbatim, and keep its JSON payload."""
+    global LAST_PAYLOAD
     print(f"\n=== {label} ===")
     print("$ " + " ".join(argv))
     proc = subprocess.run(argv, capture_output=True, text=True)
@@ -25,6 +30,10 @@ def run(label: str, argv: list[str]) -> int:
     if proc.stderr.strip():
         sys.stderr.write(proc.stderr)
     print(f"[exit={proc.returncode}]")
+    try:
+        LAST_PAYLOAD = json.loads(proc.stdout)
+    except ValueError:
+        pass
     return proc.returncode
 
 
@@ -73,10 +82,34 @@ def main() -> int:
     ])
 
     codes["diff"] = run("git diff (only the identifier sites)", ["git", "diff"])
-    codes["verify"] = run("post-apply verification", [
-        "uv", "run", "hpipe", "refactor", "rename", "--repo", ".",
-        "--symbol", symbol, "--to", NEW, "--dry-run",
-    ])
+
+    # D4.4 is proved by the APPLY run's own verification block: re-extraction
+    # found zero old-id references and no structural delta.
+    applied = LAST_PAYLOAD
+    verification = applied.get("verification") or {}
+    print("\n=== D4.4 post-apply proof ===")
+    print(json.dumps(verification, indent=2, sort_keys=True))
+    codes["verification_block"] = 0 if (
+        verification.get("reindexed")
+        and not verification.get("left_references")
+        and not verification.get("edited_site_failures")
+        and verification.get("structural_delta") is None
+    ) else 1
+
+    # The old id must be gone from the re-extracted graph: naming it again
+    # has to refuse, not silently plan a second rename.
+    print("\n=== the old id no longer resolves ===")
+    gone = subprocess.run(
+        ["uv", "run", "hpipe", "refactor", "rename", "--repo", ".",
+         "--symbol", symbol, "--to", NEW, "--dry-run"],
+        capture_output=True, text=True,
+    )
+    gone_payload = json.loads(gone.stdout or "{}")
+    print(f"[exit={gone.returncode}] "
+          f"{[b['reason'] for b in gone_payload.get('blocks', [])]}")
+    codes["old_id_gone"] = 0 if gone.returncode == 1 and any(
+        b["reason"] == "unknown_symbol" for b in gone_payload.get("blocks", [])
+    ) else 1
 
     print("\n=== restoring the renamed file ===")
     subprocess.run(["git", "checkout", "--", "src/hermes_pipeline/g0.py"], check=False)
