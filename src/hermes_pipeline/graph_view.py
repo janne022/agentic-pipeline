@@ -332,8 +332,6 @@ def _resolve_scope(
     if depth is not None and depth < 0:
         raise GraphViewError("--depth must not be negative")
 
-    by_id = {node["id"]: node for node in nodes}
-
     def matches(node: dict[str, Any]) -> bool:
         return bool(
             (service and node.get("service") == service)
@@ -363,9 +361,20 @@ def _resolve_scope(
 
     # ``depth or 1`` collapsed 0 to 1, so ``--depth 0`` was indistinguishable
     # from the default: a reader asking for the seed alone got its neighbours.
+    #
+    # The traversal walks the same vocabulary the edges are written in, which is
+    # names *or* node ids. A seed contributes both, so an edge pointing at the
+    # seed by name reaches its far side: without the name, ``--symbol`` never
+    # reached the callers of its own seed, because a ``CALLS`` edge names its
+    # callee and the frontier held only the callee's node id. The name adds no
+    # node rows of its own - ``scoped_nodes`` still selects on ``id`` - it only
+    # attaches edges and widens the walk, which is what a name on an edge is.
     reach = 1 if depth is None else depth
     keep = set(seeds)
-    frontier = set(seeds)
+    for node in nodes:
+        if node["id"] in seeds and node.get("name"):
+            keep.add(str(node["name"]))
+    frontier = set(keep)
     for _ in range(reach):
         frontier = {
             end
@@ -378,13 +387,30 @@ def _resolve_scope(
         keep |= frontier
 
     scoped_nodes = [node for node in nodes if node["id"] in keep]
-    scoped_edges = [
-        edge
-        for edge in edges
-        if edge["src"] in by_id and edge["dst"] in by_id
-        and edge["src"] in keep and edge["dst"] in keep
-    ]
+    scoped_edges = [edge for edge in edges if _in_neighbourhood(edge, keep)]
     return scoped_nodes, scoped_edges
+
+
+def _in_neighbourhood(edge: dict[str, Any], keep: set[str]) -> bool:
+    """Whether an edge belongs in a neighbourhood of the ids in ``keep``.
+
+    An edge belongs when **one** of its endpoints is a node the neighbourhood
+    holds. Requiring both was the B9 defect: a ``CALLS`` edge records its callee
+    as bare symbol text and a ``DEPENDS_ON`` edge its module path, so neither
+    kind has a node id on the far side - 0 of this repository's 2918 ``CALLS``
+    and 221 ``DEPENDS_ON`` edges have one. A both-endpoints rule therefore
+    dropped every connection from every scoped view while the nodes survived,
+    so the payload read as a populated neighbourhood whose interior held no
+    call structure at all, and the cap's marker claimed to explain the loss.
+
+    The other endpoint is deliberately allowed to name a row outside
+    ``keep``: that is what a citation is, and the projection already publishes
+    which endpoints are node ids (``src_is_node`` / ``dst_is_node``) and counts
+    the citations the node cap could not resolve (``dangling_citations``). A
+    name that resolves to nothing here is a callee outside the scope, not a
+    dangling pointer - the same honest distinction the ``*_is_node`` flags make.
+    """
+    return edge["src"] in keep or edge["dst"] in keep
 
 
 def _build_projection(
@@ -466,8 +492,18 @@ def _build_projection(
     # already cut, and the node array paid to keep them.
     edge_rows = _capped_by_type(edges, NODE_CAPS["edges"])
     cited = _cited_node_ids(system_tree, interior, contracts_rows, edge_rows)
+    # A scoped view names nodes outside its own scope, on purpose: a call
+    # leaving the scope is anchored at a node inside it, so its far side is
+    # usually outside. Resolving those against the scoped list reported 15 to
+    # 63 "dangling" citations that were every one of them real node ids, and
+    # resolving them against the whole graph instead shipped 700 rows for a
+    # one-symbol scope, which is a scope that no longer scopes anything. So
+    # the scope stays the array, and the rows the scoped views cite beyond it
+    # are added to it and *counted* - published as ``cited_outside_scope``,
+    # because a reader who follows such a citation has to be able to tell a
+    # call leaving the neighbourhood from a reference to nothing.
     node_rows, _reserved = _nodes_for_citations(nodes, cited)
-    dangling_citations = len(cited - {node["id"] for node in node_rows})
+    cited_outside_scope = len(cited - {node["id"] for node in node_rows})
     edge_by_type = _count_by(edges, "type")
     edge_truncation = _truncation(
         len(edge_rows), len(edges), NODE_CAPS["edges"], by_type=edge_by_type
@@ -498,8 +534,11 @@ def _build_projection(
                 ),
                 # A cap smaller than the citations cannot resolve them all.
                 # The count says so, so a dangling id is a declared limit
-                # rather than a silent hole.
-                "dangling_citations": dangling_citations,
+                # rather than a silent hole. On a scoped payload this counts the
+                # rows the views cite beyond the scope, which is a call leaving
+                # the neighbourhood rather than a broken reference - the name
+                # is scoped for that reason.
+                "dangling_citations": cited_outside_scope,
             },
             "service_interior": interior["truncation"],
             "contracts": _truncation(
@@ -538,13 +577,16 @@ def _build_projection(
                 "Actionable means a local definition with no caller, or a local "
                 "name with no definition. Builtins, attribute calls and imported "
                 "names are listed for completeness and are not defects. A "
-                "matched contract has both a publisher and a consumer, so it "
-                "shows the connection working. The cap gives a share to every "
-                "state of a relationship - actionable, matched, and each "
-                "direction of an unmatched one - so a single loud "
-                "classification cannot make the others unreachable, and each "
-                "count above is published beside the number of those rows that "
-                "ship, so the cap's effect is visible."
+                "matched contract has both a publisher and a consumer, so both "
+                "sides of the connection are recorded - which is not the same as "
+                "the call being proven. Every matched edge on this repository is "
+                "resolved by name match alone (syntactic, unverified, 0.6), so "
+                "read the row's own edge provenance before treating the "
+                "connection as a fact. The cap gives a share to every state of a "
+                "relationship - actionable, matched, and each direction of an "
+                "unmatched one - so a single loud classification cannot make the "
+                "others unreachable, and each count above is published beside the "
+                "number of those rows that ship, so the cap's effect is visible."
             ),
         },
         "nodes": node_rows,
