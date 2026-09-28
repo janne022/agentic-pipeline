@@ -582,6 +582,28 @@ class TestBoundedDisplay:
         assert text.count("sum_bits") == 26
 
 
+class TestConsoleScript:
+    """The real entry point must reach the rename.
+
+    ``hpipe`` is a console script that calls ``main()`` with NO argv, so a
+    dispatch that only inspects a passed-in list is dead in production. The
+    unit tests all pass an explicit argv and cannot see this.
+    """
+
+    def test_console_script_reaches_the_rename(self, tmp_path: Path) -> None:
+        repo, _ = _simple_repo(tmp_path)
+        proc = subprocess.run(
+            ["uv", "run", "hpipe", "refactor", "rename", "--repo", str(repo),
+             "--symbol", SIMPLE_SYMBOL, "--to", "sum_bits"],
+            cwd=Path(__file__).resolve().parent.parent,
+            capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout)
+        assert payload["exit"] == "dry-run"
+        assert payload["edits"]
+
+
 # ---------------------------------------------------------------------------
 # the graph fixture resolves the way the rename expects
 # ---------------------------------------------------------------------------
