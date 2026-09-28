@@ -425,7 +425,10 @@ def _build_projection(
     # only name rows that actually ship. Derived the other way round, the rim
     # advertised contracts the payload had cut - a summary pointing at a row
     # the reader cannot find.
-    contracts["rows"] = _capped(contracts["rows"], NODE_CAPS["contracts"])
+    contract_population = contracts["rows"]
+    contracts["rows"] = contracts_rows = _capped_by_class(
+        contract_population, NODE_CAPS["contracts"]
+    )
 
     interior = _service_interior(
         snapshot, nodes, edges, contracts, cap=NODE_CAPS["service_interior"]
@@ -436,8 +439,15 @@ def _build_projection(
     # that is not in the artifact. So the tree never cites more rows than the
     # node cap, and the node array is filled from the views' citations first
     # rather than from a prefix of an id-sorted list.
+    # The boundary marks come from the whole contract population, not the
+    # capped slice: a cross-file call the cap happened to cut is still a
+    # boundary, and the tree marking a file as self-contained because its
+    # crossing row did not fit would be the same falsehood as a missing
+    # finding. The set is a claim about the repository, not about the payload.
     system_tree = _system_tree(
-        nodes, cap=min(NODE_CAPS["system_tree"], NODE_CAPS["nodes"])
+        nodes,
+        cap=min(NODE_CAPS["system_tree"], NODE_CAPS["nodes"]),
+        boundary=_boundary_ids(nodes, contract_population),
     )
 
     # Every capped array is cut to its cap, and the truncation entry reports the
@@ -513,17 +523,29 @@ def _build_projection(
             "shown": len(contracts_rows),
             # Counted over the full population, not the shipped rows: an
             # actionable contract past the cap is still actionable, and a
-            # summary that hid it would under-report the findings.
+            # summary that hid it would under-report the findings. Each count
+            # is published beside the number of those rows that ship, because
+            # a summary of the population alone cannot tell a reader that the
+            # array they are looking at holds none of them.
             "actionable": contracts["actionable"],
             "actionable_shown": sum(
                 1 for r in contracts_rows if r["actionable"]
             ),
+            "matched": contracts["matched"],
+            "matched_shown": sum(1 for r in contracts_rows if r["matched"]),
             "by_classification": contracts["by_classification"],
             "classifications": CLASSIFICATIONS,
             "reading": (
                 "Actionable means a local definition with no caller, or a local "
                 "name with no definition. Builtins, attribute calls and imported "
-                "names are listed for completeness and are not defects."
+                "names are listed for completeness and are not defects. A "
+                "matched contract has both a publisher and a consumer, so it "
+                "shows the connection working. The cap gives a share to every "
+                "state of a relationship - actionable, matched, and each "
+                "direction of an unmatched one - so a single loud "
+                "classification cannot make the others unreachable, and each "
+                "count above is published beside the number of those rows that "
+                "ship, so the cap's effect is visible."
             ),
         },
         "nodes": node_rows,
@@ -581,7 +603,11 @@ def _enrich_nodes(snapshot: Snapshot) -> tuple[list[dict[str, Any]], dict[str, l
         node["doc"] = props.get("doc")
         node["span"] = node.get("span")
         node["name"] = node.get("name") or node["id"]
-        node["boundary"] = False
+        # No ``boundary`` here. Enrichment ran before any contract was
+        # classified, so it could only stamp False - and a flag that is False
+        # on every row is a constant presented as a property. The real answer
+        # comes from ``_boundary_ids`` once the contract view has classified
+        # every row, and only the tree publishes it.
         node["kind"] = _node_kind(node)
         key = _canonical_key(node)
         aliases.setdefault(key, set()).add(node["id"])
@@ -654,8 +680,20 @@ def _is_verified(resolved: str, confidence: float) -> bool:
 # --------------------------------------------------------------------------
 
 
-def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
-    """service -> module -> file -> symbol, bounded by ``cap`` with a marker."""
+def _system_tree(
+    nodes: list[dict[str, Any]],
+    *,
+    cap: int,
+    boundary: set[str] | None = None,
+) -> dict[str, Any]:
+    """service -> module -> file -> symbol, bounded by ``cap`` with a marker.
+
+    ``boundary`` is the set of node ids whose contract crosses a file: the
+    contract view already worked that out, so the tree reads the answer rather
+    than re-deriving it. It was derived here before and was ``False`` on every
+    row - 476 of 476 - which made a flag the card asks each node to carry a
+    constant wearing a property's name.
+    """
     by_file: dict[str, list[dict[str, Any]]] = {}
     for node in nodes:
         if node["kind"] != "symbol":
@@ -716,12 +754,12 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
                 by_file.get(file_node["file"], []), key=lambda n: n["id"]
             )
             take = min(len(symbols), budget - 1 - new_module)
-            children = [_tree_symbol(s) for s in symbols[:take]]
+            children = [_tree_symbol(s, boundary) for s in symbols[:take]]
             # Every row the tree ships is charged, so the marker counts exactly
             # what a reader counting rows finds.
             budget -= 1 + new_module + take
             shown += 1 + new_module + take
-            _tree_file_row(module_children, file_node, children)
+            _tree_file_row(module_children, file_node, children, boundary)
 
     tree = {
         "kind": "service",
@@ -750,10 +788,41 @@ def _system_tree(nodes: list[dict[str, Any]], *, cap: int) -> dict[str, Any]:
     }
 
 
+def _boundary_ids(
+    nodes: list[dict[str, Any]], contract_rows: list[dict[str, Any]]
+) -> set[str]:
+    """Node ids whose contract is used from outside their own file.
+
+    The card asks each tree node to say whether it is a contract boundary, and
+    the flag used to answer ``False`` on every row - set once during
+    enrichment, copied onto every file and symbol, and therefore a constant
+    wearing a property's name. A constant is not a weak answer, it is a
+    misleading one: 476 rows agreed, so a reader could reasonably have read it
+    as a classification rather than a placeholder.
+
+    A boundary is where one file's call reaches into another, so the question
+    is answered from the contract rows rather than re-derived from the edges:
+    both sides of the comparison are resolved through the node array, because
+    a consumer is a node id and the tree row's ``file`` is a relative path.
+    Comparing the two directly compares a name to a path and silently finds
+    every consumer "inside" the file.
+    """
+    file_of = {node["id"]: node.get("file") for node in nodes}
+    crossed: set[str] = set()
+    for row in contract_rows:
+        own = file_of.get(row["id"])
+        if own is None:
+            continue
+        if any(file_of.get(c) not in (None, own) for c in row["consumers"]):
+            crossed.add(row["id"])
+    return crossed
+
+
 def _tree_file_row(
     module_children: list[dict[str, Any]],
     file_node: dict[str, Any],
     children: list[dict[str, Any]],
+    boundary: set[str] | None = None,
 ) -> None:
     """Append one file row under its module, creating the module on first use."""
     module = _module_of(file_node["file"])
@@ -772,6 +841,7 @@ def _tree_file_row(
         }
         module_children.append(entry)
     entry["file_count"] += 1
+    marks = boundary or set()
     entry["children"].append(
         {
             "kind": "file",
@@ -780,7 +850,10 @@ def _tree_file_row(
             "path": file_node["file"],
             "lang": file_node["lang"],
             "doc": file_node.get("doc"),
-            "boundary": file_node.get("boundary", False),
+            # A file is a boundary when one of its own symbols is called from
+            # somewhere else: the file's contract is used outside itself.
+            "boundary": file_node["id"] in marks
+            or any(child["id"] in marks for child in children),
             "children": children,
         }
     )
@@ -791,7 +864,9 @@ def _module_of(relative: str) -> str:
     return "." if parent in {"", ".", "/"} else parent
 
 
-def _tree_symbol(node: dict[str, Any]) -> dict[str, Any]:
+def _tree_symbol(
+    node: dict[str, Any], boundary: set[str] | None = None
+) -> dict[str, Any]:
     return {
         "kind": "symbol",
         "id": node["id"],
@@ -799,7 +874,11 @@ def _tree_symbol(node: dict[str, Any]) -> dict[str, Any]:
         "type": node["type"],
         "span": node["span"],
         "file": node.get("file"),
-        "boundary": node.get("boundary", False),
+        # True only for a symbol something outside its own file calls. See
+        # ``_system_tree``: the flag used to be copied from a node field that
+        # enrichment set to False on every row, so it was constant across the
+        # whole tree and distinguished nothing.
+        "boundary": node["id"] in (boundary or set()),
         "children": [],
     }
 
@@ -1174,18 +1253,15 @@ def _contracts(
         row["classification_reading"] = (  # g0:allow:secrets t_7a617981 — vocabulary key
             CLASSIFICATIONS[row["classification"]]
         )
-    # Actionable rows first, then unmatched, so the findings a reader can act on
-    # are not buried under hundreds of builtins.
-    rows.sort(
-        key=lambda r: (not r["actionable"], r["matched"], r["classification"], r["name"])
-    )
-    # Actionable first, so a cap keeps the findings rather than an arbitrary
-    # prefix of noise. The counts are published over the whole population, so a
-    # reader can tell how many findings the cap hid.
+    # Actionable first, then unmatched, so the findings a reader can act on
+    # are not buried under hundreds of builtins. The key is shared with the
+    # cap below, which re-sorts its slice with the same one.
+    rows.sort(key=_contract_precedence)
     return {
         "rows": rows,
         "total": len(rows),
         "actionable": sum(1 for row in rows if row["actionable"]),
+        "matched": sum(1 for row in rows if row["matched"]),
         "by_classification": _count_by(rows, "classification"),
     }
 
@@ -1578,8 +1654,117 @@ def _count_by(rows: list[dict[str, Any]], key: str) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
-def _capped(rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
-    return rows[:cap]
+def _capped_by_class(
+    rows: list[dict[str, Any]], cap: int
+) -> list[dict[str, Any]]:
+    """Cap contract rows so no state of a contract can be made unreachable.
+
+    A prefix cut of the sorted population is 100% findings, because the sort
+    puts them first. On a real repository the findings are overwhelmingly
+    ``attribute-call`` rows - the payload's own vocabulary calls that "a
+    property access rather than an unresolved contract" - so the cap of 250
+    shipped 247 of them and **no matched contract at all**, and the summary
+    published no count that would say so. The card's item for this view is
+    "lists publisher, consumer and the connecting edge", which a cap-sorted
+    prefix makes unreachable at every binding cap.
+
+    A per-classification share alone is not enough, and measuring it said so:
+    a matched contract is usually a ``local-contract`` too, and within that
+    class it sorts after the unmatched ones, so a share of the class can be
+    spent entirely on rows the reader came to the view to *not* read. The unit
+    that guarantees the card's item is the **state of the relationship** -
+    actionable, matched, unmatched-in-each-direction - so the rows are grouped
+    by that and each state gets an equal share of the cap.
+
+    When there are more states than the cap has rows, the share cannot be
+    divided, so one row of each state is taken in ``_STATE_PRIORITY`` order and
+    that order is the whole guarantee. The states that lead it are the ones a
+    reader cannot recompute from another view, which is what makes spending the
+    last row on them rather than on a second sample of noise the better trade.
+    """
+    if len(rows) <= cap:
+        return list(rows)
+    by_group: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_group.setdefault(_contract_state(row), []).append(row)
+    if len(by_group) > cap:
+        order = sorted(by_group, key=_state_order)
+        return sorted(
+            (row for name in order[:cap] for row in by_group[name][:1]),
+            key=_contract_precedence,
+        )
+    # An equal share per state, and the remainder to whichever state has the
+    # most rows left. There is no priority order here on purpose: the share is
+    # the same for every state, so sorting the loop cannot change what ships,
+    # and the leftover pass is already by size. An earlier version sorted this
+    # by state priority; a mutation check showed the sort was unobservable, so
+    # it was deleted rather than given a test that asserts nothing.
+    share = max(1, cap // len(by_group))
+    taken: list[dict[str, Any]] = []
+    leftovers: dict[str, list[dict[str, Any]]] = {}
+    for name in by_group:
+        taken.extend(by_group[name][:share])
+        leftovers[name] = by_group[name][share:]
+    for name in sorted(leftovers, key=lambda n: (-len(leftovers[n]), n)):
+        spare = cap - len(taken)
+        if spare <= 0:
+            break
+        taken.extend(leftovers[name][:spare])
+    return sorted(taken, key=_contract_precedence)
+
+
+def _contract_state(row: dict[str, Any]) -> str:
+    """The state of the relationship a contract row states.
+
+    The classification answers "what kind of thing is this name"; this answers
+    "what does this row tell a reader about the code", which is the axis the
+    cap has to keep reachable. The three states are the card's own items: a
+    working contract, and each direction of an unmatched one.
+    """
+    if row.get("actionable"):
+        return "actionable"
+    if row.get("matched"):
+        return "matched"
+    return str(row.get("unmatched_reason") or "unmatched")
+
+
+def _contract_precedence(row: dict[str, Any]) -> tuple[Any, ...]:
+    """Findings first, then unmatched, then the connections that work.
+
+    One definition, used both to sort the population and to re-sort the capped
+    slice, so the order a reader sees cannot drift from the order the cap
+    reasoned about.
+    """
+    return (
+        not row["actionable"],
+        row["matched"],
+        row["classification"],
+        row["name"],
+    )
+
+
+#: The states that must survive a binding cap, in the order they do when there
+#: are more states than the cap has rows: a working contract first, then a
+#: finding in each direction. The card leads with "lists publisher, consumer
+#: and the connecting edge" and adds the two unmatched directions beside it, so
+#: when rows have to be dropped, the last thing to go is the connection that
+#: works. Each state is one a reader cannot recompute from another view.
+_STATE_PRIORITY: dict[str, int] = {
+    "actionable": 0,
+    "matched": 1,
+    UNMATCHED_PUBLISHED: 2,
+    UNMATCHED_CONSUMED: 3,
+}
+
+
+def _state_order(name: str) -> tuple[int, int, str]:
+    """Required states first, in the order above; anything else after, by name.
+
+    A state the cap has never heard of still competes on equal terms with the
+    rest rather than being dropped, so a new classification cannot be made
+    unreachable by a bigger existing one.
+    """
+    return (_STATE_PRIORITY.get(name, len(_STATE_PRIORITY)), 0, name)
 
 
 def _capped_by_type(
