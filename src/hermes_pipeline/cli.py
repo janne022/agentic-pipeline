@@ -12,6 +12,11 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The console script calls main() with no argv; read the real command
+    # line before anything else looks at it.
+    if argv is None:
+        argv = sys.argv[1:]
+
     # `refactor` owns its own flag surface end to end, so its arguments never
     # pass through the top-level parser's option table.
     if argv and argv[0] == "refactor":
