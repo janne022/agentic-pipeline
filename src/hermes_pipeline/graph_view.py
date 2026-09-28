@@ -168,7 +168,7 @@ IMPLICIT_RECEIVERS = frozenset({"cls", "super", "self", "__class__"})
 #: builtins and attribute calls has told the reader nothing.
 CLASSIFICATIONS: dict[str, str] = {
     "local-contract": (
-        "A symbol defined in this repository with a known caller. Matched."
+        "A symbol defined in this repository."
     ),
     "local-unresolved": (
         "A bare name called in this repository that resolves to no definition "
@@ -190,8 +190,7 @@ CLASSIFICATIONS: dict[str, str] = {
     ),
     "runner-invoked": (
         "A definition the test runner or the interpreter calls by name, such as "
-        "a test method, a main entry point, or an override. Having no in-repo "
-        "caller is expected."
+        "a test method, a main entry point, or an override."
     ),
 }
 
@@ -1251,7 +1250,7 @@ def _contracts(
             and _is_unmentioned(row["name"], mentions)
         ) or (row["classification"] == "local-unresolved")
         row["classification_reading"] = (  # g0:allow:secrets t_7a617981 — vocabulary key
-            CLASSIFICATIONS[row["classification"]]
+            _row_reading(row)
         )
     # Actionable first, then unmatched, so the findings a reader can act on
     # are not buried under hundreds of builtins. The key is shared with the
@@ -1608,6 +1607,61 @@ def _unmatched_reason(
     if consumers and not publishers:
         return UNMATCHED_CONSUMED
     return None
+
+
+#: What a row's own state means, appended to its classification. The class
+#: sentence cannot carry this: ``_classify`` decides on ``in_graph`` alone and
+#: never looks at consumers, so 65 of 575 ``local-contract`` rows on this
+#: repository read "with a known caller. Matched." while their own ``matched``
+#: field is false - and because the cap sorts findings first, the whole
+#: actionable set is rows 0, 1 and 2 of the shipped array, each denying its own
+#: finding. The class says what kind of thing the name is; this says what
+#: happened to it.
+_ROW_STATES: dict[str, str] = {
+    "actionable": (
+        "This one is a finding: something a reader can act on, and it is the "
+        "reason it is listed. Read this row's publishers and consumers before "
+        "acting - the match is name-based, not a resolved call."
+    ),
+    "matched": (
+        "This one is matched: it has both a publisher and a consumer, and the "
+        "connecting edge is on this row. Both sides are present in the graph; "
+        "the edge's own provenance says how far the call was proven."
+    ),
+    UNMATCHED_PUBLISHED: (
+        "This one is published and nothing consumes it - a definition with no "
+        "caller outside its own file. For a runner-invoked definition that is "
+        "the normal case, not a finding; anywhere else it is worth reading."
+    ),
+    UNMATCHED_CONSUMED: (
+        "This one is called and nothing here publishes it - the definition is "
+        "outside the indexed source, or it does not exist."
+    ),
+    "unmatched": (
+        "This one has neither side recorded, so nothing can be said about it "
+        "from the graph alone."
+    ),
+}
+
+
+def _row_reading(row: dict[str, Any]) -> str:
+    """The row's own sentence: its class, then what happened to it.
+
+    A reader who lands on a finding must not be told by the same field that the
+    finding is a working contract, so the state clause is derived from the row
+    rather than copied from the class.
+
+    ``actionable`` is a flag laid over one of the two unmatched directions, not
+    a direction of its own, so an actionable row carries both clauses: the
+    finding, and which side is missing. That is the fact a reader acts on, and
+    dropping it is what made the gloss contradict the row.
+    """
+    state = _contract_state(row)
+    parts = [CLASSIFICATIONS[row["classification"]], _ROW_STATES[state]]
+    reason = row.get("unmatched_reason")
+    if state == "actionable" and reason in _ROW_STATES:
+        parts.append(_ROW_STATES[reason])
+    return " ".join(parts)
 
 
 # --------------------------------------------------------------------------
