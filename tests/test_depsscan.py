@@ -466,6 +466,81 @@ class TestRefusedUnknown:
         assert saved_npm["chosen"]["popularity"]["value"] == 128881068
         assert saved_npm["chosen"]["popularity"]["state"] == "popular"
 
+    def test_http_404_clears_an_already_measured_record(self, tmp_path, capsys):
+        """B2: a 404 is a registry ANSWER, not a transport failure.
+
+        A package that was unpublished, yanked, renamed away or typo'd must
+        clear its popularity claim. Keeping the stale reading would render a
+        refuted measurement as current evidence forever.
+        """
+        import urllib.error
+
+        write_manifest(tmp_path)
+        write_record(tmp_path, "httpx", make_record())  # already popular
+        assert main(["deps", "scan", "--repo", str(tmp_path)]) == 0
+
+        def respond(request, timeout=None):
+            if "api.osv.dev" in request.full_url:
+                return FakeResponse({})
+            raise urllib.error.HTTPError(
+                request.full_url, 404, "Not Found", None, None
+            )
+
+        assert self._run_refresh(tmp_path, respond) == 0
+        saved = json.loads(
+            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+        )
+        pop = saved["chosen"]["popularity"]
+        assert pop["state"] == "unverified", (
+            "a registry that answered 'no such package' must clear the "
+            "refuted popularity claim, not preserve it forever"
+        )
+        assert pop["value"] is None
+        assert pop["measured_at"] == date.today().isoformat()
+        assert "last_attempt_at" not in pop
+        assert "HTTP 404" in capsys.readouterr().out
+
+    def test_shields_not_found_body_clears_an_already_measured_record(self, tmp_path):
+        """The shields not-found body is the same answer by another route."""
+        write_manifest(tmp_path)
+        write_record(tmp_path, "httpx", make_record())  # already popular
+
+        def respond(request, timeout=None):
+            if "api.osv.dev" in request.full_url:
+                return FakeResponse({})
+            return FakeResponse({"value": "package not found"})
+
+        self._run_refresh(tmp_path, respond)
+        saved = json.loads(
+            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+        )
+        pop = saved["chosen"]["popularity"]
+        assert pop["state"] == "unverified"
+        assert pop["value"] is None
+
+    def test_a_transport_failure_still_preserves_measured_evidence(self, tmp_path):
+        """The other half, and the fix B1 was: a source that FAILED learned
+        nothing, so the committed measurement survives."""
+        write_manifest(tmp_path)
+        write_record(tmp_path, "httpx", make_record())  # already popular
+
+        def respond(request, timeout=None):
+            if "api.osv.dev" in request.full_url:
+                return FakeResponse({})
+            raise TimeoutError("shields timed out")
+
+        self._run_refresh(tmp_path, respond)
+        saved = json.loads(
+            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+        )
+        pop = saved["chosen"]["popularity"]
+        assert pop["value"] == "150K/month", (
+            "a timeout is not an answer — the measured value must survive"
+        )
+        assert pop["state"] == "popular"
+        assert pop["last_attempt_at"] == date.today().isoformat()
+        assert pop["measured_at"] == TODAY_ISO
+
     def test_osv_query_body_names_ecosystem_name_version(self, tmp_path):
         write_manifest(tmp_path)
         write_record(tmp_path, "httpx", make_record())

@@ -21,9 +21,11 @@ known value, the last known advisory matches, and the original `measured_at`,
 and records a `last_attempt_at` instead. A registry that is down must not turn
 a record with a real advisory into a clean one, nor defeat the staleness
 check. Only a source that actually ANSWERED may replace evidence — including
-answering "no advisories", which is how a resolved fix gets recorded. A record
-that has never been measured still records `unverified`, so a query failure
-never becomes a finding.
+answering "no advisories", which is how a resolved fix gets recorded, and
+answering "no such package", which is how an unpublished or typo'd package
+clears a popularity claim it can no longer support. A record that has never
+been measured still records `unverified`, so a query failure never becomes a
+finding.
 
 Advisory, never a gate, in this cycle (D-E7): findings are emitted in
 `GATE:deps:<rule>:...` format into this command's report and into
@@ -333,10 +335,19 @@ def check_record(obj, stem: str, thresholds: dict[str, int], max_age_days: int,
 # --- refresh: the only network path (D-E2, D-E4, D-E8) ------------------------
 
 class _FetchFailure:
-    """A fetch that did not yield a usable payload; carries the reason."""
+    """A fetch that did not yield a usable payload; carries the reason.
 
-    def __init__(self, note: str):
+    `answered` is the load-bearing bit: it says the REGISTRY REPLIED and
+    "there is no such package", which is a different fact from the registry
+    being down. A 404 or a shields "package not found" body refutes a
+    popularity claim; a timeout, 5xx or malformed body learns nothing and
+    must not overwrite committed evidence (B1). A refuted measurement kept
+    forever is the same class of defect as an invented clean bill of health.
+    """
+
+    def __init__(self, note: str, answered: bool = False):
         self.note = note
+        self.answered = answered
 
 
 def _note_for(payload) -> str:
@@ -364,7 +375,10 @@ def _fetch_json_with_status(url: str, data: bytes | None = None):
         except urllib.error.HTTPError as exc:
             last_error = f"HTTP {exc.code} {exc.reason}"
             if exc.code == 404:
-                return _FetchFailure(last_error), str(exc.code)
+                # HTTP 404 IS AN ANSWER ("no such package"), not a transport
+                # failure. It must be able to refute a committed popularity
+                # claim; only a source that FAILED learns nothing.
+                return _FetchFailure(last_error, answered=True), str(exc.code)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             last_error = str(exc) or exc.__class__.__name__
         if attempt < MAX_ATTEMPTS - 1:
@@ -405,8 +419,10 @@ def _query_popularity(ecosystem: str, name: str):
     if ecosystem in ("pypi", "nuget") and isinstance(payload, dict) \
             and isinstance(payload.get("value"), str):
         if SHIELDS_NOT_FOUND_RE.search(payload.get("value", "")):
+            # shields answers "no such package" with HTTP 200 and a body, so
+            # this answer is only visible here — same fact as a 404.
             return _FetchFailure(
-                f"registry says: {payload.get('value')!r}"
+                f"registry says: {payload.get('value')!r}", answered=True
             ), status
         return payload, status
     host = "api.npmjs.org" if ecosystem == "npm" else "img.shields.io"
@@ -480,7 +496,7 @@ def refresh_record(obj: dict, thresholds: dict[str, int], today_iso: str,
     statuses.append(f"{source} {name} -> HTTP {status}")
 
     def _mark_unverified(reason: str) -> None:
-        # A query that FAILED is not a measurement. Keep whatever was last
+        # A source that FAILED is not a measurement. Keep whatever was last
         # actually measured and record only that the re-query failed. Writing
         # an unmeasured result over real evidence invents a clean bill of
         # health from a connection error — and stamping measured_at=today
@@ -508,17 +524,26 @@ def refresh_record(obj: dict, thresholds: dict[str, int], today_iso: str,
 
     def _mark_not_found() -> None:
         # "package not found" IS a registry answer, not a transport failure:
-        # the record learned something and may say so.
+        # the record learned something and may say so. It CLEARS a committed
+        # reading — a withdrawn measurement must not be kept as evidence.
         pop["state"] = "unverified"
         pop["source"] = source
         pop["value"] = None
         pop["threshold"] = f"{thresholds.get(ecosystem)}/{_period(ecosystem)}"
         pop["measured_at"] = today_iso
+        pop.pop("last_attempt_at", None)
         notes.append(f"deps: {name}: registry says not found — recorded "
                      "unverified, refusing to guess")
 
     if isinstance(payload, _FetchFailure) or payload is None:
-        _mark_unverified(f"registry query failed ({_note_for(payload)})")
+        if isinstance(payload, _FetchFailure) and payload.answered:
+            # The registry REPLIED that there is no such package. That refutes
+            # a committed reading, so it clears it — a record for a package
+            # that was unpublished, yanked, renamed or typo'd must not report
+            # `popular` forever on the strength of a withdrawn number.
+            _mark_not_found()
+        else:
+            _mark_unverified(f"registry query failed ({_note_for(payload)})")
     else:
         value, not_found = _extract_value(ecosystem, payload)
         if not_found:
