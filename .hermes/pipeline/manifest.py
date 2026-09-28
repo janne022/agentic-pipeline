@@ -178,7 +178,6 @@ def load_validate(path: Path) -> Manifest:
     # Unknown subkeys are ignored (open like the top level); the values that
     # WOULD be silently misread are validated here.
     deps = raw.get("deps") or {}
-    deps_errors_before = len(errors)
     if not isinstance(deps, dict):
         _err(errors, "deps: must be a mapping")
         deps = {}

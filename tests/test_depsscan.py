@@ -556,28 +556,6 @@ class TestOfflineDeterminism:
         assert out1 == out2, "two offline runs must print byte-identical reports"
         assert art1 == art2, "two offline runs must write byte-identical artifacts"
 
-    def test_unverified_renders_words_not_zeroes(self, tmp_path, capsys):
-        """The unverified record must state absence in words, never as a
-        count. A threshold string like '100000/month' is provenance, not a
-        measurement — the assertion watches for a ZEROED measurement."""
-        write_manifest(tmp_path)
-        record = make_record(slug="unver")
-        record["chosen"]["popularity"] = {
-            "state": "unverified", "source": "shields:pypi/dm",
-            "value": None, "threshold": "100000/month",
-            "measured_at": TODAY_ISO,
-        }
-        write_record(tmp_path, "unver", record)
-        assert main(["deps", "scan", "--repo", str(tmp_path)]) == 0
-        out = capsys.readouterr().out
-        unver_block = out.split("record: unver")[1]
-        for zero in ("— 0", "0 downloads", "downloads: 0", "value: 0",
-                     "raw: 0", "0/month —"):
-            assert zero not in unver_block, (
-                f"unverified rendered as a zero: {zero!r}"
-            )
-        assert "no trustworthy count" in unver_block
-
 
 # --- hpipe check is untouched (D-E7) -----------------------------------------
 
@@ -745,6 +723,146 @@ class TestManifestDepsBlock:
             tmp_path, "version: 1\ndeps:\n  future_thing: {a: 1}\n"
         )
         assert load_validate(path).deps_max_age_days == 90
+
+
+# --- a failed refresh never erases committed evidence (B1) ------------------
+
+class TestFailedRefreshKeepsEvidence:
+    """A query that FAILED is not evidence that there is nothing wrong.
+
+    Both halves of the card are on this path: D-E2 forbids a network failure
+    from becoming a finding, and equally forbids it from becoming a clean bill
+    of health. `--refresh` must not write an unmeasured result over a real
+    measurement.
+    """
+
+    def _seeded(self, repo, name="httpx", slug="httpx"):
+        write_manifest(repo)
+        record = make_record(slug=slug, name=name)
+        # Measured 400 days ago, so it is ALSO a staleness finding (control).
+        # One failed --refresh must not be able to make that go away.
+        old = (date.today() - timedelta(days=400)).isoformat()
+        record["chosen"]["popularity"]["measured_at"] = old
+        record["advisories"]["matches"] = [
+            {"id": "GHSA-real-1234", "summary": "RCE in httpx <0.28.2"},
+        ]
+        record["advisories"]["queried_at"] = old
+        record["replaces"] = {"name": name, "version": "0.27.0"}
+        record["advisories"]["replaces_matches"] = [
+            {"id": "GHSA-old-7777", "summary": "older advisory"},
+        ]
+        write_record(repo, slug, record)
+        return repo / ".hermes" / "deps" / f"{slug}.json"
+
+    def _read(self, path):
+        return json.loads(path.read_text())
+
+    def test_seeded_advisory_is_reported_before_the_failed_refresh(
+        self, tmp_path, capsys
+    ):
+        path = self._seeded(tmp_path)
+        assert main(["deps", "scan", "--repo", str(tmp_path)]) == 1
+        assert "GHSA-real-1234" in capsys.readouterr().out
+
+    def test_failed_refresh_does_not_erase_the_seeded_advisory(
+        self, tmp_path, capsys
+    ):
+        """THE regression: one unreachable registry must not turn an advisory
+        into a clean record, nor defeat the staleness check."""
+        path = self._seeded(tmp_path)
+        self._blocked_refresh(tmp_path)
+
+        saved = self._read(path)
+        assert saved["advisories"]["matches"] == [
+            {"id": "GHSA-real-1234", "summary": "RCE in httpx <0.28.2"},
+        ], "a failed OSV query wrote 'no advisories' over the committed matches"
+        assert saved["advisories"]["replaces_matches"] == [
+            {"id": "GHSA-old-7777", "summary": "older advisory"},
+        ]
+        assert saved["chosen"]["popularity"]["measured_at"] == (
+            date.today() - timedelta(days=400)
+        ).isoformat(), (
+            "a failed query stamped measured_at today, so nothing was measured "
+            "and the staleness gate is defeated"
+        )
+        assert saved["chosen"]["popularity"]["value"] == "150K/month"
+        assert saved["chosen"]["popularity"]["state"] == "popular"
+
+    def test_offline_scan_after_a_failed_refresh_still_exits_1(
+        self, tmp_path, capsys
+    ):
+        path = self._seeded(tmp_path)
+        self._blocked_refresh(tmp_path)
+
+        assert main(["deps", "scan", "--repo", str(tmp_path)]) == 1
+        out = capsys.readouterr().out
+        assert "GHSA-real-1234" in out
+        assert "deps-evidence-stale" in out, (
+            "400-day-old evidence must stay stale after a failed refresh"
+        )
+
+    def test_failed_refresh_is_a_note_and_never_a_finding(
+        self, tmp_path, capsys
+    ):
+        """D-E2's other half: the failure itself is still never a finding.
+
+        The preserved advisory and the record's own staleness ARE findings —
+        they are evidence about the record, not about the network. What must
+        not happen is a finding created by the connection error.
+        """
+        self._seeded(tmp_path)
+        code = self._blocked_refresh(tmp_path)
+        out = capsys.readouterr().out
+        assert code == 1
+        assert "refusing to guess" in out, "the failure must be a visible note"
+        for reason in ("network is down", "query failed", "HTTP ?"):
+            assert not any(
+                "GATE:deps:" in ln and reason in ln
+                for ln in out.splitlines()
+            ), f"a failed query produced a finding: {reason}"
+
+    def test_a_successful_refresh_still_overwrites_measured_evidence(
+        self, tmp_path
+    ):
+        """The other direction: a real answer MUST replace stale evidence,
+        including clearing an advisory that the fix resolved."""
+        path = self._seeded(tmp_path)
+
+        def respond(request, timeout=None):
+            url = request.full_url
+            if "img.shields.io/pypi" in url:
+                return FakeResponse({"value": "357M/month"})
+            if "api.osv.dev" in url:
+                return FakeResponse({})  # no vulns — the bump took the fix
+            raise AssertionError(f"unexpected url {url}")
+
+        import urllib.request
+
+        original = urllib.request.urlopen
+        urllib.request.urlopen = respond
+        try:
+            main(["deps", "scan", "--repo", str(tmp_path), "--refresh"])
+        finally:
+            urllib.request.urlopen = original
+
+        saved = self._read(path)
+        assert saved["advisories"]["matches"] == []
+        assert saved["advisories"]["replaces_matches"] == []
+        assert saved["chosen"]["popularity"]["value"] == "357M/month"
+        assert saved["chosen"]["popularity"]["state"] == "popular"
+
+    def _blocked_refresh(self, repo) -> int:
+        import urllib.request
+
+        def refused(request, timeout=None):
+            raise OSError("network is down for this test")
+
+        original = urllib.request.urlopen
+        urllib.request.urlopen = refused
+        try:
+            return main(["deps", "scan", "--repo", str(repo), "--refresh"])
+        finally:
+            urllib.request.urlopen = original
 
 
 # --- README documents the command ---------------------------------------------

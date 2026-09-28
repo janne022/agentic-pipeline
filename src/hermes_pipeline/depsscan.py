@@ -15,6 +15,16 @@ Three popularity states, never collapsed (D-E3):
 Advisory over popularity (D-E6): an OSV advisory match is the headline of the
 record whatever the popularity says.
 
+A failed query is NOT a measurement (D-E2, D-E3). `--refresh` never writes an
+unmeasured result over committed evidence: a query that fails keeps the last
+known value, the last known advisory matches, and the original `measured_at`,
+and records a `last_attempt_at` instead. A registry that is down must not turn
+a record with a real advisory into a clean one, nor defeat the staleness
+check. Only a source that actually ANSWERED may replace evidence — including
+answering "no advisories", which is how a resolved fix gets recorded. A record
+that has never been measured still records `unverified`, so a query failure
+never becomes a finding.
+
 Advisory, never a gate, in this cycle (D-E7): findings are emitted in
 `GATE:deps:<rule>:...` format into this command's report and into
 `.hermes/artifacts/last-deps-scan.json`. `hpipe check`'s ladder, exit code and
@@ -404,7 +414,13 @@ def _query_popularity(ecosystem: str, name: str):
 
 
 def _query_osv(ecosystem: str, name: str, version):
-    """(matches, http_status_string) for one OSV query; [] on failure."""
+    """(matches_or_None, http_status_string) for one OSV query.
+
+    None means THE QUERY FAILED. [] means OSV answered and there are no
+    advisories. Those are different facts and the caller must never conflate
+    them: writing the empty answer over a real advisory because the network
+    was down is a clean bill of health invented by a connection error.
+    """
     body = json.dumps({
         "package": {
             "name": name,
@@ -414,8 +430,9 @@ def _query_osv(ecosystem: str, name: str, version):
     }).encode("utf-8")
     payload, status = _fetch_json_with_status(OSV_QUERY_URL, data=body)
     if isinstance(payload, _FetchFailure) or not isinstance(payload, dict):
-        return [], status
-    return payload.get("vulns") or [], status
+        return None, status
+    vulns = payload.get("vulns")
+    return (vulns if isinstance(vulns, list) else []), status
 
 
 def _period(ecosystem: str) -> str:
@@ -463,28 +480,56 @@ def refresh_record(obj: dict, thresholds: dict[str, int], today_iso: str,
     statuses.append(f"{source} {name} -> HTTP {status}")
 
     def _mark_unverified(reason: str) -> None:
-        # A failed query is recorded as UNVERIFIED with the reason. Never a
-        # finding, never popularity, never a zero (D-E2, D-E3).
+        # A query that FAILED is not a measurement. Keep whatever was last
+        # actually measured and record only that the re-query failed. Writing
+        # an unmeasured result over real evidence invents a clean bill of
+        # health from a connection error — and stamping measured_at=today
+        # would also defeat the staleness check in check_record (D-E2, D-E3,
+        # D-E6).
+        if _parse_count(pop.get("value")) is None:
+            # Nothing has ever been measured here, so there is no evidence to
+            # protect: the record says what it knows, which is that the
+            # popularity is unknown. Never a zero, never a finding.
+            pop["state"] = "unverified"
+            pop.setdefault("source", source)
+            pop["value"] = None
+            pop["threshold"] = f"{thresholds.get(ecosystem)}/{_period(ecosystem)}"
+            pop["measured_at"] = today_iso
+        else:
+            pop["last_attempt_at"] = today_iso
+            notes.append(
+                f"deps: {name}: {reason} — kept the last measured value "
+                f"({pop.get('value')!r}, measured {pop.get('measured_at')}), "
+                f"refusing to guess"
+            )
+            return
+        notes.append(f"deps: {name}: {reason} — recorded unverified, "
+                     "refusing to guess")
+
+    def _mark_not_found() -> None:
+        # "package not found" IS a registry answer, not a transport failure:
+        # the record learned something and may say so.
         pop["state"] = "unverified"
         pop["source"] = source
         pop["value"] = None
         pop["threshold"] = f"{thresholds.get(ecosystem)}/{_period(ecosystem)}"
         pop["measured_at"] = today_iso
-        notes.append(f"deps: {name}: {reason} — recorded unverified, "
-                     "refusing to guess")
+        notes.append(f"deps: {name}: registry says not found — recorded "
+                     "unverified, refusing to guess")
 
     if isinstance(payload, _FetchFailure) or payload is None:
         _mark_unverified(f"registry query failed ({_note_for(payload)})")
     else:
         value, not_found = _extract_value(ecosystem, payload)
         if not_found:
-            _mark_unverified("registry says not found")
+            _mark_not_found()
         else:
             pop["state"] = _state_from_value(ecosystem, value, thresholds)
             pop["source"] = source
             pop["value"] = value
             pop["threshold"] = f"{thresholds.get(ecosystem)}/{_period(ecosystem)}"
             pop["measured_at"] = today_iso
+            pop.pop("last_attempt_at", None)
 
     # -- advisories (D-E6) ---------------------------------------------------
     chosen = obj.get("chosen")
@@ -496,8 +541,18 @@ def refresh_record(obj: dict, thresholds: dict[str, int], today_iso: str,
         advisories = {}
         obj["advisories"] = advisories
     advisories["source"] = ADVISORY_SOURCE
-    advisories["queried_at"] = today_iso
-    advisories["matches"] = matches
+    if matches is None:
+        # THE QUERY FAILED. Keep the last known matches — the matches list is
+        # the only record that an advisory exists, and a bump that was
+        # supposed to take a fix must not pass silently just because OSV was
+        # unreachable (D-E6).
+        advisories["last_attempt_at"] = today_iso
+        notes.append(f"deps: {name}@{version}: OSV query failed — keeping the "
+                     "last known advisory matches, refusing to guess")
+    else:
+        advisories["queried_at"] = today_iso
+        advisories["matches"] = matches
+        advisories.pop("last_attempt_at", None)
 
     # Query the OLD version too when a `replaces` is named (D-E6): a bump that
     # was supposed to take a fix must not pass silently.
@@ -507,7 +562,11 @@ def refresh_record(obj: dict, thresholds: dict[str, int], today_iso: str,
         old_version = replaces.get("version")
         old_matches, old_status = _query_osv(ecosystem, old_name, old_version)
         statuses.append(f"osv {old_name}@{old_version} -> HTTP {old_status}")
-        advisories["replaces_matches"] = old_matches
+        if old_matches is None:
+            notes.append(f"deps: {old_name}@{old_version}: OSV query failed — "
+                         "keeping the last known replaces matches")
+        else:
+            advisories["replaces_matches"] = old_matches
     return True
 
 
