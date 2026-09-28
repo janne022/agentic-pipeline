@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 _RULE_COMPLETION = "G-B2"
 _RULE_DEFAULT_BRANCH = "G-A"
 _RULE_DATABASE = "G-C"
+_RULE_WORKSPACE_ESCAPE = "G-B3"
+_RULE_EVIDENCE = "G-B4"
 _INTERNAL_ERROR = {
     "action": "block",
     "message": "pipeline-guard internal error (fail-closed)",
@@ -317,12 +319,185 @@ def _unquote(identifier: str) -> str:
     return identifier
 
 
+def _looks_like_path(token: str) -> bool:
+    """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
+    return token.startswith(("/", "./", "../", "~")) or "/" in token
+
+
+_SHELL_PUNCTUATION = "();<>|&\n"
+_SHELL_SEPARATORS = {
+    "&&", "||", "|&", ";", ";;", ";&", "|", "&", "(", ")", "<", ">", "<<", ">>", "<<<", "\n",
+}
+# Words that wrap a command rather than being one; the real command follows them.
+_COMMAND_WRAPPERS = {"command", "env", "exec", "nohup", "sudo", "time"}
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """Drop heredoc bodies: a body is stdin data, never a command word."""
+    terminator = ""
+    kept: list[str] = []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                terminator = ""
+            continue
+        kept.append(line)
+        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
+        if marker:
+            terminator = marker.group(1)
+    return "\n".join(kept)
+
+
+def _command_segments(command: str) -> list[list[str]]:
+    """Split a command line into one token list per command.
+
+    Quoting has to be resolved before a word can be called a command word: a
+    ``git`` or ``cd`` inside a commit message is data, and this repo's own
+    commits talk about both.
+    """
+    try:
+        import shlex
+
+        tokens: list[str] = []
+        # A newline is a command separator, but shlex eats it as whitespace:
+        # tokenize line by line so `cd /out\n git status` is two commands.
+        for line in _strip_heredoc_bodies(command).splitlines():
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+            lexer.commenters = "#"
+            line_tokens = list(lexer)
+            if line_tokens:
+                tokens.extend(line_tokens)
+                tokens.append("\n")
+    except ValueError:
+        # Unbalanced quotes: one opaque segment, so a later real target still counts.
+        return [_shell_tokens(command)]
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in _SHELL_SEPARATORS:
+            if current:
+                segments.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _command_index(segment: list[str]) -> int:
+    """Index of the command a segment runs, past env assignments and wrappers."""
+    index = 0
+    while index < len(segment):
+        token = segment[index]
+        if _ENV_ASSIGNMENT_RE.match(token) or token in _COMMAND_WRAPPERS:
+            index += 1
+            while index < len(segment) and segment[index].startswith("-"):
+                index += 1
+            continue
+        break
+    return index
+
+
+def _git_targets(command: str) -> list[tuple[str, str]]:
+    """Return ``(condition, target)`` for git invocations that name a filesystem target."""
+    commands = [
+        (index, segment)
+        for segment in _command_segments(command)
+        if (index := _command_index(segment)) < len(segment)
+    ]
+    words = [segment[index].lower() for index, segment in commands]
+    targets: list[tuple[str, str]] = []
+    for (index, segment), word in zip(commands, words):
+        if word == "git":
+            arguments = segment[index + 1 :]
+            for position, token in enumerate(arguments):
+                if token == "-C" and position + 1 < len(arguments):
+                    targets.append(("git -C", arguments[position + 1]))
+            push = next((i for i, token in enumerate(arguments) if token == "push"), None)
+            if push is not None:
+                for token in arguments[push + 1 :]:
+                    if token.startswith("-"):
+                        continue
+                    if _looks_like_path(token):
+                        targets.append(("git push destination", token))
+                    break
+        elif word == "cd" and "git" in words:
+            target = next((t for t in segment[index + 1 :] if _looks_like_path(t)), "")
+            if target:
+                targets.append(("git after cd", target))
+    return targets
+
+
+def _resolve_target(workspace: Path, target: str) -> Path:
+    path = Path(os.path.expanduser(target))
+    return path if path.is_absolute() else workspace / path
+
+
+def _check_workspace_escape(command: str) -> dict[str, str] | None:
+    """Refuse a git command aimed outside the worker's own workspace.
+
+    ``workspace_kind=dir`` legitimately points at a shared clone, so a work tree
+    at the workspace is not itself the violation: only a target that resolves out
+    of the workspace is.
+    """
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip()  # g0:allow:secrets t_f213080e
+    if not workspace or not re.search(r"\bgit\b", command, re.IGNORECASE):
+        return None
+    root = Path(workspace)
+    if not (root / ".git").exists():
+        # Not a clone: there is no repository to escape from (the scratch case).
+        return None
+    inside = root.resolve()
+    for condition, target in _git_targets(command):
+        resolved = _resolve_target(inside, target).resolve()
+        if not resolved.is_relative_to(inside):
+            return _block(
+                _RULE_WORKSPACE_ESCAPE,
+                f"refused {condition} {target!r}: it resolves to {resolved}, outside the "
+                f"worker workspace {inside}. Run git against the workspace clone, or ask the "
+                "planner for a card whose workspace is that directory.",
+            )
+    # ponytail: known ceilings, all fail-open, none of them observed in practice.
+    #   - a target behind an unexpanded shell variable (`git -C "$DIR"`, `cd "$DIR"`)
+    #     resolves as a literal `$DIR`; upgrade with os.path.expandvars/os.environ.
+    #   - `-c core.worktree=/outside` and --git-dir/--work-tree/GIT_DIR env overrides
+    #     are not parsed; upgrade by scanning `-c` and `--git-dir`/`--work-tree` values.
+    #   - `cd /outside && git -C /workspace ...` is refused even though the git target
+    #     is in-workspace: the cd did change where the command runs. Deliberate; keep it
+    #     unless a real in-workspace command of that shape shows up.
+    #   - a work tree reached through a symlinked parent compares resolved paths only.
+    return None
+
+
+def _check_stated_evidence(args: Mapping[str, Any]) -> dict[str, str] | None:
+    """Refuse a ``done`` that states nothing, on the local-only / no-contract path.
+
+    Evidence is ``summary``, else ``result`` (the tool's documented fallback) —
+    mirrors the install's own ``_gate_empty_completion``, which accepts either.
+    """
+    for field in ("summary", "result"):
+        value = args.get(field)
+        if isinstance(value, str) and value.strip():
+            return None
+    # ponytail: a non-empty summary of any length proves nothing about the work;
+    # score it (length, changed files, evidence keys) when a repeatable quality
+    # floor is worth the false positives.
+    return _block(
+        _RULE_EVIDENCE,
+        "refused a completion with no stated evidence: summary (or result) is empty or "
+        "whitespace-only on a local-only/no-contract card. State what changed and how it was "
+        "verified; independent verification is the reviewer's job.",
+    )
+
+
 def _check_completion(args: Mapping[str, Any]) -> dict[str, str] | None:
     if not os.environ.get("HERMES_KANBAN_TASK", "").strip():
         return None
     contract = _manifest_contract()
     if not contract or contract == "local-only":
-        return None
+        return _check_stated_evidence(args)
     repo_contract = _PR_URL_RE.fullmatch(contract)
     if repo_contract:
         contract = repo_contract.group(1)
@@ -430,7 +605,11 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                     _RULE_DEFAULT_BRANCH,
                     "refused a terminal call without a readable command string.",
                 )
-            return _check_default_branch_push(command) or _check_database(command)
+            return (
+                _check_default_branch_push(command)
+                or _check_workspace_escape(command)
+                or _check_database(command)
+            )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
         return None
