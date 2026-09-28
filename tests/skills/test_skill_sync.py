@@ -96,7 +96,21 @@ def repo_skill_dirs(root: Path = SKILLS_DIR) -> list[str]:
     the gate reports success -- the "green by absence" defect this module
     exists to prevent. The manifest keys a skill by its directory name, so the
     caller matches on the basename of each path returned here.
+
+    A symlink is REFUSED, not followed. A recursive glob does not descend into
+    one, so a symlinked skill is invisible here AND uninstallable by the sync
+    script: the gate would pass about a skill it never read. The non-recursive
+    scan this replaced did follow one, so refusing is a regression fix, not a
+    new restriction.
     """
+    links = sorted(
+        str(p.relative_to(root)) for p in root.rglob("*") if p.is_symlink()
+    )
+    assert not links, (
+        f"skills/ holds a symlink, which this scan cannot read through: {links}. "
+        "Copy the directory into the repo instead; a skill the gate cannot see "
+        "is a skill the gate says nothing about."
+    )
     return sorted(
         str(p.parent.relative_to(root)) for p in root.glob("**/SKILL.md")
     )
@@ -492,6 +506,87 @@ def test_sync_script_refuses_two_skills_of_the_same_directory_name(
     )
     assert DUPLICATE_REL in output, (
         f"the refusal must name BOTH copies so the operator can rename one:\n{output}"
+    )
+
+
+def make_symlinked_skill_repo(tmp_path: Path, where: Path) -> Path:
+    """A repo copy holding one extra skill at `where` that is a SYMLINK.
+
+    The target lives outside skills/, so nothing else in the copy sees it --
+    the only trace is the link itself. `find -type f` (which the recursive
+    scan uses) does not descend into a symlinked directory, so before the fix
+    this skill was invisible to the guard and to the manifest test while both
+    reported success. The non-recursive scan it replaced DID see it.
+    """
+    repo = tmp_path / "repo"
+    shutil.copytree(
+        ROOT,
+        repo,
+        ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"),
+    )
+    real = tmp_path / "outside-skills" / where.name
+    real.mkdir(parents=True)
+    (real / "SKILL.md").write_text(
+        f"---\nname: {where.name}\n---\nbody\n", encoding="utf-8"
+    )
+    link = repo / "skills" / where
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real, target_is_directory=True)
+    return repo
+
+
+def test_sync_script_refuses_a_symlinked_skill(tmp_path: Path) -> None:
+    """A symlink the scan cannot read through must be refused, never passed over.
+
+    The recursive walk replaced a top-level glob + `[ -f "$dir/SKILL.md" ]`,
+    which followed a symlink. So dropping symlink support without saying so
+    would be a REGRESSION: a symlinked skill goes uninstalled, unreported, and
+    the run is green. Refusing is the smaller fix than following (a symlink
+    loop makes `find -L` exit 1, and that status is lost through process
+    substitution), and it matches the repo: `git ls-tree -r HEAD` tracks no
+    120000 blobs, so no real skill is a link.
+    """
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not available on this machine")
+
+    repo = make_symlinked_skill_repo(tmp_path, Path("linked-skill"))
+    root = make_profile_root(tmp_path)
+    result = run_sync(root, repo=repo, check=False)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, (
+        "a symlinked skill directory must fail the sync, not be skipped: got "
+        f"exit {result.returncode}:\n{output}"
+    )
+    assert "linked-skill" in output, (
+        f"the failure must name the symlink, so the operator can replace it:\n{output}"
+    )
+    assert not list(root.rglob("linked-skill")), (
+        "a refused symlinked skill must not be installed anywhere"
+    )
+
+
+def test_manifest_gate_refuses_a_symlinked_skill(tmp_path: Path) -> None:
+    """The Python half refuses a symlink too, for the same reason.
+
+    Two walks (shell `find`, Python `glob`) that both miss the same link are
+    both green about a skill that exists: the gate reports a verdict about
+    bytes it never read. A refusal makes the repo state a build failure, so
+    the two halves cannot quietly agree on being wrong.
+    """
+    skills_dir = tmp_path / "skills"
+    nested = skills_dir / CATEGORY / NESTED_SKILL
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_text(f"---\nname: {NESTED_SKILL}\n---\n")
+
+    real = tmp_path / "outside-skills" / "linked-skill"
+    real.mkdir(parents=True)
+    (real / "SKILL.md").write_text("---\nname: linked-skill\n---\n")
+    (skills_dir / "linked-skill").symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(AssertionError) as excinfo:
+        repo_skill_dirs(skills_dir)
+    assert "linked-skill" in str(excinfo.value), (
+        f"the refusal must name the symlink:\n{excinfo.value}"
     )
 
 
