@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from hermes_pipeline.graph_view import (
+    _ROW_STATES,
     CLASSIFICATIONS,
     UNMATCHED_CONSUMED,
     UNMATCHED_PUBLISHED,
@@ -41,6 +42,27 @@ REPO = Path(__file__).resolve().parents[1]
 #: constant means the pragma has exactly one place to live, and a rename is a
 #: single edit rather than a search for every string.
 READING = "classification_reading"  # g0:allow:secrets t_7a617981 — a field name
+
+#: The clauses that are about a *direction* rather than about the row's own
+#: finding, so an assertion about "what this row says" must not be satisfied by
+#: one of them. The published-direction clause contains the literal "not a
+#: finding", which is how the review's M10 mutation passed a test that looked for
+#: "a finding" anywhere in the gloss.
+_DIRECTION_CLAUSES = (UNMATCHED_PUBLISHED, UNMATCHED_CONSUMED)
+
+
+def _own_clause(row: dict) -> str:
+    """The row's gloss with every direction clause removed.
+
+    A row's gloss is its class sentence, its own state clause, and - when it is
+    actionable - the direction clause too. Assertions about the row's own state
+    are made against this, so they cannot be satisfied by a clause that is
+    talking about the other side of the relationship.
+    """
+    text = row[READING]
+    for state in _DIRECTION_CLAUSES:
+        text = text.replace(_ROW_STATES[state], " ")
+    return text
 
 
 @pytest.fixture(scope="module")
@@ -138,27 +160,38 @@ class TestAGlossDescribesItsOwnRow:
     def test_an_unmatched_row_says_which_side_is_missing(
         self, population: dict
     ) -> None:
-        """The human clause, not the machine token.
+        """The human clause, not the machine token - and not a substring of it.
 
         ``unmatched_reason`` is already the machine field; the gloss is prose,
-        so it is held to what it must say in words - never that the symbol is
-        consumed, and never that the relationship works.
+        so it is held to what it must say in words.
+
+        Keyed on the row's own clause, not on a fragment of it. The previous
+        arms read ``"consumes it" in reading or "no caller" in reading``, and
+        the review's M8 mutation - swapping a published row's clause to the
+        opposite direction - ran green: the published clause itself always
+        carries "no caller outside its own file", so the arm could not fail.
+        Asserting the clause is present *and the opposite clause is absent* is
+        what makes the direction a fact rather than a coincidence of wording.
         """
         for row in population["contracts"]:
             reason = row.get("unmatched_reason")
             if reason is None:
                 continue
             reading = row[READING]
-            if reason == UNMATCHED_PUBLISHED:
-                assert "consumes it" in reading or "no caller" in reading, (
-                    f"{row['name']} is published with no consumer and its gloss "
-                    f"does not say so: {reading!r}"
-                )
-            else:
-                assert "nothing here publishes it" in reading, (
-                    f"{row['name']} is consumed with no publisher and its gloss "
-                    f"does not say so: {reading!r}"
-                )
+            mine = _ROW_STATES[reason]
+            assert mine in reading, (
+                f"{row['name']} is {reason} and its gloss does not carry that "
+                f"clause: {reading!r}"
+            )
+            other = (
+                _ROW_STATES[UNMATCHED_PUBLISHED]
+                if reason == UNMATCHED_CONSUMED
+                else _ROW_STATES[UNMATCHED_CONSUMED]
+            )
+            assert other not in reading, (
+                f"{row['name']} is {reason} and its gloss also carries the "
+                f"opposite direction's clause: {reading!r}"
+            )
 
     def test_a_matched_row_does_not_say_which_side_is_missing(
         self, population: dict
@@ -240,10 +273,56 @@ class TestTheRowsAnAgentReadsFirst:
                 f"{row['name']} is an actionable finding and its own gloss says "
                 f"it is matched: {row[READING]!r}"
             )
-            assert "a finding" in row[READING], (
-                f"{row['name']} is actionable and its gloss never says so: "
-                f"{row[READING]!r}"
+
+            # Keyed on the clause that survives once every OTHER clause is
+            # removed - so the phrase has to be in the row's own finding clause.
+            #
+            # Two earlier versions of this assertion proved nothing. Asserting
+            # "a finding" in the whole gloss is satisfied by the published
+            # direction clause's "not a finding" (the review's M10). Asserting
+            # ``_ROW_STATES["actionable"] in reading`` is worse: it imports the
+            # very constant under test, so rewording that constant satisfies the
+            # assertion trivially - I measured that mutation green. The wording
+            # the row must carry is therefore spelled out *here*, in the test.
+            assert "a finding" in _own_clause(row), (
+                f"{row['name']} is actionable and its own clause says nothing "
+                f"about being a finding: {row[READING]!r}"
             )
+
+    def test_the_summary_does_not_claim_a_matched_call_is_proven(self) -> None:
+        """The summary is read before any row, so it must not over-claim.
+
+        Advisory 3: the summary said a matched contract "shows the connection
+        working" while all 62 shipped matched edges are ``syntactic`` /
+        ``unverified`` / 0.6. The row gloss hedged honestly; the summary, which
+        a reader meets first, did not. Held as a measured claim about the
+        payload rather than a phrase, so a reword cannot pass it.
+        """
+        from hermes_pipeline import graph_view
+
+        saved = graph_view.NODE_CAPS["contracts"]
+        try:
+            graph_view.NODE_CAPS["contracts"] = 10_000_000
+            real = project_graph(REPO, build=False)
+        finally:
+            graph_view.NODE_CAPS["contracts"] = saved
+
+        reading = real["contract_summary"]["reading"]
+        assert "shows the connection working" not in reading, (
+            "a matched contract means both sides are recorded, not that the "
+            f"call was proven: {reading!r}"
+        )
+        matched = [r for r in real["contracts"] if r.get("matched") and r.get("edge")]
+        assert matched, "the real repository must hold matched rows with an edge"
+        unverified = [r for r in matched if not r["edge"].get("verified")]
+        assert unverified, (
+            "if every matched edge were verified, the summary could claim the "
+            "connection works and this test would be asserting nothing"
+        )
+        assert "not the same as" in reading and "name match" in reading, (
+            f"with {len(unverified)} of {len(matched)} matched edges resolved by "
+            f"name match alone, the summary must say so: {reading!r}"
+        )
 
     def test_both_unmatched_directions_reach_a_shipped_row(self, capped: dict) -> None:
         reasons = {r.get("unmatched_reason") for r in capped["contracts"]}
