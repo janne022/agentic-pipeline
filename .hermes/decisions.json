@@ -1,5 +1,12 @@
 {
   "decisions": {
+    "improvement-loop": {
+      "decided_at": "2026-09-29",
+      "path": "skills/pipeline-intake/docs/decisions/improvement-loop.md",
+      "scope": "skills/pipeline-intake",
+      "status": "proposed",
+      "supersedes": null
+    },
     "iteration-loop": {
       "decided_at": "2026-09-29",
       "path": "docs/decisions/iteration-loop.md",
