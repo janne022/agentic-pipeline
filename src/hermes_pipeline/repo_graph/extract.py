@@ -451,6 +451,7 @@ CONSUMER_EVIDENCE_KINDS = (
     "with",
     "decorator",
     "property",
+    "import",
 )
 
 #: Parameters the interpreter supplies rather than a caller: ``self`` is bound
@@ -473,14 +474,15 @@ _BOUND_FIELDS = {
     "class_definition": ("name",),
 }
 
-#: Nodes that name no use site at all: an import is a declaration already
-#: carried by a ``DEPENDS_ON`` edge, a ``global``/``nonlocal`` statement is a
-#: declaration of scope, and an ``as`` target is a fresh binding.
+#: Nodes that name no use site at all: a bare ``import x`` is a declaration
+#: already carried by a ``DEPENDS_ON`` edge, a ``global``/``nonlocal`` statement
+#: is a declaration of scope, and an ``as`` target is a fresh binding. A
+#: ``from module import name`` statement is *not* here: the bound name is
+#: evidence about the module it names, and the edge carries only the module.
 _NOT_USE_SITES = frozenset(
     {
         "as_pattern_target",
         "global_statement",
-        "import_from_statement",
         "import_statement",
         "nonlocal_statement",
     }
@@ -504,6 +506,12 @@ class ConsumerEvidence:
     kind: str
     line: int
     column: int
+    #: What the position hangs off: for an attribute read, the receiver it is
+    #: read from (``x.counts`` -> ``x``); for an import, the module the name
+    #: comes from. A reader needs it to tell ``Entity.status`` from
+    #: ``Payload.status`` and ``src.theirs.helper`` from ``src.ours.helper``.
+    #: Empty when the position carries no owner.
+    owner: str = ""
 
 
 def module_of(relative: str) -> str:
@@ -532,12 +540,14 @@ def consumer_evidence(source: bytes, relative: str) -> tuple[ConsumerEvidence, .
     decorator has no edge at all, so a contract view built on edges alone
     reports live symbols as unconsumed.
 
-    Declarations are not evidence. A definition's own name, an import, a
+    Declarations are not evidence. A definition's own name, a bare import, a
     binding target, a keyword argument's label and an ``as`` target are all
     excluded, so a symbol nothing uses yields no record - ``as_query_dict``
     stays unconsumed. A parameter counts only where the body uses it, because
     ``def decoy(x)`` whose body never mentions ``x`` binds nothing a caller
-    could have supplied.
+    could have supplied. A ``from module import name`` statement is the one
+    declaration that is reported, because the *pair* is what a consumer
+    resolution needs and the graph's edge carries only the module.
 
     Ordering is source order, ties broken by symbol and kind, so two runs over
     the same bytes are identical. Only the Python grammar is read here; a file
@@ -547,20 +557,23 @@ def consumer_evidence(source: bytes, relative: str) -> tuple[ConsumerEvidence, .
         return ()
     tree = parser_for(parser_language("python")).parse(source)
     module = module_of(relative)
-    sites: set[tuple[str, str, int, int]] = set()
+    sites: set[tuple[str, str, int, int, str]] = set()
     _collect_evidence(tree.root_node, source, "value", sites)
     return tuple(
-        ConsumerEvidence(relative, module, symbol, kind, line, column)
-        for symbol, kind, line, column in sorted(
-            sites, key=lambda site: (site[2], site[3], site[0], site[1])
+        ConsumerEvidence(relative, module, symbol, kind, line, column, owner)
+        for symbol, kind, line, column, owner in sorted(
+            sites, key=lambda site: (site[2], site[3], site[0], site[1], site[4])
         )
     )
 
 
 def _collect_evidence(
-    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int]]
+    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int, str]]
 ) -> None:
     """Record the use sites under ``node``, classified by the position ``kind``."""
+    if node.type == "import_from_statement":
+        _collect_imports(node, source, sites)
+        return
     if node.type in _NOT_USE_SITES:
         return
     if node.type == "identifier":
@@ -568,11 +581,19 @@ def _collect_evidence(
         return
     if node.type == "attribute":
         # The member is a read of some receiver's member, and the receiver is an
-        # ordinary use of the name bound to it.
+        # ordinary use of the name bound to it. The receiver is recorded as the
+        # member's *owner* as well, so a reader can tell ``Entity.status`` from
+        # ``Payload.status`` - the member name alone clears neither safely.
         member = node.child_by_field_name("attribute")
-        if member is not None:
-            _record_site(member, source, "property", sites)
         receiver = node.child_by_field_name("object")
+        if member is not None:
+            _record_site(
+                member,
+                source,
+                "property",
+                sites,
+                _text(receiver, source) if receiver is not None else "",
+            )
         if receiver is not None:
             _collect_evidence(receiver, source, kind, sites)
         return
@@ -610,7 +631,7 @@ def _collect_evidence(
 
 
 def _collect_parameters(
-    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int]]
+    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int, str]]
 ) -> None:
     """Record a function's parameters, and the annotations and defaults on them.
 
@@ -670,8 +691,44 @@ def _first_identifier(node: Any) -> Any:
 
 
 def _record_site(
-    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int]]
+    node: Any,
+    source: bytes,
+    kind: str,
+    sites: set[tuple[str, str, int, int, str]],
+    owner: str = "",
 ) -> None:
     text = _text(node, source)
     if text.isidentifier():
-        sites.add((text, kind, node.start_point[0] + 1, node.start_point[1]))
+        sites.add((text, kind, node.start_point[0] + 1, node.start_point[1], owner))
+
+
+def _collect_imports(
+    node: Any, source: bytes, sites: set[tuple[str, str, int, int, str]]
+) -> None:
+    """Record every name a ``from module import name`` statement binds.
+
+    The pair is the whole point: ``from src.theirs import helper`` is evidence
+    about the ``helper`` in ``src/theirs.py`` and about no other ``helper``,
+    while the ``DEPENDS_ON`` edge the same statement produces carries only the
+    module. The module is recorded as written - a relative form is resolved by
+    the reader, which is the only side that knows where the tree's package root
+    is. A bare ``import x`` names no bound symbol here, so it contributes
+    nothing: the name it binds is the module itself.
+    """
+    module_node = node.children[1] if len(node.children) > 1 else None
+    if module_node is None or module_node.type not in {"relative_import", "dotted_name"}:
+        return
+    module = _text(module_node, source)
+    for child in node.named_children:
+        if child is module_node or child.type not in {
+            "aliased_import",
+            "dotted_name",
+            "identifier",
+        }:
+            continue
+        # ``from x import name as alias`` binds the alias, and the alias is the
+        # last identifier the statement names.
+        bound = child
+        while bound.type == "aliased_import" and bound.named_children:
+            bound = bound.named_children[-1]
+        _record_site(bound, source, "import", sites, module)
