@@ -357,14 +357,20 @@ JOURNEY_TEST_GLOBS = ("**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts",
 # Rule 2 (skill §A) is conditional: it binds only a feature that has forms,
 # lists, or network calls (D-B5). The trigger is a word-exact scan of
 # Given/When step lines — a lint, never a Gherkin semantic model.
+#
+# A token earns its place only when its bare presence in a step is evidence of
+# the condition. `put` (HTTP-only), `table` and `row` (common container nouns:
+# "the table of contents", "a row of tabs") were dropped as bare English
+# homographs — a false FAIL blocks a real PR (D-B5); `list`/`grid` still carry
+# the list case. `save`/`post`/`field`/`form` stay (see PR blind spots).
 _JOURNEY_TRIGGER_TOKENS = (
     "form", "field", "input", "textarea", "checkbox", "select", "dropdown",
-    "toggle", "button", "list", "table", "grid", "row", "submit", "save",
+    "toggle", "button", "list", "grid", "submit", "save",
     "request", "fetch", "upload", "send", "create", "update", "delete",
-    "post", "put", "patch",
+    "post", "patch",
 )
-# Whole-word match plus common inflections only: `form`/`list`/`post`/`table`/
-# `select` must NOT fire on `format`, `listen`, `postal`, `tablet`, `selection`.
+# Whole-word match plus common inflections only: `form`/`list`/`post`/`select`
+# must NOT fire on `format`, `listen`, `postal`, `selection`.
 JOURNEY_TRIGGER_RE = re.compile(
     r"\b(?:" + "|".join(_JOURNEY_TRIGGER_TOKENS) + r")(?:s|es|ed|d|ing)?\b",
     re.IGNORECASE,
