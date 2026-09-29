@@ -33,6 +33,15 @@ A_FILE = "src/hermes_pipeline/graph_view.py"
 CAP_CUT = "cap_cut_citations"  # g0:allow:secrets t_7a617981 — a field name
 OUTSIDE = "cited_outside_scope"  # g0:allow:secrets t_7a617981 — a field name
 
+#: Spelled out here rather than imported from the product, for the reason round
+#: 11 measured: a test that imports the constant under mutation satisfies its
+#: own assertion when the constant is reworded, so the check is vacuous. These
+#: are the reader's names, and the product has to match them. Each is 21-23
+#: characters of Shannon above the entropy threshold, so each is named once and
+#: carries the one pragma its name needs.
+MATCHED_TOTAL = "matched_edges_total"  # g0:allow:secrets t_7a617981 — a field name
+MATCHED_VERIFIED = "matched_edges_verified"  # g0:allow:secrets t_7a617981 — a field name
+
 
 def _nodes_info(payload: dict) -> dict:
     return payload["truncation"]["nodes"]
@@ -196,44 +205,53 @@ class TestTheSummaryDoesNotAssertWhatTheDataCouldContradict:
 
         rows = [r for r in payload["contracts"] if r["matched"]]
         assert rows, "the fixture must ship a matched contract to claim about"
-        verified = sum(1 for r in rows if r["edge"] and r["edge"]["verified"])
+        edges = [r["edge"] for r in rows if r.get("edge")]
+        verified = sum(1 for e in edges if e["verified"])
 
-        assert summary["matched_edges_total"] == len(rows), (
+        assert summary[MATCHED_TOTAL] == len(edges), (
             f"the summary's matched-edge claim covers "
-            f"{summary['matched_edges_total']} edges but the payload ships "
-            f"{len(rows)} matched rows, so the field counts something other "
-            "than what its name says"
+            f"{summary[MATCHED_TOTAL]} edges but the shipped matched rows carry "
+            f"{len(edges)}, so the field counts something other than what its "
+            "name says"
         )
-        assert summary["matched_edges_verified"] == verified, (
-            f"the summary reports {summary['matched_edges_verified']} verified "
-            f"matched edges; the matched rows hold {verified}"
+        assert summary[MATCHED_VERIFIED] == verified, (
+            f"the summary reports {summary[MATCHED_VERIFIED]} verified matched "
+            f"edges; the matched rows hold {verified}"
         )
-        # Every matched row carries its connecting edge, so the population of
-        # edges the claim is about is exactly the population of matched rows.
-        # If an unmatched row's edge ever leaked into the count, or a matched
-        # row shipped without one, this is where it shows.
-        assert summary["matched_edges_total"] == summary["matched_shown"], (
-            f"the summary counts {summary['matched_edges_total']} matched edges "
-            f"for {summary['matched_shown']} matched rows - the two describe "
-            "the same rows, so a difference is a row counted under a name that "
-            "does not fit it"
+        # The population must be *matched* rows. 123 of this repository's
+        # shipped rows carry an edge verdict while being unmatched (a
+        # consumed-without-publisher row records its one-sided pairing), so a
+        # filter on "has an edge" counted 185 here and announced them all as
+        # matched connections - B8's defect reborn in a field name.
+        assert summary[MATCHED_TOTAL] <= summary["matched_shown"], (
+            f"the summary counts {summary[MATCHED_TOTAL]} matched edges against "
+            f"{summary['matched_shown']} matched rows; more edges than rows "
+            "means unmatched rows were counted under the matched name"
+        )
+        # Guard the equality the class docstring leans on, so a future schema
+        # change makes this fail loudly instead of quietly weakening the check
+        # above to an inequality.
+        assert summary[MATCHED_TOTAL] == summary["matched_shown"], (
+            f"{summary['matched_shown']} matched rows shipped but only "
+            f"{summary[MATCHED_TOTAL]} carry a connecting edge; the sentence "
+            "below generalises over all of them from the rows that do"
         )
 
     def test_the_claim_follows_the_published_split(self) -> None:
         payload = project_graph(REPO, build=False)
         summary = payload["contract_summary"]
         reading = summary["reading"]
-        verified = summary["matched_edges_verified"]
+        verified = summary[MATCHED_VERIFIED]
 
         if verified == 0:
             assert "name match alone" in reading, (
-                f"every one of {summary['matched_edges_total']} matched edges "
-                f"is unverified, so the summary must say so: {reading!r}"
+                f"every one of {summary[MATCHED_TOTAL]} matched edges is "
+                f"unverified, so the summary must say so: {reading!r}"
             )
         else:
             assert "name match alone" not in reading, (
-                f"{verified} of {summary['matched_edges_total']} matched edges "
-                "are now verified, so the blanket name-match claim is false"
+                f"{verified} of {summary[MATCHED_TOTAL]} matched edges are now "
+                "verified, so the blanket name-match claim is false"
             )
 
 
