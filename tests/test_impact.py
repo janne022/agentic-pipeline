@@ -39,12 +39,14 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "export const api = {\n"
         "  listShopping: () => request<string[]>(\"/api/shopping\"),\n"
         "  checkShopping: () => request<{ ok: boolean }>(\"/api/shopping/check\", { method: \"POST\" }),\n"
+        "  inventoryCount: () => request<number>(\"/api/inventory/count\"),\n"
         "}\n",
     )
     _write(
         repo / "web" / "src" / "screens" / "ShoppingScreen.tsx",
         "import { api } from \"../lib/api\";\n"
         "export function ShoppingScreen() {\n"
+        "  // inventoryCount is rendered elsewhere; naming it here is not a call\n"
         "  const a = api.listShopping();\n"
         "  const b = api.checkShopping();\n"
         "  return null;\n"
@@ -66,19 +68,57 @@ def _fixture_repo(tmp_path: Path) -> Path:
     _write(
         repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "service.py",
         "def build_list():\n"
-        "    return []\n",
+        "    resp = _fetch()\n"
+        "    return resp.json()\n"
+        "\n"
+        "def _fetch():\n"
+        "    return None\n",
     )
     _write(
         repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "check.py",
         "def toggle():\n"
         "    return True\n",
     )
+    # A slice's own test file: it defines a name (`FakeResponse.json`) that
+    # production code calls by bare name, and it imports the app assembly
+    # point, the way every test of the app does.
+    _write(
+        repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "tests"
+        / "test_service.py",
+        "from skafferi.main import app\n"
+        "\n"
+        "\n"
+        "class FakeResponse:\n"
+        "    def json(self):\n"
+        "        return {}\n"
+        "\n"
+        "\n"
+        "def test_app_is_wired():\n"
+        "    assert app is not None\n",
+    )
+    # An unrelated slice: no client calls its route, so nothing may pull it in.
+    _write(
+        repo / "services" / "core" / "src" / "skafferi" / "features" / "inventory" / "router.py",
+        "from fastapi import APIRouter\n"
+        "from .service import count\n\n"
+        "router = APIRouter()\n\n"
+        "@router.get(\"/inventory/count\")\n"
+        "def inventory_count():\n"
+        "    return count()\n",
+    )
+    _write(
+        repo / "services" / "core" / "src" / "skafferi" / "features" / "inventory" / "service.py",
+        "def count():\n"
+        "    return 0\n",
+    )
     _write(
         repo / "services" / "core" / "src" / "skafferi" / "main.py",
         "from fastapi import FastAPI\n"
-        "from skafferi.features.shopping.router import router as shopping_router\n\n"
+        "from skafferi.features.shopping.router import router as shopping_router\n"
+        "from skafferi.features.inventory.router import router as inventory_router\n\n"
         "app = FastAPI()\n"
-        "app.include_router(shopping_router, prefix=\"/api\")\n",
+        "app.include_router(shopping_router, prefix=\"/api\")\n"
+        "app.include_router(inventory_router, prefix=\"/api\")\n",
     )
     _write(repo / "docs" / "lonely.md", "Nothing points here.\n")
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
@@ -159,6 +199,52 @@ class TestFrontendToBackendClosure:
                 assert edge["verified"] is False
         # A missing edge is never presented as independence.
         assert "not" in result["caveat"] and "independen" in result["caveat"]
+
+
+class TestBoundedWidth:
+    def test_a_test_files_name_collision_does_not_pull_the_assembly_point(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
+
+        files = set(result["closure_files"])
+        # `resp.json()` in service.py shares a bare name with FakeResponse.json
+        # in the slice's own test file. Following that edge walks into the
+        # tests, out of them into the app assembly point, and from there into
+        # every mounted slice — the whole backend, from one screen.
+        assert "services/core/src/skafferi/features/shopping/tests/test_service.py" not in files
+        assert "services/core/src/skafferi/main.py" not in files
+        assert not any(
+            f.startswith("services/core/src/skafferi/features/inventory/") for f in files
+        )
+        assert [s["slice"] for s in result["backend_slices"]] == ["shopping"]
+
+    def test_naming_a_member_without_calling_it_crosses_nothing(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
+
+        # The screen's comment names inventoryCount; a name is not a call.
+        crossed = {(c["verb"], c["path"]) for c in result["contracts"]}
+        assert crossed == {("GET", "/api/shopping"), ("POST", "/api/shopping/check")}
+
+    def test_a_route_file_in_scope_brings_all_of_its_contracts(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(
+            repo, ["services/core/src/skafferi/features/shopping/router.py"]
+        )
+
+        # Reached from the server side, the client comes in, and so does every
+        # contract that route file declares — not just the first one by line
+        # order. The screens behind the client follow from the members crossed.
+        assert {(c["verb"], c["path"]) for c in result["contracts"]} == {
+            ("GET", "/api/shopping"),
+            ("POST", "/api/shopping/check"),
+        }
+        assert "web/src/screens/ShoppingScreen.tsx" in result["closure_files"]
 
 
 class TestIsolatedResult:
