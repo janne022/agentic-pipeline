@@ -34,6 +34,17 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
 
+    # Advisory only (card t_58efce76): reads and prints counts, never a gate and
+    # never an entry in the ladder, so it cannot change `hpipe check`'s verdict.
+    p_ux = sub.add_parser(
+        "ux-report",
+        help="advisory flow-cost and clutter counts (NOT a gate)",
+    )
+    p_ux.add_argument("--repo", default=".", type=Path)
+    p_ux.add_argument("--journeys-dir", default=None, type=Path,
+                      help="override frontend.journeys_dir (relative to --repo)")
+    p_ux.add_argument("--json", action="store_true", dest="as_json")
+
     p_graph = sub.add_parser("graph", help="build or query the local repository graph")
     graph_sub = p_graph.add_subparsers(dest="graph_command", required=True)
     p_graph_build = graph_sub.add_parser("build", help="build or refresh the graph")
@@ -159,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
         return _deps_scan(repo, args)
     if args.command == "impact":
         return _impact(repo, args)
+    if args.command == "ux-report":
+        return _ux_report(repo, args)
     return _graph(repo, args)
 
 
@@ -548,6 +561,22 @@ def _ci_template(repo: Path) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(generate_workflow(manifest))
     print(f"wrote {out}")
+    return 0
+
+
+def _ux_report(repo: Path, args) -> int:
+    """Advisory counts on stdout; 0 even with zero findings (NOT a gate).
+
+    Exit 2 is reserved for a genuine config/usage error, matching `hpipe`.
+    """
+    from .uxreport import UxReportError, build_report, render_human, render_json
+
+    try:
+        report = build_report(repo, journeys_dir=args.journeys_dir)
+    except UxReportError as exc:
+        print(f"hpipe ux-report: {exc}", file=sys.stderr)
+        return 2
+    print(render_json(report) if args.as_json else render_human(report))
     return 0
 
 
