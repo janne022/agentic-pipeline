@@ -216,3 +216,44 @@ class TestUncitedChange:
         ])
         assert code == 0
         assert gate_status(repo)["decision-citation"]["status"] == "SKIP"
+
+
+class TestOnlyABacktickedKeyIsACitation:
+    """The documented form is a backticked key (`- `use-uv` — ...`, one per
+    line). Anything less — the shipped template's own comment, a bare key
+    name, or ordinary English that happens to contain a key's word — is not a
+    citation, or the gate passes for an author who never cited anything."""
+
+    def test_the_untouched_pr_template_does_not_satisfy_the_gate(self, repo, capsys):
+        from hermes_pipeline.init import write_pr_template
+
+        set_record(repo, "record", scope="src")
+        capsys.readouterr()
+        template = write_pr_template(repo).read_text()
+        code, gate = run_check(repo, CLEAN, template)
+        assert code == 1, gate
+        assert "record" in "\n".join(gate["violations"])
+
+    def test_prose_in_the_decisions_block_does_not_satisfy_the_gate(self, repo, capsys):
+        set_record(repo, "record", scope="src")
+        set_record(repo, "scope", scope="src")
+        capsys.readouterr()
+        prose = (
+            "No key cited here. This change is not a decision record, and the "
+            "scope of the gate is unchanged; I checked the accepted decisions "
+            "list and none apply."
+        )
+        code, gate = run_check(repo, CLEAN, PR_BODY.format(decisions=prose))
+        assert code == 1, gate
+        joined = "\n".join(gate["violations"])
+        assert "record" in joined
+        assert "scope" in joined
+
+    def test_a_bare_key_name_without_backticks_is_not_a_citation(self, repo, capsys):
+        set_record(repo, "architecture-style", scope="src")
+        capsys.readouterr()
+        code, gate = run_check(
+            repo, CLEAN, PR_BODY.format(decisions="architecture-style")
+        )
+        assert code == 1, gate
+        assert "architecture-style" in "\n".join(gate["violations"])
