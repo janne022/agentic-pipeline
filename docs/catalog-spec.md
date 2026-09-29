@@ -2,8 +2,37 @@
 
 Status: specification. No code in this PR.
 Card: `t_9e20fcd3` (spec half) · sibling: `t_57cd00ba` (`hpipe deps scan`, evidence half) · behaviour half: `t_be0c5375`
-Verified against `origin/main` at `2ff684b`.
+Repository: **`janne022/hermes-pipeline`**, file `docs/catalog-spec.md` (§1 says why this repo and not a separate one).
+Registry values in §2 and §8.5 were measured 2026-09-25 and are reproducible per §8.5.
 
+---
+
+## How to read this document: terms and conformance language
+
+**Normative language.** `MUST` / `MUST NOT` are requirements an implementation is
+tested against. `SHOULD` marks a recommendation whose cost is stated. Everything
+else is explanation, and a sentence that contradicts a rule table is a defect in
+the sentence.
+
+**Terms, each with exactly one meaning.** No synonyms: where an older draft said
+"library" or "option", this document says *candidate*.
+
+| term | meaning |
+|---|---|
+| **decision** | the problem an entry is keyed on. The entry's stable key is its `slug`. |
+| **entry** | one JSON file: one decision, its median answer, its current answer and its alternatives. |
+| **candidate** | one answer inside an entry. Two are required (`median_answer`, `current_answer`); `alternatives[]` holds the rest. |
+| **median answer** | what a competent model reaches for first. Not a recommendation — it is why the entry exists. |
+| **current answer** | what a competent engineer picks now, with the reason. |
+| **supersession** (the mapping, the idiom edge) | the authored claim that the median answer is wrong *for this decision*, and what replaces it. |
+| **evidence item** | one fetched reading: a `url`, a `measured_at`, a `kind`, and either a `value` or a `content_head`. |
+| **seed artifact** | the corpus tree plus its generated `seed/manifest.json`; a read is a pure function of it and the request. |
+| **snapshot** | one seed artifact, dated by `manifest.snapshot_at`. |
+| **`as_of`** | the date every staleness window is measured against: the request's, else the snapshot's. |
+| **fact bucket** | per candidate fact: `fresh` / `stale` / `unknown` / `unattributed`, plus `not-applicable`. |
+| **entry `state`** | the derived `verified` / `stale` / `unverified`, precedence `stale > unverified > verified`. Never authored. |
+| **unknown** | determined to be undetermined ("nobody checked"). Never a stand-in for permissive, free, or `false`. |
+| **not-applicable** | there is nothing to determine — a runtime/stdlib candidate has no licence to declare. Not the same as unknown. |
 ---
 
 ## 0. What problem this solves, in one paragraph
@@ -99,662 +128,1379 @@ So every entry carries a **pair**, not a winner:
   knows that no registry does.
 - `current_answer` — what a competent engineer picks in 2026, with the reason.
 
-When they are equal, the entry is **not an idiom entry** — it is a package
-reference, and it says so in `entry_kind: package` instead of `entry_kind: idiom`.
+`entry_kind` records what kind of record the entry is: `idiom` when the median
+is actively wrong for this decision (`median_answer.still_reasonable: false`),
+`package` when the median is the current answer **or** is still defensible, and
+`stdlib` when the right answer is the standard library (§3.1). It is **not** a
+statement that the two names are equal or differ: `dotnet-json` is `package`
+with a median that differs from its current answer, because `Newtonsoft.Json`
+is still maintained and still a reasonable choice for that decision.
 
 ---
 
 ## 3. Entry schema
 
-File: `entries/<ecosystem>/<slug>.json`, one JSON object, UTF-8, LF, no trailing
-newline variance. `slug` is `^[a-z0-9]+(-[a-z0-9]+)*$` and MUST equal the
-`slug` field inside the file.
+### 3.0 The one rule, and where the card's field list lands
 
-### 3.1 Identity — required
+**Every fact about a package lives inside the object that names that package.**
+An entry is a *decision*; its `median_answer`, `current_answer` and
+`alternatives[]` are *candidates*; licence, cost, downloads, maintainers,
+deprecation, release date, size, compatibility and the repo example are facts
+about a candidate, so they live on the candidate. Nothing in this contract is
+allowed to be a package fact at entry scope, because an entry-level copy is read
+as being true of every candidate including the median one, and the shipped
+corpus already demonstrates that failure (`F1`).
 
-| field | type | required | notes |
-|---|---|---|---|
-| `schema_version` | int | yes | `1`. Bumped only on a breaking field change; the loader refuses a version it does not know. |
-| `slug` | string | yes | Stable identity. Never reused for a different decision. |
-| `ecosystem` | enum | yes | `npm` \| `pypi` \| `nuget`. Matches `t_57cd00ba` D-E4 exactly. |
-| `entry_kind` | enum | yes | `idiom` (the median is actively wrong — §3.2.1 row 3) \| `package` (the median is either the current answer, or still a defensible one — §3.2.1 rows 1 and 2) \| `stdlib` (the correct answer is the standard library — see §7.2). **`package` does NOT mean "median and current are equal"** — a previous draft said that, and it made §8.3's own `dotnet-json` example invalid, because there the median ≠ current and the median is still the right call. `entry_kind` records *what kind of record this is*, not whether the two names differ; that distinction is `still_reasonable`, and §3.2.1 is the single table that assigns both. |
-| `decision` | string | yes | **The key.** One sentence, present tense, the *problem*: `"Parse and format dates and times in a browser app"`. Not `"about dates"`, not a package name. |
-| `context` | string[] | yes | Where this decision arises: `["react", "node", "browser"]`. Free vocabulary, but every value SHOULD be a term that also appears in some repo's manifest or stack list. |
-| `tags` | string[] | yes | Normalised search terms, lowercase, `snake_case`, no spaces: `["date", "timezone", "formatting", "i18n"]`. These are what `match --need` hits. |
+That single rule is what makes this contract different from the shipped one, and
+it is the whole reason the entry exists: metadata that cannot be attributed to
+one candidate must not be attachable to the entry.
 
-### 3.2 The idiom pair — required
+Mapping of the field list this card names onto the schema below — stated so the
+integrator does not have to guess which names were renamed:
 
-| field | type | required | notes |
-|---|---|---|---|
-| `median_answer` | object | yes | `{name, why, still_reasonable, do_not_use_when}` — see below. **`still_reasonable` is required and is the flag that governs `superseded`** (§3.2.1). `true` ⇒ the median is still a defensible answer. `false` ⇒ it is actively wrong and `superseded` becomes required. |
-| `current_answer` | object | yes | Same shape. For `entry_kind: stdlib`, `name` is e.g. `"stdlib:datetime + zoneinfo"` and `ecosystem` stays as the ecosystem the decision arises in. |
-| `alternatives` | object[] | yes | May be `[]`. Same shape minus `still_reasonable`, plus `when_to_pick`. |
-| `superseded` | object \| null | yes | `null` when `median_answer.still_reasonable` is `true`. Required when it is `false` — see §3.2.1 for the mechanical rule and the four cases. |
-| `do_not_use_when` | string[] | yes | May be `[]`, but **an empty list on an `idiom` entry is a defect**: every idiom has a case where it is wrong. At least one concrete condition. |
+| card's name | contract name | note |
+|---|---|---|
+| `decision` | `decision` (entry) + `slug` (identity) | the *stable key is `slug`*; `decision` is the human-readable problem statement, one sentence, present tense |
+| `median_answer`, `current_answer`, `alternatives` | same, as candidate objects | |
+| `license` | `candidate.license` | was entry scope; moved (F1) |
+| `cost` | `candidate.cost` | was entry scope; moved (F1) |
+| `downloads` **+** `measured_at` | `candidate.popularity` (`value` + `measured_at`) | **there is no bare `downloads` field** — a count without a state, a source and a threshold is the number §3.5 forbids rendering |
+| `maintainers`, `deprecated`, `last_release`, `works_in`, `repo_example` | same names, on the candidate | were entry scope (F1, F2) |
+| `do_not_use_when` | entry-level **and** per-candidate | two fields, not one; the precedence rule is §3.1 |
+| `advisories` | **refused** | not a field at any scope; §3.8 and the routing rule |
+| evidence state | derived: `state`, `stale_facts[]`, `unknown_facts[]`, `unattributed_facts[]` | never authored; §3.6 |
 
-`median_answer` / `current_answer` / `alternatives[]` element shape:
+New in this section, because the shipped schema cannot express them:
+`candidate.subject` (§3.2), `candidate.unpacked_size` (§3.2), the three derived
+accounting lists (§3.6), and `superseded.to[]` cross-entry references (§3.5).
 
-| field | type | required | notes |
-|---|---|---|---|
-| `name` | string | yes | Package name, or `stdlib:…` for a standard-library answer. |
-| `version_floor` | string \| null | yes | The oldest version this entry claims to be true for. `null` = "not pinned to a version". Never a `latest`. |
-| `why` | string | yes | One or two sentences. For `median_answer` this is *why the model reaches for it* — the training-data reason, not a quality judgement. |
-| `when_to_pick` | string | yes | The positive case. Required on `current_answer` and `alternatives[]`. |
-| `do_not_use_when` | string[] | optional | Per-candidate override of the entry-level list. **Precedence: the per-candidate list wins, and the entry-level list still applies as a floor — a renderer prints both, the candidate's first.** |
+---
 
-**Precedence between the two `do_not_use_when` lists — they are not the same
-field and they can disagree.** §8.1's `js-date-formatting` is the case in point:
-the entry-level list says *"moment still wins duration/interval arithmetic with
-a human-editable locale, and that is a reason to keep it"*, while
-`median_answer.do_not_use_when` says *"Always."* Both are on the same object and
-a reader could apply either.
+### 3.1 Entry scope
 
-The rule, stated so a renderer has no choice:
+One JSON object per file at
+`src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json`, UTF-8, LF.
+The entry object is **closed**: a key not in this table or in §3.2 (on a
+candidate) is a validation error (V4). Optional keys are marked; everything else
+is required. **Required means the key is present; `null` is a permitted value
+where the nullability column says so.** A required field is not a field that
+must have a value.
 
-1. `current_answer.do_not_use_when` and `alternatives[].do_not_use_when` are
-   **per-candidate advice** about that candidate. They are rendered next to that
-   candidate.
-2. `median_answer.do_not_use_when` is **per-candidate advice about the median**,
-   rendered next to the median. It is NOT a global override: an entry whose median
-   has a surviving niche says so in `median_answer.do_not_use_when`, and the
-   entry-level list is where the *decision-level* conditions live.
-3. The entry-level `do_not_use_when` is the **union floor** — a condition under
-   which the whole decision is wrong regardless of candidate. It is rendered
-   once, as `avoid when:`.
-4. **Contradiction resolution: the narrower, more specific statement wins for
-   the candidate it is attached to.** `median_answer.do_not_use_when: "Always."`
-   plus an entry-level "moment still wins X" is read as *"always except X"* — the
-   entry-level list names the exception, and the exception is a **narrowing**,
-   never a widening. A renderer MUST print the exception, not drop it.
-5. **The rendering order is fixed, so an implementer does not choose.** For each
-   candidate (the median first, then `current_answer`, then each entry in
-   `alternatives[]`): print that candidate's own `do_not_use_when` list **first**,
-   then — once, after the last candidate — the entry-level list as the floor,
-   labelled `avoid when:`. Where a per-candidate item is narrowed by the
-   entry-level list, print the **surviving exception on the candidate's own
-   line**, immediately after that candidate's list, and mark it as the
-   narrowing; the `avoid when:` floor line never restates it. Concretely: the
-   entry-level item that names the exception is *consumed by* the candidate's
-   `except:` line (it is printed there, as the narrowing), and the floor prints
-   the entry-level items that remain — the ones that are not the narrowing. The
-   exception is therefore never folded into the floor and never printed twice.
-   Worked instance — §8.1's `js-date-formatting`: the median prints its own
-   `Always. … use dayjs or date-fns` list, then the surviving exception as its
-   own `except:` line, then `current` and each alternative print their own
-   lists, and the entry-level floor prints once at the end as `avoid when:`,
-   carrying the entry-level list's remaining item ("You are starting a new
-   codebase with no moment-shaped legacy … Intl.DateTimeFormat covers
-   display-only formatting with zero dependencies") — the floor is
-   decision-level and never carries per-candidate content.
-6. If the two genuinely cannot be reconciled (the entry-level list *widens* the
-   advice), `hpipe catalog verify` exits non-zero: it is an authoring defect, not
-   something to resolve by picking one.
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `schema_version` | int | `1` | no | Bump only on a breaking change; a loader refuses a version it does not know. |
+| `slug` | string | `^[a-z0-9]+(-[a-z0-9]+)*$` | no | **The stable key.** MUST equal the filename stem. MUST be unique across the whole corpus, which is what makes `slug`-ascending order a total order. Never reused for a different decision. |
+| `ecosystem` | enum | `npm` \| `pypi` \| `nuget` | no | MUST equal the parent directory name. |
+| `entry_kind` | enum | `idiom` \| `package` \| `stdlib` | no | What kind of record this is. `idiom` = the median is actively wrong here (`median_answer.still_reasonable: false`); `package` = the median is the current answer or still defensible; `stdlib` = the right answer is the standard library. This field does **not** mean "the two names are equal". |
+| `decision` | string | non-empty | no | The problem, one sentence, present tense: `"Parse and format dates and times in a browser app"`. Not a package name, not a topic. |
+| `context` | string[] | may be `[]` | no | Where the decision arises. Stored sorted, deduped (V21). |
+| `tags` | string[] | may be `[]` | no | Lowercase `snake_case` search terms. Stored sorted, deduped (V21). |
+| `median_answer` | candidate | §3.2 | no | What a competent model reaches for first, and why. |
+| `current_answer` | candidate | §3.2 | no | What a competent engineer picks now. MAY be the same candidate as the median (then `entry_kind: package`). |
+| `alternatives` | candidate[] | may be `[]` | no | Same shape as `current_answer` minus nothing. Stored ascending by `name`, case-folded (V21). |
+| `superseded` | object \| null | §3.5 | **yes** | `null` exactly when `median_answer.still_reasonable` is `true` (V9). |
+| `do_not_use_when` | string[] | may be `[]` | no | The **decision-level floor**: conditions under which the whole decision is wrong. Rendered once as `avoid when:`. Per-candidate lists are separate fields (§3.2). |
+| `provenance` | object | §3.7 | no | Who wrote this, on what evidence run, and which merge admitted it. |
+| `updated_at` | date | `YYYY-MM-DD` | no | Last authoring change. Never a measurement date. |
+| `reviewed_at` | date | `YYYY-MM-DD` | **yes** | `null` until the review gate passes; `null` together with `reviewed_by` (V25). |
+| `reviewed_by` | string | non-empty | **yes** | Same pairing as `reviewed_at`. |
 
-This is why the canonical §8.1 wording is "Always. … use dayjs or date-fns"
-paired with an explicit "moment still wins that specific case" exception — the
-two are written to be reconcilable, and rule 4 is how.
+**Derived fields MUST NOT be authored.** `state`, `stale_facts`,
+`unknown_facts`, `unattributed_facts` (§3.6) are computed at load. The shipped
+corpus carries a hand-written `entry_state` (`F6`); a loader MUST recompute it
+and MUST ignore the hand-written value.
 
-#### 3.2.1 `superseded` — the required mapping
+`do_not_use_when` precedence, stated once as the shipped spec states it and not
+restated: per-candidate lists are rendered next to their candidate, median
+first; the entry-level list is the floor, rendered once; a narrower
+per-candidate statement wins for the candidate it is attached to; a per-candidate
+list that the floor would *widen* is an authoring defect, not something a
+renderer resolves.
 
-**The rule, stated so a loader can check it mechanically:**
+---
+
+### 3.2 Candidate scope
+
+A candidate is one answer to the decision. Three required objects
+(`median_answer`, `current_answer`) and zero or more `alternatives[]`, all
+closed (V4), all with the same shape, plus:
+
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `name` | string | non-empty, unique within the entry | no | Package name, a runtime built-in (`Intl.DateTimeFormat`), or `stdlib:<module list>`. |
+| `subject` | enum | `package` \| `runtime` \| `stdlib` | no | **New field, and it is load-bearing.** `package` = a dependency you would add; `runtime` = a built-in of the runtime; `stdlib` = the standard library. When `subject != package`, the registry-shaped fields of this candidate (`license`, `cost`, `popularity`, `unpacked_size`, `maintainers`, `last_release`, `repo_example`) MUST be `null` (V3) — there is no registry entry to describe, and a licence-free runtime MUST NOT be reported as `permissive`. |
+| `version_floor` | string | semver-ish, or `null` | **yes** | Oldest version the entry claims to be true for. `null` = not pinned. Never `latest`. |
+| `why` | string | non-empty | no | One or two sentences. For the median: *why the model reaches for it* (a training-data fact), not a quality judgement. |
+| `when_to_pick` | string | non-empty | **yes** | Required (non-null) on `current_answer` and every alternative; `null` is permitted on `median_answer` only (V8). |
+| `still_reasonable` | bool | `true` \| `false` | no | **`median_answer` only** (V8); absent from `current_answer` and alternatives. `false` ⇒ `superseded` required (§3.5). |
+| `do_not_use_when` | string[] | may be `[]` | no | Per-candidate advice about *this* candidate. An empty list on the median of an `idiom` entry is an authoring defect. |
+| `license` | object | §3.3 | **yes** | `null` iff `subject != package` (V3). Never a licence string. |
+| `cost` | object | §3.3 | **yes** | Same nullability rule. |
+| `popularity` | object | §3.4 | **yes** | Its `value` is the download figure; its `measured_at` is when that figure was read. |
+| `unpacked_size` | object | §3.4 | **yes** | New field: the size figure the median-vs-current argument usually rests on. |
+| `deprecated` | bool | `true` \| `false` | **yes** | `null` = **not measured**. Never `false` as a stand-in for "we did not look" (V18). |
+| `deprecated_note` | string | non-empty, or `null` | **yes** | Required non-empty iff `deprecated` is `true`; `null` otherwise. |
+| `deprecated_measured_at` | date | `YYYY-MM-DD` | **yes** | Required iff `deprecated` is non-null; `null` otherwise. Never `updated_at`. |
+| `maintainers` | string[] | may be `[]` | no | `[]` means **not recorded**, never "no maintainers" — a published package always has a publisher, so there is no field for the other reading. |
+| `last_release` | date | `YYYY-MM-DD` | **yes** | Release date of the version `version_floor` names, or the latest known. `null` = unknown. |
+| `works_in` | object | §3.4 | no | `null`-able members; required even for a `stdlib` candidate (a stdlib answer still has a runtime floor). |
+| `repo_example` | object | §3.4 | **yes** | `null` is allowed; a fabricated example is not. Per candidate, because an example of `dayjs` sitting at entry scope next to `moment` is the metadata leak this contract exists to stop (F2). |
+
+**Every candidate fact key must be present on every candidate.** Omitting
+`license` from `alternatives[2]` because it is "the same as the current answer"
+is a V6 failure, not an optimisation: the reader cannot tell omission from
+ignorance. If two candidates genuinely share a value (same vendor, same licence),
+the author writes it twice. Duplication is recoverable; a wrong attribution is
+not.
+
+---
+
+### 3.3 `license` and `cost` — candidate facts, hard filters
+
+#### 3.3.1 `license`
+
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `spdx_ids` | string[] | SPDX ids, verbatim as declared | may be `[]` | `[]` means *no declared id* — never "assume MIT" (V13). |
+| `declared_source` | enum \| null | `registry-metadata` \| `trove-classifier` \| `nuspec` \| `repo-license-file` \| `human` | **yes** | `null` iff `spdx_ids` is `[]` (V13). |
+| `class` | enum | `permissive` \| `weak-copyleft` \| `strong-copyleft` \| `source-available` \| `public-domain` \| `proprietary` \| `unknown` | no | Curated enum. `unknown` is a first-class answer. |
+| `commercial_use` | enum | `permitted` \| `permitted-with-conditions` \| `prohibited` \| `unknown` | no | Independent of `class`; forced to `unknown` when `class` is `unknown` (V13). |
+| `verified` | enum | `verified` \| `unverified` \| `conflicting` | no | `declared` is not `verified`; see below. |
+| `evidence` | object[] | §3.3.3 | may be `[]` | `verified` requires ≥1 `repo-license-file` item (V13). |
+
+The three licence states and their mechanical rules:
+
+- `verified` — cross-checked against a file at a pinned commit. Requires
+  `declared_source: repo-license-file`, non-empty `spdx_ids`, and ≥1
+  `repo-license-file` evidence item. A `verified` licence is a claim about a file
+  at a commit, so it expires like any other measured fact (§3.6).
+- `conflicting` — two authoritative sources disagree. The loader MUST set it
+  automatically when `declared_source: trove-classifier` disagrees with
+  `registry-metadata`, and MUST NOT accept it hand-overridden to `verified`.
+- `unverified` — self-reported, or absent. The default, and a correct state to
+  ship.
+
+**Unknown is never permissive, and the rule is checkable (V13, V14):**
+
+1. `class: unknown` ⇒ `spdx_ids: []`, `declared_source: null`,
+   `commercial_use: unknown`, `verified != verified`.
+2. `class` other than `unknown`, `proprietary` or `public-domain` ⇒
+   `spdx_ids` non-empty.
+3. Every id in `spdx_ids` that appears in the curated id→class map ⇒ `class`
+   MUST equal the mapped class. Any id outside the map ⇒ `class: unknown`, never
+   a guessed value. The map is small and closed (MIT, BSD-2/3-Clause, ISC,
+   Apache-2.0, 0BSD, Unlicense, CC0-1.0, MPL-2.0, LGPL-2.1/3.0-only, EPL-2.0,
+   GPL-2.0/3.0-only, AGPL-3.0-only, SSPL-1.0, FSL-1.1-Apache-2.0,
+   Elastic-2.0); an id nobody mapped is an id nobody classified.
+4. The `--license-class permissive` predicate is `class == "permissive"`. An
+   unknown licence fails it. There is no fallback, no "closest match", and no
+   rendering of unknown as a licence name.
+5. A `null` licence is **not** an unknown one when the candidate is not a
+   package: `subject: runtime` / `stdlib` has nothing to declare, so a licence
+   filter does not constrain it (§8.5.2). Unknown means *ask*; not-applicable
+   means *there is nothing to ask*. The distinction has to be carried by
+   `subject`, never by an assumed licence.
+
+`proprietary` and `public-domain` are the two classes that may be determined
+without an SPDX id — a EULA grants nothing that has an id, and a waived public
+domain has no id either. Both still need a determined `class` written by a human.
+
+#### 3.3.2 `cost`
+
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `model` | enum | `free` \| `free-self-hosted` \| `freemium` \| `paid` \| `proprietary-service` \| `unknown` | no | The bill, not the licence. |
+| `self_hostable` | bool | | **yes** | `null` when unknown; MUST be `null` when `model` is `unknown` (V15). `false` is a hard signal on a private stack. |
+| `free_tier` | string | verbatim-ish limit (`"5,000 errors/month"`) | **yes** | `null` = no free tier, or not known. |
+| `paid_from` | string | `"$26/mo + usage"` | **yes** | `null` when there is no paid tier. |
+| `notes` | string | may be `""` | no | Where the pricing lives. |
+| `verified_at` | date | `YYYY-MM-DD` | **yes** | **Required iff `verification == "verified"`; `null` otherwise.** Must equal the `measured_at` of the `pricing-page` item that supports it (§3.3.3, §4.2). |
+| `verification` | enum | `verified` \| `unverified` | no | Default `unverified`. |
+| `evidence` | object[] | §3.3.3 | may be `[]` | `verified` requires ≥1 `pricing-page` item. |
+
+The `verified_at` rule is a correction of the shipped spec's §3.4, which
+requires `verified_at` "for every model other than `unknown`" while also making
+`unverified` the default verification — together those make
+`{model: free, verification: unverified}` unwritable, so an author either invents
+a date or lies about having read the pricing page (F4). `verified_at` is the
+*measurement source* of a verified cost, so it is required exactly when there is
+a measurement.
+
+Licence and cost are **two separate predicates**, and both are filters:
+`license.class: permissive` answers "may I use this", `cost.model: free` answers
+"does it cost money". A package can be `free` and `strong-copyleft`, or
+`permissive` and `paid`. Neither filter may stand in for the other.
+
+#### 3.3.3 `evidence` items — one closed shape, used everywhere
+
+`license.evidence[]`, `cost.evidence[]`, `superseded.evidence[]`: one object, closed key set (V19).
+
+| key | type | values | null? | notes |
+|---|---|---|---|---|
+| `kind` | enum | `registry` \| `registry-metadata` \| `downloads` \| `trove-classifier` \| `nuspec` \| `repo-license-file` \| `repo-example` \| `pricing-page` | no | Closed, 8 values. `repo-license-file` is the only kind that can support `license.verified: verified`; `pricing-page` is the only kind that can support `cost.verification: verified`. |
+| `url` | string | an address, **with the 40-hex commit segment for anything read from a git host** | no | MUST be a URL. `janne022/repo@sha:path` is not a URL (F3). |
+| `measured_at` | date | `YYYY-MM-DD` | no | When *this item* was read. Not the entry's `updated_at`. |
+| `fields` | string[] | dotted paths, may be `[]` | no | `"versions.2.31.0.dist.unpackedSize"`. May be `[]` only when `value` or `content_head` carries the payload. |
+| `value` | any | scalar, verbatim as returned | yes | Mutually exclusive with `content_head`. |
+| `content_head` | string | first ~80 chars of a fetched text file | yes | What makes a licence item checkable by eye. Mutually exclusive with `value`. |
+
+---
+
+### 3.4 `popularity`, `unpacked_size`, `works_in`, `repo_example`
+
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `popularity.state` | enum | `popular` \| `below-threshold` \| `unverified` | no | Identical vocabulary to the evidence scanner's three states; do not invent a fourth. |
+| `popularity.value` | string | the figure as stated: `"51325671"`, `"26.8M/week"` | **yes** | `null` means the figure is **unknown**. A stated figure with no attribution is allowed and MUST carry `state: unverified` (V16). |
+| `popularity.source` | string | `"npm:downloads/point/last-week"`, `"shields:pypi/dm"` | **yes** | Required non-null iff `state != unverified` (V16). |
+| `popularity.threshold` | string | the policy that produced `state` | **yes** | Same attribution rule as `source`. |
+| `popularity.measured_at` | date | | **yes** | When the figure was read. Same attribution rule. |
+| `popularity.evidence_ref` | string | `"<repo>#<slug>@<measured_at>"` | **yes** | Points at the record the evidence scanner owns. Required when attributed; the catalog stores no second copy of the measurement. |
+| `unpacked_size.stated` | string | `"4.4MB"`, `"666KB"` | **yes** | The figure as supplied. |
+| `unpacked_size.bytes` | int | | **yes** | Exact bytes, when they were measured from a registry document. |
+| `unpacked_size.source` | string | | **yes** | Required iff `state == verified`. |
+| `unpacked_size.measured_at` | date | | **yes** | Required iff `state == verified`. |
+| `unpacked_size.state` | enum | `verified` \| `unverified` | no | `verified` requires a source **and** a date **and** at least one of `stated`/`bytes` (V17). |
+| `works_in.ecosystem` | enum | same three ecosystems | no | |
+| `works_in.runtime` | string | `"node >= 18, browser"` | **yes** | `null` = not determined. |
+| `works_in.frameworks` | string[] | may be `[]` | no | |
+| `works_in.verified_at` | date | | **yes** | `null` = not determined; makes `works_in` an unattributed fact (§3.6), not an error. |
+| `repo_example.repo` | string | `"owner/name"` | no | |
+| `repo_example.path` | string | repo-relative | no | |
+| `repo_example.ref` | string | `https://<host>/<owner>/<repo>/blob/<40-hex>/<path>` | no | The pinned-URL form, and a loader MUST reject anything else — a bare SHA is both rottable and a literal this repo's own secrets gate refuses. |
+| `repo_example.measured_at` | date | | no | When the example was last confirmed to exist at that ref. Required when the object is non-null (V20). |
+| `repo_example.note` | string | non-empty | no | What it demonstrates, and what it does not. |
+
+**A stated figure with no attribution is not a fabrication and not a
+measurement.** It is the third state the shipped schema lacked: `unverified`
+with a `value`, `source: null`, `measured_at: null`. That is exactly the shape
+the worked example in §8 needs, and it is why the "no invented timestamp or
+source" constraint is satisfiable rather than a conflict with the schema.
+
+---
+
+### 3.5 `superseded` — the idiom edge, in both directions
+
+#### 3.5.1 The rule (authored, one place only)
 
 ```
 superseded == null   ⟺   median_answer.still_reasonable == true
 superseded != null   ⟸   median_answer.still_reasonable == false
 ```
 
-When non-null, `superseded.from` MUST equal `median_answer.name`, and
-`current_answer.name` MUST appear in `superseded.to`.
+Governed by `still_reasonable`, **not** by "the names differ": in the shipped
+`dotnet-json` entry the median (`Newtonsoft.Json`) differs from the current
+answer (`System.Text.Json`) and is still a defensible choice, so a non-null
+`superseded` there would be a false claim. `still_reasonable` is the flag that
+marks "the median is actively wrong for this decision".
 
-**Why `still_reasonable` and not "the names differ" — this is a corrected
-rule, not a subtlety.** A first draft of this spec made `superseded` mandatory
-whenever `median_answer.name != current_answer.name`. That is wrong, and the
-worked examples in §8 prove it: in `dotnet-json` the median is
-`Newtonsoft.Json` and the current answer is `System.Text.Json`, but Newtonsoft
-is maintained, MIT, at 9.3G downloads, and is genuinely still the right call
-for JObject/JToken work and older target frameworks. Forcing a `superseded`
-block there would make the catalog assert something false to fill in a field.
-The distinction the field is actually tracking is:
-
-| case | `still_reasonable` | `superseded` | `entry_kind` | example |
+| field | type | values | null? | notes |
 |---|---|---|---|---|
-| median **is** the current answer | `true` | `null` | `package` | a plain package reference — e.g. `slf4j` for "log in a JVM service" |
-| median still defensible, but not first | `true` | `null` | `package` | `dotnet-json` (§8.3) — a preference shift, not a supersession |
-| median is **actively wrong** | **`false`** | **required** | `idiom` | `js-date-formatting` (§8.1) — moment → dayjs |
-| median is a dependency you should not add | `false` | **required** | `stdlib` | `py-date-arithmetic` (§8.2) — `stdlib` beats `python-dateutil` for arithmetic |
+| `superseded.from` | string | | no | **The source idiom/package.** MUST equal `median_answer.name` (V10). |
+| `superseded.to` | string[] | non-empty | no | **The replacement(s).** Each element resolves either to a candidate `name` in this entry, or to a cross-entry reference `"<slug>#<candidate name>"` (V11). |
+| `superseded.reason` | string | non-empty | no | Why the median is wrong *for this decision*. MUST NOT rest on a deprecation flag: if `upstream_deprecated` is `false`, a `reason` containing a deprecation claim is rejected (V12). |
+| `superseded.evidence` | object[] | §3.3.3, may be `[]` | no | The evidence reference for the edge. |
+| `superseded.upstream_deprecated` | bool | | no | What the registry says. `false` is the common case. |
+| `superseded.upstream_deprecated_note` | string | non-empty when `upstream_deprecated` is `false` | no | What the argument rests on instead of deprecation. |
+| `superseded.history` | object[] | may be `[]` | no | **Required key, `[]` for a first write.** Append-only: every retired edge, verbatim, with `changed_at` / `changed_by` / `changed_because`. The live slot is the only thing a read serves; `explain --history` serves these. Never edit, reorder or delete a row (§4.5.3). |
 
-**This table is the normative one: it assigns `entry_kind`, `still_reasonable`
-and `superseded` together, so no implementer ever has to combine two rules and
-get a third answer.** Rows 1 and 2 are both `package` — the enum has no value for
-"preference shift", because a preference shift *is* a package reference that
-happens to have a `current_answer` that differs. `entry_kind` and
-`still_reasonable` answer different questions: *what kind of record is this*
-(idiom mapping / package reference / standard-library answer) versus *is the
-median still a defensible answer for this decision*.
+`superseded.to[]` holds **candidate names, not package names** — a package, a
+runtime built-in (`Intl.DateTimeFormat`) or a stdlib value
+(`stdlib:datetime + zoneinfo`) are all valid, and an implementer MUST validate
+against the entry's own candidate names rather than against a registry, which
+would reject all three and refuse "do not add a package" as an answer.
 
-The third row is the one the catalog exists for, and `still_reasonable: false`
-is the flag that marks it. The fourth is why `entry_kind: stdlib` is a real
-value: "do not add the package" is the most valuable thing a catalog can say,
-and a schema that only records *which* package is better cannot say it.
+An entry that changes its mind does not overwrite the old edge: the previous
+`from`/`to`/`reason`/`evidence` move into `superseded.history[]` in the same
+revision that writes the new live edge, and `superseded` becomes `null` if the
+claim is withdrawn — the shape and the rules are §4.5.3, which is the only
+place they are stated.
 
-The block itself, field by field:
+**Why `evidence` may be `[]` here, deviating from the shipped rule "at least
+one item".** Requiring ≥1 item means requiring a `measured_at` (V19), and this
+card explicitly forbids inventing a measurement timestamp or source. The honest
+resolution is not to lower the requirement but to make the absence *visible*:
+an empty `evidence` makes the edge an unattributed fact, so the entry computes to
+`unverified` (§3.6) and cannot hide behind a green state. A schema that cannot
+represent "asserted, not yet evidenced" pushes authors to fabricate the evidence
+it demands.
 
-| field | type | required | notes |
-|---|---|---|---|
-| `superseded.from` | string | yes | MUST equal `median_answer.name` exactly. The loader rejects the entry otherwise. |
-| `superseded.to` | string[] | yes | May not be `[]`. **Element type: a candidate `name` exactly as it appears in `current_answer.name` or some `alternatives[].name`** — see the note below, because that is a wider set than "package names". |
-| `superseded.reason` | string | yes | Why the median is wrong *for this decision*. **MUST NOT rest on a deprecation flag** (the mechanical check is just below). |
-| `superseded.evidence` | object[] | yes | At least one item. Shape and `kind` enum: §3.2.2. |
-| `superseded.upstream_deprecated` | bool | yes | What the registry actually says. `false` is the common and unremarkable case. |
-| `superseded.upstream_deprecated_note` | string | yes | May be `""` only when `upstream_deprecated: true` and `deprecated_note` carries the message. Required non-empty when `upstream_deprecated: false`, and it MUST say what the argument rests on *instead*. |
+#### 3.5.2 The reverse direction — derived, never authored
 
-**`superseded.to[]` holds candidate names, not package names.** The three
-worked examples in §8 put a package (`dayjs`), a runtime built-in
-(`Intl.DateTimeFormat`) and a standard-library value
-(`stdlib:datetime + zoneinfo`) in it. An implementer MUST validate each element
-against the set `{current_answer.name} ∪ {a.name for a in alternatives[]}` — so
-the field is checkable — and MUST NOT validate it against a registry or a
-package-index resolver, which would reject all three examples and refuse
-"don't add a package, use the runtime" as an answer. This is a deliberate
-consequence of §7.2: a catalog that could only name packages would push the
-agent toward a dependency whenever one plausibly exists.
+An agent that encounters `moment` in an existing lockfile and has no decision in
+hand needs the reverse lookup: *which decisions say this package/idiom is
+superseded, by what, and why.* That is a derived index, computed from the
+forward edges, and it is **not a field**:
 
-**Rule: `reason` MUST NOT rest on a deprecation flag.** The flag is one input
-among several and it is frequently absent for the packages that most need
-replacing. The loader **MUST** reject an entry whose `superseded.reason`
-contains a deprecation claim that `upstream_deprecated: false` contradicts.
-This is a mechanical check, not a style note — see §6.2.
+```
+build_index(corpus):
+  for each entry E and each element N of E.superseded.to (when E.superseded != null):
+      (slug, candidate) = N.split("#", 1) if "#" in N else (E.slug, N)
+      emit { superseded_name: E.superseded.from,
+             decision:       slug,
+             replacement:    candidate,
+             reason_at:      slug + "#superseded.reason",
+             evidence_at:    slug + "#superseded.evidence" }
+  sort by (decision, superseded_name, replacement)   # deterministic
 
-#### 3.2.2 `evidence` — the audit trail, and its closed `kind` enum
+lookup(name) = [row for row in index if row.superseded_name == name]
+```
 
-`evidence` entries are objects with **exactly** these keys. The shape is closed:
-a key outside this table is a loader error, because an evidence item nobody can
-interpret is not evidence.
+Two rules make the two directions consistent by construction, and they are the
+reason the reverse is computed rather than stored:
 
-| key | type | required | meaning |
-|---|---|---|---|
-| `kind` | enum | yes | What produced this item. Closed, 7 values — see the table below. |
-| `url` | string | yes | The exact address, **including the 40-hex commit segment** for anything read from a git host. A branch URL is invalid: the point of an evidence item is that it does not rot. |
-| `measured_at` | date | yes | When *this* item was read. Not the entry's `updated_at`. |
-| `fields` | string[] | yes | What was read, as a dotted path with its value, e.g. `"versions.2.31.0.dist.unpackedSize"`. May be `[]` only when `value` or `content_head` carries the payload. |
-| `value` | any | no | The measured value, verbatim as the source returned it, when it is a single scalar. Mutually exclusive with `content_head` on one item. |
-| `content_head` | string | no | The first ~80 characters of a fetched text file, for licence texts and code snippets. This is what makes a `repo-license-file` item checkable by eye. Mutually exclusive with `value`. |
+1. **`lookup(name)` is exact and cannot disagree with the forward edges**, because
+   it is a projection of them. An authored `superseded_by` field could disagree,
+   and the shipped spec already learned this lesson once: a rule stated in two
+   places gets corrected in one of them.
+2. **Every cross-entry reference must resolve offline** (V11): a `to[]` element
+   `"<slug>#<name>"` whose slug is not in the corpus, or whose candidate name is
+   not a candidate of that entry, is a validation error. The corpus is local, so
+   this is a load-time check with no network.
 
-**`kind` is a closed enum.** A previous draft left it open, which is not
-compatible with a schema whose entire purpose is an audit trail: an open enum
-means two authors can record the same measurement under two names and neither
-validator can tell. The 7 values are exactly those used by the examples in §8:
+Reverse lookup answers "is this name superseded, by what, and where is the
+reason" **inside one decision's entry**, which is what makes the `evidence`
+reference (§3.5.1) reachable from the name an agent actually has in hand.
 
-| `kind` | what it is | which ecosystems |
+---
+
+### 3.6 Evidence state: `verified`, `stale`, `unverified` — computed, never authored
+
+Every required fact in the entry is in exactly one of four conditions, and the
+whole state model is which bucket a fact lands in:
+
+| condition | meaning | example |
 |---|---|---|
-| `registry` | the registry's package document: `registry.npmjs.org/<pkg>`, `pypi.org/pypi/<pkg>/json` | npm, pypi |
-| `registry-metadata` | one named field of that document, cited separately because it is the field the claim rests on (`info.license`, `info.license_expression`) | npm, pypi |
-| `downloads` | a download-count endpoint, distinct from the registry document because it is a different API with a different cadence | npm, pypi |
-| `trove-classifier` | one or more PyPI trove classifiers, cited separately because classifiers are the *weakest* carrier (§3.3) | pypi |
-| `nuspec` | the `<license>` element inside a `.nupkg`; the only SPDX source NuGet exposes (§8.3) | nuget |
-| `repo-license-file` | a `LICENSE` file read at a pinned commit — the **only** kind that can support `license.verified: verified` (§3.3.2) | all |
-| `repo-example` | a code file read at a pinned commit in a real repository — the `repo_example` evidence | all |
+| **attributed & fresh** | has a source and a `measured_at` inside its window | `license.verified: verified` with a dated `repo-license-file` item |
+| **stale** | attributed, but older than its window | popularity read 47 days ago (30d window) |
+| **unknown** | `null`: nobody determined it | `license.class: unknown`, `deprecated: null`, `last_release: null`, `maintainers: []` |
+| **unattributed** | has a stated value but no source/date | `popularity.value: "26.8M/week"` with `source: null` |
 
-Note the deliberate near-duplication: `registry` and `registry-metadata` are
-separate values because §3.3.2's `conflicting` rule requires the loader to
-compare the metadata field against the classifier field, and it can only do that
-if they are separately addressable. `repo-license-file` and `repo-example` are
-separate because only the former is a licence claim.
+```
+state(scope) =
+    "stale"       if stale_facts(scope) is non-empty
+    "unverified"  if unknown_facts(scope) or unattributed_facts(scope) is non-empty
+                  or (entry scope) reviewed_at / reviewed_by is null
+    "verified"    otherwise
+precedence: stale > unverified > verified
+```
 
-**The canonical `superseded` block.** This is the template an author copies, and
-it is deliberately a *complete, §4.2-satisfying* block rather than a fragment —
-an earlier draft shipped one with no `repo-license-file` item, which failed the
-very rule §4.2 imposes on approved entries, so every author who copied it
-produced an entry the gate rejected:
+Derived, and therefore **never authored**: `state`, `stale_facts[]`,
+`unknown_facts[]`, `unattributed_facts[]`. The dotted paths in the three lists
+are what makes a green state auditable — a consumer that needs a licence reads
+the field, and a consumer that wants to know how much of the entry is actually
+known reads `unknown_facts`.
+
+**Which paths appear in the lists.** One fact is one of nine per-candidate
+paths — `license`, `cost`, `popularity`, `unpacked_size`, `deprecated`,
+`last_release`, `works_in`, `repo_example`, `maintainers` — prefixed
+`median_answer.`, `current_answer.` or `alternatives[i].`, plus the entry-level
+`superseded`. A result's `fact_states` renders the eight *filterable* ones
+(§8.6); the two accounting lists may name more, because `maintainers: []` is a
+real unknown that no filter reads. An `evidence[]` array is not itself a fact:
+the claim it supports is the fact, and an empty array surfaces through that
+claim's own bucket (§3.3.3, §3.5.1).
+
+Windows, each with a named measurement source:
+
+| fact | measured from | stale after |
+|---|---|---|
+| `popularity` | `popularity.measured_at` | 30d |
+| `deprecated` | `deprecated_measured_at` | 30d |
+| `license` | the **oldest** `measured_at` among its evidence items | 180d |
+| `cost` | `cost.verified_at` | 90d |
+| `unpacked_size` | `unpacked_size.measured_at` | 180d |
+| `last_release` | `last_release` itself (a fact date, not a measurement date) | 365d |
+| `works_in` | `works_in.verified_at` | 180d |
+| `superseded` | the **oldest** `measured_at` among its evidence items | 180d |
+| `repo_example` | `repo_example.measured_at` | 365d |
+
+Every window is measured against **`as_of`** — the request's date, else the
+seed manifest's `snapshot_at` (§5.0), which is recorded rather than read from a
+clock. Two of these rows are settled here rather than inherited: `works_in`
+180 d (compatibility is filterable, so a filter over a two-year-old claim is a
+filter over a guess) and `superseded` 180 d (the edge is the field a reader
+acts on). An edge with **no** evidence item is not stale — it has no date to
+age, so it is unattributed and the entry computes to `unverified` (§3.5.1,
+P5).
+
+`updated_at` is never a substitute for any of these: it moves when an author
+edits prose, which says nothing about when a registry fact was last read.
+
+**A stale entry is served as stale** (labelled with the fact and its age), and
+an entry carrying unknowns is served as `unverified` with them enumerated. Three
+consequences worth stating because they are choices, not accidents:
+
+- **`unknown` facts are legitimate values, and they are not errors.** A
+  `verified` entry is one whose facts are all attributed and reviewed; an
+  `unknown` licence is a determined "nobody checked", and no consumer may read it
+  as MIT, permissive, or absent.
+- **A candidate cannot be laundered by its neighbours.** Because every fact is
+  candidate-scoped, a well-evidenced `current_answer` cannot make a bare
+  `median_answer` look verified. The `unknown_facts` paths name the candidate.
+- **A fact flip forces `stale` immediately**, regardless of dates, when the
+  previous committed revision of that entry recorded a different
+  `license.spdx_ids` or a different `deprecated`. The prior value comes from the
+  entry's own history; a first write cannot flip anything.
+
+---
+
+### 3.7 `provenance` — who wrote it, on what run
+
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `seeded_by` | string | a handle (`janne`, `backend-worker`) | no | Not a display name. |
+| `admission` | string | a PR URL on the catalog repo | **yes** | The merge that admitted this entry's *current* content. **`null` exactly while `reviewed_at` is `null`** — a proposal has no merge yet — and non-null once the review pair is set; a re-approval updates it (§4.1). One value, not an array: the list of every admission an entry ever had is the git history of this field. |
+| `seeded_at` | date | `YYYY-MM-DD` | no | The entry's origin. Never changes. |
+| `evidence_run` | string | repo-relative path + anchor, or a run id | no | Where the measurement run is recorded, so a re-verifier can re-run it exactly. |
+| `source_card` | string | a kanban card id | **yes** | `null` when an agent found the need on its own. |
+
+---
+
+### 3.8 `advisories` — refused, with a route
+
+The card's field list names `advisories`. It is **not a field at any scope**,
+and an implementer must not add it back. An advisory is a property of a specific
+**version** in a specific repo's lockfile; an entry is version-free
+(`version_floor`, never `latest`) and repo-free (`works_in`, not a dependency
+list). Storing it means one of three wrong things: a versionless "this package is
+vulnerable" claim, a pinned snapshot that silently ages, or a second advisory
+client in the toolkit. The need is met by routing instead: `hpipe catalog show`
+ends with a line naming the per-version scan command that owns advisories for the
+lockfile. The owner is the evidence scanner's card, not the catalog's.
+
+---
+
+### 3.9 Deterministic ordering
+
+Identical snapshots MUST produce byte-identical files and identical result
+order, so the contract fixes both:
+
+1. **`alternatives[]` stored ascending by `name`, case-folded.** Without this,
+   two authors reach two files for the same data and every diff is noise.
+2. **`context[]` and `tags[]` stored sorted and deduped.**
+3. **Entry order in any result: `slug` ascending.** `slug` is unique corpus-wide
+   (§3.1), so this is a total order with no tie-break needed — and it carries no
+   recommendation. There is **no `score`, no `rank`, and no default
+   "best"-ordering**; a ranked list invites taking #1 without the reasoning that
+   made it #1, and the shipped measurements show why ranking picks the wrong
+   answer (the most-downloaded JS date library is also the largest).
+4. **Reverse-index order:** `(decision, superseded_name, replacement)` ascending.
+5. **Serialization:** 2-space indent, LF, one trailing newline, keys in the
+   order of the tables above. Nothing in the contract depends on file order or
+   key order, but fixing them makes a corpus diff reviewable.
+
+---
+
+### 3.10 Validation rules
+
+Numbered so a test can name them. `validate(entry) -> [error]`, empty means the
+entry is a valid seed. V1–V25 were exercised by `validate_entry_contract.py`
+(scratch, card `t_dd42f52f`, §3.14) against the worked example and six mutations
+of it; V25's added clause and V26 arrive with this integration and are exercised
+by `check_spec_integration.py` (§12) against the same example.
+
+| id | rule |
+|---|---|
+| V1 | `schema_version == 1`. |
+| V2 | `slug` matches `^[a-z0-9]+(-[a-z0-9]+)*$` and equals the filename stem. |
+| V3 | `ecosystem` ∈ `{npm, pypi, nuget}` and equals the parent directory; `entry_kind` ∈ its enum; `subject` ∈ its enum; `subject != package` ⇒ the seven registry-shaped candidate fields are `null`. |
+| V4 | Entry object and every candidate object are **closed** — no key outside the contract. |
+| V5 | Every required entry-scope key is present. |
+| V6 | Every required candidate key is present on every candidate, `median_answer` and `current_answer` included. |
+| V7 | Every enum field carries an allowed value. |
+| V8 | `still_reasonable` present on `median_answer` only, bool; `when_to_pick` non-null on `current_answer` and `alternatives[]`. |
+| V9 | `superseded == null` ⟺ `median_answer.still_reasonable == true`. |
+| V10 | `superseded.from == median_answer.name`. |
+| V11 | Every `superseded.to[]` element resolves to a candidate name in this entry, or to `"<slug>#<name>"` whose slug and candidate exist in the corpus. |
+| V12 | `superseded.to` non-empty; `reason` non-empty and carrying no deprecation claim when `upstream_deprecated` is `false`; `upstream_deprecated` a bool; its note non-empty when `false`. |
+| V13 | Licence: closed enums; `declared_source` `null` iff `spdx_ids` is `[]`; `class: unknown` ⇒ no ids, `null` source, `commercial_use: unknown`, `verified != verified`; a determined class needs ids (except `proprietary`/`public-domain`); every id known to the map agrees with `class`, an unmapped id forces `unknown`; `verified` ⇒ `repo-license-file` source + ≥1 such evidence item. |
+| V14 | The permissive predicate is `class == "permissive"`; an unknown licence fails it. |
+| V15 | Cost: enums; `verified_at` a date **iff** `verification == verified`, and equal to the `measured_at` of the `pricing-page` item in `cost.evidence[]` that supports it; `model: unknown` ⇒ `self_hostable: null`. |
+| V16 | Popularity: three states; `source`, `threshold`, `measured_at`, `evidence_ref` non-null iff attributed; an unverified state carries `null` source and date (a `value` is permitted). |
+| V17 | `unpacked_size`: state enum; `verified` needs value + source + date; `unverified` carries `null` source and date. |
+| V18 | `deprecated` bool or `null`; `deprecated_note` non-empty iff `true`; `deprecated_measured_at` a date iff `deprecated` is non-null, else `null`. |
+| V19 | Evidence items: closed key set, known `kind`, non-empty `url` that is a URL, dated `measured_at`, list `fields`, `value`/`content_head` mutually exclusive. |
+| V20 | `repo_example` key set exactly; `ref` matches the pinned-URL form; `measured_at` present. |
+| V21 | Storage order: `alternatives[]` by case-folded `name`; `context[]` and `tags[]` sorted and deduped. |
+| V22 | Candidate `name`s unique within the entry; no name appears in both `superseded.from` and `superseded.to`. |
+| V23 | `slug` unique corpus-wide (corpus-level check). |
+| V24 | Derived fields (`state`, `stale_facts`, `unknown_facts`, `unattributed_facts`, and any authored `entry_state`) are ignored and recomputed, never read. |
+| V25 | `provenance` keys present, `seeded_at` and `updated_at` dates, `reviewed_at`/`reviewed_by`/`admission` all `null` or all set (the review pair and the merge URL move together), and `updated_at <= reviewed_at` whenever the pair is set. |
+| V26 | `superseded.history[]`: each row carries `from`/`to`/`reason`/`evidence`/`upstream_deprecated`/`upstream_deprecated_note`/**`changed_at`/`changed_by`/`changed_because`**; `history[].from` values are unique; none equals `superseded.from` (one `from` in one slot, §4.5.3). The append-only prefix rule needs the previous revision and is enforced in CI, not at load. |
+
+---
+
+### 3.11 Worked example — `moment` → `dayjs`, supplied figures only
+
+The comparison figures below are **as supplied** (26.8M vs 51.3M weekly
+downloads; 4.4MB vs 666KB unpacked): no measurement date and no source is
+recorded for them, because none was supplied, and the contract forbids inventing
+either. They are therefore stored as `value` present with `state: unverified`,
+`source: null`, `measured_at: null` — and the entry computes to `unverified`,
+with `unknown_facts`/`unattributed_facts` naming exactly which facts are not
+yet evidenced. That is the point of the example: the schema has a shape for
+"asserted, not yet measured", so an author never has to fake the missing half.
+
+```json
+{
+  "schema_version": 1,
+  "slug": "js-date-formatting",
+  "ecosystem": "npm",
+  "entry_kind": "idiom",
+  "decision": "Parse and format dates and times in a browser app",
+  "context": ["browser", "node", "react"],
+  "tags": ["date", "datetime", "i18n", "timezone"],
+  "median_answer": {
+    "name": "moment",
+    "subject": "package",
+    "version_floor": "2.29.0",
+    "why": "The most frequent date library in JavaScript tutorials and Stack Overflow answers up to ~2022, so it is what a model emits first.",
+    "when_to_pick": null,
+    "still_reasonable": false,
+    "do_not_use_when": [
+      "Default use in new code: its objects mutate on use and it carries a global locale, which is where the timezone bugs come from."
+    ],
+    "license": {
+      "spdx_ids": [],
+      "declared_source": null,
+      "class": "unknown",
+      "commercial_use": "unknown",
+      "verified": "unverified",
+      "evidence": []
+    },
+    "cost": {
+      "model": "unknown",
+      "self_hostable": null,
+      "free_tier": null,
+      "paid_from": null,
+      "notes": "",
+      "verified_at": null,
+      "verification": "unverified"
+    },
+    "popularity": {
+      "state": "unverified",
+      "value": "26.8M/week",
+      "source": null,
+      "threshold": null,
+      "measured_at": null,
+      "evidence_ref": null
+    },
+    "unpacked_size": {
+      "stated": "4.4MB",
+      "bytes": null,
+      "source": null,
+      "measured_at": null,
+      "state": "unverified"
+    },
+    "deprecated": null,
+    "deprecated_note": null,
+    "deprecated_measured_at": null,
+    "maintainers": [],
+    "last_release": null,
+    "works_in": {
+      "ecosystem": "npm",
+      "runtime": null,
+      "frameworks": ["react"],
+      "verified_at": null
+    },
+    "repo_example": null
+  },
+  "current_answer": {
+    "name": "dayjs",
+    "subject": "package",
+    "version_floor": "1.11.0",
+    "why": "Moment-compatible API on an immutable model, a much smaller unpacked tree, and a drop-in path for most moment call sites.",
+    "when_to_pick": "Existing code already calls moment() and the migration cost is not worth paying; you want the smallest possible bundle addition.",
+    "do_not_use_when": [
+      "You want a tree-shakeable per-function API — that is date-fns."
+    ],
+    "license": {
+      "spdx_ids": ["MIT"],
+      "declared_source": "human",
+      "class": "permissive",
+      "commercial_use": "permitted",
+      "verified": "unverified",
+      "evidence": []
+    },
+    "cost": {
+      "model": "free",
+      "self_hostable": true,
+      "free_tier": null,
+      "paid_from": null,
+      "notes": "",
+      "verified_at": null,
+      "verification": "unverified"
+    },
+    "popularity": {
+      "state": "unverified",
+      "value": "51.3M/week",
+      "source": null,
+      "threshold": null,
+      "measured_at": null,
+      "evidence_ref": null
+    },
+    "unpacked_size": {
+      "stated": "666KB",
+      "bytes": null,
+      "source": null,
+      "measured_at": null,
+      "state": "unverified"
+    },
+    "deprecated": null,
+    "deprecated_note": null,
+    "deprecated_measured_at": null,
+    "maintainers": [],
+    "last_release": null,
+    "works_in": {
+      "ecosystem": "npm",
+      "runtime": null,
+      "frameworks": ["react"],
+      "verified_at": null
+    },
+    "repo_example": null
+  },
+  "alternatives": [],
+  "do_not_use_when": [
+    "You need duration or interval arithmetic with a human-editable locale — that is the one case moment still wins.",
+    "You are starting a new codebase with no moment-shaped legacy and want no date library at all — Intl.DateTimeFormat covers display-only formatting with zero dependencies."
+  ],
+  "superseded": {
+    "from": "moment",
+    "to": ["dayjs"],
+    "reason": "The median answer is a mutable, globally-configured object model; the current answer is immutable and ships a far smaller unpacked tree at higher weekly downloads. Comparison figures as supplied (see the provenance note below): moment 26.8M/week and 4.4MB unpacked against dayjs 51.3M/week and 666KB.",
+    "evidence": [],
+    "history": [],
+    "upstream_deprecated": false,
+    "upstream_deprecated_note": "No registry field was read for this example, so no source or measurement date is recorded and the block computes to unattributed. `false` records only that this argument does not rest on a deprecation flag."
+  },
+  "provenance": {
+    "seeded_by": "backend-worker",
+    "seeded_at": "2026-09-29",
+    "evidence_run": "docs/catalog-spec.md §3.11 (this example; no registry was read for it)",
+    "source_card": "t_dd42f52f",
+    "admission": null
+  },
+  "updated_at": "2026-09-29",
+  "reviewed_at": null,
+  "reviewed_by": null
+}
+```
+
+Validation of that file by the integration check (§12), run live on **this
+document** — the block below is compared byte-for-byte on every run, so the
+prose and the run cannot drift apart:
+
+```
+$ python3 check_spec_integration.py catalog-spec.integrated.md
+VALIDATION PASSED (V1-V26)
+  derived state: unverified
+  derived unknown_facts: [current_answer.deprecated, current_answer.last_release, current_answer.maintainers, current_answer.repo_example, median_answer.cost, median_answer.deprecated, median_answer.last_release, median_answer.license, median_answer.maintainers, median_answer.repo_example]
+  derived unattributed_facts: [current_answer.cost, current_answer.license, current_answer.popularity, current_answer.unpacked_size, current_answer.works_in, median_answer.popularity, median_answer.unpacked_size, median_answer.works_in, superseded.evidence]
+  derived reviewed: False
+
+  rejected: M1 still_reasonable flipped true under a non-null superseded
+  rejected: M2 moment licence hand-set permissive with no declared id
+  rejected: M3 current_answer loses its license block
+  rejected: M4 cost marked verified with no verified_at (and no pricing-page item)
+  rejected: M5 licence hoisted to entry scope
+  rejected: M6 popularity attributed with no measured_at
+  rejected: M7 a history row missing changed_because
+FAILED: 0
+```
+
+What the example demonstrates, and what it deliberately does not:
+
+- the supersession edge in the forward direction (`from: moment`, `to: [dayjs]`)
+  and, from the same data, the reverse row `moment → js-date-formatting#dayjs`;
+- `median_answer.still_reasonable: false` with a non-null `superseded`, i.e. the
+  rule that marks this an `idiom` entry;
+- `moment.license.class: unknown` sitting next to `dayjs`'s declared `MIT`: the
+  two licence states are distinguishable and neither is assumed, and the
+  `--license-class permissive` filter would return `dayjs` and exclude `moment`;
+- `deprecated: null` (not measured) rather than `false`;
+- **not** a verified entry: nothing in the file claims to have read a registry,
+  a licence file, or a pricing page. Turning it into a `verified` entry requires
+  evidence items with real URLs and dates, and a completed review — which is the
+  next author's job, not this section's.
+
+---
+
+### 3.12 Findings against the shipped corpus and spec
+
+Measured, not read: the three entries as they exist on `origin/main` of
+`hermes-pipeline`, checked against the §3.10 rules by the same script
+(`drift_check.py`, scratch, §3.14).
+
+| id | finding | evidence |
+|---|---|---|
+| F1 | **Candidate metadata is at entry scope, so one candidate's facts apply to all of them.** `js-date-formatting` declares `license` (MIT, dayjs's), `maintainers` (`["iamkun"]`) and `last_release` at the entry, while `moment`, `luxon` and `date-fns` are candidates with no licence of their own. The entry reads as "moment is MIT, maintained by iamkun". | `src/hermes_pipeline/catalog/entries/npm/js-date-formatting.json:137` (`license`), `:176` (`maintainers`), `:179` (`last_release`) |
+| F2 | **`repo_example` is entry scope**, so it is attributable to no candidate. `py-date-arithmetic`'s example demonstrates `current_answer` (`stdlib`), not the median; and it carries no `measured_at`, which the shipped §3.6 requires — so the example cannot age. | `.../pypi/py-date-arithmetic.json:145-149` |
+| F3 | **An evidence `url` that is not a URL.** `superseded.evidence[1].url` is `"janne022/skafferi@c15ab9ab…:services/core/src/…/check.py"`. It violates the shipped §3.2.2 (`url` is "the exact address") and is **silently unvalidated**: the shipped loader's `entry_refs()` only validates URLs containing `/blob/`, so this item passes load without any check. | `.../pypi/py-date-arithmetic.json:76`; loader `src/hermes_pipeline/catalog/__init__.py::entry_refs` |
+| F4 | **`cost.verified_at` is unsatisfiable with `verification: unverified`.** Shipped §3.4 requires `verified_at` for every model other than `unknown` while defaulting `verification` to `unverified`, so `{model: free, verification: unverified}` demands a measurement date that does not exist — an author must invent one or claim a verification they did not do. This contract requires `verified_at` iff `verification == verified` (V15). | shipped spec §3.4 |
+| F5 | **`deprecated_measured_at` is required by the shipped §3.5 and absent from every shipped entry**, so the deprecation fact has no age and cannot go stale. Under this section it is an `unknown` fact and the entry computes to `unverified`. | all three corpus files; §3.5 of the shipped spec |
+| F6 | **A hand-written `entry_state` on every shipped entry**, one of which is `"verified"` while its own `reviewed_at` is `"2026-09-25"` and its `deprecated` fact has no measurement date. A derived field that can be written by hand is a self-assessment. | `.../npm/js-date-formatting.json` (`entry_state: "verified"`), `.../pypi/py-date-arithmetic.json` (`"unverified"`) |
+| F7 | **Storage order is not fixed**: `context` is unsorted in the npm and pypi entries (`["react","node","browser"]`, `["python","fastapi","backend"]`) and `tags` are unsorted in the pypi and nuget entries (`["date","datetime","timezone","expiry","parsing","iso8601"]`, `["json","serialization","dto","api"]`), so identical data can produce different files. | `.../npm/js-date-formatting.json` `context`; `.../pypi/py-date-arithmetic.json` `context`+`tags`; `.../nuget/dotnet-json.json` `tags` |
+
+The three entries as shipped violate §3.10 at 5–7 rules each (V4 closed entry,
+V6 candidate completeness, V21 ordering, plus the V18 attribute). Making them
+conform is a migration job for the implementation card, not a re-argument: the
+data itself (decision, median, current, supersession, measured values) is
+unchanged.
+
+---
+
+### 3.13 The open items this contract used to leave, and how they are ruled
+
+Ruled at integration (§11.3 lists every ruling in one place):
+
+1. **The shipped corpus is migrated, the contract is not relaxed.** F1/F2 are
+   the defect the entry exists to prevent, and relaxing the scope would leave
+   the same leak for `alternatives[]`. The migration of the three shipped
+   entries is the implementation card's first job (§3.12).
+2. **The `advisories` routing text is §8.8's sentence**, and it is emitted on
+   every read; §6.3 points at it rather than quoting a second copy.
+3. **`unpacked_size` stays a first-class field, separate from `popularity`.**
+   Each fact keeps its own window and its own attribution, and the median-vs-
+   current argument rests on size *and* downloads (§3.4).
+4. **The `stdlib` route addition in the evidence scanner's schema is required
+   of that card's implementer**, as §6.4 states — one enum value plus a test.
+
+---
+
+### 3.14 The check behind this contract
+
+`validate_entry_contract.py` (scratch, card `t_dd42f52f`'s workspace, attached to
+it) implements V1–V25 and the state derivation over the pre-integration example
+and re-validates six mutations of it — all rejected, exit 0. The integrated
+example, which carries the two required keys this integration introduced, is
+validated by `check_spec_integration.py` (§3.11's transcript, §12), which also
+re-runs the mutations against V26. `drift_check.py` runs the same
+rules against the three files on `origin/main` and prints the per-file violation
+count and recomputed state behind §3.12.
+
+Both scripts are scratch evidence for card `t_dd42f52f` (attached to it, not
+shipped in the repo), not deliverables and not repo code: the implementation
+card writes the real validator, and its tests must cover §3 *and* §3.6 *and*
+the rendered shapes *and* the repo's own gates — a check that covers only the
+schema passes a document whose prose contradicts it.
+
+Third check, because this spec's sibling hit it: this section and the example were
+run through this repo's **real** `secrets` gate as added diff lines
+(`gate_check.py`, scratch), which is how the gate is invoked — it scans a diff,
+not a tree. **0 violations.** The mechanism is worth knowing when the integrator
+merges this: the high-entropy rule requires a `'` or `"` delimiter
+(`src/hermes_pipeline/secrets.py`, `_match_line`), so a commit SHA written in
+backticks inside spec prose is clean, while the same SHA as a JSON string value
+is a violation — which is why `repo_example.ref` is a URL in the corpus and the
+prose here never writes a bare SHA into a JSON block.
+
+---
+
+## 4. Provenance, admission and the audit trail
+
+**A catalog nobody curates is a catalog of lies within two releases.** §4 is the
+answer to *who put this here, on what evidence, and who said it was true* — and
+it is answerable **from the shipped entry alone**, because the alternative (a
+reader digging through `git log` for a file that three later commits have moved)
+is an audit trail that only exists for people who already know the history.
+
+### 4.0 Three roles, and why they are three
+
+An entry is a dependency decision by another route, so it passes the same
+supply-chain gate Janne applies to a new package: somebody proposes, somebody
+checks, somebody approves. The three are recorded separately, and a validator
+rejects an entry that collapses them.
+
+| role | who | may write | may **not** write | recorded as |
+|---|---|---|---|---|
+| **author** | any agent or human working a card, or an agent that found the need unprompted | `decision`, `context`, `tags`, `median_answer`, `current_answer`, `alternatives[]`, `do_not_use_when`, `cost` prose, `works_in`, `repo_example`, and every `superseded` field | `reviewed_by`, `reviewed_at`, anything claiming `verified` that was not measured, any evidence item it did not fetch | `provenance.seeded_by`, `provenance.seeded_at`, `provenance.source_card` |
+| **evidence validator** | *a re-run, not a person*: `hpipe catalog seed --recheck` fetches every evidence item's `url` again and compares `value` / `content_head` byte-for-byte | nothing. It reports | — | `provenance.evidence_run` names the runnable artifact a validator re-runs |
+| **approver** | a human reviewer on the approval PR (shipped §4.2's rule; in practice Janne) | exactly `provenance.admission`, `reviewed_at`, `reviewed_by` | every other field, in that revision | `reviewed_by`, `reviewed_at`, `provenance.admission` |
+
+**P1 — the validator is the re-run.** "Who validated the evidence" has an answer
+that does not depend on trusting anyone: `provenance.evidence_run` MUST name an
+artifact that re-produces the measurement (the `seed` invocation, a script path
+with an anchor, or the CI run id). An entry whose `evidence_run` names nothing
+runnable is invalid, not merely under-documented. This is the same principle as
+`t_57cd00ba`'s committed snapshot and the skafferi tripwires: the fact lives in a
+re-runnable artifact, never in a prose claim about one.
+
+**P2 — the approval is its own revision.** The revision that sets
+`reviewed_by` / `reviewed_at` MUST change nothing else about the entry (plus
+`provenance.admission`, which the approval records). A review that arrives in the
+same diff as the content it reviews is not a review — there is no revision the
+reviewer could have read that the author did not also write.
+
+**P3 — approval is not authorship.** `reviewed_by` MUST NOT equal
+`provenance.seeded_by` unless the seed and the approval are in different
+revisions (P2 makes that automatically true for anything the same actor did in
+one pass). For an agent-authored entry the two are always different actors.
+
+### 4.1 The admission record
+
+`provenance` (entry contract §3.7) gains one field, additive, `null`-free:
+
+| field | type | values | null? | notes |
+|---|---|---|---|---|
+| `provenance.admission` | string | a PR URL on the catalog repo | **yes** | The PR that merged this entry's *current* content into the corpus. A re-approval (P2) **updates** it to the merge that carried the content the current `reviewed_*` pair refers to; it never points at an older merge than `updated_at`. One value, not an array — the list of every admission an entry ever had is the git history of this field, and an array of merges would be a second, silently drifting copy of `git log`. |
+
+**Nullability is paired, not free.** `admission` is `null` exactly while
+`reviewed_at` is `null`: a proposal has been merged as a proposal (or not merged
+at all) and has no admitted revision to name, and the moment the review pair is
+set the approval revision also names the merge. `V25` checks the three fields
+move together — which is also why the §3.11 example carries `admission: null`
+next to `reviewed_at: null` rather than a placeholder URL.
+
+Everything a maintainer needs for "who admitted this entry" is then on the file:
+`seeded_by` (who wrote it), `evidence_run` (what re-proves it), `admission` (the
+merge that accepted it), `reviewed_by`/`reviewed_at` (who signed it off, and
+when). The three shipped entries have none of these yet and need migration; they
+already need migration for the entry contract's own findings (`F1`–`F7`), so this
+adds a row to that job, not a new job.
+
+### 4.2 The evidence requirement per fact class
+
+This is the table the card asks for, and it is the table a reviewer checks. Every
+row is a *rule*: an entry whose claim has no row-satisfying evidence is either
+`unverified` (permitted, labelled) or invalid (not permitted) — never silently
+served.
+
+| fact class | who may write it | evidence kind(s) that support it | retrieval date | where the reference lives | owner | admissible without evidence? |
+|---|---|---|---|---|---|---|
+| **package metadata** (registry document and its named fields) | author | `registry`, `registry-metadata` | `evidence[].measured_at` | `license.evidence[]`, and the candidate field itself | catalog | yes → `unverified` |
+| **licence cross-check** | author (fetches), approver (accepts) | **`repo-license-file` only** — URL with the 40-hex commit segment, plus `content_head` | `evidence[].measured_at` (oldest item drives the window) | `license.evidence[]` | catalog | yes → `license.verified: unverified`; **no** for `verified` |
+| **cost / pricing** | author (human only — no registry carries pricing) | `pricing-page` (**new kind**, §5.7) | `cost.verified_at`, which MUST equal that item's `measured_at` | `cost.evidence[]` (**new**; same closed shape as §3.3.3) | catalog | yes → `cost.verification: unverified`; **no** for `verified` |
+| **release data** (`last_release`) | author | `registry` / `registry-metadata` (`time.<version>`) | the field itself is a **fact date**, not a measurement date | evidence item on the candidate | catalog | yes → `null` = unknown |
+| **maintenance data** (`deprecated`) | author | `registry` / `registry-metadata` (`versions.<v>.deprecated`) | `deprecated_measured_at` | evidence item on the candidate | catalog | yes → `null` = **not measured** (never `false`) |
+| **advisories** | **nobody** — refused at every scope (§6.3, entry contract §3.8) | none possible; the *route* is the answer | — | `routes[]` names the owner | **`t_57cd00ba`** (`deps scan`, per version, per lockfile) | an advisory claim in the corpus is a **validation error**, not an unverified fact |
+| **downloads / popularity** | **`t_57cd00ba` only** | the deps-scan record | `popularity.measured_at`, which MUST equal the referenced record's | `popularity.evidence_ref` = `<repo>#<slug>@<measured_at>` — a pointer, never a copy | `t_57cd00ba` | yes → `state: unverified` with `value`, `source`, `threshold`, `measured_at` all cleared |
+| **compatibility** (`works_in`) | author | `registry-metadata` (`engines`, `peerDependencies`, `requires_python`) **or** a real `repo-example` | `works_in.verified_at` | evidence item on the candidate | catalog | yes → `null` = not determined (an unattributed fact, not an error) |
+| **real-repository example** (`repo_example`) | author | `repo-example` at a pinned-commit URL | `repo_example.measured_at` | the object's own `ref` | catalog | yes → the object is `null` |
+| **superseded-idiom mapping** | author | `superseded.evidence[]` (§3.3.3 shape) | each item's `measured_at` (oldest drives the window) | `superseded.evidence[]` | catalog | **yes for a proposal, no for an approval** — see P5 |
+
+**P4 — one fact, one retrieval date, and it is never `updated_at`.** Every row
+above names the field the age is computed from. `updated_at` moves when an author
+edits prose and says nothing about when a registry fact was read; a validator
+MUST reject any computation that uses it as a measurement date (the shipped §5.1
+already says this of six facts; this generalises it to every row).
+
+**P5 — an unevidenced supersession edge may be proposed, never approved.** The
+entry contract permits `superseded.evidence: []` so that an author is never
+forced to invent a timestamp or a URL (§3.5.1), and the shipped §4.2 requires
+≥1 `repo-license-file` item on an approved entry with a non-null `superseded`.
+Both are right for their half of the lifecycle, and the reconciliation is the
+admission rule rather than a schema change:
+
+- `evidence: []` ⇒ the edge is an **unattributed** fact ⇒ the entry computes to
+  `unverified` (entry contract §3.6) ⇒ it may be merged as a **proposal**;
+- an **approval** (P2's revision) of an entry with a non-null `superseded`
+  requires ≥1 evidence item on the edge, and that item MUST be a
+  `repo-license-file` or `repo-example` (the median being actively wrong is a
+  claim about code that exists, and registry metadata cannot support it).
+
+That is the whole difference between "asserted" and "admitted": the proposal may
+say *moment → dayjs* with a reason and no source; the corpus may not ship it as a
+settled answer.
+
+**P6 — advisories are the one row with no admissible evidence, and that is
+deliberate.** An advisory is a property of a version in a lockfile; an entry is
+version-free (`version_floor`, never `latest`) and repo-free. A claim like "this
+package is vulnerable" is false by being timeless, so no evidence can support it
+here — the row exists so a reader learns the *route* instead of assuming the
+catalog checked. `t_57cd00ba` owns it, and its retrieval date is the deps-scan
+record's, not an entry field.
+
+### 4.3 Declared package metadata is not licence verification
+
+The rule, stated for a reviewer who will ask "but the registry says MIT":
+
+> **A registry's declared licence is self-reported by the package and unverified
+> by anything. It can produce `license.verified: unverified` and nothing else.**
+
+Three measured facts make the rule non-negotiable, and none of them are
+hypothetical (all three inherited from the shipped spec's own §8, measured
+2026-09-25, `t_9e20fcd3`; not re-measured here):
+
+1. **A registry field is a claim, and can be stale or simply never updated.**
+   `moment` still reports `MIT` in its registry document and carries **no
+   `deprecated` field**, while the argument against it is an API model and a
+   4.4 MB unpacked tree — neither of which is in the licence field. A licence
+   field answers a licence question, not the question the catalog is asked.
+2. **The declaration can be ambiguous even on its own terms.** `pypi.org` reports
+   `python-dateutil` as `info.license = "Dual License"` while its trove
+   classifiers name **both** Apache and BSD. Two authoritative fields of the same
+   document disagree, and that is a first-class state (`conflicting`), not an
+   author's problem to resolve by picking the friendlier one (§3.3.1).
+3. **The declared value can be structurally absent.** NuGet's search API exposes
+   only a `licenseUrl` HTML link; the SPDX expression lives in the `.nupkg`
+   nuspec. A reader who trusts the surface API's declaration gets nothing at all.
+
+The mechanical form:
+
+- `declared_source: registry-metadata` (or `trove-classifier`, or `nuspec`) can
+  **never** yield `license.verified: verified`;
+- `verified` requires ≥1 `repo-license-file` item: a `LICENSE` file fetched at a
+  **pinned commit URL**, with `content_head` quoting its first line — the shipped
+  template (§3.2.2) is the canonical example, and `content_head` is what makes it
+  checkable by eye rather than a belief about what the file means;
+- `conflicting` is **set by the loader** when two authoritative sources disagree
+  and cannot be hand-overridden to `verified` (§3.3.1);
+- `class: unknown` is a correct, shippable answer, is never rendered as a licence
+  name, and never satisfies `--license-class permissive` (§3.3.1, query surface
+  §8.5).
+- **A `verified` licence expires like any other measured fact** (180 d from its
+  oldest evidence item, §5.2): it is a claim about a file at a commit, and a
+  commit is a point in time.
+
+### 4.4 The admission checklist
+
+The order `hpipe catalog verify` checks, so a failing entry names the first rule
+it broke rather than a pile:
+
+1. **shape** — entry contract §3.10 `V1`–`V25` (closed keys, enums, candidate
+   completeness, storage order);
+2. **evidence completeness** — every claim with a P-rule above has its row's
+   evidence and its row's retrieval date; `provenance.evidence_run` names a
+   runnable artifact (P1);
+3. **attribution** — `superseded.from == median_answer.name` (§3.10 `V10`) and
+   every `superseded.to[]` element resolves to a candidate in this entry or a
+   resolvable `<slug>#<name>` (§3.10 `V11`), offline;
+4. **ownership** — no popularity value and no advisory field exists in the entry
+   (the §6.2/§6.3 refusals, checked as absence);
+5. **review pair** — `reviewed_at`/`reviewed_by`/`admission` all `null` or all
+   set, and `updated_at <= reviewed_at` whenever the pair is set (§5.5's
+   one-comparison rule);
+6. **freshness** — no fact outside its window against `as_of`, else the entry is
+   `stale` and `--max-staleness-days` decides whether that fails the build;
+7. **manifest** — the corpus on disk matches the committed manifest (§5.0);
+8. **CI-only**: on an approval PR, a human approving review exists and
+   `reviewed_by` names its author (shipped §4.2 — unchanged).
+
+### 4.5 Correcting, updating and retiring — the audit trail
+
+**A correction never erases what it corrected.** Three operations are allowed,
+and each has exactly one shape.
+
+**4.5.1 Correcting prose.** `why`, `when_to_pick`, `do_not_use_when`,
+`context`, `tags`, `decision` may be rewritten in a normal revision with
+`updated_at` bumped. This is not a free pass: it clears the review pair's effect
+(§5.5), because the approval covered the words that were there.
+
+**4.5.2 Correcting a fact.** A fact's **value** may not be edited without a new
+measurement: a changed value MUST arrive with a fresh evidence item (new `url`
+re-read, new `measured_at`) in the same revision, or it is a fabrication with a
+new date on it. Re-reading the *same* source is the normal case (a licence re-read
+180 days later); the entry then carries two items and the oldest drives the
+window, which is why a re-read of one item never resets the whole fact (shipped
+§5.1, generalised per fact class).
+
+**4.5.3 Updating a supersession mapping — the history move.** This is the rule
+the card exists for. A mapping is never edited in place and is never deleted:
 
 ```json
 "superseded": {
   "from": "moment",
-  "to": ["dayjs", "date-fns"],
-  "reason": "Immutable API and a 6.6x smaller unpacked tree at higher weekly downloads. Measured 2026-09-25: moment 2.31.0 = 4,497,001 B unpacked / 26,772,079 weekly downloads; dayjs 1.11.23 = 681,693 B / 51,325,671; date-fns 4.4.0 = 10,902,084 B / 73,978,665.",
-  "evidence": [
-    {"kind": "registry", "url": "https://registry.npmjs.org/moment", "measured_at": "2026-09-25", "fields": ["versions.2.31.0.dist.unpackedSize = 4497001", "time.2.31.0 = 2026-09-15T01:07:26.131Z"]},
-    {"kind": "registry", "url": "https://registry.npmjs.org/dayjs", "measured_at": "2026-09-25", "fields": ["versions.1.11.23.dist.unpackedSize = 681693"]},
-    {"kind": "downloads", "url": "https://api.npmjs.org/downloads/point/last-week/moment", "measured_at": "2026-09-25", "fields": [], "value": 26772079},
-    {"kind": "downloads", "url": "https://api.npmjs.org/downloads/point/last-week/dayjs", "measured_at": "2026-09-25", "fields": [], "value": 51325671},
-    {"kind": "repo-license-file", "url": "https://github.com/moment/moment/blob/791a476ce6640408aa2f8521a25a8e21ea66ae30/LICENSE", "measured_at": "2026-09-26", "fields": [], "content_head": "Copyright (c) OpenJS Foundation and other contributors  Permission is hereby granted, free of charge"}
-  ],
+  "to": ["dayjs"],
+  "reason": "…the current argument…",
+  "evidence": ["…"],
   "upstream_deprecated": false,
-  "upstream_deprecated_note": "registry.npmjs.org versions.2.31.0 has NO `deprecated` field and 2.31.0 shipped 2026-09-15. moment is not abandoned; this entry must not claim it is. The argument is the API model and tree size, both measured above."
+  "upstream_deprecated_note": "…",
+  "history": [
+    {
+      "from": "moment",
+      "to": ["luxon"],
+      "reason": "…the argument as it stood when this row was written…",
+      "evidence": ["…as it stood…"],
+      "upstream_deprecated": false,
+      "upstream_deprecated_note": "…as it stood…",
+      "changed_at": "2026-09-29",
+      "changed_by": "planner",
+      "changed_because": "superseded rather than deleted: luxon is a valid alternative but dayjs is the drop-in path the median's call sites need; retained here so a reader of the old mapping can see what replaced it and why."
+    }
+  ]
 }
 ```
 
-The `repo-license-file` pin is **measured, not invented**: `791a476ce6640408
-aa2f8521a25a8e21ea66ae30` is the newest commit touching `moment/moment`'s
-`LICENSE` as of 2026-09-26 (committed 2026-08-17), and `content_head` is its
-verbatim first line. That text is the MIT grant, written without the word "MIT" —
-which is exactly why `content_head` is in the evidence shape and `kind` is not
-sufficient on its own: an author must quote what the file says, not what they
-believe it means.
-
-### 3.3 Licence — required, and the reason it is three fields
-
-Janne asked for "what license they are using" **as a selection criterion**, so
-it must be filterable. The measurements show why one field is not enough:
-
-| ecosystem | what the registry actually carries | measured 2026-09-25 |
-|---|---|---|
-| npm | `versions[<v>].license` (SPDX string) + top-level `license` | `moment` → `MIT` |
-| pypi | `info.license` **and** `info.license_expression` **and** trove classifiers — three places, and they disagree | `arrow` → `info.license` is `null`, classifier says `Apache Software License`. `httpx` → `BSD-3-Clause`. `python-dateutil` → `info.license` is the string `Dual License` with `info.license_expression` `null` and **two conflicting classifiers** (`Apache Software License` *and* `BSD License`). `sentry-sdk` → `info.license` is `null` and it has **no classifier at all**, but `info.license_expression` is **`MIT`** (see the correction below). |
-| nuget | the search API returns only a `licenseUrl` pointing at a nuget.org web page. The SPDX expression exists **only inside the `.nupkg`'s nuspec** as `<license type="expression">` | `newtonsoft.json` 13.0.4 → `MIT`; `log4net` 3.4.0 → `Apache-2.0`; `system.text.json` 10.0.12 → `MIT`. |
-
-**Which PyPI carrier is authoritative — a correction, and it is the one place
-this table previously reported a registry fact wrongly.** An earlier draft of
-this row read two nulls on `sentry-sdk` and concluded it had no licence. Both
-nulls were true and the conclusion was false: `sentry-sdk` declares **MIT** in
-`info.license_expression`, the PEP 639 field. Re-measured 2026-09-26, at the
-version this spec cites and on the current release:
-
-```
-$ GET https://pypi.org/pypi/sentry-sdk/2.70.0/json
-info.license            = None
-info.license_expression = 'MIT'        ← PEP 639, present
-trove License classifiers = []           ← 0 of them
-```
-
-**The rule, stated so an implementer does not repeat the mistake: for PyPI, read
-`info.license_expression` FIRST and treat it as authoritative when present. It
-is the SPDX field the packaging standards define (PEP 639) and PyPI has
-published it since 2024; a project that adopts PEP 639 and drops its trove
-classifier is *more* precisely licensed than one that only has a classifier, not
-less.** Read order for a PyPI entry: `info.license_expression` → `info.license`
-(only if it is a recognised SPDX id, not free text) → trove classifiers. Record
-which one you used in `license.declared_source` (§3.3). Two nulls and no
-classifier means *unknown*, not *unlicensed* — and that is a state the schema can
-express.
-
-**The same correction applies to the cost table in §3.4**, which repeated the
-`null (no classifier)` claim about `sentry-sdk` and is fixed there too.
-
-**Licence is per-artifact, not per-vendor.** npm `sentry` (the CLI) 0.45.0
-declares `FSL-1.1-Apache-2.0`; npm `@sentry/browser` 11.0.0 declares `MIT`.
-Same vendor, same day, different terms. A vendor-level answer is a wrong answer.
-
-So:
-
-| field | type | required | notes |
-|---|---|---|---|
-| `license` | object | yes | Never `null`. An entry with no licence knowledge uses the `unknown` state (§3.3.2). |
-| `license.spdx_ids` | string[] | yes | May be `[]`. Verbatim declared value(s), unsorted-as-published. `[]` ⇒ unknown, never "assume MIT". |
-| `license.declared_source` | enum | yes | `registry-metadata` \| `trove-classifier` \| `nuspec` \| `repo-license-file` \| `human`. Where the value came from. `trove-classifier` is **not** sufficient to be `verified`. |
-| `license.class` | enum | yes | Closed, curated. See §3.3.1. |
-| `license.commercial_use` | enum | yes | `permitted` \| `permitted-with-conditions` \| `prohibited` \| `unknown`. Closed, curated. |
-| `license.verified` | enum | yes | `verified` \| `unverified` \| `conflicting`. See §3.3.2. |
-| `license.evidence` | object[] | yes | Same shape as §3.2.1 `evidence`. A `verified` licence **MUST** carry at least one `repo-license-file` item pinned to a commit SHA. |
-
-#### 3.3.1 `license.class` — the closed enum
-
-Curated, never scraped. No registry computes "permissive" for you, and the
-`python-dateutil` classifier conflict proves a scraped answer would be a guess.
-
-| value | covers |
-|---|---|
-| `permissive` | MIT, BSD-2/3, ISC, Apache-2.0, 0BSD, Unlicense-adjacent public domain waived by the author |
-| `weak-copyleft` | LGPL, MPL-2.0, CDDL, EPL |
-| `strong-copyleft` | GPL-2.0/3.0, AGPL-3.0, SSPL, OSL |
-| `source-available` | FSL, BUSL, Elastic License 2.0, "fair source" — **not** OSI-approved; the distinction is the point of this class |
-| `public-domain` | CC0, Unlicense, WTFPL |
-| `proprietary` | Commercial EULA, no grant |
-| `unknown` | Not determined. A first-class answer, never a default. |
-
-`source-available` exists because npm `sentry` 0.45.0 declares
-`FSL-1.1-Apache-2.0`, which is not OSI-approved, and collapsing it into
-`strong-copyleft` or `permissive` would make a filter on
-`--license-class permissive` return a lie.
-
-#### 3.3.2 `license.verified` — declared is not verified
-
-The declared field is self-reported by whoever published the package and is
-unverified by construction. `moment` still declares `MIT` with **no**
-deprecation marker; a registry that told you it was finished would be wrong.
-
-| value | meaning | how to reach it |
-|---|---|---|
-| `verified` | The declared value was **cross-checked against a file in the source repository at a pinned ref**, or against a canonical licence text. | `declared_source: repo-license-file` **and** ≥1 `repo-license-file` evidence item with a commit SHA **and** `spdx_ids` non-empty. |
-| `conflicting` | Two authoritative sources disagree. `python-dateutil` is in this state: metadata `Dual License` vs. `Apache` **and** `BSD` classifiers. | Loader **MUST** set this automatically when `declared_source: trove-classifier` disagrees with `registry-metadata`, and it **MUST NOT** be hand-overridden to `verified`. |
-| `unverified` | Self-reported only, or absent. | Default. A correct, shippable state. |
-
-**A `verified` licence is a claim about a file at a commit, not about a
-package's reputation.** A licence change upstream invalidates it; the freshness
-rule in §5 handles that.
-
-### 3.4 Cost — required, and the reason it is 100% human-authored
-
-**No package registry carries pricing. Measured 2026-09-25, all of these are
-MIT or licence-free clients to a *paid service*:**
-
-| package | registry licence | what it actually costs |
-|---|---|---|
-| npm `@sentry/browser` 11.0.0 | `MIT` | Sentry the service: freemium, paid tiers |
-| npm `bugsnag` 2.4.3 | `MIT` | Bugsnag the service: freemium, paid tiers |
-| pypi `algoliasearch` 4.47.0 | `MIT` | Algolia the service: paid, with a free tier |
-| pypi `sentry-sdk` 2.70.0 | `info.license_expression` = `MIT` (PEP 639); `info.license` is `null` and there is no classifier | Sentry the service: freemium |
-
-The registry says `MIT` and is telling the truth — about the *client*. The bill
-is somewhere else entirely, and it is a decision Janne has to make per project
-(this VM runs a private Tailscale stack, where a hosted-only SaaS SDK is a
-non-starter regardless of its free tier).
-
-| field | type | required | notes |
-|---|---|---|---|
-| `cost` | object | yes | Never `null`. |
-| `cost.model` | enum | yes | `free` \| `free-self-hosted` \| `freemium` \| `paid` \| `proprietary-service` \| `unknown`. Closed. |
-| `cost.self_hostable` | bool \| null | yes | `null` when unknown. `false` is a hard signal for a private stack. |
-| `cost.free_tier` | string \| null | yes | The actual limit, verbatim-ish: `"5,000 errors/month"`. `null` = no free tier, or unknown — and if unknown, `model` is `unknown`. |
-| `cost.paid_from` | string \| null | yes | `"$26/mo + usage"`. `null` when there is no paid tier. |
-| `cost.notes` | string | yes | May be `""`. Where the pricing lives, and as-of when. |
-| `cost.verified_at` | date | yes | **Required for every `model` other than `unknown`.** Pricing pages change without notice; a cost with no date is a rumour. |
-| `cost.verification` | enum | yes | `verified` (read the vendor's own pricing page at a dated ref) \| `unverified`. Default `unverified`. |
-
-**The `free` in Janne's question has two meanings and the schema must not
-conflate them:** `license.class: permissive` answers "may I use this legally",
-`cost.model: free` answers "does this cost money". A package can be `free` and
-`strong-copyleft` (GPL); a package can be `permissive` and `paid`. Both
-questions get asked independently, so both are filterable.
-
-### 3.5 Ecosystem facts — required, but **cached, not owned**
-
-| field | type | required | notes |
-|---|---|---|---|
-| `popularity` | object | yes | See below. |
-| `popularity.state` | enum | yes | `popular` \| `below-threshold` \| `unverified`. **Identical vocabulary to `t_57cd00ba` D-E3** — do not invent a fourth. |
-| `popularity.value` | string \| null | yes | Verbatim as the source returned it: `"357M/month"`, `"26772079"`. `null` iff `state: unverified`. |
-| `popularity.source` | string | yes | `"shields:pypi/dm"`, `"npm:downloads/point/last-week"`, `"nuget:azuresearch.totalDownloads"`. |
-| `popularity.threshold` | string \| null | yes | The policy that produced `state`. Copied verbatim from `t_57cd00ba` D-E5. `null` iff `unverified`. |
-| `popularity.measured_at` | date \| null | yes | `null` iff `unverified`. |
-| `popularity.evidence_ref` | string \| null | yes | **Required for `popular`/`below-threshold`.** Points at the `t_57cd00ba` record that owns this fact: `"<repo>#<slug>@<measured_at>"`. See §6.1. |
-| `deprecated` | bool | yes | `true` \| `false`. Registry-deprecation only; see §3.2.1. npm sets `versions[<v>].deprecated` with a human message and it is genuinely useful: `request` 2.88.2 → `"request has been deprecated, see https://github.com/request/request/issues/3142"`, `node-sass` 9.0.0 → `"Node Sass is no longer supported. Please use \`sass\` or \`sass-embedded\` instead."`, `left-pad` 1.3.0 → `"use String.prototype.padStart()"`. |
-| `deprecated_note` | string | yes | The upstream message verbatim, or `""`. Required non-empty when `deprecated: true`. |
-| `deprecated_measured_at` | date | yes | **When `deprecated` was last read**, and the measurement source for its 30-day window (§5.1). `null` only if `deprecated` is `null`, which the schema does not allow — so this is always a date. `updated_at` is **not** a substitute: it moves when an author edits prose. Refreshed only by `hpipe catalog seed --refresh` (§6.2). |
-| `maintainers` | string[] | yes | May be `[]`. NuGet's `verified` publisher flag is the closest available signal (`log4net` is `verified: false` yet ASF-owned, so it is evidence, not proof). |
-| `last_release` | date \| null | yes | Release date of the version `version_floor` names, or the latest known. `null` when unknown. |
-| `works_in` | object | yes | `{"ecosystem": "npm", "runtime": "node >=18, browser", "frameworks": ["react", "svelte"], "verified_at": "2026-09-25"}`. Every array may be `[]`. |
-| `repo_example` | object \| null | yes | See §3.6. |
-
-**`unverified` is never rendered as a number.** No `0`, no `none`, no
-`0 downloads`. Same rule as `t_57cd00ba` D-E3, and it applies to every field
-in this section.
-
-### 3.6 `repo_example` — a real snippet, or `null`
-
-| field | type | required | notes |
-|---|---|---|---|
-| `repo_example` | object \| null | yes | `null` is allowed. A fabricated example is not. |
-| `repo_example.repo` | string | yes | `"janne022/skafferi"`. |
-| `repo_example.path` | string | yes | Repo-relative. |
-| `repo_example.ref` | string | yes | **The full pinned-URL form — see §3.6.1.** The normative rule is the prose in §3.6.1, not the regex here; the regex below is only an illustration of it. MUST be an `https://` URL of the form `https://<host>/<owner>/<repo>/blob/<40-hex>/<path>`. **A floating branch name is invalid** — the example must not rot silently. |
-| `repo_example.measured_at` | date | yes | When the example was last confirmed to exist at that ref. The measurement source for its 365-day window (§5.1); `updated_at` is not a substitute. |
-| `repo_example.note` | string | yes | What it demonstrates, and what it does *not*. |
-
-#### 3.6.1 `repo_example.ref` is a URL, and that is load-bearing
-
-**This is a corrected shape, and the reason is a collision with this repo's own
-`secrets` gate.** The first draft required `ref` to be a **bare 40-hex commit
-SHA**. That shape is rejected by `hermes_pipeline.secrets` on the line that
-carries it, so the first entry anyone wrote would fail the gate.
-
-Measured 2026-09-26, from `src/hermes_pipeline/secrets.py` and the diff of this
-PR against its base:
-
-```
-$ scan_secrets(git diff 2ff684b..b6499b0 -- docs/catalog-spec.md README.md)
-violations: 1
-  GATE:secrets:high-entropy:docs/catalog-spec.md:815: "ref": "c15ab9ab...2d"
-```
-
-**The mechanism, precisely, so nobody rediscovers it as a bug.** `secrets.py:121`
-matches a **quote-delimited** `[A-Za-z0-9+/=_-]{20,}` literal whose Shannon
-entropy is ≥ 3.5. All four pinned SHAs this spec carries are above that
-threshold as bare literals (measured 2026-09-26: dayjs LICENSE **3.8037**,
-moment LICENSE **3.5649**, Newtonsoft LICENSE **3.5971**, skafferi `c15ab9ab`
-**3.6964**), so *every one of them* trips the rule if written bare. The other
-three pins in this document are safe for one reason only: they sit **inside a
-URL**, where the surrounding `https://…` characters mean the literal is not
-quote-delimited on both sides, so the regex does not match.
-
-| SHA | entropy | bare literal | inside a URL |
-|---|---|---|---|
-| dayjs `436bde0b…` | 3.8037 | **matches** | no match |
-| moment `791a476c…` | 3.5649 | **matches** | no match |
-| Newtonsoft `52fa3aef…` | 3.5971 | **matches** | no match |
-| skafferi `c15ab9ab…` | 3.6964 | **matches** | no match |
-
-**Resolution: `ref` carries the pinned URL, and the pin is extracted from it.**
-The anti-rot guarantee is *strengthened*, not weakened — the URL states the
-commit, the path and the host, so it is checkable by opening it, and a loader
-rejects a `ref` whose 40-hex segment is absent. A bare SHA asserted the same
-commit with nothing to open.
-
-**The normative rule is this sentence, not the regex.** A `repo_example.ref` MUST
-be an `https://` URL with this shape, and a loader MUST reject anything else:
-
-```
-https://<host>/<owner>/<repo>/blob/<40-hex>/<path>
-```
-
-That is: exactly three path segments after the host (`owner`, `repo`, `blob`),
-then the 40-hex commit, then a non-empty path. The commit segment is what makes
-it non-rotting; a branch name in its place is invalid.
-
-The illustration below is **derived from the rule above, and an implementer
-who needs a regex should generate it from the shape, not transcribe it** — the
-first draft's regex allowed only two segments after the host and therefore
-rejected every pinned URL this document itself ships, which is the same defect
-class as B1 reintroduced by B1's own fix:
-
-```
-^https://[^/]+/[^/]+/[^/]+/blob/[0-9a-f]{40}/.+$
-```
-
-**Note for a regex author: the `2,3` quantifier form does not work here.** A
-tempting shorter spelling, `^(https://[^/]+){2,3}/blob/…`, requires the literal
-`https://` to repeat two or three times and therefore matches no URL at all
-(measured: `re.fullmatch` returns `None` for the §8.2 pin). Segments must be
-counted as *path* segments, not as repetitions of the scheme.
-
-**The pragma escape hatch is not available here, and an implementer must not
-look for one.** The gate honours `g0:allow:secrets <reference>` on a line
-(measured: 0 violations, 1 note), but a corpus file is **JSON**, which has no
-comment syntax — `json.loads('{"a": 1}  # g0:allow:secrets t_x')` fails with
-`Extra data: line 1 column 11`. The pragma also does not carry to the next line
-(measured: line 1 still flagged, line 2 noted). So the only conforming shape
-for a JSON corpus file is one the gate does not flag, which is the URL.
-
-**This spec does not propose changing `secrets.py`.** An earlier draft offered
-that as one of three options; it is the wrong one here. The gate's scope is
-leaked credentials in code and data, a pinned public commit URL is not that
-shape, and weakening or special-casing a gate to make a document merge is not a
-decision a spec card makes. If the corpus ever needs a bare SHA field, that is a
-change to `secrets.py` with its own card and its own review.
-
-**The example must be load-bearing, not decorative.** It exists so an agent can
-see the candidate in a codebase that already depends on it. A snippet from a
-tutorial repo teaches nothing and rots fast.
-
-**Measured precedent (2026-09-25, `janne022/skafferi`):** the expiry logic in
-`services/core/src/skafferi/features/shopping/check.py` is
-`datetime.now(_UTC) + timedelta(days=days)` with `zoneinfo`-style UTC — the
-stdlib answer, no package. The HTTP call in
-`services/core/src/skafferi/features/barcode/service.py::lookup_off` is
-`httpx.get(url, timeout=10.0)` guarded by `except (httpx.HTTPError, ValueError)`.
-Both are real, and the first is the reference example for a `stdlib` entry.
-
-### 3.7 Provenance and state — required
-
-| field | type | required | notes |
-|---|---|---|---|
-| `entry_state` | enum | yes | `verified` \| `stale` \| `unverified`. Carries over from `t_57cd00ba` D-E3. **Derived, never authored** — see §5.2. It MAY appear in a committed entry for reviewability; the loader recomputes it and ignores a hand-written value. |
-| `provenance` | object | yes | Never `null`. Field table below. |
-| `updated_at` | date | yes | Last **content** change by an author. Distinct from every `measured_at` / `verified_at` in the entry, which are when a fact was read. |
-| `reviewed_at` | date \| null | yes | `null` until §4.2 review passes. |
-| `reviewed_by` | string \| null | yes | `null` until §4.2. A loader **MUST** reject an entry with a non-`null` `reviewed_by` and a `null` `reviewed_at`. |
-
-`provenance` — the answer to "who wrote this and on what evidence", which §4
-made a required section and the schema had left implicit:
-
-| field | type | required | notes |
-|---|---|---|---|
-| `provenance.seeded_by` | string | yes | Who ran `catalog seed` and wrote the human-authored fields. A GitHub handle, not a display name. |
-| `provenance.seeded_at` | date | yes | When the entry was first seeded. **Never changes** — it is the entry's origin, not its last edit. |
-| `provenance.evidence_run` | string | yes | Where the measurement run is recorded, so a re-verifier can re-run it exactly. A repo-relative path plus anchor: `"docs/catalog-spec.md#8.5"`, or the CI run id for a seeded entry. |
-| `provenance.source_card` | string \| null | yes | The kanban card that asked for the entry, when there was one. `null` for an entry an agent found the need for on its own. |
-
-### 3.8 Rejected schema alternatives
-
-| rejected | why |
-|---|---|
-| key on package name | §2. Ranking by popularity picks `date-fns` for a problem where `dayjs` fits better. Loses the median, which is the only thing the catalog knows that a registry does not. |
-| free-text blob per entry | Unfilterable. "What is free and what license" must be a query, not a read. |
-| single `license` string | §3.3. `python-dateutil` cannot be one string. `sentry` proves vendor-level answers are wrong. |
-| a `score` / `rank` field | §7.3. A number invites `#1` without the reasoning. |
-| `advisories` on the entry | **Deliberately absent.** The card's field list suggested it; it is refused on purpose. See §6.3. |
-| `install_command` | Duplicates the manifest `conventions:` block (card `t_ef540eb0`) and drifts from it. Point at the manifest instead. |
-
----
-
-## 4. Provenance rule
-
-**A catalog nobody curates is a catalog of lies within two releases.** These are
-the rules that make it not be that.
-
-### 4.1 How an entry gets in
-
-1. Someone (agent or human) hits a decision the catalog does not cover. `hpipe
-   catalog match --need "…"` returns **zero** entries — a first-class result
-   meaning "this needs fresh research", not "there are no options".
-2. `hpipe catalog seed <slug>` scaffolds an entry from live registry facts.
-   **This is the only network path in the whole catalog**, and it is
-   authoring-time, not read-time — the same deterministic-CI split as
-   `t_57cd00ba` D-E2. Every field it fills carries `measured_at`/`verified_at`
-   from that run; nothing it fills may claim `verified`.
-3. The author fills what no registry knows: `median_answer`, `superseded.reason`,
-   `cost`, `do_not_use_when`, `works_in`, and a real `repo_example`. This is
-   the expensive part and it is the part with value.
-4. `hpipe catalog verify` runs locally, zero network: schema, enum closure,
-   `superseded` completeness, the deprecation-claim rule (§3.2.1), licence
-   state derivation (§3.3.2), freshness (§5.2), and the `reviewed_by`/
-   `reviewed_at` pairing.
-5. It goes in as a PR to `hermes-pipeline`.
-
-### 4.2 What makes it valid — the human gate
-
-**A catalog entry PR is reviewed by Janne, like any dependency decision.** It
-must not self-merge, and the state of an entry is decided by **which of two
-concrete on-disk locations it is merged from**, not by a label or a branch name.
-
-The staged layout, relative to the corpus root of §1
-(`src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json`):
-
-| state | where it lives before merge | after merge | `entry_state` | review required |
-|---|---|---|---|---|
-| **proposed** | `src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json` on a `catalog-proposal/*` branch | `entries/<ecosystem>/<slug>.json` | derived → `unverified` | none; may self-merge as a proposal, and every consumer surfaces it as provisional |
-| **approved** | the same file, opened as a PR from a `catalog-approval/*` branch whose title carries `catalog: approve` | `entries/<ecosystem>/<slug>.json` | derived → `verified` once `reviewed_by`/`reviewed_at` are set | **a human approval on the PR** |
-
-**`catalog/proposed/*` and `catalog/approved/*` are NOT paths and NOT branch
-names — the earlier draft used them as if they were, which left the rule that
-decides whether an entry merges as a proposal or as an approved answer
-undefined.** The concrete markers are the branch prefix and the PR title token
-above, both of which a CI check can read without parsing prose.
-
-- `hpipe catalog verify` **MUST** exit non-zero for an entry whose PR title
-  carries `catalog: approve` and which lacks a human approval on that PR, or
-  whose `reviewed_by`/`reviewed_at` are `null`. An entry that quietly recommends
-  a package is a dependency decision that skipped the reviewer, which is
-  precisely what the supply-chain policy exists to prevent.
-- A `catalog-proposal/*` PR **MUST NOT** be able to reach `verified`: the loader
-  derives `entry_state` (§5.2), and `verified` requires the review pair, which
-  only the approval flow sets. The branch prefix is a convenience for humans; the
-  review pair is the rule.
-- Every **approved** entry with a non-null `superseded` **MUST** carry ≥1
-  `repo-license-file` evidence item (the canonical template in §3.2.2 does).
-
-### 4.3 What makes an entry stale, and what removes it
-
-Removal is a **tombstone, not a deletion**: the file moves to
+Rules 2–6 are intra-entry and checkable offline; rule 1 needs the entry's previous
+revision, which only a git checkout has:
+
+1. **`history` is append-only.** A revision may add items; it may never edit,
+   reorder or remove one. A validator rejects a revision whose history is not a
+   prefix of the previous revision's — enforced in CI, where the parent revision
+   is present (`git show HEAD^:<path>`, offline); a wheel-install read can
+   enforce the intra-entry rules below and cannot enforce this one, which is
+   stated here rather than left as an assumption.
+2. **One `from` value may occupy the live slot or the history, never both.**
+   `history[].from` values are unique and none equals `superseded.from`.
+3. **The live slot is the only thing a read serves.** `explain` returns live
+   rows; `explain --history <name>` returns retired rows, each tagged
+   `changed_at` + `changed_because`, so a name that *was* a replacement still
+   resolves to the decision that changed its mind.
+4. **A move is atomic in one revision**: the new live edge and the moved history
+   row are written together. There is never a revision in which a mapping is
+   absent (which would read as "no longer superseded") or duplicated (which would
+   read as two answers).
+5. **Removing a supersession claim** (the median turned out to be defensible
+   after all) uses the same move: the edge goes to `history` with its
+   `changed_because`, `superseded` becomes `null`, and
+   `median_answer.still_reasonable` flips to `true` — the two must move together
+   (`V9`), so the removal is a claim with evidence like any other.
+6. **Every mapping change requires an approval revision** (§5.5): the mapping is
+   the catalog's whole reason to exist, so it is the one prose-free field a
+   proposal cannot settle.
+
+**4.5.4 Retrieving a decision — the tombstone.** A decision that should no longer
+be recommended is **retired, not deleted**: the file becomes
 `entries/<ecosystem>/<slug>.retired.json` with a `retired` block
-(`{retired_at, retired_by, reason, replaced_by}`). Deleted history is how a
-catalog becomes untrustworthy twice — once by lying, once by hiding that it
-lied. A tombstone also lets `hpipe catalog match` answer "we considered this and
-rejected it" instead of silently re-proposing it.
+(`{retired_at, retired_by, reason, replaced_by}`), and the git rename is the
+audit trail. Rules:
+
+- a retired entry **still answers `explain`** — its mappings remain live rows, so
+  a name in a lockfile is never silently un-superseded by a retirement;
+- `match` excludes it, and `show <slug>` serves it as a **reason rather than an
+  answer**: no candidate results, `empty.reason: decision_retired`, with the
+  `retired` block and `replaced_by` attached (**new reason value**, query surface
+  §8.2's enum gains it);
+- the tombstone is **never deleted**, and a retired slug is **never reused** for
+  a different decision (`slug` is the stable key, §3.1);
+- retiring is not a fourth entry state: the derived three-state vocabulary
+  (`verified` / `stale` / `unverified`) is untouched, because retirement is a
+  property of the *file*, not of the evidence. Collapsing it into `state` would
+  be the "three states, never collapsed" failure in a new costume.
 
 ---
 
-## 5. Freshness and staleness
+## 5. Refresh, the seed artifact, and the lifecycle states
 
-### 5.1 Windows
+### 5.0 The seed artifact and its manifest
 
-| fact | measured from | stale after | on stale |
+**Decision: the seed artifact is the corpus tree plus one generated manifest, and
+the manifest is the only thing that dates a snapshot.**
+
+| what | path | role |
+|---|---|---|
+| the corpus | `src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json` | the entries (unchanged from §1) |
+| the manifest | `src/hermes_pipeline/catalog/seed/manifest.json` | **new**: the snapshot's index, its date, and its digests |
+| a repo pin | `<repo>/.hermes/catalog/` (§1) | a frozen copy of both, imported offline |
+
+An artifact that is only a directory of files cannot answer "which snapshot is
+this, and is it the one I reviewed"; a manifest can, in one line, without a
+second copy of any fact. **The manifest carries no fact values and no derived
+state** — no popularity, no advisory, no `state` — because a second copy of a
+fact is a second answer to the same question, and §6.2/§6.3 exist to forbid that.
+
+<!-- check:manifest -->
+```json
+{
+  "manifest_version": 1,
+  "catalog_version": 1,
+  "snapshot_at": "2026-09-29",
+  "generated_by": "planner",
+  "generator": "hpipe catalog seed --manifest",
+  "corpus_hash": "sha256:9ea41e8c59…",
+  "entries": [
+    {"slug": "js-date-formatting",  "ecosystem": "npm",   "path": "src/hermes_pipeline/catalog/entries/npm/js-date-formatting.json",  "sha256": "sha256:ee5904b614…", "seeded_at": "2026-09-25"},
+    {"slug": "dotnet-json",         "ecosystem": "nuget", "path": "src/hermes_pipeline/catalog/entries/nuget/dotnet-json.json",      "sha256": "sha256:74cbe8692b…", "seeded_at": "2026-09-25"},
+    {"slug": "py-date-arithmetic",  "ecosystem": "pypi",  "path": "src/hermes_pipeline/catalog/entries/pypi/py-date-arithmetic.json", "sha256": "sha256:8fa6c956e7…", "seeded_at": "2026-09-25"}
+  ],
+  "evidence_snapshot": {
+    "path": ".hermes/deps",
+    "snapshot_at": "2026-09-29",
+    "recorded_by": "hpipe deps scan --refresh"
+  }
+}
+```
+
+Rules:
+
+1. **`snapshot_at` is the reference date every staleness window is measured
+   against** (§5.1). It is *recorded* by the generator and *read* by every
+   consumer — this is the answer to `Q-F1`, which asks where `as_of` comes from
+   when the request does not supply one.
+2. **The manifest is generated, never hand-edited.** `generator` names the
+   command; a `verify` failure whose cause is a hand-edited digest is a defect in
+   the process, not a puzzle. Regenerating is offline (`seed --manifest`, §5.1)
+   because hashing files needs no network.
+3. **`entries[]` is exactly the corpus, both ways.** A corpus file that is not
+   listed, a listed path that does not exist, or a listed digest that does not
+   match the file is a `verify` failure. This covers an entry edited without a
+   manifest regeneration, an entry added in a PR that forgot the manifest, and a
+   file deleted behind the manifest's back — one rule, three tripwires.
+4. **The digest carries its algorithm as a prefix** (`sha256:<64 lower-case
+   hex>`). A digest whose algorithm is implicit is a digest that silently means
+   something else after a change; and, in passing, an unprefixed 64-hex literal
+   inside a JSON string is exactly the shape this repo's `secrets` gate reports
+   as high-entropy, which is why the prefix is not cosmetic.
+5. **`evidence_snapshot` is a pointer, never a copy.** It names
+   `t_57cd00ba`'s committed record directory and *its* date; the catalog reads
+   popularity through `popularity.evidence_ref` and stores nothing of its own. If
+   the pointer is absent, every popularity-dependent entry is `unverified` — the
+   §6.2 downgrade, not a fetch.
+6. **`entries[].seeded_at` is the entry's origin date**, copied from
+   `provenance.seeded_at`, and it is a *display* field here: it indexes the
+   snapshot, it does not measure anything, and no window is computed from it.
+7. **A pin's manifest is the pin's date.** A repo-pinned snapshot answers reads
+   with its own `snapshot_at`, so a pinned answer is a frozen answer *with a
+   visible date* — which is what makes §5.1's single clock read necessary.
+
+### 5.1 The offline/deterministic split (D-E2, preserved)
+
+| command | network? | writes | note |
 |---|---|---|---|
-| `popularity` | `popularity.measured_at` (owned by `t_57cd00ba`) | 30 days | `entry_state: stale` |
-| `license` | `license.evidence[].measured_at` — the **oldest** item, so a re-read of one item does not reset the whole licence | 180 days | `entry_state: stale` |
-| `cost.verified_at` | `cost.verified_at` | 90 days | `entry_state: stale` |
-| `last_release` | `last_release` itself — it is a **fact date, not a measurement date**: it is measured from the registry's own publication timestamp for the version `version_floor` names, and ages only when the entry's claim about "latest known" goes stale | 365 days | `entry_state: stale` |
-| `deprecated` | `deprecated_measured_at` (§3.5) | 30 days | `entry_state: stale` |
-| `repo_example.ref` | `repo_example.measured_at` (§3.6) | 365 days | `repo_example` → `null` + entry stale |
+| `list`, `show`, `match`, `explain` | **never** | nothing | the read surface; a pure function of (manifest + corpus, request) |
+| `verify` | **never** | nothing | the CI gate; shape, evidence, attribution, ownership, review pair, freshness, manifest |
+| `seed <slug>` | yes | one entry | scaffold from live registry facts; the only way an entry is created |
+| `seed <slug> --refresh` | yes | one entry | re-measure lapsed facts on an existing entry — including `deprecated`, whose named writer this is (shipped §6.2) |
+| `seed --recheck [<slug>|--all]` | yes | **nothing** | re-fetch every evidence item's `url` and compare `value`/`content_head`; exit 1 on drift or rot. The evidence validator of §4.0 |
+| `seed --manifest` | **never** | the manifest | pure function of the corpus tree |
+| `import <artifact> [--into <dir>]` | **never** | the corpus + manifest | verifies `corpus_hash` and every listed digest, refuses a mismatch, refuses to run at read time |
 
-**Every window has a named measurement source, and two of them needed new
-fields.** An earlier draft gave six windows and three measurement sources, so an
-implementer had to invent a `*_measured_at` for `license`, `deprecated` and
-`repo_example.ref` — or, worse, reuse `updated_at` and get a different staleness
-verdict on the same corpus depending on which they chose. `updated_at` is
-**not** a valid substitute for any of these: it moves when an author edits
-prose, which says nothing about when a registry fact was last read.
-`deprecated_measured_at` and `repo_example.measured_at` are therefore required
-date fields on those two objects (§3.5, §3.6); `license` needs no new field
-because §3.2.2 already gives every evidence item a `measured_at`.
+**P7 — reads never touch the network, and CI never touches a third party.**
+This is `t_57cd00ba`'s D-E2 restated for the catalog, and it is the reason the
+manifest is committed rather than fetched. `seed --recheck` is a network command
+and therefore MUST NOT be wired into the required CI gate: the gate is `verify`,
+which is offline. A human or an agent runs recheck; CI never depends on
+`npmjs.org` being up.
 
-**A stale entry is served as stale.** `hpipe catalog match` prints
-`STALE (popularity 47d old)` next to the entry and the CI check
-`hpipe catalog verify --max-staleness-days 90` exits 1. Silently serving a
-year-old licence answer is the failure mode this whole design exists to avoid.
+**P8 — a failed `seed` writes nothing.** No partial entry, no field marked
+`verified` by a fetch that errored, no `measured_at` invented for a measurement
+that did not happen, and no popularity value at all. D-E2's rule that a network
+failure is never a finding and never a popularity applies verbatim, and it is
+enforced by the write being a single atomic file replacement after a fully
+successful run.
 
-### 5.2 `entry_state` is derived, never authored
+**P9 — the clock may decide whether a snapshot is admitted; it may never decide
+what the data says.** Exactly one place reads a wall clock:
+`verify --max-snapshot-age-days N` (default 180) compares `snapshot_at` to today
+and exits 1 when the snapshot itself is old. It reads no entry, rewrites no
+`state`, and reports `snapshot_age_days`. Everything else — every `state`, every
+`stale_facts` entry, every `maintenance` verdict — is computed against `as_of`
+(request value, else `snapshot_at`). Without this single exception a pinned
+snapshot could serve a three-year-old answer as fresh forever; with it, the
+exception is one number in one exit code and never a value in a result.
 
-`verified` requires: schema valid, every non-`unknown` factual field inside its
-window, the `superseded` requirement of §3.2.1 satisfied for this entry (i.e.
-non-null exactly when `median_answer.still_reasonable` is `false`), and
-`reviewed_by` + `reviewed_at` both set. Anything else is `stale` if a window has
-lapsed, else `unverified`. **The loader MUST ignore any hand-written
-`entry_state` and recompute it** — otherwise the field is a self-assessment, and
-a self-assessment is exactly what Janne's rule about registries and model weights
-is aimed at.
+### 5.2 Windows — the refresh schedule
 
-**Why the `superseded` clause is a reference and not a restatement.** A previous
-draft of this section said "`superseded` complete when `median ≠ current`". That
-was the rule §3.2.1 replaced, and keeping it made the two sections
-**unsatisfiable together**: §3.2.1 requires `superseded: null` on `dotnet-json`
-(its `still_reasonable: true`) while this clause required the block to be
-complete (its median ≠ current). A loader cannot satisfy both, and no entry
-could. A rule stated in two places is a rule that will be corrected in one place
-and not the other — which is exactly what happened.
+Adopted from the entry contract §3.6, with the two rows this card must settle
+(and the reference date from §5.0):
 
-**So: `superseded` has exactly one normative definition, §3.2.1, and every other
-section references it. If you are adding a field that depends on it, reference
-§3.2.1; do not restate the condition.**
+| fact | measured from | stale after | refresh with | who |
+|---|---|---|---|---|
+| `popularity` | `popularity.measured_at` | 30 d | `hpipe deps scan --refresh` | **`t_57cd00ba`** — the catalog never refreshes it |
+| `deprecated` | `deprecated_measured_at` | 30 d | `hpipe catalog seed <slug> --refresh` | catalog |
+| `cost` | `cost.verified_at` | 90 d | `seed <slug> --refresh` (human re-reads the pricing page) | catalog |
+| `license` | **oldest** `measured_at` among its evidence items | 180 d | `seed <slug> --refresh` | catalog |
+| `unpacked_size` | `unpacked_size.measured_at` | 180 d | `seed <slug> --refresh` | catalog |
+| `works_in` | `works_in.verified_at` | **180 d — decided here** | `seed <slug> --refresh` | catalog |
+| `superseded` | **oldest** `measured_at` among its evidence items | **180 d — decided here** | approval revision (§4.5.3) | catalog |
+| `last_release` | `last_release` itself (a fact date) | 365 d | `seed <slug> --refresh` | catalog |
+| `repo_example` | `repo_example.measured_at` | 365 d | `seed <slug> --refresh` | catalog |
 
-`entry_state` is **derived, never authored**, and is therefore not part of the
-on-disk contract an author writes. It is written by `hpipe catalog verify` and
-is a *derived column*, like a build artifact: it is recomputed on load, it MAY
-appear in a committed entry for reviewability, and a hand-written value that
-disagrees with the recomputation is **ignored, not an error**. (The earlier draft
-called hand-setting it "a loader error"; that was too strong and made the three
-worked examples in §8 invalid under the derivation rule, since two of them carry
-`reviewed_at: null` and therefore cannot be `verified` by §5.2. An example that
-violates the document's own rules teaches the wrong rule.)
+- **`works_in` 180 d** settles `Q-F6`: compatibility is filterable
+  (`runtime`, `framework`), and a filter over a two-year-old compatibility claim
+  is a filter over a guess. It gets the licence's window for the licence's
+  reason — runtime floors move at release cadence, not at weekly cadence.
+- **`superseded` 180 d** is new here: the edge is the field a reader acts on, so
+  an edge whose evidence has aged is as dangerous as a licence that has. An edge
+  with **no** evidence item is not stale, it is unattributed — the entry is
+  `unverified` (P5), because there is no date to age.
+- A window is never measured from `updated_at`, and **an entry with no
+  measurement at all cannot be stale** — it is `unverified`. Stale and unverified
+  are different admissions of ignorance and must not be swapped.
 
-A **fact flip** is an independent invalidation trigger, checked by comparing
-against the last recorded value: licence `spdx_ids` changed, `deprecated`
-flipped, upstream `median_answer` release stopped shipping. The last recorded
-value is the previous committed revision of that entry — `git log -p` on the
-entry path, or the loader's own previous run's output when the entry is
-generated — and **there is no fact flip when there is no prior version**, since
-a first write cannot flip a value that was never recorded. Licence change and
-`deprecated` flip force `stale` immediately, regardless of the date windows.
+### 5.3 Refresh triggers
+
+| # | trigger | what it refreshes | command | network |
+|---|---|---|---|---|
+| T1 | a window lapsed (`state: stale`, `stale_facts[]` names it) | the lapsed facts | `seed <slug> --refresh` | yes |
+| T2 | `verify --max-staleness-days N` fails in CI | the entries it names, fact by fact | same | yes |
+| T3 | `verify` fails on `snapshot_age_days > N` | the whole snapshot: re-measure every lapsed entry, then re-date the snapshot | `seed <slug> --refresh` per entry, then `seed --manifest` | yes, then no |
+| T4 | `t_57cd00ba` advanced its snapshot | `popularity.evidence_ref` and the manifest's `evidence_snapshot` | `hpipe deps scan --refresh`, then the catalog only re-points / downgrades | yes, in the scanner |
+| T5 | a registry fact actually changed (a licence, a release) | the candidates whose claims it touches | `seed --recheck` (find it) → `seed <slug> --refresh` (fix it) | yes |
+| T6 | the corpus `schema_version` bumps | every entry | migration in the same PR as the schema change | no |
+| T7 | a mapping is wrong or the replacement died | the edge, via the history move (§4.5.3) | approval revision | no |
+
+**P10 — there is no polling and no subscription.** The catalog refreshes when a
+human or an agent runs one of T1–T7, or when CI fails. It has no timer, no
+watcher, no "last checked" background job, and **an advisory published against a
+pinned version is not a catalog trigger** — advisories belong to `t_57cd00ba`,
+per version, per lockfile, and a catalog that reacted to them would be storing
+them again by another route.
+
+### 5.4 What each state is, and what an agent sees
+
+The vocabulary is the entry contract's (§3.6) — three states, never collapsed —
+and the read surface must show the label (query surface §8.6). What this section
+adds is what the state *means for the agent holding it*:
+
+| derived `state` | how it is computed | what the read emits | what the agent may do | what the agent may not do |
+|---|---|---|---|---|
+| `verified` | all facts attributed and inside their windows **and** `reviewed_at`/`reviewed_by` set **and** `updated_at <= reviewed_at` | the full result, with `fact_states` all `fresh` | act on it, present it as the current answer, and cite `evidence_run` in the PR that adopts it | skip the supply-chain ask — a verified entry is a *catalogued* decision, not a decision taken for this repo |
+| `stale` | ≥1 fact outside its window, no unknown/unattributed fact, review pair set | result labelled `stale`, with `stale_facts[]` naming each fact and its age; the value is still matched and still shown | use the value, **say how old it is**, and route the refresh (T1/T2) | present it as current, or let a filter hide the stale label |
+| `unverified` | an `unknown_facts[]` or `unattributed_facts[]` entry, or the review pair is `null`, or `updated_at > reviewed_at` | result labelled `unverified`, with both accounting lists enumerating the dotted paths | present the options, state that a fact is undetermined, ask before adopting | present it as a settled recommendation, or claim a licence/cost it does not have |
+| `conflicting` (fact-level, licence) | two authoritative sources disagree (loader-set) | emitted verbatim; fails `license_verified: ["verified"]` | treat the licence as unresolved and ask | resolve it by picking the friendlier declaration |
+| retired (file-level) | the file is a tombstone (§4.5.4) | excluded from `match`; `show` returns `empty.reason: decision_retired` with the `retired` block and `replaced_by` | use `explain` to find what replaced a mapping | treat its absence as "never considered" |
+
+**P11 — no state is ever hidden by omission.** Every read reports the entry's
+state and the two accounting lists, even when they are empty, and the only filter
+that reads state is the one that *selects* on it (query surface §8.6 rule 3).
+This is a lifecycle rule rather than a rendering preference: **the catalog's
+honest answer to "is this current?" is a date and a list, not a silence.**
+
+**P12 — an unverified entry still answers.** The median answer is usually
+unattributed, and hiding unattributed entries would hide exactly the thing that
+stops the median being re-copied. `unverified` is a correct, shippable, *useful*
+answer; it is simply not a recommendation.
+
+### 5.5 Review requirements — what a change costs
+
+| change | may a proposal PR make it (self-merged) | fresh approval required | evidence that must accompany it | effect if the approval does not follow |
+|---|---|---|---|---|
+| prose: `decision`, `why`, `when_to_pick`, `do_not_use_when`, `context`, `tags` | yes | **yes in effect** (see P13) | none | entry computes `unverified` until re-approved |
+| `median_answer` — any field, including `still_reasonable` and the `name` | yes, as a proposal | **yes** | flipping `still_reasonable` to `false` requires the `superseded` edge with ≥1 item (P5), and the reason must not rest on a deprecation flag (`V12`) | `unverified` |
+| `current_answer` / `alternatives[]` — names or `when_to_pick` | yes, as a proposal | **yes** | a new/changed candidate carries the full candidate fact set (`V6`); any `verified` claim carries its own evidence (§4.2) | `unverified` |
+| `license` — `spdx_ids`, `class`, `commercial_use`, `verified` | yes, as a proposal | **yes** | `verified` needs ≥1 `repo-license-file` item with its URL and `measured_at`; a **changed value** needs a fresh item, never an edited one (§4.5.2) | `unverified`; a value flip also forces `stale` immediately (entry contract §3.6) |
+| `cost` — `model`, `free_tier`, `paid_from`, `verification` | yes, as a proposal | **yes** | `verification: verified` needs ≥1 `pricing-page` item, and `cost.verified_at` MUST equal its `measured_at` | `unverified` |
+| `deprecated` flag | yes, as a proposal | **yes** | `deprecated_measured_at` plus the registry item that carried the field — including when the answer is `false` (a `false` with no measurement is exactly the "not abandoned" claim the shipped §3.2.1 forbids inventing) | `unverified` |
+| `superseded` edge (`from`, `to[]`, `reason`, `evidence`, `history`) | **no** — never self-merged | **always** | the move shape of §4.5.3, ≥1 item at approval (P5) | rejected by `verify` |
+| `provenance.*`, `updated_at` | no (approval revision only, P2) | — | — | — |
+
+**P13 — one comparison, not a path allow-list.** `verified` requires
+`updated_at <= reviewed_at`. Any content change after the approval therefore
+re-opens the review, including a typo fix in a sentence.
+
+That is deliberately blunt, and the alternative is why: "which edits escape
+review" can only be answered by classifying a diff into reviewed and unreviewed
+paths, and a path allow-list is a rule stated in two places that gets corrected
+in one of them. The mechanical form of the same safety is a single date
+comparison that no author can accidentally satisfy, and a reviewer who fixes a
+typo simply re-approves a one-line revision. The cost is a review; the cost of
+the alternative is a catalog that drifts from its reviews one "harmless" edit at
+a time.
+
+### 5.6 Unknown and conflicting evidence
+
+**P14 — three different silences, three different values.** `null` ("nobody
+determined it"), `false`/`[]` ("determined, and the answer is no/none"), and a
+stated value with no source ("asserted, not measured") are distinct, and no
+consumer may collapse them. `license.class: unknown` is not MIT, `deprecated:
+null` is not `false`, `maintainers: []` is not "no maintainers", and
+`popularity.value` with `source: null` is not a measurement.
+
+**P15 — unknown never satisfies a filter, and never blocks a read.** A hard
+filter (licence class, commercial use, licence verified, cost model, free tier,
+runtime, framework, maintenance, deprecation) does not match an undetermined
+value (query surface §8.5.1). The consequence is a *funnel* with a stated reason,
+never a crash and never a guess: "no candidate meets `license_class=permissive`"
+is a correct answer, and the entry is still shown as the reason it was excluded.
+
+**P16 — unknown is not "not applicable".** A candidate whose `subject` is
+`runtime` or `stdlib` has **no licence to declare** and is unconstrained by
+licence and cost filters; it must never be reported as "not permissive"
+(query surface §8.5.2). The two absences differ in what the agent should do:
+`unknown` means "ask", `not-applicable` means "there is nothing here to ask".
+
+**P17 — a conflict is recorded, not resolved by picking the friendlier half.**
+When two authoritative sources disagree, both items are kept and the fact is
+`conflicting` (licence) or `unverified` with both items listed (any other fact).
+Precedence is allowed only with a rule and a recorded loser: a *more specific*
+source wins (a `LICENSE` file at a commit over a registry declaration; a nuspec
+over a search-API `licenseUrl`), and the losing item stays in `evidence[]` with
+its date. Same-kind-same-date disagreement has no winner: it is `conflicting`,
+and `--license-verified verified` excludes it.
+
+**P18 — an unresolved conflict never becomes an approval.** `conflicting` cannot
+be hand-overridden to `verified` (§3.3.1); an approval revision that sets
+`reviewed_by` on an entry whose licence is `conflicting` is rejected by `verify`.
+Otherwise the one field most likely to sink a company is the one field whose
+ambiguity gets admin-ed away.
+
+### 5.7 Decisions this section makes, and the amendments it required
+
+Settled here (so the integrator rules nothing twice):
+
+| # | decision |
+|---|---|
+| D-P1 | `provenance.admission` (one PR URL, updated by each re-approval) is required from `schema_version: 1` forward (§4.1) |
+| D-P2 | the approval is its own revision (P2) and `updated_at <= reviewed_at` is the single review-freshness rule (P13) |
+| D-P3 | the evidence validator is the re-run (`seed --recheck`), named by `provenance.evidence_run` (P1) |
+| D-P4 | a `superseded` edge may be proposed with `evidence: []`, and an approval requires ≥1 `repo-license-file` / `repo-example` item (P5) |
+| D-P5 | `superseded.history[]`: append-only, one `from` per slot, live-or-history never both, removal is a move (§4.5.3) |
+| D-P6 | retirement is a tombstone with `empty.reason: decision_retired`; the three-state enum is untouched (§4.5.4) |
+| D-P7 | the seed artifact is (corpus + generated `seed/manifest.json`); `snapshot_at` is the staleness reference (`Q-F1`) (§5.0) |
+| D-P8 | manifest digests are `sha256:<64 hex>`; the manifest carries no fact and no derived state (§5.0) |
+| D-P9 | `works_in` and `superseded` get 180-day windows (`Q-F6`) (§5.2) |
+| D-P10 | refresh is pull-only: no timer, no subscription, no advisory trigger (P10) (§5.3) |
+| D-P11 | one clock read exists, in `verify --max-snapshot-age-days`, and it never writes a value (P9) (§5.1) |
+
+The amendments this section required of its siblings — `provenance.admission` and
+`updated_at <= reviewed_at` in §3.1/`V25`, `cost.evidence[]` and the
+`pricing-page` kind in §3.3.2/§3.3.3, `superseded.history[]` in §3.5, the two
+180 d windows and the `as_of` sentence in §3.6, `decision_retired` and
+`explain --history` in §8.2/§8.9, and `--max-snapshot-age-days` in §8.15 — **are
+applied in this document**, not left as instructions to a reader. §11.3 records
+the rulings this integration made on top of them.
+
+### 5.8 The check behind this section
+
+`check_provenance_lifecycle.py` (scratch workspace of card `t_a497fad7`, attached
+to it) implements the
+rules that a document can get wrong about itself: it parses the manifest example
+out of **this file**, recomputes the corpus digests from `origin/main` (so the
+example cannot rot against the corpus it indexes), computes the derived state for
+five fixture entries against an `as_of` taken from this section's own
+`manifest.snapshot_at`, and then re-runs eight mutations of the accepted shapes —
+each with a positive control, because a rule that only ever matches is not a
+rule. It is scratch evidence, not a deliverable, and not repo code: the
+implementation card writes the real validator, whose tests must cover the
+manifest, the review-pair comparison, the history move **and** the tombstone
+route — a test that covers only the schema passes a document whose prose
+contradicts it.
+
+<!-- check:output -->
+```
+
+
+  manifest example, read out of the draft
+    snapshot_at (the staleness reference) = 2026-09-29
+    entries = 3, corpus_hash = sha256:9ea41e8c59…
+    ok   dotnet-json        sha256:74cbe8692b… == sha256:74cbe8692b… (origin/main)
+    ok   js-date-formatting sha256:ee5904b614… == sha256:ee5904b614… (origin/main)
+    ok   py-date-arithmetic sha256:8fa6c956e7… == sha256:8fa6c956e7… (origin/main)
+    ok   corpus_hash == sha256:9ea41e8c59… (recomputed rollup)
+    ok   manifest acceptable (0 problems)
+  
+  derived state, computed against as_of = 2026-09-29 (windows: popularity 30d, deprecated 30d, cost 90d, license 180d, unpacked_size 180d, works_in 180d, superseded 180d, last_release 365d, repo_example 365d)
+    A-known-but-old          state=stale  stale=popularity (47d)
+    B-licence-unknown        state=unverified  unknown=license
+    C-not-reviewed           state=unverified
+    D-fresh-reviewed         state=verified
+    E-edited-after           state=unverified
+  
+  mutations re-run, every one must be rejected
+    ok   M1 manifest digest tampered - digest mismatch vs origin/main bytes
+    ok   M2 history row edited in place - revision 2 history is not a prefix of revision 1
+    ok   M3 entry deleted behind the manifest's back - corpus_hash no longer matches the listed entries (rule 3)
+    ok   M4 declared metadata claimed as verified licence - verified needs >=1 repo-license-file item (P-rule, §4.3)
+    ok   M5 content and review pair in one revision - the approval revision must change nothing else (P2)
+    ok   M6 a failed seed wrote a measured value - a network failure writes nothing (P8)
+    ok   M7 an advisory claim in an entry - refused at every scope; the route is the answer (P6)
+    ok   M8 edited after approval still verified - updated_at > reviewed_at => unverified (P13)
+  
+  FAILED: 0
+
+
+```
+
+### 5.9 Acceptance walkthrough — the four questions in the card
+
+| question | answer, from the shipped artifact |
+|---|---|
+| **who admitted this entry?** | `provenance.seeded_by` (author) + `provenance.admission` (the merge) + `reviewed_by`/`reviewed_at` (approver) — three actors, none inferable from the others (§4.0, §4.1) |
+| **what evidence supports it?** | `license.evidence[]`, the candidate's own evidence items, `superseded.evidence[]`, and `popularity.evidence_ref` pointing at the owner's record — each with a `measured_at` and, where it is a file, a `content_head` (§4.2, §4.3) |
+| **is it current?** | the derived `state` + `stale_facts[]` compared against `as_of`, which is the manifest's `snapshot_at` recorded in every response; `verify --max-staleness-days` is the CI form of the same question (§5.2, §5.4) |
+| **how is a superseded mapping safely updated or removed?** | the history move: the old edge is appended to `superseded.history[]` verbatim with `changed_because`, the new edge lands in the live slot in the same revision, the live slot is what reads serve and `explain --history` serves the retired row; removal is the same move with `still_reasonable` flipping to `true` (§4.5.3) |
 
 ---
 
@@ -788,14 +1534,14 @@ Concretely, and this is the rule a future reader must not accidentally break:
 - `hpipe deps scan --refresh` is the **only** writer of popularity facts, in
   both files. It is also what advances `popularity.evidence_ref` for a
   catalog entry — the two stay in step because one writes both.
-- The **deprecation-claim rule** (§3.2.1) is a genuine overlap, and the split
+- The **deprecation-claim rule** (§3.5.1, `V12`) is a genuine overlap, and the split
   is: the catalog owns `deprecated` (it is a per-entry editorial fact, cheap,
   and it changes rarely), while `deps scan` owns advisories. The catalog's
   loader checks the claim against its own `deprecated` field; it never queries.
 - **`deprecated` has a named writer, which an earlier draft omitted.** Its
-  30-day window (§5.1) is measured from `deprecated_measured_at` (§3.5), and
+  30-day window (§5.2) is measured from `deprecated_measured_at` (§3.2), and
   the only thing that advances it is **`hpipe catalog seed <slug> --refresh`** —
-  the same authoring-time network path as §4.1, run against an *existing* entry.
+  the same authoring-time network path as §5.1, run against an *existing* entry.
   A 20-entry corpus therefore does not silently rot on `deprecated`: it goes
   `stale` at 30 days and `hpipe catalog verify --max-staleness-days 30` fails
   the build, naming the entries whose `deprecated_measured_at` lapsed. This
@@ -816,12 +1562,12 @@ advisory claim ("this package is vulnerable" — false, and alarming), a pinned
 advisory snapshot that silently ages, or a second advisory client in the
 toolkit. All three are the "second copy of the evidence" the card forbids.
 
-Instead, the *need* is met by routing, not storage. `hpipe catalog show` ends
-with:
+Instead, the *need* is met by routing, not storage. The canonical route sentence
+is §8.8's, and it is emitted as a `routes[]` entry on **every** read as well as
+on the refusal of an advisory filter:
 
 ```
-advisories: not evaluated here — advisories are per-version.
-            Before pinning, run:  hpipe deps scan --refresh
+advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin.
 ```
 
 That is the honest answer and it points at the owner.
@@ -830,7 +1576,8 @@ That is the honest answer and it points at the owner.
 
 `t_57cd00ba`'s record schema defines `route: package | self_implemented`. This
 spec introduces `entry_kind: stdlib` and repeatedly lands on "use the standard
-library" as the correct answer — the §3.6 skafferi example is one, and for date
+library" as the correct answer — §8.11's `stdlib:dataclasses` candidate and the two
+runtime candidates of §8.12 are three, and for date
 arithmetic in Python it is the *most* common correct answer for the exact
 questions this catalog will be asked.
 
@@ -853,12 +1600,13 @@ The catalog never writes a lockfile, never runs a package manager, never edits
 permission to install — the `dependency-adoption` rule, and
 `t_be0c5375`'s hard block, are the authority there. Reads are offline
 (`uv run hpipe catalog …` works from a wheel with no network); the only network
-path is `hpipe catalog seed`, at authoring time.
+path is the `seed` family (§5.1), at authoring time, and it refuses to run under
+CI.
 
 ### 7.2 Not a package mirror
 
-`entry_kind: stdlib` entries are first-class and some of the most useful
-(§3.6). "Add a package" is not a foregone conclusion, and a catalog that can
+`stdlib` candidates are first-class and some of the most useful (§3.2, §8.11,
+§8.12). "Add a package" is not a foregone conclusion, and a catalog that can
 only return packages will push the agent toward a dependency whenever one
 plausibly exists.
 
@@ -884,540 +1632,1029 @@ set, and a narrowing that empties it says so — it never falls back to
 
 ## 8. Query surface
 
-```
-hpipe catalog list    [--ecosystem E] [--cost M] [--license-class C]
-                      [--license-commercial-use U] [--state S]
-                      [--context T] [--tag T] [--format text|json]
-hpipe catalog show    <slug> [--format text|json]
-hpipe catalog match   --need TEXT [--ecosystem E] [--cost M] [--license-class C]
-                      [--license-commercial-use U] [--context T] [--format text|json]
-hpipe catalog verify  [--max-staleness-days N]   # zero network, always
-hpipe catalog seed    <slug>                     # the only network path
-```
+### 8.0 The read contract, in one rule
 
-`list` and `match` are **offline and deterministic** — same corpus, same
-bytes, same order, every time. `verify` is offline by construction and is the
-only command CI needs. `seed` is authoring-time only and MUST refuse to run
-under CI.
+**A catalog read is a pure function of (corpus snapshot, request).**
 
-`--need` matching, fully specified so two implementers write the same thing:
+Two consequences, both load-bearing, both new relative to the shipped §8:
 
-1. **Normalise.** Lowercase the string (Unicode-aware, e.g. `str.casefold()`),
-   then split it into tokens on **runs of characters that are not `[a-z0-9_]`**.
-   Equivalently: `re.findall(r"[a-z0-9_]+", need.casefold())`.
-   - **No stopword list. None.** `and`, `in`, `a` are ordinary tokens. A
-     stopword list is a maintenance liability and a silent behaviour change: it
-     makes the score depend on a list nobody reviews, and the entries that lose
-     points are exactly the ones phrased in prose. Stopwords also cost almost
-     nothing to keep — a token that matches no tag, no `decision` word and no
-     `context` value contributes 0 and cannot change the order.
-   - **Underscore is a word character, not punctuation.** This is load-bearing:
-     step 2 matches `tags` **exactly**, and §3.1 mandates `snake_case` tags, so
-     splitting `_` into a space would make a tag like `date_time` permanently
-     unreachable — the schema would contain a field that can never score. An
-     earlier draft said "strip punctuation to spaces", which did exactly that.
-   - A need containing `_` therefore tokenises to a single token, and matches a
-     `snake_case` tag of the same name.
-2. **Case rule for the entry side: lowercase `decision`, `context` and `tags`
-   before comparing.** Both sides are compared lowercase, so a tag authored as
-   `Date_Time` still matches `date_time`. (The schema mandates lowercase
-   `snake_case` tags in §3.1; this step makes the *matcher* robust to an entry
-   that predates the rule rather than silently scoring it 0.) `decision` is
-   matched against its **whitespace-split words**, not as a single string, so a
-   three-word decision contributes up to `+2` per matching word.
-3. Score each entry: `+3` per distinct token matching a `tags` value exactly;
-   `+2` per distinct token appearing among the `decision` words; `+1` per
-   distinct token appearing in any `context` value. Tokens are matched **whole**,
-   never as substrings or stems — `date` must not match `update`, and
-   `format` must not match `formatting`. A `+1` context match is capped at `+1`
-   per token even if the token appears in several `context` values.
-4. Sort by score **descending**, then `slug` **ascending** as the tiebreak.
-   Equal scores are reported **as ties**, and `text` output prints them as
-   `= 3` / `= 2` so the tie is visible rather than implied.
-5. Zero-score entries are **excluded** — and `--nearest` is deliberately not
-   offered. A search that returns the closest unrelated entry teaches the agent
-   that the catalog has an answer.
-6. Empty result prints: `no curated entry for: "<need>"` plus the seed
-   instruction, and names the filter that emptied the set (§8.4). That is a
-   real, actionable, correct answer.
+1. **Wall-clock is never read.** Staleness and maintenance are computed against
+   an `as_of` date that comes from the request or from the corpus snapshot's
+   manifest — `manifest.snapshot_at`, recorded by `seed --manifest` and read,
+   never re-derived (§5.0) — never from `date.today()`. Without this, the same corpus returns
+   different `state` labels on different days, and *"identical snapshots return
+   identical results"* is false by construction (finding Q-F1).
+2. **Nothing is ordered by anything but a total key.** Every ordering rule in
+   §8.7 is a total order, so two runs over one snapshot produce byte-identical
+   responses. Determinism is a property of the read, not of the reader's luck.
 
-**Worked numbers, so the rule above is checkable rather than merely stated.**
-For the §8.1 need `"parse and format dates in a react app"`, step 1 yields
-**8** tokens — `parse and format dates in a react app` — and the corpus scores
-`js-date-formatting` **15**, `py-date-arithmetic` **10**, `dotnet-json` **6**.
-An earlier draft asserted 5 tokens and did not show the arithmetic; the 5-token
-reading came from silently dropping `and`/`in`/`a`, which is the stopword policy
-this spec now declines to have.
+The read is offline. There is no fallback to a registry, no `--nearest`, no
+"closest entry anyway": an unmatched need is an empty result with a reason and a
+seed instruction, which is a correct answer (§8.4).
 
-Filters are **conjunctive and never silently relaxed**. `--license-class
-permissive` excludes `unknown`; that is the point — an unknown licence is not a
-permissive one. A filter that would empty the set says which filter emptied it.
+---
 
-**`--cost M` and `--license-class C` are EXACT matches against the enum, never
-prefix or family matches.** `--cost free` matches `cost.model == "free"` and
-**nothing else** — in particular it does **not** match `free-self-hosted`. This
-is stated because the enum has a `free*` prefix pair, and a reader who assumed a
-family would return a different result set from the same command. A
-`--cost-family free` flag does not exist in this spec; if an implementer wants
-it, it is a new flag with its own documented semantics, not a widening of
-`--cost`. Rationale: `free` and `free-self-hosted` are different answers to
-Janne's question — "does it cost money" versus "can I run it on my own box" —
-and a private-stack consumer (this VM runs one) needs the second to be
-askable without the first silently swallowing it. `--license-class` behaves the
-same way: `--license-class permissive` is exactly `permissive`, not
-"permissive or public-domain".
+### 8.1 The request envelope
 
-### 8.1 Worked example 1 — npm, and it is the superseded-idiom case
-
-```
-$ hpipe catalog match --need "parse and format dates in a react app" \
-    --context react --license-class permissive --cost free
-```
-
-*Query:* tokens `parse and format dates in a react app` (8, no stopword removal
-— §8 step 1); `--context react` requires `react` ∈ `context`; both remaining
-filters are conjunctive. This entry scores **15** against the §8 rule; the
-`py-date-arithmetic` entry scores 10 and is then removed by `--ecosystem npm`.
-
-*Returns (illustrative entry, real measured numbers — see §8.5):*
+The machine interface is a JSON request on stdin; the CLI verbs of §8.15 are
+sugar over the same object. The object is **closed** — an unknown key is a
+request error, not an ignored field (the entry contract makes the same choice
+at V4, and for the same reason: a silently dropped key is a silently dropped
+filter).
 
 ```json
 {
-  "schema_version": 1,
+  "request_version": 1,
+  "verb": "match",
+  "need": "date arithmetic in a react app",
+  "slug": null,
+  "name": null,
+  "history": false,
+  "as_of": null,
+  "filters": {
+    "ecosystem": ["npm"],
+    "context": [],
+    "tag": [],
+    "state": [],
+    "subject": [],
+    "license_class": [],
+    "license_commercial_use": [],
+    "license_verified": [],
+    "cost_model": [],
+    "has_free_tier": [],
+    "runtime": [],
+    "framework": [],
+    "maintenance": [],
+    "deprecation": [],
+    "advisories": []
+  },
+  "limit": 20
+}
+```
+
+| key | type | null? | notes |
+|---|---|---|---|
+| `request_version` | int | no | `1`. Bumped only on a breaking change. |
+| `verb` | enum | no | `match` \| `list` \| `show` \| `explain`. |
+| `need` | string | yes | Required iff `verb: match`. Scored per §8.3. |
+| `slug` | string | yes | Required iff `verb: show`. |
+| `name` | string | yes | Required iff `verb: explain` (the reverse lookup, §8.9). |
+| `history` | bool | no | `explain` only; default `false`. `true` also serves the retired edges of `superseded.history[]` (§8.9, §4.5.3). |
+| `as_of` | date | yes | `null` ⇒ the snapshot's `snapshot_at`. See §8.0. |
+| `filters` | object | no | May be `{}`. Every value is a **list**; every list is a **union**; the lists are **ANDed** together. An empty list is "no constraint". |
+| `limit` | int | no | Max results. `0` = no limit. Never changes order. |
+
+One uniform filter shape (`list` per key, union within, conjunction across) is
+chosen over per-filter scalar/flag shapes because it is one validation rule
+instead of eleven, and because a filter with a list value can express "either
+`free` or `free-self-hosted`" without inventing a second construct.
+
+---
+
+### 8.2 The response envelope
+
+```json
+{
+  "response_version": 1,
+  "verb": "match",
+  "snapshot": {
+    "catalog_version": 1,
+    "snapshot_at": "2026-09-29",
+    "as_of": "2026-09-29",
+    "entries": 3
+  },
+  "query": {
+    "need": "date arithmetic in a react app",
+    "tokens": ["date", "arithmetic", "in", "a", "react", "app"],
+    "filters": { "…": "the request's filters, normalised" }
+  },
+  "filters_applied": [
+    {"id": "need", "scope": "entry", "stage": 1, "in": 3, "out": 3, "emptied_set": false},
+    {"id": "ecosystem=npm", "scope": "entry", "stage": 2, "in": 3, "out": 1, "emptied_set": false},
+    {"id": "license_class=permissive", "scope": "candidate", "stage": 3,
+     "in": 1, "out": 1, "emptied_set": false},
+    {"id": "cost_model=free", "scope": "candidate", "stage": 4,
+     "in": 1, "out": 1, "emptied_set": false}
+  ],
+  "results": ["…one result object, §8.2.1…"],
+  "empty": null,
+  "routes": ["advisories: …"]
+}
+```
+
+| key | type | notes |
+|---|---|---|
+| `snapshot` | object | `catalog_version` (the corpus `schema_version`), `snapshot_at` (the seed artifact's date), `as_of` (what the read used), `entries`. |
+| `query.tokens` | string[] | The matcher's own tokenisation of `need`, echoed so a surprising result is debuggable without re-deriving §8.3. |
+| `filters_applied` | object[] | The funnel: **one row per filter, in canonical stage order** (see below). `scope` is `entry` or `candidate`. `in`/`out` are entry counts carried through the funnel, so `in` of a row is the `out` of the one before it. The first row whose `out` reaches 0 with a non-empty `in` carries `emptied_set: true`. Later rows still report `0 of 0`, because "this filter emptied the set" and "the set was already empty" are different facts. |
+| `results` | result[] | §8.2.1, ordered per §8.7. |
+| `empty` | object \| null | `null` when non-empty. Otherwise `{"reason": …, "filter": …}` with `reason` ∈ `no_entry_matches_need` \| `filter_emptied_set` \| `corpus_empty` \| `unsupported_filter` \| `name_not_superseded` \| `decision_retired`, and `filter` naming the stage that emptied the set (or the unsupported filter). `decision_retired` comes with the tombstone's `retired` block and `replaced_by` attached, so a withdrawn decision is a reason rather than an absence (§4.5.4). |
+| `routes` | string[] | Always non-empty. Currently one line: the advisories route (§8.8). |
+
+#### 8.2.1 A result
+
+```json
+{
   "slug": "js-date-formatting",
   "ecosystem": "npm",
   "entry_kind": "idiom",
-  "decision": "Parse and format dates and times in a browser app",
-  "context": ["react", "node", "browser"],
+  "decision": "…",
+  "context": ["browser", "node", "react"],
   "tags": ["date", "datetime", "formatting", "i18n", "timezone"],
-  "median_answer": {
-    "name": "moment",
-    "version_floor": "2.29.0",
-    "why": "By far the most frequent date library in JavaScript tutorials, Stack Overflow answers and training data up to ~2022, so it is what a model emits first by default.",
-    "still_reasonable": false,
-    "do_not_use_when": ["Always. Its mutable global locale and moment objects mutate on use, which is the source of a long tail of timezone bugs; use dayjs or date-fns."]
-  },
-  "current_answer": {
-    "name": "dayjs",
-    "version_floor": "1.11.0",
-    "why": "Moment-compatible API on an immutable model, 6.6x smaller unpacked tree, and higher weekly downloads. Drop-in for most moment call sites.",
-    "when_to_pick": "Existing code already calls moment() and the migration cost is not worth paying; you want the smallest possible bundle addition.",
-    "do_not_use_when": ["You need locale data beyond the default — dayjs locales are separately loaded and not bundled.", "You want a tree-shakeable per-function API — that is date-fns."]
-  },
-  "alternatives": [
-    {
-      "name": "date-fns",
-      "version_floor": "4.0.0",
-      "why": "Immutable, tree-shakeable, per-function imports.",
-      "when_to_pick": "You want to import only the functions you use and care about bundle size; you are building a new codebase with no moment-shaped legacy.",
-      "do_not_use_when": ["Unpacked tree is 10.9 MB — the largest of the three; and a drop-in moment replacement is not possible."]
-    },
-    {
-      "name": "luxon",
-      "version_floor": "3.0.0",
-      "why": "Strongest timezone/IANA story of the three.",
-      "when_to_pick": "Timezone correctness across DST and zones is the primary requirement.",
-      "do_not_use_when": ["You do not need IANA zone maths; the API surface is larger for the common case."]
-    },
-    {
-      "name": "Intl.DateTimeFormat",
-      "version_floor": null,
-      "why": "Built into every modern runtime; zero dependencies, locale-correct by construction.",
-      "when_to_pick": "Formatting for display only, with no arithmetic, parsing or duration maths.",
-      "do_not_use_when": ["You need parsing, durations, or arithmetic — it does none of those."]
-    }
-  ],
-  "do_not_use_when": [
-    "You need duration or interval arithmetic with a human-editable locale — moment still wins that specific case, and that is a reason to keep it, not to adopt it fresh.",
-    "You are starting a new codebase with no moment-shaped legacy and do not want a date library at all — Intl.DateTimeFormat covers display-only formatting with zero dependencies."
-  ],
+  "need_overlap": 10,
+  "state": "unverified",
+  "stale_facts": [],
+  "unknown_facts": ["median_answer.license", "…"],
+  "unattributed_facts": ["alternatives[1].license", "…"],
+  "median_answer": {"…": "a candidate, §8.2.2"},
+  "current_answer": {"…": "a candidate, §8.2.2"},
+  "alternatives": [{"…": "candidates, §8.2.2"}],
   "superseded": {
     "from": "moment",
-    "to": ["dayjs", "date-fns", "Intl.DateTimeFormat"],
-    "reason": "Immutable API and a 6.6x smaller unpacked tree at higher weekly downloads. Measured 2026-09-25 from registry.npmjs.org and api.npmjs.org: moment 2.31.0 = 4,497,001 B unpacked / 26,772,079 weekly downloads; dayjs 1.11.23 = 681,693 B / 51,325,671; date-fns 4.4.0 = 10,902,084 B / 73,978,665; luxon 3.7.2 = 4,592,735 B / 27,979,622.",
-    "evidence": [
-      {"kind": "registry", "url": "https://registry.npmjs.org/moment", "measured_at": "2026-09-25", "fields": ["versions.2.31.0.dist.unpackedSize", "time.2.31.0"]},
-      {"kind": "registry", "url": "https://registry.npmjs.org/dayjs", "measured_at": "2026-09-25", "fields": ["versions.1.11.23.dist.unpackedSize", "time.1.11.23"]},
-      {"kind": "registry", "url": "https://registry.npmjs.org/date-fns", "measured_at": "2026-09-25", "fields": ["versions.4.4.0.dist.unpackedSize"]},
-      {"kind": "downloads", "url": "https://api.npmjs.org/downloads/point/last-week/moment", "measured_at": "2026-09-25", "value": 26772079},
-      {"kind": "downloads", "url": "https://api.npmjs.org/downloads/point/last-week/dayjs", "measured_at": "2026-09-25", "value": 51325671},
-      {"kind": "downloads", "url": "https://api.npmjs.org/downloads/point/last-week/date-fns", "measured_at": "2026-09-25", "value": 73978665},
-      {"kind": "repo-license-file", "url": "https://github.com/iamkun/dayjs/blob/436bde0bcded312781cbe45dc2b0ef079a36d8e3/LICENSE", "measured_at": "2026-09-25", "fields": ["MIT"], "content_head": "MIT License  Copyright (c) 2018-present, iamkun"}
-    ],
+    "to": ["dayjs"],
+    "reason": "…",
     "upstream_deprecated": false,
-    "upstream_deprecated_note": "registry.npmjs.org versions.2.31.0 has NO `deprecated` field and 2.31.0 shipped 2026-09-15. moment is not abandoned and this entry does not claim it is; declared licence is still MIT. The argument is the API model and tree size, both measured above."
+    "upstream_deprecated_note": "…"
   },
-  "license": {
-    "spdx_ids": ["MIT"],
-    "declared_source": "repo-license-file",
-    "class": "permissive",
-    "commercial_use": "permitted",
-    "verified": "verified",
-    "evidence": [{"kind": "repo-license-file", "url": "https://github.com/iamkun/dayjs/blob/436bde0bcded312781cbe45dc2b0ef079a36d8e3/LICENSE", "measured_at": "2026-09-25", "fields": ["MIT"], "content_head": "MIT License  Copyright (c) 2018-present, iamkun"}]
-  },
-  "cost": {
-    "model": "free",
-    "self_hostable": true,
-    "free_tier": null,
-    "paid_from": null,
-    "notes": "",
-    "verified_at": "2026-09-25",
-    "verification": "verified"
-  },
-  "popularity": {
-    "state": "popular",
-    "value": "51325671",
-    "source": "npm:downloads/point/last-week",
-    "threshold": ">= 1000000/week",
-    "measured_at": "2026-09-25",
-    "evidence_ref": "janne022/hermes-pipeline#js-date-formatting@2026-09-25"
-  },
-  "deprecated": false,
-  "deprecated_note": "",
-  "maintainers": ["iamkun"],
-  "last_release": "2026-08-17",
-  "works_in": {"ecosystem": "npm", "runtime": "node >= 12, all modern browsers", "frameworks": ["react", "vue", "svelte", "next"], "verified_at": "2026-09-25"},
-  "repo_example": null,
-  "entry_state": "verified",
-  "provenance": {"seeded_by": "planner", "seeded_at": "2026-09-25", "evidence_run": "docs/catalog-spec.md#8.5", "source_card": "t_9e20fcd3"},
-  "updated_at": "2026-09-25",
-  "reviewed_at": "2026-09-25",
-  "reviewed_by": "janne"
+  "provenance": {"seeded_by": "…", "seeded_at": "…", "reviewed_at": "…"}
 }
 ```
 
-**This is the only one of the three examples that can be `verified`**, and the
-reason is its review fields, not its measurements: it is the only one carrying
-both `reviewed_at` and `reviewed_by`, which §5.2 requires. Note that it earns
-`verified` with `repo_example: null` — a real entry does not need a repo example
-to be trustworthy, it needs *evidence*, and this one has seven measured items
-plus a pinned licence file.
+`state`, `stale_facts`, `unknown_facts` and `unattributed_facts` are the entry
+contract's derived fields (§3.6) — computed at load, never authored. The dotted
+paths are the audit trail: a consumer that wants to know *how much* of what it
+was handed is actually known reads `unknown_facts`, and the path names the
+candidate, so a well-evidenced `current_answer` cannot make a bare
+`median_answer` look verified.
 
-*Text output shape* (`--format text`):
+**Canonical stage order** for `filters_applied` (a JSON object has no meaningful
+key order, so the funnel order must be fixed by rule, not by the request's key
+order): `need`, then the entry-scoped filters in §8.4's table order
+(`ecosystem`, `context`, `tag`, `state`), then the candidate-scoped filters in
+the same table order (`subject`, `license_class`, `license_commercial_use`,
+`license_verified`, `cost_model`, `has_free_tier`, `runtime`, `framework`,
+`maintenance`, `deprecation`, `advisories`). Filters absent from the request
+contribute no row.
+
+#### 8.2.2 A candidate, as the query surface renders it
+
+Every candidate of a returned entry is emitted — median, current answer and all
+alternatives — with the contract's fields verbatim plus exactly three
+query-surface keys:
+
+| added key | type | notes |
+|---|---|---|
+| `meets_filters` | bool | A **filter verdict**, not a recommendation. §8.4. |
+| `excluded_by` | string[] | One `id` per filter that failed, in the request's filter order. `[]` when `meets_filters` is `true`. |
+| `fact_states` | object | §8.6: the §3.6 bucket of each filterable fact. **All eight keys always present.** |
+
+`meets_filters` says only "the hard filters you named do not rule this out".
+Whether a candidate is the *current* answer, and why the median is not, is
+carried by the entry's `superseded` edge and by each candidate's own
+`do_not_use_when` — never by a score (§7.3: no `score`, no `rank`, no
+"best"). A reader who takes `meets_filters: true` as "adopt this" has read the
+wrong field, which is why the text render of §8.15 prints `do not` under every
+candidate including the ones that meet.
+
+---
+
+### 8.3 Text/decision matching
+
+**Adopted unchanged from the shipped §8 steps 1–6**, restated here as the
+normative rule so the integrator does not have to keep two copies in sync:
+
+1. `need.casefold()`, then `re.findall(r"[a-z0-9_]+", …)`. **No stopword list.**
+   Underscore is a word character, so a `snake_case` tag stays reachable.
+2. Entry side: `decision` matched against its whitespace-split words; `tags` and
+   `context` compared case-folded.
+3. Score `+3` per distinct token matching a `tags` value exactly, `+2` per
+   distinct token among the `decision` words, `+1` per distinct token in any
+   `context` value. Whole tokens only — `date` must not match `update`.
+4. Sort by score descending, then `slug` ascending (§8.7). Equal scores are
+   reported as ties, never broken by a hidden key.
+5. Zero-score entries are excluded, and `--nearest` does not exist.
+6. Empty result reports the reason and the seed instruction.
+
+Three worked scores, computed by §8.16 rather than asserted:
+`js-date-formatting` = **10** for `"date arithmetic in a react app"`;
+`py-request-check` = **16** for `"validate request data in a fastapi
+service"`; `dotnet-http-client` = **10** for `"http client in a dotnet
+service"`. The token list is echoed in `query.tokens`.
+
+---
+
+### 8.4 The hard filters
+
+Two scopes, and the scoping is the load-bearing decision of this section:
+
+- **Entry-scoped filters** (`need`, `ecosystem`, `context`, `tag`, `state`)
+  narrow the set of entries. `state` is the entry's derived state (§8.6).
+- **Candidate-scoped filters** are evaluated **per candidate against that
+  candidate alone** — facts are never pooled across the candidates of one entry.
+  An entry is returned iff **at least one of its candidates meets all**
+  candidate-scoped filters. Every candidate of a returned entry is still
+  emitted (§8.2.2), so the excluded median and its reason survive the filter.
+
+The pooling ban is the same rule as the entry contract's *"a candidate cannot be
+laundered by its neighbours"* (§3.6), read at the query layer: if `moment`'s
+unknown licence came from one candidate and `dayjs`'s `free` cost from another,
+a pooled predicate would admit the entry for a licence answer `moment` does not
+have (`M2`, §8.16).
+
+| filter | scope | reads | matches when | empty/unknown behaviour |
+|---|---|---|---|---|
+| `ecosystem` | entry | `entry.ecosystem` | exact membership | — |
+| `context` | entry | `entry.context[]` | case-folded membership | — |
+| `tag` | entry | `entry.tags[]` | case-folded membership | — |
+| `state` | entry | derived entry `state` | exact (`verified`/`stale`/`unverified`) | selects only; never rewrites a label (§8.6) |
+| `subject` | candidate | `candidate.subject` | exact (`package`/`runtime`/`stdlib`) | — |
+| `license_class` | candidate | `candidate.license.class` | exact; **`unknown` never matches** | not applicable to `subject != package` (F2, §8.5) |
+| `license_commercial_use` | candidate | `candidate.license.commercial_use` | exact; `unknown` never matches | as above |
+| `license_verified` | candidate | `candidate.license.verified` | exact (`verified`/`unverified`/`conflicting`) | as above |
+| `cost_model` | candidate | `candidate.cost.model` | exact; `unknown` never matches | as above |
+| `has_free_tier` | candidate | `candidate.cost` | `[true]`: `free_tier` is a non-empty string. `[false]`: `verification == "verified"` **and** `free_tier` is `null` **and** `model` ∈ {`freemium`, `paid`, `proprietary-service`}. `model` ∈ {`free`, `free-self-hosted`}: **not applicable** — the whole thing is free, so a free-*tier* question does not constrain it (F2). | `unverified` cost, or `model: unknown`, matches neither (Q-F2, settled in §11.3) |
+| `runtime` | candidate | `candidate.works_in.runtime` | `need`-tokenisation of the string ∩ request values | requires `works_in.verified_at` non-null |
+| `framework` | candidate | `candidate.works_in.frameworks[]` | case-folded membership | requires `works_in.verified_at` non-null |
+| `maintenance` | candidate | **derived** (below) | exact (`active`/`dormant`/`moved-away`) | `unknown` never matches |
+| `deprecation` | candidate | `candidate.deprecated` | `[deprecated]` ⇒ `true`; `[not-deprecated]` ⇒ `false` | **`null` matches neither** |
+| `advisories` | — | nothing | **cannot be evaluated** | request rejected, with the route (§8.8) |
+
+`maintenance` is a **derived predicate, not a field** (§8.4.1); the entry
+contract's derived-field rule applies unchanged: never authored, always
+computed.
+
+**Filters are conjunctive and never silently relaxed.** `--license-class
+permissive` excludes `unknown`; that is the point. A filter that would empty the
+set names itself in `empty.filter` and in the funnel, and a filter that is
+*widened* to avoid an empty result is a defect, not a convenience.
+
+#### 8.4.1 `maintenance(candidate, as_of)`
 
 ```
-js-date-formatting  npm  [idiom]  VERIFIED
-  decision : Parse and format dates and times in a browser app
-  median   : moment 2.29.0+        (most frequent in training data; not recommended)
-    do not : Always. Its mutable global locale and moment objects mutate on use,
-             which is the source of a long tail of timezone bugs; use dayjs or
-             date-fns.
-    except : You need duration or interval arithmetic with a human-editable
-             locale — moment still wins that specific case, and that is a reason
-             to keep it, not to adopt it fresh.
-  current  : dayjs 1.11.0+         MIT/free/published
-    do not : You need locale data beyond the default — dayjs locales are
-             separately loaded and not bundled.
-    do not : You want a tree-shakeable per-function API — that is date-fns.
-  also     : date-fns, luxon, Intl.DateTimeFormat
-    do not : Unpacked tree is 10.9 MB — the largest of the three; and a drop-in
-             moment replacement is not possible.
-    do not : You do not need IANA zone maths; the API surface is larger for the
-             common case.
-    do not : You need parsing, durations, or arithmetic — it does none of those.
-  superseded: moment -> dayjs, date-fns, Intl.DateTimeFormat
-  why      : immutable API, 6.6x smaller tree, higher weekly downloads
-  note     : moment is NOT deprecated upstream and 2.31.0 shipped 2026-09-15;
-             do not describe it as abandoned.
-  avoid when: You are starting a new codebase with no moment-shaped legacy and
-              do not want a date library at all — Intl.DateTimeFormat covers
-              display-only formatting with zero dependencies.
-  evidence : 7 items, measured 2026-09-25
-  advisories: not evaluated here — run `hpipe deps scan --refresh` for the version you pin.
+subject != package                     -> "not-applicable"
+deprecated is True                     -> "moved-away"
+deprecated is None or last_release None -> "unknown"
+as_of - last_release <= 365d            -> "active"
+otherwise                               -> "dormant"
 ```
 
-**Note the ordering:** `median` above `current`, the median's own `do not` list
-first and then the surviving `except` — exactly the per-candidate order §3.2
-rule 5 requires — a `do not` list under every candidate, and the entry-level
-floor printed once at the end as `avoid when:`, never restating the exception.
-The `note` after `median` that prevents the entry from being summarised as
-"moment is dead" is unchanged. The entry is honest about its own strongest
-counter-argument, because an entry that oversells will be corrected into
-uselessness the first time someone checks.
+Two facts, one predicate: a package nobody measured the deprecation flag for is
+`unknown`, not `active`, and a package last released in 2020 is `dormant`
+whether or not anyone wrote a deprecation note. The 365-day window is the
+contract's `last_release` window (§3.6), reused rather than re-chosen.
 
-### 8.2 Worked example 2 — pypi, the licence mess
+---
 
-*Query:* `hpipe catalog match --need "timezone aware dates python service" --ecosystem pypi --license-class permissive`
+### 8.5 Unknown values: three rules
 
-Returns `py-date-arithmetic`:
+#### 8.5.1 F1 — no filter matches an undetermined value
+
+A filter matches only a **determined** value. `null`, an `unknown` enum member,
+`[]` standing for "not recorded", and `verified: unverified` facts never satisfy
+an explicit filter. Corollaries, each with its own check in §8.16:
+
+- `license_class: ["permissive"]` **excludes** `license.class: "unknown"`. An
+  unknown licence is not MIT, is not permissive, and is not "close enough":
+  if a package's terms nobody has determined were allowed to pass a permissive
+  filter, the filter would be a lie in exactly the case it exists for.
+- `deprecation: ["not-deprecated"]` **excludes** `deprecated: null`. "Nobody
+  looked" is not "not deprecated".
+- `framework: ["react"]` excludes a candidate whose `works_in` is unattributed
+  (`verified_at: null`) — the answer to "does it work on React" is *not
+  recorded*, and handing it back under a React filter would invent it.
+
+The exclusion *reason* is part of the answer: `excluded_by` names the filter, and
+the text render (§8.15) spells out which kind of failure it was, because
+"excluded: nobody determined its licence" and "excluded: copyleft" are different
+facts and an agent that cannot tell them apart cannot explain either.
+
+#### 8.5.2 F2 — unknown is not the same as not-applicable
+
+A candidate with `subject: runtime` or `subject: stdlib` (the entry contract's
+§3.2) has no registry to read: its `license`, `cost`, `popularity`,
+`unpacked_size`, `deprecation`, `last_release` and `repo_example` are `null` **by
+construction**, not by neglect. A licence or cost filter therefore **does not
+constrain it**: it renders `fact_states.license: "not-applicable"` and
+`meets_filters: true`.
+
+Without this rule the schema's own best answers disappear under the exact filter
+a user asked for. `IHttpClientFactory` needs no licence because it is not a
+dependency; `Intl.DateTimeFormat` and `stdlib:datetime + zoneinfo` likewise. A
+`--license-class permissive` query that silently drops them hands back a
+*package* instead of the platform, which is the opposite of what "may I use
+this" was asking. The contract's rule that a licence-free runtime must never be
+*reported* as permissive (§3.2) is untouched: nothing here makes it permissive,
+it makes it *unconstrained*.
+
+**This is a settled decision** (Q-F3; §3.3.1 rule 5 states the same rule from
+the contract's side, and §11.3 records it). §3.3.1 rule 4 — *"the predicate is
+`class == permissive`; an unknown licence fails it"* — would read the other way
+if a `null` licence were treated as an unknown one. It is not: unknown is a
+*determined* "nobody checked" (F1), while a runtime has nothing to check (F2).
+Two states, two behaviours, and the response labels which is which.
+
+#### 8.5.3 F3 — free cost and permissive licensing are separate predicates
+
+`license_class` answers *"may I use this, and on what terms"*.
+`cost_model` answers *"does it cost money"*. Neither implies the other, in
+either direction:
+
+- **free and not permissive**: `SSPL-1.0` / `Elastic-2.0` server software is
+  free to self-host (`cost.model: free-self-hosted`) and is `source-available`,
+  not `permissive`. A query that names only `cost_model` will return it; a query
+  that names only `license_class` will return something else; a query that names
+  both gets it right.
+- **permissive and not free**: a client SDK for a paid service is commonly MIT.
+  The PR #12 review measured `sentry-sdk` declaring MIT via PEP 639
+  `license_expression` — a permissive licence on a client for a paid service.
+  The two axes are independent, and the pair is common enough that collapsing
+  them would be a routine error, not an edge case.
+
+There is no `--free-and-permissive` composite flag and no implication in either
+direction, because the two questions are asked by different people: the licence
+question is a legal one, the cost question is a budget one. A request that wants
+both names both (§8.10 is such a request).
+
+---
+
+### 8.6 Evidence state in the results
+
+Five rules, and they are the difference between a catalog that is honest and one
+that is merely formatted:
+
+1. **Every returned candidate carries `fact_states`, with all eight keys
+   present.** The bucket vocabulary is the entry contract's §3.6, at fact
+   granularity: `fresh` (attributed, inside its window), `stale`, `unknown`
+   (`null` / `unknown` / `[]`-means-not-recorded), `unattributed` (a stated
+   value with no source or date), plus `not-applicable` (F2 only). An empty
+   object or an omitted key is a defect: "no unknowns" and "not reported" must
+   be distinguishable.
+2. **The entry carries the derived `state` and the three accounting lists** —
+   `stale_facts`, `unknown_facts`, `unattributed_facts`, dotted paths, from the
+   entry contract §3.6, precedence `stale > unverified > verified`.
+3. **No filter may suppress a label.** `state` is the only filter that reads
+   evidence state, it *selects*, and it never rewrites: a `state: ["verified"]`
+   query returns only verified entries — an `unverified` entry is absent, not
+   quietly upgraded. The reverse is also true: asking without a `state` filter
+   does not hide the labels.
+4. **A stale fact is still matched on its value.** A licence read 200 days ago is
+   still a `permissive` licence; it is labelled `stale`, and the value is not
+   withheld. Staleness is visible, not disqualifying — except under an explicit
+   `state: ["stale"]`/`["verified"]` filter, where it is exactly the selection
+   criterion.
+5. **`unverified` and `conflicting` are correct, shippable labels.** An
+   `unverified` entry is not a failure; a response that conceals that it is
+   unverified is. `license.verified: "conflicting"` is emitted verbatim and
+   fails `license_verified: ["verified"]`.
+
+The three list keys are emitted even when empty, for the same reason as rule 1.
+
+---
+
+### 8.7 Deterministic ordering and tie-breaking
+
+Identical `(snapshot, request)` ⇒ byte-identical response. The rules:
+
+1. **`as_of` is snapshot-derived**, never wall-clock (§8.0).
+2. **Result order**:
+   - `match`: `need_overlap` **descending**, then `slug` **ascending**.
+   - `list`: `slug` ascending.
+   - `show`: one entry.
+   - `explain`: `(decision, superseded_name, replacement)` ascending (§8.9).
+   `slug` is unique corpus-wide (entry contract §3.1), so every one of these is
+   a *total* order — no tie-break is ever required at the end of the chain, and
+   a permutation of the corpus on disk cannot change the order (checked, §8.16).
+3. **Nothing else orders.** Not popularity, not release date, not licence, not
+   `state`. There is no `score`, `rank` or `best` field in the response, and no
+   `--sort` flag. `need_overlap` exists as a text-overlap count and is rendered
+   only as the tie annotation (`= 3` for equal scores), never as a
+   recommendation — §7.3's reason (the most-downloaded JS date library is also
+   the largest) applies to the ordering rule exactly as it applies to a `score`
+   field.
+4. **Candidates inside a result** are emitted in the entry's own fixed order:
+   `median_answer`, `current_answer`, `alternatives[]` as stored (ascending by
+   case-folded name, entry contract §3.9). The median is never reordered below
+   the current answer, even though the current answer is the one to pick: the
+   median's position is what its `why` explains.
+5. **Serialization**: object keys in the order of §8.1/§8.2's tables, arrays in
+   their defined order, 2-space indent, LF, one trailing newline, dates as
+   `YYYY-MM-DD`, no locale-dependent formatting, and no floating-point value in
+   any ordering key. `--format json` prints exactly this object; there is one
+   JSON shape in this spec, not a CLI shape and an envelope shape.
+
+---
+
+### 8.8 `advisories` — the filter that fails closed, and its route
+
+The entry contract refuses `advisories` as a field at any scope (§3.8): an
+advisory is a property of a *version* in a *lockfile*, and a catalog entry is
+version-free and repo-free. The consequence for the query surface is not
+"`advisories` is unsupported, move on" — it is a rule with teeth:
+
+**An advisory filter is present in the request schema and cannot be evaluated.
+It therefore fails the request.**
 
 ```json
 {
-  "schema_version": 1,
-  "slug": "py-date-arithmetic",
-  "ecosystem": "pypi",
-  "entry_kind": "stdlib",
-  "decision": "Compute and format timezone-aware dates in a Python service",
-  "context": ["python", "fastapi", "backend"],
-  "tags": ["date", "datetime", "timezone", "expiry", "parsing", "iso8601"],
-  "median_answer": {
-    "name": "python-dateutil",
-    "version_floor": "2.8.0",
-    "why": "The near-universal answer in Python tutorials and model output, and the most-installed of the three at 875M/month measured 2026-09-25.",
-    "still_reasonable": false,
-    "do_not_use_when": ["You only need now()/timedelta()/isoformat() arithmetic on aware datetimes — the stdlib does that with no dependency, and this is the most common reason it gets added anyway."]
-  },
-  "current_answer": {
-    "name": "stdlib:datetime + zoneinfo",
-    "version_floor": null,
-    "why": "Since 3.9 zoneinfo reads the system tz database via the IANA keys, so zone correctness needs no dependency at all. Most 'date arithmetic' in a service is now(), timedelta() and isoformat().",
-    "when_to_pick": "The operation is now/timedelta/isoformat on aware datetimes — which is most expiry, timestamp and scheduling code.",
-    "do_not_use_when": ["You need date parsing of arbitrary human input — reach for dateutil.parser or arrow there."]
-  },
-  "alternatives": [
-    {"name": "arrow", "version_floor": "1.3.0", "why": "Cleaner human-readable parsing and formatting.", "when_to_pick": "Parsing human-entered dates, or human-facing output with a library-chosen format.", "do_not_use_when": ["Arithmetic only — it adds a dependency for what datetime already does."]},
-    {"name": "pendulum", "version_floor": "3.0.0", "why": "Timezone-first API with sane defaults.", "when_to_pick": "Timezone conversion is the dominant operation.", "do_not_use_when": ["Plain arithmetic on aware datetimes — the stdlib is smaller and has no maintenance risk."]}
-  ],
-  "superseded": {
-    "from": "python-dateutil",
-    "to": ["stdlib:datetime + zoneinfo"],
-    "reason": "For arithmetic on aware datetimes the median answer adds a dependency for behaviour the standard library already provides. zoneinfo has read the system IANA tz database since 3.9, so timezone correctness needs no package either. Measured 2026-09-25: python-dateutil 2.9.0.post0 last released 2024-03-01, and janne022/skafferi has no date library in its uv workspace at all while doing exactly this arithmetic.",
-    "evidence": [
-      {"kind": "registry", "url": "https://pypi.org/pypi/python-dateutil/json", "measured_at": "2026-09-25", "fields": ["info.version = 2.9.0.post0", "urls[0].upload_time_iso_8601 = 2024-03-01T18:36:18"]},
-      {"kind": "repo-example", "url": "janne022/skafferi@c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d:services/core/src/skafferi/features/shopping/check.py", "measured_at": "2026-09-25", "fields": ["datetime.now(_UTC) + timedelta(days=days)"]}
-    ],
-    "upstream_deprecated": false,
-    "upstream_deprecated_note": "python-dateutil 2.9.0.post0 carries no deprecation marker and is still the most-installed of the three at 875M/month. It is NOT abandoned. The argument is that you should not add it for arithmetic at all, which is a narrower and more useful claim than 'it is deprecated'."
-  },
-  "do_not_use_when": [
-    "Adding a dependency for now()/timedelta()/isoformat() arithmetic — see current_answer.",
-    "Parsing human-entered dates with the stdlib alone — it is a documented anti-pattern."
-  ],
-  "license": {
-    "spdx_ids": [],
-    "declared_source": "trove-classifier",
-    "class": "unknown",
-    "commercial_use": "unknown",
-    "verified": "conflicting",
-    "evidence": [
-      {"kind": "registry-metadata", "url": "https://pypi.org/pypi/python-dateutil/json", "measured_at": "2026-09-25", "fields": ["info.license = 'Dual License'"]},
-      {"kind": "trove-classifier", "url": "https://pypi.org/pypi/python-dateutil/json", "measured_at": "2026-09-25", "fields": ["License :: OSI Approved :: Apache Software License", "License :: OSI Approved :: BSD License"]}
-    ]
-  },
-  "cost": {"model": "free", "self_hostable": true, "free_tier": null, "paid_from": null, "notes": "", "verified_at": "2026-09-25", "verification": "verified"},
-  "popularity": {"state": "popular", "value": "875M/month", "source": "shields:pypi/dm", "threshold": ">= 100000/month", "measured_at": "2026-09-25", "evidence_ref": "janne022/hermes-pipeline#py-date-arithmetic@2026-09-25"},
-  "deprecated": false,
-  "deprecated_note": "",
-  "maintainers": ["dateutil"],
-  "last_release": "2024-03-01",
-  "works_in": {"ecosystem": "pypi", "runtime": "python >= 3.9 for zoneinfo", "frameworks": [], "verified_at": "2026-09-25"},
-  "repo_example": {
-    "repo": "janne022/skafferi",
-    "path": "services/core/src/skafferi/features/shopping/check.py",
-    "ref": "https://github.com/janne022/skafferi/blob/c15ab9ab356fe4b14346c15d5f62da0ad1f2b02d/services/core/src/skafferi/features/shopping/check.py",
-    "note": "Expiry is `datetime.now(_UTC) + timedelta(days=days)` on aware datetimes — the stdlib answer, with no date library in the workspace. Demonstrates the current_answer; it does NOT demonstrate parsing, which is where a library earns its place."
-  },
-  "entry_state": "unverified",
-  "provenance": {"seeded_by": "planner", "seeded_at": "2026-09-25", "evidence_run": "docs/catalog-spec.md#8.5", "source_card": "t_9e20fcd3"},
-  "updated_at": "2026-09-25",
-  "reviewed_at": null,
-  "reviewed_by": null
+  "response_version": 1,
+  "verb": "match",
+  "snapshot": {"…": "…"},
+  "query": {"…": "…"},
+  "filters_applied": [],
+  "results": [],
+  "empty": {"reason": "unsupported_filter", "filter": "advisories"},
+  "routes": ["advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin."]
 }
 ```
 
-**`entry_state: unverified` on this example, and the value does not matter.**
-§5.2 derives it: `reviewed_at` and `reviewed_by` are both `null`, so `verified`
-is unreachable and the entry cannot be `stale` either (no window has lapsed in a
-document read the same week). An earlier draft shipped this example as
-`entry_state: "verified"` with both review fields `null` — a state §5.2 says
-cannot exist, in the document whose §10 asks an implementer to trust its rules.
-The loader recomputes the field (§5.2) and ignores whatever is written here, so
-this is presentational; it is written correctly so the example is not a
-counter-example to the document it lives in.
+Exit status is non-zero. **Never** a result set with the advisory filter
+silently skipped: a hard filter that is quietly not applied is the same defect as
+a gate nobody can read, and it is worse here, because the caller asked a safety
+question and would read a non-empty `results` as an answer.
 
-**The `ref` is a URL, not a bare SHA** — see §3.6.1 for why, which is a collision
-with this repo's own `secrets` gate. The commit is real and the quoted line is
-real; both were re-verified 2026-09-26 against the private repo with an
-authenticated read, because an unauthenticated request to a private repository
-returns 404 and would have looked like a fabricated pin.
+The route sentence above is the canonical text, and it is **also emitted
+unconditionally in `routes[]` on every successful read**, so an agent learns
+where advisories come from without having to ask for them (the shipped §8.1 text
+render already prints this line; this section makes it a response field rather than
+a rendering detail). The catalog stores no advisory data and no second copy of
+popularity (§6.2/§6.3 unchanged).
 
-**Why this example earns its place:** the most-installed Python date library
-**cannot be filtered on its licence.** `pypi.org/pypi/python-dateutil/json`
-returns `info.license = "Dual License"` with two *conflicting* trove classifiers
-(Apache **and** BSD) as of 2026-09-25. A one-field `license: "MIT"` schema
-answers "permissive" here and is wrong twice over. The entry therefore lands in
-`class: unknown` / `verified: conflicting`, and `--license-class permissive`
-**excludes it** — which is the correct answer, because nobody has yet determined
-the terms from an authoritative file.
+---
 
-That is the whole argument for §3.3 in one entry: a licence filter that cannot
-say "unknown" is a licence filter that lies.
+### 8.9 `explain` — the reverse lookup
 
-**On the classification (`still_reasonable: false`, so `superseded` is
-required):** `python-dateutil` is not deprecated and is still the most-installed
-of the three. What is false is the *reason to add it for arithmetic* — the
-stdlib does that job. This is the fourth case in §3.2.1's table, and it is the
-reason `entry_kind: stdlib` exists: a schema that could only record *which
-package is better* would have had to describe this entry as "python-dateutil is
-superseded by the standard library", which is a claim about a maintained
-package that a reader would rightly distrust. `still_reasonable` is scoped to
-**this decision**, not to the package.
+`verb: "explain"`, `name: "<package or idiom>"`, `history` (default `false`), no
+filters. Returns the derived reverse-index rows of the entry contract §3.5.2,
+ordered `(decision, superseded_name, replacement)` ascending:
 
-### 8.3 Worked example 3 — nuget, where the licence is in the archive
-
-*Query:* `hpipe catalog match --need "json serialization dotnet service" --ecosystem nuget`
-
-Returns `dotnet-json`:
+**With `history: true` it also serves the retired edges** — the
+`superseded.history[]` rows of §4.5.3, each tagged with its `changed_at` and
+`changed_because`. The default serves the live slot only, so a read never
+presents a withdrawn mapping as current; the history form exists because a name
+that *was* a replacement must still resolve to the decision that changed its
+mind, and a retired entry keeps answering `explain` for the same reason
+(§4.5.4).
 
 ```json
 {
-  "schema_version": 1,
-  "slug": "dotnet-json",
-  "ecosystem": "nuget",
-  "entry_kind": "package",
-  "decision": "Serialize and deserialize JSON in a .NET service",
-  "context": ["dotnet"],
-  "tags": ["json", "serialization", "dto", "api"],
-  "median_answer": {
-    "name": "Newtonsoft.Json",
-    "version_floor": "12.0.0",
-    "why": "The default answer in .NET tutorials and model output for over a decade; 9.30G total downloads measured 2026-09-25.",
-    "still_reasonable": true,
-    "do_not_use_when": ["New net6.0+ code with plain POCOs — System.Text.Json is in the box, so Newtonsoft means taking a dependency for the slower path."]
-  },
-  "current_answer": {
-    "name": "System.Text.Json",
-    "version_floor": "8.0.0",
-    "why": "In the box, maintained by Microsoft, and markedly faster. It is the right default for new .NET code.",
-    "when_to_pick": "New code targeting net6.0+ with POCOs — no dependency needed at all.",
-    "do_not_use_when": ["You need Newtonsoft's dynamic JObject/JToken model, custom converters with its converter ecosystem, or you must target netstandard2.0/net4x where System.Text.Json is awkward."]
-  },
-  "alternatives": [
-    {"name": "Newtonsoft.Json", "version_floor": "12.0.0", "why": "Mature, extremely broad converter and attribute support, dynamic JToken model.", "when_to_pick": "Existing code with JsonConvert/JObject, unusual types, or an older target framework.", "do_not_use_when": ["New net6.0+ code with plain POCOs — you take a dependency for the slower path."]}
+  "results": [
+    {"superseded_name": "moment", "decision": "js-date-formatting",
+     "replacement": "dayjs", "reason_at": "js-date-formatting#superseded.reason",
+     "evidence_at": "js-date-formatting#superseded.evidence"}
   ],
-  "superseded": null,
-  "do_not_use_when": ["Reaching for Newtonsoft by default in new .NET code — System.Text.Json is in the box and the median answer here is a decade-old habit, not a current judgement."],
-  "license": {
-    "spdx_ids": ["MIT"],
-    "declared_source": "nuspec",
-    "class": "permissive",
-    "commercial_use": "permitted",
-    "verified": "verified",
-    "evidence": [
-      {"kind": "nuspec", "url": "https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.4/newtonsoft.json.13.0.4.nupkg", "measured_at": "2026-09-25", "fields": ["metadata.license type=expression -> MIT", "metadata.licenseUrl -> https://licenses.nuget.org/MIT"]},
-      {"kind": "repo-license-file", "url": "https://github.com/JamesNK/Newtonsoft.Json/blob/52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa/LICENSE.md", "measured_at": "2026-09-25", "fields": ["MIT"], "content_head": "The MIT License (MIT)  Copyright (c) 2007 James Newton-King"}
-    ]
-  },
-  "cost": {"model": "free", "self_hostable": true, "free_tier": null, "paid_from": null, "notes": "", "verified_at": "2026-09-25", "verification": "verified"},
-  "popularity": {"state": "popular", "value": "9295863623", "source": "nuget:azuresearch.totalDownloads", "threshold": ">= 1000000 total", "measured_at": "2026-09-25", "evidence_ref": "janne022/hermes-pipeline#dotnet-json@2026-09-25"},
-  "deprecated": false,
-  "deprecated_note": "",
-  "maintainers": ["dotnetfoundation", "jamesnk", "newtonsoft"],
-  "last_release": "2025-09-16",
-  "works_in": {"ecosystem": "nuget", "runtime": "net6.0+, netstandard2.0", "frameworks": ["aspnetcore"], "verified_at": "2026-09-25"},
-  "repo_example": null,
-  "entry_state": "unverified",
-  "provenance": {"seeded_by": "planner", "seeded_at": "2026-09-25", "evidence_run": "docs/catalog-spec.md#8.5", "source_card": "t_9e20fcd3"},
-  "updated_at": "2026-09-25",
-  "reviewed_at": null,
-  "reviewed_by": null
+  "empty": null
 }
 ```
 
-**`entry_state: unverified`, derived** — same rule as §8.2: `reviewed_at` and
-`reviewed_by` are both `null`, so §5.2 cannot reach `verified`. Note what this
-example *is*: a well-measured licence (`verified: verified`, with a pinned
-`repo-license-file` item) on an entry that has not passed the human gate. Those
-are different things, and the schema keeps them apart — `license.verified` is
-about a fact, `entry_state` is about the entry.
+No row ⇒ `empty.reason: "name_not_superseded"`. The text render says so in
+words, because the absence is **not a clearance**: *"no curated entry maps
+'<name>' as superseded — absence is not a verdict, it means nobody has written
+that entry"*. This is the verb an agent reaches for when it finds `moment` in an
+existing lockfile and has no decision in hand; the forward edge in a `match`
+result covers the case where it has one.
 
-**The NuGet-specific finding that shapes the schema:** the NuGet *search* API
-returns only `licenseUrl` — a `nuget.org` HTML page, not an SPDX identifier
-(`https://www.nuget.org/packages/Newtonsoft.Json/13.0.4/license`). The
-expression is only inside the `.nupkg`, in the nuspec as
-`<license type="expression">`. Verified 2026-09-25 by downloading the flat
-container nupkg: `newtonsoft.json` 13.0.4 → `MIT`, `system.text.json` 10.0.12
-→ `MIT`, `log4net` 3.4.0 → `Apache-2.0`.
+---
 
-So a NuGet entry's licence is **not** obtainable from the index and requires an
-archive read. That is why `declared_source` has a `nuspec` value at all, and why
-§6.4's rule — the catalog has no registry client of its own — needs this
-explicit carve-out: the nuspec read is a **`seed`-time** operation, performed
-once, recorded as evidence, and thereafter read from the file. The bundled
-catalog never opens an archive.
+### 8.10 Worked example A — npm/React date arithmetic, the superseded median
 
-An unknown NuGet package is detectable two ways, both verified 2026-09-25:
-`azuresearch-usnc.nuget.org/query?q=packageid:…` returns `totalHits: 0`, and
-`api.nuget.org/v3/registration5-gz-semver2/…/index.json` returns HTTP 404
-`BlobNotFound`. Two more NuGet traps, both measured, both worth the
-implementer's time:
-
-- The registration response is **gzip-encoded** and a naive JSON client gets a
-  `UnicodeDecodeError` at byte 0 (`0x8b`). Decompress before parsing.
-- **The search index carries no date field at all.** Its 19 keys are
-  `@id, @type, authors, description, iconUrl, id, licenseUrl, owners,
-  packageTypes, projectUrl, registration, summary, tags, title,
-  totalDownloads, verified, version, versions, vulnerabilities` — no `published`,
-  no `lastUpdated`, and asking for them returns `null`, not an error. `last_release`
-  for a NuGet entry therefore **requires** the registration API, and the last
-  page of that API may be a link rather than inline items (`system.text.json`
-  returns 2 pages, the second a link that must be followed). Worse, the newest
-  leaf is often a **pre-release**: `newtonsoft.json`'s last leaf is
-  `14.0.1-beta2` and `log4net`'s is `3.4.1-preview.1`. A naive
-  "take the last leaf" implementation reports a preview as `last_release`.
-  Filter on a prerelease-free version and pin a real SHA-256
-  (`newtonsoft.json` 53 stable versions, latest `13.0.4` published
-  **2025-09-16**; `system.text.json` 105 stable, `10.0.12` published
-  **2026-09-08**; `log4net` 31 stable, `3.4.0` published **2026-08-21**).
-
-### 8.4 Worked example 4 — the filter that must come back empty
+**What this render is.** It is the *required post-migration* shape of the npm
+entry, not the corpus as it stands today: the three entries on `origin/main`
+still carry their metadata at entry scope (`F1`–`F7`, §3.12), and migrating them
+is the implementation card's first job. Every figure below is one this document
+already carries — measured 2026-09-25 and reproducible per §8.5 — and nothing
+here claims a measurement this document does not have.
 
 ```
-$ hpipe catalog match --need "expiry calculation" --ecosystem pypi \
-    --license-class permissive --cost free
-no curated entry for: "expiry calculation"
---need "expiry calculation"               1 of 3   (narrowed by 2)
---ecosystem pypi                          1 of 1   (narrowed by 0)
---license-class permissive                0 of 1   (narrowed by 1)  <- emptied the set
---cost free                               0 of 0   (narrowed by 0)
-Nothing has been recommended because nothing matched. To research this decision:
-  hpipe catalog seed <slug>
+$ hpipe catalog match --need "date arithmetic in a react app" \
+    --ecosystem npm --license-class permissive --cost free
 ```
 
-**The rule this demonstrates, and how to read the counts.** §8 and §7.3 promise
-*"a filter that would empty the set says which filter emptied it"*, and an empty
-result that does not say why is indistinguishable from a broken query. So the
-output is a **per-filter funnel**: for each stage, in the order given on the
-command line, `matched of <the count the previous stage left>`, plus how many
-that stage removed. The **first stage whose count reaches 0 is the one that
-emptied the set**, and it is marked as above; every later stage still prints its
-own `0 of 0`, because "the set was already empty" and "this filter emptied it"
-are different facts and a reader needs both.
+Request (the same read, as an envelope):
 
-Two things this fixes from an earlier draft, which printed
-`--ecosystem npm matched 0 of 0 entries` — an empty corpus, where **no filter
-emptied anything**, so the example did not demonstrate the rule it existed to
-demonstrate:
+```json
+{"request_version": 1, "verb": "match",
+ "need": "date arithmetic in a react app",
+ "as_of": null, "limit": 20,
+ "filters": {"ecosystem": ["npm"], "license_class": ["permissive"],
+             "cost_model": ["free"]}}
+```
 
-- The `0 of 0` was vacuous. Here `--need` matches 1 of the 3 entries
-  (`py-date-arithmetic`, whose tags contain `expiry`), so the funnel has real
-  counts to narrow, and the emptying stage is a real one:
-  `--license-class permissive` takes 1 → 0 because the entry's licence is
-  `unknown` (§8.2) — an unknown licence is not a permissive one.
-- The narrative is the one a user actually hits: a plausible decision, a
-  matching set, and a licence filter that legitimately rules all of it
-  out. That is a **correct and useful** empty result, not a missing entry — which
-  is exactly the distinction the line has to carry.
+Response, abbreviated — the full object is the envelope of §8.2:
 
-### 8.5 Reproducing every number in this document
+```json
+{
+  "response_version": 1, "verb": "match",
+  "snapshot": {"catalog_version": 1, "snapshot_at": "2026-09-29",
+               "as_of": "2026-09-29", "entries": 3},
+  "query": {"need": "date arithmetic in a react app",
+            "tokens": ["date", "arithmetic", "in", "a", "react", "app"],
+            "filters": {"ecosystem": ["npm"], "license_class": ["permissive"],
+                        "cost_model": ["free"]}},
+  "filters_applied": [
+    {"id": "need", "scope": "entry", "stage": 1, "in": 3, "out": 3, "emptied_set": false},
+    {"id": "ecosystem=npm", "scope": "entry", "stage": 2, "in": 3, "out": 1, "emptied_set": false},
+    {"id": "license_class=permissive", "scope": "candidate", "stage": 3,
+     "in": 1, "out": 1, "emptied_set": false},
+    {"id": "cost_model=free", "scope": "candidate", "stage": 4,
+     "in": 1, "out": 1, "emptied_set": false}
+  ],
+  "results": [{
+    "slug": "js-date-formatting", "ecosystem": "npm", "entry_kind": "idiom",
+    "decision": "Parse and format dates and times in a browser app",
+    "context": ["browser", "node", "react"],
+    "tags": ["date", "datetime", "formatting", "i18n", "timezone"],
+    "need_overlap": 10,
+    "state": "unverified",
+    "stale_facts": [],
+    "unknown_facts": ["alternatives[0].works_in", "alternatives[1].deprecation", "…",
+                      "median_answer.license", "…"],
+    "unattributed_facts": ["alternatives[1].cost", "alternatives[1].license", "…"],
+    "median_answer": {
+      "name": "moment", "subject": "package", "version_floor": "2.29.0",
+      "why": "Most frequent date library in JS tutorials and Stack Overflow answers up to ~2022, so it is what a model emits first.",
+      "when_to_pick": null, "still_reasonable": false,
+      "do_not_use_when": ["Default use in new code: its objects mutate on use and it carries a global locale."],
+      "license": {"spdx_ids": [], "declared_source": null, "class": "unknown",
+                  "commercial_use": "unknown", "verified": "unverified", "evidence": []},
+      "cost": {"model": "unknown", "self_hostable": null, "free_tier": null,
+               "paid_from": null, "notes": "", "verified_at": null,
+               "verification": "unverified"},
+      "popularity": {"state": "popular", "value": "26772079",
+                     "source": "npm:downloads/point/last-week",
+                     "measured_at": "2026-09-25"},
+      "unpacked_size": {"stated": null, "bytes": null, "state": "unverified"},
+      "deprecated": null, "maintainers": [], "last_release": "2026-09-15",
+      "works_in": {"ecosystem": "npm", "runtime": null, "frameworks": ["react"],
+                   "verified_at": null},
+      "repo_example": null,
+      "meets_filters": false,
+      "excluded_by": ["license_class=permissive", "cost_model=free"],
+      "fact_states": {"license": "unknown", "cost": "unknown",
+                      "popularity": "fresh", "unpacked_size": "unknown",
+                      "deprecation": "unknown", "last_release": "fresh",
+                      "works_in": "unknown", "repo_example": "unknown"}
+    },
+    "current_answer": {
+      "name": "dayjs", "subject": "package", "version_floor": "1.11.0",
+      "why": "Moment-compatible API on an immutable model and a far smaller unpacked tree.",
+      "when_to_pick": "Existing code already calls moment() and the migration cost is not worth paying.",
+      "do_not_use_when": ["You want a tree-shakeable per-function API — that is date-fns."],
+      "license": {"spdx_ids": ["MIT"], "declared_source": "repo-license-file",
+                  "class": "permissive", "commercial_use": "permitted",
+                  "verified": "verified", "evidence": ["…1 pinned LICENSE item…"]},
+      "cost": {"model": "free", "self_hostable": true, "free_tier": null,
+               "paid_from": null, "notes": "", "verified_at": "2026-09-25",
+               "verification": "verified"},
+      "popularity": {"state": "popular", "value": "51325671",
+                     "source": "npm:downloads/point/last-week",
+                     "measured_at": "2026-09-25"},
+      "unpacked_size": {"stated": null, "bytes": null, "state": "unverified"},
+      "deprecated": null, "maintainers": ["iamkun"], "last_release": "2026-08-17",
+      "works_in": {"ecosystem": "npm", "runtime": "node >= 12, all modern browsers",
+                   "frameworks": ["react", "vue", "svelte", "next"],
+                   "verified_at": "2026-09-25"},
+      "repo_example": null,
+      "meets_filters": true, "excluded_by": [],
+      "fact_states": {"license": "fresh", "cost": "fresh", "popularity": "fresh",
+                      "unpacked_size": "unknown", "deprecation": "unknown",
+                      "last_release": "fresh", "works_in": "fresh",
+                      "repo_example": "unknown"}
+    },
+    "alternatives": [
+      {"name": "Intl.DateTimeFormat", "subject": "runtime", "license": null,
+       "cost": null, "meets_filters": true, "excluded_by": [],
+       "fact_states": {"license": "not-applicable", "cost": "not-applicable",
+                       "popularity": "not-applicable", "unpacked_size": "not-applicable",
+                       "deprecation": "not-applicable", "last_release": "not-applicable",
+                       "repo_example": "not-applicable", "works_in": "unknown"}},
+      {"name": "date-fns", "subject": "package",
+       "license": {"spdx_ids": ["MIT"], "declared_source": "human",
+                   "class": "permissive", "commercial_use": "permitted",
+                   "verified": "unverified", "evidence": []},
+       "meets_filters": true, "excluded_by": [],
+       "fact_states": {"license": "unattributed", "cost": "unattributed",
+                       "popularity": "fresh", "unpacked_size": "fresh", "…": "…"}},
+      {"name": "luxon", "subject": "package", "meets_filters": true, "…": "…"}
+    ],
+    "superseded": {
+      "from": "moment", "to": ["dayjs"],
+      "reason": "Immutable API and a far smaller unpacked tree at higher weekly downloads (26,772,079 vs 51,325,671 weekly, measured 2026-09-25).",
+      "upstream_deprecated": false,
+      "upstream_deprecated_note": "moment is not deprecated upstream and 2.31.0 shipped 2026-09-15; the argument is the object model and tree size."
+    },
+    "provenance": {"seeded_by": "planner", "seeded_at": "2026-09-25",
+                   "reviewed_at": "2026-09-25"}
+  }],
+  "empty": null,
+  "routes": ["advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin."]
+}
+```
 
-`docs/catalog-spec.md` cites registry values as measured facts. Re-verify with
-stdlib `urllib` (no dependencies, matching `t_57cd00ba` D-E8):
+**Read it as an agent would.** The decision is returned, and the two answers are
+both present: `dayjs` (current, licence `permissive` fresh from a pinned LICENSE
+file, `cost free` verified, `meets_filters: true`) and `moment` (the median a
+model reaches for first, `excluded_by: ["license_class=permissive",
+"cost_model=free"]`). The reason `moment` is excluded is **legible and correct**:
+the corpus records no licence and no cost for it — `fact_states.license:
+"unknown"`, not `"permissive"`. It is *not* excluded for being copyleft, and the
+response cannot be misread as saying so. `superseded` supplies the ban on
+writing it in new code, with `upstream_deprecated: false` so nobody summarises
+the entry as "moment is dead"; the entry is `unverified` even though it was
+reviewed, because `unknown_facts` names `median_answer.license` — the honest
+label for a reviewed entry with an unmeasured fact. `Intl.DateTimeFormat` meets
+the licence filter with `license: null` / `not-applicable` (F2): the
+zero-dependency answer does not disappear because a *licence* filter was named.
 
-| fact | how |
+Same request, `"as_of": "2027-04-01"` (nothing else changed): the entry becomes
+`state: "stale"`, with `stale_facts` naming `median_answer.popularity`,
+`current_answer.popularity`, `current_answer.license`, `current_answer.cost`,
+`current_answer.works_in` and the two alternative popularities. That is §8.0's
+determinism and §8.6's visibility in one line: the corpus did not change, the
+clock did — and the read reports it instead of quietly serving 2026 figures as
+current.
+
+---
+
+### 8.11 Worked example B — PyPI data validation
+
+```
+$ hpipe catalog match --need "validate request data in a fastapi service" \
+    --ecosystem pypi --license-class permissive --license-verified unverified
+```
+
+```json
+{
+  "response_version": 1, "verb": "match",
+  "snapshot": {"catalog_version": 1, "snapshot_at": "2026-09-29",
+               "as_of": "2026-09-29", "entries": 3},
+  "query": {"need": "validate request data in a fastapi service",
+            "tokens": ["validate", "request", "data", "in", "a", "fastapi", "service"],
+            "filters": {"ecosystem": ["pypi"], "license_class": ["permissive"],
+                        "license_verified": ["unverified"]}},
+  "filters_applied": [
+    {"id": "need", "scope": "entry", "stage": 1, "in": 3, "out": 3, "emptied_set": false},
+    {"id": "ecosystem=pypi", "scope": "entry", "stage": 2, "in": 3, "out": 1, "emptied_set": false},
+    {"id": "license_class=permissive", "scope": "candidate", "stage": 3,
+     "in": 1, "out": 1, "emptied_set": false},
+    {"id": "license_verified=unverified", "scope": "candidate", "stage": 4,
+     "in": 1, "out": 1, "emptied_set": false}
+  ],
+  "results": [{
+    "slug": "py-request-check", "ecosystem": "pypi", "entry_kind": "package",
+    "decision": "Validate and coerce incoming request data in a Python service",
+    "context": ["backend", "fastapi", "python"],
+    "tags": ["json", "pydantic", "request", "validation"],
+    "need_overlap": 16,
+    "state": "unverified",
+    "stale_facts": [],
+    "unknown_facts": ["alternatives[0].cost", "alternatives[0].deprecation", "…",
+                      "entry.reviewed_at", "…", "median_answer.popularity", "…"],
+    "unattributed_facts": ["alternatives[1].cost", "alternatives[1].license", "…"],
+    "median_answer": {
+      "name": "pydantic", "subject": "package", "still_reasonable": true,
+      "why": "The answer in FastAPI-era tutorials and training data.",
+      "license": {"spdx_ids": ["MIT"], "declared_source": "human",
+                  "class": "permissive", "commercial_use": "permitted",
+                  "verified": "unverified", "evidence": []},
+      "cost": {"model": "free", "self_hostable": true, "free_tier": null,
+               "paid_from": null, "notes": "", "verified_at": null,
+               "verification": "unverified"},
+      "deprecated": null, "last_release": null,
+      "works_in": {"ecosystem": "pypi", "runtime": null, "frameworks": [],
+                   "verified_at": null},
+      "meets_filters": true, "excluded_by": [],
+      "fact_states": {"license": "unattributed", "cost": "unattributed",
+                      "popularity": "unknown", "unpacked_size": "unknown",
+                      "deprecation": "unknown", "last_release": "unknown",
+                      "works_in": "unknown", "repo_example": "unknown"}
+    },
+    "current_answer": {"…": "the same candidate object as median_answer (entry contract §3.1) — emitted twice, not referenced"},
+    "alternatives": [
+      {"name": "cerberus", "subject": "package", "meets_filters": false,
+       "excluded_by": ["license_class=permissive"],
+       "license": {"spdx_ids": [], "declared_source": null, "class": "unknown",
+                   "commercial_use": "unknown", "verified": "unverified",
+                   "evidence": []},
+       "fact_states": {"license": "unknown", "cost": "unknown", "…": "…"}},
+      {"name": "marshmallow", "subject": "package", "meets_filters": true,
+       "excluded_by": [],
+       "license": {"spdx_ids": ["MIT"], "declared_source": "human",
+                   "class": "permissive", "commercial_use": "permitted",
+                   "verified": "unverified", "evidence": []},
+       "fact_states": {"license": "unattributed", "cost": "unattributed", "…": "…"}},
+      {"name": "stdlib:dataclasses + explicit checks", "subject": "stdlib",
+       "license": null, "cost": null, "meets_filters": true, "excluded_by": [],
+       "fact_states": {"license": "not-applicable", "cost": "not-applicable",
+                       "popularity": "not-applicable", "unpacked_size": "not-applicable",
+                       "deprecation": "not-applicable", "last_release": "not-applicable",
+                       "repo_example": "not-applicable", "works_in": "unknown"}}
+    ],
+    "superseded": null,
+    "provenance": {"seeded_by": "frontend-worker", "seeded_at": "2026-09-29",
+                   "reviewed_at": null}
+  }],
+  "empty": null,
+  "routes": ["advisories: …"]
+}
+```
+
+**What this one is for.** Three things happen here that the npm example cannot
+show:
+
+- `cerberus` is excluded with `excluded_by: ["license_class=permissive"]` and
+  `fact_states.license: "unknown"` — **the entry simply does not record its
+  licence**, and the filter refuses to guess. Recording it from the registry
+  metadata with a date is the fix; assuming a permissive default is not (F1).
+- `pydantic` and `marshmallow` carry `license.verified: "unverified"` — a
+  *declared* MIT, not a file-verified one. The `--license-verified unverified`
+  filter above is the explicit way to ask for exactly that state, and the labels
+  say the terms were declared by a human rather than read from a LICENSE file.
+  A `--license-verified verified` request would exclude them, which is the
+  correct answer: nobody has checked, and this catalog does not launder a
+  declaration into a verification.
+- the `stdlib` candidate has no licence at all and still meets the licence
+  filter (F2): the in-the-box answer is not a dependency, so a licensing
+  question is not *its* question.
+
+**The same query with `--state verified`** returns nothing, and the funnel says
+why:
+
+```
+--need "validate request data in a fastapi service"   3 of 3   (narrowed by 0)
+--ecosystem pypi                                      1 of 3   (narrowed by 2)
+--state verified                                      0 of 1   (narrowed by 1)  <- emptied the set
+--license-class permissive                           0 of 0   (narrowed by 0)
+--license-verified unverified                        0 of 0   (narrowed by 0)
+```
+
+An entry stops being "verified" when one of its facts is unmeasured or
+unreviewed; this corpus is freshly authored, so the honest answer is "nothing
+here is verified yet", stated in a way that tells the reader it is an evidence
+gap and not a broken query. That is the visible-stale/unverified rule of §8.6
+under the one filter that can hide it.
+
+---
+
+### 8.12 Worked example C — NuGet HTTP client, where the median is an idiom
+
+```
+$ hpipe catalog match --need "http client in a dotnet service" \
+    --ecosystem nuget --license-class permissive
+```
+
+```json
+{
+  "response_version": 1, "verb": "match",
+  "snapshot": {"catalog_version": 1, "snapshot_at": "2026-09-29",
+               "as_of": "2026-09-29", "entries": 3},
+  "query": {"need": "http client in a dotnet service",
+            "tokens": ["http", "client", "in", "a", "dotnet", "service"],
+            "filters": {"ecosystem": ["nuget"], "license_class": ["permissive"]}},
+  "filters_applied": [
+    {"id": "need", "scope": "entry", "stage": 1, "in": 3, "out": 3, "emptied_set": false},
+    {"id": "ecosystem=nuget", "scope": "entry", "stage": 2, "in": 3, "out": 1, "emptied_set": false},
+    {"id": "license_class=permissive", "scope": "candidate", "stage": 3, "in": 1, "out": 1,
+     "emptied_set": false}
+  ],
+  "results": [{
+    "slug": "dotnet-http-client", "ecosystem": "nuget", "entry_kind": "idiom",
+    "decision": "Make HTTP calls from a .NET service",
+    "context": ["aspnetcore", "dotnet"],
+    "tags": ["api", "http", "httpclient", "rest"],
+    "need_overlap": 10,
+    "state": "unverified", "stale_facts": [],
+    "unknown_facts": ["alternatives[0].deprecation", "alternatives[0].last_release", "…",
+                      "entry.reviewed_at", "…", "median_answer.works_in", "…"],
+    "unattributed_facts": ["alternatives[0].cost", "alternatives[0].license",
+                           "alternatives[1].cost", "alternatives[1].license"],
+    "median_answer": {
+      "name": "HttpClient (per-call instance)", "subject": "runtime",
+      "why": "The tutorial idiom: construct an HttpClient per call.",
+      "still_reasonable": false,
+      "do_not_use_when": ["Any request path: each instance opens its own connection pool, so per-call construction exhausts sockets under load."],
+      "license": null, "cost": null, "deprecated": null, "last_release": null,
+      "works_in": {"ecosystem": "nuget", "runtime": null, "frameworks": [],
+                   "verified_at": null},
+      "meets_filters": true, "excluded_by": [],
+      "fact_states": {"license": "not-applicable", "cost": "not-applicable",
+                      "popularity": "not-applicable", "unpacked_size": "not-applicable",
+                      "deprecation": "not-applicable", "last_release": "not-applicable",
+                      "repo_example": "not-applicable", "works_in": "unknown"}
+    },
+    "current_answer": {
+      "name": "IHttpClientFactory", "subject": "runtime",
+      "why": "In the box, pools the handlers, the platform's own answer.",
+      "when_to_pick": "Any new code that makes HTTP calls: it is a package-free default.",
+      "license": null, "cost": null, "meets_filters": true, "excluded_by": [],
+      "fact_states": {"license": "not-applicable", "…": "not-applicable",
+                      "works_in": "unknown"}
+    },
+    "alternatives": [
+      {"name": "Flurl.Http", "subject": "package", "meets_filters": true,
+       "excluded_by": [],
+       "license": {"spdx_ids": ["MIT"], "declared_source": "human",
+                   "class": "permissive", "commercial_use": "permitted",
+                   "verified": "unverified", "evidence": []},
+       "fact_states": {"license": "unattributed", "cost": "unattributed",
+                       "popularity": "unknown", "unpacked_size": "unknown",
+                       "deprecation": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"}},
+      {"name": "RestSharp", "subject": "package", "meets_filters": true,
+       "excluded_by": [],
+       "license": {"spdx_ids": ["Apache-2.0"], "declared_source": "nuspec",
+                   "class": "permissive", "commercial_use": "permitted",
+                   "verified": "unverified", "evidence": []},
+       "fact_states": {"license": "unattributed", "cost": "unattributed",
+                       "popularity": "unknown", "unpacked_size": "unknown",
+                       "deprecation": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"}}
+    ],
+    "superseded": {
+      "from": "HttpClient (per-call instance)",
+      "to": ["IHttpClientFactory", "Flurl.Http"],
+      "reason": "The median is a construction idiom, not a package: one HttpClient per call means one connection pool per call, which exhausts sockets under load. The replacement is the platform's pooled factory.",
+      "upstream_deprecated": false,
+      "upstream_deprecated_note": "Nothing here is deprecated — the median names no package, so `upstream_deprecated` records only that this argument does not rest on a deprecation flag."
+    },
+    "provenance": {"seeded_by": "frontend-worker", "seeded_at": "2026-09-29",
+                   "reviewed_at": null}
+  }],
+  "empty": null,
+  "routes": ["advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin."]
+}
+```
+
+**The two things this example exists to show.**
+
+1. **A superseded entry whose median is not a package.** The whole idiomatic
+   trap in .NET HTTP is `new HttpClient()` per call — the shape, not a library —
+   and the replacement is `IHttpClientFactory`, which is *also* not a package.
+   `superseded.from`/`to` hold candidate names, and `to[]` resolves to candidate
+   names in this entry (entry contract §3.5.1), so a runtime built-in is a legal
+   `to[]` element and "add no dependency" is a legal answer. `upstream_deprecated:
+   false` with a note is the honest record: nothing is deprecated here.
+2. **Both runtime candidates meet a licence filter and are still not the
+   recommendation unless you read the right field.** Their
+   `fact_states.license` is `not-applicable` (F2), so they are not excluded by
+   `--license-class permissive`; meanwhile the entry's `superseded` edge and the
+   median's `do_not_use_when` are what rule the idiom out. `meets_filters: true`
+   means "no filter you named excludes this", and the two *package* candidates
+   (`Flurl.Http` MIT, `RestSharp` Apache-2.0, both declared/unverified) meet it
+   on their own terms.
+
+Requesting advisories in this same query is refused, not answered:
+
+```
+$ hpipe catalog match --need "http client in a dotnet service" \
+    --ecosystem nuget --advisories none-known
+(exit 1)
+advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the
+version you pin.
+--advisories none-known    unsupported_filter   <- the catalog has no version to
+                                                  check; see the route above
+```
+
+---
+
+### 8.13 What the acceptance criterion looks like from the agent's side
+
+*"An agent can select suitable options and explain why deprecated or superseded
+idioms are excluded without live network access."* Traced against the three
+examples, offline:
+
+| question the agent must answer | where the answer is |
 |---|---|
-| npm versions, licences, `deprecated`, `dist.unpackedSize`, release dates | `GET https://registry.npmjs.org/<pkg>` → `dist-tags.latest`, `versions[<v>]` |
-| npm weekly downloads | `GET https://api.npmjs.org/downloads/point/last-week/<pkg>` |
-| PyPI version, `info.license`, `info.license_expression`, classifiers | `GET https://pypi.org/pypi/<pkg>/json` |
-| PyPI monthly downloads | `GET https://img.shields.io/pypi/dm/<pkg>.json` |
-| NuGet version, `totalDownloads`, owners, `verified`, `licenseUrl` | `GET https://azuresearch-usnc.nuget.org/query?q=packageid:<id>&prerelease=false` |
-| NuGet SPDX expression | `GET https://api.nuget.org/v3-flatcontainer/<id>/<ver>/<id>.<ver>.nupkg`, read `<license type="expression">` from the nuspec |
-| unknown-package detection | shields returns `"package not found"` / `"package not found or too new"`; nuget search returns `totalHits: 0`; nuget registration returns 404 |
+| what are the options? | `results[].current_answer` + `alternatives[]` with `meets_filters: true` |
+| may I use it? | `license.spdx_ids`/`class`/`commercial_use`/`verified` on each candidate |
+| does it cost money? | `cost.model`/`free_tier`/`self_hostable`, a separate predicate (§8.5.3) |
+| is that a *checked* answer? | `fact_states` per candidate + `state`/`unattributed_facts`/`unknown_facts` on the entry |
+| why is the median excluded? | `median_answer.excluded_by` + `fact_states`, plus the entry's `superseded.reason`/`upstream_deprecated_note` |
+| why not this alternative? | that candidate's own `do_not_use_when` and `excluded_by` |
+| is it still current? | `superseded` (entry) and `state`/`stale_facts` (facts) — no live lookup anywhere |
+| what about vulnerabilities? | `routes[]` — the catalog refuses the question and names the tool that answers it (§8.8) |
 
-Measured 2026-09-25 from the intake VM. **The 30-day popularity window (§5.1)
-means these are snapshots.** An implementer MUST NOT hardcode them; the corpus
-files are the source of truth, and `hpipe catalog seed --refresh` is how they
-get updated.
+Nothing in that table requires a network call: every field is in the response,
+and every "excluded because…" is a field rather than an inference.
+
+---
+
+### 8.14 Findings and decisions this section makes
+
+Recorded so the integrator rules rather than rediscovers. Nothing here is
+silently changed in another card's territory.
+
+| id | finding | resolution proposed |
+|---|---|---|
+| **Q-F1** | Neither the entry contract (§3.6) nor the shipped spec (§5.1) names the date the staleness windows are measured *against*. Wall-clock would break "identical snapshots return identical results". | **Settled:** `as_of` (§8.0) = request value, else `manifest.snapshot_at` (§5.0, which records it). |
+| **Q-F2** | `cost.free_tier: null` is documented as "no free tier, **or** not known" (entry contract §3.3.2), so `has_free_tier` cannot be answered without guessing. | **Settled without a schema change** (§8.4's row, §11.3): a verified cost whose model has a paid tier and whose `free_tier` is `null` answers `[false]`; a `free`/`free-self-hosted` model is `not-applicable`; an unverified cost or unknown model matches neither. No `has_free_tier` field. |
+| **Q-F3** | Entry contract §3.3.1 rule 4 ("the predicate is `class == permissive`; an unknown licence fails it") is silent on a candidate that has *no* licence. Reading it as "fails" deletes the runtime/stdlib answer under a licence filter. | **Settled:** unknown ≠ not-applicable (§8.5.2 here, §3.3.1 rule 5 in the contract). Unknown fails; not-applicable does not constrain. |
+| **Q-F4** | The shipped §8 defines `list`/`show`/`match` as CLI flags and `--format json` loosely; it never defines a request or response envelope, so an implementer would invent one per command. | **Settled:** §8.1/§8.2 are the single envelope; the CLI is sugar over it (§8.15). One JSON shape, not two. |
+| **Q-F5** | An idiom that drifts *within* one package (pydantic v1 `@validator`/`.dict()` → v2 `@field_validator`/`.model_dump()`) is not expressible as `superseded`, because candidate names are unique within an entry (V22) and `superseded.from` must equal `median_answer.name`. | **Ruled, not fixed** (§11.3): a within-package API drift is expressed by `version_floor` plus `do_not_use_when` on the median, and the entry stays `entry_kind: package` because the median package is still the current package. A name-suffix convention is **rejected** — it would break V22 and make the candidate `name` a lie. |
+| **Q-F6** | `works_in` has no staleness window in the entry contract's §3.6 table, though it is a filterable fact (`runtime`, `framework`). | **Settled:** 180 days, in §3.6's window table and §5.2's refresh table — the same reasoning as a licence: compatibility decays as runtimes ship. |
+| **Q-F7** | The current npm corpus violates candidate scope (F1 of `t_dd42f52f`): the entry-level `license`/`cost`/`maintainers`/`last_release` are `dayjs`'s, so a licence filter over that entry is ill-defined until the migration happens. | **Settled:** the corpus is migrated (§3.13, §11.3). §8.10 renders the migrated shape — it is the required *post-migration* render, not a claim about the corpus as shipped today; the filter semantics of §8.4 presuppose the migration, which is the implementation card's first job. |
+
+---
+
+### 8.15 CLI mapping onto the envelope
+
+| CLI | envelope |
+|---|---|
+| `hpipe catalog list [filters]` | `verb: "list"`, no `need` |
+| `hpipe catalog show <slug>` | `verb: "show"`, `slug` |
+| `hpipe catalog match --need TEXT [filters]` | `verb: "match"`, `need` |
+| `hpipe catalog explain <name> [--history]` | `verb: "explain"`, `name`, `history` |
+| `hpipe catalog read --request <file\|->` | the envelope verbatim, the machine interface |
+| `hpipe catalog verify [--max-staleness-days N] [--max-snapshot-age-days N]` | the same read with no filters, over the whole corpus; exit non-zero when the staleness gate fails (`--max-staleness-days`, per fact) or when the snapshot itself is older than `--max-snapshot-age-days` (default 180, §5.1 P9 — the one and only wall-clock read in the catalog). Offline, and the only command CI needs. |
+| `hpipe catalog seed <slug>` | write path, not a read. Network, authoring-time only, refuses to run under CI. |
+
+Flags map 1:1 onto `filters` keys: `--ecosystem` → `ecosystem`,
+`--license-class` → `license_class`, `--license-commercial-use` →
+`license_commercial_use`, `--license-verified` → `license_verified`, `--cost` →
+`cost_model`, `--has-free-tier` → `has_free_tier`, `--framework` → `framework`,
+`--runtime` → `runtime`, `--maintenance` → `maintenance`, `--deprecation` →
+`deprecation`, `--context` → `context`, `--tag` → `tag`, `--state` → `state`,
+`--subject` → `subject`, `--as-of` → `as_of`, `--limit` → `limit`. A repeated
+flag appends to the key's list. `--advisories` exists so it can be refused
+loudly (§8.8), not so it can be honoured.
+
+Text output (`--format text`) is a rendering of the envelope, and it must print:
+the entry's `state` next to the slug, `meets_filters`-false candidates with the
+exclusion reason spelled out (and "no licence to declare" for a
+`not-applicable` one, never "not permissive"), every candidate's `do not` list,
+the `superseded` line with its `upstream_deprecated_note`, the funnel for an empty result, and the
+`routes[]` line. It never prints a rank or a "best" marker.
+
+---
+
+### 8.16 The check behind this section
+
+`check_query_surface.py` (scratch, card `t_1fa62cdb`'s workspace, attached to it)
+implements §8.3–§8.7 —
+tokenisation and scoring, the per-candidate filter semantics, the unknown rule,
+`maintenance`, `fact_states`, the funnel and the ordering — over a three-entry
+fixture that mirrors the corpus plus the two proposed entries of §8.11/§8.12.
+It asserts every claim this section makes and re-derives every number in it.
+
+```
+$ python3 check_query_surface.py
+need_overlap, computed (not asserted):
+  A js-date-formatting     = 10
+  B py-request-check       = 16
+  C dotnet-http-client     = 10
+  ok   A: the entry is returned
+  ok   A: median moment excluded by license_class
+  ok   A: moment's fact state is unknown, not permissive
+  ok   A: dayjs (current answer) meets
+  ok   A: runtime candidate not excluded by a licence filter (F2)
+  ok   A: entry unverified while reviewed (moment's licence undetermined)
+  ok   determinism: byte-identical response on re-read
+  ok   as_of 2027-04-01 flips A to stale (no wall-clock anywhere)
+  ok   ordering: permutation-invariant, (need_overlap desc, slug asc)
+  ok   B: cerberus excluded because its licence is undetermined
+  ok   B: stdlib candidate meets a licence filter (F2)
+  ok   B: --state verified empties the set and names the filter
+  ok   C: both runtime candidates survive a licence filter (F2)
+  ok   C: packages in the same entry are still evaluated (Flurl/RestSharp)
+  ok   C: routes always name the advisories owner
+  ok   advisories filter fails closed with a route
+  ok   M1 every package licence undetermined => a licence filter returns nothing
+  ok   M1b the same corpus still returns, via the runtime candidate (F2, and the exclusion of moment is spelled out)
+  ok   M2: moment is not admitted by pooling one candidate's facts with another's
+  ok   fixture: every candidate carries every candidate key
+  ok   draft carries computed need_overlap 10 for js-date-formatting
+  ok   draft carries computed need_overlap 16 for py-request-check
+  ok   draft carries computed need_overlap 10 for dotnet-http-client
+
+FAILED: 0
+```
+
+Two mutation checks and one invariant beyond the positive cases, because a rule
+that only ever matches is not a rule: **M1** sets every package licence to
+`unknown` and asserts a licence filter then returns *nothing* (unknown never
+matches); **M1b** asserts the same corpus still returns via the runtime
+candidate, with `moment`'s exclusion spelled out (F2 is deliberate, not an
+accident); **M2** asserts a candidate's facts are never pooled with a sibling
+candidate's to admit an entry. This section's own numbers are cross-checked against
+the script's computed values, so prose and code cannot drift apart unnoticed.
+
+This script is scratch evidence for this card, **not** a deliverable and not
+repo code: the implementation card writes the real reader, and its tests must
+cover the envelope shape, the funnel counts, the unknown rule, the labels *and*
+the text render — a test that covers only the happy path will pass a reader
+whose empty-result output is unusable.
+
+---
+
+### 8.17 What this section does not decide
+
+1. **The `as_of` source is settled**: `manifest.snapshot_at` (§5.0), recorded by
+   `seed --manifest` (Q-F1).
+2. **The `stdlib` route addition** in the evidence scanner's record schema
+   (§6.4) — required of that card's implementer, unchanged here.
+3. **`has_free_tier` needs no new field** (Q-F2, §8.4) and `works_in` is 180 d
+   (Q-F6, §3.6/§5.2) — both settled at integration.
+4. **Pagination.** `limit` only; an offset/cursor is a new request key with its
+   own ordering argument, and the corpus is small enough that YAGNI applies.
 
 ---
 
@@ -1430,7 +2667,7 @@ The sequence, unchanged by this spec:
 2. If an entry is returned: the agent presents `median_answer`, `current_answer`,
    `alternatives`, with `license`, `cost` and `do_not_use_when` — and asks Janne
    **once per feature** (D-S4).
-3. If no entry is returned: seed one (§4.1) and ask from it.
+3. If no entry is returned: seed one (§5.1) and ask from it.
 4. The answer lands in the card body (D-S5), the route goes in
    `.hermes/deps/<slug>.json` (`t_57cd00ba`), and `hpipe deps scan --refresh`
    fills the evidence.
@@ -1448,65 +2685,133 @@ asking a question.** Specifically, without asking:
 
 1. What is an entry keyed on, and why not on a package? (§2, with the measured
    falsification table.)
-2. What are the required fields, and which are optional? (§3.1–3.7, every table
-   states required.)
-3. What is the exact enums? `ecosystem` (§3.1), `license.class` (§3.3.1),
-   `license.commercial_use` (§3.3), `cost.model` (§3.4), `popularity.state`
-   (§3.5), `entry_state` (§3.7), `entry_kind` (§3.1).
-4. What does `--need` do to a string, exactly? (§8 steps 1–5, scored and
-   tiebroken.)
-5. What is the output order? (§7.3: `slug` ascending, always.)
-6. Which fields are `unknown` when unmeasured, and must never render as `0`?
-   (§3.3.2, §3.5, §8.4.)
-7. Who may merge an entry, and what must be true first? (§4.2.)
-8. What goes stale when, and what does stale look like to a consumer? (§5.)
+2. What are the required fields, and which are optional? (§3.1–§3.7: every table
+   states `null?` and the tables are closed sets.)
+3. What are the exact enums, and where is each defined once? `ecosystem`,
+   `entry_kind` (§3.1), `subject` (§3.2), `license.class` /
+   `license.commercial_use` / `license.verified` / `declared_source` (§3.3.1),
+   `cost.model` / `cost.verification` (§3.3.2), `evidence.kind` (§3.3.3),
+   `popularity.state` / `unpacked_size.state` (§3.4), the derived `state` (§3.6),
+   `maintenance` (§8.4.1), `empty.reason` (§8.2).
+4. What does the `need` string do, exactly? (§8.3: tokenisation, scoring,
+   tie-breaking, and the worked scores.)
+5. What is the output order? (`match` by `need_overlap` descending then `slug`
+   ascending; everything else by `slug` — §8.7, and §7.3 for why there is no
+   `score`.)
+6. Which values are `unknown` when unmeasured, and what must never be rendered as
+   `0` or as a guess? (§3.4, §3.6, §8.5.1.)
+7. Who may merge an entry, and what must be true first? (§4.0–§4.2, §4.4, §5.5.)
+8. What goes stale when, and what does stale look like to a consumer? (§3.6,
+   §5.2, §5.4.)
 9. What is the catalog forbidden from duplicating? (§6.2 popularity, §6.3
-   advisories — with the reason each time.)
-10. When is `superseded` required, and what must it not claim? (§3.2.1 — the
-   `still_reasonable` rule, and the ban on a deprecation claim that
-   `upstream_deprecated: false` contradicts.)
+   advisories — with the reason each time — and §3.8's refusal of the field.)
+10. When is `superseded` required, and what must it not claim? (§3.5.1: the
+    `still_reasonable` rule, the ban on a deprecation claim that
+    `upstream_deprecated: false` contradicts, and §4.5.3 for how a mapping is
+    updated or removed without erasing it.)
 
-**Testing that bar, honestly:** this document is written to be read cold by a
-reader who has none of the sibling cards' context, so every sibling dependency
-is restated as a concrete rule here rather than as a reference — `t_57cd00ba`'s
-three popularity states, its threshold policy and its `.hermes/deps/<slug>.json`
-record all appear in full, because a schema that only makes sense next to
-another card is not implementable. The two genuine open questions that remain
-are both **recorded decisions with a recommendation**, not gaps: §6.4's `stdlib`
-route addition, and §1's "split the repo if the cadence changes". Neither stops
-an implementer.
+**Testing that bar, honestly.** This document is written to be read cold by a
+reader who has none of the sibling cards' context, so every sibling dependency is
+restated as a concrete rule here rather than as a reference. The rules that are
+*not* settled here are named in §11.2, with the reason each is left open; there
+are no unrecorded gaps.
 
-**What the self-check found — including the part that was wrong.** The rules in
-§3 were exercised against the worked examples in §8 by a mechanical trace
-(extract every JSON entry from this document, check it against the §3 field
-tables and the §3/§5 invariants, then report). The first run found a **design
-bug**: the first draft made `superseded` mandatory whenever
-`median_answer.name != current_answer.name`, which would have forced
-`dotnet-json` to assert that Newtonsoft.Json has been superseded — false, it is
-maintained, MIT, at 9.3G downloads. The rule is now governed by
-`median_answer.still_reasonable` (§3.2.1, four cases). Four incomplete examples
-were also fixed (missing `schema_version`, `context`, `tags`, entry-level
-`do_not_use_when`).
+**What the earlier revisions of this document got wrong, and what this one does
+about it — recorded, not smoothed over.** The first revision shipped a design
+bug: `superseded` was governed by name inequality, which would have forced the
+`dotnet-json` entry to assert that the still-maintained `Newtonsoft.Json` had
+been superseded. An independent reviewer then re-ran the author's own trace cold
+and got a different answer — 5 failures, exit 1 — and the failures were the same
+class of defect in places the trace did not cover: a corrected rule left standing
+in §5.2 after §3 had replaced it, an `entry_kind: package` definition that §3.1
+contradicted, examples marked `verified` with no review pair, a rendered evidence
+count that disagreed with its own JSON, a `repo_example.ref` shape that this
+repo's own `secrets` gate rejects, and a `sentry-sdk` licence row that was wrong.
+**A trace its author wrote and ran is not a check; it is a check whose blind
+spots its author chose.**
 
-**And then an independent reviewer re-ran the trace cold and got a different
-answer: 5 failures, exit 1.** The defects were concentrated in the two places
-this section's own list predicts — a §3-versus-§8 mismatch (§8.1's rendered
-evidence count vs its JSON), and **a correction applied in one section and not
-in the section that depends on it** (§3.2.1's `still_reasonable` rule replaced,
-but §5.2 kept the old condition, making the two unsatisfiable together). B1–B7
-in the review are that result, plus the `secrets`-gate collision and the
-`sentry-sdk` licence row, both measured.
-
-**The lesson is the point, so it is recorded rather than smoothed over: a trace
-I wrote and ran myself is not a check, it is a check whose blind spots I chose.**
-Its first pass covered §3 and the invariants but not §5, not the rendered text,
-and not the gate that actually runs on the diff — so it reported clean on a tree
-that failed all three. **The trace is worth keeping only if it is run cold, by
-someone who did not write it, and if its own coverage is stated.** The
-implementation card MUST make this a real test, and that test MUST cover §3
-*and* §5 *and* the rendered-output shapes *and* the gate: a trace that checks
-only the schema will pass a spec whose prose contradicts it, which is exactly
-what happened here.
+Three of those were schema questions wearing prose clothes, so this revision does
+not patch them: §3, §4–§5 and §8 were re-derived from the entry contract outward
+(cards `t_dd42f52f`, `t_a497fad7`, `t_1fa62cdb`), which is where candidate-scoped
+facts, `still_reasonable`-governed supersession, the derived state with its
+published accounting lists, one request/response envelope, and an `as_of` read
+from a recorded snapshot date instead of a clock come from. §3.11 is the one
+*complete* worked example and it is validated mechanically (§12); the §8 examples
+are deliberately abbreviated renders.
 
 **What this spec does NOT establish:** any working code, the 20 seeded entries,
-or the `--refresh` wiring. Those are the follow-up implementation card.
+the migration of the three entries already on `origin/main`, or the `--refresh`
+wiring. Those are the follow-up implementation card.
+
+---
+
+## 11. Settled requirements, and what is left to the implementer
+
+### 11.1 Settled — do not re-decide these
+
+| # | decision | where |
+|---|---|---|
+| S1 | The catalog lives in `hermes-pipeline`, as package data, offline-readable from an installed wheel. | §1 |
+| S2 | The key is the **decision**; the stable key is `slug`; `median_answer`/`current_answer` are a pair, never a ranking. | §2, §3.1 |
+| S3 | Every fact about a package lives on the candidate that names it; an entry-scope copy is a validation error. | §3.0–§3.2, V4/V6 |
+| S4 | `superseded` is governed by `median_answer.still_reasonable == false`, not by name inequality; `superseded.from == median_answer.name`. | §3.5.1, V9/V10 |
+| S5 | The reverse lookup is derived from the forward edges, never stored. | §3.5.2, V11 |
+| S6 | `state` / `stale_facts` / `unknown_facts` / `unattributed_facts` are computed at load and never authored; precedence `stale > unverified > verified`. | §3.6, §5.4, V24 |
+| S7 | Licence and cost are two independent **hard filters**; `unknown` never satisfies one; a `null` licence on a runtime/stdlib candidate is `not-applicable`, not unknown. | §3.3.1 rule 5, §8.4, §8.5.1–§8.5.3 |
+| S8 | A declared registry licence can never produce `license.verified: verified`; `verified` needs a `repo-license-file` item at a pinned commit. | §4.2, §4.3, V13 |
+| S9 | `advisories` is refused as a field at every scope and answered by a route naming `t_57cd00ba`. | §3.8, §6.3, §8.8 |
+| S10 | Popularity and its measurement belong to `t_57cd00ba`; the catalog keeps a pointer (`popularity.evidence_ref`) and downgrades to `unverified` when the pointer is missing or stale. | §3.4, §6.2 |
+| S11 | Reads are offline and deterministic: `as_of` comes from `manifest.snapshot_at`, never a wall clock; the only clock read is `verify --max-snapshot-age-days`. | §5.0, §5.1 P9, §8.0 |
+| S12 | The seed artifact is the corpus plus a generated `seed/manifest.json`; digests are `sha256:<hex>`; the manifest carries no fact and no derived state. | §5.0 |
+| S13 | Admission is three recorded roles (author / evidence re-run / approver); the approval is its own revision; `verified` requires `updated_at <= reviewed_at`. | §4.0, §4.1, §5.5 P13 |
+| S14 | A supersession change is a **history move**: append the retired edge to `superseded.history[]`, never edit or delete it; removal flips `still_reasonable` to `true`. | §3.5, §4.5.3 |
+| S15 | Retirement is a tombstone (`<slug>.retired.json`), never a delete; it still answers `explain`; the three-state enum is untouched. | §4.5.4 |
+| S16 | There is no `score`, no `rank`, no `--sort`, and no `--nearest`. | §7.3, §8.7 |
+| S17 | The corpus on `origin/main` is migrated to candidate scope and the admission fields; the contract is not relaxed. | §3.12, §3.13 |
+| S18 | The `deps scan` route enum gains `stdlib` (that card's implementer; schema-version bump). | §6.4 |
+
+### 11.2 Implementation detail — the implementer's call
+
+| item | why it is not settled here |
+|---|---|
+| How the manifest is packaged so `hpipe catalog list` works from an installed wheel (package-data entry, build hook). | §1 requires the behaviour, not the mechanism. |
+| The Python layout of `src/hermes_pipeline/catalog/` (module names, loader vs validator split, where the id→class licence map lives). | No reader or entry file depends on it. |
+| CLI flag spellings beyond the 1:1 map in §8.15, and whether `catalog` is a subcommand group or flat verbs. | The envelope is the interface; the CLI is sugar (§8.1, §8.15). |
+| The exact text render layout, subject to the must-print list in §8.15. | Rendering, not semantics. |
+| The `seed` / `seed --recheck` output format and exit-code text. | Only the exit statuses (0 / 1 / refuse under CI) are behavioural. |
+| How the three shipped entries are migrated (one PR or three; whether a codemod writes them). | The target state is §3; the path there is mechanical. |
+| Pagination. | `limit` only; an offset would need its own ordering argument (§8.17). |
+| Heading names and section numbering inside this document. | Anchors are not an interface. |
+
+### 11.3 Rulings this integration made (the drafts' open items, closed)
+
+| item | ruling |
+|---|---|
+| Q-F2 `has_free_tier` | **No new field.** The filter's three cases are settled in §8.4: a non-empty `free_tier` string is `[true]`; a verified cost with a paid-tier model and `free_tier: null` is `[false]`; a `free`/`free-self-hosted` model is not-applicable; anything unverified or unknown matches neither. |
+| Q-F3 unknown vs not-applicable | **Settled and stated twice** — §3.3.1 rule 5 and §8.5.2 — because the two readings differ by whether the zero-dependency answer survives a licence filter. |
+| Q-F5 within-package idiom drift (pydantic v1 → v2) | **Ruled: not expressible as `superseded`.** `version_floor` plus `do_not_use_when` on the median carries it, and the entry stays `entry_kind: package`. A name-suffix convention is rejected: it breaks V22 and makes `name` a lie. If a real case ever needs more, it needs a new field, not a naming trick. |
+| `unpacked_size` | **Separate first-class field**, not part of `popularity` — separate windows, separate attribution (§3.4). |
+| The `advisories` route sentence | **§8.8's sentence is canonical**; §6.3 points at it instead of quoting a second copy. |
+| `superseded.history` naming | **`superseded.history[]`**, a required key with `[]` for a first write (D-P5, §3.5, V26). |
+| `provenance.admission` on an unadmitted proposal | **`null` exactly while `reviewed_at` is `null`**; the review pair and the merge URL move together (§3.7, §4.1, V25). The §3.11 example carries `admission: null` for this reason. |
+| Which repository holds the spec | **`janne022/hermes-pipeline`, `docs/catalog-spec.md`.** §1's reasoning is about the *corpus*, and it applies to the spec by the same three arguments: the entries ship as package data of this repo, the governance gates that an entry must pass already exist here, and a spec in a second repository would be a second place for §3 and the entries to disagree. |
+
+---
+
+## 12. Verification of this integrated revision
+
+What is checked, with what, and what it does **not** cover. Every row below is a
+result of a command run against this revision, except the two that are named as
+open work rather than as results.
+
+| check | how | result |
+|---|---|---|
+| The contract in §3 is internally consistent and the one complete example satisfies it | `check_spec_integration.py` (scratch, card `t_0c05453e`): V1–V26 over the §3.11 JSON **extracted from this file**, including the closed key sets, the licence-unknown rules and the new `history` / `admission` keys | 0 failed; the transcript §3.11 embeds is compared byte-for-byte against a live run on every invocation |
+| Every cross-reference in this document resolves | the same script: every `§x.y` in the text must match a heading or a numbered sub-part label | 0 unresolved |
+| The amendments between the three sections are actually applied | the same script asserts the presence of `provenance.admission`, `pricing-page`, `superseded.history`, both 180 d windows, `decision_retired`, `explain --history`, `--max-snapshot-age-days` and the `as_of`-from-snapshot rule, and the absence of draft-scope scaffolding | all present, scaffolding absent |
+| The rules bite: a specification whose validator accepts everything proves nothing | the same script mutates the example seven ways (flipped `still_reasonable`, a licence asserted without an id, a candidate with no licence block, `verified` cost with no measurement, metadata hoisted to entry scope, attributed popularity with no date, a history row with no `changed_by`) | 7 of 7 rejected |
+| No literal this repo's own `secrets` gate refuses | `uv run --frozen hpipe check --diff <the real PR diff, merge-base 2ff684b…HEAD>` | `PASS: g0-laziness`, `PASS: secrets`, `PASS: db-guard`, exit 0. Note the shape of this gate: it scans a **diff**, not a tree, so the same command with no diff argument passes vacuously — which is exactly how the previous revision shipped a `repo_example.ref` shape the gate rejects (§3.4 fixes it to a pinned URL). |
+| The repository's own suite | `uv run --frozen pytest -q` at this head | 212 passed — a specification-only change, so the count is unchanged from the head it replaces |
+| The section drafts themselves | authored and checked on cards `t_dd42f52f`, `t_a497fad7`, `t_1fa62cdb`, each with its own scratch check attached to that card (§3.14, §5.8, §8.16) | those cards' handoffs |
+| The three entries on `origin/main` | **not** conforming: 5–7 §3.10 violations each (§3.12). They are migrated by the implementation card. | open work, named |
+| Any working code | **nothing** — this is a specification. No reader, no validator, no CLI, no seeded corpus. | out of scope by the card |
