@@ -32,10 +32,14 @@
 # human approval and fails closed without one. Card t_a35f3e50 could not add
 # plugin rows to that file from an unattended worker run at all -- measured, the
 # write is refused before it happens. Moving these rows into
-# .hermes/skills-to-profiles.tsv is a human action: keep the row format above,
-# and this script finds them either way (a plugin row is `<name>` there and
-# `plugins/<name>` here). The one row set and the one depth rule are the point;
-# the file they live in is not.
+# .hermes/skills-to-profiles.tsv is a human action: move each row exactly as
+# written here -- `plugins/<plugin>`, same depth, same profiles -- and both this
+# script and its tests find it either way. The row's `plugins/` prefix decides
+# the tree, NOT the file the row sits in; a bare `<plugin>` name is read as a
+# SKILL in either file and fails (`no declared install destination for:
+# plugins/<plugin>`), because there is no skills/<plugin>/SKILL.md to deliver.
+# The one row set and the one depth rule are the point; the file they live in is
+# not.
 #
 # A plugin directory in plugins/ with no row here is an error, not a skip:
 # scripts/sync-skills.sh refuses to run, exactly as it does for an undeclared

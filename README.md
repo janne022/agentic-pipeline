@@ -41,14 +41,15 @@ installed, at one or two segments below `skills/`, and never crosses profiles.
 script does not write there, `--check` does not read there, and the write guard
 below does not block there.
 
-### Writing to a profile's skills is blocked, by design
+### Writing to a profile's skills or plugins is blocked, by design
 
 `plugins/pipeline-guard` rule **G-D** refuses a write to
-`profiles/<name>/skills/**` — through `write_file`, `patch`, or a shell
-redirect, `cp`, `tee` or `sed -i`. An installed skill is the mechanism's
-output, not an edit surface: a profile-local edit exists in no commit, is
-invisible to the drift check, and is overwritten by the next sync. The refusal
-names the mechanism to use instead (`skills/<name>/` plus a manifest row, then
+`profiles/<name>/skills/**` or `profiles/<name>/plugins/**` — through
+`write_file`, `patch`, or a shell redirect, `cp`, `tee` or `sed -i`. An
+installed skill or plugin is the mechanism's output, not an edit surface: a
+profile-local edit exists in no commit, is invisible to the drift check, and is
+overwritten by the next sync. The refusal names the mechanism to use instead
+(`skills/<name>/` or `plugins/<name>/` plus a manifest row, then
 `bash scripts/sync-skills.sh`) rather than only refusing. `bash
 scripts/sync-skills.sh` itself is allowed through, so the guard never blocks
 its own remedy. Set `PIPELINE_GUARD_DISABLE=1` to bypass deliberately.
