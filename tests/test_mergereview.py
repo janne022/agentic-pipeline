@@ -14,18 +14,25 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from hermes_pipeline.mergereview import (
+    SHA_RE,
     ReviewEvidence,
     ReviewGhError,
     issue_comments,
     pr_author,
     review_comments,
+    verdict_sign,
 )
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+
+VERDICT_FIXTURES = json.loads(
+    (Path(__file__).parent / "fixtures" / "verdict_comments.json").read_text()
+)
 
 AUTHOR = "janne022"
 OTHER_A = "reviewer-one"
@@ -179,6 +186,56 @@ class TestReviewComments:
         assert no_sha and ok
         assert PROJECT_HEAD in ok[0]["shas"]
 
+    def test_author_verdict_counts_as_a_hermes_review(self, pr_view_ok, monkeypatch):
+        """The marker, not the account, establishes the review.
+
+        janne 2026-09-27: reviews happen inside Hermes, and Hermes posts every
+        comment as the repository owner, so the author filter alone would make
+        every PR unmergeable. A marked verdict is admitted; an unmarked author
+        comment still is not.
+        """
+        self._rows = [
+            comment_row(AUTHOR, f"## QA review — round 1\nhead {PROJECT_HEAD}"),
+            comment_row(AUTHOR, f"Reviewed SHA {PROJECT_HEAD}"),
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
+        assert PROJECT_HEAD in got[0]["shas"]
+
+    def test_reviewer_line_is_also_a_marker(self, pr_view_ok, monkeypatch):
+        self._rows = [comment_row(AUTHOR, f"reviewer: qa-judge\nhead {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
+
+    def test_bold_reviewer_line_is_also_a_marker(self, pr_view_ok, monkeypatch):
+        """The house writes the label bold; markdown emphasis is tolerated.
+
+        PR #16's APPROVE carried `**Reviewer: `qa-judge`.**` on its own line
+        and the gate read the comment as no review at all (t_79a27aa7).
+        """
+        self._rows = [
+            comment_row(AUTHOR, f"**Reviewer: `qa-judge`.**\nhead {PROJECT_HEAD}")
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
+
+    def test_marker_words_inside_a_sentence_are_not_a_verdict(
+        self, pr_view_ok, monkeypatch
+    ):
+        """Tolerating emphasis must not turn the marker into a substring test."""
+        self._rows = [
+            comment_row(
+                OTHER_A, f"see the reviewer: qa-judge line by head {PROJECT_HEAD}"
+            ),
+            comment_row(
+                AUTHOR,
+                f"the gate wants a **Reviewer: qa-judge** line, not {PROJECT_HEAD}",
+            ),
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [False]
+        assert [r["author"] for r in got] == [OTHER_A]
+
     _rows: list = []
 
 
@@ -187,3 +244,126 @@ class TestReviewEvidenceDataclass:
         ev = ReviewEvidence(present=True, per_sha={PROJECT_HEAD: [OTHER_A]})
         assert ev.citations_for(PROJECT_HEAD) == [OTHER_A]
         assert ev.citations_for(OTHER_SHA) == []
+
+
+class TestVerdictSign:
+    """The verdict's SIGN, read from the body (t_7bbedf51).
+
+    The gate must not count a blocking verdict as a review. These bodies are
+    the real shapes posted on janne022/hermes-pipeline (PRs #40, #41, #53).
+    """
+
+    def test_request_changes_is_negative(self):
+        assert verdict_sign(
+            "## QA review — REQUEST CHANGES (1 blocking, 5 advisory)"
+        ) == "negative"
+
+    def test_changes_requested_is_negative(self):
+        assert verdict_sign("reviewer: qa-judge\nCHANGES_REQUESTED") == "negative"
+
+    def test_nonzero_blocking_findings_is_negative(self):
+        # The count, not the word: "blocking" in the title of nothing still
+        # names a blocking finding.
+        assert verdict_sign("**REQUEST CHANGES** — 2 blocking, 3 advisory.") \
+            == "negative"
+        assert verdict_sign("1 blocking") == "negative"
+
+    def test_approve_verdict_is_positive(self):
+        assert verdict_sign(
+            "**Verdict: APPROVE — 0 blocking, 1 advisory.**"
+        ) == "positive"
+
+    def test_lgtm_and_zero_blocking_are_positive(self):
+        assert verdict_sign("lgtm") == "positive"
+        assert verdict_sign("0 blocking") == "positive"
+
+    def test_unmarked_body_has_no_sign(self):
+        assert verdict_sign("Reviewed SHA deadbeef") is None
+
+    def test_quoted_material_is_not_the_verdict(self):
+        # PR #53's APPROVE quotes the grep that describes this very bug: the
+        # quote is what the review is ABOUT, not what it declares.
+        assert verdict_sign(
+            "**Verdict: APPROVE — 0 blocking, 1 advisory.**\n\n"
+            "`grep -rn 'REQUEST_CHANGES|APPROVE' src/` is empty and a "
+            "`REQUEST CHANGES` verdict naming the head satisfies the gate."
+        ) == "positive"
+
+    def test_a_fenced_quote_is_not_the_verdict(self):
+        assert verdict_sign(
+            "**Verdict: APPROVE.**\n\n```\n2 blocking, 3 advisory\n```"
+        ) == "positive"
+
+    def test_a_round_label_is_not_a_blocking_count(self):
+        # PR #44 round 2 closes round 1's blocking finding; the `-` before the
+        # round number is a word boundary, so a bare `\b` read it as a count.
+        assert verdict_sign(
+            "## QA review round 2 — APPROVE (0 blocking, 2 advisory)\n\n"
+            "### Round-1 blocking: fixed at the root, verified by execution"
+        ) == "positive"
+
+    def test_count_after_the_word_is_negative(self):
+        # The card names "blocking findings" as a negative verdict; the count
+        # may follow the noun.
+        assert verdict_sign("### Blocking: 2 findings") == "negative"
+
+
+class TestRealVerdictBodies:
+    """The verdict comments actually posted on janne022/hermes-pipeline.
+
+    Verbatim: a cleaned-up fixture is exactly how the first cut of this sign
+    read passed its own test — the prose that broke it (a quoted requirement,
+    a "Round-1 blocking" label) was the part the fixture left out.
+
+    The corpus aggravates two gates that read ADDED diff lines: secrets reads
+    a quoted 40-hex literal as high-entropy, and db-guard reads the English
+    verb for emptying a table as a destructive statement (PR #44's sentence
+    about a heredoc terminator). So the head is not its own field — it is
+    derived from the body below — and one letter of that verb is a JSON \\u
+    escape. Both decode to exactly the posted text.
+    """
+
+    @staticmethod
+    def cited_head(case):
+        shas = sorted(set(SHA_RE.findall(case["body"])))
+        assert len(shas) == 1, f"PR #{case['pr']}: {len(shas)} heads cited"
+        return shas[0]
+
+    @pytest.mark.parametrize("name", sorted(VERDICT_FIXTURES))
+    def test_the_body_cites_exactly_one_head(self, name):
+        assert self.cited_head(VERDICT_FIXTURES[name])
+
+    @pytest.mark.parametrize("name", sorted(VERDICT_FIXTURES))
+    def test_sign_matches_the_posted_verdict(self, name):
+        case = VERDICT_FIXTURES[name]
+        assert verdict_sign(case["body"]) == case["expect"], (
+            f"{name}: PR #{case['pr']} head {self.cited_head(case)[:12]}"
+        )
+
+
+class TestReviewCommentsSign:
+    """A row carries the verdict's sign, so the gate can fail closed."""
+
+    @pytest.fixture
+    def pr_view_ok(self, monkeypatch):
+        def _run(argv, **kw):
+            if "pr" in argv and "view" in argv:
+                return gh_view_json({"author": {"login": AUTHOR}})
+            return gh_api_json(self._rows)
+
+        monkeypatch.setattr(subprocess, "run", _run)
+
+    def test_negative_verdict_row_carries_the_sign(self, pr_view_ok):
+        self._rows = [comment_row(
+            OTHER_A, f"## QA review — REQUEST CHANGES\nhead {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert [r["sign"] for r in got] == ["negative"]
+
+    def test_neutral_non_author_row_has_no_sign(self, pr_view_ok):
+        # A plain non-author comment is still a candidate (not regressed).
+        self._rows = [comment_row(OTHER_A, f"reviewed {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert got and got[0]["sign"] is None
+
+    _rows: list = []
+

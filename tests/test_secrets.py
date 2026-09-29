@@ -413,3 +413,60 @@ class TestEnumerateGitRefAllowlist:
         res = scan_secrets(diff)
         assert not [v for v in res.violations if v.rule == "high-entropy"]
         assert any("src/a.py" in n for n in res.notes)
+
+
+# --- identifier-shaped values are names, not secret material (t_72f14378) ---
+#
+# The entropy sweep's candidate charset is `[A-Za-z0-9+/=_-]`, so `-` counts as
+# variety: an ordinary 20+ char hyphen-separated NAME cleared ENTROPY_THRESHOLD
+# on charset breadth alone. Measured against PR #16's real diff, 32 of 32 rows
+# were two decision keys — `typescript-migration` (20 chars, 3.646 bits/char)
+# and `architecture-style-v2` (21 chars, 3.849) — with no secret material in
+# any of them.
+#
+# The fix is detector precision, not a moved threshold: a hyphen-separated,
+# all-lowercase identifier carrying at least one letter outside [a-f] is a name.
+#
+# Both directions are asserted below, because a filter is only as good as what
+# it still catches. Every value in `_STILL_FIRES` is genuinely high entropy, so
+# it carries the repo's documented escape hatch — without the pragma the gate
+# fails on this diff, which is the gate working correctly on its own controls.
+_NAME_LIKE_VALUES = (
+    "typescript-migration",
+    "architecture-style-v2",
+)
+
+_STILL_FIRES = (
+    # Matches the identifier shape, but every letter is a hex digit — this is
+    # the case the non-hex-letter condition exists to keep in reach.
+    "a1b2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b6c",  # g0:allow:secrets t_72f14378
+    "Zx9Q2mK7pL4vN8wR5tY3uB6cE1fG0hIj",  # g0:allow:secrets t_72f14378
+    "9f2c7a1e5b3d8c4f6a0e2d9b7c5a3f1e",  # g0:allow:secrets t_72f14378
+    "QmFzZTY0c2VjcmV0VmFsdWUxMjM0NTY=",  # g0:allow:secrets t_72f14378
+    "k7d9f2m4x1q8z3w6p0r5t2",  # g0:allow:secrets t_72f14378
+)
+
+
+class TestIdentifierShapedValuesAreNotSecrets:
+    """A kebab-case name is not opaque secret material (card t_72f14378)."""
+
+    def test_kebab_case_decision_keys_do_not_fire(self):
+        """Direction 1 — the two keys that produced all 32 rows on PR #16."""
+        for value in _NAME_LIKE_VALUES:
+            res = scan_secrets(_one_literal(value))
+            assert not [v for v in res.violations if v.rule == "high-entropy"], (
+                f"{value!r} is a name, not a secret, and must not fire"
+            )
+
+    def test_every_opaque_shape_still_fires(self):
+        """Direction 2 — what precision must not have cost.
+
+        A UUID is the case that makes the non-hex-letter condition matter: it
+        matches the identifier regex and is skipped only because all of its
+        letters happen to be hex digits.
+        """
+        for value in _STILL_FIRES:
+            res = scan_secrets(_one_literal(value))
+            assert any(v.rule == "high-entropy" for v in res.violations), (
+                f"{value!r} is opaque secret material and stopped firing"
+            )

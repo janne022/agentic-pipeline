@@ -253,19 +253,38 @@ def _check_contexts(
 def _check_review(
     repo: str, number: int, head: str, *, sleep: Callable[[float], None]
 ) -> Condition:
-    """D-M1(b): a non-author review comment naming the head SHA."""
+    """D-M1(b): a non-author review comment naming the head SHA.
+
+    A comment that cites the head is not automatically an approval: a NEGATIVE
+    verdict (`REQUEST CHANGES`, or any non-zero blocking finding) that names
+    the head makes the condition FALSE. Negative wins over a positive verdict
+    on the same head, and the read is order-independent — fail closed.
+    """
     author = mergereview.pr_author(repo, number)
     rows = mergereview.review_comments(repo, number, sleep=sleep)
-    shas = sorted({s for r in rows for s in r["shas"]})
-    if head in shas:
+    citing = [r for r in rows if head in r["shas"]]
+    blocking = [r for r in citing if r.get("sign") == "negative"]
+    if blocking:
+        who = ", ".join(r["author"] for r in blocking)
+        why = ", ".join(sorted({r.get("sign_match") or "negative verdict"
+                                for r in blocking}))
+        return Condition(
+            "b-review-comment",
+            False,
+            f"blocking verdict by {who} names head {head[:12]}: "
+            f"{why!r} is a negative review, which does not open the gate",
+        )
+    if citing:
         who = ", ".join(
-            r["author"] for r in rows if head in r["shas"]
+            r["author"] + (" (Hermes verdict)" if r.get("verdict") else "")
+            for r in citing
         )
         return Condition(
             "b-review-comment",
             True,
             f"review comment by {who} names head {head[:12]}",
         )
+    shas = sorted({s for r in rows for s in r["shas"]})
     if shas:
         return Condition(
             "b-review-comment",
@@ -276,8 +295,9 @@ def _check_review(
     return Condition(
         "b-review-comment",
         False,
-        f"no non-author review comment on the PR"
-        f" (author {author}'s comments are not an independent review)",
+        f"no review comment naming head {head[:12]} on the PR "
+        f"(author {author}'s plain comments do not count; a Hermes verdict "
+        f"marked `## QA review` or `reviewer: <agent>` does)",
     )
 
 

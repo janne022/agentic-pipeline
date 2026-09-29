@@ -125,24 +125,110 @@ class ReviewEvidence:
         return sorted(self.per_sha.get(sha, []))
 
 
+# Markdown emphasis around the label is tolerated (t_79a27aa7): the house
+# posted `**Reviewer: `qa-judge`.**` on PR #16 and the gate read it as no
+# review at all. Only the label's emphasis is optional — the marker still
+# starts a line, still names the reviewing agent, and the same words inside a
+# sentence still do not match (there is no space allowed between the emphasis
+# and the label, so a `* reviewer:` bullet is not read as emphasis either).
+VERDICT_RE = re.compile(
+    r"(?im)^\s*[*_]{0,3}(?:##+\s*QA review\b|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+)"
+)
+
+# The verdict's SIGN (t_7bbedf51). Citing the head is not enough: a blocking
+# verdict must not open the merge gate. Negative is matched first, so a body
+# carrying both signs inside itself reads as blocking — fail closed.
+#
+# Two things in a real verdict body are NOT its verdict:
+#
+#   * quoted material. PR #53's APPROVE quotes the grep that describes this
+#     very bug, so `REQUEST[ _-]?changes` matched a *string the review is
+#     about*. Fences and inline spans are blanked before matching.
+#   * the house label "Round-1 blocking: fixed at the root". The `-` before
+#     the round number is a word boundary, so a bare `\b` read a round number
+#     as this review's blocking count (PRs #44, #26 round 2s).
+#     ponytail: `(?<![\w-])` covers the hyphenated label only; "Round 1
+#     blocking" written with a space still reads as a count. Over-blocking is
+#     the safe direction, and no posted verdict uses that shape.
+#
+# The count matters, not the word: `0 blocking` is a clean sheet, `1 blocking`
+# is a blocking finding, and "blocking" alone names nothing.
+_FENCE_RE = re.compile(r"(?ms)^\s*(?:```|~~~).*?^\s*(?:```|~~~)\s*$")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+NEGATIVE_SIGN_RE = re.compile(
+    r"request[ _-]?changes"                 # REQUEST CHANGES / REQUEST_CHANGES
+    r"|changes[ _-]?requested"              # CHANGES_REQUESTED
+    r"|(?<![\w-])[1-9]\d*\s+blocking\b"     # "2 blocking, 3 advisory"
+    r"|\bblocking\b\s*[:—–-]\s*[1-9]\d*\b",  # "Blocking: 2 findings"
+    re.I,
+)
+POSITIVE_SIGN_RE = re.compile(
+    r"\bapprove[ds]?\b|\blgtm\b|\b0\s+blocking\b", re.I
+)
+
+
+def unquoted(body: str) -> str:
+    """`body` with fenced blocks and inline code spans blanked out.
+
+    A review that *quotes* a string — a grep pattern, a diff line, the
+    requirement it was written against — is not declaring that string as its
+    verdict. PR #53's APPROVE quotes `grep -rn 'REQUEST_CHANGES|APPROVE'
+    src/`; reading the quote is what made an approval look blocking.
+    """
+    return _CODE_SPAN_RE.sub(" ", _FENCE_RE.sub(" ", body))
+
+
+def _sign(body: str) -> tuple[str | None, str]:
+    """The sign, and the text that decided it (the evidence names the match)."""
+    text = unquoted(body)
+    negative = NEGATIVE_SIGN_RE.search(text)
+    if negative:
+        return "negative", negative.group(0)
+    positive = POSITIVE_SIGN_RE.search(text)
+    if positive:
+        return "positive", positive.group(0)
+    return None, ""
+
+
+def verdict_sign(body: str) -> str | None:
+    """`"negative"`, `"positive"`, or `None` for a body that names no sign.
+
+    Negative wins: a body carrying both a `REQUEST CHANGES` and an `APPROVE`
+    is a blocking review. An unsigned body is not negative — a plain
+    non-author comment is still a review (`review_comments` keeps it).
+    """
+    return _sign(body)[0]
+
+
 def review_comments(
     repo: str, number: int, *, sleep: Callable[[float], None] = _sleep
 ) -> list[dict]:
-    """Issue comments by NON-author users, as author-tagged rows.
+    """Review comments as author-tagged rows, including Hermes' own verdicts.
 
-    The PR author is filtered out here: under the gatekeeper rule their
-    comments are not reviews and should not even be available for SHA
-    attribution.
+    A NON-author comment is always a candidate.
+
+    The author's own comment is a candidate only when it carries a Hermes
+    verdict marker (janne 2026-09-27: reviews happen inside Hermes). Hermes
+    posts every comment as the repository owner, so the GitHub account cannot
+    establish independence here — the marker does, and it names the reviewing
+    agent, which is distinct from the implementer by construction. A plain
+    author comment still does not count, so the gate has not been widened to
+    "any comment".
     """
     author = pr_author(repo, number)
     rows: list[dict] = []
     for comment in issue_comments(repo, number, sleep=sleep):
         user = comment.get("user") or {}
         login = user.get("login")
-        if not isinstance(login, str) or not login or login == author:
+        if not isinstance(login, str) or not login:
             continue
         body = comment.get("body") or ""
+        verdict = bool(VERDICT_RE.search(body))
+        if login == author and not verdict:
+            continue
         shas = sorted(set(SHA_RE.findall(body)))
-        rows.append({"author": login, "shas": shas,
+        sign, matched = _sign(body)
+        rows.append({"author": login, "shas": shas, "verdict": verdict,
+                     "sign": sign, "sign_match": matched,
                      "created_at": comment.get("created_at")})
     return rows

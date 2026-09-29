@@ -22,10 +22,28 @@ from hermes_pipeline.mergedecide import (
     PullNumberError,
     decide,
 )
+from hermes_pipeline.mergereview import SHA_RE
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 OTHER = "fe59d23" + "0" * 33
+
+# The verdict comments actually posted on this repo, verbatim (t_7bbedf51).
+# The head is derived from each body — see test_mergereview's fixture note.
+VERDICT_FIXTURES = json.loads(
+    (Path(__file__).parent / "fixtures" / "verdict_comments.json").read_text()
+)
+APPROVALS = sorted(n for n, c in VERDICT_FIXTURES.items()
+                   if c["expect"] == "positive")
+REJECTIONS = sorted(n for n, c in VERDICT_FIXTURES.items()
+                    if c["expect"] == "negative")
+
+
+def cited_head(case):
+    """The head the body names — the fixture stores it once, in the body."""
+    shas = sorted(set(SHA_RE.findall(case["body"])))
+    assert len(shas) == 1, f"PR #{case['pr']}: {len(shas)} heads cited"
+    return shas[0]
 
 
 class _Res:
@@ -247,6 +265,105 @@ class TestStaleReviewRule:
         verdict = decide(REPO, 16, sleep=lambda s: None)
         cond = [c for c in verdict.conditions
                 if c.name == "b-review-comment"][0]
+        assert cond.met is False
+        assert "author" in cond.evidence
+
+
+class TestBlockingVerdictRule:
+    """t_7bbedf51: a NEGATIVE verdict citing the head does not open the gate.
+
+    The gate counted any comment citing the head; a `REQUEST CHANGES` verdict
+    naming the head therefore satisfied D-M1(b) — a blocking review read as an
+    approval. These bodies are the real ones posted on this repo (PRs #40, #41).
+    """
+
+    def _b_condition(self, monkeypatch, review, head=HEAD):
+        _seams(monkeypatch, review=review, head=head)
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        return [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+
+    @pytest.mark.parametrize("name", APPROVALS)
+    def test_the_posted_approvals_satisfy_the_gate(self, monkeypatch, name):
+        # Verbatim bodies. A cleaned-up fixture hid this defect: PR #53's
+        # APPROVE quotes the requirement, PRs #44/#26 round 2 cite the
+        # "Round-1 blocking" label of the round they close, and each read
+        # negative under a whole-body match (qa-judge B1).
+        case = VERDICT_FIXTURES[name]
+        head = cited_head(case)
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"}, "body": case["body"]}],
+            head=head)
+        assert cond.met is True, cond.evidence
+        assert "janne022" in cond.evidence and head[:12] in cond.evidence
+
+    @pytest.mark.parametrize("name", REJECTIONS)
+    def test_the_posted_rejections_do_not(self, monkeypatch, name):
+        case = VERDICT_FIXTURES[name]
+        head = cited_head(case)
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"}, "body": case["body"]}],
+            head=head)
+        assert cond.met is False
+        assert "REQUEST CHANGES" in cond.evidence
+        assert head[:12] in cond.evidence
+
+    def test_request_changes_verdict_does_not_satisfy_the_gate(self, monkeypatch):
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"},
+             "body": f"## QA review — REQUEST CHANGES (1 blocking, 5 advisory)\n"
+                     f"head {HEAD}"},
+        ])
+        assert cond.met is False
+        assert "blocking" in cond.evidence.lower()
+        assert HEAD[:12] in cond.evidence
+
+    def test_blocking_findings_alone_are_enough_to_block(self, monkeypatch):
+        # No `REQUEST CHANGES` wording; the blocking finding count is the sign.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "qa-judge"},
+             "body": f"2 blocking, 3 advisory on head {HEAD}"},
+        ])
+        assert cond.met is False
+        assert "blocking" in cond.evidence.lower()
+
+    def test_approve_verdict_still_satisfies_and_names_reviewer(self, monkeypatch):
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"},
+             "body": f"## QA review\nreviewer: qa-judge\n"
+                     f"**Verdict: APPROVE — 0 blocking, 1 advisory.**\nhead {HEAD}"},
+        ])
+        assert cond.met is True
+        assert "janne022" in cond.evidence and HEAD[:12] in cond.evidence
+
+    def test_negative_wins_over_positive_on_the_same_head(self, monkeypatch):
+        # Ordering must not decide: negative first or last, it blocks.
+        for rows in (
+            [{"user": {"login": "qa-judge"},
+              "body": f"REQUEST CHANGES\nhead {HEAD}"},
+             {"user": {"login": "planner"}, "body": f"APPROVE\nhead {HEAD}"}],
+            [{"user": {"login": "planner"}, "body": f"APPROVE\nhead {HEAD}"},
+             {"user": {"login": "qa-judge"},
+              "body": f"REQUEST CHANGES\nhead {HEAD}"}],
+        ):
+            cond = self._b_condition(monkeypatch, rows)
+            assert cond.met is False, cond.evidence
+
+    def test_negative_verdict_on_another_head_does_not_block(self, monkeypatch):
+        # Only a verdict about THIS head blocks; a stale negative is stale.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "qa-judge"},
+             "body": f"## QA review — REQUEST CHANGES\nhead {OTHER}"},
+            {"user": {"login": "planner"}, "body": f"APPROVE\nhead {HEAD}"},
+        ])
+        assert cond.met is True, cond.evidence
+
+    def test_unmarked_author_comment_is_still_excluded(self, monkeypatch):
+        # PR #53 must not regress: a plain author comment citing the head is
+        # not a review, sign or no sign.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"}, "body": f"reviewed SHA {HEAD}"},
+        ])
         assert cond.met is False
         assert "author" in cond.evidence
 

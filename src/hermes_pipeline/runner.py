@@ -15,10 +15,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import dbguard, g0, prchecklist, secrets, supplychain
+from . import dbguard, decisions, g0, prchecklist, secrets, supplychain
 from .manifest import ManifestError, load_validate, plan_gates, resolve_defaults
 
-GENERIC_ORDER = ("g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain")
+GENERIC_ORDER = (
+    "g0-laziness",
+    "secrets",
+    "db-guard",
+    "pr-checklist",
+    "supply-chain",
+    "decision-citation",
+)
+
+# Gates that read the PR body: enforced on pull_request, skipped elsewhere.
+PR_BODY_GATES = frozenset({"pr-checklist", "decision-citation"})
 
 
 def _gate_entry(name: str, kind: str, status: str, violations: list[str],
@@ -110,8 +120,9 @@ def run_checks(
 
         entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env)
 
-        # pr-checklist only enforced on pull_request context
-        if name == "pr-checklist" and pr_body is None:
+        # pr-checklist and decision-citation are only enforced on pull_request:
+        # both read the PR body, so outside that context there is nothing to check.
+        if name in PR_BODY_GATES and pr_body is None:
             entry = _gate_entry(name, kind, "SKIP", [], [], ["not a pull_request context"])
 
         results.append(entry)
@@ -187,6 +198,17 @@ def _run_gate(
                     "supply-chain", "generic", "SKIP", [], [], notes
                 )
                 return entry
+        elif name == "decision-citation":
+            # Card D1.5 trigger is "a CHANGED file falls under an accepted
+            # record's scope prefix". A deletion is a change: removing code a
+            # decision governs is exactly when that decision's standing matters.
+            touched = [f.path for f in g0.parse_diff(diff)]
+            found = decisions.violations_for(repo_root, touched, pr_body)
+            violations = [v.format() for v in found]
+            warnings = []
+            notes = [] if found else [
+                "decision-citation: no accepted record governs the changed paths"
+            ]
         else:  # pragma: no cover — canonical names are closed
             violations, warnings, notes = [], [], []
         status = "FAIL" if violations else ("WARN" if warnings else "PASS")
@@ -282,7 +304,16 @@ def _run_e2e(
         res = _journeys_precheck(repo_root, gate)
         if res is not None:
             return res
-        if (repo_root / (gate.get("journeys_dir") or ".hermes/journeys")).exists():
+        journeys_rel = gate.get("journeys_dir") or ".hermes/journeys"
+        journeys_dir = repo_root / journeys_rel
+        if not journeys_dir.exists():
+            # D-B3: never a silent pass — the PR reader must see the skip.
+            notes.append(f"journeys pre-check skipped: no {journeys_rel} directory")
+        elif not any(journeys_dir.glob("*.feature")):
+            notes.append(
+                f"journeys pre-check skipped: no *.feature files in {journeys_rel}"
+            )
+        else:
             notes.append("journeys pre-check: all feature stems covered")
 
     if services:
@@ -323,43 +354,165 @@ def _run_e2e(
 JOURNEY_TEST_GLOBS = ("**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts",
                       "**/*.test.tsx", "**/*Tests.cs", "**/*_test.py")
 
+# Rule 2 (skill §A) is conditional: it binds only a feature that has forms,
+# lists, or network calls (D-B5). The trigger is a word-exact scan of
+# Given/When step lines — a lint, never a Gherkin semantic model.
+#
+# A token earns its place only when its bare presence in a step is evidence of
+# the condition. `put` (HTTP-only), `table` and `row` (common container nouns:
+# "the table of contents", "a row of tabs") were dropped as bare English
+# homographs — a false FAIL blocks a real PR (D-B5); `list`/`grid` still carry
+# the list case. `save`/`post`/`field`/`form` stay (see PR blind spots).
+_JOURNEY_TRIGGER_TOKENS = (
+    "form", "field", "input", "textarea", "checkbox", "select", "dropdown",
+    "toggle", "button", "list", "grid", "submit", "save",
+    "request", "fetch", "upload", "send", "create", "update", "delete",
+    "post", "patch",
+)
+# Whole-word match plus common inflections only: `form`/`list`/`post`/`select`
+# must NOT fire on `format`, `listen`, `postal`, `selection`.
+JOURNEY_TRIGGER_RE = re.compile(
+    r"\b(?:" + "|".join(_JOURNEY_TRIGGER_TOKENS) + r")(?:s|es|ed|d|ing)?\b",
+    re.IGNORECASE,
+)
+# Rule 2's required states are read off the `state` half of the title
+# ("Add a recipe - validation failure" -> "validation failure"), per D-B4.
+JOURNEY_FAILURE_RE = re.compile(
+    r"fail|error|invalid|reject|cannot|can't|unable|missing|denied|conflict|"
+    r"timeout|offline"
+)
+JOURNEY_EMPTY_RE = re.compile(
+    r"empty|no results?|no items?|no entr|no records?|no data|\bnone\b|\bzero\b|blank"
+)
+
+
+def _journey_scenario_titles(feature_text: str) -> list[str]:
+    """`Scenario:`/`Scenario Outline:` titles in file order (tolerant scan)."""
+    titles: list[str] = []
+    for raw in feature_text.splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            continue
+        m = re.match(r"Scenario\s*(?:Outline\s*)?:", line, re.IGNORECASE)
+        if m:
+            titles.append(line[m.end():].strip())
+    return titles
+
+
+def _journey_state_suffix(title: str) -> str | None:
+    """The `state` half of a `Capability - state` title, or None when absent."""
+    idx = title.rfind(" - ")
+    if idx == -1:
+        return None
+    return title[idx + 3:].strip().lower() or None
+
+
+def _journey_triggers_rule2(feature_text: str) -> bool:
+    """True when a Given/When step names a form field, a list, or a request.
+
+    And/But inherit the preceding keyword; every other line is not a step.
+    Vocabulary the regex does not know does NOT trigger the rule: a false FAIL
+    would block a real PR (D-B5).
+    """
+    keyword = None
+    for raw in feature_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("@"):
+            continue
+        m = re.match(r"(Given|When|Then|And|But)\b", line, re.IGNORECASE)
+        if not m:
+            keyword = None
+            continue
+        kw = m.group(1).lower()
+        if kw in ("and", "but"):
+            kw = keyword
+        else:
+            keyword = kw
+        if kw in ("given", "when") and JOURNEY_TRIGGER_RE.search(line):
+            return True
+    return False
+
 
 def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] | None:
-    """Every *.feature stem must appear as @journey:<stem> in e2e test sources.
+    """Journey validity pre-check for the declared ``e2e`` gate (§A).
 
-    Returns a FAIL entry when uncovered stems exist, else None.
+    Mechanical and stdlib-only (D-B6):
+
+    * every ``*.feature`` stem appears as ``@journey:<stem>`` in e2e sources;
+    * rule 4 — every ``Scenario:`` title is shaped ``Capability - state``;
+    * rule 2 — a feature whose Given/When steps name a form, a list, or a
+      network action carries both a failure and an empty-state scenario.
+
+    Returns a FAIL entry when any check fires, else None. Every FAIL records its
+    inference in ``notes`` so a reader can see which titles it counted (D-B4).
+    An absent (or feature-less) journeys dir is a skip, never a silent pass.
     """
     journeys_dir = repo_root / (gate.get("journeys_dir") or ".hermes/journeys")
     if not journeys_dir.exists():
         return None  # no journeys declared -> pre-check skipped
-    stems: set[str] = set()
-    for feature in journeys_dir.glob("*.feature"):
-        stems.add(feature.stem)
-    if not stems:
+    features = sorted(journeys_dir.glob("*.feature"))
+    if not features:
         return None
 
-    tagged = set()
+    tagged: set[str] = set()
     for pattern in JOURNEY_TEST_GLOBS:
         for path in repo_root.glob(pattern):
             try:
                 tagged.update(
-                    re.findall(r"@journey:([\w-]+)", path.read_text(encoding="utf-8"))
+                    re.findall(
+                        r"@journey:([\w-]+)",
+                        path.read_text(encoding="utf-8", errors="replace"),
+                    )
                 )
             except OSError:
                 continue
-    missing = sorted(stems - tagged)
-    if missing:
-        return _gate_entry(
-            "e2e",
-            "declared",
-            "FAIL",
-            [
-                f"journeys pre-check: no @journey:{stem} tag in e2e sources"
-                for stem in missing
-            ],
-            [],
-            [],
-        )
+
+    violations: list[str] = []
+    notes: list[str] = []
+    for feature in features:
+        if feature.stem not in tagged:
+            violations.append(
+                f"journeys pre-check: no @journey:{feature.stem} tag in e2e sources"
+            )
+        try:
+            # errors="replace": a cp1252/latin-1 feature is mojibake here, not a
+            # crash with no gate status. A lint never fails on the encoding.
+            text = feature.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        titles = _journey_scenario_titles(text)
+        suffixes = {t: _journey_state_suffix(t) for t in titles}
+        unshaped = [t for t, s in suffixes.items() if s is None]
+        if unshaped:
+            violations.append(
+                f"journeys pre-check: {feature.name}: scenario title(s) lack the "
+                f"'Capability - state' shape (rule 4): " + "; ".join(unshaped)
+            )
+            notes.append(
+                f"rule 4: {feature.name} read scenario titles: "
+                + ("; ".join(titles) or "(none)")
+            )
+        if _journey_triggers_rule2(text):
+            states = sorted({s for s in suffixes.values() if s})
+            missing = []
+            if not any(JOURNEY_FAILURE_RE.search(s) for s in states):
+                missing.append("failure")
+            if not any(JOURNEY_EMPTY_RE.search(s) for s in states):
+                missing.append("empty-state")
+            if missing:
+                violations.append(
+                    f"journeys pre-check: {feature.name}: happy-path-only feature "
+                    f"(rule 2) — forms/lists/network steps present, but no "
+                    f"{' and no '.join(missing)} scenario"
+                )
+                notes.append(
+                    f"rule 2: {feature.name} counted scenario titles: "
+                    + ("; ".join(titles) or "(none)")
+                    + " | states: " + (", ".join(states) or "(none)")
+                    + f" | missing: {', '.join(missing)}"
+                )
+    if violations:
+        return _gate_entry("e2e", "declared", "FAIL", violations, [], notes)
     return None
 
 
