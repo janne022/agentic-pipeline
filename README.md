@@ -58,9 +58,10 @@ advisory at review start (never a gate). One field means one thing:
   uncalled siblings here; they are not crossings.
 - `unread_client_lines` — route-looking client lines in the closure the
   reader could not read (a space outside an interpolation, a literal that runs
-  past its line, an unterminated interpolation) or whose verb is not a literal,
-  each with its reason. They join nothing and are named here and on stderr:
-  fail closed and loud, never left looking independent.
+  past its line, an unterminated interpolation), whose verb is not a literal,
+  or that back a join with no readable member name, each with its reason
+  (`path`, `verb`, `member`). They join nothing and are named here and on
+  stderr: fail closed and loud, never left looking independent.
 - `edges_used` — inclusion provenance: the edge that first pulled each file
   in, one row per file. Not a crossing list.
 - `frontend_owners` — the parent directories of the closure's own (non-shared)
@@ -79,8 +80,14 @@ labeled, never verified, and a missing edge is never independence.
 The client path is read out of the template shapes a TS client actually writes:
 a `/api/x?q=${y}` query, a `${limit ? `&limit=${z}` : ""}` tail glued to the
 path, and a `${id}` dynamic segment (which reads as `*`, the segment the
-server's `{id}` normalizes to). A line the reader cannot read is never dropped
-silently — it is named in `unread_client_lines`.
+server's `{id}` normalizes to). The verb is read off the call the literal
+belongs to, so a `method: "POST"` written on the line after the literal counts
+(the method key at the head of its own line) while the next member's line is
+not read as this call's verb. The member is read off the declaration that owns
+the literal, scanning back to `<name>: (` — a parameter type that spans lines
+still names the crossing. A line the reader cannot read, and a join left with
+no readable member, is never dropped silently: both are named in
+`unread_client_lines`.
 
 ### What `hpipe deps scan` verifies
 

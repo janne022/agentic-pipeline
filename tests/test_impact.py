@@ -14,8 +14,20 @@ from pathlib import Path
 import subprocess
 
 from hermes_pipeline.cli import main
-from hermes_pipeline.impact import impact_closure
+from hermes_pipeline.impact import _route_joins, impact_closure
 from hermes_pipeline.repo_graph import build_graph
+
+#: The fixture's crossing set: every (verb, path) the screen's calls reach.
+CROSSED = {
+    ("GET", "/api/shopping"),
+    ("POST", "/api/shopping/check"),
+    ("GET", "/api/shopping/search"),
+    ("GET", "/api/recipes"),
+    ("POST", "/api/barcode/{code}"),
+}
+
+#: The members behind those crossings, one per crossing.
+MEMBERS = {"listShopping", "checkShopping", "searchShopping", "listRecipes", "resolveBarcode"}
 
 
 def _write(path: Path, content: str) -> Path:
@@ -46,6 +58,20 @@ def _fixture_repo(tmp_path: Path) -> Path:
         # writes for its search routes.
         "  searchShopping: (q: string) =>\n"
         "    request<string[]>(`/api/shopping/search?q=${encodeURIComponent(q)}${limit ? `&limit=${limit}` : \"\"}`),\n"
+        # A member whose parameter type spans lines: the route literal sits
+        # well below the declaration, so the reader must scan back to the
+        # enclosing `<name>: (` to name the crossing.
+        "  listRecipes: (params?: {\n"
+        "    tag?: string\n"
+        "    q?: string\n"
+        "  }) =>\n"
+        "    request<string[]>(`/api/recipes${params ? \"?tag=\" : \"\"}`),\n"
+        # A call whose verb sits on the line after the route literal: the
+        # method key belongs to the call, not to the line it was written on.
+        "  resolveBarcode: (code: string) =>\n"
+        "    request<unknown>(`/api/barcode/${code}`, {\n"
+        "      method: \"POST\",\n"
+        "    }),\n"
         "  inventoryCount: () => request<number>(\"/api/inventory/count\"),\n"
         # A literal that runs past the line: no line-based reader can read its
         # path, so it must be named as unreadable, never assumed independent.
@@ -70,6 +96,11 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "  const c = api.searchShopping(\"milk\");\n"
         "  const d = api.historyShopping(1);\n"
         "  const e = api.verbUnreadable(1, \"POST\");\n"
+        "  const f = api.listRecipes({ tag: \"x\" });\n"
+        "  const g = api.resolveBarcode(\"123\");\n"
+        # A display template that happens to start with a slash: not a route,
+        # and not something to train a reviewer to ignore on stderr.
+        "  const label = count ? `/ ${count}` : `${count}`;\n"
         "  return null;\n"
         "}\n",
     )
@@ -93,7 +124,13 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "    return build_list()\n\n"
         "@router.delete(\"/shopping/{item_id}\")\n"
         "def shopping_remove(item_id: int):\n"
-        "    return remove_item(item_id)\n",
+        "    return remove_item(item_id)\n\n"
+        "@router.get(\"/recipes\")\n"
+        "def recipe_list():\n"
+        "    return build_list()\n\n"
+        "@router.post(\"/barcode/{code}\")\n"
+        "def barcode_resolve(code: str):\n"
+        "    return build_list()\n",
     )
     _write(
         repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "service.py",
@@ -188,11 +225,7 @@ class TestFrontendToBackendClosure:
         # Every literal the screen's calls carry crosses into the backend —
         # including the two whose path sits behind a `${x ? ... : ""}` tail.
         crossed = {(c["verb"], c["path"]) for c in result["contracts_crossed"]}
-        assert crossed == {
-            ("GET", "/api/shopping"),
-            ("POST", "/api/shopping/check"),
-            ("GET", "/api/shopping/search"),
-        }
+        assert crossed == CROSSED
         for contract in result["contracts_crossed"]:
             assert contract["client"]["file"] == "web/src/lib/api.ts"
             assert contract["server"]["file"].endswith("features/shopping/router.py")
@@ -204,9 +237,15 @@ class TestFrontendToBackendClosure:
                 "web/src/screens/ShoppingScreen.tsx"
             ]
             assert all(c["lines"] for c in contract["callers"])
-        assert {c["member"] for c in result["contracts_crossed"]} == {
-            "listShopping", "checkShopping", "searchShopping",
+        assert {c["member"] for c in result["contracts_crossed"]} == MEMBERS
+        # The member name is read across a declaration whose parameter type
+        # spans lines, and the verb is read from the call rather than only
+        # from the line its route literal was written on.
+        attributed = {
+            (c["verb"], c["path"]): c["member"] for c in result["contracts_crossed"]
         }
+        assert attributed[("GET", "/api/recipes")] == "listRecipes"
+        assert attributed[("POST", "/api/barcode/{code}")] == "resolveBarcode"
         # VSA: the slice folder is the owner, and its files are the surface.
         assert [s["slice"] for s in result["backend_slices"]] == ["shopping"]
         slice_files = {f["file"] for f in result["backend_slices"][0]["files"]}
@@ -224,11 +263,7 @@ class TestFrontendToBackendClosure:
         files = set(result["closure_files"])
         assert "web/src/lib/api.ts" in files
         assert "web/src/screens/ShoppingScreen.tsx" in files
-        assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == {
-            ("GET", "/api/shopping"),
-            ("POST", "/api/shopping/check"),
-            ("GET", "/api/shopping/search"),
-        }
+        assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == CROSSED
 
     def test_shared_kernel_files_are_named_with_their_import_edge(self, tmp_path: Path) -> None:
         repo = _fixture_repo(tmp_path)
@@ -289,11 +324,7 @@ class TestBoundedWidth:
 
         # The screen's comment names inventoryCount; a name is not a call.
         crossed = {(c["verb"], c["path"]) for c in result["contracts_crossed"]}
-        assert crossed == {
-            ("GET", "/api/shopping"),
-            ("POST", "/api/shopping/check"),
-            ("GET", "/api/shopping/search"),
-        }
+        assert crossed == CROSSED
 
     def test_a_route_file_in_scope_does_not_make_its_uncalled_routes_crossed(
         self, tmp_path: Path
@@ -309,10 +340,7 @@ class TestBoundedWidth:
             (c["verb"], c["path"]) for c in result["contracts_in_scope"]
             if c["server"]["file"].endswith("features/shopping/router.py")
         }
-        assert in_scope == {
-            ("GET", "/api/shopping"),
-            ("POST", "/api/shopping/check"),
-            ("GET", "/api/shopping/search"),
+        assert in_scope == CROSSED | {
             ("DELETE", "/api/shopping/{item_id}"),
         }
         assert ("DELETE", "/api/shopping/{item_id}") not in {
@@ -329,11 +357,7 @@ class TestBoundedWidth:
         # Reached from the server side, the client comes in, and so does every
         # contract that route file declares — not just the first one by line
         # order. The screens behind the client follow from the members crossed.
-        assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == {
-            ("GET", "/api/shopping"),
-            ("POST", "/api/shopping/check"),
-            ("GET", "/api/shopping/search"),
-        }
+        assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == CROSSED
         assert "web/src/screens/ShoppingScreen.tsx" in result["closure_files"]
 
 
@@ -375,6 +399,53 @@ class TestUnreadableClientLines:
         # change that never reaches the client reports nothing, so the field
         # stays a signal about this change rather than repo-wide noise.
         assert result["unread_client_lines"] == []
+
+    def test_a_display_template_starting_with_a_slash_is_not_a_route_line(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
+
+        # `/ ${count}` in a display template is not a client route: flagging
+        # it would put a note on stderr that is never actionable, and a note
+        # a reviewer learns to ignore is worse than no note.
+        assert [u["file"] for u in result["unread_client_lines"]] == [
+            "web/src/lib/api.ts", "web/src/lib/api.ts",
+        ]
+
+    def test_a_join_with_no_readable_member_is_named_not_silent(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "memberless"
+        # A module-level route literal with no member declaration above it:
+        # the join is real (the route is declared on both sides), but there is
+        # no member name a caller could use, so it cannot be a crossing.
+        _write(repo / "web" / "src" / "lib" / "boot.ts", "void fetch(`/api/ping`)\n")
+        _write(
+            repo / "services" / "core" / "src" / "skafferi" / "features" / "ping" / "router.py",
+            "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n"
+            "@router.get(\"/ping\")\ndef ping():\n    return None\n",
+        )
+        _write(
+            repo / "services" / "core" / "src" / "skafferi" / "main.py",
+            "from fastapi import FastAPI\n"
+            "from skafferi.features.ping.router import router as ping_router\n\n"
+            "app = FastAPI()\n"
+            "app.include_router(ping_router, prefix=\"/api\")\n",
+        )
+        nodes = [
+            {"file": "web/src/lib/boot.ts"},
+            {"file": "services/core/src/skafferi/features/ping/router.py"},
+            {"file": "services/core/src/skafferi/main.py"},
+        ]
+
+        joins, unreadable = _route_joins(repo, nodes)
+
+        assert [(j["verb"], j["path"], j["members"]) for j in joins] == [
+            ("GET", "/api/ping", []),
+        ]
+        assert [(u["reason"], u["line"]) for u in unreadable] == [("member", 1)]
 
 
 class TestIsolatedResult:
