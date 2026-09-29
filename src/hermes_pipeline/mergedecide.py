@@ -266,12 +266,13 @@ def _check_review(
     blocking = [r for r in citing if r.get("sign") == "negative"]
     if blocking:
         who = ", ".join(r["author"] for r in blocking)
+        why = ", ".join(sorted({r.get("sign_match") or "negative verdict"
+                                for r in blocking}))
         return Condition(
             "b-review-comment",
             False,
-            f"blocking verdict by {who} names head {head[:12]}: a negative "
-            f"review does not open the gate (REQUEST CHANGES / non-zero "
-            f"blocking findings)",
+            f"blocking verdict by {who} names head {head[:12]}: "
+            f"{why!r} is a negative review, which does not open the gate",
         )
     if citing:
         who = ", ".join(
