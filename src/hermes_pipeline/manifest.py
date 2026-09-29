@@ -12,6 +12,9 @@ from typing import Any
 
 import yaml
 
+from .docclaims import DEFAULT_ID_PATTERN as DOC_CLAIMS_ID_PATTERN
+from .docclaims import DEFAULT_MARKDOWN as DOC_CLAIMS_MARKDOWN
+
 
 class ManifestError(Exception):
     """Config error — carries the list of human-readable error strings."""
@@ -59,6 +62,25 @@ class E2ESpec:
 
 
 @dataclass
+class DocClaimsSpec:
+    """The `doc_claims:` block — the DECLARED doc-claims gate (t_d52ecb42).
+
+    A citation/table check needs a per-repo answer to "which file is the
+    decision register", so unlike the five generic gates it cannot run with
+    zero manifest: a repo that declares nothing gets no gate and no FAIL.
+
+    The three fields are independent. `citation_registers` names one register
+    per identifier namespace; `markdown` is the file set BOTH checks scan;
+    `id_pattern` is the citation grammar (unbounded quantifier — a two-digit
+    ceiling stops matching once the register reaches three digits).
+    """
+
+    citation_registers: list[str] = field(default_factory=list)
+    markdown: list[str] = field(default_factory=lambda: list(DOC_CLAIMS_MARKDOWN))
+    id_pattern: str = DOC_CLAIMS_ID_PATTERN
+
+
+@dataclass
 class Manifest:
     version: int = 1
     owner: str | None = None
@@ -76,6 +98,7 @@ class Manifest:
     deps_max_age_days: int = 90
     journeys_dir: str = ".hermes/journeys"
     axe: bool | None = None
+    doc_claims: DocClaimsSpec | None = None
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -155,7 +178,9 @@ def load_validate(path: Path) -> Manifest:
     if provider != "github-actions":
         _err(errors, f"ci.provider: unknown provider {provider!r} (v1: github-actions)")
     required_checks = ci.get("required_checks") or _default_required_checks(raw, gates)
-    canonical = set(CANONICAL_GENERIC) | {k.replace("_", "-") for k in GATE_KEYS}
+    canonical = set(CANONICAL_GENERIC) | {"doc-claims"} | {
+        k.replace("_", "-") for k in GATE_KEYS
+    }
     for rc in required_checks:
         if rc not in canonical:
             _err(errors, f"ci.required_checks: unknown check name {rc!r}")
@@ -203,6 +228,18 @@ def load_validate(path: Path) -> Manifest:
     if axe is None:
         axe = "node" in [s for s in (raw.get("stacks") or []) if isinstance(s, str)]
 
+    # doc_claims: block (t_d52ecb42). The declared doc-claims gate. A repo that
+    # omits the block gets no gate at all; a repo that names the block but no
+    # register is a config error, because an empty register list would run the
+    # citation check against nothing and report clean.
+    doc_claims: DocClaimsSpec | None = None
+    if raw.get("doc_claims") is not None:
+        block = raw["doc_claims"]
+        if not isinstance(block, dict):
+            _err(errors, "doc_claims: must be a mapping")
+        else:
+            doc_claims = _validate_doc_claims(block, errors)
+
     if errors:
         raise ManifestError(errors)
 
@@ -223,6 +260,7 @@ def load_validate(path: Path) -> Manifest:
         deps_max_age_days=deps_max_age_days,
         journeys_dir=journeys_dir,
         axe=axe,
+        doc_claims=doc_claims,
         raw=raw,
         warnings=warnings,
     )
@@ -254,6 +292,8 @@ DEPS_ECOSYSTEMS = tuple(DEPS_DEFAULT_POPULARITY)
 def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list[str]:
     """ALL declared gate names present (hyphenated) union the canonical generics."""
     declared = [k.replace("_", "-") for k in GATE_KEYS if k in gates]
+    if isinstance(raw.get("doc_claims"), dict):
+        declared.append("doc-claims")
     return list(CANONICAL_GENERIC) + declared
 
 
@@ -263,6 +303,7 @@ LADDER_ORDER = (
     ("db-guard", "generic"),
     ("pr-checklist", "generic"),
     ("supply-chain", "generic"),
+    ("doc-claims", "declared"),
     ("decision-citation", "generic"),
     ("lint", "declared"),
     ("typecheck", "declared"),
@@ -282,6 +323,26 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
     """
     plan: list[dict[str, Any]] = []
     for name, kind in LADDER_ORDER:
+        if name == "doc-claims":
+            # Declared AND toolkit-implemented: present only when the manifest
+            # carries the block, unlike a manifest-less repo which gets five
+            # generic checks and no doc-claims at all.
+            spec = manifest.doc_claims
+            if spec is None:
+                continue
+            plan.append(
+                {
+                    "name": name,
+                    "kind": "declared",
+                    "cmd": None,
+                    "workdir": ".",
+                    "env": {},
+                    "timeout_minutes": 15,
+                    "required": True,
+                    "spec": spec,
+                }
+            )
+            continue
         if kind == "generic":
             plan.append(
                 {
@@ -422,3 +483,55 @@ def _validate_gate(
     ):
         _err(errors, f"gates.{key}.env: must be a mapping of strings")
     return GateSpec(cmd, workdir, timeout_minutes, env)
+
+
+def _validate_doc_claims(val: dict[str, Any], errors: list[str]) -> DocClaimsSpec:
+    """Validate the `doc_claims:` block, defaulting the fields it omits.
+
+    An EXPLICITLY empty `citation_registers` (or `markdown`) is a config error:
+    the key is present, so the author meant to run that check, and an empty set
+    would make it scan nothing and report clean. Omitting the key is how you
+    say "do not run this half".
+    """
+    registers = val.get("citation_registers")
+    if registers is None:
+        registers = []
+    elif not isinstance(registers, list) or not all(
+        isinstance(r, str) and r.strip() for r in registers
+    ):
+        _err(errors, "doc_claims.citation_registers: must be a list of non-empty strings")
+        registers = []
+    elif not registers:
+        _err(
+            errors,
+            "doc_claims.citation_registers: must name at least one register when the "
+            "key is present (an empty list would run the citation check against "
+            "nothing); omit the key to run the table check alone",
+        )
+
+    markdown = val.get("markdown")
+    if markdown is None:
+        markdown = list(DOC_CLAIMS_MARKDOWN)
+    elif not isinstance(markdown, list) or not all(
+        isinstance(m, str) and m.strip() for m in markdown
+    ):
+        _err(errors, "doc_claims.markdown: must be a list of non-empty strings")
+        markdown = list(DOC_CLAIMS_MARKDOWN)
+    elif not markdown:
+        _err(
+            errors,
+            "doc_claims.markdown: must name at least one glob when the key is "
+            "present; omit the key to scan **/*.md",
+        )
+
+    id_pattern = val.get("id_pattern", DOC_CLAIMS_ID_PATTERN)
+    if not isinstance(id_pattern, str) or not id_pattern.strip():
+        _err(errors, "doc_claims.id_pattern: must be a non-empty string")
+        id_pattern = DOC_CLAIMS_ID_PATTERN
+    else:
+        try:
+            re.compile(id_pattern)
+        except re.error as e:
+            _err(errors, f"doc_claims.id_pattern: invalid regex ({e})")
+
+    return DocClaimsSpec(list(registers), list(markdown), id_pattern)
