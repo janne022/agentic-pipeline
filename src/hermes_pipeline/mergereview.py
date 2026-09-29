@@ -30,15 +30,21 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
 
-# 7-40 hex anywhere in the comment body. A comment inside a code fence, table
-# cell, or bullet list all count: the contract is that the SHA appears, not
-# where it appears.
+# A SHA citation as reviewers actually write it: 7-40 hex anywhere in the
+# comment body. A citation inside a code fence, table cell, or bullet list all
+# count: the contract is that the SHA appears, not where it appears.
 #
 # The floor is 7 because that is git's own minimum abbreviation (`core.abbrev`
 # never goes below 7). Requiring the full 40 read the conventional short
 # citation — what every reviewer actually writes, `Head 7348959acd` — as no
 # citation at all, so approved PRs read as unreviewed (t_23fd4143).
-SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+CITATION_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+# The full 40-hex SHA, as a real verdict body posts its head. Deliberately
+# narrower than CITATION_RE: a posted body also carries CI run ids, sha256
+# fingerprints and base/other refs, so the full-width read is what names "the
+# head this body posts" — the verdict corpus fixture derives the head from it.
+SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
 
 
 def names_head(shas: list[str], head: str) -> bool:
@@ -47,7 +53,7 @@ def names_head(shas: list[str], head: str) -> bool:
     Citations are conventionally short, so the comparison is prefix-based in
     one direction only: a citation may be any prefix of the head, the head is
     never truncated to meet a citation. 7 hex characters is the ambiguity
-    floor SHA_RE enforces — below it a hex run is prose, not a citation.
+    floor CITATION_RE enforces — below it a hex run is prose, not a citation.
 
     ponytail: a 7-hex citation can collide with a different commit sharing
     that prefix. Raise the floor, or resolve the abbreviation against the
@@ -247,7 +253,7 @@ def review_comments(
         verdict = bool(VERDICT_RE.search(body))
         if login == author and not verdict:
             continue
-        shas = sorted(set(SHA_RE.findall(body)))
+        shas = sorted(set(CITATION_RE.findall(body)))
         sign, matched = _sign(body)
         rows.append({"author": login, "shas": shas, "verdict": verdict,
                      "sign": sign, "sign_match": matched,
