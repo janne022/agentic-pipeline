@@ -147,6 +147,35 @@ class TestVendor:
         assert data["diff"]["declared"] == "HEAD~1...HEAD"
         assert data["diff"]["state"] == "SCANNED"
 
+    def test_this_repos_vendored_copy_matches_the_generator(self):
+        """The copy that runs is the one the generator produces — checked.
+
+        This class pinned the vendored file SET; content was unpinned, so a fix
+        to `src/hermes_pipeline/secrets.py` could land while
+        `.hermes/pipeline/secrets.py` — the module the generated CI workflow
+        actually executes — kept the old behaviour. That is a fix in a place
+        that does not run (card t_67c7f1a4 point 3).
+
+        Refresh with the generator, never by hand:
+
+            from hermes_pipeline.init import vendor_pipeline
+            vendor_pipeline(Path("."))
+        """
+        from hermes_pipeline.init import VENDORED_MODULES, _flat
+
+        repo = Path(__file__).resolve().parent.parent
+        src_dir = repo / "src" / "hermes_pipeline"
+        vendored_dir = repo / ".hermes" / "pipeline"
+        assert vendored_dir.exists(), "this repo stopped vendoring its own gates"
+        for name in VENDORED_MODULES:
+            expected = _flat((src_dir / name).read_text(encoding="utf-8"))
+            actual = (vendored_dir / name).read_text(encoding="utf-8")
+            assert actual == expected, (
+                f".hermes/pipeline/{name} has drifted from "
+                f"src/hermes_pipeline/{name} — refresh it with "
+                "vendor_pipeline(repo_root) and commit the result"
+            )
+
     def test_vendored_runner_prints_the_exemption_note(self, tmp_path):
         """CI reads the VENDORED runner's stdout, so the note must be there.
 

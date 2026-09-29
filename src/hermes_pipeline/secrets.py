@@ -50,26 +50,38 @@ ENTROPY_MIN = 20
 ENTROPY_THRESHOLD = 3.5  # bits/char for base64-ish charset variety
 
 # --- identifier-shaped values are names, not opaque secret material ---------
-# (card t_72f14378)
+# (card t_72f14378; separator widened to `_` by card t_67c7f1a4)
 #
-# The candidate charset below is `[A-Za-z0-9+/=_-]`, so `-` counts as charset
-# variety: an ordinary 20+ char hyphen-separated NAME cleared the threshold on
+# The candidate charset below is `[A-Za-z0-9+/=_-]`, so `-` and `_` count as
+# charset variety: an ordinary 20+ char separated NAME cleared the threshold on
 # breadth alone. Measured against PR #16's real diff, 32 of 32 rows were two
 # decision keys — `typescript-migration` (20 chars, 3.646 bits/char) and
 # `architecture-style-v2` (21 chars, 3.849) — with no secret material in any of
-# them. Changing the data or raising the threshold would hide the trap and
-# leave it armed for the next ≥20-char kebab key; the precision belongs here.
+# them. Then PR #56 measured the same trap on the `_` separator: the new
+# `hpipe impact` field `unreadable_client_lines` (23 chars, 3.501) failed the
+# gate, and the impacted work was shipped under a 19-char key to clear it.
+# Changing the data or raising the threshold hides the trap and leaves it armed
+# for the next ≥20-char name; the precision belongs here.
 #
-# The non-hex-letter condition is load-bearing, not decoration: a UUID-shaped
-# token (`a1b2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b6c`) matches the identifier regex
-# exactly, and is kept inside the rule only because every one of its letters is
-# a hex digit. A common real secret shape is the last thing to drop.
+# Both load-bearing conditions survive the widening:
+#   * at least one separator segment — a bare run of charset characters is not
+#     a name and a UUID with the separators removed is not one either, so both
+#     are still measured;
+#   * at least one non-hex letter. A UUID-shaped token
+#     (`a1b2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b6c`) matches the identifier regex
+#     exactly, and is kept inside the rule only because every one of its letters
+#     is a hex digit. A common real secret shape is the last thing to drop.
 #
-# ponytail: this skips a hyphenated all-lowercase value that IS opaque
-# (`my-lowercase-token-9f3a2b`). The ceiling is charset-level discrimination;
-# add a segment-length or dictionary discriminator when such a credential is
-# missed, and calibrate it against this file's two directions.
-_IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$")
+# ponytail: the ceiling is charset-level discrimination, and widening the
+# separator widens the ceiling with it — an all-lowercase value that IS opaque
+# and happens to use `_` is now exempt exactly like its kebab twin
+# (`my_lowercase_token_9f3a2b`, 25 chars, 4.103 bits/char, pinned as such in
+# tests/test_secrets.py). It is a declared ceiling, not a silent drop: a
+# credential of that shape assigned to a token/api-key/secret/password name is
+# still caught by PATTERNS before the entropy sweep ever runs. Add a
+# segment-length or dictionary discriminator when such a credential is missed,
+# and calibrate it against this file's two directions.
+_IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+$")
 _HEX_CHARS = frozenset("0123456789abcdef")
 
 

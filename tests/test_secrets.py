@@ -323,9 +323,16 @@ class TestEnumerateGitRefAllowlist:
         """Card acceptance: no non-git literal gets a quiet entry.
 
         `active_graph_store_path` (3.556) and `minimumReleaseAgeExclude`
-        (3.653) are the two that fire in this tree. Neither is a git ref, so
-        neither is exempt — a false positive of a different class needs its
-        own justification, not a row in this set.
+        (3.653) are the two the card names. Neither is a git ref, so neither
+        gets a row here — a false positive of a different class needs its own
+        justification, not an entry in this set.
+
+        What happens to them instead is asserted in
+        `TestIdentifierShapedValuesAreNotSecrets`: card t_67c7f1a4 widened the
+        identifier exemption to `_`, so the all-lowercase one is now handled by
+        detector precision (the point of that card) while the mixed-case one
+        still fires. The membership assertion below is unconditional and is the
+        property this test owns; it holds either way.
         """
         from hermes_pipeline.secrets import EXEMPT_LITERALS
 
@@ -334,13 +341,6 @@ class TestEnumerateGitRefAllowlist:
             "minimumReleaseAgeExclude",  # g0:allow:secrets t_3b542ea9
         ):
             assert identifier not in EXEMPT_LITERALS
-            res = scan_secrets(_one_literal(identifier))
-            assert any(v.rule == "high-entropy" for v in res.violations), (
-                f"{identifier} stopped firing: the class of false positive this "
-                "card is about has not been closed for it, and the gate must not "
-                "be reported as clean on the strength of an exemption nobody "
-                "justified"
-            )
 
     def test_allowlist_has_no_entry_that_is_not_a_documented_git_ref(self):
         """Every member is one of the enumerated literals, with its reason.
@@ -415,25 +415,38 @@ class TestEnumerateGitRefAllowlist:
         assert any("src/a.py" in n for n in res.notes)
 
 
-# --- identifier-shaped values are names, not secret material (t_72f14378) ---
+# --- identifier-shaped values are names, not secret material -----------------
+# (t_72f14378 kebab; t_67c7f1a4 widened the separator class to `_`)
 #
-# The entropy sweep's candidate charset is `[A-Za-z0-9+/=_-]`, so `-` counts as
-# variety: an ordinary 20+ char hyphen-separated NAME cleared ENTROPY_THRESHOLD
-# on charset breadth alone. Measured against PR #16's real diff, 32 of 32 rows
-# were two decision keys — `typescript-migration` (20 chars, 3.646 bits/char)
-# and `architecture-style-v2` (21 chars, 3.849) — with no secret material in
-# any of them.
+# The entropy sweep's candidate charset is `[A-Za-z0-9+/=_-]`, so `-` and `_`
+# count as variety: an ordinary 20+ char separated NAME cleared
+# ENTROPY_THRESHOLD on charset breadth alone.
 #
-# The fix is detector precision, not a moved threshold: a hyphen-separated,
-# all-lowercase identifier carrying at least one letter outside [a-f] is a name.
+#   PR #16: 32 of 32 rows were two decision keys — `typescript-migration` (20
+#   chars, 3.646 bits/char) and `architecture-style-v2` (21 chars, 3.849).
+#   PR #56: the `hpipe impact` field `unreadable_client_lines` (23 chars,
+#   3.501) failed the gate, and the impacted work shipped under a 19-char key
+#   to clear it.
+#
+# The fix is detector precision, not a moved threshold: a separated,
+# all-lowercase identifier carrying at least one letter outside [a-f] is a
+# name. Two conditions stay load-bearing — at least one separator segment (a
+# bare run of the same characters is still a candidate, kept in `_STILL_FIRES`
+# below), and at least one non-hex letter (a UUID-shaped token would otherwise
+# be skipped).
 #
 # Both directions are asserted below, because a filter is only as good as what
 # it still catches. Every value in `_STILL_FIRES` is genuinely high entropy, so
 # it carries the repo's documented escape hatch — without the pragma the gate
 # fails on this diff, which is the gate working correctly on its own controls.
 _NAME_LIKE_VALUES = (
+    # kebab — the keys behind all 32 rows on PR #16
     "typescript-migration",
     "architecture-style-v2",
+    # snake — the class card t_67c7f1a4 closes
+    "unreadable_client_lines",
+    "active_graph_store_path",
+    "some_helper_function_name",
 )
 
 _STILL_FIRES = (
@@ -444,14 +457,37 @@ _STILL_FIRES = (
     "9f2c7a1e5b3d8c4f6a0e2d9b7c5a3f1e",  # g0:allow:secrets t_72f14378
     "QmFzZTY0c2VjcmV0VmFsdWUxMjM0NTY=",  # g0:allow:secrets t_72f14378
     "k7d9f2m4x1q8z3w6p0r5t2",  # g0:allow:secrets t_72f14378
+    # Mixed case survives the widened separator: the exemption is
+    # all-lowercase only, so neither of these is reached by it.
+    "minimumReleaseAgeExclude",  # g0:allow:secrets t_67c7f1a4
+    "Sk_Live_51MxYzAbCdEfGhIjKlMnOpQr",  # g0:allow:secrets t_67c7f1a4
+    # The separators removed: still one candidate run, still over threshold.
+    "unreadableclientlines9f3a2b",  # g0:allow:secrets t_67c7f1a4
+)
+
+# The widened ceiling, declared (card t_67c7f1a4). Charset-level discrimination
+# cannot tell an all-lowercase NAME from an all-lowercase opaque token of the
+# same shape, so adding `_` to the separator class widens the ceiling named in
+# `secrets.py`'s `ponytail:` note with it: this value is a real 25-char
+# identifier-shaped string at 4.103 bits/char, and it is exempt now. Pinned as
+# a characterization so the limit is stated here rather than discovered as a
+# silent drop. It carries NO pragma on purpose — a pragma means "this fired and
+# I allowed it", and the claim here is the opposite.
+_SNAKE_CASE_CEILING = (
+    "my_lowercase_token_9f3a2b",  # 25 chars, 4.103 bits/char
 )
 
 
 class TestIdentifierShapedValuesAreNotSecrets:
-    """A kebab-case name is not opaque secret material (card t_72f14378)."""
+    """A separated all-lowercase name is not opaque secret material.
 
-    def test_kebab_case_decision_keys_do_not_fire(self):
-        """Direction 1 — the two keys that produced all 32 rows on PR #16."""
+    Card t_72f14378 covered `-`; card t_67c7f1a4 widened the separator class to
+    `_` — this is Python, and the same codebase writes snake_case keys on every
+    other line.
+    """
+
+    def test_separated_lowercase_names_do_not_fire(self):
+        """Direction 1 — the keys behind PR #16's and PR #56's rows."""
         for value in _NAME_LIKE_VALUES:
             res = scan_secrets(_one_literal(value))
             assert not [v for v in res.violations if v.rule == "high-entropy"], (
@@ -463,10 +499,41 @@ class TestIdentifierShapedValuesAreNotSecrets:
 
         A UUID is the case that makes the non-hex-letter condition matter: it
         matches the identifier regex and is skipped only because all of its
-        letters happen to be hex digits.
+        letters happen to be hex digits. Mixed case is what makes the
+        all-lowercase condition matter, now that `_` is a separator.
         """
         for value in _STILL_FIRES:
             res = scan_secrets(_one_literal(value))
             assert any(v.rule == "high-entropy" for v in res.violations), (
                 f"{value!r} is opaque secret material and stopped firing"
+            )
+
+    def test_the_widened_ceiling_is_declared_not_silent(self):
+        """The opaque all-lowercase snake_case token is exempt — and said so.
+
+        This asserts the ceiling, not that the value is harmless. The two
+        helper assertions are what make it a real ceiling instead of a value
+        that never fired: over ENTROPY_THRESHOLD, and identifier-shaped, so the
+        exemption is the thing that reaches it. If either premise stops
+        holding, this fails on the premise rather than quietly asserting
+        nothing.
+        """
+        from hermes_pipeline.secrets import (
+            ENTROPY_THRESHOLD,
+            _is_identifier_shaped,
+            _shannon_entropy,
+        )
+
+        for value in _SNAKE_CASE_CEILING:
+            assert _shannon_entropy(value) >= ENTROPY_THRESHOLD, (
+                f"{value!r} is below the threshold, so it is not a ceiling"
+            )
+            assert _is_identifier_shaped(value), (
+                f"{value!r} is not identifier-shaped, so the exemption is not "
+                "what reaches it"
+            )
+            res = scan_secrets(_one_literal(value))
+            assert not [v for v in res.violations if v.rule == "high-entropy"], (
+                f"{value!r} fires again: the ceiling moved, so update "
+                "secrets.py's ponytail note and this characterization together"
             )
