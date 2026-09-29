@@ -323,6 +323,13 @@ def _impact(repo: Path, args) -> int:
     except (GraphError, FileNotFoundError, OSError, ValueError) as exc:
         print(f"impact error: {exc}", file=sys.stderr)
         return 2
+    if result["unread_client_lines"]:
+        print(
+            f"impact note: {len(result['unread_client_lines'])} client route "
+            f"line(s) could not be read and join nothing — see "
+            f"unread_client_lines (not independence)",
+            file=sys.stderr,
+        )
     print(json.dumps(result, sort_keys=True, default=str))
     return 0
 
