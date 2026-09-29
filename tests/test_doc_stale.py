@@ -6,11 +6,13 @@ If that ever silently stops happening the check is worse than useless -- it repo
 """
 import importlib.util
 import pathlib
+import shutil
 import subprocess
 import sys
 
 _SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 _TOOL = _SCRIPTS / "doc-stale.py"
+_REPO = pathlib.Path(__file__).resolve().parent.parent
 
 spec = importlib.util.spec_from_file_location("doc_stale", _TOOL)
 assert spec is not None and spec.loader is not None
@@ -144,3 +146,66 @@ class TestDocStale:
         p = subprocess.run([sys.executable, str(_TOOL), "docs"],
                            cwd=tmp_path, capture_output=True, text=True)
         assert p.returncode == 0, p.stdout
+
+
+def _run(args, cwd):
+    return subprocess.run([sys.executable, str(_TOOL), *args],
+                          cwd=cwd, capture_output=True, text=True)
+
+
+def _template_tree(tmp_path):
+    """The repo's real template, plus a stamped doc that covers it -- doc-standard.md's shape."""
+    docs = tmp_path / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    shutil.copy(_REPO / "docs" / "_template.md", docs / "_template.md")
+    standard = docs / "standard.md"
+    standard.write_text(
+        "---\ndoc_id: standard\nkind: reference\ncovers:\n  - docs/_template.md\n---\n\n# S\n")
+    ds.stamp(standard, str(tmp_path))
+    return tmp_path
+
+
+class TestStampLeavesTheTemplateAlone:
+    """The template exemption must hold in BOTH paths, not just check_doc.
+
+    Measured 2026-09-28 on this repo: with the exemption only in check_doc, the
+    documented `docs --stamp` overwrote the template's `# NEVER hand-write this`
+    placeholder, stamping the template alone left docs/doc-standard.md STALE (it covers
+    the template), and a fresh copy of the template reported BROKEN forever on its
+    placeholder `covers:` -- the same permanently-red gate, one step later.
+    """
+
+    def test_stamp_dir_leaves_the_template_byte_identical(self, tmp_path):
+        _template_tree(tmp_path)
+        template = tmp_path / "docs" / "_template.md"
+        before = template.read_bytes()
+        assert b"# NEVER hand-write this" in before, "fixture is not the real placeholder"
+        p = _run(["docs", "--stamp"], tmp_path)
+        assert p.returncode == 0, p.stdout
+        assert template.read_bytes() == before, "--stamp rewrote the template"
+
+    def test_stamping_the_template_alone_leaves_its_doc_fresh(self, tmp_path):
+        _template_tree(tmp_path)
+        _run(["docs/_template.md", "--stamp"], tmp_path)
+        p = _run(["docs/standard.md"], tmp_path)
+        assert p.returncode == 0, p.stdout
+        assert "STALE" not in p.stdout
+
+    def test_a_fresh_copy_of_the_template_is_not_broken(self, tmp_path):
+        _template_tree(tmp_path)
+        copy = tmp_path / "docs" / "my-feature.md"
+        shutil.copy(tmp_path / "docs" / "_template.md", copy)
+        p = _run(["docs/my-feature.md", "--stamp"], tmp_path)
+        assert p.returncode == 0, p.stdout
+        assert copy.read_bytes() == (tmp_path / "docs" / "_template.md").read_bytes()
+        p = _run(["docs/my-feature.md"], tmp_path)
+        assert p.returncode == 0, p.stdout
+        assert "BROKEN" not in p.stdout
+
+
+def test_a_crlf_checkout_is_not_stale(tmp_path):
+    """core.autocrlf rewrites every covered file; that is not an edit to the subject."""
+    d = _write(tmp_path)                       # src/demo.py == "VALUE = 1\n"
+    ds.stamp(d, str(tmp_path))
+    (tmp_path / "src" / "demo.py").write_bytes(b"VALUE = 1\r\n")
+    assert ds.check_doc(d, str(tmp_path))["state"] == "ok"
