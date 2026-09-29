@@ -355,12 +355,18 @@ JOURNEY_TEST_GLOBS = ("**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts",
                       "**/*.test.tsx", "**/*Tests.cs", "**/*_test.py")
 
 # Rule 2 (skill §A) is conditional: it binds only a feature that has forms,
-# lists, or network calls (D-B5). The trigger is a word-anchored scan of
+# lists, or network calls (D-B5). The trigger is a word-exact scan of
 # Given/When step lines — a lint, never a Gherkin semantic model.
+_JOURNEY_TRIGGER_TOKENS = (
+    "form", "field", "input", "textarea", "checkbox", "select", "dropdown",
+    "toggle", "button", "list", "table", "grid", "row", "submit", "save",
+    "request", "fetch", "upload", "send", "create", "update", "delete",
+    "post", "put", "patch",
+)
+# Whole-word match plus common inflections only: `form`/`list`/`post`/`table`/
+# `select` must NOT fire on `format`, `listen`, `postal`, `tablet`, `selection`.
 JOURNEY_TRIGGER_RE = re.compile(
-    r"\b(?:form|field|input|textarea|checkbox|select|dropdown|toggle|button|"
-    r"list|table|grid|row|submit|save|request|fetch|upload|send|create|"
-    r"update|delete|post|put|patch)",
+    r"\b(?:" + "|".join(_JOURNEY_TRIGGER_TOKENS) + r")(?:s|es|ed|d|ing)?\b",
     re.IGNORECASE,
 )
 # Rule 2's required states are read off the `state` half of the title
@@ -447,7 +453,10 @@ def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] 
         for path in repo_root.glob(pattern):
             try:
                 tagged.update(
-                    re.findall(r"@journey:([\w-]+)", path.read_text(encoding="utf-8"))
+                    re.findall(
+                        r"@journey:([\w-]+)",
+                        path.read_text(encoding="utf-8", errors="replace"),
+                    )
                 )
             except OSError:
                 continue
@@ -460,7 +469,9 @@ def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] 
                 f"journeys pre-check: no @journey:{feature.stem} tag in e2e sources"
             )
         try:
-            text = feature.read_text(encoding="utf-8")
+            # errors="replace": a cp1252/latin-1 feature is mojibake here, not a
+            # crash with no gate status. A lint never fails on the encoding.
+            text = feature.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         titles = _journey_scenario_titles(text)

@@ -73,6 +73,19 @@ NO_TRIGGER = (
     "    Then I see the recipes title\n"
 )
 
+# Words that merely start with a trigger token (format/formula, listen, postal,
+# tablet, selection) must NOT raise the rule-2 trigger — the match is
+# whole-word only. A happy-path-only feature like this is exempt.
+NO_TRIGGER_PREFIX_PROSE = (
+    "Feature: Read a report\n"
+    "  Scenario: Report page - overview\n"
+    "    Given the report is shown in a compact format\n"
+    "    And a formula explains the totals\n"
+    "    When I listen to the postal digest\n"
+    "    And the tablet preview renders\n"
+    "    Then the selection is visible\n"
+)
+
 NO_SEPARATOR = (
     "Feature: Add a recipe\n"
     "  Scenario: Add a recipe happy path\n"
@@ -98,6 +111,13 @@ class TestRule2:
 
     def test_feature_without_forms_lists_or_network_is_exempt(self, tmp_path):
         repo = make_repo(tmp_path, NO_TRIGGER)
+        code, gate = gate_after(repo)
+        assert code == 0, gate
+        assert gate["status"] == "PASS"
+
+    def test_token_prefix_words_do_not_trigger(self, tmp_path):
+        """`format`, `listen`, `postal`, `tablet`, `selection` are not triggers."""
+        repo = make_repo(tmp_path, NO_TRIGGER_PREFIX_PROSE)
         code, gate = gate_after(repo)
         assert code == 0, gate
         assert gate["status"] == "PASS"
@@ -129,3 +149,14 @@ class TestSkip:
         assert code == 0
         assert gate["status"] == "PASS"
         assert any("journeys pre-check skipped" in n for n in gate["notes"]), gate
+
+
+class TestEncoding:
+    def test_non_utf8_feature_is_read_tolerantly_not_a_crash(self, tmp_path):
+        """A cp1252 byte must not raise out of the pre-check (no gate status)."""
+        repo = make_repo(tmp_path, COMPLETE)
+        feature = repo / ".hermes" / "journeys" / "add-recipe.feature"
+        feature.write_bytes(COMPLETE.encode("utf-8") + b"  # en dash \x96 latin-1\n")
+        code, gate = gate_after(repo)
+        assert code == 0, gate
+        assert gate["status"] == "PASS"
