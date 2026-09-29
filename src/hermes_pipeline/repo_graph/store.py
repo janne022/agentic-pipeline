@@ -8,8 +8,10 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from .cochange import History
 from .extract import ExtractedGraph
 from .ir import FileFacts, GraphEdge, GraphNode
+from .orphans import adjudication_queue
 
 DUCK = "duckdb"
 SQLITE = "sqlite"
@@ -152,6 +154,16 @@ class GraphStore:
                 span_start INTEGER,
                 span_end INTEGER,
                 props_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS cochange (
+                src VARCHAR,
+                dst VARCHAR,
+                count INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS file_history (
+                path VARCHAR PRIMARY KEY,
+                last_commit VARCHAR,
+                last_date VARCHAR
             );
         """
         if self.backend == SQLITE:
@@ -308,7 +320,76 @@ class GraphStore:
                 "SELECT * FROM edges WHERE src = ? OR dst = ? ORDER BY src, dst, type",
                 [value, value],
             )
+        if kind == "cochange":
+            return self._cochange(value)
+        if kind == "orphans":
+            return self._orphans()
         raise ValueError(f"unsupported graph query kind: {kind}")
+
+    def record_history(self, history: History) -> None:
+        """Rewrite the derived history rows: pair weights and last changes.
+
+        History is repository-wide, not file-partitioned, so it is replaced
+        whole on every build instead of patched per changed file. Commits
+        themselves are never stored — only what the queries need.
+        """
+
+        self._create_schema()
+        self.connection.execute("DELETE FROM cochange")
+        self.connection.execute("DELETE FROM file_history")
+        for (src, dst), count in sorted(history.pairs.items()):
+            self.connection.execute("INSERT INTO cochange VALUES (?, ?, ?)", [src, dst, count])
+        for path, (sha, date) in sorted(history.last_changed.items()):
+            self.connection.execute(
+                "INSERT INTO file_history VALUES (?, ?, ?)", [path, sha, date]
+            )
+        self.connection.commit()
+
+    def _history_rows(self) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, int]]]:
+        """History tables, or a GraphError.
+
+        An empty answer and an absent answer are different facts: without
+        history nothing can be called isolated, so this fails loudly rather
+        than reporting every file as an orphan.
+        """
+
+        from .service import GraphError
+
+        try:
+            changes = self.connection.execute(
+                "SELECT path, last_commit, last_date FROM file_history"
+            ).fetchall()
+            pairs = self.connection.execute("SELECT src, dst, count FROM cochange").fetchall()
+        except Exception as exc:  # duckdb CatalogException / sqlite no such table
+            raise GraphError(
+                f"this snapshot has no co-change history ({exc}); "
+                "run `hpipe graph build --repo <repo>` to record it"
+            ) from exc
+        if not changes:
+            raise GraphError(
+                "this snapshot has no git history; "
+                "run `hpipe graph build --repo <repo>` inside a git repository"
+            )
+        return list(changes), list(pairs)
+
+    def _cochange(self, value: str) -> list[dict[str, Any]]:
+        _, pairs = self._history_rows()
+        rows = [
+            {"src": src, "dst": dst, "count": count}
+            for src, dst, count in sorted(pairs, key=lambda row: (-row[2], row[0], row[1]))
+        ]
+        if value:
+            rows = [row for row in rows if value in (row["src"], row["dst"])]
+        return rows
+
+    def _orphans(self) -> list[dict[str, Any]]:
+        changes, pairs = self._history_rows()
+        return adjudication_queue(
+            nodes=self._query_nodes("SELECT * FROM nodes", []),
+            edges=self._query_edges("SELECT * FROM edges", []),
+            last_changed={path: (sha, date) for path, sha, date in changes},
+            pairs=((src, dst) for src, dst, _ in pairs),
+        )
 
     def _query_nodes(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
         rows = self.connection.execute(sql, params).fetchall()

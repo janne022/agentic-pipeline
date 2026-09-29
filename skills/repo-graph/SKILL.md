@@ -65,6 +65,8 @@ hpipe graph query --repo . definition greet
 hpipe graph query --repo . references python:service/src/app.py#greet
 hpipe graph query --repo . imports python:service/src/app.py
 hpipe graph query --repo . neighbors python:service/src/app.py#greet
+hpipe graph query --repo . cochange python:service/src/app.py
+hpipe graph query --repo . orphans
 ```
 
 All commands emit JSON. A query with no rows means the snapshot has no recorded
@@ -79,6 +81,29 @@ from hermes_pipeline.repo_graph import build_graph, query_graph
 report = build_graph(".")
 nodes = query_graph(report.store_path, "definition", "greet")
 ```
+
+## Reading coupling and orphans
+
+`cochange` and `orphans` answer from measured history, never from a judgement
+about how coupled a pair "looks":
+
+- A co-change weight is the number of commits that touched both files. A squash
+  preserves the union file set, so the measurement survives one. Bulk commits
+  (an initial import, a scaffold) create weight-1 pairs across everything they
+  touch — read the weight, and treat a single sighting as weak evidence.
+- An orphan is a committed file with no inbound reference and no co-change
+  partner, listed with its age and last commit. It means "explain yourself",
+  never "delete": a structure-free module may be config for a rare but critical
+  path. The graph measures structure, not value.
+- Reference matching is conservative on purpose, so the queue under-reports
+  rather than presenting a referenced file as isolated; a file in no commit is
+  unmeasured, not isolated. Absent coupling is not proof of independence.
+- Both queries refuse to answer from a snapshot built without git history.
+  Repair that by running `hpipe graph build` in a git repository, not by
+  reading the empty result as a clean scan.
+- The queue is evidence for a human or planner to turn into cards. No scheduled
+  cleanup loop consumes it; an unfalsifiable "find something to clean" job is
+  the failure mode this instrument exists to avoid.
 
 ## Snapshot discipline
 

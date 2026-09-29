@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     p_graph_query.add_argument("--repo", default=".", type=Path)
     p_graph_query.add_argument(
         "kind",
-        choices=("definition", "references", "imports", "neighbors"),
+        choices=("definition", "references", "imports", "neighbors", "cochange", "orphans"),
     )
     p_graph_query.add_argument("value", nargs="?", default="")
 
@@ -381,6 +381,8 @@ def _graph(repo: Path, args) -> int:
                 "edges_indexed": report.edges_indexed,
                 "files_changed": list(report.files_changed),
                 "files_removed": list(report.files_removed),
+                "history_commits": report.history_commits,
+                "cochange_pairs": report.cochange_pairs,
             }, sort_keys=True))
         else:
             store = active_graph_store_path(repo)
