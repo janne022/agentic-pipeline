@@ -220,9 +220,9 @@ def _edge_src_file(node_id: str, files: set[str], services: set[str]) -> str | N
 def _file_adjacency(repo: Path, nodes: list[dict], edges: list[dict]) -> tuple[dict, dict]:
     """(outgoing, incoming) file-level adjacency. An edge joins two files
     only when its target text names them: a DEPENDS_ON module path resolves
-    through the tree, a CALLS name resolves through a unique definition
-    node. Unresolvable target text stays dangling — never connected by a
-    guess."""
+    through the tree, a CALLS name resolves through a unique definition node
+    in a module the caller imports. Unresolvable target text stays dangling —
+    never connected by a guess."""
     defined: dict[str, set[str]] = {}
     for n in nodes:
         if n["type"] in {"function", "class"} and n.get("file") and not _is_test(n["file"]):
@@ -246,6 +246,8 @@ def _file_adjacency(repo: Path, nodes: list[dict], edges: list[dict]) -> tuple[d
         outgoing.setdefault(src_file, []).append((dst_file, edge))
         incoming.setdefault(dst_file, []).append((src_file, edge))
 
+    imported: dict[str, set[str]] = {}
+    calls: list[tuple[str, dict]] = []
     for edge in edges:
         if edge["type"] not in CONNECTIVITY:
             continue
@@ -256,18 +258,28 @@ def _file_adjacency(repo: Path, nodes: list[dict], edges: list[dict]) -> tuple[d
             dst = _module_target(edge["dst"], src, modules, nodes)
             if dst:
                 link(src, dst, edge)
+                imported.setdefault(src, set()).add(dst)
         else:
-            called = edge["dst"].split(".")[-1]
-            targets_for_name = defined.get(called, ())
-            # A name defined in several files is an unresolved symbol, not
-            # evidence that the call reaches every definition, and a name
-            # may only link within its language family — `Promise.resolve`
-            # in TS is not python's resolve().
-            src_family = _lang_family(edge["src"].split(":", 1)[0])
-            if src_family and len(targets_for_name) == 1:
-                dst = next(iter(targets_for_name))
-                if dst != src and _lang_family(lang_of.get(dst, "")) == src_family:
-                    link(src, dst, edge)
+            calls.append((src, edge))
+    # A call is only a file-level edge when the caller's own import lines
+    # name the module the callee lives in, or the callee is a sibling module.
+    # `subprocess.run(...)` in one file and `def run()` in an unrelated one
+    # are a name collision, not a call: following it walks the closure into
+    # an unrelated module, and on from there.
+    for src, edge in calls:
+        called = edge["dst"].split(".")[-1]
+        targets_for_name = defined.get(called, ())
+        # A name defined in several files is an unresolved symbol, not
+        # evidence that the call reaches every definition, and a name
+        # may only link within its language family — `Promise.resolve`
+        # in TS is not python's resolve().
+        src_family = _lang_family(edge["src"].split(":", 1)[0])
+        if src_family and len(targets_for_name) == 1:
+            dst = next(iter(targets_for_name))
+            declared = (dst in imported.get(src, set())
+                        or PurePosixPath(dst).parent == PurePosixPath(src).parent)
+            if dst != src and _lang_family(lang_of.get(dst, "")) == src_family and declared:
+                link(src, dst, edge)
     return outgoing, incoming
 
 
