@@ -304,7 +304,16 @@ def _run_e2e(
         res = _journeys_precheck(repo_root, gate)
         if res is not None:
             return res
-        if (repo_root / (gate.get("journeys_dir") or ".hermes/journeys")).exists():
+        journeys_rel = gate.get("journeys_dir") or ".hermes/journeys"
+        journeys_dir = repo_root / journeys_rel
+        if not journeys_dir.exists():
+            # D-B3: never a silent pass — the PR reader must see the skip.
+            notes.append(f"journeys pre-check skipped: no {journeys_rel} directory")
+        elif not any(journeys_dir.glob("*.feature")):
+            notes.append(
+                f"journeys pre-check skipped: no *.feature files in {journeys_rel}"
+            )
+        else:
             notes.append("journeys pre-check: all feature stems covered")
 
     if services:
@@ -345,22 +354,95 @@ def _run_e2e(
 JOURNEY_TEST_GLOBS = ("**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts",
                       "**/*.test.tsx", "**/*Tests.cs", "**/*_test.py")
 
+# Rule 2 (skill §A) is conditional: it binds only a feature that has forms,
+# lists, or network calls (D-B5). The trigger is a word-anchored scan of
+# Given/When step lines — a lint, never a Gherkin semantic model.
+JOURNEY_TRIGGER_RE = re.compile(
+    r"\b(?:form|field|input|textarea|checkbox|select|dropdown|toggle|button|"
+    r"list|table|grid|row|submit|save|request|fetch|upload|send|create|"
+    r"update|delete|post|put|patch)",
+    re.IGNORECASE,
+)
+# Rule 2's required states are read off the `state` half of the title
+# ("Add a recipe - validation failure" -> "validation failure"), per D-B4.
+JOURNEY_FAILURE_RE = re.compile(
+    r"fail|error|invalid|reject|cannot|can't|unable|missing|denied|conflict|"
+    r"timeout|offline"
+)
+JOURNEY_EMPTY_RE = re.compile(
+    r"empty|no results?|no items?|no entr|no records?|no data|\bnone\b|\bzero\b|blank"
+)
+
+
+def _journey_scenario_titles(feature_text: str) -> list[str]:
+    """`Scenario:`/`Scenario Outline:` titles in file order (tolerant scan)."""
+    titles: list[str] = []
+    for raw in feature_text.splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            continue
+        m = re.match(r"Scenario\s*(?:Outline\s*)?:", line, re.IGNORECASE)
+        if m:
+            titles.append(line[m.end():].strip())
+    return titles
+
+
+def _journey_state_suffix(title: str) -> str | None:
+    """The `state` half of a `Capability - state` title, or None when absent."""
+    idx = title.rfind(" - ")
+    if idx == -1:
+        return None
+    return title[idx + 3:].strip().lower() or None
+
+
+def _journey_triggers_rule2(feature_text: str) -> bool:
+    """True when a Given/When step names a form field, a list, or a request.
+
+    And/But inherit the preceding keyword; every other line is not a step.
+    Vocabulary the regex does not know does NOT trigger the rule: a false FAIL
+    would block a real PR (D-B5).
+    """
+    keyword = None
+    for raw in feature_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("@"):
+            continue
+        m = re.match(r"(Given|When|Then|And|But)\b", line, re.IGNORECASE)
+        if not m:
+            keyword = None
+            continue
+        kw = m.group(1).lower()
+        if kw in ("and", "but"):
+            kw = keyword
+        else:
+            keyword = kw
+        if kw in ("given", "when") and JOURNEY_TRIGGER_RE.search(line):
+            return True
+    return False
+
 
 def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] | None:
-    """Every *.feature stem must appear as @journey:<stem> in e2e test sources.
+    """Journey validity pre-check for the declared ``e2e`` gate (§A).
 
-    Returns a FAIL entry when uncovered stems exist, else None.
+    Mechanical and stdlib-only (D-B6):
+
+    * every ``*.feature`` stem appears as ``@journey:<stem>`` in e2e sources;
+    * rule 4 — every ``Scenario:`` title is shaped ``Capability - state``;
+    * rule 2 — a feature whose Given/When steps name a form, a list, or a
+      network action carries both a failure and an empty-state scenario.
+
+    Returns a FAIL entry when any check fires, else None. Every FAIL records its
+    inference in ``notes`` so a reader can see which titles it counted (D-B4).
+    An absent (or feature-less) journeys dir is a skip, never a silent pass.
     """
     journeys_dir = repo_root / (gate.get("journeys_dir") or ".hermes/journeys")
     if not journeys_dir.exists():
         return None  # no journeys declared -> pre-check skipped
-    stems: set[str] = set()
-    for feature in journeys_dir.glob("*.feature"):
-        stems.add(feature.stem)
-    if not stems:
+    features = sorted(journeys_dir.glob("*.feature"))
+    if not features:
         return None
 
-    tagged = set()
+    tagged: set[str] = set()
     for pattern in JOURNEY_TEST_GLOBS:
         for path in repo_root.glob(pattern):
             try:
@@ -369,19 +451,51 @@ def _journeys_precheck(repo_root: Path, gate: dict[str, Any]) -> dict[str, Any] 
                 )
             except OSError:
                 continue
-    missing = sorted(stems - tagged)
-    if missing:
-        return _gate_entry(
-            "e2e",
-            "declared",
-            "FAIL",
-            [
-                f"journeys pre-check: no @journey:{stem} tag in e2e sources"
-                for stem in missing
-            ],
-            [],
-            [],
-        )
+
+    violations: list[str] = []
+    notes: list[str] = []
+    for feature in features:
+        if feature.stem not in tagged:
+            violations.append(
+                f"journeys pre-check: no @journey:{feature.stem} tag in e2e sources"
+            )
+        try:
+            text = feature.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        titles = _journey_scenario_titles(text)
+        suffixes = {t: _journey_state_suffix(t) for t in titles}
+        unshaped = [t for t, s in suffixes.items() if s is None]
+        if unshaped:
+            violations.append(
+                f"journeys pre-check: {feature.name}: scenario title(s) lack the "
+                f"'Capability - state' shape (rule 4): " + "; ".join(unshaped)
+            )
+            notes.append(
+                f"rule 4: {feature.name} read scenario titles: "
+                + ("; ".join(titles) or "(none)")
+            )
+        if _journey_triggers_rule2(text):
+            states = sorted({s for s in suffixes.values() if s})
+            missing = []
+            if not any(JOURNEY_FAILURE_RE.search(s) for s in states):
+                missing.append("failure")
+            if not any(JOURNEY_EMPTY_RE.search(s) for s in states):
+                missing.append("empty-state")
+            if missing:
+                violations.append(
+                    f"journeys pre-check: {feature.name}: happy-path-only feature "
+                    f"(rule 2) — forms/lists/network steps present, but no "
+                    f"{' and no '.join(missing)} scenario"
+                )
+                notes.append(
+                    f"rule 2: {feature.name} counted scenario titles: "
+                    + ("; ".join(titles) or "(none)")
+                    + " | states: " + (", ".join(states) or "(none)")
+                    + f" | missing: {', '.join(missing)}"
+                )
+    if violations:
+        return _gate_entry("e2e", "declared", "FAIL", violations, [], notes)
     return None
 
 
