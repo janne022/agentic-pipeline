@@ -197,6 +197,14 @@ def evidence(tmp_path: Path) -> dict:
     return project_graph(_evidence_repo(tmp_path), build=True)
 
 
+@pytest.fixture
+def positioned(tmp_path: Path) -> dict:
+    """A repository whose only evidence for two names is a position, not a call."""
+    repo = tmp_path / "positions-repo"
+    _write(repo / "src" / "positions.py", POSITIONS)
+    return project_graph(_commit(repo), build=True)
+
+
 def _rows(view: dict) -> dict[str, dict]:
     return {row["name"]: row for row in view["contracts"]}
 
@@ -255,6 +263,58 @@ class TestPropertyReadEvidence:
         # names it: a property read is not a call.
         assert rows["size"]["actionable"] is False
         assert rows["size"]["verification"] == VERIFICATION["property_read"]
+
+
+#: The two positions that are not calls and not attributes: a name held in a
+#: ``with`` item, and a name that names a decorator. Neither produces a ``CALLS``
+#: edge, so a consumer search that walks edges alone reports both as dead.
+POSITIONS = """
+def traced(fn):
+    return fn
+
+
+def hold():
+    return None
+
+
+def orphan():
+    return 1
+
+
+@traced
+def decorated() -> int:
+    return 1
+
+
+def use() -> None:
+    with hold:
+        return None
+"""
+
+
+class TestWithAndDecoratorPositions:
+    def test_a_name_used_only_as_a_with_item_is_consumed(
+        self, positioned: dict
+    ) -> None:
+        row = _rows(positioned)["hold"]
+
+        # The with item is a bare name, which is the syntactic position the pass
+        # reads as a ``with`` use; a call there would already have an edge.
+        assert row["actionable"] is False
+        assert row["verification"] == VERIFICATION["reference"]
+
+    def test_a_name_used_only_as_a_decorator_is_consumed(
+        self, positioned: dict
+    ) -> None:
+        row = _rows(positioned)["traced"]
+
+        assert row["actionable"] is False
+        assert row["verification"] == VERIFICATION["reference"]
+
+    def test_the_control_in_the_same_file_stays_a_finding(self, positioned: dict) -> None:
+        # If the class cleared everything in the file, the two rows above would
+        # hide it. Nothing names orphan.
+        assert _rows(positioned)["orphan"]["actionable"] is True
 
 
 class TestParameterBindingNeedsBodyConsumption:
