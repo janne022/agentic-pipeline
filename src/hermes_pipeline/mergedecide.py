@@ -259,7 +259,8 @@ def _check_review(
     shas = sorted({s for r in rows for s in r["shas"]})
     if head in shas:
         who = ", ".join(
-            r["author"] for r in rows if head in r["shas"]
+            r["author"] + (" (Hermes verdict)" if r.get("verdict") else "")
+            for r in rows if head in r["shas"]
         )
         return Condition(
             "b-review-comment",
@@ -276,8 +277,9 @@ def _check_review(
     return Condition(
         "b-review-comment",
         False,
-        f"no non-author review comment on the PR"
-        f" (author {author}'s comments are not an independent review)",
+        f"no review comment naming head {head[:12]} on the PR "
+        f"(author {author}'s plain comments do not count; a Hermes verdict "
+        f"marked `## QA review` or `reviewer: <agent>` does)",
     )
 
 

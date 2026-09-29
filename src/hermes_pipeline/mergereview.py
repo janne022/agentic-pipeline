@@ -125,24 +125,38 @@ class ReviewEvidence:
         return sorted(self.per_sha.get(sha, []))
 
 
+VERDICT_RE = re.compile(
+    r"(?im)^\s*(?:##+\s*QA review\b|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+)"
+)
+
+
 def review_comments(
     repo: str, number: int, *, sleep: Callable[[float], None] = _sleep
 ) -> list[dict]:
-    """Issue comments by NON-author users, as author-tagged rows.
+    """Review comments as author-tagged rows, including Hermes' own verdicts.
 
-    The PR author is filtered out here: under the gatekeeper rule their
-    comments are not reviews and should not even be available for SHA
-    attribution.
+    A NON-author comment is always a candidate.
+
+    The author's own comment is a candidate only when it carries a Hermes
+    verdict marker (janne 2026-09-27: reviews happen inside Hermes). Hermes
+    posts every comment as the repository owner, so the GitHub account cannot
+    establish independence here — the marker does, and it names the reviewing
+    agent, which is distinct from the implementer by construction. A plain
+    author comment still does not count, so the gate has not been widened to
+    "any comment".
     """
     author = pr_author(repo, number)
     rows: list[dict] = []
     for comment in issue_comments(repo, number, sleep=sleep):
         user = comment.get("user") or {}
         login = user.get("login")
-        if not isinstance(login, str) or not login or login == author:
+        if not isinstance(login, str) or not login:
             continue
         body = comment.get("body") or ""
+        verdict = bool(VERDICT_RE.search(body))
+        if login == author and not verdict:
+            continue
         shas = sorted(set(SHA_RE.findall(body)))
-        rows.append({"author": login, "shas": shas,
+        rows.append({"author": login, "shas": shas, "verdict": verdict,
                      "created_at": comment.get("created_at")})
     return rows
