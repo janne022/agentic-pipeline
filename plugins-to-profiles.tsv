@@ -39,7 +39,10 @@
 # SKILL in either file and fails (`no declared install destination for:
 # plugins/<plugin>`), because there is no skills/<plugin>/SKILL.md to deliver.
 # The one row set and the one depth rule are the point; the file they live in is
-# not.
+# not. Once its rows have moved out, this file may even be deleted: a missing
+# manifest is read as an empty one by both the script and its tests, and the
+# loud `no declared install destination` failure still fires if the remaining
+# file declares nothing.
 #
 # A plugin directory in plugins/ with no row here is an error, not a skip:
 # scripts/sync-skills.sh refuses to run, exactly as it does for an undeclared
