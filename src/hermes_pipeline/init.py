@@ -32,6 +32,7 @@ VENDORED_MODULES = (
     "prchecklist.py",
     "supplychain.py",
     "decisions.py",
+    "docclaims.py",
     "runner.py",
 )
 

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import dbguard, decisions, g0, prchecklist, secrets, supplychain
+from . import dbguard, decisions, docclaims, g0, prchecklist, secrets, supplychain
 from .manifest import ManifestError, load_validate, plan_gates, resolve_defaults
 
 GENERIC_ORDER = (
@@ -164,6 +164,16 @@ def _run_gate(
 ) -> dict[str, Any]:
     name, kind = gate["name"], gate["kind"]
     base_env = parent_env if parent_env is not None else dict(os.environ)
+
+    if name == "doc-claims":
+        # Declared, toolkit-implemented and diff-independent: it reads the
+        # manifest's file set, not the change under review, so a doc that has
+        # drifted from the code is caught on the run that touches nothing else.
+        res = docclaims.run(repo_root, gate.get("spec"))
+        violations = [v.format() for v in res.violations]
+        return _gate_entry(
+            name, kind, "FAIL" if violations else "PASS", violations, [], res.notes
+        )
 
     if kind == "generic":
         if name == "g0-laziness":

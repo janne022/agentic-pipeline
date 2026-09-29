@@ -114,7 +114,11 @@ def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
         if yaml_pin:
             lines.append("      - name: Install pyyaml (pinned)")
             lines.append("        run: python -m pip install " + yaml_pin)
-        if gate["kind"] == "generic":
+        # doc-claims is declared (it needs the manifest's file set) but
+        # toolkit-implemented like a generic gate, so it runs through the
+        # vendored runner — the branch that emits `run: {gate['cmd']}` has no
+        # command to emit for it.
+        if gate["kind"] == "generic" or name == "doc-claims":
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
             lines.extend(_diff_source_step(default_branch))

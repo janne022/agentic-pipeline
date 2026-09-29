@@ -452,6 +452,10 @@ def _check(repo: Path, args) -> int:
     artifact = json.loads(
         (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
     )
+    # A manifest that cannot be validated records WHY in the artifact and no
+    # gate runs; print it too, or exit 2 reaches the caller with no reason.
+    for error in artifact.get("errors", []):
+        print(f"config error: {error}", file=sys.stderr)
     for gate in artifact["gates"]:
         # One implementation, shared with the vendored CI runner: see
         # `runner.format_gate_report`. Duplicating the format here is what let
