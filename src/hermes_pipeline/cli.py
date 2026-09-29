@@ -180,13 +180,7 @@ def _decisions_list(dec, repo: Path, args) -> int:
     import json
 
     records, _errors = dec.load_decisions(repo)
-    if args.status:
-        records = [r for r in records if r.status == args.status]
-    if args.scope:
-        records = [r for r in records
-                   if dec.scope_matches(r.scope, args.scope)
-                   or r.scope == "*" or args.scope.startswith(r.scope.rstrip("/") + "/")]
-    records = sorted(records, key=lambda r: r.key)
+    records = dec.filter_records(records, status=args.status, scope=args.scope)
 
     if args.json:
         print(json.dumps([r.to_json() for r in records], indent=2, sort_keys=True))
