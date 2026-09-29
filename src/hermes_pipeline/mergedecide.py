@@ -259,10 +259,13 @@ def _check_review(
     verdict (`REQUEST CHANGES`, or any non-zero blocking finding) that names
     the head makes the condition FALSE. Negative wins over a positive verdict
     on the same head, and the read is order-independent — fail closed.
+
+    `names_head` compares by prefix, so the conventional short citation
+    ("Head 7348959acd") names the head the same way the full hash does.
     """
     author = mergereview.pr_author(repo, number)
     rows = mergereview.review_comments(repo, number, sleep=sleep)
-    citing = [r for r in rows if head in r["shas"]]
+    citing = [r for r in rows if mergereview.names_head(r["shas"], head)]
     blocking = [r for r in citing if r.get("sign") == "negative"]
     if blocking:
         who = ", ".join(r["author"] for r in blocking)

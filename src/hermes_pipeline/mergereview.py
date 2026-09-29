@@ -12,8 +12,9 @@ What satisfies D-M1b (bound to the gatekeeper skill, not to prose markers):
   comment for this purpose; the card says "posted as a PR comment").
 - Its author is not the PR's author. Gatekeeper Pitfalls: "A PR comment
   written by the author is evidence, not an independent review."
-- The comment names a 40-hex SHA. Which SHA it names decides staleness:
-  `head_sha` in the reviewed set -> the review covers that head.
+- The comment names a hex SHA of at least 7 characters (git's own minimum
+  abbreviation). Which SHA it names decides staleness: a citation that is a
+  prefix of `head_sha` covers that head (`names_head`).
 
 Author identity comes from `gh api .../issues/<n>/comments` (`user.login`)
 against `gh pr view --json author`. `gh` is the only transport this
@@ -29,10 +30,26 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
 
-# 40-hex anywhere in the comment body. A comment inside a code fence, table
+# 7-40 hex anywhere in the comment body. A comment inside a code fence, table
 # cell, or bullet list all count: the contract is that the SHA appears, not
 # where it appears.
-SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
+#
+# The floor is 7 because that is git's own minimum abbreviation (`core.abbrev`
+# never goes below 7). Requiring the full 40 read the conventional short
+# citation — what every reviewer actually writes, `Head 7348959acd` — as no
+# citation at all, so approved PRs read as unreviewed (t_23fd4143).
+SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def names_head(shas: list[str], head: str) -> bool:
+    """True when any cited SHA names `head`.
+
+    Citations are conventionally short, so the comparison is prefix-based in
+    one direction only: a citation may be any prefix of the head, the head is
+    never truncated to meet a citation. 7 hex characters is the ambiguity
+    floor SHA_RE enforces — below it a hex run is prose, not a citation.
+    """
+    return any(head.startswith(s) for s in shas)
 
 
 class ReviewGhError(Exception):

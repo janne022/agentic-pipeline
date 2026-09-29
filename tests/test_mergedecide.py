@@ -366,6 +366,56 @@ class TestBlockingVerdictRule:
         ])
         assert cond.met is False
         assert "author" in cond.evidence
+class TestShortShaCitationRule:
+    """The gate reads the SHA a reviewer actually writes (t_23fd4143).
+
+    Every agent and human writes the conventional short SHA. Measured on the
+    live repo: PR #49's APPROVE cites `Head 7348959acd` and PR #51's verdict
+    cites `661cb37a88`; both read as "no review comment naming head" because
+    the extractor demanded 40 characters.
+    """
+
+    def _b(self, verdict):
+        return [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+
+    def test_twelve_char_citation_is_met(self, monkeypatch):
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"},
+             "body": f"## QA review — round 2\nHead {HEAD[:12]}"}])
+        cond = self._b(decide(REPO, 49, sleep=lambda s: None))
+        assert cond.met is True
+        assert "qa-judge" in cond.evidence
+        assert HEAD[:12] in cond.evidence
+
+    def test_seven_char_citation_is_met(self, monkeypatch):
+        # git's own minimum abbreviation.
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD[:7]}"}])
+        assert self._b(decide(REPO, 49, sleep=lambda s: None)).met is True
+
+    def test_full_sha_citation_is_still_met(self, monkeypatch):
+        # PR #53's verdict cites the full hash; do not regress it.
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}])
+        assert self._b(decide(REPO, 53, sleep=lambda s: None)).met is True
+
+    def test_wrong_short_sha_is_stale_not_met(self, monkeypatch):
+        # A citation of another commit is a stale review, not an approval —
+        # and the evidence names the commit it actually cites.
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {OTHER[:12]}"}])
+        cond = self._b(decide(REPO, 49, sleep=lambda s: None))
+        assert cond.met is False
+        assert "stale" in cond.evidence.lower()
+        assert OTHER[:12] in cond.evidence
+
+    def test_a_six_char_prefix_does_not_name_the_head(self, monkeypatch):
+        # Below git's minimum abbreviation the token is prose, not a citation.
+        _seams(monkeypatch, review=[
+            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD[:6]}"}])
+        cond = self._b(decide(REPO, 49, sleep=lambda s: None))
+        assert cond.met is False
 
 
 class TestBlindCredentialRule:

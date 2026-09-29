@@ -23,6 +23,7 @@ from hermes_pipeline.mergereview import (
     ReviewEvidence,
     ReviewGhError,
     issue_comments,
+    names_head,
     pr_author,
     review_comments,
     verdict_sign,
@@ -236,7 +237,50 @@ class TestReviewComments:
         assert [r["verdict"] for r in got] == [False]
         assert [r["author"] for r in got] == [OTHER_A]
 
+    def test_short_sha_citation_is_extracted(self, pr_view_ok, monkeypatch):
+        """The conventional short SHA is a citation (t_23fd4143).
+
+        PR #49's approval cites `Head 7348959acd`; a full-width-only regex
+        read that as no citation at all, so an APPROVED PR read as
+        unreviewed. Reviewers write the short SHA; the extractor follows.
+        """
+        self._rows = [
+            comment_row(OTHER_A, f"## QA review\nHead {PROJECT_HEAD[:12]}"),
+        ]
+        got = review_comments(REPO, 15)
+        assert got[0]["shas"] == [PROJECT_HEAD[:12]]
+
+    def test_full_sha_citation_is_still_extracted(self, pr_view_ok, monkeypatch):
+        """PR #53's verdict cites the full hash; do not regress it."""
+        self._rows = [comment_row(OTHER_A, f"reviewed {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert got[0]["shas"] == [PROJECT_HEAD]
+
+    def test_under_seven_hex_is_not_a_citation(self, pr_view_ok, monkeypatch):
+        """7 is git's own minimum abbreviation; below it a hex run is prose."""
+        self._rows = [
+            comment_row(OTHER_A, f"head {PROJECT_HEAD[:6]} names nothing"),
+        ]
+        got = review_comments(REPO, 15)
+        assert got[0]["shas"] == []
+
     _rows: list = []
+
+
+class TestNamesHead:
+    """Prefix matching, in one place, so every caller agrees."""
+
+    def test_a_prefix_citation_names_the_head(self):
+        assert names_head([PROJECT_HEAD[:12]], PROJECT_HEAD) is True
+
+    def test_the_full_sha_names_the_head(self):
+        assert names_head([PROJECT_HEAD], PROJECT_HEAD) is True
+
+    def test_an_unknown_short_sha_does_not(self):
+        assert names_head([OTHER_SHA[:12]], PROJECT_HEAD) is False
+
+    def test_no_citations_does_not(self):
+        assert names_head([], PROJECT_HEAD) is False
 
 
 class TestReviewEvidenceDataclass:
