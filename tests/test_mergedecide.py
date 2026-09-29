@@ -27,6 +27,15 @@ REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 OTHER = "fe59d23" + "0" * 33
 
+# The verdict comments actually posted on this repo, verbatim (t_7bbedf51).
+VERDICT_FIXTURES = json.loads(
+    (Path(__file__).parent / "fixtures" / "verdict_comments.json").read_text()
+)
+APPROVALS = sorted(n for n, c in VERDICT_FIXTURES.items()
+                   if c["expect"] == "positive")
+REJECTIONS = sorted(n for n, c in VERDICT_FIXTURES.items()
+                    if c["expect"] == "negative")
+
 
 class _Res:
     def __init__(self, returncode=0, stdout="", stderr=""):
@@ -259,11 +268,34 @@ class TestBlockingVerdictRule:
     approval. These bodies are the real ones posted on this repo (PRs #40, #41).
     """
 
-    def _b_condition(self, monkeypatch, review):
-        _seams(monkeypatch, review=review)
+    def _b_condition(self, monkeypatch, review, head=HEAD):
+        _seams(monkeypatch, review=review, head=head)
         verdict = decide(REPO, 16, sleep=lambda s: None)
         return [c for c in verdict.conditions
                 if c.name == "b-review-comment"][0]
+
+    @pytest.mark.parametrize("name", APPROVALS)
+    def test_the_posted_approvals_satisfy_the_gate(self, monkeypatch, name):
+        # Verbatim bodies. A cleaned-up fixture hid this defect: PR #53's
+        # APPROVE quotes the requirement, PRs #44/#26 round 2 cite the
+        # "Round-1 blocking" label of the round they close, and each read
+        # negative under a whole-body match (qa-judge B1).
+        case = VERDICT_FIXTURES[name]
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"}, "body": case["body"]}],
+            head=case["head"])
+        assert cond.met is True, cond.evidence
+        assert "janne022" in cond.evidence and case["head"][:12] in cond.evidence
+
+    @pytest.mark.parametrize("name", REJECTIONS)
+    def test_the_posted_rejections_do_not(self, monkeypatch, name):
+        case = VERDICT_FIXTURES[name]
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"}, "body": case["body"]}],
+            head=case["head"])
+        assert cond.met is False
+        assert "REQUEST CHANGES" in cond.evidence
+        assert case["head"][:12] in cond.evidence
 
     def test_request_changes_verdict_does_not_satisfy_the_gate(self, monkeypatch):
         cond = self._b_condition(monkeypatch, [

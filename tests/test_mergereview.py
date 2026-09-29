@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +28,10 @@ from hermes_pipeline.mergereview import (
 )
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+
+VERDICT_FIXTURES = json.loads(
+    (Path(__file__).parent / "fixtures" / "verdict_comments.json").read_text()
+)
 
 AUTHOR = "janne022"
 OTHER_A = "reviewer-one"
@@ -244,6 +249,54 @@ class TestVerdictSign:
 
     def test_unmarked_body_has_no_sign(self):
         assert verdict_sign("Reviewed SHA deadbeef") is None
+
+    def test_quoted_material_is_not_the_verdict(self):
+        # PR #53's APPROVE quotes the grep that describes this very bug: the
+        # quote is what the review is ABOUT, not what it declares.
+        assert verdict_sign(
+            "**Verdict: APPROVE — 0 blocking, 1 advisory.**\n\n"
+            "`grep -rn 'REQUEST_CHANGES|APPROVE' src/` is empty and a "
+            "`REQUEST CHANGES` verdict naming the head satisfies the gate."
+        ) == "positive"
+
+    def test_a_fenced_quote_is_not_the_verdict(self):
+        assert verdict_sign(
+            "**Verdict: APPROVE.**\n\n```\n2 blocking, 3 advisory\n```"
+        ) == "positive"
+
+    def test_a_round_label_is_not_a_blocking_count(self):
+        # PR #44 round 2 closes round 1's blocking finding; the `-` before the
+        # round number is a word boundary, so a bare `\b` read it as a count.
+        assert verdict_sign(
+            "## QA review round 2 — APPROVE (0 blocking, 2 advisory)\n\n"
+            "### Round-1 blocking: fixed at the root, verified by execution"
+        ) == "positive"
+
+    def test_count_after_the_word_is_negative(self):
+        # The card names "blocking findings" as a negative verdict; the count
+        # may follow the noun.
+        assert verdict_sign("### Blocking: 2 findings") == "negative"
+
+
+class TestRealVerdictBodies:
+    """The verdict comments actually posted on janne022/hermes-pipeline.
+
+    Verbatim: a cleaned-up fixture is exactly how the first cut of this sign
+    read passed its own test — the prose that broke it (a quoted requirement,
+    a "Round-1 blocking" label) was the part the fixture left out.
+    """
+
+    @pytest.mark.parametrize("name", sorted(VERDICT_FIXTURES))
+    def test_sign_matches_the_posted_verdict(self, name):
+        case = VERDICT_FIXTURES[name]
+        assert verdict_sign(case["body"]) == case["expect"], (
+            f"{name}: PR #{case['pr']} head {case['head'][:12]}"
+        )
+
+    @pytest.mark.parametrize("name", sorted(VERDICT_FIXTURES))
+    def test_the_body_still_cites_its_head(self, name):
+        case = VERDICT_FIXTURES[name]
+        assert case["head"] in case["body"]
 
 
 class TestReviewCommentsSign:
