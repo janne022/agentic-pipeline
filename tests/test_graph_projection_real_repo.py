@@ -380,12 +380,6 @@ class TestRealRepositoryFalsePositiveRate:
         candidates = self._candidates(self._without_consumer_evidence(monkeypatch))
         count, false, rate = self._measure(real, candidates)
 
-        assert not false, (
-            f"{len(false)} of {count} pre-suppression candidates are known "
-            f"false positives and are still actionable: "
-            f"{[r['name'] for r in false]} (rate {rate:.1%}, ceiling "
-            f"{self.CEILING:.0%})"
-        )
         self._assert_none_served(count, false, rate)
 
     def test_the_denominator_is_the_candidate_set_not_the_served_output(
