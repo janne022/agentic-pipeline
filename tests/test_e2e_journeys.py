@@ -60,6 +60,7 @@ class TestJourneysPrecheck:
         assert any("journeys pre-check" in n for n in gate["notes"])
 
     def test_no_journeys_dir_skips_precheck(self, tmp_path):
+        """D-B3: an absent journeys dir is a SKIP that says so — never a silent pass."""
         repo = tmp_path / "r"
         repo.mkdir()
         (repo / ".hermes").mkdir()
@@ -69,4 +70,6 @@ class TestJourneysPrecheck:
         data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
         gate = data["gates"][0]
         assert gate["status"] == "PASS"
-        assert not any("journeys pre-check" in n for n in gate["notes"])
+        assert any(
+            "journeys pre-check skipped" in n for n in gate["notes"]
+        ), gate["notes"]
