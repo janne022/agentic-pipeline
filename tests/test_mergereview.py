@@ -179,6 +179,27 @@ class TestReviewComments:
         assert no_sha and ok
         assert PROJECT_HEAD in ok[0]["shas"]
 
+    def test_author_verdict_counts_as_a_hermes_review(self, pr_view_ok, monkeypatch):
+        """The marker, not the account, establishes the review.
+
+        janne 2026-09-27: reviews happen inside Hermes, and Hermes posts every
+        comment as the repository owner, so the author filter alone would make
+        every PR unmergeable. A marked verdict is admitted; an unmarked author
+        comment still is not.
+        """
+        self._rows = [
+            comment_row(AUTHOR, f"## QA review — round 1\nhead {PROJECT_HEAD}"),
+            comment_row(AUTHOR, f"Reviewed SHA {PROJECT_HEAD}"),
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
+        assert PROJECT_HEAD in got[0]["shas"]
+
+    def test_reviewer_line_is_also_a_marker(self, pr_view_ok, monkeypatch):
+        self._rows = [comment_row(AUTHOR, f"reviewer: qa-judge\nhead {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
+
     _rows: list = []
 
 
