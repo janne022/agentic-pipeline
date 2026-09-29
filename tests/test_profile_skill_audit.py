@@ -1288,6 +1288,59 @@ def test_why_the_lists_differ_states_the_sets_it_actually_has() -> None:
 DRIFT_SECTION = "What `sync-skills.sh --check` reports, and whose drift it is"
 
 
+def test_drift_section_scopes_every_which_copy_is_older_claim_to_a_ref() -> None:
+    """Round-14 BLOCKING: the rebase inverted the drift sides.
+
+    The rebase onto main tip `34497e0` cleared the 9 branch-staleness DRIFT
+    lines and moved the 3 `gatekeeper` ones onto the merging head, so the
+    record's "running the install from **this branch** would overwrite three
+    *newer* live skills with this branch's older copies" reasoning no longer
+    holds at the head that actually merges. Measured, at three refs:
+
+        b39007c (pre-rebase head)         9 DRIFT, 0 gatekeeper
+        b940b54 (branch as first opened)  9 DRIFT, 0 gatekeeper
+        ea7d81b (THE HEAD THAT MERGES)     3 DRIFT, all 3 gatekeeper
+
+    At `ea7d81b` the branch and `main` carry the same `skills/` tree
+    (`git diff 34497e0 ea7d81b -- skills/` is empty), so this branch is not
+    the older copy at all: the live install lags `main` and the install run
+    from the merging head would REPAIR it. That is the opposite of the harm
+    the sentence describes.
+
+    What is asserted is the durable invariant, deliberately not "which ref is
+    clean" -- that moves with `main`, and the card requires re-measurement at
+    whatever head merges. It is narrower and mechanical: a sentence asserting
+    *which copy is older* must name the ref it was measured at. A table row
+    is scoped by its own first cell; prose that says "this branch" without a
+    ref is a claim about a ref that moves, which is how this section came to
+    be false at `ea7d81b` and true at `b39007c`.
+    """
+    section = doc_section(DOC.read_text(encoding="utf-8"), DRIFT_SECTION)
+    prose = "\n".join(
+        line for line in section.splitlines() if not line.lstrip().startswith("|")
+    )
+    flat = " ".join(prose.split())
+
+    # A ref is a short hex, or a named ref (`b940b54`, `origin/main`, `main`).
+    ref = r"`(?:[0-9a-f]{7,40}|origin/main|main|HEAD)`"
+
+    checked = 0
+    for claim in re.finditer(r"older cop(?:y|ies)", flat):
+        sentence = flat[flat.rfind(". ", 0, claim.start()) + 2 : claim.end()]
+        checked += 1
+        assert re.search(ref, sentence), (
+            "a claim about which copy is older is not scoped to a ref: "
+            f"{sentence[-200:]!r}. 'This branch' is a moving ref -- true at "
+            "`b39007c`, false at the head that merges, where the branch and "
+            "`main` share one `skills/` tree. Name the ref it was measured at, "
+            "or state it for the ref that merges."
+        )
+    assert checked, (
+        "the drift section must still contain an 'older copy' claim this guard "
+        "holds; none was found, so the guard is not reading anything"
+    )
+
+
 def test_drift_section_never_claims_ok_at_a_ref_its_table_calls_drift() -> None:
     """Round-12 BLOCKING: the record contradicted its own table.
 
