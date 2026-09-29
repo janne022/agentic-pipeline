@@ -1,0 +1,9 @@
+{
+  "pr": 27,
+  "base": "main",
+  "recorded_at": "2026-09-29",
+  "observed": {
+    "ok": false,
+    "reason": "test merge conflicts: Auto-merging README.md\nAuto-merging plugins/pipeline-guard/__init__.py\nCONFLICT (content): Merge conflict in plugins/pipeline-guard/__init__.py\nAuto-merging scripts/sync-skills.sh\nAutomatic merge failed; fix conflicts and then commit the result.\nRecorded preimage for 'plugins/pipeline-guard/__init__.py'\n"
+  }
+}
