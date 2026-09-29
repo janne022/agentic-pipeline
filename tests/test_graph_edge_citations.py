@@ -25,6 +25,17 @@ REPO = Path(__file__).resolve().parents[1]
 SIDES = ("src", "dst")
 
 
+def _unresolved(info: dict) -> int:
+    """Every citation the payload cannot resolve, across both reasons.
+
+    The count was one key, ``dangling_citations``, which meant "the cap could
+    not fit them" on a whole payload and "the views cite rows beyond the scope"
+    on a scoped one. It is now two keys with one meaning each; these tests ask
+    the question the single key used to answer, so they sum them.
+    """
+    return info["cap_cut_citations"] + info["cited_outside_scope"]
+
+
 @pytest.fixture(scope="module")
 def real() -> dict:
     return project_graph(REPO, build=True)
@@ -118,7 +129,7 @@ class TestDanglingCitationsCoversTheEdgeArray:
     def test_dangling_citations_counts_the_edge_array_too(self, real: dict) -> None:
         _require_flags(real)
         ids = {node["id"] for node in real["nodes"]}
-        reported = real["truncation"]["nodes"]["dangling_citations"]
+        reported = _unresolved(real["truncation"]["nodes"])
         from_edges = sum(
             1
             for edge in real["edges"]
@@ -135,8 +146,8 @@ class TestDanglingCitationsCoversTheEdgeArray:
     def test_the_shipped_cap_resolves_every_citation_the_payload_makes(
         self, real: dict
     ) -> None:
-        assert real["truncation"]["nodes"]["dangling_citations"] == 0, (
-            f"{real['truncation']['nodes']['dangling_citations']} of the "
+        assert _unresolved(real["truncation"]["nodes"]) == 0, (
+            f"{_unresolved(real['truncation']['nodes'])} of the "
             "payload's own citations do not resolve against the node array it "
             "ships"
         )
@@ -152,7 +163,7 @@ class TestDanglingCitationsCoversTheEdgeArray:
             graph_view.NODE_CAPS.clear()
             graph_view.NODE_CAPS.update(original)
 
-        assert view["truncation"]["nodes"]["dangling_citations"] > 0, (
+        assert _unresolved(view["truncation"]["nodes"]) > 0, (
             "a 3-node array cannot resolve this repository's citations, "
             "including the ones the edge array makes"
         )

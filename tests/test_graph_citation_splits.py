@@ -1,0 +1,290 @@
+"""One key cannot carry two meanings, and the reading cannot be static prose.
+
+Round 12's B10. ``truncation.nodes.dangling_citations`` was reported as 0 on a
+whole payload ("the cap could not fit them") and as 22 on a file-scoped payload
+beside ``showing 73 of 73`` ("the views cite rows beyond the scope"), with
+nothing in either artifact distinguishing a budget cut from a boundary crossing.
+A comment at ``graph_view.py:502`` compounded it by naming a key -
+``cited_outside_scope`` - that ships nowhere.
+
+So the count is split into the two facts it was conflating, each under its own
+name, and the reading beside them says which is which. A reader who finds a
+citation with no node row can then tell whether the cap dropped it or the scope
+did, without guessing.
+
+The second test is round 12's advisory 2: ``contract_summary.reading`` asserted
+"Every matched edge on this repository is resolved by name match alone" as
+static prose. True today, falsifiable silently by a future semantic tier, and
+in a payload whose every other count is derived.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline.graph_view import project_graph
+
+REPO = Path(__file__).resolve().parents[1]
+A_FILE = "src/hermes_pipeline/graph_view.py"
+
+#: The two keys B10 conflated. Named once, so a rename is one edit.
+CAP_CUT = "cap_cut_citations"  # g0:allow:secrets t_7a617981 — a field name
+OUTSIDE = "cited_outside_scope"  # g0:allow:secrets t_7a617981 — a field name
+
+
+def _nodes_info(payload: dict) -> dict:
+    return payload["truncation"]["nodes"]
+
+
+def _cited(payload: dict) -> set[str]:
+    """Recompute the payload's own citation set from its own views."""
+    cited: set[str] = set()
+
+    def walk(rows) -> None:
+        for row in rows:
+            if row.get("kind") in {"file", "symbol"} and row.get("id"):
+                cited.add(str(row["id"]))
+            walk(row.get("children") or [])
+
+    walk(payload["system_tree"].get("children", []))
+    for entry in payload["service_interior"]["entry_points"]:
+        if entry.get("id"):
+            cited.add(str(entry["id"]))
+        for caller in entry.get("called_by") or []:
+            if caller.get("src"):
+                cited.add(str(caller["src"]))
+        for call in entry.get("calls") or []:
+            cited.update(str(x) for x in call.get("candidates") or [])
+    for row in payload["contracts"]:
+        cited.update(str(x) for x in row.get("publishers") or [])
+        cited.update(str(x) for x in row.get("consumers") or [])
+    for edge in payload["edges"]:
+        for side in ("src", "dst"):
+            if edge[f"{side}_is_node"]:
+                cited.add(str(edge[side]))
+    return cited
+
+
+class TestTheTwoCitationLossesAreNotOneNumber:
+    """Both losses are real; naming them one way is what made them unreadable."""
+
+    def test_the_scoped_loss_ships_under_its_own_name(self) -> None:
+        scoped = project_graph(REPO, build=False, file=A_FILE)
+        info = _nodes_info(scoped)
+        assert OUTSIDE in info, (
+            f"truncation.nodes has no {OUTSIDE!r}: a scoped payload's "
+            "citations that leave the scope are a boundary crossing, and a "
+            "reader who cannot name them is left reading the number as a "
+            "broken reference"
+        )
+        assert info[OUTSIDE] > 0, (
+            f"{OUTSIDE} is {info[OUTSIDE]} on a file scope, but this "
+            "repository's graph_view.py contracts name publishers and "
+            "consumers in other files, so a count of 0 means the projection "
+            "stopped counting them"
+        )
+
+    def test_the_cap_loss_ships_under_its_own_name(self) -> None:
+        from hermes_pipeline import graph_view
+
+        original = dict(graph_view.NODE_CAPS)
+        try:
+            graph_view.NODE_CAPS["nodes"] = 3
+            tiny = project_graph(REPO, build=False)
+        finally:
+            graph_view.NODE_CAPS.clear()
+            graph_view.NODE_CAPS.update(original)
+
+        info = _nodes_info(tiny)
+        assert info[CAP_CUT] > 0, (
+            f"a 3-node array cannot resolve this repository's citations; the "
+            f"payload reports it as {CAP_CUT} and the cap cut them"
+        )
+        assert info[OUTSIDE] == 0, (
+            f"an unscoped payload has no scope to cross: {OUTSIDE} is "
+            f"{info[OUTSIDE]}, which is the second meaning of one key again"
+        )
+
+    def test_the_two_counts_partition_what_the_payload_cannot_resolve(self) -> None:
+        """One key, one meaning: the two must not overlap or drop a citation.
+
+        A cap cut and a boundary crossing are disjoint facts about the same
+        unresolved id, so their sum is the number a reader would have computed
+        from the single key before. That is the property that lets the old key
+        go without losing anything.
+        """
+        for label, kwargs in (
+            ("whole", {}),
+            ("file", {"file": A_FILE}),
+            ("symbol", {"symbol": "project_graph"}),
+        ):
+            payload = project_graph(REPO, build=False, **kwargs)  # type: ignore[arg-type]
+            info = _nodes_info(payload)
+            shipped = {n["id"] for n in payload["nodes"]}
+            unresolved = _cited(payload) - shipped
+            assert info[CAP_CUT] + info[OUTSIDE] == len(unresolved), (
+                f"{label}: {info[CAP_CUT]} cap cut + {info[OUTSIDE]} outside "
+                f"the scope = {info[CAP_CUT] + info[OUTSIDE]}, but the "
+                f"payload's views name {len(unresolved)} ids it does not ship"
+            )
+
+    def test_a_node_the_cap_dropped_and_a_node_the_scope_excluded_never_overlap(
+        self,
+    ) -> None:
+        """The split is a partition, not two descriptions of one set.
+
+        Each id belongs to exactly one bucket: it was a node this payload was
+        built from and the cap could not fit it, or it was never in scope. A
+        reader cannot act on "92 dangling citations" but can act on "the cap
+        dropped 3, 89 of the rest are outside the scope you asked for".
+        """
+        whole = project_graph(REPO, build=False)
+        from hermes_pipeline import graph_view
+
+        original = dict(graph_view.NODE_CAPS)
+        try:
+            graph_view.NODE_CAPS["nodes"] = 3
+            tiny = project_graph(REPO, build=False)
+        finally:
+            graph_view.NODE_CAPS.clear()
+            graph_view.NODE_CAPS.update(original)
+
+        # Unscoped: every unresolved id was in the graph this payload is built
+        # from, so the whole loss is the cap's.
+        assert _nodes_info(tiny)[OUTSIDE] == 0
+        assert _nodes_info(tiny)[CAP_CUT] == len(_cited(tiny) - {n["id"] for n in tiny["nodes"]})
+        assert _nodes_info(whole)[CAP_CUT] == 0
+
+
+class TestTheReadingSaysWhichLossItIs:
+    def test_a_scoped_reading_names_the_boundary_crossing(self) -> None:
+        scoped = project_graph(REPO, build=False, file=A_FILE)
+        info = _nodes_info(scoped)
+        reading = info.get("reading", "")
+        assert "scope" in reading, (
+            f"a scoped payload reports {info[OUTSIDE]} citations beyond the "
+            f"scope and its reading does not say so: {reading!r}"
+        )
+
+    def test_the_reading_names_the_key_the_count_ships_under(self) -> None:
+        scoped = project_graph(REPO, build=False, file=A_FILE)
+        reading = _nodes_info(scoped).get("reading", "")
+        assert OUTSIDE in reading, (
+            f"the reading must point a reader at {OUTSIDE!r}, not leave them "
+            f"to infer it: {reading!r}"
+        )
+
+
+class TestTheSummaryDoesNotAssertWhatTheDataCouldContradict:
+    """Round 12 advisory 2: a claim that only holds today, stated as prose.
+
+    ``contract_summary.reading`` asserted "Every matched edge on this
+    repository is resolved by name match alone". True today (185 of 185
+    shipped matched edges are ``syntactic`` / unverified), falsifiable silently
+    by a future semantic tier, and stated as a constant in a payload whose
+    every other number is derived from rows.
+
+    The fix publishes the split the sentence talks about and builds the
+    sentence from it, so the two cannot drift apart.
+    """
+
+    def test_the_summary_publishes_the_split_its_claim_is_about(self) -> None:
+        payload = project_graph(REPO, build=False)
+        summary = payload["contract_summary"]
+
+        rows = [r for r in payload["contracts"] if r["matched"]]
+        assert rows, "the fixture must ship a matched contract to claim about"
+        verified = sum(1 for r in rows if r["edge"] and r["edge"]["verified"])
+
+        assert summary["matched_edges_total"] == len(rows), (
+            f"the summary's matched-edge claim covers "
+            f"{summary['matched_edges_total']} edges but the payload ships "
+            f"{len(rows)} matched rows, so the field counts something other "
+            "than what its name says"
+        )
+        assert summary["matched_edges_verified"] == verified, (
+            f"the summary reports {summary['matched_edges_verified']} verified "
+            f"matched edges; the matched rows hold {verified}"
+        )
+        # Every matched row carries its connecting edge, so the population of
+        # edges the claim is about is exactly the population of matched rows.
+        # If an unmatched row's edge ever leaked into the count, or a matched
+        # row shipped without one, this is where it shows.
+        assert summary["matched_edges_total"] == summary["matched_shown"], (
+            f"the summary counts {summary['matched_edges_total']} matched edges "
+            f"for {summary['matched_shown']} matched rows - the two describe "
+            "the same rows, so a difference is a row counted under a name that "
+            "does not fit it"
+        )
+
+    def test_the_claim_follows_the_published_split(self) -> None:
+        payload = project_graph(REPO, build=False)
+        summary = payload["contract_summary"]
+        reading = summary["reading"]
+        verified = summary["matched_edges_verified"]
+
+        if verified == 0:
+            assert "name match alone" in reading, (
+                f"every one of {summary['matched_edges_total']} matched edges "
+                f"is unverified, so the summary must say so: {reading!r}"
+            )
+        else:
+            assert "name match alone" not in reading, (
+                f"{verified} of {summary['matched_edges_total']} matched edges "
+                "are now verified, so the blanket name-match claim is false"
+            )
+
+
+class TestTheCommentAndTheArtifactAgree:
+    """B1's defect class: a comment instructing a lookup nothing supports.
+
+    The B10 comment at ``graph_view.py:502`` told the reader the count ships as
+    ``cited_outside_scope`` while the payload emitted it as
+    ``dangling_citations``. The test holds the *shipped keys* to the two names
+    the code uses, rather than banning the old word outright: the old key is
+    named in the comments that record why it went, and rewriting that history
+    to satisfy a grep would lose the only account of the defect.
+    """
+
+    def test_the_payload_ships_exactly_the_two_named_keys(self) -> None:
+        from hermes_pipeline.graph_view import CITATION_KEYS
+
+        source = (REPO / "src" / "hermes_pipeline" / "graph_view.py").read_text(
+            encoding="utf-8"
+        )
+        payload = project_graph(REPO, build=False, file=A_FILE)
+        info = _nodes_info(payload)
+        shipped = {k for k in info if k.endswith("_citations") or k == OUTSIDE}
+
+        assert shipped == {CAP_CUT, OUTSIDE}, (
+            f"truncation.nodes ships citation counts {sorted(shipped)}; the "
+            f"source names {sorted(CITATION_KEYS)} in CITATION_KEYS"
+        )
+        for key in shipped:
+            assert f'"{key}"' in source, (
+                f"{key!r} ships in the payload but no source line names it, so "
+                "the artifact has a key the code does not document"
+            )
+
+    def test_the_declared_key_tuple_matches_what_ships(self) -> None:
+        from hermes_pipeline.graph_view import CITATION_KEYS
+
+        payload = project_graph(REPO, build=False, file=A_FILE)
+        info = _nodes_info(payload)
+        for key in CITATION_KEYS:
+            assert key in info, (
+                f"CITATION_KEYS declares {key!r} and the payload does not ship "
+                f"it: {sorted(info)}"
+            )
+
+
+@pytest.mark.parametrize("key", [CAP_CUT, OUTSIDE])
+def test_both_keys_are_integers_on_every_payload(key: str) -> None:
+    for kwargs in ({}, {"file": A_FILE}, {"symbol": "project_graph"}):
+        payload = project_graph(REPO, build=False, **kwargs)  # type: ignore[arg-type]
+        value = _nodes_info(payload)[key]
+        assert isinstance(value, int) and value >= 0, (
+            f"{key} must be a non-negative count on every payload, got {value!r}"
+        )
