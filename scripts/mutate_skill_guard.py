@@ -14,6 +14,7 @@ Exits 0 only if every mutation was actually caught.
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,21 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "pipeline-guard" / "__init__.py"
 TEST = ROOT / "tests" / "test_skill_write_guard.py"
 ORIGINAL = PLUGIN.read_text(encoding="utf-8")
+
+
+def write_guard(text: str) -> None:
+    """Write the guard source and drop its bytecode cache.
+
+    A timestamp pyc is validated on (integer source mtime, source size), and one
+    attack below swaps `plugins/<name>` for `something else` -- same byte length.
+    A restore landing in the same second as that mutation leaves python loading
+    MUTATED bytecode, and the run then reports the restored, unmutated rule as
+    broken. Measured, not theorised: the final check and the next baseline both
+    came back red with the correct source on disk. Dropping the cache makes
+    every run read the source that was just written.
+    """
+    PLUGIN.write_text(text, encoding="utf-8")
+    shutil.rmtree(PLUGIN.parent / "__pycache__", ignore_errors=True)
 
 
 def run_tests() -> tuple[int, str]:
@@ -36,14 +52,16 @@ def run_tests() -> tuple[int, str]:
 
 
 def restore() -> None:
-    PLUGIN.write_text(ORIGINAL, encoding="utf-8")
+    write_guard(ORIGINAL)
 
 
 def main() -> int:
     failures: list[str] = []
 
     # Baseline: the suite is green on the unmutated rule, or nothing below means
-    # anything.
+    # anything. restore() first, so a run interrupted mid-attack cannot leave
+    # poisoned bytecode that makes this baseline lie.
+    restore()
     code, out = run_tests()
     baseline = re.search(r"(\d+) passed", out)
     print(f"[baseline] exit={code} {baseline.group(0) if baseline else out[-200:]}")
@@ -67,7 +85,7 @@ def main() -> int:
     ]:
         assert old in ORIGINAL, f"mutation anchor missing: {label}"
         restore()
-        PLUGIN.write_text(ORIGINAL.replace(old, new, 1), encoding="utf-8")
+        write_guard(ORIGINAL.replace(old, new, 1))
         code, out = run_tests()
         n = re.search(r"(\d+) failed", out)
         print(f"[attack 1] {label}: exit={code} {n.group(0) if n else 'NO FAILURES'}")
@@ -102,7 +120,7 @@ def main() -> int:
     ]
     for old, new, label in mutations:
         restore()
-        PLUGIN.write_text(ORIGINAL.replace(old, new, 1), encoding="utf-8")
+        write_guard(ORIGINAL.replace(old, new, 1))
         code, out = run_tests()
         n = re.search(r"(\d+) failed", out)
         print(f"[attack 2] {label}: exit={code} {n.group(0) if n else 'NO FAILURES'}")
@@ -124,7 +142,7 @@ def main() -> int:
         ('r"cache/"', "carve-out softened to any path containing cache/"),
     ]:
         restore()
-        PLUGIN.write_text(ORIGINAL.replace(anchored, new, 1), encoding="utf-8")
+        write_guard(ORIGINAL.replace(anchored, new, 1))
         code, out = run_tests()
         n = re.search(r"(\d+) failed", out)
         print(f"[attack 2b] {label}: exit={code} {n.group(0) if n else 'NO FAILURES'}")
@@ -142,7 +160,7 @@ def main() -> int:
     ]:
         assert needle in ORIGINAL, f"refusal anchor missing: {needle}"
         restore()
-        PLUGIN.write_text(ORIGINAL.replace(needle, "something else", 1), encoding="utf-8")
+        write_guard(ORIGINAL.replace(needle, "something else", 1))
         code, out = run_tests()
         n = re.search(r"(\d+) failed", out)
         print(f"[attack 3] refusal without {label}: exit={code} {n.group(0) if n else 'NO FAILURES'}")

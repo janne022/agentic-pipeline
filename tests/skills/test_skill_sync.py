@@ -19,6 +19,7 @@ import filecmp
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,14 @@ SKILLS_DIR = ROOT / "skills"
 PLUGINS_DIR = ROOT / "plugins"
 MANIFEST = ROOT / ".hermes" / "skills-to-profiles.tsv"
 PLUGIN_MANIFEST = ROOT / "plugins-to-profiles.tsv"
+# Both manifests, in the order scripts/sync-skills.sh reads them. Which file a
+# row sits in is NOT what decides its tree -- the row's own `plugins/` prefix is
+# (see the script's `case "$row" in plugins/*)`). Every reader below goes
+# through the merged, prefix-split view, so a plugin row a human moves by hand
+# into .hermes/skills-to-profiles.tsv keeps working: reading only
+# plugins-to-profiles.tsv made that documented move turn seven tests red, which
+# is the header claiming a property the tests did not share.
+MANIFESTS = (MANIFEST, PLUGIN_MANIFEST)
 SCRIPT = ROOT / "scripts" / "sync-skills.sh"
 PROFILE_ROOT_ENV = "HERMES_PROFILE_ROOT"
 SKIP_REASON = (
@@ -100,6 +109,36 @@ def read_manifest(manifest: Path = MANIFEST) -> dict[str, tuple[str, tuple[str, 
         assert name not in entries, f"duplicate manifest row for {name!r}"
         entries[name] = (depth, profiles)
     return entries
+
+
+def read_all_rows() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Both manifests merged, the way scripts/sync-skills.sh reads them.
+
+    The tree a row delivers comes from the row's own `plugins/` prefix, not
+    from the file it lives in, so this is the only view a test may reason about
+    "what is declared". A row declared twice is a hard error: the second copy
+    would install over the first with the two readers disagreeing about which
+    one won.
+    """
+    entries: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for manifest in MANIFESTS:
+        for name, row in read_manifest(manifest).items():
+            assert name not in entries, (
+                f"{name!r} is declared in more than one manifest "
+                f"({MANIFESTS[0].name} / {MANIFESTS[1].name})"
+            )
+            entries[name] = row
+    return entries
+
+
+def skill_rows() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Declared skill destinations, from either manifest."""
+    return {n: r for n, r in read_all_rows().items() if not n.startswith("plugins/")}
+
+
+def plugin_rows() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Declared plugin destinations, from either manifest."""
+    return {n: r for n, r in read_all_rows().items() if n.startswith("plugins/")}
 
 
 def repo_skill_dirs(root: Path = SKILLS_DIR) -> list[str]:
@@ -182,7 +221,7 @@ def test_manifest_declares_every_repo_skill() -> None:
     exactly like a flat one -- and the message names the full relative path, so
     an operator with two directories of the same name knows which to declare.
     """
-    undeclared = undeclared_repo_skills(set(read_manifest()))
+    undeclared = undeclared_repo_skills(set(skill_rows()))
     assert not undeclared, (
         "skills present in the repo but absent from "
         f"{MANIFEST.name}: {undeclared}. Add a row declaring the install "
@@ -191,11 +230,11 @@ def test_manifest_declares_every_repo_skill() -> None:
 
 
 def test_manifest_declares_only_existing_repo_skills() -> None:
-    declared = set(read_manifest())
+    declared = set(skill_rows())
     existing = {Path(rel).name for rel in repo_skill_dirs()}
     nonexistent = sorted(declared - existing)
     assert not nonexistent, (
-        f"{MANIFEST.name} declares skills that are not in the repo: {nonexistent}"
+        f"the manifests declare skills that are not in the repo: {nonexistent}"
     )
 
 
@@ -240,7 +279,7 @@ def test_no_two_repo_skills_share_a_directory_name() -> None:
 
 
 def test_manifest_rows_are_well_formed() -> None:
-    for skill, (depth, profiles) in read_manifest().items():
+    for skill, (depth, profiles) in skill_rows().items():
         assert depth, f"{skill}: empty install depth"
         assert not depth.startswith("/"), f"{skill}: depth {depth!r} must be relative"
         assert ".." not in Path(depth).parts, f"{skill}: depth {depth!r} escapes"
@@ -289,7 +328,7 @@ def test_installed_copies_are_byte_identical_to_the_repo() -> None:
 
     mismatched: list[str] = []
     extra: list[str] = []
-    for skill, (depth, profiles) in sorted(read_manifest().items()):
+    for skill, (depth, profiles) in sorted(skill_rows().items()):
         expected = manifest_files(skill)
         for profile in profiles:
             dest = root / profile / "skills" / depth_path(depth) / skill
@@ -396,10 +435,10 @@ def test_sync_script_installs_every_declared_skill_and_is_idempotent(
     lines = [
         ln for ln in first.stdout.splitlines() if ln.startswith("install ")
     ]
-    declared = read_manifest()
-    plugin_rows = read_manifest(PLUGIN_MANIFEST)
+    declared = skill_rows()
+    declared_plugins = plugin_rows()
     expected = sum(len(p) for _, p in declared.values()) + sum(
-        len(p) for _, p in plugin_rows.values()
+        len(p) for _, p in declared_plugins.values()
     )
     assert len(lines) == expected, (
         "the script must print one install line per declared destination -- skill "
@@ -440,7 +479,7 @@ def test_sync_script_preserves_the_nested_category_layout(tmp_path: Path) -> Non
 
     root = make_profile_root(tmp_path)
     run_sync(root)
-    declared = read_manifest()
+    declared = skill_rows()
     nested = {s: d for s, (d, _) in declared.items() if d != ROOT_DEPTH_MARKER}
     assert nested, "manifest should record at least one nested (category) install"
     for skill, depth in nested.items():
@@ -666,8 +705,8 @@ def test_sync_script_repairs_a_mutated_installed_byte(tmp_path: Path) -> None:
 
     root = make_profile_root(tmp_path)
     run_sync(root)
-    skill = sorted(read_manifest())[0]
-    depth, profiles = read_manifest()[skill]
+    skill = sorted(skill_rows())[0]
+    depth, profiles = skill_rows()[skill]
     dest = root / profiles[0] / "skills" / depth_path(depth) / skill / "SKILL.md"
     dest.write_text(dest.read_text(encoding="utf-8") + "\nmutated\n", encoding="utf-8")
 
@@ -759,28 +798,28 @@ def test_sync_script_refuses_to_touch_a_profile_it_was_not_asked_for(
 
 def test_plugin_manifest_declares_every_repo_plugin() -> None:
     """A repo plugin with no declared destination must fail loudly."""
-    declared = set(read_manifest(PLUGIN_MANIFEST))
+    declared = set(plugin_rows())
     undeclared = sorted(
         row for row in (f"plugins/{n}" for n in repo_plugin_dirs()) if row not in declared
     )
     assert not undeclared, (
         "plugins present in the repo but absent from "
-        f"{PLUGIN_MANIFEST.name}: {undeclared}. Add a row declaring the install "
+        f"the manifests: {undeclared}. Add a row declaring the install "
         "depth and profiles, or the sync script will refuse to run."
     )
 
 
 def test_plugin_manifest_declares_only_existing_repo_plugins() -> None:
-    declared = set(read_manifest(PLUGIN_MANIFEST))
+    declared = set(plugin_rows())
     known = {f"plugins/{name}" for name in repo_plugin_dirs()}
     assert not sorted(declared - known), (
-        f"{PLUGIN_MANIFEST.name} declares plugins that are not in the repo: "
+        f"the manifests declare plugins that are not in the repo: "
         f"{sorted(declared - known)}"
     )
 
 
 def test_plugin_manifest_rows_are_well_formed() -> None:
-    for row, (depth, profiles) in read_manifest(PLUGIN_MANIFEST).items():
+    for row, (depth, profiles) in plugin_rows().items():
         assert row.startswith("plugins/"), f"{row}: a plugin row names its tree"
         assert depth, f"{row}: empty install depth"
         assert not depth.startswith("/"), f"{row}: depth {depth!r} must be relative"
@@ -813,7 +852,7 @@ def test_installed_plugin_copies_are_byte_identical_to_the_repo() -> None:
 
     mismatched: list[str] = []
     extra: list[str] = []
-    for row, (depth, profiles) in sorted(read_manifest(PLUGIN_MANIFEST).items()):
+    for row, (depth, profiles) in sorted(plugin_rows().items()):
         plugin = plugin_of(row)
         expected = plugin_files(plugin)
         for profile in profiles:
@@ -857,7 +896,7 @@ def test_sync_script_installs_every_declared_plugin_and_is_idempotent(
     assert first.returncode == 0, first.stderr
     lines = [ln for ln in first.stdout.splitlines() if ln.startswith("install ")]
 
-    declared = read_manifest(PLUGIN_MANIFEST)
+    declared = plugin_rows()
     assert declared, "the plugin manifest declares no plugin: nothing is covered"
     for row, (depth, profiles) in declared.items():
         plugin = plugin_of(row)
@@ -890,7 +929,7 @@ def test_sync_script_repairs_a_mutated_installed_plugin_byte(tmp_path: Path) -> 
 
     root = make_profile_root(tmp_path)
     run_sync(root)
-    declared = read_manifest(PLUGIN_MANIFEST)
+    declared = plugin_rows()
     row = sorted(declared)[0]
     depth, profiles = declared[row]
     dest = (
@@ -910,4 +949,68 @@ def test_sync_script_repairs_a_mutated_installed_plugin_byte(tmp_path: Path) -> 
     run_sync(root)
     assert _run_live_drift_check(root, PLUGIN_DRIFT_TEST_NAME) == "passed", (
         "re-running the sync script must repair the mutated plugin copy"
+    )
+
+
+def test_plugin_rows_are_found_wherever_a_human_moves_them(tmp_path: Path) -> None:
+    """The move the manifest header documents must keep the readers working.
+
+    plugins-to-profiles.tsv exists only because an unattended worker cannot
+    write .hermes/skills-to-profiles.tsv, and the header tells a human they may
+    move the rows there: the row's `plugins/` prefix, not the file, is what
+    makes it a plugin row. The script honoured that; the tests did not, because
+    every plugin test read plugins-to-profiles.tsv alone. So the documented
+    move left the script green and seven tests red. This runs the moved tree's
+    own manifest tests in a copy and requires them green -- the check that
+    keeps that header sentence true.
+    """
+    repo = tmp_path / "repo"
+    shutil.copytree(
+        ROOT,
+        repo,
+        ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"),
+    )
+
+    plugin_manifest = repo / "plugins-to-profiles.tsv"
+    lines = plugin_manifest.read_text(encoding="utf-8").splitlines()
+    rows = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+    assert rows, "the plugin manifest declares no row: this test proves nothing"
+
+    skills_manifest = repo / ".hermes" / "skills-to-profiles.tsv"
+    skills_manifest.write_text(
+        skills_manifest.read_text(encoding="utf-8").rstrip("\n")
+        + "\n"
+        + "\n".join(rows)
+        + "\n",
+        encoding="utf-8",
+    )
+    plugin_manifest.write_text(
+        "\n".join(ln for ln in lines if not ln.strip() or ln.startswith("#")) + "\n",
+        encoding="utf-8",
+    )
+
+    # sys.executable, not `uv run`: the parent already runs inside the project
+    # venv, and a copied tree would otherwise make uv resolve (and maybe fetch)
+    # a second environment just to run nine manifest tests.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-k",
+            "manifest or nested_category",
+            str(repo / "tests" / "skills" / "test_skill_sync.py"),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        "a plugin row moved into .hermes/skills-to-profiles.tsv -- the move the "
+        "manifest header documents as free -- must keep the manifest tests "
+        "green:\n" + result.stdout + result.stderr
     )
