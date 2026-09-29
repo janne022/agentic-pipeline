@@ -181,7 +181,8 @@ class TestScopeNarrows:
         chosen from the citations, so they are shipped first.
         """
         scoped = project_graph(REPO, build=False, file=A_FILE)
-        counted = scoped["truncation"]["nodes"]["dangling_citations"]
+        info = scoped["truncation"]["nodes"]
+        counted = info["cap_cut_citations"] + info["cited_outside_scope"]
         shipped = {node["id"] for node in scoped["nodes"]}
 
         cited = {
@@ -211,6 +212,32 @@ class TestScopeNarrows:
             "a file scope's contract rows name publishers and consumers outside "
             "it, so a count of 0 would mean nothing is cited - which this "
             "repository's graph_view.py scope does not do"
+        )
+        # Every one of them is a boundary crossing, not a budget cut. The
+        # property, not a measured node count (round 11 learned what pinning a
+        # count to this index costs): a payload that ships fewer rows than its
+        # cap allows cannot have lost a citation to the cap, so any loss here
+        # belongs to the scope. Asserting the bucket rather than the total is
+        # what stops the two meanings collapsing back into one number.
+        #
+        # The guard is asserted, not used as an `if`: a condition that silently
+        # skips the two checks below is how three earlier tests on this card
+        # passed while holding nothing.
+        assert info["shown"] < info["cap"], (
+            f"fixture guard: the file scope now ships {info['shown']} nodes "
+            f"against a {info['cap']}-row cap, so the cap may genuinely be a "
+            "cause here and this test's premise needs re-deriving"
+        )
+        assert info["cap_cut_citations"] == 0, (
+            f"the node array ships {info['shown']} of a {info['cap']}-row "
+            f"budget, so the cap is not what dropped citations; "
+            f"{info['cap_cut_citations']} are filed under it anyway"
+        )
+        assert info["cited_outside_scope"] == expected, (
+            f"{expected} citations are unresolved and "
+            f"{info['cited_outside_scope']} are filed as boundary crossings, "
+            "so some are reported as a cap cut the cap did not make "
+            f"({info['shown']} rows shipped, cap {info['cap']})"
         )
 
     def test_a_scoped_payload_holds_no_dangling_contract_reference(

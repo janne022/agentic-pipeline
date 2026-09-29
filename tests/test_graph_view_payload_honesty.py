@@ -282,8 +282,10 @@ class TestTheShippedNodeArrayResolvesEveryCitation:
         # change pushes the citation count past the node cap, this is the test
         # that says so, and the fix is the cap or the citation set - not a
         # looser assertion.
-        assert real["truncation"]["nodes"]["dangling_citations"] == 0, (
-            f"{real['truncation']['nodes']['dangling_citations']} of the "
+        info = real["truncation"]["nodes"]
+        unresolved = info["cap_cut_citations"] + info["cited_outside_scope"]
+        assert unresolved == 0, (
+            f"{unresolved} of the "
             "payload's own citations do not resolve against the node array it "
             "ships"
         )
@@ -318,7 +320,11 @@ class TestTheShippedNodeArrayResolvesEveryCitation:
             graph_view.NODE_CAPS.update(original)
 
         info = view["truncation"]["nodes"]
-        assert info["dangling_citations"] > 0, (
+        # The two counts the split publishes; their sum is what the single
+        # ``dangling_citations`` key used to carry. This payload is unscoped,
+        # so the loss belongs to the cap and nothing crosses a scope.
+        unresolved = info["cap_cut_citations"] + info["cited_outside_scope"]
+        assert unresolved > 0, (
             "a node cap smaller than the views' citations cannot resolve them, "
             "and the payload must say so rather than leave a reader guessing"
         )
@@ -346,7 +352,7 @@ class TestTheShippedNodeArrayResolvesEveryCitation:
             for side in ("src", "dst"):
                 if edge.get(f"{side}_is_node"):
                     cited.add(edge[side])
-        assert info["dangling_citations"] == len(cited - ids), (
+        assert unresolved == len(cited - ids), (
             "the reported count must be every citation the payload cannot "
             "resolve, across all views, not a subset"
         )
