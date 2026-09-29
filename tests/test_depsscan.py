@@ -730,6 +730,7 @@ class TestCheckUntouched:
             ("db-guard", "generic"),
             ("pr-checklist", "generic"),
             ("supply-chain", "generic"),
+            ("doc-claims", "declared"),
             ("decision-citation", "generic"),
             ("lint", "declared"),
             ("typecheck", "declared"),

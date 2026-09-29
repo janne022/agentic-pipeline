@@ -52,17 +52,24 @@ def register_text(*numbers: int) -> str:
 
 
 def manifest_text(*, registers=("docs/decisions.md",), markdown=("**/*.md",), id_pattern=None):
+    """`registers=None` omits the key entirely (the table check alone)."""
     lines = ["version: 1", "doc_claims:"]
-    lines.append("  citation_registers: [" + ", ".join(f'"{r}"' for r in registers) + "]")
+    if registers is not None:
+        lines.append("  citation_registers: [" + ", ".join(f'"{r}"' for r in registers) + "]")
     lines.append("  markdown: [" + ", ".join(f'"{m}"' for m in markdown) + "]")
     if id_pattern is not None:
         lines.append(f'  id_pattern: "{id_pattern}"')
     return "\n".join(lines) + "\n"
 
 
-def make_repo(tmp_path, *, registers=(1, 17), manifest=None, docs=None, write_manifest=True):
+def make_repo(tmp_path, *, registers=(1, 17), manifest=None, docs=None,
+              write_manifest=True, id_pattern=None):
     if write_manifest:
-        write(tmp_path, ".hermes/pipeline.yaml", manifest or manifest_text())
+        write(
+            tmp_path,
+            ".hermes/pipeline.yaml",
+            manifest or manifest_text(id_pattern=id_pattern),
+        )
     write(tmp_path, "docs/decisions.md", register_text(*registers))
     for rel, text in (docs or {}).items():
         write(tmp_path, rel, text)
@@ -137,19 +144,22 @@ class TestCitedIds:
         assert dec_id(17) in line and dec_id(1) in line  # defined
 
     def test_lookarounds_catch_a_citation_glued_to_an_identifier(self, tmp_path):
-        # `\b` is blind to an underscore; the documented grammar is lookarounds.
+        # `\b` is blind to an underscore (a word character), so it skips a
+        # citation glued to an identifier; lookarounds are the documented form.
+        glued = [f"See prior_{dec_id(18)}.", f"See {dec_id(18)}_plan."]
         make_repo(
             tmp_path,
             id_pattern=LOOKAROUND,
-            docs={
-                "README.md": (
-                    f"# Readme\n\nSee prior_{dec_id(18)} and {dec_id(18)}_plan.\n"
-                )
-            },
+            docs={"README.md": "# Readme\n\n" + "\n".join(glued) + "\n"},
         )
         assert check(tmp_path, "doc-claims") == 1
         violations = artifact(tmp_path)["gates"][0]["violations"]
         assert len(violations) == 2, violations
+        assert [v.split(":")[3] for v in violations] == ["3", "4"]
+        # The bug the lookarounds avoid, measured on the same lines:
+        word_boundary = re.compile("\\b" + docclaims.DEFAULT_ID_PATTERN + "\\b")
+        assert word_boundary.search(glued[0]) is None
+        assert word_boundary.search(glued[1]) is None
 
 
 class TestAntiVacuity:
@@ -185,8 +195,10 @@ class TestAntiVacuity:
         text = (tmp_path / "README.md").read_text()
         pattern = re.compile(docclaims.DEFAULT_ID_PATTERN)
         found = docclaims.ids_from(text, pattern)
-        assert found == {dec_id(17), dec_id(18)}  # 2, not 0
-        assert len(docclaims.run(tmp_path, _spec())) == 0  # only D18 dangles
+        assert found == {dec_id(17), dec_id(18)}  # 2 found, not 0
+        result = docclaims.run(tmp_path, _spec())
+        assert [f.rule for f in result.violations] == ["cited-id"]  # only D18 dangles
+        assert dec_id(18) in result.violations[0].evidence
 
     def test_a_repo_with_no_manifest_never_mentions_doc_claims(self, tmp_path):
         code = run_checks(tmp_path, diff=CLEAN_DIFF, pr_body=PR_BODY)
@@ -219,8 +231,8 @@ class TestManifestSpec:
         assert spec.markdown == [docclaims.DEFAULT_MARKDOWN[0]]
         assert spec.id_pattern == docclaims.DEFAULT_ID_PATTERN
 
-    def test_only_register_runs_the_table_check_alone(self, tmp_path):
-        make_repo(tmp_path, manifest=manifest_text(registers=(), markdown=("docs/x.md",)))
+    def test_only_markdown_runs_the_table_check_alone(self, tmp_path):
+        make_repo(tmp_path, manifest=manifest_text(registers=None, markdown=("docs/x.md",)))
         write(
             tmp_path,
             "docs/x.md",
@@ -255,7 +267,7 @@ class TestManifestSpec:
         assert "doc-claims" not in [
             g["name"] for g in plan_gates(load_validate(tmp_path / "none"))
         ]
-        write(tmp_path, ".hermes/pipeline.yaml", manifest_text(registers=()))
+        write(tmp_path, ".hermes/pipeline.yaml", manifest_text(registers=None))
         plan = {g["name"]: g for g in plan_gates(load_validate(tmp_path / ".hermes/pipeline.yaml"))}
         assert plan["doc-claims"]["kind"] == "declared"
 
@@ -270,7 +282,7 @@ class TestLadderAndReadmeAgree:
 
     def test_readme_ladder_paragraph_matches_ladder_order(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        section = readme.split("## Gate ladder (C3)", 1)[1]
+        section = readme.split("## Gate ladder (C3)", 1)[1].strip()
         paragraph = section.split("\n\n", 1)[0]
         listed = re.findall(r"`([a-z0-9-]+)`", paragraph)
         assert listed == [name for name, _ in LADDER_ORDER], paragraph
