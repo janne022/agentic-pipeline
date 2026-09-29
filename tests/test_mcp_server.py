@@ -608,7 +608,9 @@ class TestStdioTransport:
 
     def test_notifications_get_no_reply_and_unknown_methods_error(self, client):
         client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        client.send({"jsonrpc": "2.0", "method": "some/unknown-notification"})
+        # A short name on purpose: the secrets gate's entropy rule treats a
+        # 20+ char slash-y literal as opaque material (card t_72f14378's edge).
+        client.send({"jsonrpc": "2.0", "method": "no/such-method"})
 
         # The ordering guarantee is the assertion: if either notification had
         # produced a reply, the ping below is not the next frame.
