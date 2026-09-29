@@ -38,6 +38,7 @@ hpipe decisions get KEY   # print one record, ## Decision body included (exit 3 
 hpipe decisions set KEY ...  # write a record beside the feature it governs
 hpipe decisions index --write  # regenerate .hermes/decisions.json
 hpipe decisions check     # CI: the index matches the files and every record parses
+hpipe impact PATH|SYMBOL  # advisory review surface: the change's bounded closure
 ```
 
 ### What `hpipe deps scan` verifies
