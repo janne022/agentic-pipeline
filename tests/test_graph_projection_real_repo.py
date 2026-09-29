@@ -227,6 +227,49 @@ class TestTheMeasuredCorpus:
         )
 
 
+class TestFrameworkHandlerHooksOnThisRepository:
+    """The six handler bodies this card measured, re-measured here.
+
+    ``http.server`` dispatches ``do_POST`` and calls ``log_message`` on the
+    handler *instance*, so nothing in this repository names them:
+    ``Trickle``/``StatusHandler``/``BodyHandler`` in ``tests/test_jev_decide.py``
+    were served as six ``published-without-consumer`` findings. They are
+    ``runner-invoked`` for the same reason a test method is, and the row names
+    the basis rather than leaving a reader to guess.
+    """
+
+    HOOKS = ("do_POST", "log_message")
+
+    def test_the_handler_bodies_are_not_served_as_findings(self, real: dict) -> None:
+        rows = [r for r in real["contracts"] if r["name"] in self.HOOKS]
+
+        # Six at the card's measurement: three handlers x two hooks. A count
+        # that collapsed to zero would let this test pass by there being
+        # nothing left to check.
+        assert len(rows) >= 6, (
+            f"{len(rows)} handler-hook rows remain in the view; the six the "
+            "card measured are no longer being judged"
+        )
+        for row in rows:
+            assert row["classification"] == "runner-invoked", row["name"]
+            assert row["actionable"] is False, (
+                f"{row['name']} on {row.get('file')} is dispatched by "
+                "http.server at runtime"
+            )
+            assert row["verification"] == VERIFICATION["runner"], row["name"]
+
+    def test_the_hook_rule_did_not_clear_the_actionable_set(self, real: dict) -> None:
+        # Silencing a true positive to improve a rate is the same defect from
+        # the other side, so a genuinely dead method stays a finding. The
+        # source-evidence dead rows are asserted elsewhere; this pins that the
+        # actionable set is still non-empty and still names its basis.
+        actionables = [r for r in real["contracts"] if r["actionable"]]
+
+        assert actionables, "the hook rule cleared every finding in the view"
+        for row in actionables:
+            assert row["verification"] != VERIFICATION["runner"]
+
+
 class TestRealRepositoryFalsePositiveRate:
     """The actionable set is only worth reading if most of it is real.
 
