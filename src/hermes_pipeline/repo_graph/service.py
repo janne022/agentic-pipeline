@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from typing import Any, Literal
 
+from . import cochange
 from . import extract as extraction
 from . import store as storage
 
@@ -54,6 +55,8 @@ class BuildReport:
     edges_indexed: int
     files_changed: tuple[str, ...]
     files_removed: tuple[str, ...]
+    history_commits: int = 0
+    cochange_pairs: int = 0
 
 
 def build_graph(
@@ -81,21 +84,35 @@ def build_graph(
         previous_git_sha=previous_git_sha,
         incremental=incremental,
     )
+    history = cochange.read_history(repo_path)
     store = storage.GraphStore.open(
         store_path, mode="stdlib" if fallback_mode or fallback_store else extracted.mode
     )
     try:
-        return store.replace_extracted(extracted)
+        report = store.replace_extracted(extracted)
+        store.record_history(history)
+        return replace(
+            report,
+            history_commits=history.commits,
+            cochange_pairs=len(history.pairs),
+        )
     finally:
         store.close()
 
 
 def query_graph(
     store_path: Path | str,
-    kind: Literal["definition", "references", "imports", "neighbors"],
+    kind: Literal[
+        "definition", "references", "imports", "neighbors", "cochange", "orphans"
+    ],
     value: str = "",
 ) -> list[dict[str, Any]]:
-    """Query the most recent snapshot in a graph store."""
+    """Query the most recent snapshot in a graph store.
+
+    ``cochange`` returns measured pair weights (optionally for one path) and
+    ``orphans`` the adjudication queue; both need a snapshot built by a store
+    that recorded git history, and both fail loudly without it.
+    """
 
     store = storage.GraphStore.open(Path(store_path), mode="read")
     try:

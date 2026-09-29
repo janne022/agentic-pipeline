@@ -31,7 +31,7 @@ hpipe init                 # propose a pipeline.yaml from markers, vendor the ru
 hpipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 hpipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.duckdb
-hpipe graph query KIND VALUE # query definitions, references, imports, or neighbors
+hpipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans
 hpipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
 hpipe decisions list      # list decision records (--status / --scope / --json)
 hpipe decisions get KEY   # print one record, ## Decision body included (exit 3 if unknown)
@@ -39,6 +39,29 @@ hpipe decisions set KEY ...  # write a record beside the feature it governs
 hpipe decisions index --write  # regenerate .hermes/decisions.json
 hpipe decisions check     # CI: the index matches the files and every record parses
 ```
+
+### What the graph's history queries answer
+
+Every `hpipe graph build` records measured coupling from the repository's own
+commits: one `git log` pass over non-merge commits, and the snapshot keeps pair
+weights and last-change dates, never a commit log.
+
+```bash
+hpipe graph query cochange                      # every pair, heaviest first
+hpipe graph query cochange web/src/lib/api.ts   # one path's partners
+hpipe graph query orphans                       # the adjudication queue
+```
+
+A co-change weight is the number of commits that touched both files. A squash
+preserves the union file set, so the measurement survives one, and nothing here
+judges which pair "belongs together" — the weight is all it claims. An orphan is
+a committed file with no inbound reference and no co-change partner, listed with
+its age and last commit: "explain yourself", never "delete". Reference matching
+is deliberately conservative, so the queue under-reports rather than call a
+referenced file isolated, and a file that is in no commit is unmeasured rather
+than isolated. Both queries fail loudly on a snapshot built without git history
+instead of reporting an empty answer as a clean one. The queue is evidence a
+human or planner turns into cards; nothing in this tool schedules a cleanup.
 
 ### What `hpipe deps scan` verifies
 
