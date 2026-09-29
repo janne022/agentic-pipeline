@@ -158,6 +158,10 @@ frontend:
   axe: true
 db_guard: { pattern: "test|ci" }
 supply_chain: { pnpm_minimumReleaseAge: 4320 }
+doc_claims:
+  citation_registers: ["docs/decisions.md"]   # one entry per identifier namespace
+  markdown: ["**/*.md", "README.md", "AGENTS.md"]
+  id_pattern: "D[0-9]+"                       # citation grammar, unbounded quantifier
 deps:
   popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }
   max_age_days: 90
@@ -170,11 +174,33 @@ Violation lines: `GATE:<rule>:<path>:<line>: <evidence>`.
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
--> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build`
+-> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build`
 -> `contract-drift` -> `e2e`.
 
 Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them.
+
+## Doc claims
+
+`doc_claims` turns the two mechanical halves of the claim-integrity procedure
+into one declared gate, so an outdated README stops being green forever:
+
+- `cited-id` — every `id_pattern` citation in the declared `markdown` must be
+  defined by one of the `citation_registers`. Keep the quantifier unbounded:
+  `D[0-9]{1,2}` stops matching once the register reaches three digits and the
+  sweep then reports clean while policing nothing. Use lookarounds
+  (`(?<![A-Za-z0-9])D[0-9]+(?![A-Za-z0-9])`) rather than `\b` — a word boundary
+  is blind to an underscore and skips `D18_plan`.
+- `md-table` — every markdown table row must have its header's cell count.
+  A backslash-escaped pipe inside a cell is not a cell boundary.
+
+Both scan the `markdown` globs; a repo that declares only `markdown` gets the
+table check alone. The gate is absent from a repo that declares no `doc_claims`
+block, and a `doc_claims` block with an explicitly empty `citation_registers`
+is a config error (exit 2) rather than a citation check against nothing.
+
+Deciding whether a NUMBER in prose is still a claim needs judgement, so it
+stays a human/agent step — this gate catches only what is mechanical.
 
 ## Decision records
 
