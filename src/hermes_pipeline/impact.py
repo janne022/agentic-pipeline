@@ -8,8 +8,11 @@ crossing is a literal join — the route text is read from the source line on
 both sides with the IR v2 route-identity rule (`route:<VERB> <path>`): GET
 only when the call states no method key, `?` when a method key exists but is
 unreadable, and `?` joins nothing. The client path is read out of the template
-shapes a TS client writes (`/api/x?q=${y}${limit ? `&limit=${z}` : ""}`), and
-a line the reader cannot read is named, never quietly dropped.
+shapes a TS client writes (`/api/x?q=${y}${limit ? `&limit=${z}` : ""}`),
+the verb off the call the literal belongs to (a `method:` on the line after
+it counts), and the member off the declaration that owns the literal (a
+parameter type that spans lines still names it). A line the reader cannot
+read, and a join with no readable member, is named, never quietly dropped.
 
 Two rules from repo-graph carry over verbatim: a low-provenance edge is
 labeled, never presented as certain, and a missing edge is never presented
@@ -28,9 +31,10 @@ Fields, so no reader has to intersect two lists:
   uncalled siblings here; only `contracts_crossed` is evidence of a crossing.
 - `unread_client_lines` — route-looking client lines in the closure that
   the reader could not read (a space outside an interpolation, a literal that
-  runs past its line, an unterminated interpolation) or whose verb is not a
-  literal, each with the reason. They join nothing and are named here rather
-  than left looking independent: fail closed, and loud.
+  runs past its line, an unterminated interpolation), whose verb is not a
+  literal, or that back a join with no readable member name, each with the
+  reason (`path`, `verb`, `member`). They join nothing and are named here
+  rather than left looking independent: fail closed, and loud.
 - `edges_used` — the edge that first pulled each file in (inclusion
   provenance), one row per file. Not a crossing list.
 - `frontend_owners` — the parent directories of the closure's own (non-shared)
@@ -73,8 +77,21 @@ _ROUTE_VERB = re.compile(r"@\w+\.(get|post|put|patch|delete)\(\s*['\"]([^'\"]+)[
 _MOUNT = re.compile(r"include_router\(\s*(\w+)\s*,\s*prefix=\s*['\"]([^'\"]*)['\"]")
 _ALIAS = re.compile(r"from\s+([\w.]+)\s+import\s+\S+\s+as\s+(\w+)")
 _METHOD = re.compile(r"""method:\s*['"](\w+)['"]""")
+#: A method key at the head of its own line: how a client wraps the options
+#: object of a call whose route literal opens on the line above it.
+_LEADING_METHOD = re.compile(r"""^\s*method\s*:""")
 #: A quoted literal whose first character is `/`: a client route, or a path.
-_CLIENT_START = re.compile(r"""['"`]/""")
+#: The character after the slash rules out the display templates that also
+#: start this way (`/ ${count}` in a JSX label), which are never routes.
+_CLIENT_START = re.compile(r"""['"`]/[^\s'"`]""")
+#: The declaration that owns a route literal: a module-level const/let/
+#: function, or an object member written `<name>: (`.
+_MEMBER_HEAD = re.compile(
+    r"^\s*(?:export\s+)?(?:async\s+)?(?:const|let|function)\s+([A-Za-z_$][\w$]*)"
+    r"|^\s*([A-Za-z_$][\w$]*)\s*:\s*\("
+)
+#: How far above a route literal its enclosing declaration may start.
+_MEMBER_BACK = 40
 
 
 def _client_path(line: str) -> str | None:
@@ -482,10 +499,12 @@ def _route_joins(repo: Path, nodes: list[dict]) -> tuple[list[dict], list[dict]]
     """(joins, unreadable). `joins` are (verb, path) pairs declared by a client
     line and a server line — the IR v2 route identity, verb plus normalized
     path. `unreadable` names the client lines the reader could not read, with
-    the reason, so a line that yields no join is visible instead of silent.
+    the reason (`path`, `verb`, or `member`), so a line that yields no join,
+    or a join with nobody to attribute it to, is visible instead of silent.
 
-    The join fails closed: an unreadable path or an unreadable verb ('?',
-    which joins nothing) produces no join, never a guess."""
+    The join fails closed: an unreadable path, an unreadable verb (a variable,
+    which joins nothing), or no readable member name produces no crossing,
+    never a guess."""
     endpoints = _server_endpoints(repo, nodes)
     server_by_id: dict[tuple[str, str], list[dict]] = {}
     for route in endpoints:
@@ -511,18 +530,23 @@ def _route_joins(repo: Path, nodes: list[dict]) -> tuple[list[dict], list[dict]]
             if path is None:
                 flag(rel, lineno, "path", line)
                 continue
-            verb_match = _METHOD.search(line)
-            verb = (verb_match.group(1).upper() if verb_match
-                    else ("?" if "method" in line else "GET"))
-            if verb == "?":
+            verb = _verb_of(lines, lineno)
+            if verb is None:
                 flag(rel, lineno, "verb", line)
                 continue
-            for route in server_by_id.get((verb, _norm(path)), []):
+            members = _member_names(lines, lineno - 1)
+            joined = server_by_id.get((verb, _norm(path)), [])
+            if joined and not members:
+                # The route is declared on both sides, but nothing names the
+                # member a caller would use — so no caller can be attributed
+                # and the crossing cannot be proven. Named, never silent.
+                flag(rel, lineno, "member", line)
+            for route in joined:
                 joins.append({
                     "verb": verb,
                     "path": route["mounted"],
                     "client": {"file": rel, "line": lineno, "text": line.strip()[:160]},
-                    "members": _member_names(line, lines[lineno - 2] if lineno > 1 else ""),
+                    "members": members,
                     "server": {"file": route["file"], "line": route["line"]},
                     "provenance": {
                         "resolved": "declared",
@@ -590,21 +614,40 @@ def _call_lines(text: str, name: str) -> list[int]:
     return sorted({text.count("\n", 0, match.start()) + 1 for match in pattern.finditer(text)})
 
 
-def _member_names(client_line: str, prev_line: str) -> list[str]:
-    """The declared member name owning a client route line: the identifier
-    a caller uses (`getShopping: ...`, `export const x =`, `function x(`).
-    Route lines often start mid-expression, so fall back one line. Names
-    only ever come from the literal line text."""
-    pattern = re.compile(
-        r"^\s*(?:export\s+)?(?:async\s+)?(?:const|let|function)\s+([A-Za-z_$][\w$]*)"
-        r"|^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)"
-        r"|^\s*([A-Za-z_$][\w$]*)\s*:"
-    )
-    for text in (client_line, prev_line):
-        match = pattern.match(text)
+def _member_names(lines: list[str], index: int) -> list[str]:
+    """The declared member name owning route line `lines[index]`: the
+    identifier a caller uses (`getShopping: (`, `const x =`, `function x(`).
+
+    A route literal can sit well below its declaration — a parameter type
+    that spans lines, a call wrapped onto its own line — so the scan goes
+    back to the enclosing declaration rather than one line. An empty list
+    means no declaration owns the literal; `_route_joins` names that case
+    instead of letting the join look independent.
+
+    ponytail: nearest declaration within `_MEMBER_BACK` lines, same line
+    first. A function-typed property written on its own line above the
+    literal would shadow the member name; no real client does that."""
+    for offset in range(min(index, _MEMBER_BACK - 1) + 1):
+        match = _MEMBER_HEAD.match(lines[index - offset])
         if match:
             return [next(g for g in match.groups() if g)]
     return []
+
+
+def _verb_of(lines: list[str], lineno: int) -> str | None:
+    """The call's verb, read off the route line and off the line after it when
+    that line *begins* with the method key: a client writes `method: "POST"`
+    on the line its route literal opens, and the verb belongs to the call —
+    but the next line of the neighbouring member is not this call's verb.
+
+    None when a method key is present but its value is not a literal — a
+    variable verb joins nothing, and is named rather than guessed."""
+    following = lines[lineno] if lineno < len(lines) else ""
+    text = f"{lines[lineno - 1]}\n{following}" if _LEADING_METHOD.match(following) else lines[lineno - 1]
+    match = _METHOD.search(text)
+    if match:
+        return match.group(1).upper()
+    return None if "method" in text else "GET"
 
 
 def _norm(path: str) -> str:
