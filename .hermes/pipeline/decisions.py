@@ -27,6 +27,12 @@ from g0 import Violation
 STATUSES = ("proposed", "accepted", "rejected", "superseded")
 SECTIONS = ("Decision", "Why", "Rejected because", "Revisit when")
 KEY_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# A citation is a *backticked* key — the form `.github/pull_request_template.md`
+# documents ("a backticked key and what it decided"). The backticks are
+# load-bearing: without them every word of the block that happens to match a
+# key ("scope", "record", "none") pre-cites an accepted record, so an author
+# who cited nothing passes the gate that exists to catch exactly that.
+CITED_KEY_RE = re.compile(r"`([a-z0-9]+(?:-[a-z0-9]+)*)`")
 ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 DECISIONS_DIR = "docs/decisions"
@@ -448,11 +454,14 @@ def write_record(
 
 
 def citation_keys(pr_body: str | None) -> set[str]:
-    """Keys named in the PR body's `## Decisions` citation block.
+    """Keys cited in the PR body's `## Decisions` citation block.
 
     Only that block counts: a key mentioned in prose elsewhere in the body is
     not a citation, and scanning the whole body would let an unrelated mention
-    satisfy the gate.
+    satisfy the gate. Inside the block only a backticked key is a citation, and
+    HTML comments are stripped: the shipped template quotes `none` in backticks
+    while explaining that `none` means "no record governs this", so neither the
+    template nor ordinary prose may satisfy the gate by accident.
     """
     if not pr_body:
         return set()
@@ -461,8 +470,8 @@ def citation_keys(pr_body: str | None) -> set[str]:
     )
     if not match:
         return set()
-    block = match.group(1)
-    return set(re.findall(KEY_RE.pattern, block))
+    block = re.sub(r"<!--.*?-->", " ", match.group(1), flags=re.S)
+    return set(CITED_KEY_RE.findall(block))
 
 
 def violations_for(repo_root: Path, diff_files: list[str], pr_body: str | None) -> list[Violation]:
