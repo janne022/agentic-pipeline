@@ -185,6 +185,72 @@ class TestTheReadingSaysWhichLossItIs:
             f"to infer it: {reading!r}"
         )
 
+    def test_the_cap_clause_names_the_cap_key_not_the_old_one(self) -> None:
+        """The B10 defect itself: prose naming a key the artifact does not ship.
+
+        Asserting only the scoped payload misses this, because a file scope has
+        no cap cut to describe and so never renders the cap clause - my first
+        version of this file did exactly that and read green against a mutation
+        that renamed the clause's key to ``dangling_citations``. The clause only
+        exists once the cap actually bites, so the payload has to be built with
+        a cap small enough to make it exist.
+        """
+        from hermes_pipeline import graph_view
+
+        original = dict(graph_view.NODE_CAPS)
+        try:
+            graph_view.NODE_CAPS["nodes"] = 3
+            tiny = project_graph(REPO, build=False)
+        finally:
+            graph_view.NODE_CAPS.clear()
+            graph_view.NODE_CAPS.update(original)
+
+        info = _nodes_info(tiny)
+        assert info[CAP_CUT] > 0, "guard: the cap must bite, or the clause is absent"
+        reading = info["reading"]
+        assert CAP_CUT in reading, (
+            f"the reading describes {info[CAP_CUT]} cap-cut citations without "
+            f"naming {CAP_CUT!r}: a reader following the prose to a key that "
+            f"does not exist is the defect this round is about: {reading!r}"
+        )
+        assert "dangling_citations" not in reading, (
+            f"the reading names a key the payload does not ship: {reading!r}"
+        )
+
+    def test_no_reading_names_a_key_the_payload_does_not_ship(self) -> None:
+        """Every key the prose tells a reader to look up must be in the payload.
+
+        Not a grep of the source - a check of each rendered reading against the
+        artifact it describes, which is where the B1 comment and the B10 comment
+        both went wrong.
+        """
+        from hermes_pipeline import graph_view
+
+        payloads = [
+            project_graph(REPO, build=False),
+            project_graph(REPO, build=False, file=A_FILE),
+        ]
+        original = dict(graph_view.NODE_CAPS)
+        try:
+            graph_view.NODE_CAPS["nodes"] = 3
+            payloads.append(project_graph(REPO, build=False))
+        finally:
+            graph_view.NODE_CAPS.clear()
+            graph_view.NODE_CAPS.update(original)
+
+        import re
+
+        for payload in payloads:
+            info = _nodes_info(payload)
+            # Keys are snake_case, which is also what distinguishes a pointer
+            # to a field from prose like "citation(s)".
+            for key in re.findall(r"\(([a-z]+(?:_[a-z]+)+)\)", info["reading"]):
+                assert key in info, (
+                    f"the node reading points a reader at {key!r} and the "
+                    f"marker ships {sorted(info)}: the prose instructs a lookup "
+                    "the artifact cannot support"
+                )
+
 
 class TestTheSummaryDoesNotAssertWhatTheDataCouldContradict:
     """Round 12 advisory 2: a claim that only holds today, stated as prose.
@@ -218,6 +284,12 @@ class TestTheSummaryDoesNotAssertWhatTheDataCouldContradict:
             f"the summary reports {summary[MATCHED_VERIFIED]} verified matched "
             f"edges; the matched rows hold {verified}"
         )
+        # Honest limit: every matched edge the parser produces today is a name
+        # match, so `verified` is 0 here and pinning the product's count to 0
+        # passes this assertion. The equality is still the right check (it is
+        # the one that fails the moment a verified edge appears), and the other
+        # branch is covered directly in
+        # TestTheReadingBuilderIsNotOneWayOnly rather than pretended away.
         # The population must be *matched* rows. 123 of this repository's
         # shipped rows carry an edge verdict while being unmatched (a
         # consumed-without-publisher row records its one-sided pairing), so a
@@ -253,6 +325,57 @@ class TestTheSummaryDoesNotAssertWhatTheDataCouldContradict:
                 f"{verified} of {summary[MATCHED_TOTAL]} matched edges are now "
                 "verified, so the blanket name-match claim is false"
             )
+        # The sentence must carry the number it was measured against. That is
+        # what makes it derived rather than a constant that happens to be true
+        # today: "Every matched edge on this repository is resolved by name
+        # match alone" says the same true thing and names no count, so nothing
+        # about the payload can ever contradict it. A count in the sentence is
+        # a claim the reader can check against the two fields above.
+        assert str(summary[MATCHED_TOTAL]) in reading, (
+            f"the reading makes a claim about {summary[MATCHED_TOTAL]} matched "
+            "edges without naming the count, so it cannot be checked against "
+            f"the payload it describes: {reading!r}"
+        )
+
+
+class TestTheReadingBuilderIsNotOneWayOnly:
+    """The derived sentence, exercised on both branches.
+
+    ``_contract_summary_reading`` is a pure function of the two counts, so the
+    branch a real repository cannot reach is reachable here by construction.
+    Every matched edge the parser produces today is a name match - I probed the
+    real repository and two import fixtures, and all three gave
+    ``{('syntactic', False): n}`` - so a test that only reads the payload can
+    never see the other branch, and "the claim is derived" would be a claim
+    about code nothing runs.
+    """
+
+    def test_a_verified_majority_changes_the_sentence(self) -> None:
+        from hermes_pipeline.graph_view import _contract_summary_reading
+
+        reading = _contract_summary_reading(10, 4)
+        assert "name match alone" not in reading, (
+            f"4 of 10 matched edges are verified, so a blanket name-match "
+            f"claim is false: {reading!r}"
+        )
+        assert "4 of 10" in reading, (
+            f"the sentence must name both numbers it counted: {reading!r}"
+        )
+
+    def test_an_all_unverified_population_says_so_and_names_the_count(self) -> None:
+        from hermes_pipeline.graph_view import _contract_summary_reading
+
+        reading = _contract_summary_reading(7, 0)
+        assert "name match alone" in reading and "7" in reading, reading
+
+    def test_no_matched_rows_makes_no_provenance_claim(self) -> None:
+        from hermes_pipeline.graph_view import _contract_summary_reading
+
+        reading = _contract_summary_reading(0, 0)
+        assert "name match alone" not in reading, (
+            f"a payload with no matched contract cannot claim anything about "
+            f"matched-edge provenance: {reading!r}"
+        )
 
 
 class TestTheCommentAndTheArtifactAgree:
