@@ -5,6 +5,7 @@ from .service import (
     GraphError,
     active_graph_store_path,
     build_graph,
+    graph_facts,
     graph_store_path,
     query_graph,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "GraphError",
     "active_graph_store_path",
     "build_graph",
+    "graph_facts",
     "graph_store_path",
     "query_graph",
 ]
