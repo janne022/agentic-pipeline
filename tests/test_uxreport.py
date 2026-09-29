@@ -415,6 +415,68 @@ class TestOfflineAndAdvisory:
         assert before == after
 
 
+class TestScope:
+    """The diff is authoritative; a missing base is said out loud, never hidden."""
+
+    def test_worktree_scope_counts_when_no_base_resolves(self, tmp_path, capsys):
+        plain = tmp_path / "plain"
+        (plain / ".hermes" / "journeys").mkdir(parents=True)
+        (plain / ".hermes" / "journeys" / "checkout.feature").write_text(FAILURE_LONGER)
+        (plain / "src").mkdir()
+        (plain / "src" / "BigForm.tsx").write_text(BIG_FORM)
+
+        assert main(["ux-report", "--repo", str(plain), "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+
+        assert payload["scope"]["kind"] == "worktree"
+        assert payload["scope"]["ui_files"] == 1
+        assert _rule(payload, "surface-form-field-count")["count"] == 12
+
+    def test_worktree_scope_is_named_on_stdout(self, tmp_path, capsys):
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        (plain / "src").mkdir()
+        (plain / "src" / "BigForm.tsx").write_text(BIG_FORM)
+
+        assert main(["ux-report", "--repo", str(plain)]) == 0
+        assert "scope: worktree" in capsys.readouterr().out
+
+    def test_no_changed_ui_file_is_a_diff_scoped_zero_not_a_worktree_scan(
+        self, tmp_path, capsys
+    ):
+        repo = _fixture(tmp_path, {"docs/notes.md": "no ui source here\n"})
+        assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+
+        assert payload["scope"]["kind"] == "diff"
+        assert payload["scope"]["ui_files"] == 0
+        assert _rule(payload, "surface-interactive-count")["count"] == 0
+
+    def test_output_carries_no_absolute_machine_path(self, tmp_path, capsys):
+        repo = _fixture(tmp_path, {
+            ".hermes/journeys/checkout.feature": FAILURE_LONGER,
+            "src/BigForm.tsx": BIG_FORM,
+        })
+        assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
+
+        assert str(repo) not in capsys.readouterr().out
+
+    def test_journeys_dir_override_is_honoured(self, tmp_path, capsys):
+        repo = _fixture(tmp_path, {"specs/login.feature": FAILURE_LONGER})
+        assert main(["ux-report", "--repo", str(repo),
+                     "--journeys-dir", "specs", "--json"]) == 0
+        rule = _rule(json.loads(capsys.readouterr().out), "flow-steps")
+
+        assert rule["state"] == "MEASURED"
+        assert "specs/login.feature" in " ".join(rule["evidence"])
+
+    def test_the_default_journeys_dir_is_used_without_an_override(self, tmp_path, capsys):
+        repo = _fixture(tmp_path, {"specs/login.feature": FAILURE_LONGER})
+        assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
+
+        assert _rule(json.loads(capsys.readouterr().out), "flow-steps")["state"] == "SKIP"
+
+
 class TestUsageErrors:
     def test_a_journeys_path_that_is_a_file_is_a_config_error(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {"src/BigForm.tsx": BIG_FORM})
@@ -423,6 +485,21 @@ class TestUsageErrors:
         assert main(["ux-report", "--repo", str(repo),
                      "--journeys-dir", str(not_a_dir)]) == 2
         assert "hpipe ux-report" in capsys.readouterr().err
+
+    def test_a_repo_that_is_not_a_directory_is_a_config_error(self, tmp_path):
+        assert main(["ux-report", "--repo", str(tmp_path / "nope")]) == 2
+
+    def test_a_failed_diff_command_is_a_config_error(self, tmp_path, monkeypatch):
+        from hermes_pipeline.diffsource import DiffCommandError
+
+        def _boom(*args, **kwargs):
+            raise DiffCommandError("boom", returncode=128,
+                                   command="git diff --unified=0 main...HEAD",
+                                   stderr="boom")
+
+        monkeypatch.setattr(uxreport, "read_diff", _boom)
+
+        assert main(["ux-report", "--repo", str(tmp_path)]) == 2
 
 
 def _check(repo: Path, patch: Path) -> tuple[int, list[str]]:
