@@ -37,9 +37,25 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "  return res.json() as Promise<T>\n"
         "}\n"
         "export const api = {\n"
-        "  listShopping: () => request<string[]>(\"/api/shopping\"),\n"
+        # A route whose path carries a query in a `${x ? ... : \"\"}` tail: the
+        # reader must read the path, not stop at the tail's space.
+        "  listShopping: (limit?: number) =>\n"
+        "    request<string[]>(`/api/shopping${limit ? `?limit=${limit}` : \"\"}`),\n"
         "  checkShopping: () => request<{ ok: boolean }>(\"/api/shopping/check\", { method: \"POST\" }),\n"
+        # A path plus query plus a glued tail — the shape a real api client
+        # writes for its search routes.
+        "  searchShopping: (q: string) =>\n"
+        "    request<string[]>(`/api/shopping/search?q=${encodeURIComponent(q)}${limit ? `&limit=${limit}` : \"\"}`),\n"
         "  inventoryCount: () => request<number>(\"/api/inventory/count\"),\n"
+        # A literal that runs past the line: no line-based reader can read its
+        # path, so it must be named as unreadable, never assumed independent.
+        "  historyShopping: (id: number) => request<unknown>(\n"
+        "    `/api/shopping/${id}/history\n"
+        "     ?full=1`),\n"
+        # A route whose verb is a variable: the verb is unreadable, so the
+        # join fails closed and the line is named.
+        "  verbUnreadable: (id: number, verb: string) =>\n"
+        "    request<unknown>(`/api/shopping/${id}`, { method: verb }),\n"
         "  removeShopping: (id: number) =>\n"
         "    request<{ removed: number }>(`/api/shopping/${id}`, { method: \"DELETE\" }),\n"
         "}\n",
@@ -51,6 +67,9 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "  // inventoryCount is rendered elsewhere; naming it here is not a call\n"
         "  const a = api.listShopping();\n"
         "  const b = api.checkShopping();\n"
+        "  const c = api.searchShopping(\"milk\");\n"
+        "  const d = api.historyShopping(1);\n"
+        "  const e = api.verbUnreadable(1, \"POST\");\n"
         "  return null;\n"
         "}\n",
     )
@@ -66,6 +85,12 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "@router.post(\"/shopping/check\")\n"
         "def shopping_check():\n"
         "    return toggle()\n\n"
+        "@router.get(\"/shopping/search\")\n"
+        "def shopping_search(q: str = \"\"):\n"
+        "    return build_list()\n\n"
+        "@router.get(\"/shopping/{item_id}/history\")\n"
+        "def shopping_history(item_id: int):\n"
+        "    return build_list()\n\n"
         "@router.delete(\"/shopping/{item_id}\")\n"
         "def shopping_remove(item_id: int):\n"
         "    return remove_item(item_id)\n",
@@ -160,9 +185,14 @@ class TestFrontendToBackendClosure:
         files = set(result["closure_files"])
         # The api client is reached through the call graph, not guessed.
         assert "web/src/lib/api.ts" in files
-        # Both literals the screen's calls carry cross into the backend.
+        # Every literal the screen's calls carry crosses into the backend —
+        # including the two whose path sits behind a `${x ? ... : ""}` tail.
         crossed = {(c["verb"], c["path"]) for c in result["contracts_crossed"]}
-        assert crossed == {("GET", "/api/shopping"), ("POST", "/api/shopping/check")}
+        assert crossed == {
+            ("GET", "/api/shopping"),
+            ("POST", "/api/shopping/check"),
+            ("GET", "/api/shopping/search"),
+        }
         for contract in result["contracts_crossed"]:
             assert contract["client"]["file"] == "web/src/lib/api.ts"
             assert contract["server"]["file"].endswith("features/shopping/router.py")
@@ -175,7 +205,7 @@ class TestFrontendToBackendClosure:
             ]
             assert all(c["lines"] for c in contract["callers"])
         assert {c["member"] for c in result["contracts_crossed"]} == {
-            "listShopping", "checkShopping",
+            "listShopping", "checkShopping", "searchShopping",
         }
         # VSA: the slice folder is the owner, and its files are the surface.
         assert [s["slice"] for s in result["backend_slices"]] == ["shopping"]
@@ -197,6 +227,7 @@ class TestFrontendToBackendClosure:
         assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == {
             ("GET", "/api/shopping"),
             ("POST", "/api/shopping/check"),
+            ("GET", "/api/shopping/search"),
         }
 
     def test_shared_kernel_files_are_named_with_their_import_edge(self, tmp_path: Path) -> None:
@@ -258,7 +289,11 @@ class TestBoundedWidth:
 
         # The screen's comment names inventoryCount; a name is not a call.
         crossed = {(c["verb"], c["path"]) for c in result["contracts_crossed"]}
-        assert crossed == {("GET", "/api/shopping"), ("POST", "/api/shopping/check")}
+        assert crossed == {
+            ("GET", "/api/shopping"),
+            ("POST", "/api/shopping/check"),
+            ("GET", "/api/shopping/search"),
+        }
 
     def test_a_route_file_in_scope_does_not_make_its_uncalled_routes_crossed(
         self, tmp_path: Path
@@ -267,8 +302,8 @@ class TestBoundedWidth:
 
         result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
 
-        # The shopping route file is in scope (the screen calls two of its
-        # routes) and declares a third (`removeShopping`) that nothing in the
+        # The shopping route file is in scope (the screen calls three of its
+        # routes) and declares a fourth (`removeShopping`) that nothing in the
         # closure calls. It belongs to the superset, never to the crossings.
         in_scope = {
             (c["verb"], c["path"]) for c in result["contracts_in_scope"]
@@ -277,6 +312,7 @@ class TestBoundedWidth:
         assert in_scope == {
             ("GET", "/api/shopping"),
             ("POST", "/api/shopping/check"),
+            ("GET", "/api/shopping/search"),
             ("DELETE", "/api/shopping/{item_id}"),
         }
         assert ("DELETE", "/api/shopping/{item_id}") not in {
@@ -296,8 +332,49 @@ class TestBoundedWidth:
         assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == {
             ("GET", "/api/shopping"),
             ("POST", "/api/shopping/check"),
+            ("GET", "/api/shopping/search"),
         }
         assert "web/src/screens/ShoppingScreen.tsx" in result["closure_files"]
+
+
+class TestUnreadableClientLines:
+    def test_a_route_line_the_reader_cannot_read_is_named_not_dropped(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
+
+        # The screen calls `historyShopping`, whose template literal runs past
+        # its line, and `verbUnreadable`, whose verb is a variable. Neither
+        # join is readable, so neither may be invented as a crossing — and
+        # neither may vanish: the reader gets the line, so an unreadable line
+        # never looks like independence.
+        assert ("GET", "/api/shopping/{item_id}/history") not in {
+            (c["verb"], c["path"]) for c in result["contracts_crossed"]
+        }
+        read = result["unread_client_lines"]
+        assert [(u["file"], u["reason"]) for u in read] == [
+            ("web/src/lib/api.ts", "path"),
+            ("web/src/lib/api.ts", "verb"),
+        ]
+        assert "/api/shopping/${id}/history" in read[0]["text"]
+        assert "/api/shopping/${id}" in read[1]["text"]
+        assert all(u["line"] >= 1 for u in read)
+
+    def test_no_unreadable_line_is_reported_when_every_literal_reads(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(
+            repo, ["services/core/src/skafferi/features/inventory/service.py"]
+        )
+
+        # The field is always present, and it is scoped to the closure: a
+        # change that never reaches the client reports nothing, so the field
+        # stays a signal about this change rather than repo-wide noise.
+        assert result["unread_client_lines"] == []
 
 
 class TestIsolatedResult:
@@ -320,10 +397,15 @@ class TestCli:
         code = main(["impact", "web/src/screens/ShoppingScreen.tsx", "--repo", str(repo)])
 
         assert code == 0
-        payload = json.loads(capsys.readouterr().out)
+        out, err = capsys.readouterr()
+        payload = json.loads(out)
         assert payload["isolated"] is False
         assert payload["contracts_crossed"]
         assert payload["contracts_in_scope"]
+        # A client line nobody could read is loud: in the payload and on
+        # stderr, so a bounded review never mistakes it for independence.
+        assert payload["unread_client_lines"]
+        assert "could not be read" in err
 
     def test_impact_without_a_graph_names_the_state_and_exits_two(
         self, tmp_path: Path, capsys

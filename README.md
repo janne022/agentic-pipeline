@@ -50,10 +50,17 @@ advisory at review start (never a gate). One field means one thing:
 - `closure_files` — the review surface: every file the trace reached.
 - `contracts_crossed` — **the contracts this change actually crosses**, one
   entry per (route, client declaration line, member, server file + line) with
-  the in-closure callers that make the call. Read the width from here.
+  the in-closure callers that make the call. Read the width from here. Rows are
+  per crossing, so one member served by two route files is two rows — count
+  distinct members for a call-count bound.
 - `contracts_in_scope` — the **superset**: every contract declared by a client
   or server file the closure reached. A route file in scope brings its
   uncalled siblings here; they are not crossings.
+- `unread_client_lines` — route-looking client lines in the closure the
+  reader could not read (a space outside an interpolation, a literal that runs
+  past its line, an unterminated interpolation) or whose verb is not a literal,
+  each with its reason. They join nothing and are named here and on stderr:
+  fail closed and loud, never left looking independent.
 - `edges_used` — inclusion provenance: the edge that first pulled each file
   in, one row per file. Not a crossing list.
 - `frontend_owners` — the parent directories of the closure's own (non-shared)
@@ -68,6 +75,12 @@ advisory at review start (never a gate). One field means one thing:
 Every edge row carries `resolved` / `confidence` / `pass_name`, and `verified`
 is true only for `resolved: semantic` — `declared` and `syntactic` rows are
 labeled, never verified, and a missing edge is never independence.
+
+The client path is read out of the template shapes a TS client actually writes:
+a `/api/x?q=${y}` query, a `${limit ? `&limit=${z}` : ""}` tail glued to the
+path, and a `${id}` dynamic segment (which reads as `*`, the segment the
+server's `{id}` normalizes to). A line the reader cannot read is never dropped
+silently — it is named in `unread_client_lines`.
 
 ### What `hpipe deps scan` verifies
 

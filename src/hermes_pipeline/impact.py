@@ -7,7 +7,9 @@ here guesses: graph edges carry their provenance, and the frontend<->backend
 crossing is a literal join — the route text is read from the source line on
 both sides with the IR v2 route-identity rule (`route:<VERB> <path>`): GET
 only when the call states no method key, `?` when a method key exists but is
-unreadable, and `?` joins nothing.
+unreadable, and `?` joins nothing. The client path is read out of the template
+shapes a TS client writes (`/api/x?q=${y}${limit ? `&limit=${z}` : ""}`), and
+a line the reader cannot read is named, never quietly dropped.
 
 Two rules from repo-graph carry over verbatim: a low-provenance edge is
 labeled, never presented as certain, and a missing edge is never presented
@@ -24,6 +26,11 @@ Fields, so no reader has to intersect two lists:
 - `contracts_in_scope` — the SUPERSET of every contract declared by a client
   or server file the closure reached. A route file in scope brings its
   uncalled siblings here; only `contracts_crossed` is evidence of a crossing.
+- `unread_client_lines` — route-looking client lines in the closure that
+  the reader could not read (a space outside an interpolation, a literal that
+  runs past its line, an unterminated interpolation) or whose verb is not a
+  literal, each with the reason. They join nothing and are named here rather
+  than left looking independent: fail closed, and loud.
 - `edges_used` — the edge that first pulled each file in (inclusion
   provenance), one row per file. Not a crossing list.
 - `frontend_owners` — the parent directories of the closure's own (non-shared)
@@ -66,7 +73,63 @@ _ROUTE_VERB = re.compile(r"@\w+\.(get|post|put|patch|delete)\(\s*['\"]([^'\"]+)[
 _MOUNT = re.compile(r"include_router\(\s*(\w+)\s*,\s*prefix=\s*['\"]([^'\"]*)['\"]")
 _ALIAS = re.compile(r"from\s+([\w.]+)\s+import\s+\S+\s+as\s+(\w+)")
 _METHOD = re.compile(r"""method:\s*['"](\w+)['"]""")
-_CLIENT_PATH = re.compile(r"""['"`](/[^\s'"`]*)['"`]""")
+#: A quoted literal whose first character is `/`: a client route, or a path.
+_CLIENT_START = re.compile(r"""['"`]/""")
+
+
+def _client_path(line: str) -> str | None:
+    """The route a client line names, read literally; None when unreadable.
+
+    Reads the template shapes a TS client actually writes. The path runs to
+    its closing quote, to the first `?` (the query begins), or to a template
+    interpolation: one glued to a static segment
+    (`/api/prices/popular${limit ? `?limit=${limit}` : ""}`) appends a query
+    and contributes nothing, while one that follows a `/` is a dynamic
+    segment (`/api/recipes/${id}`) and becomes `*` — the same segment `_norm`
+    gives the server's `{id}`. Anything else — a space outside an
+    interpolation, an interpolation left open, a literal that runs past the
+    line — is unreadable: it yields None, and `impact_closure` names it in
+    `unread_client_lines` instead of letting the line look independent.
+    """
+    match = _CLIENT_START.search(line)
+    if not match:
+        return None
+    delimiter = line[match.start()]
+    out: list[str] = []
+    depth, i = 0, match.start() + 1
+    closed = False
+    while i < len(line):
+        char = line[i]
+        if depth:
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    continue
+            i += 1
+            continue
+        if char == "$" and line[i + 1:i + 2] == "{":
+            if out and out[-1] == "/":
+                out.append("*")  # a dynamic segment, not a query tail
+            depth = 1
+            i += 2
+            continue
+        if char == "?":
+            closed = True  # the query begins; `_norm` drops it anyway
+            break
+        if char in "\"'`":
+            closed = True  # the literal ends
+            break
+        if char.isspace():
+            return None
+        out.append(char)
+        i += 1
+    if not closed or depth:
+        return None
+    path = "".join(out)
+    return path if path.startswith("/") else None
 
 
 def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
@@ -91,7 +154,7 @@ def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
 
     seeds = _resolve_targets(repo, targets, nodes)
     outgoing, incoming = _file_adjacency(repo, nodes, raw_edges)
-    all_joins = _route_joins(repo, nodes)
+    all_joins, unreadable = _route_joins(repo, nodes)
 
     texts: dict[str, str] = {}
 
@@ -196,6 +259,7 @@ def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
         ],
         "contracts_crossed": contracts_crossed,
         "contracts_in_scope": contracts_in_scope,
+        "unread_client_lines": [u for u in unreadable if u["file"] in reached],
         "backend_slices": _slices(nodes, files),
         "edges_used": [
             _edge_view(reached[f]) for f in files if reached.get(f) is not None
@@ -414,15 +478,26 @@ def _module_target(dst: str, src_file: str, modules: dict[str, str], nodes: list
     return next((c for c in candidates if c in files), None)
 
 
-def _route_joins(repo: Path, nodes: list[dict]) -> list[dict]:
-    """(verb, path) pairs declared by a client line and a server line. The
-    join is the IR v2 route identity — verb plus normalized path — and it
-    fails closed: an unreadable client verb is '?', which joins nothing."""
+def _route_joins(repo: Path, nodes: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(joins, unreadable). `joins` are (verb, path) pairs declared by a client
+    line and a server line — the IR v2 route identity, verb plus normalized
+    path. `unreadable` names the client lines the reader could not read, with
+    the reason, so a line that yields no join is visible instead of silent.
+
+    The join fails closed: an unreadable path or an unreadable verb ('?',
+    which joins nothing) produces no join, never a guess."""
     endpoints = _server_endpoints(repo, nodes)
     server_by_id: dict[tuple[str, str], list[dict]] = {}
     for route in endpoints:
         server_by_id.setdefault((route["verb"], _norm(route["mounted"])), []).append(route)
-    joins = []
+    joins: list[dict] = []
+    unreadable: list[dict] = []
+
+    def flag(rel: str, lineno: int, reason: str, line: str) -> None:
+        unreadable.append({
+            "file": rel, "line": lineno, "reason": reason, "text": line.strip()[:160],
+        })
+
     for rel in sorted({n["file"] for n in nodes
                        if PurePosixPath(n.get("file") or "").suffix in {".ts", ".tsx", ".js", ".jsx"}}):
         try:
@@ -430,13 +505,19 @@ def _route_joins(repo: Path, nodes: list[dict]) -> list[dict]:
         except OSError:
             continue
         for lineno, line in enumerate(lines, start=1):
-            path = _CLIENT_PATH.search(line)
-            if not path:
+            if not _CLIENT_START.search(line):
+                continue
+            path = _client_path(line)
+            if path is None:
+                flag(rel, lineno, "path", line)
                 continue
             verb_match = _METHOD.search(line)
             verb = (verb_match.group(1).upper() if verb_match
                     else ("?" if "method" in line else "GET"))
-            for route in server_by_id.get((verb, _norm(path.group(1))), []):
+            if verb == "?":
+                flag(rel, lineno, "verb", line)
+                continue
+            for route in server_by_id.get((verb, _norm(path)), []):
                 joins.append({
                     "verb": verb,
                     "path": route["mounted"],
@@ -451,7 +532,7 @@ def _route_joins(repo: Path, nodes: list[dict]) -> list[dict]:
                                 "verb from the call site; not semantically resolved",
                     },
                 })
-    return joins
+    return joins, unreadable
 
 
 def _server_endpoints(repo: Path, nodes: list[dict]) -> list[dict]:
