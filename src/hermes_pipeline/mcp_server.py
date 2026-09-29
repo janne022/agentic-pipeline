@@ -1,0 +1,522 @@
+"""hpipe-mcp — the graph and the decision records as MCP tools over stdio.
+
+One concept, two transports: every tool here is the same operation `hpipe`
+performs, so a tool that cannot be written as an `hpipe` invocation does not
+exist here. Read-only is the point — there is no `decisions_set` and no
+`rename`, because a tool that writes the repository is a different risk class
+from a tool that reads, and a worker writes records through the CLI so the
+write is reviewable.
+
+Transport: MCP's stdio transport is newline-delimited JSON-RPC 2.0 on
+stdin/stdout, spoken here on the standard library. The alternative was a
+runtime MCP SDK, which is a new dependency this package's supply-chain
+cooldown would have to review first; the protocol surface actually used
+(`initialize`, `tools/list`, `tools/call`, `ping`, `notifications/*`) is
+small enough that stdlib is the smaller diff.
+
+Bounds (D7.3): every tool declares a row maximum and a UTF-8 byte budget in
+`BOUNDS`, and a result that hits either is returned with an explicit
+`omitted` marker — never silently shortened, never a partial row presented as
+complete. No shipped tool traverses, so a depth bound has nothing to bound
+yet; a traversal tool (`graph_trace`, `graph_impact`) must declare one when it
+lands. Bounds are enforced on emission, not on the query: the store API
+materializes a result set, so a pathological query is bounded on the way out,
+not on the way in.
+
+Scope (D7.4): `repo` is required by every tool. A tool that defaulted to the
+current directory is how two agents read each other's half without noticing.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable, Literal, cast
+
+from . import decisions as decision_records
+from .repo_graph import GraphError, query_graph
+from .repo_graph.service import active_graph_store_path
+
+GraphQueryKind = Literal["definition", "references", "imports", "neighbors"]
+
+SERVER_NAME = "hpipe-mcp"
+SERVER_VERSION = "0.1.0"
+DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+
+#: Tool-name -> documented maximum. `max_rows` counts returned rows (nodes or
+#: edges, never a merged mix); `max_bytes` is the UTF-8 size of the returned
+#: rows. Both are part of the tool contract and are echoed in every response.
+MAX_ROWS = 200
+MAX_BYTES = 64 * 1024
+
+BOUNDS: dict[str, dict[str, int]] = {
+    "graph_definition": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
+    "graph_references": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
+    "graph_imports": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
+    "graph_neighbors": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
+    "decisions_list": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
+    "decisions_get": {"max_rows": 1, "max_bytes": MAX_BYTES},
+}
+
+_CAVEAT = (
+    "navigation evidence, not proof: a record states what was decided, not that "
+    "the decision still holds for the code you are reading"
+)
+
+_REPO_PROP = {
+    "type": "string",
+    "description": (
+        "Required. Repository root the snapshot was built from. There is no "
+        "default: a tool that guessed would let two agents read each other's half."
+    ),
+}
+_SYMBOL_PROP = {
+    "type": "string",
+    "description": (
+        "Symbol name (`greet`) or stable node id (`python:repo/src/app.py#greet`)."
+    ),
+}
+
+
+class ToolError(Exception):
+    """A refusal the caller can act on: bad scope, no snapshot, unknown key."""
+
+
+# --------------------------------------------------------------------------
+# bounds
+# --------------------------------------------------------------------------
+
+
+def _row_bytes(row: Any) -> int:
+    """UTF-8 bytes of one row, not characters: an accented name is not one byte."""
+    return len(json.dumps(row, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+
+
+def bound_rows(
+    rows: list[Any],
+    *,
+    max_rows: int,
+    max_bytes: int,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> tuple[list[Any], int, bool]:
+    """Keep whole rows until the row or byte budget would be exceeded.
+
+    Returns the kept rows, the UTF-8 bytes of everything dropped, and whether a
+    cancellation stopped the loop. Rows are never split: a partial row would be
+    a payload a reader cannot tell from a complete one.
+    """
+    kept: list[Any] = []
+    used = 0
+    stop = len(rows)
+    cancelled = False
+    for index, row in enumerate(rows):
+        if is_cancelled is not None and is_cancelled():
+            cancelled = True
+            stop = index
+            break
+        size = _row_bytes(row)
+        if len(kept) >= max_rows or used + size > max_bytes:
+            stop = index
+            break
+        kept.append(row)
+        used += size
+    return kept, sum(_row_bytes(row) for row in rows[stop:]), cancelled
+
+
+# --------------------------------------------------------------------------
+# scope and tool bodies
+# --------------------------------------------------------------------------
+
+
+def _require_repo(arguments: dict[str, Any]) -> Path:
+    repo = arguments.get("repo")
+    if not isinstance(repo, str) or not repo.strip():
+        raise ToolError(
+            "repo is required: every tool is scoped to one checkout and this one "
+            "refuses to default to the current directory. Pass the repository root "
+            "the snapshot was built from."
+        )
+    path = Path(repo).expanduser()
+    if not path.is_dir():
+        raise ToolError(f"repo does not exist or is not a directory: {repo}")
+    return path.resolve()
+
+
+def _require_text(arguments: dict[str, Any], name: str, repo: Path) -> str:
+    value = arguments.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(
+            f"{name} is required (string): pass the value the equivalent `hpipe` "
+            f"call takes. Scope: {repo}"
+        )
+    return value.strip()
+
+
+def _require_snapshot(repo: Path) -> Path:
+    store = active_graph_store_path(repo)
+    if not store.is_file():
+        raise ToolError(
+            f"no snapshot for {repo}: this surface reads snapshots, it never builds "
+            f"one. Run `hpipe graph build --repo {repo}` first."
+        )
+    return store
+
+
+def _graph_handler(kind: str) -> Callable[..., tuple[list[Any], bool, list[str] | None]]:
+    def handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
+        repo = _require_repo(arguments)
+        symbol = _require_text(arguments, "symbol", repo)
+        if is_cancelled():
+            return [], True, None
+        query_kind = cast("GraphQueryKind", kind)
+        return query_graph(_require_snapshot(repo), query_kind, symbol), False, None
+
+    return handler
+
+
+def _decisions_list_handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
+    repo = _require_repo(arguments)
+    records, errors = decision_records.load_decisions(repo)
+    records = decision_records.filter_records(
+        records,
+        status=arguments.get("status") or None,
+        scope=arguments.get("scope") or None,
+    )
+    return [record.to_json() for record in records], False, list(errors) or None
+
+
+def _decisions_get_handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
+    repo = _require_repo(arguments)
+    key = _require_text(arguments, "key", repo)
+    records, errors = decision_records.load_decisions(repo)
+    match = next((record for record in records if record.key == key), None)
+    if match is None:
+        raise ToolError(
+            f"unknown decision key: {key} ({len(records)} record(s) found; "
+            f"run `hpipe decisions list`)"
+        )
+    return [match.to_json()], False, list(errors) or None
+
+
+def _list_caveat(_arguments: dict[str, Any]) -> str:
+    return _CAVEAT
+
+
+def _get_caveat(arguments: dict[str, Any]) -> str:
+    key = str(arguments.get("key") or "KEY")
+    return f"{_CAVEAT}; read the record itself with `hpipe decisions get {key}`"
+
+
+def _graph_schema(description: str) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {"repo": _REPO_PROP, "symbol": _SYMBOL_PROP},
+        "required": ["repo", "symbol"],
+        "additionalProperties": False,
+        "description": description,
+    }
+
+
+_GRAPH_TOOLS: tuple[tuple[str, str], ...] = (
+    (
+        "graph_definition",
+        "Where a function or class is defined. Same as `hpipe graph query "
+        "definition SYMBOL --repo REPO`.",
+    ),
+    (
+        "graph_references",
+        "Every CALLS/DEPENDS_ON edge touching a symbol: who calls and who depends. "
+        "Same as `hpipe graph query references SYMBOL --repo REPO`.",
+    ),
+    (
+        "graph_imports",
+        "The outgoing DEPENDS_ON edges of a file or symbol node. Same as `hpipe "
+        "graph query imports NODE --repo REPO`.",
+    ),
+    (
+        "graph_neighbors",
+        "Every edge touching a node, both directions. Same as `hpipe graph query "
+        "neighbors NODE --repo REPO`.",
+    ),
+)
+
+_TABLE: tuple[tuple[str, str, dict[str, Any], Callable, Callable], ...] = tuple(
+    (name, description, _graph_schema(description), _graph_handler(name[len("graph_"):]), _list_caveat)
+    for name, description in _GRAPH_TOOLS
+) + (
+    (
+        "decisions_list",
+        "The decision records governing this repository, filtered by status and by "
+        "the path prefix the records govern. Same as `hpipe decisions list --status "
+        "STATUS --scope PREFIX --json --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "status": {
+                    "type": "string",
+                    "enum": list(decision_records.STATUSES),
+                    "description": "Only records with this status.",
+                },
+                "scope": {
+                    "type": "string",
+                    "description": (
+                        "Only records whose scope governs this path prefix — the "
+                        "CLI's --scope filter, not the repository scope."
+                    ),
+                },
+            },
+            "required": ["repo"],
+            "additionalProperties": False,
+        },
+        _decisions_list_handler,
+        _list_caveat,
+    ),
+    (
+        "decisions_get",
+        "One decision record, `## Decision` body included, so a reader can act on "
+        "it without opening the file. Same as `hpipe decisions get KEY --repo REPO "
+        "--json`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "key": {
+                    "type": "string",
+                    "description": "Decision key (kebab-case), as `decisions_list` reports it.",
+                },
+            },
+            "required": ["repo", "key"],
+            "additionalProperties": False,
+        },
+        _decisions_get_handler,
+        _get_caveat,
+    ),
+)
+
+#: The published surface, in listing order. Additive-only within a minor
+#: `SERVER_VERSION`: see "MCP tools" in the README for the versioning rule.
+TOOLS: tuple[dict[str, Any], ...] = tuple(
+    {"name": name, "description": description, "inputSchema": schema}
+    for name, description, schema, _handler, _caveat in _TABLE
+)
+
+_SPECS: dict[str, tuple[Callable, dict[str, int], Callable]] = {
+    name: (handler, BOUNDS[name], caveat)
+    for name, _description, _schema, handler, caveat in _TABLE
+}
+
+
+# --------------------------------------------------------------------------
+# the tool call, transport-free so it is callable from a test
+# --------------------------------------------------------------------------
+
+
+def _envelope(
+    tool: str,
+    repo: str,
+    kept: list[Any],
+    bounds: dict[str, int],
+    *,
+    truncated: bool,
+    cancelled: bool,
+    omitted: dict[str, int | None],
+    caveat: str | None,
+    errors: list[str] | None,
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
+        "tool": tool,
+        "repo": repo,
+        "bounds": dict(bounds),
+        "rows_returned": len(kept),
+        "truncated": truncated,
+        "cancelled": cancelled,
+        "omitted": omitted,
+    }
+    if caveat is not None:
+        envelope["caveat"] = caveat
+    if errors:
+        envelope["errors"] = errors
+    envelope["results"] = kept
+    return envelope
+
+
+def call_tool(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Run one tool and return its bounded envelope. Raises `ToolError` to refuse."""
+    spec = _SPECS.get(name)
+    if spec is None:
+        raise ToolError(f"unknown tool: {name}")
+    handler, bounds, caveat = spec
+    arguments = arguments or {}
+    check = is_cancelled or (lambda: False)
+    repo = _require_repo(arguments)
+
+    if check():
+        return _envelope(name, str(repo), [], bounds, truncated=True, cancelled=True,
+                         omitted={"rows": None, "bytes": None}, caveat=caveat(arguments),
+                         errors=None)
+
+    rows, cancelled, errors = handler(arguments, check)
+    if cancelled:
+        # Stopped before the rows were in hand, so there is no count to report.
+        return _envelope(name, str(repo), [], bounds, truncated=True, cancelled=True,
+                         omitted={"rows": None, "bytes": None}, caveat=caveat(arguments),
+                         errors=errors)
+
+    kept, omitted_bytes, cancelled = bound_rows(
+        rows, max_rows=bounds["max_rows"], max_bytes=bounds["max_bytes"], is_cancelled=check
+    )
+    omitted: dict[str, int | None] = {"rows": len(rows) - len(kept), "bytes": omitted_bytes}
+    return _envelope(
+        name, str(repo), kept, bounds,
+        truncated=bool(omitted["rows"]) or cancelled,
+        cancelled=cancelled, omitted=omitted, caveat=caveat(arguments), errors=errors,
+    )
+
+
+# --------------------------------------------------------------------------
+# stdio transport
+# --------------------------------------------------------------------------
+
+
+class _Inbox:
+    """stdin frames, parsed on a reader thread.
+
+    The reader thread is what makes cancellation possible: a `tools/call` is
+    running on the main thread, so nothing else is reading stdin, and only a
+    second thread can see the `notifications/cancelled` that arrives while the
+    row loop is still emitting.
+    """
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._frames: queue.Queue = queue.Queue()
+        self._deferred: list[dict[str, Any]] = []
+
+    def start(self) -> None:
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for line in self._stream:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                self._frames.put(json.loads(line))
+            except ValueError:
+                self._frames.put({
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "parse error"},
+                })
+        self._frames.put(None)
+
+    def get(self) -> dict[str, Any] | None:
+        if self._deferred:
+            return self._deferred.pop(0)
+        return self._frames.get()
+
+    def cancellation(self, request_id: Any) -> Callable[[], bool]:
+        """A poll for this request's cancellation, draining frames while polling.
+
+        A frame that is not this request's cancellation is deferred, never
+        dropped: the next `get()` must still see it in order.
+        """
+        def is_cancelled() -> bool:
+            while True:
+                message = self._frames.get_nowait() if not self._frames.empty() else None
+                if message is None:
+                    return False
+                if _is_cancellation_of(message, request_id):
+                    return True
+                self._deferred.append(message)
+
+        return is_cancelled
+
+
+def _is_cancellation_of(message: Any, request_id: Any) -> bool:
+    if not isinstance(message, dict) or message.get("method") != "notifications/cancelled":
+        return False
+    return (message.get("params") or {}).get("requestId") == request_id
+
+
+def _send(message: dict[str, Any]) -> None:
+    # stdout carries frames and nothing else: a stray print corrupts the stream.
+    sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def _content(text: str, *, is_error: bool = False) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+def _result(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _initialize(params: dict[str, Any]) -> dict[str, Any]:
+    requested = params.get("protocolVersion")
+    return {
+        # Echo the client's revision when it names one: this server implements
+        # the stable core of the handshake and nothing version-specific.
+        "protocolVersion": requested if isinstance(requested, str) and requested
+        else DEFAULT_PROTOCOL_VERSION,
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+    }
+
+
+def _tools_call(params: dict[str, Any], is_cancelled: Callable[[], bool]) -> dict[str, Any]:
+    name = str(params.get("name") or "")
+    try:
+        envelope = call_tool(name, params.get("arguments") or {}, is_cancelled=is_cancelled)
+    except ToolError as exc:
+        return _content(str(exc), is_error=True)
+    except (GraphError, OSError, ValueError) as exc:
+        return _content(f"{name} failed: {exc}", is_error=True)
+    return _content(json.dumps(envelope, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+def main() -> int:
+    """Serve the tool surface on stdio until stdin closes."""
+    inbox = _Inbox(sys.stdin)
+    inbox.start()
+    while True:
+        message = inbox.get()
+        if message is None:
+            return 0
+        if "method" not in message:
+            _send(message)  # a reader-thread parse error, already shaped
+            continue
+        request_id = message.get("id")
+        method = message.get("method")
+        if request_id is None:
+            continue  # notifications are never answered
+        if method == "initialize":
+            _send(_result(request_id, _initialize(message.get("params") or {})))
+        elif method == "tools/list":
+            _send(_result(request_id, {"tools": list(TOOLS)}))
+        elif method == "tools/call":
+            _send(_result(
+                request_id,
+                _tools_call(message.get("params") or {}, inbox.cancellation(request_id)),
+            ))
+        elif method == "ping":
+            _send(_result(request_id, {}))
+        else:
+            _send({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": -32601, "message": f"method not found: {method}"},
+            })
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

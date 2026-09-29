@@ -318,6 +318,30 @@ def scope_matches(scope: str, path: str) -> bool:
     return candidate == normalised or candidate.startswith(normalised + "/")
 
 
+def filter_records(
+    records: list["Decision"],
+    *,
+    status: str | None = None,
+    scope: str | None = None,
+) -> list["Decision"]:
+    """The one record filter behind `hpipe decisions list` and the MCP tool.
+
+    A second implementation in the MCP layer would be two transports with two
+    behaviours, so both callers route through here.
+    """
+    selected = list(records)
+    if status:
+        selected = [r for r in selected if r.status == status]
+    if scope:
+        selected = [
+            r for r in selected
+            if scope_matches(r.scope, scope)
+            or r.scope == "*"
+            or scope.startswith(r.scope.rstrip("/") + "/")
+        ]
+    return sorted(selected, key=lambda r: r.key)
+
+
 def _scope_dir(scope: str) -> str:
     """The directory a record with this scope lives in: `<scope>/docs/decisions`,
     or the repo root for a repo-wide (`*`) record.

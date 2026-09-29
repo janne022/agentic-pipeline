@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 hpipe = "hermes_pipeline.cli:main"
+hpipe-mcp = "hermes_pipeline.mcp_server:main"
 
 [build-system]
 requires = ["uv_build>=0.9,<0.10"]

@@ -215,6 +215,72 @@ Only an `accepted` record governs anything. A decision the user never actually
 made stays `proposed`; a `superseded` record is never edited or deleted, only
 replaced by a new key that names it in `--supersedes`.
 
+## MCP tools (`hpipe-mcp`)
+
+`hpipe-mcp` serves the same operations the CLI performs as MCP tools over
+stdio, so an agent reaches them as a capability instead of a command it has to
+remember. No behaviour lives only in this layer, and nothing writes: there is
+no `decisions_set` and no `rename`, because a tool that edits the repository is
+a different risk class from a tool that reads it. A test asserts the module
+contains no write primitive and that no tool changes a byte of a repo.
+
+Every tool takes a **required** `repo` — the checkout the snapshot was built
+from. There is no default, so two agents can never read each other's half
+without noticing. `decisions_list`'s `scope` is the CLI's record path-prefix
+filter, not the repository scope.
+
+| Tool | One line | Same as |
+| --- | --- | --- |
+| `graph_definition` | where a function or class is defined | `hpipe graph query definition SYMBOL --repo R` |
+| `graph_references` | every CALLS/DEPENDS_ON edge touching a symbol | `hpipe graph query references SYMBOL --repo R` |
+| `graph_imports` | the outgoing DEPENDS_ON edges of a file or symbol node | `hpipe graph query imports NODE --repo R` |
+| `graph_neighbors` | every edge touching a node, both directions | `hpipe graph query neighbors NODE --repo R` |
+| `decisions_list` | the records governing this repo, by `status` and path prefix | `hpipe decisions list --status S --scope P --json --repo R` |
+| `decisions_get` | one record, `## Decision` body included | `hpipe decisions get KEY --json --repo R` |
+
+Every tool's `results` parses to exactly the JSON those `hpipe` calls print; a
+test compares each pair, so the two transports cannot drift. Edges carry
+`resolved` and `confidence` so a consumer can see what the extractor inferred,
+decision responses carry the `caveat` field (navigation evidence, not proof),
+and a malformed record is reported in `errors` rather than silently dropped.
+
+**Held back, and why.** `graph_get_system_map`, `graph_get_service_map`,
+`graph_documentation`, `graph_decision`, `graph_impact`, `graph_trace`,
+`probe_facts`, `probe_decision` and `advise` have no `hpipe` operation in this
+tree yet (their cards are unmerged), and a tool that could not be written as a
+CLI invocation would be behaviour living only in the MCP layer. They ship with
+the CLI commands they wrap, not before, and never as a runtime error stub.
+
+**Bounds.** Each tool declares `max_rows` and a `max_bytes` UTF-8 budget
+(200 rows / 64 KiB, and 1 row for `decisions_get`); the response echoes both in
+`bounds`. A result that hits either limit comes back with `truncated: true` and
+an `omitted` marker counting the dropped rows and bytes — never silently
+shortened, and whole rows are dropped rather than a partial row returned. No
+shipped tool traverses, so no depth bound exists yet; a traversal tool must
+declare one. Cancellation (`notifications/cancelled`) stops the row loop and
+marks the reply `cancelled`; the store API materializes its result set, so a
+cancel bounds what is emitted, not what the query read.
+
+**Versioning.** Tool names and input schemas are additive within a minor
+`SERVER_VERSION`: parameters and tools are added, never renamed or removed. A
+removal or rename is a major bump, and a consumer that needs stability pins the
+package version and this rule rather than a snapshot of the listing.
+
+Register the stdio server in a Hermes profile config (absolute path to the
+installed script; do not use `npx`, which would fetch an unrelated package):
+
+```yaml
+mcp_servers:
+  hpipe:
+    type: stdio
+    command: hpipe-mcp
+    args: []
+```
+
+Run it by hand to check the surface: `python -m hermes_pipeline.mcp_server`
+reads newline-delimited JSON-RPC on stdin, so a `tools/list` request pasted on
+one line prints the listing.
+
 ## Status
 
 Local-only build: GitHub repo creation is PAT-blocked for janne022 (see
