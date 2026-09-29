@@ -38,6 +38,7 @@ hpipe decisions get KEY   # print one record, ## Decision body included (exit 3 
 hpipe decisions set KEY ...  # write a record beside the feature it governs
 hpipe decisions index --write  # regenerate .hermes/decisions.json
 hpipe decisions check     # CI: the index matches the files and every record parses
+hpipe impact PATH|SYMBOL  # advisory review surface: the change's bounded closure
 ```
 
 ### What the graph's history queries answer
@@ -62,6 +63,54 @@ referenced file isolated, and a file that is in no commit is unmeasured rather
 than isolated. Both queries fail loudly on a snapshot built without git history
 instead of reporting an empty answer as a clean one. The queue is evidence a
 human or planner turns into cards; nothing in this tool schedules a cleanup.
+
+### What `hpipe impact` prints
+
+The closure runs frontend ownership → the API contract → the owning backend
+slice, over the snapshot `hpipe graph build` already wrote, and prints it
+advisory at review start (never a gate). One field means one thing:
+
+- `closure_files` — the review surface: every file the trace reached.
+- `contracts_crossed` — **the contracts this change actually crosses**, one
+  entry per (route, client declaration line, member, server file + line) with
+  the in-closure callers that make the call. Read the width from here. Rows are
+  per crossing, so one member served by two route files is two rows — count
+  distinct members for a call-count bound.
+- `contracts_in_scope` — the **superset**: every contract declared by a client
+  or server file the closure reached. A route file in scope brings its
+  uncalled siblings here; they are not crossings.
+- `unread_client_lines` — route-looking client lines in the closure the
+  reader could not read (a space outside an interpolation, a literal that runs
+  past its line, an unterminated interpolation), whose verb is not a literal,
+  or that back a join with no readable member name, each with its reason
+  (`path`, `verb`, `member`). They join nothing and are named here and on
+  stderr: fail closed and loud, never left looking independent.
+- `edges_used` — inclusion provenance: the edge that first pulled each file
+  in, one row per file. Not a crossing list.
+- `frontend_owners` — the parent directories of the closure's own (non-shared)
+  frontend files: which frontend folders the change owns.
+- `shared_kernel` — files under lib/shared/common/types/kernel plus the import
+  edge that pulled each one in.
+- `backend_slices` — VSA ownership: each touched `features/<slice>/` with all
+  its snapshot files and an `in_closure` flag.
+- `isolated` — true when nothing but the seeds was reached: a result, not an
+  error (exit 0).
+
+Every edge row carries `resolved` / `confidence` / `pass_name`, and `verified`
+is true only for `resolved: semantic` — `declared` and `syntactic` rows are
+labeled, never verified, and a missing edge is never independence.
+
+The client path is read out of the template shapes a TS client actually writes:
+a `/api/x?q=${y}` query, a `${limit ? `&limit=${z}` : ""}` tail glued to the
+path, and a `${id}` dynamic segment (which reads as `*`, the segment the
+server's `{id}` normalizes to). The verb is read off the call the literal
+belongs to, so a `method: "POST"` written on the line after the literal counts
+(the method key at the head of its own line) while the next member's line is
+not read as this call's verb. The member is read off the declaration that owns
+the literal, scanning back to `<name>: (` — a parameter type that spans lines
+still names the crossing. A line the reader cannot read, and a join left with
+no readable member, is never dropped silently: both are named in
+`unread_client_lines`.
 
 ### What `hpipe deps scan` verifies
 
