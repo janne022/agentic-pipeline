@@ -46,7 +46,7 @@ from .repo_graph import store as storage
 #: 665 distinct rows, so a 500-row array left 165 of the payload's own
 #: citations unresolvable - a reader following an id found nothing and could
 #: not tell a cut from an absence. The extra 100 rows cost about 25 KB and make
-#: ``truncation.nodes.dangling_citations`` 0 here.
+#: ``truncation.nodes.cap_cut_citations`` 0 here.
 NODE_CAPS: dict[str, int] = {
     "system_tree": 500,
     "nodes": 700,
@@ -61,6 +61,21 @@ CONNECTIVITY_EDGES = frozenset({"CALLS", "DEPENDS_ON"})
 
 #: Node types that can act as a contract endpoint.
 CONTRACT_TYPES = frozenset({"function", "class", "module", "interface"})
+
+#: The two ways a payload can cite a node row it does not ship, under two
+#: names. They were one key, ``dangling_citations``, reported as 0 on a whole
+#: payload (the cap could not fit the rows) and as 22 on a file-scoped payload
+#: beside ``showing 73 of 73`` (the views name rows beyond the scope), with
+#: nothing in either artifact saying which. A reader could not tell a budget
+#: cut from a boundary crossing, and a comment in this file named a third key
+#: that shipped nowhere. One key, one meaning.
+#:
+#: ``cap_cut_citations`` - the citation named a node in this payload's own
+#: graph and the node cap could not fit it. The row exists; it did not ship.
+#: ``cited_outside_scope`` - the citation names a node outside the scope the
+#: payload was built from. A call leaving the neighbourhood, not a broken
+#: reference. Always 0 on an unscoped payload, which has no boundary to cross.
+CITATION_KEYS = ("cap_cut_citations", "cited_outside_scope")
 
 #: How each resolution kind must be read. An agent that does not know that
 #: ``syntactic`` is a name match will happily treat it as a proven call.
@@ -406,9 +421,10 @@ def _in_neighbourhood(edge: dict[str, Any], keep: set[str]) -> bool:
     The other endpoint is deliberately allowed to name a row outside
     ``keep``: that is what a citation is, and the projection already publishes
     which endpoints are node ids (``src_is_node`` / ``dst_is_node``) and counts
-    the citations the node cap could not resolve (``dangling_citations``). A
-    name that resolves to nothing here is a callee outside the scope, not a
-    dangling pointer - the same honest distinction the ``*_is_node`` flags make.
+    the two ways a citation can go unresolved under their own names
+    (``cap_cut_citations`` and ``cited_outside_scope``). A name that resolves
+    to nothing here is a callee outside the scope, not a dangling pointer - the
+    same honest distinction the ``*_is_node`` flags make.
     """
     return edge["src"] in keep or edge["dst"] in keep
 
@@ -431,6 +447,11 @@ def _build_projection(
     scope = _resolve_scope(nodes, edges, service=service, file=file, symbol=symbol, depth=depth)
     if scope is not None:
         nodes, edges = scope
+    # The ids a citation would have resolved to if the scope had not excluded
+    # them, kept so a citation that left the scope can be told apart from one
+    # the node cap dropped. Scoping reassigns ``nodes``, so this has to be
+    # taken before it, not derived afterwards.
+    _scope_ids = {node["id"] for node in nodes}
 
     # Which endpoints are node ids is a fact about *this* neighbourhood, so it
     # is settled after scope rather than before it. Scoping can drop the node an
@@ -498,12 +519,30 @@ def _build_projection(
     # 63 "dangling" citations that were every one of them real node ids, and
     # resolving them against the whole graph instead shipped 700 rows for a
     # one-symbol scope, which is a scope that no longer scopes anything. So
-    # the scope stays the array, and the rows the scoped views cite beyond it
-    # are added to it and *counted* - published as ``cited_outside_scope``,
-    # because a reader who follows such a citation has to be able to tell a
-    # call leaving the neighbourhood from a reference to nothing.
-    node_rows, _reserved = _nodes_for_citations(nodes, cited)
-    cited_outside_scope = len(cited - {node["id"] for node in node_rows})
+    # the scope stays the array, and the two ways a citation can go
+    # unresolved are counted under two names rather than one.
+    #
+    # ``cap_cut`` is the count ``_nodes_for_citations`` already returns: a
+    # citation whose node is in this payload's graph and the cap could not fit.
+    # ``outside_scope`` is the rest - a citation naming a row the scope
+    # excluded. They partition the same set the single ``dangling_citations``
+    # used to conflate, so their sum is the number a reader computed before and
+    # neither bucket is a second meaning of the other.
+    node_rows, cap_cut = _nodes_for_citations(nodes, cited)
+    outside_scope = len(cited - {node["id"] for node in node_rows} - _scope_ids)
+    # The provenance of the edges the shipped **matched** rows carry, counted
+    # from those rows rather than asserted. The population is rows where the
+    # relationship actually matched: an unmatched row can carry an edge too (a
+    # consumed-without-publisher verdict), and counting those under a name that
+    # says "matched" is the B8 defect - a field whose name claims something its
+    # rows do not. ``contracts_rows`` is the capped slice, so this describes
+    # what the reader is looking at, which is why the summary publishes the
+    # number next to the sentence it supports.
+    matched_edges = [
+        row["edge"] for row in contracts_rows if row["matched"] and row.get("edge")
+    ]
+    matched_edges_total = len(matched_edges)
+    matched_edges_verified = sum(1 for e in matched_edges if e["verified"])
     edge_by_type = _count_by(edges, "type")
     edge_truncation = _truncation(
         len(edge_rows), len(edges), NODE_CAPS["edges"], by_type=edge_by_type
@@ -528,18 +567,12 @@ def _build_projection(
         "caps": dict(NODE_CAPS),
         "truncation": {
             "system_tree": system_tree["truncation"],
-            "nodes": {
-                **_truncation(
-                    len(node_rows), len(nodes), NODE_CAPS["nodes"]
-                ),
-                # A cap smaller than the citations cannot resolve them all.
-                # The count says so, so a dangling id is a declared limit
-                # rather than a silent hole. On a scoped payload this counts the
-                # rows the views cite beyond the scope, which is a call leaving
-                # the neighbourhood rather than a broken reference - the name
-                # is scoped for that reason.
-                "dangling_citations": cited_outside_scope,
-            },
+            "nodes": _node_citation_report(
+                _truncation(len(node_rows), len(nodes), NODE_CAPS["nodes"]),
+                cap_cut,
+                outside_scope,
+                scoped=scope is not None,
+            ),
             "service_interior": interior["truncation"],
             "contracts": _truncation(
                 len(contracts_rows), contracts["total"], NODE_CAPS["contracts"]
@@ -573,20 +606,16 @@ def _build_projection(
             "matched_shown": sum(1 for r in contracts_rows if r["matched"]),
             "by_classification": contracts["by_classification"],
             "classifications": CLASSIFICATIONS,
-            "reading": (
-                "Actionable means a local definition with no caller, or a local "
-                "name with no definition. Builtins, attribute calls and imported "
-                "names are listed for completeness and are not defects. A "
-                "matched contract has both a publisher and a consumer, so both "
-                "sides of the connection are recorded - which is not the same as "
-                "the call being proven. Every matched edge on this repository is "
-                "resolved by name match alone (syntactic, unverified, 0.6), so "
-                "read the row's own edge provenance before treating the "
-                "connection as a fact. The cap gives a share to every state of a "
-                "relationship - actionable, matched, and each direction of an "
-                "unmatched one - so a single loud classification cannot make the "
-                "others unreachable, and each count above is published beside the "
-                "number of those rows that ship, so the cap's effect is visible."
+            # The provenance of the matched edges this payload ships, counted
+            # from the rows. The reading below used to assert the name-match
+            # caveat as a constant, in a payload whose every other number is
+            # derived - true today, and falsifiable by a future semantic tier
+            # with nothing changing in the artifact to say so. Publishing the
+            # split lets the sentence be built from it instead.
+            "matched_edges_total": matched_edges_total,
+            "matched_edges_verified": matched_edges_verified,
+            "reading": _contract_summary_reading(
+                matched_edges_total, matched_edges_verified
             ),
         },
         "nodes": node_rows,
@@ -1967,6 +1996,96 @@ def _truncation(
     return report
 
 
+def _node_citation_report(
+    report: dict[str, Any], cap_cut: int, outside_scope: int, *, scoped: bool
+) -> dict[str, Any]:
+    """Add the two citation counts to the node marker, and say what they mean.
+
+    One number under one name was the B10 defect: the whole payload reported
+    ``dangling_citations: 0`` ("the cap fitted everything") and a file-scoped
+    payload reported 22 beside ``showing 73 of 73`` ("the views name rows
+    outside the scope you asked for"). Both true, opposite facts, indistinguishable
+    from the artifact.
+
+    The counts go into the same ``reading`` the truncation marker already
+    carries, because a reader reaches for one string and gets both - a second
+    key with its own reading would just move the guessing to "which of these
+    two strings do I trust".
+    """
+    report["cap_cut_citations"] = cap_cut
+    report["cited_outside_scope"] = outside_scope
+    clause = _citation_clause(cap_cut, outside_scope, scoped=scoped)
+    if clause:
+        report["reading"] = f"{report['reading']}. {clause}"
+    return report
+
+
+def _citation_clause(cap_cut: int, outside_scope: int, *, scoped: bool) -> str:
+    """Say which loss the numbers describe, or nothing when there is none."""
+    if cap_cut == 0 and outside_scope == 0:
+        return ""
+    parts = []
+    if cap_cut:
+        parts.append(
+            f"{cap_cut} node citation(s) the {NODE_CAPS['nodes']}-row node cap "
+            "could not fit (cap_cut_citations): the rows exist in this graph, "
+            "the payload did not ship them"
+        )
+    if outside_scope:
+        parts.append(
+            f"{outside_scope} citation(s) name nodes outside the scope this "
+            "payload was built from (cited_outside_scope): a call or contract "
+            "crossing that boundary, not a broken reference - widen the scope "
+            "or query the whole graph to resolve them"
+        )
+    text = "; ".join(parts)
+    if not scoped:
+        text += "; this payload is unscoped, so there is no boundary to cross"
+    return text
+
+
+def _contract_summary_reading(total: int, verified: int) -> str:
+    """Explain the contract summary, and derive the provenance claim from rows.
+
+    The name-match caveat was a fixed sentence asserting a property of the
+    repository. A property that only holds today, stated as a constant, is a
+    claim the artifact cannot falsify: add a semantic tier and the payload
+    keeps saying every matched edge is a guess. So the split is measured, the
+    sentence is built from the measurement, and the measurement ships beside it
+    so a reader can check both.
+    """
+    if total and verified == 0:
+        provenance = (
+            f"All {total} matched edges this payload ships are resolved by "
+            "name match alone (syntactic, unverified, 0.6), so read each row's "
+            "own edge provenance before treating the connection as a fact."
+        )
+    elif total:
+        provenance = (
+            f"{verified} of {total} matched edges this payload ships are "
+            "verified and the rest are name matches (syntactic, unverified, "
+            "0.6). Read each row's own edge provenance before treating a "
+            "connection as a fact."
+        )
+    else:
+        provenance = (
+            "This payload ships no matched contract, so it makes no claim about "
+            "connection provenance."
+        )
+    return (
+        "Actionable means a local definition with no caller, or a local "
+        "name with no definition. Builtins, attribute calls and imported "
+        "names are listed for completeness and are not defects. A "
+        "matched contract has both a publisher and a consumer, so both "
+        "sides of the connection are recorded - which is not the same as "
+        f"the call being proven. {provenance} The cap gives a share to every "
+        "state of a relationship - actionable, matched, and each direction of "
+        "an unmatched one - so a single loud classification cannot make the "
+        "others unreachable, and each count above is published beside the "
+        "number of those rows that ship, so the cap's effect is visible."
+    )
+
+
 def _cited_node_ids(
     system_tree: dict[str, Any] | None,
     interior: dict[str, Any],
@@ -2029,6 +2148,11 @@ def _nodes_for_citations(
     caller reports that count so a reader who finds a citation with no node row
     is told the cap dropped it rather than left to conclude the repository has
     no such node.
+
+    The count is the cited ids that did not survive, not ``cited - kept``:
+    ``kept`` is padded with uncited nodes once the citations are in, so
+    subtracting its length from the citation count subtracts the padding too
+    and reported -31 on a payload that had lost nothing.
     """
     cap = NODE_CAPS["nodes"]
     by_id = {node["id"]: node for node in nodes}
@@ -2041,7 +2165,7 @@ def _nodes_for_citations(
         if node["id"] not in seen:
             kept.append(node)
             seen.add(node["id"])
-    return sorted(kept, key=lambda n: n["id"]), len(ordered) - len(kept)
+    return sorted(kept, key=lambda n: n["id"]), max(0, len(ordered) - cap)
 
 
 def lookup_result(snapshot: dict[str, Any], kind: str, value: str) -> dict[str, Any]:
