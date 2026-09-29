@@ -86,6 +86,19 @@ NO_TRIGGER_PREFIX_PROSE = (
     "    Then the selection is visible\n"
 )
 
+# Ordinary-prose homographs of the trigger vocabulary must NOT raise rule 2.
+# `put` is in the token list only as the HTTP verb; `table` ("table of
+# contents") and `row` ("a row of tabs") are common container nouns. A false
+# FAIL blocks a real PR (D-B5). Regression for the round-3 review.
+NO_TRIGGER_HOMOGRAPHS = (
+    "Feature: Browse the report\n"
+    "  Scenario: Report page - overview\n"
+    "    When I put the device in landscape\n"
+    "    And the table of contents is shown\n"
+    "    And a row of tabs is visible\n"
+    "    Then the report renders\n"
+)
+
 NO_SEPARATOR = (
     "Feature: Add a recipe\n"
     "  Scenario: Add a recipe happy path\n"
@@ -118,6 +131,13 @@ class TestRule2:
     def test_token_prefix_words_do_not_trigger(self, tmp_path):
         """`format`, `listen`, `postal`, `tablet`, `selection` are not triggers."""
         repo = make_repo(tmp_path, NO_TRIGGER_PREFIX_PROSE)
+        code, gate = gate_after(repo)
+        assert code == 0, gate
+        assert gate["status"] == "PASS"
+
+    def test_english_homographs_do_not_trigger(self, tmp_path):
+        """`put`, `table`, `row` in ordinary prose are not form/list triggers."""
+        repo = make_repo(tmp_path, NO_TRIGGER_HOMOGRAPHS)
         code, gate = gate_after(repo)
         assert code == 0, gate
         assert gate["status"] == "PASS"
