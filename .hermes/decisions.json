@@ -1,14 +1,1 @@
-{
-  "decisions": {
-    "improvement-loop": {
-      "decided_at": "2026-09-29",
-      "path": "skills/pipeline-intake/docs/decisions/improvement-loop.md",
-      "scope": "skills/pipeline-intake",
-      "status": "proposed",
-      "supersedes": null
-    }
-  },
-  "errors": [],
-  "generated_by": "hpipe decisions index --write",
-  "version": 1
-}
+{"decisions": {"improvement-loop": {"decided_at": "2026-09-29", "path": "skills/pipeline-intake/docs/decisions/improvement-loop.md", "scope": "skills/pipeline-intake", "status": "proposed", "supersedes": null}, "iteration-loop": {"decided_at": "2026-09-29", "path": "docs/decisions/iteration-loop.md", "scope": "*", "status": "proposed", "supersedes": null}}, "errors": [], "generated_by": "hpipe decisions index --write", "version": 1}
