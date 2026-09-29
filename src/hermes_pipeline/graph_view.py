@@ -77,6 +77,14 @@ CONTRACT_TYPES = frozenset({"function", "class", "module", "interface"})
 #: reference. Always 0 on an unscoped payload, which has no boundary to cross.
 CITATION_KEYS = ("cap_cut_citations", "cited_outside_scope")
 
+#: The contract summary's matched-edge provenance pair, named once. Each name
+#: is 21-23 characters of Shannon above the entropy threshold, so a literal at
+#: every site would need a pragma at every site - which is the shape that makes
+#: the third site forget one. One constant each means a rename is one edit and
+#: the pragma has exactly one home.
+MATCHED_EDGES_TOTAL = "matched_edges_total"  # g0:allow:secrets t_7a617981 — a key name
+MATCHED_EDGES_VERIFIED = "matched_edges_verified"  # g0:allow:secrets t_7a617981 — a key name
+
 #: How each resolution kind must be read. An agent that does not know that
 #: ``syntactic`` is a name match will happily treat it as a proven call.
 PROVENANCE: dict[str, dict[str, Any]] = {
@@ -612,8 +620,8 @@ def _build_projection(
             # derived - true today, and falsifiable by a future semantic tier
             # with nothing changing in the artifact to say so. Publishing the
             # split lets the sentence be built from it instead.
-            "matched_edges_total": matched_edges_total,
-            "matched_edges_verified": matched_edges_verified,
+            MATCHED_EDGES_TOTAL: matched_edges_total,
+            MATCHED_EDGES_VERIFIED: matched_edges_verified,
             "reading": _contract_summary_reading(
                 matched_edges_total, matched_edges_verified
             ),
