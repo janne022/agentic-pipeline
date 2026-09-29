@@ -9,6 +9,7 @@ is skipped (recorded as such) when gh is unavailable — never faked.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -18,7 +19,17 @@ from hermes_pipeline import mergerepo
 from hermes_pipeline.mergerepo import PullNumberError
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
-PR15_HEAD = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
+# A full 40-hex commit, used as the sample answer the mocked seam test below
+# hands to `pr_oid`. It is PR 15's head as MEASURED on 2026-09-30 (759120c6…;
+# PR 27's was 17fc8f46…) — recorded, never asserted: a PR's headRefOid moves on
+# every push, so a pin goes red on the next rebase or force-push, and the two
+# `@requires_gh` tests below skip wherever `gh auth status` is non-zero (CI),
+# so the flip is invisible to the gate and only breaks whoever holds gh auth.
+# They assert the SHAPE a real read must return instead; re-measure the
+# recorded values with
+# `gh pr view <n> --repo janne022/hermes-pipeline --json headRefOid`.
+SAMPLE_SHA = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # THIS checkout, derived rather than hardcoded: these tests run real git
 # against the working repo, and a fixed absolute path turns silently into
 # "fatal: not a git repository" wherever the clone lives.
@@ -68,7 +79,10 @@ class _Clock:
 class TestPrOid:
     @requires_gh
     def test_live_pr15_oid(self):
-        assert mergerepo.pr_oid(REPO, 15) == PR15_HEAD
+        # Real `gh pr view 15 --json headRefOid`. The shape, not a pin: a
+        # force-push of PR 15's branch moves its head to another 40-hex commit.
+        oid = mergerepo.pr_oid(REPO, 15)
+        assert FULL_SHA.fullmatch(oid), oid
 
     def test_404_raises_named(self, monkeypatch):
         def _run(argv, **kw):
@@ -84,10 +98,10 @@ class TestPrOid:
 
     def test_argv_names_pr_repo_and_field(self, monkeypatch):
         script = _Script(
-            _Completed(stdout=json.dumps({"headRefOid": PR15_HEAD}))
+            _Completed(stdout=json.dumps({"headRefOid": SAMPLE_SHA}))
         )
         monkeypatch.setattr(subprocess, "run", script)
-        assert mergerepo.pr_oid(REPO, 15) == PR15_HEAD
+        assert mergerepo.pr_oid(REPO, 15) == SAMPLE_SHA
         argv = script.calls[0]
         assert "pr" in argv and "view" in argv
         assert "15" in argv and REPO in argv
@@ -97,10 +111,11 @@ class TestPrOid:
 class TestPullFetchHead:
     @requires_gh
     def test_live_fetch_of_pr27(self):
-        path = CHECKOUT
-        oid = mergerepo.pull_fetch_head(path, REPO, 27)
-        assert oid
-        assert oid.startswith("17fc8f4")
+        # Real `git fetch origin refs/pull/27/head` in THIS checkout. The
+        # shape, not a pin: PR 27's head moves the day it is rebased — the
+        # same pin t_d1faabfe had to drop from the conflicts test.
+        oid = mergerepo.pull_fetch_head(CHECKOUT, REPO, 27)
+        assert FULL_SHA.fullmatch(oid), oid
 
     def test_refspec_is_the_pull_plumbing_ref(self, monkeypatch, tmp_path):
         script = _Script(
