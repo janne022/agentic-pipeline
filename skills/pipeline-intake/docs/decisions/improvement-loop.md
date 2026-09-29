@@ -6,11 +6,11 @@ decided_at: 2026-09-29
 scope: skills/pipeline-intake
 supersedes: none
 evidence:
-  - "38 merged PRs on janne022/hermes-pipeline as of 2026-09-29, 25 of them in the four days before (gh pr list --state merged --limit 200)"
+  - "38 merged PRs on janne022/hermes-pipeline as of 2026-09-29, 25 of them in the five days before, i.e. all but the 13 merged on 2026-09-29 (gh pr list --state merged --limit 200)"
   - "docs/decisions/ was empty before this record, so no revisit condition was stored anywhere in the tree"
   - "src/hermes_pipeline/decisions.py:229 already parses '## Revisit when' into revisit_when and :306 already answers scope_matches(scope, path) -- and that join already has a consumer: violations_for (:515) is the body of the blocking decision-citation gate, handed the diff's changed paths by runner.py:215-216 and listed in manifest.py:277. What has NO consumer is the condition text: revisit_when is read by the parser (:65, :229), by `decisions set` / `decisions get` (cli.py:97, :261) and by tests, and by nothing that acts on it"
   - "git grep 'ponytail:' on main returns 7 lines; the convention's own scan rule `(#|//) ?ponytail:` -- owned by the ponytail-debt skill, a Hermes plugin skill at ~/.hermes/plugins/ponytail/skills/ponytail-debt, not a file in this tree -- matches 4 of them (src/hermes_pipeline/secrets.py:68, .hermes/pipeline/secrets.py:68, plugins/pipeline-guard/__init__.py:463 and :485). The 3 it misses are an indented comment (src/hermes_pipeline/mergereview.py:150), a docstring line (src/hermes_pipeline/impact.py:627), and tests/fixtures/verdict_comments.json:10, a review comment that merely quotes a marker"
-  - "scope breadth is the hit rate, measured over those 38 landings: 22 (58%) touch src/hermes_pipeline, 14 (37%) skills/ or .hermes/, 3 (8%) skills/pipeline-intake, 0 docs/"
+  - "scope breadth is the hit rate, measured over those 38 landings: 22 (58%) touch src/hermes_pipeline; 25 (66%) touch skills/ or .hermes/ (14 skills/ alone, 14 .hermes/ alone, 25 the union); 3 (8%) skills/pipeline-intake; 0 docs/"
   - "kanban t_096f55ec (this spike: trigger selection); kanban t_e6ed72f9 (sibling: unit of iteration, owns the stub-vs-usable question)"
 ---
 
@@ -62,10 +62,11 @@ Nothing is built before this record is `accepted`. House rule: a decision the us
 ## Why
 
 The pipeline is intake → spec → build → review → merge, and nothing in it revisits a shipped thing.
-Measured on 2026-09-29: 38 merged PRs, 25 of them in the preceding four days. No card in that
-history asks what an earlier landing made obsolete, and the board's own record of a landing is a
-status flip (`tasks.result` is empty), so a landed change leaves no question behind it. A loop that
-only adds is how a system accumulates features and never improves.
+Measured on 2026-09-29: 38 merged PRs, 25 of them in the preceding five days (all but the 13 merged
+that day), the earliest on 2026-09-24. No card in that history asks what an earlier landing made
+obsolete, and the board's own record of a landing is a status flip (`tasks.result` is empty), so a
+landed change leaves no question behind it. A loop that only adds is how a system accumulates
+features and never improves.
 
 **Trigger selection is the whole design problem.** The ask's framing — "after any landed change, ask
 what else could be improved" — fails it, and the failure is cheap to state: every PR already
@@ -108,7 +109,8 @@ unit, and the cost when it is wrong.
 
 ### 0. The class the list misses: `## Revisit when` on a decision record
 
-- **signal**: exists. `load_decisions()` reads every `docs/decisions/*.md`; `scope_matches(scope,
+- **signal**: exists. `load_decisions()` walks `**/docs/decisions/*.md` (`record_paths`,
+  `decisions.py:234-242`), so a record can live beside the thing it governs; `scope_matches(scope,
   path)` (`decisions.py:306`) tests a changed path against a record's `scope:`; the condition text
   is on the record (`decisions get <key> --json` carries `revisit_when`). The join is the *same* join
   the `decision-citation` gate already performs (`violations_for`, `:515`, wired at `manifest.py:277`
@@ -120,7 +122,7 @@ unit, and the cost when it is wrong.
 - **false positives**: the lowest of the five, and structural rather than statistical. A hit means an
   author wrote a scope and a clause and the change fell inside both. The residual error mode is a
   scope that is too broad — and the scope *is* the hit rate, measured: of the last 38 landings, 22
-  (58%) touch `src/hermes_pipeline`, 14 (37%) `skills/` or `.hermes/`, 3 (8%)
+  (58%) touch `src/hermes_pipeline`, 25 (66%) `skills/` or `.hermes/` (14 each, union 25), 3 (8%)
   `skills/pipeline-intake`, 0 `docs/`. A directory prefix is the format's unit (`_scope_dir`,
   `decisions.py:345`), so a record cannot be scoped to a single file; the author's choice is which
   directory, and the rule is the tightest one whose change bears on the condition.
@@ -203,7 +205,7 @@ the gate already acts on.
 
 - **signal**: partly exists, partly does not. A bug report is already `pipeline-intake`'s input. A
   review finding is already a comment on the PR and is fixed in the same PR — the review loop
-  demonstrably works (PR #41 needed a QA round 1 fix, PR #58 the bold-verdict tolerance; both landed).
+  demonstrably works (PR #41 needed a QA round 1 fix, PR #58 the bold-verdict tolerance).
   A flaky test is currently **unobservable**: CI here is one `unit` job with no retry records, so
   "started flaky" is not a fact the system can state today.
 - **false positives**: for the two existing halves, none that this loop would add, because it would
@@ -354,7 +356,8 @@ commands.
 - **A record's scope is its hit rate.** `scope_matches` treats `*` as every path
   (`decisions.py:306-310`), so a record that governs everything fires on every landing, and hits
   that only ever close as "still true" are the failure *Revisit when* below names. Measured over the
-  last 38 landings: 22 (58%) touch `src/hermes_pipeline`, 14 (37%) `skills/` or `.hermes/`, 3 (8%)
+  last 38 landings: 22 (58%) touch `src/hermes_pipeline`, 25 (66%) `skills/` or `.hermes/` (14 each,
+  union 25), 3 (8%)
   `skills/pipeline-intake`, 0 `docs/`. This record is scoped to `skills/pipeline-intake` — the
   loop's step, the tightest directory whose change bears on its condition — and deliberately not to
   the package the command will live in, because a `src/hermes_pipeline` scope would fire on most
@@ -372,6 +375,10 @@ commands.
   hit. Deliberate: the alternative widens the window until every comment near a marker counts.
   Revive by extending the window to the contiguous comment block under the marker when a real
   upgrade shows up as a miss.
+- **Source 3 cannot fire yet.** `.hermes/deps/` holds no record on `main` today
+  (`git ls-tree -r origin/main | grep -c '^\.hermes/deps/'` → 0), so the dependency source
+  contributes nothing until the first `.hermes/deps/<slug>.json` lands. Inert by absence of input,
+  not by a broken rule — the same failure the whole loop has, one store over.
 - **No coupling, duplication, orphan, flake or staleness signal.** Those are the deferred classes,
   each for the reason given in *Rejected because*.
 - **The measurement is unproven.** No hit rate exists yet; the numbers in *Revisit when* are a
@@ -380,10 +387,10 @@ commands.
   **open** — not on `main`, where the script does not exist) walks its path arguments for `*.md` and
   reads a file with no `covers:` as `NOFILES`, which is `bad += 1` and exit 1; a decision record
   declares no `covers:`. Verified on that PR's head: a run whose paths include a record — the
-  default (`docs`) does not, a run over `src/` or `skills/` does — fails. Resolve by exempting
-  decision records in doc-stale (its `FM_KEYS` already lists `scope` / `decided_by` / `decided_at`,
-  so a `decided_by` in the frontmatter identifies one) or the `**/docs/decisions/**` convention, in
-  the card that lands that script. Do not add a fingerprint to a decision record.
+  default (`docs`) does not, a run over `skills/` (which holds this record) does — fails. Resolve by
+  exempting decision records in doc-stale (its `FM_KEYS` already lists `scope` / `decided_by` /
+  `decided_at`, so a `decided_by` in the frontmatter identifies one) or the `**/docs/decisions/**`
+  convention, in the card that lands that script. Do not add a fingerprint to a decision record.
 
 ## Changing it
 
@@ -404,8 +411,8 @@ This record is re-opened when the loop's own measurement says it is noise or ine
 `.hermes/artifacts/last-revisit.json` per run and on the board's cards per window:
 
 - **window**: the first 20 landed PRs after the command ships, or 30 days, whichever is later.
-  (At the observed rate — 38 merged PRs, 25 of them in four days — 20 PRs is roughly a working week,
-  so the day floor is what makes the window meaningful.)
+  (At the observed rate — 38 merged PRs, 25 of them in the five days before — 20 PRs is roughly a
+  working week, so the day floor is what makes the window meaningful.)
 - **the numbers that move**: hits per landed PR, and the share of hits whose card closed with a
   merged diff (not with a confirmation that the condition still held).
 - **the loop works** if hits ≤ 5 in 20 PRs (≤ 25%), at least one hit produced a merged change, and
