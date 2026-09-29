@@ -153,7 +153,13 @@ class TestVendoredCopy:
              "commit", "-q", "--allow-empty", "-m", "init"],
             cwd=checkout, check=True,
         )
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path)}
+        env = {
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "HOME": str(tmp_path),
+            # main names the diff (no HEAD~1 fallback); the generated
+            # workflow sets this, the fresh checkout here must too.
+            "HPIPE_DIFF_SOURCE": "HEAD",
+        }
         proc = subprocess.run(
             [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
              "decision-citation"],
