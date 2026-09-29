@@ -64,6 +64,34 @@ than isolated. Both queries fail loudly on a snapshot built without git history
 instead of reporting an empty answer as a clean one. The queue is evidence a
 human or planner turns into cards; nothing in this tool schedules a cleanup.
 
+### What `hpipe impact` prints
+
+The closure runs frontend ownership → the API contract → the owning backend
+slice, over the snapshot `hpipe graph build` already wrote, and prints it
+advisory at review start (never a gate). One field means one thing:
+
+- `closure_files` — the review surface: every file the trace reached.
+- `contracts_crossed` — **the contracts this change actually crosses**, one
+  entry per (route, client declaration line, member, server file + line) with
+  the in-closure callers that make the call. Read the width from here.
+- `contracts_in_scope` — the **superset**: every contract declared by a client
+  or server file the closure reached. A route file in scope brings its
+  uncalled siblings here; they are not crossings.
+- `edges_used` — inclusion provenance: the edge that first pulled each file
+  in, one row per file. Not a crossing list.
+- `frontend_owners` — the parent directories of the closure's own (non-shared)
+  frontend files: which frontend folders the change owns.
+- `shared_kernel` — files under lib/shared/common/types/kernel plus the import
+  edge that pulled each one in.
+- `backend_slices` — VSA ownership: each touched `features/<slice>/` with all
+  its snapshot files and an `in_closure` flag.
+- `isolated` — true when nothing but the seeds was reached: a result, not an
+  error (exit 0).
+
+Every edge row carries `resolved` / `confidence` / `pass_name`, and `verified`
+is true only for `resolved: semantic` — `declared` and `syntactic` rows are
+labeled, never verified, and a missing edge is never independence.
+
 ### What `hpipe deps scan` verifies
 
 Re-verifies the committed decision records under `.hermes/deps/<slug>.json`
