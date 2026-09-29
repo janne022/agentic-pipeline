@@ -129,35 +129,44 @@ class TestPullFetchHead:
         assert "is now MERGED" in str(ei.value) or "99999" in str(ei.value)
 
 
-class TestCheckConflictsLive:
-    """The D-M5 throwaway-worktree assertion, against the real repo."""
+# --- PR 27's conflicts recon, RECORDED (card t_d1faabfe) ---------------------
+#
+# `TestCheckConflictsLive` used to assert PR 27 was MERGEABLE/CLEAN *today*:
+# it shelled out to `gh` and hard-coded today's answer. A PR's mergeable state
+# is mutable — a rebase or a merge moves it — so the suite went red for every
+# developer the moment it moved (measured: PR 27 now conflicts on
+# plugins/pipeline-guard/) while CI stayed green (`@requires_gh` skips without
+# gh auth). The live read is gone; the measurement it made is recorded here.
+# Re-recording after a flip is a data edit, not a code change: call
+# `mergerepo.check_conflicts(<this checkout>, REPO, 27)` and paste the returned
+# dict under "observed". The conflict arm itself is asserted deterministically
+# on the seam below, never against live GitHub.
+RECON = json.loads(
+    (Path(__file__).parent / "fixtures" / "pr27_conflicts_recon.json")
+    .read_text(encoding="utf-8")
+)
 
-    @requires_gh
-    def test_pr27_currently_merges_clean(self):
-        out = mergerepo.check_conflicts(
-            CHECKOUT, REPO, 27  # g0:allow:secrets t_690fe63b
-        )
-        # Recon: PR 27 is MERGEABLE/CLEAN today. If that flips, the assert
-        # has measured reality, not broken the test.
-        assert out["ok"] is True, f"recon said clean; got: {out}"
-        assert out["merge_tree"]
 
-    @requires_gh
-    def test_conflicting_pr_is_named_not_swallowed(self):
-        # A repo whose PR genuinely conflicts: use a pair we KNOW conflicts
-        # from the card — skafferi trio's services/core/pyproject.toml.
-        # Skafferi PR 22 (after the first of the trio merges) conflicts on
-        # services/core/pyproject.toml. That repo's clone is not here, so
-        # this asserts the NAMED-REASON shape on a synthetic conflict.
-        out = mergerepo.check_conflicts(
-            CHECKOUT, REPO, 27  # g0:allow:secrets t_690fe63b
-        )
-        assert out["ok"] is True  # the positive arm; conflict arm is seam-tested
+class TestCheckConflictsRecordedRecon:
+    """The PR-27 measurement, recorded — never asserted against live GitHub."""
+
+    def test_records_a_shape_check_conflicts_can_produce(self):
+        assert RECON["pr"] == 27
+        observed = RECON["observed"]
+        assert isinstance(observed["ok"], bool)
+        if observed["ok"]:
+            # A clean recon carries the merge tree it measured.
+            assert observed["merge_tree"]
+        else:
+            # A conflicted recon carries the named reason the seam below
+            # asserts `check_conflicts` emits.
+            assert observed["reason"].startswith("test merge conflicts:")
 
 
 class TestCheckConflictsSeam:
-    """The conflict arm, without a genuinely-conflicting PR at hand: the
-    seam is `git merge` exiting 1. Assert the dict shape that carries it."""
+    """Both arms, without the network: `check_conflicts`'s seam is the
+    worktree plumbing and `git merge`'s exit code. Assert the dict shape each
+    arm carries, so the coverage does not hinge on some PR's state today."""
 
     def test_seam_conflict_carries_reason(self, monkeypatch, tmp_path):
         # Simulate both branches: worktree add fails -> ok False + reason.
@@ -174,3 +183,35 @@ class TestCheckConflictsSeam:
         out = mergerepo.check_conflicts(tmp_path, REPO, 27)
         assert out["ok"] is False
         assert "boom" in out["reason"]
+
+    def test_seam_clean_merge_records_the_tree(self, monkeypatch, tmp_path):
+        # `git merge` exits 0 -> ok True with the merged HEAD as the tree.
+        def _run(argv, **kw):
+            if argv[:2] == ["git", "rev-parse"]:
+                return _Completed(stdout="c" * 40 + "\n")
+            return _Completed(returncode=0)
+
+        monkeypatch.setattr(subprocess, "run", _run)
+        out = mergerepo.check_conflicts(tmp_path, REPO, 27, workdir_root=tmp_path)
+        assert out["ok"] is True
+        assert out["merge_tree"] == "c" * 40
+
+    def test_seam_merge_conflict_names_the_conflict(self, monkeypatch, tmp_path):
+        # `git merge` exits 1 with a real conflict marker -> ok False and the
+        # reason names it; never a silent ok.
+        def _run(argv, **kw):
+            if argv[:2] == ["git", "merge"] and "--abort" not in argv:
+                return _Completed(
+                    returncode=1,
+                    stdout="Auto-merging README.md\n",
+                    stderr="CONFLICT (content): Merge conflict in a.py\n",
+                )
+            if argv[:2] == ["git", "rev-parse"]:
+                return _Completed(stdout="d" * 40 + "\n")
+            return _Completed(returncode=0)
+
+        monkeypatch.setattr(subprocess, "run", _run)
+        out = mergerepo.check_conflicts(tmp_path, REPO, 27, workdir_root=tmp_path)
+        assert out["ok"] is False
+        assert out["reason"].startswith("test merge conflicts:")
+        assert "CONFLICT (content)" in out["reason"]
