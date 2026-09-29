@@ -28,6 +28,8 @@ Statuses:
     UNPINNED no fingerprint yet -- run --stamp
     BROKEN   a covered file does not exist (renamed or deleted)
     NOFILES  declares no `covers:` -- nothing to check, which is a doc bug
+    template not a doc: the template itself, or a doc whose `covers:` are still
+             placeholders. Never checked, never stamped -- see _is_template.
 
 Exit 1 if anything is not `ok`, so it is a gate. --json for machines.
 """
@@ -59,7 +61,12 @@ def split_frontmatter(text):
         km = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
         if km:
             key = km.group(1)
-            val = km.group(2).strip()
+            # Drop a trailing `# comment`, as YAML does. Without this the template's own
+            # `covers:   # the files this doc is the documentation FOR` parsed as the
+            # STRING "# the files ...", so its `- <path/to/module.py>` item was never a
+            # covers entry at all -- and a copy of the template could not be recognised
+            # as a placeholder (measured 2026-09-28).
+            val = re.split(r"(?:^|\s)#", km.group(2), maxsplit=1)[0].strip()
             fm[key] = [] if val == "" else val
         elif key is not None and line.strip().startswith("-"):
             fm.setdefault(key, [])
@@ -80,28 +87,63 @@ def fingerprint(paths, root="."):
         h.update(p.encode())
         if os.path.isfile(full):
             with open(full, "rb") as fh:
-                h.update(hashlib.sha256(fh.read()).digest())
+                # LF-normalised. There is no .gitattributes here, so a CRLF checkout
+                # (core.autocrlf=true) rewrites every covered file without changing what
+                # anyone wrote; hashing the raw bytes then reports STALE on a machine
+                # that edited nothing. Measured 2026-09-28: the rewrite flipped
+                # 95276a9d... -> fe8feda0...  Normalising keeps "computable from a clean
+                # checkout" true on both checkouts.
+                h.update(hashlib.sha256(fh.read().replace(b"\r\n", b"\n")).digest())
         else:
             h.update(b"\0MISSING")
     return "sha256:" + h.hexdigest()
 
 
-def check_doc(path, root="."):
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        fm, _body = split_frontmatter(fh.read())
-    rel = os.path.relpath(path, root)
-
-    # The template is not a doc: its `covers:` are placeholders that name nothing, so it
-    # would report BROKEN forever. Measured 2026-09-27 on `uv run pytest` / the pulse
-    # check. Exempt it by name -- one line, rather than inventing an "is a template" key
-    # that then needs documenting.
-    if os.path.basename(path).startswith("_"):
-        return {"doc": rel, "state": "template", "why": "template, not a doc"}
-
+def _covers(fm):
+    """The `covers:` list, normalised: a bare scalar counts, empty entries drop."""
     covers = fm.get("covers") or []
     if isinstance(covers, str):
         covers = [covers]
-    covers = [c for c in covers if c]
+    return [c for c in covers if c]
+
+
+def _is_template(path, fm):
+    """Is this file a template rather than a doc?
+
+    A template is not a doc: its `covers:` name nothing, so it reports BROKEN forever
+    and makes the gate permanently red -- and a check that always fails gets ignored.
+    Measured 2026-09-27.
+
+    Two ways a file says so, and BOTH paths (check_doc and --stamp) must ask:
+      - it is the template by name;
+      - its `covers:` are still placeholders (`<path/to/module.py>`), which is what a
+        copy of the template carries before its headings are edited.
+    Exempting on a `_` prefix silently exempted any real doc whose name began with one
+    (docs/_hidden.md covering a nonexistent file reported `template`, exit 0), and the
+    name alone left `cp docs/_template.md docs/my-feature.md` BROKEN forever.
+
+    ponytail: "<" in a path is the placeholder heuristic; a filename containing "<" is
+    legal but absurd here. Confine with a real key if covers ever names such a file.
+    """
+    if os.path.basename(path) == "_template.md":
+        return True
+    return any("<" in c for c in _covers(fm))
+
+
+def _read(path):
+    """(frontmatter, body) with undecodable bytes tolerated."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return split_frontmatter(fh.read())
+
+
+def check_doc(path, root="."):
+    fm, _body = _read(path)
+    rel = os.path.relpath(path, root)
+
+    if _is_template(path, fm):
+        return {"doc": rel, "state": "template", "why": "template, not a doc"}
+
+    covers = _covers(fm)
     if not covers:
         return {"doc": rel, "state": "NOFILES", "why": "no `covers:` -- nothing to check"}
     missing = [c for c in covers if not os.path.isfile(os.path.join(root, c))]
@@ -121,14 +163,17 @@ def check_doc(path, root="."):
 
 
 def stamp(path, root="."):
-    """Rewrite the fingerprint in place. Only the value changes."""
+    """Rewrite the fingerprint in place. Only the value changes.
+
+    A template is never written to: its `fingerprint:` placeholder is the only thing
+    telling an agent not to hand-write a value there. Returns (None, None) for one.
+    """
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
     fm, _ = split_frontmatter(text)
-    covers = fm.get("covers") or []
-    if isinstance(covers, str):
-        covers = [covers]
-    covers = [c for c in covers if c]
+    if _is_template(path, fm):
+        return None, None
+    covers = _covers(fm)
     if not covers:
         return None, "no `covers:` in frontmatter"
     value = fingerprint(covers, root)
@@ -171,6 +216,12 @@ def main():
     results, bad = [], 0
     for d in docs:
         if a.stamp:
+            # Skip templates here too, or the documented `--stamp` writes to a file the
+            # check then refuses to read as a doc -- and rewriting the template moves
+            # doc-standard.md's fingerprint, because it covers the template.
+            if _is_template(d, _read(d)[0]):
+                results.append({"doc": d, "template": True})
+                continue
             val, err = stamp(d, a.root)
             results.append({"doc": d, "stamped": val, "error": err})
             if err:
@@ -189,8 +240,11 @@ def main():
     else:
         for r in results:
             if a.stamp:
-                print(f"{'STAMPED' if r['stamped'] else 'ERROR  '} {r['doc']} "
-                      f"{r['stamped'] or r['error']}")
+                if r.get("template"):
+                    print(f"SKIPPED {r['doc']} template, not a doc")
+                else:
+                    print(f"{'STAMPED' if r['stamped'] else 'ERROR  '} {r['doc']} "
+                          f"{r['stamped'] or r['error']}")
             else:
                 print(f"{r['state']:9} {r['doc']}" + (f"  -- {r['why']}" if r.get("why") else ""))
         if not a.stamp:

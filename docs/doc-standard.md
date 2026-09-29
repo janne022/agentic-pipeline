@@ -7,7 +7,7 @@ covers:
   - scripts/doc-stale.py
   - tests/test_doc_stale.py
   - docs/_template.md
-fingerprint: sha256:95276a9dad963338d5669fb3142d19d5975b667418952a9b61d6f2e05e3d8f49
+fingerprint: sha256:3e71dbb976c08fb9592e1a3101a4ee1c3160ff230f9b9a212b7b2a487c25ee98
 ---
 
 # Feature documentation standard
@@ -26,6 +26,11 @@ a schema:
 ```bash
 cp docs/_template.md docs/my-feature.md    # then edit every heading
 ```
+
+The copy is not a doc yet: while its `covers:` are the placeholder `<path/to/module.py>`
+the tool reports `template` and skips it, so an unedited copy is never `BROKEN` and
+`--stamp` never rewrites it. Replace the placeholders with the files the doc describes
+and it becomes an ordinary doc.
 
 Its sections, and why each exists:
 
@@ -63,7 +68,7 @@ fingerprint: sha256:dda39c5e7dcffb1d34c6c522def1636ab7f281abec520bf92dd3827f12a2
 ```
 
 ```bash
-scripts/doc-stale.py docs                 # check: ok / STALE / UNPINNED / BROKEN / NOFILES
+scripts/doc-stale.py docs                 # check: ok / STALE / UNPINNED / BROKEN / NOFILES / template
 scripts/doc-stale.py docs --stamp         # re-fingerprint after a deliberate update
 scripts/doc-stale.py docs --json          # for tooling
 ```
@@ -77,11 +82,13 @@ Exit code is 1 if anything is not `ok`, so it drops into the gate ladder as a ga
 | `UNPINNED` | no fingerprint yet — run `--stamp` |
 | `BROKEN` | a covered file does not exist (renamed or deleted) |
 | `NOFILES` | declares no `covers:` — a doc that cannot be checked |
+| `template` | not a doc: `docs/_template.md`, or a doc whose `covers:` are still placeholders. Never checked, never stamped |
 
 Four properties, each covered by a test in `tests/test_doc_stale.py`:
 
 - **Content, not mtime.** A `git checkout` or a rebase does not make a doc stale, because
-  the fingerprint is over bytes. A doc that survives a rebase is correct.
+  the fingerprint is over LF-normalised bytes — so a CRLF checkout (`core.autocrlf=true`)
+  reads the same content as an LF one. A doc that survives a rebase is correct.
 - **Only claimed files.** Changing a file the doc does not list leaves it `ok`. A doc is
   stale because of what it claims, not because its directory moved.
 - **Deletion counts.** A deleted covered file is `BROKEN`, not `ok` — otherwise deleting
