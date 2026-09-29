@@ -48,6 +48,10 @@ def names_head(shas: list[str], head: str) -> bool:
     one direction only: a citation may be any prefix of the head, the head is
     never truncated to meet a citation. 7 hex characters is the ambiguity
     floor SHA_RE enforces — below it a hex run is prose, not a citation.
+
+    ponytail: a 7-hex citation can collide with a different commit sharing
+    that prefix. Raise the floor, or resolve the abbreviation against the
+    repository, if a real verdict ever lands on a colliding head.
     """
     return any(head.startswith(s) for s in shas)
 
