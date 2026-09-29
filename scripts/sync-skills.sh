@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
-# Install every skill in skills/ into its recorded per-profile destination.
+# Install every skill in skills/ and every plugin in plugins/ into its recorded
+# per-profile destination.
 #
-# The single entry point for skill delivery (kanban card t_11a9072f). It reads
-# .hermes/skills-to-profiles.tsv for the destination of each skill, so no
-# destination is ever typed at the call site, and it is idempotent: a second run
-# over an up-to-date install rewrites the same bytes and changes nothing else.
+# The single entry point for skill AND plugin delivery (kanban cards t_11a9072f
+# and t_a35f3e50). It reads .hermes/skills-to-profiles.tsv for the destination
+# of each skill, and plugins-to-profiles.tsv for each plugin, so no destination
+# is ever typed at the call site, and it is idempotent: a second run over an
+# up-to-date install rewrites the same bytes and changes nothing else.
+#
+# A row names the repository tree it delivers: a bare name is skills/<name>, and
+# `plugins/<name>` is plugins/<name>. Both trees land at the same relative
+# address under a profile -- <profile>/skills/ and <profile>/plugins/ -- and
+# --check compares both byte for byte. A tree with no row is a hard failure
+# (`no declared install destination for: ...`), never a silent skip: that is how
+# a plugin copy came to be hand-placed on four profiles with nothing able to
+# name it.
 #
 # Usage:
 #   bash scripts/sync-skills.sh                    # install
@@ -16,7 +26,7 @@
 #                         (default: $HERMES_REAL_HOME/.hermes/profiles).
 #                         Unset or absent -> the script refuses to guess.
 #
-# Safe to run while a worker is mid-task: it replaces each destination skill
+# Safe to run while a worker is mid-task: it replaces each destination
 # directory in one step, from the repo, and touches no profile it was not told
 # to install to.
 #
@@ -30,8 +40,12 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-MANIFEST="$REPO_ROOT/.hermes/skills-to-profiles.tsv"
+MANIFESTS=(
+  "$REPO_ROOT/.hermes/skills-to-profiles.tsv"
+  "$REPO_ROOT/plugins-to-profiles.tsv"
+)
 SKILLS_DIR="$REPO_ROOT/skills"
+PLUGINS_DIR="$REPO_ROOT/plugins"
 
 CHECK_ONLY=0
 CHECK_REF=""
@@ -43,7 +57,7 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -gt 0 ] || { echo "sync-skills: --ref needs a value" >&2; exit 2; }
       CHECK_REF="$1"
       ;;
-    -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "sync-skills: unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -59,11 +73,6 @@ if [ ! -d "$PROFILE_ROOT" ]; then
   echo "sync-skills: set HERMES_PROFILE_ROOT to the directory holding the" >&2
   echo "              worker profile directories, or unset it to use the" >&2
   echo "              default under the real home." >&2
-  exit 2
-fi
-
-if [ ! -f "$MANIFEST" ]; then
-  echo "sync-skills: manifest not found: $MANIFEST" >&2
   exit 2
 fi
 
@@ -102,6 +111,9 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 2
   fi
   trap cleanup_check_tree EXIT
+  # skills/ is required of every ref. plugins/ is not: a repo whose manifests
+  # declare no plugin rows has no plugins tree to extract, and that is a valid
+  # repo -- the ref still covers every declared destination it does have.
   if ! git -C "$REPO_ROOT" archive "$CHECK_REF" skills >"$CHECK_TREE/tree.tar" 2>/dev/null; then
     echo "sync-skills: cannot resolve ref '$CHECK_REF' in $REPO_ROOT" >&2
     echo "              (fetch it, or pass --ref with a ref this clone has)" >&2
@@ -116,76 +128,113 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     echo "sync-skills: ref '$CHECK_REF' has no skills/ tree to verify against" >&2
     exit 2
   fi
-  # An uncommitted change under skills/ is invisible to a ref comparison by
-  # construction, and silently certifying the committed tree while an edit sits
-  # in the working tree is the pass-by-absence this check exists to prevent.
-  # Refuse and name the cause rather than reporting a verdict about other bytes.
-  if [ -n "$(git -C "$REPO_ROOT" status --porcelain -- skills 2>/dev/null)" ]; then
-    echo "sync-skills: skills/ has uncommitted changes in the working tree, so" >&2
-    echo "              --check cannot certify a ref. Commit the change, or run" >&2
-    echo "              the install (without --check) to write the working tree." >&2
+  # A plugins tree is optional, but if the ref holds one it must be verified too.
+  if git -C "$REPO_ROOT" archive "$CHECK_REF" plugins >"$CHECK_TREE/plugins.tar" 2>/dev/null; then
+    if ! tar -x -f "$CHECK_TREE/plugins.tar" -C "$CHECK_TREE" 2>/dev/null; then
+      echo "sync-skills: cannot read the plugins/ tree of ref '$CHECK_REF'" >&2
+      exit 2
+    fi
+  fi
+  rm -f -- "$CHECK_TREE/plugins.tar"
+  # An uncommitted change under skills/ or plugins/ is invisible to a ref
+  # comparison by construction, and silently certifying the committed tree while
+  # an edit sits in the working tree is the pass-by-absence this check exists to
+  # prevent. Refuse and name the cause rather than reporting a verdict about
+  # other bytes.
+  if [ -n "$(git -C "$REPO_ROOT" status --porcelain -- skills plugins 2>/dev/null)" ]; then
+    echo "sync-skills: skills/ or plugins/ has uncommitted changes in the working" >&2
+    echo "              tree, so --check cannot certify a ref. Commit the change," >&2
+    echo "              or run the install (without --check) to write the tree." >&2
     exit 2
   fi
   # Print the ref on every verdict, so a green run is bound to the tree it
   # certified and a stale green is readable as one.
   CHECK_LABEL="$(git -C "$REPO_ROOT" rev-parse --short "$CHECK_REF" 2>/dev/null || echo "$CHECK_REF") ($CHECK_REF)"
   CHECK_SKILLS_DIR="$CHECK_TREE/skills"
+  CHECK_PLUGINS_DIR="$CHECK_TREE/plugins"
 else
   CHECK_SKILLS_DIR="$SKILLS_DIR"
+  CHECK_PLUGINS_DIR="$PLUGINS_DIR"
 fi
 
-# --- read the manifest ------------------------------------------------------
-# A row is: <skill> <install-depth> <profile>...  The depth is `.` for the
-# skills/ root and a relative category path (e.g. `software-development`)
-# otherwise; `.` is spelled out so the field survives word splitting.
+# --- read the manifests -----------------------------------------------------
+# A row is: <name> <install-depth> <profile>...  <name> is the repository tree
+# the row delivers -- `doc-index` for skills/doc-index, `plugins/pipeline-guard`
+# for plugins/pipeline-guard -- and the depth is `.` for that tree's root or a
+# relative path below it (e.g. `software-development`); `.` is spelled out so
+# the field survives word splitting.
+#
+# The `plugins/` prefix on the row -- not the file the row sits in -- decides
+# its tree, so the two manifests are interchangeable and a row can move between
+# them by hand unchanged. A manifest a human emptied and deleted is read as an
+# empty one; the "no destinations" guard below still fails loudly when nothing
+# is declared.
 ROOT_DEPTH="."
-declare -a ROW_SKILLS=() ROW_DEPTHS=() ROW_PROFILES=()
+declare -a ROW_NAMES=() ROW_DEPTHS=() ROW_PROFILES=()
 
-while IFS= read -r line || [ -n "$line" ]; do
-  case "$line" in
-    ''|'#'*) continue ;;
-  esac
-  # shellcheck disable=SC2086 # deliberate word splitting into fields
-  set -- $line
-  if [ "$#" -lt 2 ]; then
-    echo "sync-skills: malformed manifest row: $line" >&2
-    exit 2
-  fi
-  skill="$1"; shift
-  depth="$1"; shift
-  if [ "$depth" = "$ROOT_DEPTH" ]; then
-    depth=""
-  fi
-  if [ "$#" -eq 0 ]; then
-    echo "sync-skills: manifest row declares no profile: $line" >&2
-    exit 2
-  fi
-  ROW_SKILLS+=("$skill")
-  ROW_DEPTHS+=("$depth")
-  ROW_PROFILES+=("$*")
-done < "$MANIFEST"
+read_rows() {
+  local manifest="$1" line name depth
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ''|'#'*) continue ;;
+    esac
+    # shellcheck disable=SC2086 # deliberate word splitting into fields
+    set -- $line
+    if [ "$#" -lt 2 ]; then
+      echo "sync-skills: malformed manifest row: $line" >&2
+      exit 2
+    fi
+    name="$1"; shift
+    depth="$1"; shift
+    if [ "$depth" = "$ROOT_DEPTH" ]; then
+      depth=""
+    fi
+    if [ "$#" -eq 0 ]; then
+      echo "sync-skills: manifest row declares no profile: $line" >&2
+      exit 2
+    fi
+    ROW_NAMES+=("$name")
+    ROW_DEPTHS+=("$depth")
+    ROW_PROFILES+=("$*")
+  done < "$manifest"
+}
 
-if [ "${#ROW_SKILLS[@]}" -eq 0 ]; then
-  echo "sync-skills: manifest declares no skills: $MANIFEST" >&2
+for manifest in "${MANIFESTS[@]}"; do
+  [ -f "$manifest" ] || continue
+  read_rows "$manifest"
+done
+
+if [ "${#ROW_NAMES[@]}" -eq 0 ]; then
+  echo "sync-skills: manifests declare no destinations: ${MANIFESTS[*]}" >&2
   exit 2
 fi
 
-# --- every repo skill must have a declared destination ----------------------
-# Refusing to run is the point: a skill nobody declared a destination for is
-# exactly how a hand-copy silently stops reaching a profile.
+# --- every repo skill and plugin must have a declared destination -----------
+# Refusing to run is the point: a tree nobody declared a destination for is
+# exactly how a hand-copy silently stops reaching a profile. That is the
+# skills/ defect this rule was written for, and the plugins/ defect it now
+# covers -- a plugin copy hand-placed on four profiles, named by no row.
 #
-# The scan is RECURSIVE and matches on the skill directory's basename. A skill
-# added under a category directory is a real skill here -- the manifest already
-# records `software-development` as a legitimate depth, and two of this repo's
-# skills install that way -- so a top-level-only scan cannot see it, and a guard
-# that cannot see a skill reports success about bytes it never read. Measured on
-# a clean copy of this repo at ccf83b2e5d: a skill at
+# The skill scan is RECURSIVE and matches on the skill directory's basename. A
+# skill added under a category directory is a real skill here -- the manifest
+# already records `software-development` as a legitimate depth, and two of this
+# repo's skills install that way -- so a top-level-only scan cannot see it, and
+# a guard that cannot see a skill reports success about bytes it never read.
+# Measured on a clean copy of this repo at ccf83b2e5d: a skill at
 # skills/software-development/<name>/SKILL.md with no manifest row exited 0,
 # printed 19 install lines, and installed zero files for that skill.
 #
 # Failures name the path RELATIVE to skills/, because the manifest keys a skill
 # by its bare directory name: with two directories of one name in play, a
 # basename alone does not say which copy needs the row.
+has_row() {
+  local needle="$1" candidate
+  for candidate in "${ROW_NAMES[@]}"; do
+    [ "$candidate" = "$needle" ] && return 0
+  done
+  return 1
+}
+
 undeclared=()
 # basename -> path relative to skills/, resolved by the SAME walk the undeclared
 # check uses, so the install reads the skill the guard checked. A skill is found
@@ -228,21 +277,24 @@ while IFS= read -r file; do
     exit 1
   fi
   SKILL_SRC[$skill]="$rel"
-  found=0
-  for declared in "${ROW_SKILLS[@]}"; do
-    if [ "$declared" = "$skill" ]; then found=1; break; fi
-  done
-  if [ "$found" -eq 0 ]; then
-    undeclared+=("$rel")
-  fi
+  has_row "$skill" || undeclared+=("skills/$rel")
 done < <(find "$SKILLS_DIR" -type f -name SKILL.md | sort)
+
+for dir in "$PLUGINS_DIR"/*/; do
+  [ -d "$dir" ] || continue
+  [ -f "$dir/plugin.yaml" ] || continue
+  name="plugins/$(basename -- "$dir")"
+  has_row "$name" || undeclared+=("$name")
+done
 
 if [ "${#undeclared[@]}" -gt 0 ]; then
   echo "sync-skills: no declared install destination for:" >&2
   for rel in "${undeclared[@]}"; do
-    echo "                skills/$rel" >&2
+    echo "                $rel" >&2
   done
-  echo "              add a row to .hermes/skills-to-profiles.tsv" >&2
+  echo "              add a row to .hermes/skills-to-profiles.tsv (a skill," >&2
+  echo "              named <skill>) or to plugins-to-profiles.tsv (a plugin," >&2
+  echo "              named plugins/<plugin>)" >&2
   exit 1
 fi
 
@@ -323,58 +375,86 @@ installed=0
 skipped=0
 failed=0
 
-for i in "${!ROW_SKILLS[@]}"; do
-  skill="${ROW_SKILLS[$i]}"
+for i in "${!ROW_NAMES[@]}"; do
+  row="${ROW_NAMES[$i]}"
   depth="${ROW_DEPTHS[$i]}"
   profiles="${ROW_PROFILES[$i]}"
-  # `${SKILL_SRC[$skill]:-}` is the unset-safe form; under `set -u` a bare
-  # `${SKILL_SRC[$skill]}` on a row whose skill is absent from skills/ is an
-  # unbound-variable abort, which would replace the real diagnosis with noise.
-  rel="${SKILL_SRC[$skill]:-}"
-  if [ -z "$rel" ] || [ ! -f "$CHECK_SKILLS_DIR/$rel/SKILL.md" ]; then
-    echo "sync-skills: manifest declares '$skill' but no skills/**/$skill/SKILL.md exists" >&2
-    failed=1
-    continue
+
+  # A row names its tree: a bare name is skills/<name>, `plugins/<name>` is
+  # plugins/<name>. The tree decides both the source and the destination, so a
+  # plugin row installs to <profile>/plugins/ and a skill row to
+  # <profile>/skills/, and neither address is ever typed at a call site.
+  case "$row" in
+    plugins/*) tree="plugins"; name="${row#plugins/}"; marker="plugin.yaml" ;;
+    *)         tree="skills";  name="$row";             marker="SKILL.md" ;;
+  esac
+
+  if [ "$tree" = "skills" ]; then
+    # `${SKILL_SRC[$name]:-}` is the unset-safe form; under `set -u` a bare
+    # `${SKILL_SRC[$name]}` on a row whose skill is absent from skills/ is an
+    # unbound-variable abort, which would replace the real diagnosis with noise.
+    rel="${SKILL_SRC[$name]:-}"
+    if [ -z "$rel" ] || [ ! -f "$CHECK_SKILLS_DIR/$rel/SKILL.md" ]; then
+      echo "sync-skills: manifest declares '$row' but no skills/**/$name/SKILL.md exists" >&2
+      failed=1
+      continue
+    fi
+    src="$CHECK_SKILLS_DIR/$rel"
+  else
+    if [ ! -f "$CHECK_PLUGINS_DIR/$name/$marker" ]; then
+      echo "sync-skills: manifest declares '$row' but plugins/$name/$marker does not exist" >&2
+      failed=1
+      continue
+    fi
+    src="$CHECK_PLUGINS_DIR/$name"
   fi
-  src="$CHECK_SKILLS_DIR/$rel"
 
   # shellcheck disable=SC2086 # profile list is deliberately split into words
   for profile in $profiles; do
     profile_dir="$PROFILE_ROOT/$profile"
     if [ ! -d "$profile_dir" ]; then
-      echo "sync-skills: $skill -> $profile: profile directory missing: $profile_dir" >&2
+      echo "sync-skills: $row -> $profile: profile directory missing: $profile_dir" >&2
       failed=1
       continue
     fi
-    dest="$profile_dir/skills${depth:+/$depth}/$skill"
+    dest="$profile_dir/$tree${depth:+/$depth}/$name"
 
     if [ "$CHECK_ONLY" -eq 1 ]; then
-      if diff -r --no-dereference "$src" "$dest" >/dev/null 2>&1; then
-        echo "ok       $skill -> $profile: $dest"
+      # __pycache__ is interpreter build output, not source: the repo's copy was
+      # compiled by a different python than the profile's, so comparing it would
+      # report every plugin that has ever been loaded as drift forever.
+      if diff -r --no-dereference -x __pycache__ "$src" "$dest" >/dev/null 2>&1; then
+        echo "ok       $row -> $profile: $dest"
       else
-        echo "DRIFT    $skill -> $profile: $dest"
+        echo "DRIFT    $row -> $profile: $dest"
         skipped=1
       fi
       continue
     fi
 
-    # Replace in one step so a reader never observes a half-written skill.
+    # Replace in one step so a reader never observes a half-written tree.
     # `rm -rf` first, then copy, so a file removed from the repo cannot
     # survive in the install and keep the two trees different. The parent
     # category dir may not exist yet, so create it before copying into it.
     if ! mkdir -p -- "$(dirname -- "$dest")"; then
-      echo "sync-skills: $skill -> $profile: cannot create $(dirname -- "$dest")" >&2
+      echo "sync-skills: $row -> $profile: cannot create $(dirname -- "$dest")" >&2
       failed=1
       continue
     fi
     rm -rf -- "$dest"
     if ! cp -R -- "$src" "$dest"; then
-      echo "sync-skills: $skill -> $profile: copy failed into $dest" >&2
+      echo "sync-skills: $row -> $profile: copy failed into $dest" >&2
       failed=1
       continue
     fi
-    prune_shadow "$profile_dir" "$skill" "$depth"
-    echo "install  $skill -> $profile: $dest"
+    # Same reason as in --check, one step earlier: the repo's own .pyc is not
+    # source, and it is the one thing the comparison ignores, so seeding the
+    # install with it would make the two views disagree by construction.
+    rm -rf -- "$dest/__pycache__"
+    if [ "$tree" = "skills" ]; then
+      prune_shadow "$profile_dir" "$name" "$depth"
+    fi
+    echo "install  $row -> $profile: $dest"
     installed=$((installed + 1))
   done
 done
