@@ -4,7 +4,9 @@ A small fixture cannot exercise the false-positive classes that dominate a real
 codebase - imported helpers, names bound by an enclosing assignment, and words
 that appear only inside comments. These tests run the projection against
 ``hermes-pipeline`` itself and assert the properties that keep a reader's
-attention worth spending.
+attention worth spending: the corpus the card measured at ``70198f7`` is
+re-measured row by row, and the false-positive rate is measured over the
+population the consumer-evidence pass judges rather than over its own output.
 """
 
 from __future__ import annotations
@@ -14,9 +16,47 @@ from pathlib import Path
 import pytest
 
 from hermes_pipeline import graph_view
-from hermes_pipeline.graph_view import NODE_CAPS, project_graph
+from hermes_pipeline.graph_view import NODE_CAPS, VERIFICATION, project_graph
 
 REPO = Path(__file__).resolve().parents[1]
+
+#: The corpus the card measured at revision ``70198f7``
+#: (``kanban/t_7a617981-graph-projection``): the contract view's whole
+#: actionable set, every row checked against the source by reading it.
+#:
+#: Re-measured here rather than asserted. At ``70198f7``, with
+#: ``NODE_CAPS["contracts"]`` lifted so the cap cannot hide a finding, the view
+#: reported 15 actionable rows over the 12 names below - ``as_query_dict``,
+#: ``real`` and ``seeded`` carry two rows each. (The card's 13 rows came from
+#: the shared checkout it ran in, which carries other cards' work; the defect
+#: and the names are the same.) The value is the evidence class that has to
+#: clear the row; ``no-consumer-found`` marks a row that is genuinely dead and
+#: has to stay actionable.
+CORPUS: dict[str, str] = {
+    # storage.GraphStore.open(...) in service.py and graph_view.py: a qualified
+    # call reaches the class, which no bare call names. Cleared by the call-edge
+    # pass, so it is never a candidate for the source-evidence pass.
+    "GraphStore": VERIFICATION["call_edge"],
+    # tests/test_graph_projection.py imports it to query the store.
+    "find_node": VERIFICATION["import"],
+    # pytest fixtures consumed as test parameters. pytest supplies the value, so
+    # no call names them.
+    "seeded": VERIFICATION["parameter"],
+    "real": VERIFICATION["parameter"],
+    "guard": VERIFICATION["parameter"],
+    "contract_task": VERIFICATION["parameter"],
+    "whole": VERIFICATION["parameter"],
+    # Names held as values: handed to monkeypatch.setattr or
+    # patch(side_effect=...), never called from the repository.
+    "explode": VERIFICATION["reference"],
+    "blocked_import": VERIFICATION["reference"],
+    # Genuinely dead. Source reading (not the graph) is what says so: nothing in
+    # the repository calls as_query_dict or reads counts or lines, so the card's
+    # claim that the last two are consumed did not survive checking.
+    "as_query_dict": VERIFICATION["none"],
+    "counts": VERIFICATION["none"],
+    "lines": VERIFICATION["none"],
+}
 
 
 @pytest.fixture(scope="module")
@@ -124,6 +164,69 @@ class TestRealRepositoryActionableFindings:
                 assert row["classification_reading"]  # g0:allow:secrets t_7a617981 — a field name
 
 
+class TestTheMeasuredCorpus:
+    """The card's corpus, re-measured row by row on this tree.
+
+    The corpus was taken at ``70198f7`` and the fix landed after it, so this is
+    the regression that says the fix still holds where it was demonstrated: a
+    row consumed by something other than a call is cleared and names the
+    evidence that cleared it, and a row nothing in the repository names stays a
+    finding. Both halves matter - silencing a true positive to improve a rate is
+    the same defect from the other side.
+    """
+
+    @staticmethod
+    def _rows_named(view: dict, name: str) -> list[dict]:
+        rows = [r for r in view["contracts"] if r["name"] == name]
+        assert rows, (
+            f"{name} is not in the view at all, so the corpus is not being "
+            "measured"
+        )
+        return rows
+
+    @pytest.mark.parametrize(
+        "name",
+        sorted(n for n, evidence in CORPUS.items() if evidence != VERIFICATION["none"]),
+    )
+    def test_a_consumed_row_is_cleared_with_the_evidence_that_consumes_it(
+        self, real: dict, name: str
+    ) -> None:
+        for row in self._rows_named(real, name):
+            assert row["actionable"] is False, (
+                f"{name} is consumed by this repository and is served as an "
+                f"unconsumed symbol ({row['verification']!r})"
+            )
+            assert row["verification"] == CORPUS[name], (
+                f"{name} is cleared, but reports {row['verification']!r} rather "
+                f"than the evidence that consumes it ({CORPUS[name]!r})"
+            )
+            # Not merely silenced: the row points at the consumer that cleared it.
+            assert row["consumers"], f"{name} has no consumer to point at"
+
+    @pytest.mark.parametrize(
+        "name",
+        sorted(n for n, evidence in CORPUS.items() if evidence == VERIFICATION["none"]),
+    )
+    def test_a_dead_row_stays_actionable(self, real: dict, name: str) -> None:
+        for row in self._rows_named(real, name):
+            assert row["actionable"] is True, (
+                f"{name} is named by nothing in this repository and was "
+                "silenced: a true positive is not a number to improve"
+            )
+            assert row["verification"] == VERIFICATION["none"]
+
+    def test_the_corpus_has_not_lost_a_row(self, real: dict) -> None:
+        # 15 rows at 70198f7 over the 12 names above. A row that has left the
+        # view is a different finding, not a better rate.
+        rows = [r for r in real["contracts"] if r["name"] in CORPUS]
+
+        assert len(rows) >= 15, (
+            f"{len(rows)} of the corpus's 15 rows remain for "
+            f"{sorted(CORPUS)}: the measurement is not over the population it "
+            "claims"
+        )
+
+
 class TestRealRepositoryFalsePositiveRate:
     """The actionable set is only worth reading if most of it is real.
 
@@ -135,6 +238,16 @@ class TestRealRepositoryFalsePositiveRate:
     Consumer evidence now covers parameter binding, qualified references,
     property reads, imports and names held as values, so the measured rate has
     to stay under the ceiling below.
+
+    A rate over the wrong population is decoration too. The denominator here is
+    the *pre-suppression candidate set*: every row the consumer-evidence pass
+    had a chance to judge, re-measured by projecting the repository again with
+    the pass neutered. The actionable set the pass leaves behind is the wrong
+    denominator in one direction only - it shrinks as the filter gets more
+    aggressive, down to the 0/0 of a view that reports nothing, which is a
+    perfect score for a view that has stopped working. Over the candidate set
+    the denominator is the population, so reporting less cannot buy a better
+    rate, and ``_assert_none_served`` rejects the empty population outright.
 
     The class that mattered most on this repository was the last one. A nested
     helper handed to ``monkeypatch.setattr(...)`` or ``patch(side_effect=...)``,
@@ -186,75 +299,146 @@ class TestRealRepositoryFalsePositiveRate:
     #: Pinning them keeps a future pass from "fixing" a real finding.
     KNOWN_TRUE_POSITIVES: tuple[str, ...] = ("as_query_dict", "counts", "lines")
 
-    #: Ceiling on the false-positive rate of the actionable set, as
-    #: ``false actionables / actionables``. The value is a decision; this test
-    #: is the measurement it rests on, so the ceiling has to be *below* the
-    #: pre-fix rate or it cannot tell the fixed view from the broken one.
+    #: Ceiling on the false-positive rate, as ``known false positives served /
+    #: candidates judged``. The value is a decision; this test is the
+    #: measurement it rests on, so the ceiling has to be *below* the pre-fix
+    #: rate or it cannot tell the fixed view from the broken one.
     #:
-    #: Measured: 0 false in 12 actionables today; with the value-reference class
-    #: removed, 33 actionables of which 21 are false by source reading (every
-    #: one a name held as a value) and 3 are the 3 in this table; 3 in 44
-    #: (6.8%) with the whole source-evidence pass disabled; 4 in 44 (9%) in the
-    #: first hand-checked run. The ceiling is set at 5% for that reason, not at
-    #: the 20% the card suggested: at 20% a completely reverted view still
-    #: passes, which is exactly what a reviewer's mutation demonstrated. At 5%
-    #: the gate fails on any reverted view, and at 12 actionables it tolerates
-    #: no false positive at all, because 1/12 is above the ceiling. That is what
-    #: a rate does, and it is the right direction: a tighter view does not earn
-    #: a looser gate.
+    #: Measured on this repository: 0 of 49 pre-suppression candidates are
+    #: served as actionable today; with the source-evidence pass neutered the
+    #: same 49 candidates include the 8 known-false rows in this table (16%).
+    #: The ceiling is set at 5% for that reason, not at the 20% the card
+    #: suggested: at 20% a completely reverted view still passes, which is
+    #: exactly what a reviewer's mutation demonstrated. At 5% the gate fails on
+    #: any reverted view. A tighter view does not earn a looser gate.
     CEILING = 0.05
 
-    def _false_rate(self, real: dict) -> tuple[float, list[str]]:
-        """The measured false-positive rate of the actionable set, and the names."""
-        actionable = [r for r in real["contracts"] if r["actionable"]]
-        false = sorted(
-            {r["name"] for r in actionable if r["name"] in self.KNOWN_FALSE_POSITIVES}
-        )
-        return (len(false) / len(actionable) if actionable else 0.0), false
+    def _without_consumer_evidence(self, monkeypatch: pytest.MonkeyPatch) -> dict:
+        """The same projection with the source-evidence pass neutered.
 
-    def test_the_rate_test_itself_can_fail(self, real: dict) -> None:
-        # A rate assertion that cannot fail is decoration. Both checks here are
-        # about the measurement rather than the code under test. First, that a
-        # known false positive reintroduced into the actionable set moves the
-        # rate - otherwise the ceiling cannot see a regression. Second, and
-        # this is the one that bites: that the *committed* CEILING rejects that
-        # polluted population. Asserting against a temporary ceiling would
-        # only prove that zero is above zero, which is true of any threshold
-        # ever written.
-        #
-        # The fixture is a real projection, so the reintroduced rows are added
-        # to a copy: the point is the arithmetic over a population containing
-        # false positives, not a second extraction.
-        base, _ = self._false_rate(real)
-        reintroduced = {
-            **real,
-            "contracts": list(real["contracts"])
-            + [
-                {"name": name, "actionable": True}
-                for name in self.KNOWN_FALSE_POSITIVES
-            ],
-        }
-        polluted, names = self._false_rate(reintroduced)
-        assert names == sorted(self.KNOWN_FALSE_POSITIVES)
-        assert polluted > base, (
-            "reintroducing a known false positive did not raise the measured "
-            "rate, so the ceiling cannot detect a regression"
-        )
-        with pytest.raises(AssertionError, match="exceeds"):
-            self._assert_within_ceiling(polluted, names)
+        The actionable rows of this view are the *candidate set*: the rows the
+        pass had a chance to judge, measured rather than assumed. The snapshot
+        is reused (``build=False``), so this is a second classification of the
+        same store rather than a second extraction, and the cap is lifted for
+        the same reason as in the ``real`` fixture.
+        """
+        original_cap = NODE_CAPS["contracts"]
+        NODE_CAPS["contracts"] = 100_000
+        monkeypatch.setattr(graph_view, "_source_evidence", lambda repo, nodes: {})
+        try:
+            return graph_view.project_graph(REPO, build=False)
+        finally:
+            NODE_CAPS["contracts"] = original_cap
 
-    def _assert_within_ceiling(self, rate: float, false: list[str]) -> None:
+    @staticmethod
+    def _candidates(view: dict) -> list[dict]:
+        return [r for r in view["contracts"] if r["actionable"]]
+
+    def _measure(
+        self, served: dict, candidates: list[dict]
+    ) -> tuple[int, list[dict], float]:
+        """``(candidates judged, known false positives served, rate)``.
+
+        The denominator is the candidate set, not the actionable output: a rate
+        over the output can only shrink as the view reports less, so the
+        emptiest view would score best. The numerator is what is still *wrong*
+        among the served rows - a known false positive the pass did not clear -
+        so dropping findings cannot improve it.
+        """
+        false = [
+            row
+            for row in served["contracts"]
+            if row["actionable"] and row["name"] in self.KNOWN_FALSE_POSITIVES
+        ]
+        count = len(candidates)
+        return (
+            count,
+            sorted(false, key=lambda r: (r["name"], r.get("file") or "")),
+            (len(false) / count if count else 0.0),
+        )
+
+    def _assert_none_served(self, count: int, false: list[dict], rate: float) -> None:
+        assert count > 0, (
+            "the candidate set is empty, so the rate is 0/0 and a view that "
+            "reports nothing would pass any ceiling: dropping findings is not "
+            "a fix"
+        )
+        assert not false, (
+            f"{len(false)} of {count} candidates judged are known false "
+            f"positives and are served as actionable "
+            f"({[r['name'] for r in false]}): rate {rate:.1%} against a "
+            f"{self.CEILING:.0%} ceiling"
+        )
         assert rate <= self.CEILING, (
-            f"{len(false)} actionable rows are known false ({false}): rate "
-            f"{rate:.0%} exceeds the {self.CEILING:.0%} ceiling. The view is "
-            "reporting a claim the source does not support."
+            f"the rate over the candidate set is {rate:.1%}, above the "
+            f"{self.CEILING:.0%} ceiling"
         )
 
-    def test_the_actionable_set_is_at_most_one_twentieth_false(
-        self, real: dict
+    def test_no_known_false_positive_is_served(
+        self, real: dict, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        rate, false = self._false_rate(real)
-        self._assert_within_ceiling(rate, false)
+        candidates = self._candidates(self._without_consumer_evidence(monkeypatch))
+        count, false, rate = self._measure(real, candidates)
+
+        assert not false, (
+            f"{len(false)} of {count} pre-suppression candidates are known "
+            f"false positives and are still actionable: "
+            f"{[r['name'] for r in false]} (rate {rate:.1%}, ceiling "
+            f"{self.CEILING:.0%})"
+        )
+        self._assert_none_served(count, false, rate)
+
+    def test_the_denominator_is_the_candidate_set_not_the_served_output(
+        self, real: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        candidates = self._candidates(self._without_consumer_evidence(monkeypatch))
+        count, _, _ = self._measure(real, candidates)
+        served = sum(1 for r in real["contracts"] if r["actionable"])
+
+        assert count > served, (
+            f"{count} candidates but only {served} rows served: the rate is "
+            "being taken over the output, which shrinks with the filter"
+        )
+
+    def test_the_gate_bites_when_the_evidence_pass_is_removed(
+        self, real: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Measured against a view with the pass removed rather than asserted
+        # about one: the known false positives have to reappear as actionable,
+        # or this gate cannot tell the fix from its absence.
+        bare = self._without_consumer_evidence(monkeypatch)
+        count, false, rate = self._measure(bare, self._candidates(bare))
+
+        assert false, "the known false positives are not candidates of the pass"
+        assert rate > self.CEILING, "the ceiling cannot see the reverted view"
+        with pytest.raises(AssertionError, match="known false positives"):
+            self._assert_none_served(count, false, rate)
+
+    def test_a_view_that_drops_every_finding_cannot_pass(self) -> None:
+        # 0 candidates of 0 is a perfect rate for a view that reports nothing.
+        with pytest.raises(AssertionError, match="0/0"):
+            self._assert_none_served(0, [], 0.0)
+
+    def test_the_candidate_set_holds_the_rows_the_pass_has_to_judge(
+        self, real: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        candidates = {
+            r["name"]
+            for r in self._candidates(self._without_consumer_evidence(monkeypatch))
+        }
+        # A row the call-edge pass already clears is not this pass's candidate;
+        # every other corpus row has to be one, or the measurement is over a
+        # population that excludes the rows it is about.
+        expected = {
+            name
+            for name, evidence in CORPUS.items()
+            if evidence != VERIFICATION["call_edge"]
+        }
+
+        assert expected <= candidates, (
+            "rows the source-evidence pass has to judge are missing from its "
+            f"candidate set: {sorted(expected - candidates)}"
+        )
 
     @pytest.mark.parametrize("name", sorted(KNOWN_FALSE_POSITIVES))
     def test_each_known_false_positive_is_cleared_with_named_evidence(
