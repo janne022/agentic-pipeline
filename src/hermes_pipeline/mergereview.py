@@ -129,6 +129,34 @@ VERDICT_RE = re.compile(
     r"(?im)^\s*(?:##+\s*QA review\b|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+)"
 )
 
+# The verdict's SIGN (t_7bbedf51). Citing the head is not enough: a blocking
+# verdict must not open the merge gate. Negative is matched first, so a body
+# carrying both signs inside itself reads as blocking — fail closed.
+#
+# The count matters, not the word: `0 blocking` is a clean sheet, `1 blocking`
+# is a blocking finding, and "blocking" alone names nothing.
+NEGATIVE_SIGN_RE = re.compile(
+    r"request[ _-]?changes|changes[ _-]?requested|\b[1-9]\d*\s+blocking\b",
+    re.I,
+)
+POSITIVE_SIGN_RE = re.compile(
+    r"\bapprove[ds]?\b|\blgtm\b|\b0\s+blocking\b", re.I
+)
+
+
+def verdict_sign(body: str) -> str | None:
+    """`"negative"`, `"positive"`, or `None` for a body that names no sign.
+
+    Negative wins: a body carrying both a `REQUEST CHANGES` and an `APPROVE`
+    is a blocking review. An unsigned body is not negative — a plain
+    non-author comment is still a review (`review_comments` keeps it).
+    """
+    if NEGATIVE_SIGN_RE.search(body):
+        return "negative"
+    if POSITIVE_SIGN_RE.search(body):
+        return "positive"
+    return None
+
 
 def review_comments(
     repo: str, number: int, *, sleep: Callable[[float], None] = _sleep
@@ -158,5 +186,6 @@ def review_comments(
             continue
         shas = sorted(set(SHA_RE.findall(body)))
         rows.append({"author": login, "shas": shas, "verdict": verdict,
+                     "sign": verdict_sign(body),
                      "created_at": comment.get("created_at")})
     return rows
