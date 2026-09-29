@@ -22,12 +22,14 @@ from hermes_pipeline.mergedecide import (
     PullNumberError,
     decide,
 )
+from hermes_pipeline.mergereview import SHA_RE
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 OTHER = "fe59d23" + "0" * 33
 
 # The verdict comments actually posted on this repo, verbatim (t_7bbedf51).
+# The head is derived from each body — see test_mergereview's fixture note.
 VERDICT_FIXTURES = json.loads(
     (Path(__file__).parent / "fixtures" / "verdict_comments.json").read_text()
 )
@@ -35,6 +37,13 @@ APPROVALS = sorted(n for n, c in VERDICT_FIXTURES.items()
                    if c["expect"] == "positive")
 REJECTIONS = sorted(n for n, c in VERDICT_FIXTURES.items()
                     if c["expect"] == "negative")
+
+
+def cited_head(case):
+    """The head the body names — the fixture stores it once, in the body."""
+    shas = sorted(set(SHA_RE.findall(case["body"])))
+    assert len(shas) == 1, f"PR #{case['pr']}: {len(shas)} heads cited"
+    return shas[0]
 
 
 class _Res:
@@ -281,21 +290,23 @@ class TestBlockingVerdictRule:
         # "Round-1 blocking" label of the round they close, and each read
         # negative under a whole-body match (qa-judge B1).
         case = VERDICT_FIXTURES[name]
+        head = cited_head(case)
         cond = self._b_condition(monkeypatch, [
             {"user": {"login": "janne022"}, "body": case["body"]}],
-            head=case["head"])
+            head=head)
         assert cond.met is True, cond.evidence
-        assert "janne022" in cond.evidence and case["head"][:12] in cond.evidence
+        assert "janne022" in cond.evidence and head[:12] in cond.evidence
 
     @pytest.mark.parametrize("name", REJECTIONS)
     def test_the_posted_rejections_do_not(self, monkeypatch, name):
         case = VERDICT_FIXTURES[name]
+        head = cited_head(case)
         cond = self._b_condition(monkeypatch, [
             {"user": {"login": "janne022"}, "body": case["body"]}],
-            head=case["head"])
+            head=head)
         assert cond.met is False
         assert "REQUEST CHANGES" in cond.evidence
-        assert case["head"][:12] in cond.evidence
+        assert head[:12] in cond.evidence
 
     def test_request_changes_verdict_does_not_satisfy_the_gate(self, monkeypatch):
         cond = self._b_condition(monkeypatch, [
