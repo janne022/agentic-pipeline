@@ -719,6 +719,7 @@ class TestCheckUntouched:
         assert [g["name"] for g in gates_with] == [g["name"] for g in gates_without]
         assert [g["name"] for g in gates_with] == [
             "g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
+            "decision-citation",
         ]
         assert all("deps" not in g["name"] for g in gates_with)
 
@@ -729,6 +730,7 @@ class TestCheckUntouched:
             ("db-guard", "generic"),
             ("pr-checklist", "generic"),
             ("supply-chain", "generic"),
+            ("decision-citation", "generic"),
             ("lint", "declared"),
             ("typecheck", "declared"),
             ("unit", "declared"),
@@ -738,12 +740,14 @@ class TestCheckUntouched:
         )
         assert CANONICAL_GENERIC == (
             "g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
+            "decision-citation",
         )
         assert GATE_KEYS == (
             "lint", "typecheck", "unit", "build", "contract_drift", "e2e",
         )
         assert GENERIC_ORDER == (
             "g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
+            "decision-citation",
         )
 
     def test_deps_manifest_block_adds_no_gate_to_the_plan(self, tmp_path):
@@ -755,6 +759,7 @@ class TestCheckUntouched:
         assert all(g["name"] != "deps" for g in plan)
         assert [g["name"] for g in plan] == [
             "g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
+            "decision-citation",
         ]
 
 
