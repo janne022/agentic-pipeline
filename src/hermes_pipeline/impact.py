@@ -48,7 +48,14 @@ _CLIENT_PATH = re.compile(r"""['"`](/[^\s'"`]*)['"`]""")
 
 def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
     """Breadth-first closure from `targets` over graph edges and literal
-    contract joins; both directions cross the frontend<->backend boundary."""
+    contract joins; both directions cross the frontend<->backend boundary.
+
+    Propagation is directional to stay bounded: a file always expands its
+    own outgoing edges (what it depends on), while consumers (incoming
+    edges) are pulled exactly one hop, from seeds and from contract-joined
+    files — never transitively. That keeps a shared API client or the app
+    composition root from collapsing the whole service into every closure.
+    Consumer-of-consumer breadth is co-change history, a separate card."""
 
     repo = Path(repo).resolve()
     store = active_graph_store_path(repo)
@@ -60,36 +67,93 @@ def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
     nodes, raw_edges = facts["nodes"], facts["edges"]
 
     seeds = _resolve_targets(repo, targets, nodes)
-    adjacency = _file_adjacency(repo, nodes, raw_edges)
+    outgoing, incoming = _file_adjacency(repo, nodes, raw_edges)
     all_joins = _route_joins(repo, nodes)
 
-    # reached: file -> the adjacency entry that pulled it in (None for seeds)
+    texts: dict[str, str] = {}
+
+    def text_of(rel: str) -> str:
+        """The file's own source, read once. A contract is crossed on the
+        text a reader can see, never on a bare-name CALLS edge."""
+        if rel not in texts:
+            try:
+                texts[rel] = (repo / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                texts[rel] = ""
+        return texts[rel]
+
+    def uses(rel: str, pair: dict) -> bool:
+        return any(_calls_member(text_of(rel), name) for name in pair["members"])
+
     reached: dict[str, Any] = {seed: None for seed in seeds}
-    queue = deque(seeds)
+    modes: dict[str, str] = {seed: "seed" for seed in seeds}
+    queue = deque((seed, "seed") for seed in seeds)
+    crossed: list[dict] = []
     while True:
         while queue:
-            current = queue.popleft()
-            for other, edge in adjacency.get(current, []):
-                if other not in reached:
-                    reached[other] = edge
-                    queue.append(other)
-        # A contract join is itself an edge: a crossed file pulls in the
-        # other side, and the BFS continues from wherever the join landed.
+            current, mode = queue.popleft()
+            if mode != "in":  # a pulled consumer is terminal, not a new root
+                for other, edge in outgoing.get(current, []):
+                    if other not in reached:
+                        reached[other] = edge
+                        modes[other] = "out"
+                        queue.append((other, "out"))
+            if mode in {"seed", "join"}:
+                # Consumers (one hop, never transitive): for a seed, all of
+                # them — "who calls what you changed" is the review question.
+                # For a contract-joined API client, only the consumers that
+                # literally call an already-crossed member: reaching the
+                # client must not drag in every screen that imports it.
+                crossed_members = set().union(*(set(p["members"]) for p in crossed), set())
+                for other, edge in incoming.get(current, []):
+                    if other in reached:
+                        continue
+                    if mode == "seed" or any(
+                        _calls_member(text_of(other), m) for m in crossed_members
+                    ):
+                        reached[other] = edge
+                        modes[other] = "in"
+                        queue.append((other, "in"))
+        # A contract join is itself an edge. Server side: a route file in
+        # scope brings its client, and with it every contract that file
+        # declares — one pair per pass would make the answer depend on line
+        # order. Client side: a route file comes in only when a file already
+        # in scope *calls* the contract's member. The client that declares
+        # the member is not evidence for itself (an app's whole api.ts is
+        # never one change's blast radius), a consumer reached as 'in' is
+        # terminal and never a new root, and a word in a comment is not a
+        # call.
         grew = False
         for pair in all_joins:
+            if pair in crossed:
+                continue
             client, server = pair["client"]["file"], pair["server"]["file"]
-            if client in reached and server not in reached:
-                reached[server] = pair
-                queue.append(server)
+            if server in reached and modes.get(server) != "in":
+                crossed.append(pair)
+                if client not in reached:
+                    reached[client] = pair
+                    modes[client] = "join"
+                    queue.append((client, "join"))
                 grew = True
-            elif server in reached and client not in reached:
-                reached[client] = pair
-                queue.append(client)
+            elif client in reached and server not in reached and (
+                client in seeds
+                or any(uses(other, pair)
+                       for other, _edge in incoming.get(client, [])
+                       if modes.get(other) not in {None, "in"})
+            ):
+                crossed.append(pair)
+                reached[server] = pair
+                # Land 'out': the route file expands its own slice (router
+                # -> service -> domain), never the composition root — that
+                # fan-out belongs to whoever changed main.py, not to a screen.
+                modes[server] = "out"
+                queue.append((server, "out"))
                 grew = True
         if not grew:
             break
     contracts = [pair for pair in all_joins
-                 if pair["client"]["file"] in reached or pair["server"]["file"] in reached]
+                 if pair in crossed
+                 or (pair["client"]["file"] in reached and pair["server"]["file"] in reached)]
     files = sorted(reached)
 
     return {
@@ -141,39 +205,51 @@ def _resolve_targets(repo: Path, targets: list[str], nodes: list[dict]) -> list[
     return seeds
 
 
-def _file_adjacency(repo: Path, nodes: list[dict], edges: list[dict]) -> dict[str, list]:
-    """File-level adjacency. An edge joins two files only when its target
-    text names them: a DEPENDS_ON module path resolves through the tree, a
-    CALLS name resolves through a definition node. Unresolvable target text
-    stays dangling — never connected by a guess."""
+def _edge_src_file(node_id: str, files: set[str], services: set[str]) -> str | None:
+    """Snapshot ids are `<scheme>:<service>/<relpath>[#name]`. Strip the
+    scheme, the service prefix the snapshot itself records, and the anchor;
+    the remainder must be a snapshot file or it is nothing."""
+    after = node_id.split(":", 1)[1] if ":" in node_id else node_id
+    after = after.split("#", 1)[0]
+    for svc in services:
+        if after.startswith(f"{svc}/") and after[len(svc) + 1:] in files:
+            return after[len(svc) + 1:]
+    return None
+
+
+def _file_adjacency(repo: Path, nodes: list[dict], edges: list[dict]) -> tuple[dict, dict]:
+    """(outgoing, incoming) file-level adjacency. An edge joins two files
+    only when its target text names them: a DEPENDS_ON module path resolves
+    through the tree, a CALLS name resolves through a unique definition
+    node. Unresolvable target text stays dangling — never connected by a
+    guess."""
     defined: dict[str, set[str]] = {}
     for n in nodes:
-        if n["type"] in {"function", "class"} and n.get("file"):
+        if n["type"] in {"function", "class"} and n.get("file") and not _is_test(n["file"]):
+            # A name defined in a test file is not a production call target:
+            # `foo(x)` in service.py naming a same-named test helper is a
+            # name collision, and following it drags tests — and, through
+            # them, the app assembly point and the whole service — into every
+            # closure. Tests seeing production code stay valid, below.
             defined.setdefault(n["name"], set()).add(n["file"])
     files = {n["file"] for n in nodes if n.get("file")}
     services = {n["service"] for n in nodes if n.get("service")}
+    lang_of: dict[str, str] = {}
+    for n in nodes:
+        if n.get("file") and n.get("lang"):
+            lang_of.setdefault(n["file"], n["lang"])
     modules = _python_module_map(nodes)
-    adjacency: dict[str, list] = {}
-
-    def file_from_id(node_id: str) -> str | None:
-        """Snapshot ids are `<scheme>:<service>/<relpath>[#name]`. Strip the
-        scheme, the service prefix the snapshot itself records, and the
-        anchor; the remainder must be a snapshot file or it is nothing."""
-        after = node_id.split(":", 1)[1] if ":" in node_id else node_id
-        after = after.split("#", 1)[0]
-        for svc in services:
-            if after.startswith(f"{svc}/") and after[len(svc) + 1:] in files:
-                return after[len(svc) + 1:]
-        return None
+    outgoing: dict[str, list] = {}
+    incoming: dict[str, list] = {}
 
     def link(src_file: str, dst_file: str, edge: dict) -> None:
-        adjacency.setdefault(src_file, []).append((dst_file, edge))
-        adjacency.setdefault(dst_file, []).append((src_file, edge))
+        outgoing.setdefault(src_file, []).append((dst_file, edge))
+        incoming.setdefault(dst_file, []).append((src_file, edge))
 
     for edge in edges:
         if edge["type"] not in CONNECTIVITY:
             continue
-        src = file_from_id(edge["src"])
+        src = _edge_src_file(edge["src"], files, services)
         if src is None:
             continue
         if edge["type"] == "DEPENDS_ON":
@@ -182,10 +258,25 @@ def _file_adjacency(repo: Path, nodes: list[dict], edges: list[dict]) -> dict[st
                 link(src, dst, edge)
         else:
             called = edge["dst"].split(".")[-1]
-            for dst in sorted(defined.get(called, ())):
-                if dst != src:
+            targets_for_name = defined.get(called, ())
+            # A name defined in several files is an unresolved symbol, not
+            # evidence that the call reaches every definition, and a name
+            # may only link within its language family — `Promise.resolve`
+            # in TS is not python's resolve().
+            src_family = _lang_family(edge["src"].split(":", 1)[0])
+            if src_family and len(targets_for_name) == 1:
+                dst = next(iter(targets_for_name))
+                if dst != src and _lang_family(lang_of.get(dst, "")) == src_family:
                     link(src, dst, edge)
-    return adjacency
+    return outgoing, incoming
+
+
+def _lang_family(scheme_or_lang: str) -> str:
+    if scheme_or_lang.startswith("py"):
+        return "py"
+    if scheme_or_lang in {"ts", "tsx", "typescript", "javascript", "js", "jsx"}:
+        return "ts"
+    return ""
 
 
 def _python_module_map(nodes: list[dict]) -> dict[str, str]:
@@ -218,6 +309,16 @@ def _module_target(dst: str, src_file: str, modules: dict[str, str], nodes: list
             base = base.parent
         stem = "/".join(p for p in (base.as_posix(), clean.lstrip(".")) if p not in ("", "."))
         return next((f for f in (f"{stem}.py", f"{stem}/__init__.py") if f in files), None)
+    if clean.startswith("@/"):
+        # Bundler path alias (`@/lib/api` -> web/src/lib/api.ts). Resolve by
+        # unique match: link only when exactly one snapshot file ends with
+        # the aliased path; ambiguity stays dangling, never guessed.
+        suffix = clean[2:]
+        hits = [
+            f for f in files
+            if any(f.endswith(f"/{suffix}{ext}") for ext in (".ts", ".tsx", ".js", ".jsx"))
+        ]
+        return hits[0] if len(hits) == 1 else None
     if not clean.startswith("."):
         return None
     # TS/JS relative specifier: '../lib/api' from 'web/src/screens/x.tsx'.
@@ -261,6 +362,7 @@ def _route_joins(repo: Path, nodes: list[dict]) -> list[dict]:
                     "verb": verb,
                     "path": route["mounted"],
                     "client": {"file": rel, "line": lineno, "text": line.strip()[:160]},
+                    "members": _member_names(line, lines[lineno - 2] if lineno > 1 else ""),
                     "server": {"file": route["file"], "line": route["line"]},
                     "provenance": {
                         "resolved": "declared",
@@ -309,6 +411,34 @@ def _server_endpoints(repo: Path, nodes: list[dict]) -> list[dict]:
     return routes
 
 
+def _calls_member(text: str, name: str) -> bool:
+    """Does the file's source call `name` as a member — `.getShopping(`?
+
+    The tie between a changed file and a contract is a call a reader can see,
+    not a word: a CALLS edge in this snapshot is always syntactic (its name is
+    often an arrow function or a builtin), and a bare word match fires on
+    comments and on translated strings like `t("prices.search")`.
+    """
+    return re.search(rf"\.\s*{re.escape(name)}\s*\(", text) is not None
+
+
+def _member_names(client_line: str, prev_line: str) -> list[str]:
+    """The declared member name owning a client route line: the identifier
+    a caller uses (`getShopping: ...`, `export const x =`, `function x(`).
+    Route lines often start mid-expression, so fall back one line. Names
+    only ever come from the literal line text."""
+    pattern = re.compile(
+        r"^\s*(?:export\s+)?(?:async\s+)?(?:const|let|function)\s+([A-Za-z_$][\w$]*)"
+        r"|^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)"
+        r"|^\s*([A-Za-z_$][\w$]*)\s*:"
+    )
+    for text in (client_line, prev_line):
+        match = pattern.match(text)
+        if match:
+            return [next(g for g in match.groups() if g)]
+    return []
+
+
 def _norm(path: str) -> str:
     path = path.split("?")[0]
     return "/".join(
@@ -341,6 +471,11 @@ def _slices(nodes: list[dict], closure: list[str]) -> list[dict]:
 
 def _is_shared(rel: str) -> bool:
     return bool(SHARED_DIRS & set(PurePosixPath(rel).parts[:-1]))
+
+
+def _is_test(rel: str) -> bool:
+    parts = PurePosixPath(rel).parts
+    return "tests" in parts[:-1] or parts[-1].startswith("test_")
 
 
 def _edge_view(edge: Any) -> dict:
