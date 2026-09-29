@@ -11,8 +11,31 @@ unreadable, and `?` joins nothing.
 
 Two rules from repo-graph carry over verbatim: a low-provenance edge is
 labeled, never presented as certain, and a missing edge is never presented
-as independence — every payload ships the caveat. The result is advisory
-input at review start, not a gate.
+as independence — every payload ships the caveat. `verified` on an edge row
+is true only for `resolved: semantic` (a resolver used symbol or type
+information); `declared` and `syntactic` rows are labeled, not verified.
+
+Fields, so no reader has to intersect two lists:
+
+- `closure_files` — the review surface: every file the trace reached.
+- `contracts_crossed` — the contracts this change actually crosses: one entry
+  per (route, client declaration line, member, server file + line) with the
+  in-closure callers that make the call. This is the crossing set.
+- `contracts_in_scope` — the SUPERSET of every contract declared by a client
+  or server file the closure reached. A route file in scope brings its
+  uncalled siblings here; only `contracts_crossed` is evidence of a crossing.
+- `edges_used` — the edge that first pulled each file in (inclusion
+  provenance), one row per file. Not a crossing list.
+- `frontend_owners` — the parent directories of the closure's own (non-shared)
+  frontend files: which frontend folders the change owns.
+- `shared_kernel` — files under lib/shared/common/types/kernel, with the
+  import edge that pulled each one in.
+- `backend_slices` — VSA ownership: each touched `features/<slice>/`, with all
+  its snapshot files and an `in_closure` flag.
+- `isolated` — true when nothing but the seeds was reached: a result, not an
+  error.
+
+The payload is advisory input at review start, not a gate.
 """
 
 from __future__ import annotations
@@ -151,9 +174,12 @@ def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
                 grew = True
         if not grew:
             break
-    contracts = [pair for pair in all_joins
-                 if pair in crossed
-                 or (pair["client"]["file"] in reached and pair["server"]["file"] in reached)]
+    contracts_in_scope = [
+        pair for pair in all_joins
+        if pair in crossed
+        or (pair["client"]["file"] in reached and pair["server"]["file"] in reached)
+    ]
+    contracts_crossed = _crossings(all_joins, reached, incoming, text_of)
     files = sorted(reached)
 
     return {
@@ -168,15 +194,56 @@ def impact_closure(repo: Path | str, targets: list[str]) -> dict[str, Any]:
             {"file": f, "import_edge": _edge_view(reached[f])}
             for f in files if _is_shared(f) and reached.get(f) is not None
         ],
-        "contracts": contracts,
+        "contracts_crossed": contracts_crossed,
+        "contracts_in_scope": contracts_in_scope,
         "backend_slices": _slices(nodes, files),
         "edges_used": [
             _edge_view(reached[f]) for f in files if reached.get(f) is not None
         ],
-        "isolated": files == sorted(set(seeds)) and not contracts,
+        "isolated": files == sorted(set(seeds)) and not contracts_crossed,
         "advisory": ADVISORY,
         "caveat": CAVEAT,
     }
+
+
+def _crossings(joins: list[dict], reached: dict, incoming: dict, text_of) -> list[dict]:
+    """The contracts the closure actually crosses — one entry per join whose
+    declared member is called by an in-closure file that reaches the client
+    through a graph edge.
+
+    Reaching a route file is not crossing it: a route file in scope brings
+    every contract it declares, so its uncalled siblings must not be reported
+    as crossed. A name in a comment is not a call, and a file that never
+    imports the client cannot be calling its members (`re.search(` is not
+    `api.search(`)."""
+    out = []
+    for pair in joins:
+        client = pair["client"]["file"]
+        if client not in reached:
+            continue
+        importers = {f for f, _edge in incoming.get(client, [])}
+        member, callers = None, []
+        for name in pair["members"]:
+            for other in sorted(reached):
+                if other == client or other not in importers:
+                    continue
+                lines = _call_lines(text_of(other), name)
+                if lines:
+                    member = member or name
+                    callers.append({"file": other, "lines": lines})
+        if not callers:
+            continue
+        out.append({
+            "route": f"{pair['verb']} {pair['path']}",
+            "verb": pair["verb"],
+            "path": pair["path"],
+            "member": member,
+            "client": pair["client"],
+            "server": pair["server"],
+            "callers": callers,
+            "provenance": pair["provenance"],
+        })
+    return out
 
 
 def _resolve_targets(repo: Path, targets: list[str], nodes: list[dict]) -> list[str]:
@@ -434,6 +501,14 @@ def _calls_member(text: str, name: str) -> bool:
     return re.search(rf"\.\s*{re.escape(name)}\s*\(", text) is not None
 
 
+def _call_lines(text: str, name: str) -> list[int]:
+    """The lines `name` is called as a member on, for the crossing entry's
+    evidence. Found over the whole text so a call split across lines
+    (`api\\n  .member(`) still reports the line the dot sits on."""
+    pattern = re.compile(rf"\.\s*{re.escape(name)}\s*\(")
+    return sorted({text.count("\n", 0, match.start()) + 1 for match in pattern.finditer(text)})
+
+
 def _member_names(client_line: str, prev_line: str) -> list[str]:
     """The declared member name owning a client route line: the identifier
     a caller uses (`getShopping: ...`, `export const x =`, `function x(`).
@@ -497,10 +572,12 @@ def _edge_view(edge: Any) -> dict:
             "src": edge["client"]["file"], "dst": edge["server"]["file"],
             "type": "CONTRACT", "route": f"{edge['verb']} {edge['path']}",
             "resolved": prov["resolved"], "confidence": prov["confidence"],
-            "pass_name": prov["pass_name"], "verified": True,
+            "pass_name": prov["pass_name"],
+            "verified": prov["resolved"] == "semantic",
         }
     return {
         "src": edge["src"], "dst": edge["dst"], "type": edge["type"],
         "resolved": edge["resolved"], "confidence": edge["confidence"],
-        "pass_name": edge["pass_name"], "verified": edge["resolved"] != "syntactic",
+        "pass_name": edge["pass_name"],
+        "verified": edge["resolved"] == "semantic",
     }
