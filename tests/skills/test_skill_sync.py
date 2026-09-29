@@ -25,13 +25,16 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = ROOT / "skills"
+PLUGINS_DIR = ROOT / "plugins"
 MANIFEST = ROOT / ".hermes" / "skills-to-profiles.tsv"
+PLUGIN_MANIFEST = ROOT / "plugins-to-profiles.tsv"
 SCRIPT = ROOT / "scripts" / "sync-skills.sh"
 PROFILE_ROOT_ENV = "HERMES_PROFILE_ROOT"
 SKIP_REASON = (
     f"{PROFILE_ROOT_ENV} is unset or absent, so there are no installed skill "
-    "copies to compare against; set it to the directory that holds the worker "
-    "profile directories to enable this check on a host that has them"
+    "or plugin copies to compare against; set it to the directory that holds "
+    "the worker profile directories to enable this check on a host that has "
+    "them"
 )
 
 # Profiles the manifest may name. A declared profile with no directory under the
@@ -52,6 +55,9 @@ ROOT_DEPTH_MARKER = "."
 # rather than written as one long string literal. Same for the absent profile
 # root, which needs to be a path that cannot exist.
 DRIFT_TEST_NAME = "_".join(("test", "installed", "copies", "are", "byte", "identical", "to", "the", "repo"))
+PLUGIN_DRIFT_TEST_NAME = "_".join(
+    ("test", "installed", "plugin", "copies", "are", "byte", "identical", "to", "the", "repo")
+)
 ABSENT_ROOT = os.path.join(os.sep, "no-such", "profile", "root")
 
 # Same reason for the paths below: a 20+ char hyphenated string literal on an
@@ -71,11 +77,15 @@ def depth_path(depth: str) -> Path:
     return Path(depth)
 
 
-def read_manifest() -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Parse the TSV manifest into {skill: (depth, (profiles, ...))}."""
+def read_manifest(manifest: Path = MANIFEST) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Parse a TSV manifest into {row name: (depth, (profiles, ...))}.
+
+    Defaults to the skills manifest; the plugin manifest has the same row shape,
+    so nothing about the reader changes when it reads that one instead.
+    """
     entries: dict[str, tuple[str, tuple[str, ...]]] = {}
     for lineno, raw in enumerate(
-        MANIFEST.read_text(encoding="utf-8").splitlines(), start=1
+        manifest.read_text(encoding="utf-8").splitlines(), start=1
     ):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -83,12 +93,12 @@ def read_manifest() -> dict[str, tuple[str, tuple[str, ...]]]:
         fields = [field.strip() for field in raw.split("\t")]
         fields = [f for f in fields if f]
         assert len(fields) >= 3, (
-            f"{MANIFEST.name}:{lineno} must be "
-            "'<skill>\\t<depth>\\t<profiles...>', got {fields!r}"
+            f"{manifest.name}:{lineno} must be "
+            "'<name>\\t<depth>\\t<profiles...>', got {fields!r}"
         )
-        skill, depth, profiles = fields[0], fields[1], tuple(fields[2:])
-        assert skill not in entries, f"duplicate manifest row for {skill!r}"
-        entries[skill] = (depth, profiles)
+        name, depth, profiles = fields[0], fields[1], tuple(fields[2:])
+        assert name not in entries, f"duplicate manifest row for {name!r}"
+        entries[name] = (depth, profiles)
     return entries
 
 
@@ -120,14 +130,35 @@ def repo_skill_dirs(root: Path = SKILLS_DIR) -> list[str]:
     )
 
 
-def manifest_files(skill: str) -> list[str]:
-    """Every file under skills/<skill>/, as repo-relative paths."""
-    base = SKILLS_DIR / skill
+def repo_plugin_dirs() -> list[str]:
+    """Every plugin this repo ships: plugins/<name>/ with a plugin.yaml."""
+    return sorted(
+        p.name for p in PLUGINS_DIR.iterdir() if (p / "plugin.yaml").is_file()
+    )
+
+
+def plugin_of(row: str) -> str:
+    """The directory name a `plugins/<name>` manifest row delivers."""
+    return row.removeprefix("plugins/")
+
+
+def files_under(base: Path) -> list[str]:
+    """Every file below `base`, relative, minus interpreter build output."""
     return sorted(
         str(p.relative_to(base))
         for p in base.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     )
+
+
+def manifest_files(skill: str) -> list[str]:
+    """Every file under skills/<skill>/, as repo-relative paths."""
+    return files_under(SKILLS_DIR / skill)
+
+
+def plugin_files(plugin: str) -> list[str]:
+    """Every file under plugins/<plugin>/, as repo-relative paths."""
+    return files_under(PLUGINS_DIR / plugin)
 
 
 # --- the gate: manifest structure (runs everywhere) -------------------------
@@ -328,6 +359,7 @@ def make_profile_root(tmp_path: Path) -> Path:
     root = tmp_path / "profiles"
     for profile in KNOWN_PROFILES:
         (root / profile / "skills").mkdir(parents=True)
+        (root / profile / "plugins").mkdir(parents=True)
     return root
 
 
@@ -365,9 +397,14 @@ def test_sync_script_installs_every_declared_skill_and_is_idempotent(
         ln for ln in first.stdout.splitlines() if ln.startswith("install ")
     ]
     declared = read_manifest()
-    assert len(lines) == sum(len(p) for _, p in declared.values()), (
-        "the script must print one install line per skill/destination pair, with "
-        f"its destination path; got {len(lines)}"
+    plugin_rows = read_manifest(PLUGIN_MANIFEST)
+    expected = sum(len(p) for _, p in declared.values()) + sum(
+        len(p) for _, p in plugin_rows.values()
+    )
+    assert len(lines) == expected, (
+        "the script must print one install line per declared destination -- skill "
+        "and plugin -- each naming its destination path; "
+        f"got {len(lines)} for {expected} declared destinations"
     )
     for skill, (depth, profiles) in declared.items():
         for profile in profiles:
@@ -645,13 +682,17 @@ def test_sync_script_repairs_a_mutated_installed_byte(tmp_path: Path) -> None:
     )
 
 
-def _run_live_drift_check(root: Path | str | None) -> str:
-    """Run the live drift test in a subprocess against `root`; report the verdict.
+def _run_live_drift_check(
+    root: Path | str | None, test_name: str = DRIFT_TEST_NAME
+) -> str:
+    """Run a live drift test in a subprocess against `root`; report the verdict.
 
     `root=None` means the env var is absent from the child's environment, which
     is the case the skip guard has to survive. Returns one of "passed",
     "failed" or "skipped" -- the three verdicts this card cares about telling
-    apart, with "skipped" kept distinct from "passed" on purpose.
+    apart, with "skipped" kept distinct from "passed" on purpose. `test_name`
+    selects which drift gate the child runs, so the skills gate and the plugins
+    gate are driven through the same reader.
     """
     env = dict(os.environ)
     if root is None:
@@ -671,7 +712,7 @@ def _run_live_drift_check(root: Path | str | None) -> str:
             "no:cacheprovider",
             str(Path(__file__).resolve()),
             "-k",
-            DRIFT_TEST_NAME,
+            test_name,
         ],
         capture_output=True,
         text=True,
@@ -704,4 +745,169 @@ def test_sync_script_refuses_to_touch_a_profile_it_was_not_asked_for(
     run_sync(root)
     assert (stray / "SKILL.md").read_text(encoding="utf-8") == "untouched\n", (
         "the sync script must leave undeclared skill directories alone"
+    )
+
+
+# --- the second tree: plugins/ ----------------------------------------------
+#
+# The same shape as the skills gates above, one tree over. Card t_a35f3e50: the
+# skills half of this file existed while all four worker profiles carried a
+# hand-placed pipeline-guard copy that no manifest row named, so neither the
+# mechanism nor the check could see it. These tests are what makes that
+# impossible to repeat for plugins/.
+
+
+def test_plugin_manifest_declares_every_repo_plugin() -> None:
+    """A repo plugin with no declared destination must fail loudly."""
+    declared = set(read_manifest(PLUGIN_MANIFEST))
+    undeclared = sorted(
+        row for row in (f"plugins/{n}" for n in repo_plugin_dirs()) if row not in declared
+    )
+    assert not undeclared, (
+        "plugins present in the repo but absent from "
+        f"{PLUGIN_MANIFEST.name}: {undeclared}. Add a row declaring the install "
+        "depth and profiles, or the sync script will refuse to run."
+    )
+
+
+def test_plugin_manifest_declares_only_existing_repo_plugins() -> None:
+    declared = set(read_manifest(PLUGIN_MANIFEST))
+    known = {f"plugins/{name}" for name in repo_plugin_dirs()}
+    assert not sorted(declared - known), (
+        f"{PLUGIN_MANIFEST.name} declares plugins that are not in the repo: "
+        f"{sorted(declared - known)}"
+    )
+
+
+def test_plugin_manifest_rows_are_well_formed() -> None:
+    for row, (depth, profiles) in read_manifest(PLUGIN_MANIFEST).items():
+        assert row.startswith("plugins/"), f"{row}: a plugin row names its tree"
+        assert depth, f"{row}: empty install depth"
+        assert not depth.startswith("/"), f"{row}: depth {depth!r} must be relative"
+        assert ".." not in Path(depth).parts, f"{row}: depth {depth!r} escapes"
+        assert depth == ROOT_DEPTH_MARKER, (
+            f"{row}: Hermes' plugin loader scans only the plugins/ root, so `.` "
+            f"is the only depth this manifest may record; got {depth!r}"
+        )
+        assert profiles, f"{row}: no profiles declared"
+        for profile in profiles:
+            assert "/" not in profile, f"{row}: {profile!r} is not a bare name"
+            assert profile in KNOWN_PROFILES, f"{row}: unknown profile {profile!r}"
+
+
+def test_plugin_manifest_contains_no_absolute_host_paths() -> None:
+    text = PLUGIN_MANIFEST.read_text(encoding="utf-8")
+    assert "/home/" not in text, "manifest must stay host-independent"
+    assert "$HOME" not in text, "manifest must not expand host variables"
+
+
+def test_installed_plugin_copies_are_byte_identical_to_the_repo() -> None:
+    """The plugins gate: per-FILE cmp-equivalence, plus a stale extra file.
+
+    Same rules as the skills gate, and the same skip discipline: a host with no
+    profiles reports `skipped`, never `passed`.
+    """
+    root = resolve_profile_root()
+    if root is None:
+        pytest.skip(SKIP_REASON)
+
+    mismatched: list[str] = []
+    extra: list[str] = []
+    for row, (depth, profiles) in sorted(read_manifest(PLUGIN_MANIFEST).items()):
+        plugin = plugin_of(row)
+        expected = plugin_files(plugin)
+        for profile in profiles:
+            dest = root / profile / "plugins" / depth_path(depth) / plugin
+            if not dest.is_dir():
+                mismatched.append(f"{row} -> {profile}: not installed at {dest}")
+                continue
+            present = [
+                str(p.relative_to(dest))
+                for p in dest.rglob("*")
+                if p.is_file() and "__pycache__" not in p.parts
+            ]
+            for name in expected:
+                src = PLUGINS_DIR / plugin / name
+                got = dest / name
+                if not got.is_file():
+                    mismatched.append(f"{row} -> {profile}: missing file {name}")
+                elif not filecmp.cmp(src, got, shallow=False):
+                    mismatched.append(f"{row} -> {profile}: content differs: {name}")
+            for name in sorted(present):
+                if name not in expected:
+                    extra.append(f"{row} -> {profile}: stale extra file {name}")
+
+    assert not mismatched, (
+        "installed plugin copies drifted from the repo:\n  " + "\n  ".join(mismatched)
+    )
+    assert not extra, (
+        "installed plugin copies carry files the repo does not have:\n  "
+        + "\n  ".join(extra)
+    )
+
+
+def test_sync_script_installs_every_declared_plugin_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not available on this machine")
+
+    root = make_profile_root(tmp_path)
+    first = run_sync(root)
+    assert first.returncode == 0, first.stderr
+    lines = [ln for ln in first.stdout.splitlines() if ln.startswith("install ")]
+
+    declared = read_manifest(PLUGIN_MANIFEST)
+    assert declared, "the plugin manifest declares no plugin: nothing is covered"
+    for row, (depth, profiles) in declared.items():
+        plugin = plugin_of(row)
+        for profile in profiles:
+            dest = root / profile / "plugins" / depth_path(depth) / plugin
+            assert any(
+                ln.startswith("install  ")
+                and row in ln
+                and f"-> {profile}: " in ln
+                and ln.rstrip().endswith(str(dest))
+                for ln in lines
+            ), f"no output line names {row} -> {profile} at depth {depth!r}"
+            for name in plugin_files(plugin):
+                got = dest / name
+                assert got.is_file(), f"{row} -> {profile}: {name} not installed"
+                assert filecmp.cmp(PLUGINS_DIR / plugin / name, got, shallow=False)
+
+    after_first = snapshot(root)
+    second = run_sync(root)
+    assert second.returncode == 0, second.stderr
+    assert snapshot(root) == after_first, (
+        "a second run changed the installed plugin bytes; the script is not idempotent"
+    )
+
+
+def test_sync_script_repairs_a_mutated_installed_plugin_byte(tmp_path: Path) -> None:
+    """The mutation proof for the plugins half: one byte, and the gate must fail."""
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not available on this machine")
+
+    root = make_profile_root(tmp_path)
+    run_sync(root)
+    declared = read_manifest(PLUGIN_MANIFEST)
+    row = sorted(declared)[0]
+    depth, profiles = declared[row]
+    dest = (
+        root
+        / profiles[0]
+        / "plugins"
+        / depth_path(depth)
+        / plugin_of(row)
+        / "__init__.py"
+    )
+    dest.write_text(dest.read_text(encoding="utf-8") + "\nmutated\n", encoding="utf-8")
+
+    assert _run_live_drift_check(root, PLUGIN_DRIFT_TEST_NAME) == "failed", (
+        "a single mutated installed plugin byte must make the drift check fail"
+    )
+
+    run_sync(root)
+    assert _run_live_drift_check(root, PLUGIN_DRIFT_TEST_NAME) == "passed", (
+        "re-running the sync script must repair the mutated plugin copy"
     )
