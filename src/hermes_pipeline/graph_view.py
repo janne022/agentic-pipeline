@@ -165,6 +165,11 @@ VERIFICATION: dict[str, str] = {
     # A @property definition whose name is read as an attribute. A property read
     # is not a call, so the edge vocabulary has no way to express it.
     "property_read": "property-read",
+    # A name held as a value: an argument, a keyword argument's value, the thing
+    # a ``with`` clause or a decorator names. The caller supplies it, so again
+    # no edge names it. A pytest fixture *used* inside a test, or a nested
+    # helper handed to ``monkeypatch.setattr``, is this shape.
+    "reference": "value-reference",
     # Another module's import statement names it. An import is a declaration.
     "import": "import",
     # Nothing was found. This is a statement about what the view could see, not
@@ -190,6 +195,11 @@ VERIFICATION_READINGS: dict[str, str] = {
         "this repository. A property read is not a call, so the edge vocabulary "
         "cannot express it."
     ),
+    VERIFICATION["reference"]: (
+        "The name is used as a value inside the scope that binds it - an "
+        "argument, a keyword argument's value, a ``with`` target or a decorator. "
+        "Something holds a reference to it even though no call edge names it."
+    ),
     VERIFICATION["import"]: (
         "Another module's import statement names it. The import is a "
         "declaration of use, not proof the name is exercised at runtime."
@@ -207,6 +217,7 @@ _VERIFICATION_ORDER: tuple[str, ...] = (
     VERIFICATION["none"],
     VERIFICATION["import"],
     VERIFICATION["property_read"],
+    VERIFICATION["reference"],
     VERIFICATION["parameter"],
     VERIFICATION["call_edge"],
 )
@@ -1158,37 +1169,40 @@ def _shadowed_names(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, set[st
     return shadowed
 
 
-#: What one parsed file contributes to consumer evidence: the names defined
-#: behind ``@property``, the ``(member, receiver)`` pairs read as an attribute,
-#: the names a signature binds, and the ``(name, module)`` pairs an import
-#: brings in. A property is its own set because a property that is *read* is
-#: consumed while a property that is only defined is not - that is the whole
-#: false-positive class. The other two carry their owner because the owner is
+#: What one parsed file contributes to consumer evidence, as the use sites the
+#: extraction pass reported: ``reads`` are the ``(member, receiver)`` pairs read
+#: as an attribute, ``parameters`` are the names a signature binds and its body
+#: uses, ``references`` are the ``(name, line)`` pairs held as a value, a
+#: ``with`` target or a decorator, and ``imports`` are the ``(name, module)``
+#: pairs an import brings in. Every set carries its owner, because the owner is
 #: what makes a match evidence about *this* definition: a read of
 #: ``payload.status`` says nothing about ``Entity.status`` unless the receiver
 #: is an Entity, and an import of ``theirs.helper`` says nothing about
 #: ``ours.helper``. Without them, matching by bare name is the claim the
 #: payload cannot support, one class over.
-SourceEvidence = tuple[
-    set[str], set[tuple[str, str]], set[str], set[tuple[str, str]]
-]
+@dataclass(frozen=True)
+class FileEvidence:
+    reads: frozenset[tuple[str, str]] = frozenset()
+    parameters: frozenset[str] = frozenset()
+    references: frozenset[tuple[str, int]] = frozenset()
+    imports: frozenset[tuple[str, str]] = frozenset()
 
 
-def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, SourceEvidence]:
+def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, FileEvidence]:
     """Read consumer evidence out of each indexed file, keyed by file path.
 
     A ``CALLS`` edge is the only edge type the graph has, so every other way a
     name is consumed is invisible to it: a pytest fixture handed to a test as a
-    parameter, a property read as an attribute, a module that imports it. On
-    this repository that gap made 5 of 13 actionable findings false - a class
-    reached only as ``storage.GraphStore.open(...)``, two fixtures used as test
-    parameters, an imported public helper, a property. The signal they drowned
-    out is worth keeping; the noise is not.
+    parameter, a property read as an attribute, a helper held as a value, a
+    module that imports it by name. On this repository that gap made actionable
+    findings false - a class reached only as ``storage.GraphStore.open(...)``,
+    fixtures used as test parameters, nested helpers handed to
+    ``monkeypatch.setattr``, an imported public helper, a property. The signal
+    they drowned out is worth keeping; the noise is not.
 
-    This is a second, deterministic pass over the AST, reusing the extractor's
-    own tree-sitter parser rather than adding a second parser. Every name it
-    reports is a *use site*: a signature that binds the name, a definition
-    decorated ``@property``, an attribute read, or an import statement.
+    The use sites come from the extraction pass, which runs the extractor's own
+    tree-sitter grammar: one implementation of "what this file uses", so the
+    projection and the graph cannot disagree about what the source says.
 
     Evidence is keyed by file so a name bound in one file cannot silently clear
     an unrelated definition of the same name in another; ``repo`` is the
@@ -1201,7 +1215,7 @@ def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, Sourc
             if n["type"] == "file" and n.get("file")
         }
     )
-    evidence: dict[str, SourceEvidence] = {}
+    evidence: dict[str, FileEvidence] = {}
     # Whether the tree root is itself a package decides how far a relative
     # import may climb (see ``_absolute_module``), and it is a fact about the
     # repository, not about the file - so it is read once here and passed down
@@ -1220,216 +1234,67 @@ def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, Sourc
 
 def _file_evidence(
     source: bytes, relative: str, root_is_package: bool = False
-) -> SourceEvidence:
-    """One file's four evidence sets, from the extractor's own parser.
+) -> FileEvidence:
+    """One file's evidence sets, from the extraction pass's use sites.
 
-    A language with no grammar available - or a file the parser cannot read -
-    falls back to the regex readers, so a degraded language still contributes
-    the evidence it can instead of silently contributing none.
+    A language the pass does not read - no grammar available, or a mode where
+    tree-sitter is missing - falls back to the regex readers, so a degraded
+    language still contributes the evidence it can instead of silently
+    contributing none.
     """
     from .repo_graph import extract
 
-    properties: set[str] = set()
-    property_reads: set[tuple[str, str]] = set()
+    if not (extract.tier_a_available() and extract.language_for(relative) == "python"):
+        return _file_evidence_fallback(source, relative)
+    reads: set[tuple[str, str]] = set()
     parameters: set[str] = set()
+    references: set[tuple[str, int]] = set()
     imported: set[tuple[str, str]] = set()
-    lang = extract.language_for(relative)
-    if extract.tier_a_available() and lang in extract.PARSER_LANGUAGES:
-        tree = None
-        try:
-            tree = extract.parser_for(extract.parser_language(lang)).parse(source)
-        except Exception:  # pragma: no cover - a grammar that fails to load
-            tree = None
-        if tree is not None:
-            _walk_ast(
-                tree.root_node,
-                source,
-                properties,
-                property_reads,
-                parameters,
-                imported,
-                relative,
-                root_is_package,
-            )
-            # A bare receiver names a class only where the source says so -
-            # ``def read(payload: Payload)`` or ``server = _Server(...)``.
-            # Resolving here, where the file's text is in hand, is what lets
-            # the guard tell ``Entity.status`` from ``Payload.status``.
-            types = _local_types(source.decode("utf-8", "replace"))
-            property_reads = {
-                (member, types.get(receiver, receiver))
-                for member, receiver in property_reads
-            }
-            return properties, property_reads, parameters, imported
+    # A bare receiver names a class only where the source says so -
+    # ``def read(payload: Payload)`` or ``server = _Server(...)``. Resolving
+    # here, where the file's text is in hand, is what lets the guard tell
+    # ``Entity.status`` from ``Payload.status``.
+    types = _local_types(source.decode("utf-8", "replace"))
+    for record in extract.consumer_evidence(source, relative):
+        if record.kind == "property":
+            reads.add((record.symbol, types.get(record.owner, record.owner)))
+        elif record.kind == "parameter":
+            parameters.add(record.symbol)
+        elif record.kind == "import":
+            module = record.owner
+            if module.startswith("."):
+                module = _absolute_module(module, relative, root_is_package)
+            if module:
+                imported.add((record.symbol, module))
+        else:  # a value, a ``with`` target or a decorator
+            references.add((record.symbol, record.line))
+    return FileEvidence(
+        frozenset(reads),
+        frozenset(parameters),
+        frozenset(references),
+        frozenset(imported),
+    )
+
+
+def _file_evidence_fallback(source: bytes, relative: str) -> FileEvidence:
+    """The regex readers, for a language with no grammar to read.
+
+    The same body-consumption rule the pass applies, in the blunt form a
+    language with no grammar allows: a name that appears again after the
+    signature is one the body uses. Binding alone is not evidence. The module
+    an import names is read off the same line, so the import guard can use it.
+    """
     text = source.decode("utf-8", "replace")
-    # The same body-consumption rule the AST path applies, in the blunt form a
-    # language with no grammar allows: a name that appears again after the
-    # signature is one the body uses. Binding alone is not evidence.
-    parameters |= {n for n in _parameter_names(text) if text.count(n) > 1}
-    # The module is what the AST path reads off the import statement, and the
-    # guard needs it, so the fallback reads it off the same line.
+    parameters = {n for n in _parameter_names(text) if text.count(n) > 1}
+    imported: set[tuple[str, str]] = set()
     for match in _IMPORT_RE.finditer(text):
         module = match.group(0).split()[1]
         for part in match.group(1).split(","):
             name = part.strip().split(" as ")[0].strip()
             if _is_identifier(name):
                 imported.add((name, module))
-    return properties, property_reads, parameters, imported
+    return FileEvidence(parameters=frozenset(parameters), imports=frozenset(imported))
 
-
-#: The children of a parameter list that carry a name, across the grammars the
-#: extractor supports. Anything else in the list is punctuation or a type.
-_PARAM_CHILD_TYPES = frozenset(
-    {
-        "identifier",
-        "typed_parameter",
-        "typed_default_parameter",
-        "default_parameter",
-        "required_parameter",
-        "optional_parameter",
-    }
-)
-
-
-def _body_uses(node: Any, source: bytes) -> set[str]:
-    """Identifiers the function body itself uses, minus attribute names.
-
-    An attribute names a member of some receiver, not the identifier the
-    receiver was bound to, so ``return thing.x`` is not the body using a
-    parameter called ``x``. Every other identifier in the body counts: that is
-    the whole of D-CON.1's "bound in a signature *and* consumed in that
-    function's body".
-    """
-    used: set[str] = set()
-    members: set[str] = set()
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current.type == "attribute":
-            member = current.child_by_field_name("attribute")
-            if member is not None:
-                members.add(_node_text(member, source))
-        elif current.type == "identifier":
-            used.add(_node_text(current, source))
-        stack.extend(current.named_children)
-    return used - members
-
-
-def _walk_ast(
-    node: Any,
-    source: bytes,
-    properties: set[str],
-    property_reads: set[tuple[str, str]],
-    parameters: set[str],
-    imported: set[tuple[str, str]],
-    relative: str,
-    root_is_package: bool,
-) -> None:
-    """Collect parameters, property definitions, property reads and imports.
-
-    Walks the tree the extractor already produced for the same file, so the two
-    passes cannot disagree about what the source says. Every name collected
-    here is a use site or a binding, never a guess: a signature that names it
-    *and whose body uses it*, an ``@property`` on its definition, an attribute
-    that reads it, or an import that brings it in.
-
-    A signature alone is not a binding the view can act on. ``def decoy(x):``
-    with a body that never mentions ``x`` binds nothing anyone can observe, and
-    treating it as evidence cleared a ``@property`` that nothing reads - a
-    false negative, the card's own defect class arriving through the fix.
-    """
-    signature = node.child_by_field_name("parameters")
-    body = node.child_by_field_name("body")
-    if signature is not None and body is not None:
-        used = _body_uses(body, source)
-        for child in signature.named_children:
-            if child.type not in _PARAM_CHILD_TYPES:
-                continue
-            head = _node_text(child, source).split(":")[0].split("=")[0]
-            head = head.strip().lstrip("*").strip()
-            if _is_identifier(head) and head in used:
-                parameters.add(head)
-    elif node.type == "decorated_definition":
-        definition = node.child_by_field_name("definition")
-        if definition is not None and _has_property_decorator(node, source):
-            name_node = definition.child_by_field_name("name")
-            if name_node is not None:
-                properties.add(_node_text(name_node, source))
-    elif node.type == "attribute":
-        attribute = node.child_by_field_name("attribute")
-        if attribute is not None:
-            text = _node_text(attribute, source)
-            if _is_identifier(text):
-                receiver = node.child_by_field_name("object")
-                receiver_text = (
-                    _node_text(receiver, source) if receiver is not None else ""
-                )
-                property_reads.add((text, receiver_text))
-    elif node.type in {"import_from_statement", "import_statement"}:
-        _collect_imports(node, source, imported, relative, root_is_package)
-    for child in node.named_children:
-        _walk_ast(
-            child,
-            source,
-            properties,
-            property_reads,
-            parameters,
-            imported,
-            relative,
-            root_is_package,
-        )
-
-
-def _collect_imports(
-    node: Any,
-    source: bytes,
-    imported: set[tuple[str, str]],
-    relative: str,
-    root_is_package: bool,
-) -> None:
-    """Record ``(bound name, source module)`` for one import statement.
-
-    The module is the point. ``from src.theirs import helper`` is evidence
-    about the ``helper`` in ``src/theirs.py`` and about nothing else, so the
-    name alone is not enough to resolve a row - two modules can define
-    ``helper`` and only one of them is imported. ``import src.thing`` and a
-    bare ``import os`` have no source module to name, so they contribute
-    nothing here; the graph's own DEPENDS_ON edges already carry module
-    imports, and a name from a third-party package is not a local definition.
-
-    A relative statement names its module only against the importing file's
-    own package, so ``relative`` is what makes one resolvable at all:
-    ``from .theirs import helper`` in ``pkg/user.py`` is a ``relative_import``
-    node, not the ``dotted_name`` an absolute statement produces, and its
-    leading dots carry the level. Dropping those statements reported a
-    genuinely consumed symbol as unconsumed - a false negative, the class of
-    claim this view is being fixed for.
-    """
-    if node.type != "import_from_statement":
-        return
-    module_node = node.children[1] if len(node.children) > 1 else None
-    if module_node is None:
-        return
-    if module_node.type == "relative_import":
-        module = _absolute_module(
-            _node_text(module_node, source), relative, root_is_package
-        )
-        if not module:
-            return
-    elif module_node.type == "dotted_name":
-        module = _node_text(module_node, source)
-    else:
-        return
-    for child in node.named_children:
-        if child is module_node or child.type not in {
-            "aliased_import",
-            "dotted_name",
-            "identifier",
-        }:
-            continue
-        name = _node_text(child, source).split(" as ")[-1].strip()
-        if _is_identifier(name):
-            imported.add((name, module))
 
 
 def _absolute_module(statement: str, relative: str, root_is_package: bool) -> str:
@@ -1478,24 +1343,9 @@ def _absolute_module(statement: str, relative: str, root_is_package: bool) -> st
     return ".".join([*climbed, *(tail.split(".") if tail else [])])
 
 
-def _has_property_decorator(node: Any, source: bytes) -> bool:
-    """True when a decorated definition carries ``@property``."""
-    for child in node.named_children:
-        if child.type != "decorator":
-            continue
-        text = _node_text(child, source)
-        if re.search(r"@property\b", text):
-            return True
-    return False
-
-
-def _node_text(node: Any, source: bytes) -> str:
-    return source[node.start_byte : node.end_byte].decode("utf-8", "replace")
-
-
 def _apply_source_evidence(
     row: dict[str, Any],
-    evidence: dict[str, SourceEvidence],
+    evidence: dict[str, FileEvidence],
     by_id: dict[str, dict[str, Any]],
     file_owner: dict[str, str],
 ) -> str | None:
@@ -1509,7 +1359,9 @@ def _apply_source_evidence(
 
     A property read and an import are a different shape and are matched across
     the repository, because reading ``x.counts`` in another file consumes
-    ``counts`` just as surely as a parameter in the defining file would.
+    ``counts`` just as surely as a parameter in the defining file would. Both
+    carry the owner that makes the match evidence about *this* definition: the
+    receiver an attribute is read from, or the module an import names.
 
     Returns the strongest evidence class found, or ``None`` when nothing did.
     """
@@ -1524,39 +1376,57 @@ def _apply_source_evidence(
     module = _module_of(own)
 
     # A property is consumed when it is *read*, not when it is defined; the
-    # definition alone is what the finding is about. The read may be in any
-    # file - reading ``entity.status`` in another module consumes it just as
-    # surely as a parameter in the defining file would - but the *receiver* is
-    # what says the read is of this member. ``Payload.status`` is a different
-    # member of a different type, and a bare name match would clear
-    # ``Entity.status`` on its strength: a false negative, the class of claim
-    # this view is being fixed for.
-    defined_as_property = any(name in sets[0] for sets in evidence.values())
-    if defined_as_property:
-        classes = frozenset(
-            node["name"] for node in by_id.values() if node.get("type") == "class"
+    # definition alone is what the finding is about. Only a *member* is reached
+    # this way - a class body is where a bare ``x`` cannot name one and
+    # ``obj.x`` has to - and the read may be in any file, because reading
+    # ``entity.status`` in another module consumes it just as surely as a
+    # parameter in the defining file would. The *receiver* is what says the read
+    # is of this member: ``Payload.status`` is a different member of a different
+    # type, and a bare name match would clear ``Entity.status`` on its strength
+    # - a false negative, the class of claim this view is being fixed for. A
+    # module-level definition read as an attribute is the qualified reference a
+    # ``CALLS`` edge already reports, so it is left to that edge.
+    symbol_path = str((defining or {}).get("id", "")).rsplit("#", 1)[-1]
+    classes = frozenset(
+        node["name"] for node in by_id.values() if node.get("type") == "class"
+    )
+    read_in = [
+        path
+        for path in sorted(evidence)
+        if "." in symbol_path
+        and any(
+            member == name
+            and _receiver_matches(receiver, defining, own, path, classes)
+            for member, receiver in evidence[path].reads
         )
-        read_in = [
-            path
-            for path in sorted(evidence)
-            if any(
-                member == name
-                and _receiver_matches(receiver, defining, own, path, classes)
-                for member, receiver in evidence[path][1]
-            )
-        ]
-        for path in read_in:
-            _add_consumer(row, file_owner, path)
-        if read_in:
-            return VERIFICATION["property_read"]
+    ]
+    for path in read_in:
+        _add_consumer(row, file_owner, path)
+    if read_in:
+        return VERIFICATION["property_read"]
 
     # A signature binds the name inside its own module: per-file first, with the
     # module as the fallback, so a same-named definition in an unrelated module
     # is not cleared by it.
     for path in sorted(evidence):
-        if (path == own or _module_of(path) == module) and name in evidence[path][2]:
+        if (path == own or _module_of(path) == module) and name in evidence[path].parameters:
             _add_consumer(row, file_owner, path)
             return VERIFICATION["parameter"]
+
+    # A name held as a value is a use of whatever binding its own scope holds,
+    # so it is matched against the scope that can hold *this* definition.
+    owner_span = _owner_span(defining, own, by_id)
+    used_in = [
+        path
+        for path in sorted(evidence)
+        if _reference_reaches(
+            evidence[path].references, path, name, own, module, owner_span
+        )
+    ]
+    for path in used_in:
+        _add_consumer(row, file_owner, path)
+    if used_in:
+        return VERIFICATION["reference"]
 
     # An import names the name wherever the importing file is, so it is matched
     # repository-wide - but only when it names *this* definition's module.
@@ -1567,7 +1437,7 @@ def _apply_source_evidence(
         for path in sorted(evidence)
         if any(
             imported == name and _module_resolves(module_of, own)
-            for imported, module_of in evidence[path][3]
+            for imported, module_of in evidence[path].imports
         )
     ]
     for path in imported_in:
@@ -1575,6 +1445,66 @@ def _apply_source_evidence(
     if imported_in:
         return VERIFICATION["import"]
     return None
+
+
+def _owner_span(
+    defining: dict[str, Any] | None, own: str, by_id: dict[str, dict[str, Any]]
+) -> tuple[int, int] | None:
+    """The source lines of the class body a member belongs to, if it is a member.
+
+    ``Snapshot.counts`` is reached by name inside ``Snapshot``'s body and by
+    attribute everywhere else, so the class body is the scope a bare name can
+    resolve the member in. The owner is the symbol path's prefix and the graph
+    holds the class node, so the span comes from the graph rather than from a
+    second reading of the file. A definition with no owner is module-level: the
+    whole file is its scope, which is why this returns ``None`` there.
+    """
+    if defining is None:
+        return None
+    symbol_path = str(defining.get("id", "")).rsplit("#", 1)[-1]
+    if "." not in symbol_path:
+        return None
+    owner = symbol_path.rsplit(".", 1)[0].rsplit(".", 1)[-1]
+    for node in by_id.values():
+        if node.get("type") != "class" or node.get("name") != owner:
+            continue
+        if node.get("file") != own:
+            continue
+        span = node.get("span") or []
+        if len(span) == 2 and all(isinstance(bound, int) for bound in span):
+            return (span[0], span[1])
+    return None
+
+
+def _reference_reaches(
+    references: frozenset[tuple[str, int]],
+    path: str,
+    name: str,
+    own: str,
+    module: str,
+    owner_span: tuple[int, int] | None,
+) -> bool:
+    """True when a value-position use of ``name`` in ``path`` is of this binding.
+
+    A bare identifier resolves to the binding its own scope holds. Inside the
+    defining file that is the definition itself for a module-level name, and for
+    a member it is the class body that owns the member - a local list called
+    ``lines`` in another function of the same file is a different binding and
+    does not consume ``G0Result.lines``. Outside the defining file only a
+    module-level name is reachable, and only from its own module: the
+    module-level fallback, in the direction a repository-wide name set cannot
+    express.
+    """
+    lines = [line for symbol, line in references if symbol == name]
+    if not lines:
+        return False
+    if path == own:
+        if owner_span is None:
+            return True
+        return any(owner_span[0] <= line <= owner_span[1] for line in lines)
+    if owner_span is not None:
+        return False
+    return _module_of(path) == module
 
 
 #: The two shapes that name a local's type without a type checker: an annotated

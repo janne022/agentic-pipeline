@@ -73,8 +73,9 @@ class TestRealRepositoryActionableFindings:
         # tests/test_repo_graph.py:446 binds real_import = __import__ and then
         # calls it. The extractor records the call text; it cannot see the
         # binding, so this is a resolution limitation, not a missing contract.
-        # ``blocked_import`` is deliberately NOT asserted here: it is a real
-        # nested definition, and an uncalled local definition is a true finding.
+        # ``blocked_import`` is not asserted here either, but it *is* cleared:
+        # the nested helper is handed to ``patch(...)`` as a ``side_effect``, so
+        # it is held as a value. That is the ``value-reference`` class below.
         for name in ("real_import",):
             row = rows.get(name)
             if row is not None:
@@ -132,8 +133,16 @@ class TestRealRepositoryFalsePositiveRate:
     consumed as test parameters, a class reached only as
     ``storage.GraphStore.open(...)``, and a public helper imported by a test.
     Consumer evidence now covers parameter binding, qualified references,
-    property reads and imports, so the measured rate has to stay under the
-    ceiling below.
+    property reads, imports and names held as values, so the measured rate has
+    to stay under the ceiling below.
+
+    The class that mattered most on this repository was the last one. A nested
+    helper handed to ``monkeypatch.setattr(...)`` or ``patch(side_effect=...)``,
+    a test double passed as ``_transport=transport``, a class given to a
+    server constructor: none of them is called from the repository and none of
+    them is a parameter, so 21 of the 33 actionable rows were false. Nothing
+    was suppressed by name - each is now cleared by the value-reference class
+    and says so.
 
     Two rows the card named did not survive checking and are deliberately *not*
     cleared here. ``Snapshot.counts`` and ``G0Result.lines`` are read by nothing
@@ -141,15 +150,17 @@ class TestRealRepositoryFalsePositiveRate:
     the definitions - so they are genuine dead code. The first version of this
     pass cleared them anyway, by counting the *receiver* of any qualified call,
     which made ``lines.append(x)`` on a local list look like a use of
-    ``G0Result.lines``. That is the same defect one segment further up, so the
-    receiver is now checked against what the calling file actually binds.
+    ``G0Result.lines``. A bare name is now matched only inside the scope that
+    can bind it: a member is reached by name in its own class body, and a local
+    in another function of the same file is a different binding.
 
     A rate over false *positives* cannot see a false *negative*, so the guards
     are pinned by their own tests rather than by this number: a same-named
-    member of an unrelated type must not clear a property, and an import must
-    not clear a same-named definition in another module. Both were live defects
-    in this card's own fix, caught in review, and both are measured against
-    the card's defect class rather than against its rate.
+    member of an unrelated type must not clear a property, an import must not
+    clear a same-named definition in another module, and a bare name outside
+    the definition's own scope must not clear a member. Each was a live defect
+    in this card's own fix, caught in review, and each is measured against the
+    card's defect class rather than against its rate.
     """
 
     #: False findings measured on this repository, each with the evidence class
@@ -163,6 +174,12 @@ class TestRealRepositoryFalsePositiveRate:
         "GraphStore": "call-edge",
         # tests/test_graph_projection.py imports it to query the store.
         "find_node": "import",
+        # A nested helper passed to monkeypatch.setattr(..., explode).
+        "explode": "value-reference",
+        # threading.Thread(target=worker, ...) in plugins/jev-decide.
+        "worker": "value-reference",
+        # patch("builtins.__import__", side_effect=blocked_import) in a test.
+        "blocked_import": "value-reference",
     }
 
     #: Names the card listed that source reading shows are genuinely dead.
@@ -174,15 +191,17 @@ class TestRealRepositoryFalsePositiveRate:
     #: is the measurement it rests on, so the ceiling has to be *below* the
     #: pre-fix rate or it cannot tell the fixed view from the broken one.
     #:
-    #: Measured: 0 false in 33 actionables today; 3 in 44 (6.8%) with the
-    #: source-evidence pass disabled; 4 in 44 (9%) in the first hand-checked
-    #: run. The ceiling is set at 5% for that reason, not at the 20% the card
-    #: suggested: at 20% a completely reverted view still passes, which is
-    #: exactly what a reviewer's mutation demonstrated. At 5% the gate
-    #: tolerates one known false positive in a 33-row set - a single
-    #: regression in a real codebase - and fails on the reverted one. Above
-    #: roughly 20 actionables the same 5% stops tolerating even one, because
-    #: 1/20 is 5%: that is what a rate does, and it is the right direction.
+    #: Measured: 0 false in 12 actionables today; with the value-reference class
+    #: removed, 33 actionables of which 21 are false by source reading (every
+    #: one a name held as a value) and 3 are the 3 in this table; 3 in 44
+    #: (6.8%) with the whole source-evidence pass disabled; 4 in 44 (9%) in the
+    #: first hand-checked run. The ceiling is set at 5% for that reason, not at
+    #: the 20% the card suggested: at 20% a completely reverted view still
+    #: passes, which is exactly what a reviewer's mutation demonstrated. At 5%
+    #: the gate fails on any reverted view, and at 12 actionables it tolerates
+    #: no false positive at all, because 1/12 is above the ceiling. That is what
+    #: a rate does, and it is the right direction: a tighter view does not earn
+    #: a looser gate.
     CEILING = 0.05
 
     def _false_rate(self, real: dict) -> tuple[float, list[str]]:
