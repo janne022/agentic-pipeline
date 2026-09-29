@@ -86,12 +86,22 @@ def depth_path(depth: str) -> Path:
     return Path(depth)
 
 
+def manifest_text(manifest: Path) -> str:
+    """A manifest's text, or "" when the file is absent (an empty manifest)."""
+    return manifest.read_text(encoding="utf-8") if manifest.is_file() else ""
+
+
 def read_manifest(manifest: Path = MANIFEST) -> dict[str, tuple[str, tuple[str, ...]]]:
     """Parse a TSV manifest into {row name: (depth, (profiles, ...))}.
 
     Defaults to the skills manifest; the plugin manifest has the same row shape,
-    so nothing about the reader changes when it reads that one instead.
+    so nothing about the reader changes when it reads that one instead. A file
+    that is absent is an empty manifest, not an error: a human may move every
+    row out of a file and delete it, exactly as scripts/sync-skills.sh allows,
+    because the row's `plugins/` prefix -- not the file -- decides its tree.
     """
+    if not manifest.is_file():
+        return {}
     entries: dict[str, tuple[str, tuple[str, ...]]] = {}
     for lineno, raw in enumerate(
         manifest.read_text(encoding="utf-8").splitlines(), start=1
@@ -131,14 +141,24 @@ def read_all_rows() -> dict[str, tuple[str, tuple[str, ...]]]:
     return entries
 
 
+def is_plugin_row(row: str) -> bool:
+    """Whether a row (a raw manifest line, or a parsed row name) is a plugin.
+
+    The `plugins/` prefix on the row itself decides its tree; the file the row
+    sits in does not, which is why every reader filters by this rather than by
+    manifest.
+    """
+    return row.split("\t", 1)[0].strip().startswith("plugins/")
+
+
 def skill_rows() -> dict[str, tuple[str, tuple[str, ...]]]:
     """Declared skill destinations, from either manifest."""
-    return {n: r for n, r in read_all_rows().items() if not n.startswith("plugins/")}
+    return {n: r for n, r in read_all_rows().items() if not is_plugin_row(n)}
 
 
 def plugin_rows() -> dict[str, tuple[str, tuple[str, ...]]]:
     """Declared plugin destinations, from either manifest."""
-    return {n: r for n, r in read_all_rows().items() if n.startswith("plugins/")}
+    return {n: r for n, r in read_all_rows().items() if is_plugin_row(n)}
 
 
 def repo_skill_dirs(root: Path = SKILLS_DIR) -> list[str]:
@@ -290,7 +310,7 @@ def test_manifest_rows_are_well_formed() -> None:
 
 
 def test_manifest_contains_no_absolute_host_paths() -> None:
-    text = MANIFEST.read_text(encoding="utf-8")
+    text = manifest_text(MANIFEST)
     assert "/home/" not in text, "manifest must stay host-independent"
     assert "$HOME" not in text, "manifest must not expand host variables"
 
@@ -835,7 +855,7 @@ def test_plugin_manifest_rows_are_well_formed() -> None:
 
 
 def test_plugin_manifest_contains_no_absolute_host_paths() -> None:
-    text = PLUGIN_MANIFEST.read_text(encoding="utf-8")
+    text = manifest_text(PLUGIN_MANIFEST)
     assert "/home/" not in text, "manifest must stay host-independent"
     assert "$HOME" not in text, "manifest must not expand host variables"
 
@@ -972,20 +992,43 @@ def test_plugin_rows_are_found_wherever_a_human_moves_them(tmp_path: Path) -> No
     )
 
     plugin_manifest = repo / "plugins-to-profiles.tsv"
-    lines = plugin_manifest.read_text(encoding="utf-8").splitlines()
-    rows = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
-    assert rows, "the plugin manifest declares no row: this test proves nothing"
-
     skills_manifest = repo / ".hermes" / "skills-to-profiles.tsv"
+
+    # The rows come from whichever manifest declares them. This test's subject
+    # is the state a human reaches by moving them, in which the plugin manifest
+    # is already header-only -- reading it alone would fail its own precondition
+    # instead of exercising the move it exists to check.
+    plugin_row_lines = [
+        ln
+        for source in (skills_manifest, plugin_manifest)
+        if source.is_file()
+        for ln in source.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#") and is_plugin_row(ln)
+    ]
+    assert plugin_row_lines, (
+        "neither manifest declares a `plugins/<name>` row: this test proves nothing"
+    )
+
+    # Everything but the plugin rows stays where it is; the plugin rows gather
+    # into the skills manifest, once each, and the plugin manifest keeps only
+    # its comments -- the moved state, however the tree started out. An absent
+    # plugin manifest (a human moved the rows and deleted the file) is already
+    # empty, so it is re-created header-only rather than treated as an error.
+    kept = [
+        ln
+        for ln in manifest_text(skills_manifest).splitlines()
+        if not (ln.strip() and is_plugin_row(ln))
+    ]
     skills_manifest.write_text(
-        skills_manifest.read_text(encoding="utf-8").rstrip("\n")
-        + "\n"
-        + "\n".join(rows)
-        + "\n",
-        encoding="utf-8",
+        "\n".join(kept + plugin_row_lines) + "\n", encoding="utf-8"
     )
     plugin_manifest.write_text(
-        "\n".join(ln for ln in lines if not ln.strip() or ln.startswith("#")) + "\n",
+        "\n".join(
+            ln
+            for ln in manifest_text(plugin_manifest).splitlines()
+            if not ln.strip() or ln.startswith("#")
+        )
+        + "\n",
         encoding="utf-8",
     )
 
