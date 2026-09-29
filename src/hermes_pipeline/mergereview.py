@@ -125,8 +125,14 @@ class ReviewEvidence:
         return sorted(self.per_sha.get(sha, []))
 
 
+# Markdown emphasis around the label is tolerated (t_79a27aa7): the house
+# posted `**Reviewer: `qa-judge`.**` on PR #16 and the gate read it as no
+# review at all. Only the label's emphasis is optional — the marker still
+# starts a line, still names the reviewing agent, and the same words inside a
+# sentence still do not match (there is no space allowed between the emphasis
+# and the label, so a `* reviewer:` bullet is not read as emphasis either).
 VERDICT_RE = re.compile(
-    r"(?im)^\s*(?:##+\s*QA review\b|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+)"
+    r"(?im)^\s*[*_]{0,3}(?:##+\s*QA review\b|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+)"
 )
 
 # The verdict's SIGN (t_7bbedf51). Citing the head is not enough: a blocking

@@ -207,6 +207,35 @@ class TestReviewComments:
         got = review_comments(REPO, 15)
         assert [r["verdict"] for r in got] == [True]
 
+    def test_bold_reviewer_line_is_also_a_marker(self, pr_view_ok, monkeypatch):
+        """The house writes the label bold; markdown emphasis is tolerated.
+
+        PR #16's APPROVE carried `**Reviewer: `qa-judge`.**` on its own line
+        and the gate read the comment as no review at all (t_79a27aa7).
+        """
+        self._rows = [
+            comment_row(AUTHOR, f"**Reviewer: `qa-judge`.**\nhead {PROJECT_HEAD}")
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
+
+    def test_marker_words_inside_a_sentence_are_not_a_verdict(
+        self, pr_view_ok, monkeypatch
+    ):
+        """Tolerating emphasis must not turn the marker into a substring test."""
+        self._rows = [
+            comment_row(
+                OTHER_A, f"see the reviewer: qa-judge line by head {PROJECT_HEAD}"
+            ),
+            comment_row(
+                AUTHOR,
+                f"the gate wants a **Reviewer: qa-judge** line, not {PROJECT_HEAD}",
+            ),
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [False]
+        assert [r["author"] for r in got] == [OTHER_A]
+
     _rows: list = []
 
 
