@@ -315,6 +315,7 @@ def _decisions_check(dec, repo: Path, args) -> int:
                          indent=2, sort_keys=True))
     else:
         print(f"{len(records)} decision record(s): index matches the files")
+    return 0
 
 
 def _impact(repo: Path, args) -> int:
