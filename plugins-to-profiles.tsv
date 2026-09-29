@@ -1,0 +1,49 @@
+# Install destinations for this repository's plugins.
+#
+# Read by scripts/sync-skills.sh, which is the single entry point for BOTH
+# kinds of delivery (it was skills-only until card t_a35f3e50; plugin copies
+# were hand-placed on all four worker profiles and drifted with nothing able to
+# name it).
+#
+# Format (tab-separated, one row per plugin), identical to the skills manifest:
+#     <name>\t<install-depth>\t<profile>[\t<profile>...]
+#
+# <name> is `plugins/<plugin>`, spelling the tree the row delivers -- the same
+# prefix this script accepts for a plugin row in the shared
+# .hermes/skills-to-profiles.tsv, so a row can move between the two files
+# unchanged. A row with no `plugins/` prefix is a skill. The source is always
+# plugins/<plugin>/, and the destination is always
+# <profile>/plugins/<install-depth>/<plugin>.
+#
+# <install-depth> is the path below the profile's plugins/ directory. Every row
+# here records `.`, which is the plugins/ root -- the only depth Hermes' plugin
+# loader scans, so a plugin installed deeper is never loaded. `.` is spelled out
+# rather than left empty so the field survives word splitting in every reader.
+#
+# Out of scope, and deliberately so: a profile's memories/, sessions/ and
+# state.db are that profile's own working state, never installs. Nothing in this
+# manifest, the script or the drift check reads, writes or compares them. A
+# plugin's own `cache/` directory is working state too, and the write guard in
+# plugins/pipeline-guard exempts it with an anchored pattern.
+#
+# Why this file is not in .hermes/ next to skills-to-profiles.tsv: a path whose
+# immediate parent is a project .hermes/ directory is a protected
+# agent-instruction file in Hermes, so every write to it needs an attended
+# human approval and fails closed without one. Card t_a35f3e50 could not add
+# plugin rows to that file from an unattended worker run at all -- measured, the
+# write is refused before it happens. Moving these rows into
+# .hermes/skills-to-profiles.tsv is a human action: keep the row format above,
+# and this script finds them either way (a plugin row is `<name>` there and
+# `plugins/<name>` here). The one row set and the one depth rule are the point;
+# the file they live in is not.
+#
+# A plugin directory in plugins/ with no row here is an error, not a skip:
+# scripts/sync-skills.sh refuses to run, exactly as it does for an undeclared
+# skill.
+#
+# Why a plugin needs a row at all: plugins/ is an install surface with the same
+# failure mode as skills/ -- a profile-local copy exists in no commit, is
+# overwritten by the next sync, and is invisible to a check that only knows the
+# destinations someone declared.
+plugins/jev-decide	.	planner
+plugins/pipeline-guard	.	backend-worker	frontend-worker	planner	qa-judge
