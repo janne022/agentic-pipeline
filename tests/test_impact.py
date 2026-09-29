@@ -40,6 +40,8 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "  listShopping: () => request<string[]>(\"/api/shopping\"),\n"
         "  checkShopping: () => request<{ ok: boolean }>(\"/api/shopping/check\", { method: \"POST\" }),\n"
         "  inventoryCount: () => request<number>(\"/api/inventory/count\"),\n"
+        "  removeShopping: (id: number) =>\n"
+        "    request<{ removed: number }>(`/api/shopping/${id}`, { method: \"DELETE\" }),\n"
         "}\n",
     )
     _write(
@@ -56,28 +58,45 @@ def _fixture_repo(tmp_path: Path) -> Path:
         repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "router.py",
         "from fastapi import APIRouter\n"
         "from .service import build_list\n"
-        "from .check import toggle\n\n"
+        "from .check import toggle, remove_item\n\n"
         "router = APIRouter()\n\n"
         "@router.get(\"/shopping\")\n"
         "def shopping_list():\n"
         "    return build_list()\n\n"
         "@router.post(\"/shopping/check\")\n"
         "def shopping_check():\n"
-        "    return toggle()\n",
+        "    return toggle()\n\n"
+        "@router.delete(\"/shopping/{item_id}\")\n"
+        "def shopping_remove(item_id: int):\n"
+        "    return remove_item(item_id)\n",
     )
     _write(
         repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "service.py",
         "def build_list():\n"
         "    resp = _fetch()\n"
-        "    return resp.json()\n"
+        "    return clean(resp.json())\n"
+        "\n"
+        "def clean(value):\n"
+        "    return normalize_text(value)\n"
         "\n"
         "def _fetch():\n"
         "    return None\n",
     )
+    # A sibling module: `clean()` calls `normalize_text()` without importing it.
+    # The call graph links the two files, but no import edge backs it — the
+    # syntactic-provenance row the payload must label, never verify.
+    _write(
+        repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "normalize.py",
+        "def normalize_text(value):\n"
+        "    return value\n",
+    )
     _write(
         repo / "services" / "core" / "src" / "skafferi" / "features" / "shopping" / "check.py",
         "def toggle():\n"
-        "    return True\n",
+        "    return True\n"
+        "\n"
+        "def remove_item(item_id):\n"
+        "    return {\"removed\": item_id}\n",
     )
     # A slice's own test file: it defines a name (`FakeResponse.json`) that
     # production code calls by bare name, and it imports the app assembly
@@ -142,14 +161,22 @@ class TestFrontendToBackendClosure:
         # The api client is reached through the call graph, not guessed.
         assert "web/src/lib/api.ts" in files
         # Both literals the screen's calls carry cross into the backend.
-        crossed = {(c["verb"], c["path"]) for c in result["contracts"]}
+        crossed = {(c["verb"], c["path"]) for c in result["contracts_crossed"]}
         assert crossed == {("GET", "/api/shopping"), ("POST", "/api/shopping/check")}
-        for contract in result["contracts"]:
+        for contract in result["contracts_crossed"]:
             assert contract["client"]["file"] == "web/src/lib/api.ts"
             assert contract["server"]["file"].endswith("features/shopping/router.py")
             assert contract["client"]["line"] >= 1
             assert contract["server"]["line"] >= 1
             assert contract["provenance"]["resolved"] == "declared"
+            # The crossing names the call that makes it.
+            assert [c["file"] for c in contract["callers"]] == [
+                "web/src/screens/ShoppingScreen.tsx"
+            ]
+            assert all(c["lines"] for c in contract["callers"])
+        assert {c["member"] for c in result["contracts_crossed"]} == {
+            "listShopping", "checkShopping",
+        }
         # VSA: the slice folder is the owner, and its files are the surface.
         assert [s["slice"] for s in result["backend_slices"]] == ["shopping"]
         slice_files = {f["file"] for f in result["backend_slices"][0]["files"]}
@@ -167,7 +194,7 @@ class TestFrontendToBackendClosure:
         files = set(result["closure_files"])
         assert "web/src/lib/api.ts" in files
         assert "web/src/screens/ShoppingScreen.tsx" in files
-        assert {(c["verb"], c["path"]) for c in result["contracts"]} == {
+        assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == {
             ("GET", "/api/shopping"),
             ("POST", "/api/shopping/check"),
         }
@@ -193,10 +220,15 @@ class TestFrontendToBackendClosure:
             assert edge["resolved"] in {"semantic", "syntactic", "declared"}
             assert isinstance(edge["confidence"], float)
             assert edge["pass_name"]
-        # A name-match edge is never presented as certain.
-        for edge in result["edges_used"]:
-            if edge["resolved"] == "syntactic":
-                assert edge["verified"] is False
+            # `verified` means "a resolver used symbol or type information";
+            # declared and syntactic rows are labeled, never verified.
+            assert edge["verified"] is (edge["resolved"] == "semantic")
+        # The low-provenance branch is exercised, not just declared: `clean()`
+        # calls a sibling module without importing it, so that row is
+        # syntactic and never presented as certain.
+        syntactic = [e for e in result["edges_used"] if e["resolved"] == "syntactic"]
+        assert syntactic, "the fixture must exercise a low-provenance edge"
+        assert all(e["verified"] is False for e in syntactic)
         # A missing edge is never presented as independence.
         assert "not" in result["caveat"] and "independen" in result["caveat"]
 
@@ -225,8 +257,31 @@ class TestBoundedWidth:
         result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
 
         # The screen's comment names inventoryCount; a name is not a call.
-        crossed = {(c["verb"], c["path"]) for c in result["contracts"]}
+        crossed = {(c["verb"], c["path"]) for c in result["contracts_crossed"]}
         assert crossed == {("GET", "/api/shopping"), ("POST", "/api/shopping/check")}
+
+    def test_a_route_file_in_scope_does_not_make_its_uncalled_routes_crossed(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        result = impact_closure(repo, ["web/src/screens/ShoppingScreen.tsx"])
+
+        # The shopping route file is in scope (the screen calls two of its
+        # routes) and declares a third (`removeShopping`) that nothing in the
+        # closure calls. It belongs to the superset, never to the crossings.
+        in_scope = {
+            (c["verb"], c["path"]) for c in result["contracts_in_scope"]
+            if c["server"]["file"].endswith("features/shopping/router.py")
+        }
+        assert in_scope == {
+            ("GET", "/api/shopping"),
+            ("POST", "/api/shopping/check"),
+            ("DELETE", "/api/shopping/{item_id}"),
+        }
+        assert ("DELETE", "/api/shopping/{item_id}") not in {
+            (c["verb"], c["path"]) for c in result["contracts_crossed"]
+        }
 
     def test_a_route_file_in_scope_brings_all_of_its_contracts(self, tmp_path: Path) -> None:
         repo = _fixture_repo(tmp_path)
@@ -238,7 +293,7 @@ class TestBoundedWidth:
         # Reached from the server side, the client comes in, and so does every
         # contract that route file declares — not just the first one by line
         # order. The screens behind the client follow from the members crossed.
-        assert {(c["verb"], c["path"]) for c in result["contracts"]} == {
+        assert {(c["verb"], c["path"]) for c in result["contracts_crossed"]} == {
             ("GET", "/api/shopping"),
             ("POST", "/api/shopping/check"),
         }
@@ -252,7 +307,8 @@ class TestIsolatedResult:
         result = impact_closure(repo, ["docs/lonely.md"])
 
         assert result["isolated"] is True
-        assert result["contracts"] == []
+        assert result["contracts_crossed"] == []
+        assert result["contracts_in_scope"] == []
         assert result["closure_files"] == ["docs/lonely.md"]
         assert "not" in result["caveat"]  # isolated still says: not independence
 
@@ -266,7 +322,8 @@ class TestCli:
         assert code == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["isolated"] is False
-        assert payload["contracts"]
+        assert payload["contracts_crossed"]
+        assert payload["contracts_in_scope"]
 
     def test_impact_without_a_graph_names_the_state_and_exits_two(
         self, tmp_path: Path, capsys
