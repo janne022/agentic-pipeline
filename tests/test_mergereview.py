@@ -23,6 +23,7 @@ from hermes_pipeline.mergereview import (
     issue_comments,
     pr_author,
     review_comments,
+    verdict_sign,
 )
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
@@ -208,3 +209,66 @@ class TestReviewEvidenceDataclass:
         ev = ReviewEvidence(present=True, per_sha={PROJECT_HEAD: [OTHER_A]})
         assert ev.citations_for(PROJECT_HEAD) == [OTHER_A]
         assert ev.citations_for(OTHER_SHA) == []
+
+
+class TestVerdictSign:
+    """The verdict's SIGN, read from the body (t_7bbedf51).
+
+    The gate must not count a blocking verdict as a review. These bodies are
+    the real shapes posted on janne022/hermes-pipeline (PRs #40, #41, #53).
+    """
+
+    def test_request_changes_is_negative(self):
+        assert verdict_sign(
+            "## QA review — REQUEST CHANGES (1 blocking, 5 advisory)"
+        ) == "negative"
+
+    def test_changes_requested_is_negative(self):
+        assert verdict_sign("reviewer: qa-judge\nCHANGES_REQUESTED") == "negative"
+
+    def test_nonzero_blocking_findings_is_negative(self):
+        # The count, not the word: "blocking" in the title of nothing still
+        # names a blocking finding.
+        assert verdict_sign("**REQUEST CHANGES** — 2 blocking, 3 advisory.") \
+            == "negative"
+        assert verdict_sign("1 blocking") == "negative"
+
+    def test_approve_verdict_is_positive(self):
+        assert verdict_sign(
+            "**Verdict: APPROVE — 0 blocking, 1 advisory.**"
+        ) == "positive"
+
+    def test_lgtm_and_zero_blocking_are_positive(self):
+        assert verdict_sign("lgtm") == "positive"
+        assert verdict_sign("0 blocking") == "positive"
+
+    def test_unmarked_body_has_no_sign(self):
+        assert verdict_sign("Reviewed SHA deadbeef") is None
+
+
+class TestReviewCommentsSign:
+    """A row carries the verdict's sign, so the gate can fail closed."""
+
+    @pytest.fixture
+    def pr_view_ok(self, monkeypatch):
+        def _run(argv, **kw):
+            if "pr" in argv and "view" in argv:
+                return gh_view_json({"author": {"login": AUTHOR}})
+            return gh_api_json(self._rows)
+
+        monkeypatch.setattr(subprocess, "run", _run)
+
+    def test_negative_verdict_row_carries_the_sign(self, pr_view_ok):
+        self._rows = [comment_row(
+            OTHER_A, f"## QA review — REQUEST CHANGES\nhead {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert [r["sign"] for r in got] == ["negative"]
+
+    def test_neutral_non_author_row_has_no_sign(self, pr_view_ok):
+        # A plain non-author comment is still a candidate (not regressed).
+        self._rows = [comment_row(OTHER_A, f"reviewed {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert got and got[0]["sign"] is None
+
+    _rows: list = []
+
