@@ -394,14 +394,16 @@ measured, not inferred:
 | `origin/main` (`34497e0`) | 3 (`gatekeeper`) | the live install predates `main`'s `34497e0` commit, which moved `skills/gatekeeper` | a `main`-side install gap |
 
 **Neither set is this card's regression, and neither is fixed by running the
-install from this branch** — that would overwrite three *newer* live skills with
-this branch's older copies and undo `t_be0c5375` board-wide. The first is fixed
-by rebasing (follow-up card `t_14b3c5ec`); the second is a `main`-side install
-gap that needs its own owner and must not be re-attributed to this PR after the
-rebase. **Re-run `--check` at whatever head actually merges**: a rebase that
-does not clear the first is a new finding, and the card's own acceptance allows
-the drift to be re-explained in a comment instead, which is what this section
-is.
+install from the pre-rebase head `b39007c`** — at `b39007c` that would overwrite
+three *newer* live skills with that head's older copies and undo `t_be0c5375`
+board-wide. The rebase (card `t_14b3c5ec`) inverted the sides: the 9
+branch-staleness lines are cleared at `ea7d81b`, and the branch carries `main`'s
+own `skills/` tree (`git diff 34497e0 ea7d81b -- skills/` is empty), so an
+install run from the rebased head would **repair** the 3 `gatekeeper` lines
+rather than overwrite anything. The remaining 3 are a `main`-side install gap
+that needs its own owner and must not be re-attributed to this PR. **Re-run
+`--check` at whatever head actually merges**: this table was re-measured at
+`ea7d81b`, and a later rebase that does not clear the 3 is a new finding.
 
 **The drift this card WAS opened for is genuinely fixed**: at the branch head
 measured above (`b940b54`), all three `gatekeeper ->` destinations that the card
