@@ -199,6 +199,10 @@ read_rows() {
   done < "$manifest"
 }
 
+# A manifest a human emptied by moving its rows into the other one may then be
+# deleted: a row's `plugins/` prefix, not the file it sits in, decides its tree,
+# so the two files are interchangeable and either may be absent. The
+# "no destinations" guard below still fails loudly when nothing is declared.
 for manifest in "${MANIFESTS[@]}"; do
   [ -f "$manifest" ] || continue
   read_rows "$manifest"

@@ -128,14 +128,26 @@ def test_prune_does_not_delete_the_destination_it_just_installed(
     assert result.returncode == 0, result.stdout + result.stderr
 
     declared: dict[str, tuple[str, ...]] = {}
-    for raw in (ROOT / ".hermes" / "skills-to-profiles.tsv").read_text(
-        encoding="utf-8"
-    ).splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+    for manifest in (
+        ROOT / ".hermes" / "skills-to-profiles.tsv",
+        ROOT / "plugins-to-profiles.tsv",
+    ):
+        if not manifest.is_file():
             continue
-        fields = [f for f in raw.split("\t") if f.strip()]
-        declared[fields[0]] = (fields[1].strip(), *[f.strip() for f in fields[2:]])
+        for raw in manifest.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            fields = [f for f in raw.split("\t") if f.strip()]
+            # A `plugins/<name>` row is a plugin destination, not a skill: the
+            # row's prefix decides its tree, not the file it sits in, and this
+            # test asserts only the skills tree.
+            if fields[0].startswith("plugins/"):
+                continue
+            declared[fields[0]] = (
+                fields[1].strip(),
+                *[f.strip() for f in fields[2:]],
+            )
 
     assert declared, "the manifest must declare at least one skill"
     for skill, (depth, *profiles) in declared.items():
