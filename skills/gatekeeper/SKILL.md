@@ -60,6 +60,9 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 2. Establish the review scope from the current PR head (`gh pr view ... --json
    headRefOid,baseRefName,state,mergeable,mergeStateStatus`) and inspect the actual
    diff from the base to that SHA. A changed file list without content proves nothing.
+   The review scope MAY be bounded by `hpipe impact <changed path>` output when the
+   diff's closure is available; criteria outside the closure are still fair game for
+   the reviewer — the bound is advisory, never a gate.
 3. For each criterion, write a positive or negative result and the command or DOM
    observation that settles it. Criteria that are not independently checkable are
    findings; do not tick them merely because the author listed them.

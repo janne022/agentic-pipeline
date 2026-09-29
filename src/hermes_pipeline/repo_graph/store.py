@@ -310,6 +310,15 @@ class GraphStore:
             )
         raise ValueError(f"unsupported graph query kind: {kind}")
 
+    def all_facts(self) -> dict[str, list[dict[str, Any]]]:
+        """One decoded read of both tables, for whole-graph consumers."""
+        return {
+            "nodes": self._query_nodes("SELECT * FROM nodes ORDER BY id", []),
+            "edges": self._query_edges(
+                "SELECT * FROM edges ORDER BY src, dst, type, pass_name", []
+            ),
+        }
+
     def _query_nodes(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
         rows = self.connection.execute(sql, params).fetchall()
         columns = [

@@ -102,3 +102,17 @@ def query_graph(
         return store.query(kind, value)
     finally:
         store.close()
+
+
+def graph_facts(store_path: Path | str) -> dict[str, list[dict[str, Any]]]:
+    """Every node and edge row of the latest snapshot, decoded.
+
+    Whole-graph consumers (the impact closure) need one read of both tables
+    instead of N neighbor queries; this keeps the decode behind the facade.
+    """
+
+    store = storage.GraphStore.open(Path(store_path), mode="read")
+    try:
+        return store.all_facts()
+    finally:
+        store.close()

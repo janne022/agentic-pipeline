@@ -85,6 +85,14 @@ def main(argv: list[str] | None = None) -> int:
              "touches .github/workflows/** or the manifest gates: block",
     )
 
+    p_impact = sub.add_parser(
+        "impact",
+        help="bounded blast-radius closure of a change (advisory review surface)",
+    )
+    p_impact.add_argument("--repo", default=".", type=Path)
+    p_impact.add_argument("targets", nargs="+",
+                          help="changed file paths or symbol ids/names")
+
     args = parser.parse_args(argv)
 
     if args.command == "merge-decision":
@@ -101,7 +109,24 @@ def main(argv: list[str] | None = None) -> int:
         return _init(repo)
     if args.command == "deps":
         return _deps_scan(repo, args)
+    if args.command == "impact":
+        return _impact(repo, args)
     return _graph(repo, args)
+
+
+def _impact(repo: Path, args) -> int:
+    import json
+
+    from .impact import impact_closure
+    from .repo_graph import GraphError
+
+    try:
+        result = impact_closure(repo, args.targets)
+    except (GraphError, FileNotFoundError, OSError, ValueError) as exc:
+        print(f"impact error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True, default=str))
+    return 0
 
 
 def _merge_decision_cmd(args) -> int:
