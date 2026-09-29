@@ -18,6 +18,7 @@ import pytest
 from hermes_pipeline.graph_view import (
     GraphViewError,
     NODE_CAPS,
+    VERIFICATION,
     project_graph,
     read_snapshot,
 )
@@ -88,6 +89,49 @@ def _seeded_repo(tmp_path: Path) -> Path:
 @pytest.fixture
 def seeded(tmp_path: Path) -> Path:
     return _seeded_repo(tmp_path)
+
+
+#: A framework handler, a look-alike that inherits no interface, and a verb hook
+#: the interface does not dispatch. ``http.server`` calls ``do_<METHOD>`` and
+#: ``log_message`` on the handler instance, so nothing in a repository names
+#: them; ``NotAHandler`` is the control that keeps the rule from becoming a
+#: name lookup, and ``do_PATCH`` is the control that keeps it from silencing a
+#: whole class.
+_HANDLER_SOURCE = """\
+import http.server
+
+
+class StatusHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        self.send_response(200)
+
+    def log_message(self, format, *args):
+        pass
+
+    def do_PATCH(self):
+        self.send_response(200)
+
+
+class NotAHandler:
+    def do_POST(self):
+        return 1
+
+    def log_message(self, format, *args):
+        return None
+"""
+
+
+def _handler_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "handler-repo"
+    _write(repo / "src" / "handlers.py", _HANDLER_SOURCE)
+    return _commit(repo)
+
+
+@pytest.fixture
+def handlers(tmp_path: Path) -> Path:
+    return _handler_repo(tmp_path)
 
 
 class TestSnapshotDiscipline:
@@ -404,6 +448,65 @@ class TestContractClassification:
         for row in view["contracts"]:
             if row["classification"] == "stdlib-or-builtin":
                 assert row["actionable"] is False
+
+
+class TestFrameworkHandlerHooks:
+    """A hook the framework dispatches by name is not an unconsumed contract."""
+
+    @staticmethod
+    def _by_symbol(view: dict) -> dict[str, dict]:
+        return {r["id"].rsplit("#", 1)[-1]: r for r in view["contracts"]}
+
+    def test_a_handler_hook_is_classified_runner_invoked(self, handlers: Path) -> None:
+        view = project_graph(handlers, build=True)
+        rows = self._by_symbol(view)
+
+        # ``http.server`` calls both on the handler instance, so no line of the
+        # repository names them. They are the same shape as a test method: a
+        # definition the framework invokes, and the row has to say so rather
+        # than report a consumer the graph could not see.
+        for symbol in ("StatusHandler.do_POST", "StatusHandler.log_message"):
+            row = rows[symbol]
+            assert row["classification"] == "runner-invoked", symbol
+            assert row["actionable"] is False, symbol
+            assert row["verification"] == VERIFICATION["runner"], symbol
+
+    def test_a_hook_the_interface_does_not_dispatch_stays_a_finding(
+        self, handlers: Path
+    ) -> None:
+        view = project_graph(handlers, build=True)
+        rows = self._by_symbol(view)
+
+        # Nothing routes PATCH, and no ``http.server`` handler class implements
+        # do_PATCH. Clearing it would silence the class rather than the hook.
+        row = rows["StatusHandler.do_PATCH"]
+        assert row["classification"] == "local-contract"
+        assert row["actionable"] is True
+        assert row["verification"] == VERIFICATION["none"]
+
+    def test_a_same_named_method_on_a_non_handler_stays_a_finding(
+        self, handlers: Path
+    ) -> None:
+        view = project_graph(handlers, build=True)
+        rows = self._by_symbol(view)
+
+        # The rule reads the class statement's own base list. Classified by
+        # method name instead, these two would be cleared for being spelled
+        # like a hook.
+        for symbol in ("NotAHandler.do_POST", "NotAHandler.log_message"):
+            row = rows[symbol]
+            assert row["classification"] == "local-contract", symbol
+            assert row["actionable"] is True, symbol
+
+    def test_the_hooks_are_stated_with_a_reading_in_the_vocabulary(
+        self, handlers: Path
+    ) -> None:
+        view = project_graph(handlers, build=True)
+
+        # A reader scripts against the vocabulary, so a class of evidence that
+        # clears rows is published with the reading that says what it is worth.
+        summary = view["contract_summary"]
+        assert summary["verifications"][VERIFICATION["runner"]]
 
 
 class TestBounding:

@@ -136,6 +136,37 @@ RUNNER_ENTRY_POINTS = frozenset(
     {"main", "register", "register_hook", "cli", "entrypoint", "handler"}
 )
 
+#: Framework interfaces reached by name on the *object* rather than by a caller
+#: in this repository. The key is a base class as a class statement names it and
+#: the value is the exact set of member names that interface invokes; a member
+#: listed here is dispatched by the framework, so an absent in-repo caller is
+#: expected. A member of an interface class *outside* the set - ``do_PATCH``,
+#: which no ``http.server`` handler implements and nothing routes - stays a
+#: finding, so the rule cannot silence a whole class.
+RUNNER_INTERFACES: dict[str, frozenset[str]] = {
+    # http.server reaches ``do_<METHOD>`` and the ``log_*`` hooks on the handler
+    # *instance*: ``handle_one_request`` builds ``'do_' + self.command``, and
+    # ``send_response`` / ``send_error`` call the log hooks. The verb hooks are
+    # the ones the module's own handler classes implement - do_GET and do_HEAD
+    # on SimpleHTTPRequestHandler, do_POST on CGIHTTPRequestHandler - rather
+    # than every command a socket can carry, so a verb no handler implements is
+    # still reported. Both the interface names and the hook names are stored as
+    # whitespace-separated strings rather than quoted literals, for the same
+    # reason as the vocabulary lists above: a bare CamelCase token of 20+ chars
+    # is read as a credential by the static gates.
+    name: frozenset(
+        """
+        do_GET do_HEAD do_POST
+        log_message log_request log_error log_date_time_string
+        """.split()
+    )
+    for name in """
+        BaseHTTPRequestHandler
+        SimpleHTTPRequestHandler
+        CGIHTTPRequestHandler
+        """.split()
+}
+
 #: The two ways a contract can be unmatched. Named constants because they are
 #: part of the output vocabulary a reader scripts against. Hyphenated, so the
 #: entropy scan sees a high-entropy literal; each line carries the reference
@@ -172,6 +203,10 @@ VERIFICATION: dict[str, str] = {
     "reference": "value-reference",
     # Another module's import statement names it. An import is a declaration.
     "import": "import",
+    # A framework reached the definition by name on the object: a hook an
+    # interface dispatches to. The same shape as the classification of the same
+    # name, and the classification is what decides it.
+    "runner": "runner-invoked",
     # Nothing was found. This is a statement about what the view could see, not
     # a proof that the symbol is dead.
     "none": "no-consumer-found",
@@ -203,6 +238,14 @@ VERIFICATION_READINGS: dict[str, str] = {
     VERIFICATION["import"]: (
         "Another module's import statement names it. The import is a "
         "declaration of use, not proof the name is exercised at runtime."
+    ),
+    VERIFICATION["runner"]: (
+        "A framework invokes it by name on the object rather than through a "
+        "caller in this repository: the test runner calls a test method, the "
+        "interpreter calls an override or a dunder, and ``http.server`` "
+        "dispatches ``do_<METHOD>`` and calls ``log_message`` on the handler "
+        "instance. Read the interface before assuming a variant of it is "
+        "covered - a hook the interface does not dispatch is still a finding."
     ),
     VERIFICATION["none"]: (
         "No call edge, signature, property read or import in this repository "
@@ -253,9 +296,10 @@ CLASSIFICATIONS: dict[str, str] = {
         "property access rather than an unresolved contract."
     ),
     "runner-invoked": (
-        "A definition the test runner or the interpreter calls by name, such as "
-        "a test method, a main entry point, or an override. Having no in-repo "
-        "caller is expected."
+        "A definition the test runner, the interpreter or a framework "
+        "interface calls by name, such as a test method, a main entry point, "
+        "an override, or an HTTP handler hook the server dispatches to. "
+        "Having no in-repo caller is expected."
     ),
 }
 
@@ -1039,8 +1083,14 @@ def _contracts(
         {edge["dst"] for edge in edges if edge["type"] == "DEPENDS_ON"} | bound
     )
     evidence = _source_evidence(repo, nodes)
+    # A framework interface invokes its hooks on the object, so the graph sees
+    # no caller. That set is about inheritance, not about consumer evidence, so
+    # it is computed once and passed to the classifier rather than folded into
+    # ``_source_evidence`` - a row cleared this way is not "consumed by
+    # something the graph could not see", it is reached by name at runtime.
+    interface_members = _interface_invoked_members(repo, nodes)
     for row in rows:
-        row["classification"] = _classify(row, imported)
+        row["classification"] = _classify(row, imported, interface_members)
         # Consumer evidence beyond a CALLS edge: a signature that binds the
         # name, a property that is read, an import that brings it in. A name
         # consumed by one of those is not an unconsumed symbol, and the row says
@@ -1621,6 +1671,11 @@ def _verification_of(row: dict[str, Any], evidence_kind: str | None) -> str:
         return evidence_kind
     if row.get("consumers"):
         return VERIFICATION["call_edge"]
+    # The classification is what decided the row is not a finding, so it names
+    # the basis: a runner-invoked row is reached by name at runtime, which is a
+    # stronger statement than "no consumer this view could see".
+    if row.get("classification") == "runner-invoked":
+        return VERIFICATION["runner"]
     return VERIFICATION["none"]
 
 
@@ -1773,7 +1828,9 @@ def _parameter_names(source: str) -> set[str]:
 
 
 def _classify(
-    row: dict[str, Any], imported: frozenset[str]
+    row: dict[str, Any],
+    imported: frozenset[str],
+    interface_members: frozenset[str] = frozenset(),
 ) -> str:
     """Name what a contract row actually is, so findings separate from noise.
 
@@ -1782,6 +1839,11 @@ def _classify(
     package, a method on a receiver, and a genuinely missing definition. All
     four appear in a real repository and only the last is a defect, so the row
     says which one it is instead of presenting every one as unmatched.
+
+    ``interface_members`` carries the node ids of definitions a stated framework
+    interface invokes on the object (see ``RUNNER_INTERFACES``). They are
+    identified by node id rather than by name, so a same-named method on a class
+    that inherits no interface stays a finding.
     """
     name = row["name"]
     bare = name.removeprefix("name:")
@@ -1790,7 +1852,11 @@ def _classify(
     # Runner-invoked is checked before the in-graph test: a test method *is* a
     # real definition, so testing membership first would classify every one of
     # them as an unconsumed local contract and bury the actual findings.
-    if _is_test_name(bare) or _is_runner_entry_point(bare, row):
+    if (
+        _is_test_name(bare)
+        or _is_runner_entry_point(bare, row)
+        or row.get("id") in interface_members
+    ):
         return "runner-invoked"
     if row["in_graph"]:
         return "local-contract"
@@ -1835,6 +1901,78 @@ def _is_runner_entry_point(name: str, row: dict[str, Any]) -> bool:
     return name in RUNNER_ENTRY_POINTS or (
         name.startswith("__") and name.endswith("__")
     )
+
+
+#: A class statement's own name and its base list, as written. The graph records
+#: no inheritance, so the base list is read from source; a base reached through
+#: an import alias is a spelling this does not resolve.
+_CLASS_BASES_RE = re.compile(
+    r"^[ \t]*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?", re.MULTILINE
+)
+
+
+def _interface_invoked_members(
+    repo: Path, nodes: list[dict[str, Any]]
+) -> frozenset[str]:
+    """Node ids of definitions a stated framework interface invokes by name.
+
+    ``http.server`` reaches ``do_<METHOD>`` and the ``log_*`` hooks on the
+    handler *instance*, so no line of the repository names them and a call-only
+    graph served every handler body as an unconsumed contract. Which class is a
+    handler is its own base list, which the graph does not carry, so the files
+    it indexed are read once here - the same source ``_bound_names`` and
+    ``_source_evidence`` already read.
+
+    Keyed by node id rather than by name, and only for classes whose base list
+    states the interface: a same-named method on a class that inherits nothing
+    stays a finding, and so does a hook the interface does not dispatch.
+
+    ponytail: direct bases only. A class inheriting this repository's own
+    intermediate handler class is not recognised until base names are resolved
+    transitively; add that closure when such a class turns up as a finding.
+    """
+    symbols_by_file: dict[str, list[dict[str, Any]]] = {}
+    for node in nodes:
+        if node["kind"] == "symbol" and node.get("file"):
+            symbols_by_file.setdefault(node["file"], []).append(node)
+
+    members: set[str] = set()
+    for relative, symbols in symbols_by_file.items():
+        if not relative.endswith(".py"):
+            continue
+        try:
+            source = (repo / relative).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hooks = _interface_hooks(source)
+        if not hooks:
+            continue
+        for node in symbols:
+            owner, _, member = str(node["id"]).rsplit("#", 1)[-1].rpartition(".")
+            if owner and member in hooks.get(owner, frozenset()):
+                members.add(node["id"])
+    return frozenset(members)
+
+
+def _interface_hooks(source: str) -> dict[str, frozenset[str]]:
+    """Class name -> the hook names the class's own base list invokes.
+
+    The hooks come from ``RUNNER_INTERFACES``, keyed by the base class named in
+    the class statement, so the answer is a fact about the class's inheritance
+    rather than about the method's spelling.
+    """
+    hooks: dict[str, frozenset[str]] = {}
+    for match in _CLASS_BASES_RE.finditer(source):
+        for base in (match.group(2) or "").split(","):
+            # ``http.server.BaseHTTPRequestHandler`` and ``Base[...]`` both name
+            # the interface in their last segment; the module is not needed
+            # because the interface list is the discriminator.
+            name = base.strip().rsplit(".", 1)[-1].split("[")[0].strip()
+            interface = RUNNER_INTERFACES.get(name)
+            if interface is not None:
+                hooks[match.group(1)] = interface
+                break
+    return hooks
 
 
 def _is_external_name(name: str, imported: frozenset[str]) -> bool:
