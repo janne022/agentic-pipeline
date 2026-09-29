@@ -251,6 +251,80 @@ class TestStaleReviewRule:
         assert "author" in cond.evidence
 
 
+class TestBlockingVerdictRule:
+    """t_7bbedf51: a NEGATIVE verdict citing the head does not open the gate.
+
+    The gate counted any comment citing the head; a `REQUEST CHANGES` verdict
+    naming the head therefore satisfied D-M1(b) — a blocking review read as an
+    approval. These bodies are the real ones posted on this repo (PRs #40, #41).
+    """
+
+    def _b_condition(self, monkeypatch, review):
+        _seams(monkeypatch, review=review)
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        return [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+
+    def test_request_changes_verdict_does_not_satisfy_the_gate(self, monkeypatch):
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"},
+             "body": f"## QA review — REQUEST CHANGES (1 blocking, 5 advisory)\n"
+                     f"head {HEAD}"},
+        ])
+        assert cond.met is False
+        assert "blocking" in cond.evidence.lower()
+        assert HEAD[:12] in cond.evidence
+
+    def test_blocking_findings_alone_are_enough_to_block(self, monkeypatch):
+        # No `REQUEST CHANGES` wording; the blocking finding count is the sign.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "qa-judge"},
+             "body": f"2 blocking, 3 advisory on head {HEAD}"},
+        ])
+        assert cond.met is False
+        assert "blocking" in cond.evidence.lower()
+
+    def test_approve_verdict_still_satisfies_and_names_reviewer(self, monkeypatch):
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"},
+             "body": f"## QA review\nreviewer: qa-judge\n"
+                     f"**Verdict: APPROVE — 0 blocking, 1 advisory.**\nhead {HEAD}"},
+        ])
+        assert cond.met is True
+        assert "janne022" in cond.evidence and HEAD[:12] in cond.evidence
+
+    def test_negative_wins_over_positive_on_the_same_head(self, monkeypatch):
+        # Ordering must not decide: negative first or last, it blocks.
+        for rows in (
+            [{"user": {"login": "qa-judge"},
+              "body": f"REQUEST CHANGES\nhead {HEAD}"},
+             {"user": {"login": "planner"}, "body": f"APPROVE\nhead {HEAD}"}],
+            [{"user": {"login": "planner"}, "body": f"APPROVE\nhead {HEAD}"},
+             {"user": {"login": "qa-judge"},
+              "body": f"REQUEST CHANGES\nhead {HEAD}"}],
+        ):
+            cond = self._b_condition(monkeypatch, rows)
+            assert cond.met is False, cond.evidence
+
+    def test_negative_verdict_on_another_head_does_not_block(self, monkeypatch):
+        # Only a verdict about THIS head blocks; a stale negative is stale.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "qa-judge"},
+             "body": f"## QA review — REQUEST CHANGES\nhead {OTHER}"},
+            {"user": {"login": "planner"}, "body": f"APPROVE\nhead {HEAD}"},
+        ])
+        assert cond.met is True, cond.evidence
+
+    def test_unmarked_author_comment_is_still_excluded(self, monkeypatch):
+        # PR #53 must not regress: a plain author comment citing the head is
+        # not a review, sign or no sign.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"}, "body": f"reviewed SHA {HEAD}"},
+        ])
+        assert cond.met is False
+        assert "author" in cond.evidence
+
+
 class TestBlindCredentialRule:
     """A blind credential is blocked, never mergeable."""
 
