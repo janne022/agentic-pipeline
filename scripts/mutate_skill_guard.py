@@ -78,18 +78,26 @@ def main() -> int:
     # --- Attack 2: mutate the source of truth, the path pattern ------------
     # If the pattern stops matching a real install shape, the count of failing
     # tests must move with it. A narrower pattern must fail MORE, not fewer.
-    old_pattern = 'r"(?<![\\w-])profiles/[^/\\s]+/skills(?:/|$)"'
+    old_pattern = 'r"(?<![\\w-])profiles/[^/\\s]+/(?:skills|plugins)(?:/|$)"'
     assert old_pattern in ORIGINAL, "path-pattern anchor missing"
     mutations = [
         (
-            'r"(?<![\\w-])profiles/[^/\\s]+/skills(?:/|$)"',
-            'r"(?<![\\w-])profiles/never-matches-this/skills(?:/|$)"',
+            old_pattern,
+            'r"(?<![\\w-])profiles/never-matches-this/(?:skills|plugins)(?:/|$)"',
             "pattern matches no install",
         ),
         (
-            'r"(?<![\\w-])profiles/[^/\\s]+/skills(?:/|$)"',
-            'r"(?<![\\w-])profiles/[^/\\s]+/skills/WORKER-ONLY-SENTINEL(?:/|$)"',
+            old_pattern,
+            'r"(?<![\\w-])profiles/[^/\\s]+/(?:skills|plugins)/WORKER-ONLY-SENTINEL(?:/|$)"',
             "pattern matches only an unnameable depth",
+        ),
+        # The scope widening has to be load bearing: narrowing it back to the
+        # skills tree alone must turn the plugins tests red, not leave them
+        # green because they were never routed through this pattern.
+        (
+            old_pattern,
+            'r"(?<![\\w-])profiles/[^/\\s]+/skills(?:/|$)"',
+            "plugins dropped from the widened scope",
         ),
     ]
     for old, new, label in mutations:
@@ -102,12 +110,35 @@ def main() -> int:
             failures.append(f"{label} was not caught: the suite stayed green")
     restore()
 
+    # --- Attack 2b: the one carve-out must stay anchored --------------------
+    # The widened scope exempts a plugin's own cache/, and it is anchored to the
+    # profile's plugin tree. Softening it to a substring is exactly the shape
+    # that exempts a real install (or a plugin directory literally named cache),
+    # so the anchored tests have to notice.
+    anchored = (
+        'r"(?<![\\w-])profiles/[^/\\s]+/plugins/[^/\\s]+/(?:[^/\\s]+/)*cache(?:/|$)"'
+    )
+    assert anchored in ORIGINAL, "cache carve-out anchor missing"
+    for new, label in [
+        ('r"cache"', "carve-out softened to any path containing cache"),
+        ('r"cache/"', "carve-out softened to any path containing cache/"),
+    ]:
+        restore()
+        PLUGIN.write_text(ORIGINAL.replace(anchored, new, 1), encoding="utf-8")
+        code, out = run_tests()
+        n = re.search(r"(\d+) failed", out)
+        print(f"[attack 2b] {label}: exit={code} {n.group(0) if n else 'NO FAILURES'}")
+        if code == 0:
+            failures.append(f"{label} was not caught: the suite stayed green")
+    restore()
+
     # --- Attack 3: soften the refusal message ------------------------------
     # The card requires the refusal to NAME the mechanism. Strip both named
     # pointers and the message-content tests must fail.
     for needle, label in [
         ("`bash scripts/sync-skills.sh`", "the run command"),
         (".hermes/skills-to-profiles.tsv", "the manifest"),
+        ("plugins/<name>", "the plugin tree the rule also covers"),
     ]:
         assert needle in ORIGINAL, f"refusal anchor missing: {needle}"
         restore()
@@ -128,15 +159,15 @@ def main() -> int:
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    verdict = module._on_pre_tool_call(
-        tool_name="write_file",
-        args={
-            "path": "/home/hermes/.hermes/profiles/planner/skills/software-development"
-            "/pipeline-worker/SKILL.md",
-            "content": "x",
-        },
-    )
-    assert verdict is not None and verdict["action"] == "block"
+    for path in (
+        "/home/hermes/.hermes/profiles/planner/skills/software-development"
+        "/pipeline-worker/SKILL.md",
+        "/home/hermes/.hermes/profiles/planner/plugins/pipeline-guard/__init__.py",
+    ):
+        verdict = module._on_pre_tool_call(
+            tool_name="write_file", args={"path": path, "content": "x"}
+        )
+        assert verdict is not None and verdict["action"] == "block", path
     print("\n[live refusal] " + verdict["message"])
     for named in ("scripts/sync-skills.sh", ".hermes/skills-to-profiles.tsv", "G-D"):
         if named not in verdict["message"]:

@@ -602,12 +602,30 @@ _SKILL_WRITE_TOOLS = frozenset(
     {"write_file", "patch", "edit_file", "str_replace_editor"}
 )
 
-# A profile's installed skill copies live under <root>/profiles/<name>/skills/.
-# The trailing ``skills/`` is the boundary: a profile's memories, sessions and
-# caches are its own working state, not installs, and guarding them would make
-# the profile unusable.
+# A profile's installed copies live under <root>/profiles/<name>/{skills,plugins}/.
+# Both trees are the mechanism's output and neither is an edit surface: the
+# skills tree was the parent card's defect, and the plugins tree sat outside
+# the rule for two unrelated reasons -- this pattern stopped at ``skills/``,
+# and the manifest had no plugin row at all. The trailing tree segment is the
+# boundary: a profile's memories, sessions, caches and state.db are its own
+# working state, not installs, and guarding them would make the profile
+# unusable.
 _PROFILE_SKILL_PATH_RE = re.compile(
-    r"(?<![\w-])profiles/[^/\s]+/skills(?:/|$)"
+    r"(?<![\w-])profiles/[^/\s]+/(?:skills|plugins)(?:/|$)"
+)
+
+# A plugin may keep its own scratch below its own directory, and that subtree
+# is working state, not an install. The carve-out is anchored to the profile's
+# plugin tree -- the ``cache`` segment has to sit below
+# ``profiles/<name>/plugins/<plugin>/`` -- and is never a substring test: by
+# substring, ``profiles/<name>/plugins/cache/<file>`` (a plugin literally named
+# cache, which IS an install) would be exempted, and so would any real install
+# that happens to live under a directory named cache, which on this host is one
+# `TMPDIR` away. A candidate carrying a ``..`` segment gets no carve-out,
+# because ``.../cache/../x`` names a file outside the cache it reads as being
+# inside.
+_PROFILE_PLUGIN_CACHE_RE = re.compile(
+    r"(?<![\w-])profiles/[^/\s]+/plugins/[^/\s]+/(?:[^/\s]+/)*cache(?:/|$)"
 )
 
 # A data flush through the shell (`>`, `>>`) names its destination inline, so
@@ -665,23 +683,24 @@ _MECHANISM_BASENAME = "sync-skills.sh"
 _MECHANISM_INTERPRETERS = frozenset({"bash", "sh", "dash", "ksh", "zsh", "source", "."})
 
 _SKILL_WRITE_REFUSAL = (
-    "refused a hand write to a profile's installed skill copy: {path}. "
-    "Installed skills are the mechanism's output, not an edit surface -- a "
-    "profile-local edit exists in no commit and is overwritten by the next "
-    "sync, and it is the direction the drift check cannot see. Edit the "
-    "source and run the mechanism instead: change `skills/<name>/` in the "
-    "repository, declare the destination in `.hermes/skills-to-profiles.tsv` "
-    "(a profile with no row is never delivered or checked), then run "
-    "`bash scripts/sync-skills.sh`. If this skill belongs in the repository, "
-    "say so and open a card for it -- do not promote a local edit into an "
-    "unvetted artifact. To bypass deliberately, set PIPELINE_GUARD_DISABLE=1."
+    "refused a hand write to a profile's installed copy: {path}. "
+    "Installed skills and plugins are the mechanism's output, not an edit "
+    "surface -- a profile-local edit exists in no commit and is overwritten "
+    "by the next sync, and it is the direction the drift check cannot see. "
+    "Edit the source and run the mechanism instead: change `skills/<name>/` "
+    "or `plugins/<name>/` in the repository, declare the destination in "
+    "`.hermes/skills-to-profiles.tsv` (a profile with no row is never "
+    "delivered or checked), then run `bash scripts/sync-skills.sh`. If this "
+    "belongs in the repository, say so and open a card for it -- do not "
+    "promote a local edit into an unvetted artifact. To bypass deliberately, "
+    "set PIPELINE_GUARD_DISABLE=1."
 )
 
 
 def _check_profile_skill_write(
     *, command: str = "", path: Any = None
 ) -> dict[str, str] | None:
-    """Block a hand write to a profile's installed skill copy.
+    """Block a hand write to a profile's installed skill or plugin copy.
 
     Two entry shapes: a write tool naming a ``path``, and a shell command
     whose writer names one. The rule is evaluated per command stage: the
@@ -700,7 +719,7 @@ def _check_profile_skill_write(
 
 
 def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
-    """Every path in this call that lands inside a profile's skills/ tree."""
+    """Every path in this call that lands inside a profile's install tree."""
     if isinstance(path, str) and _is_profile_skill_path(path):
         return [path]
     if not command:
@@ -862,16 +881,21 @@ def _cp_write_targets(tokens: list[str]) -> list[str]:
 def _is_profile_skill_path(candidate: str) -> bool:
     """True for an installed-copy path, false for a review worktree.
 
-    Both shapes are decided by the same anchored pattern rather than by a
-    substring: an install is `profiles/<name>/skills/...`, and a review
-    worktree is `profiles/<name>/cache/scratch/...`, whose `skills/` belongs
-    to a checkout and is never loaded by the profile. A `cache/scratch` test
+    Both shapes are decided by the same anchored patterns rather than by a
+    substring: an install is `profiles/<name>/{skills,plugins}/...`, and a
+    review worktree is `profiles/<name>/cache/scratch/...`, whose trees belong
+    to a checkout and are never loaded by the profile. A `cache/scratch` test
     for "anywhere in the string" would exempt a real install whose ancestor
     directory happened to be named that -- which is exactly what happened
     here while this rule was being written, because this host's TMPDIR is
-    itself a scratch directory.
+    itself a scratch directory. The one deliberate carve-out, a plugin's own
+    cache, is anchored the same way, and a path that walks back out of it with
+    `..` is refused the carve-out.
     """
-    return bool(_PROFILE_SKILL_PATH_RE.search(str(candidate).replace("\\", "/").strip("\"'")))
+    normalized = str(candidate).replace("\\", "/").strip("\"'")
+    if ".." not in normalized.split("/") and _PROFILE_PLUGIN_CACHE_RE.search(normalized):
+        return False
+    return bool(_PROFILE_SKILL_PATH_RE.search(normalized))
 
 
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
