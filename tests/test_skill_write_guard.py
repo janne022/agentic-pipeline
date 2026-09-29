@@ -534,6 +534,138 @@ class TestReviewBlockerRegressions:
         assert result["action"] == "block"
 
 
+# --- the second install tree: profiles/<name>/plugins/ ---------------------
+
+
+class TestProfilePluginWriteRefusal:
+    """`profiles/<name>/plugins/` is an install tree too, and it was unguarded.
+
+    Probed, not reasoned: the parent card's rule stopped at `skills/`, so the
+    hand write it exists to refuse walked past it one directory over -- and the
+    manifest had no plugin row either, so the mechanism could not have
+    delivered the copy that was hand-written. Both halves of that gap close
+    here: this class, and the plugin row in the manifest.
+    """
+
+    def test_blocks_a_hand_write_to_a_profile_plugin(self, guard, tmp_path):
+        target = (
+            tmp_path / "home/.hermes/profiles/backend-worker"
+            "/plugins/pipeline-guard/__init__.py"
+        )
+        result = guard._on_pre_tool_call(
+            tool_name="write_file", args={"path": str(target), "content": "x\n"}
+        )
+        assert result is not None
+        assert result["action"] == "block"
+        assert "G-D" in result["message"]
+        assert "plugins/<name>" in result["message"], (
+            "the refusal must name the tree the caller has to edit instead, the "
+            "same way the skills refusal names `skills/<name>/`"
+        )
+
+    def test_blocks_a_cp_of_a_plugin_into_a_profile(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp plugins/pipeline-guard/__init__.py "
+                    "/home/hermes/.hermes/profiles/planner/plugins/"
+                    "pipeline-guard/__init__.py"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+        assert "G-D" in result["message"]
+
+    def test_blocks_a_redirect_into_a_profile_plugin(self, guard):
+        """The redirect arm is a different arm from the token reader, so the
+        widened scope is asserted on it separately."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cat /tmp/guard.py > "
+                    "/home/hermes/.hermes/profiles/qa-judge/plugins/"
+                    "pipeline-guard/__init__.py"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_allows_a_plugins_own_cache_subtree(self, guard, tmp_path):
+        """A plugin's own scratch is working state, not an install.
+
+        The `cache/scratch` exemption the parent card required is this same
+        class: without it, the first plugin that keeps a cache directory
+        reports as drift forever and is un-repairable through the mechanism.
+        """
+        target = (
+            tmp_path / "home/.hermes/profiles/backend-worker"
+            "/plugins/pipeline-guard/cache/state.json"
+        )
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="write_file", args={"path": str(target), "content": "{}"}
+            )
+            is None
+        )
+
+    def test_the_cache_carve_out_is_anchored_not_a_substring(self, guard, tmp_path):
+        """The two paths a `"cache" in path` rule would wrongly exempt."""
+        for rel in (
+            "plugins/cache/state.json",  # a plugin *named* cache IS an install
+            "plugins/pipeline-guard/cachex/state.json",  # cachex is not cache/
+        ):
+            target = tmp_path / "home/.hermes/profiles/backend-worker" / rel
+            result = guard._on_pre_tool_call(
+                tool_name="write_file", args={"path": str(target), "content": "x"}
+            )
+            assert result is not None, rel
+            assert result["action"] == "block", rel
+
+    def test_a_cache_path_that_walks_back_out_is_not_exempt(self, guard, tmp_path):
+        """`.../cache/../__init__.py` is not inside the cache it reads as in."""
+        target = (
+            tmp_path / "home/.hermes/profiles/backend-worker"
+            "/plugins/pipeline-guard/cache/../__init__.py"
+        )
+        result = guard._on_pre_tool_call(
+            tool_name="write_file", args={"path": str(target), "content": "x"}
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_allows_writing_a_plugin_inside_the_repository(self, guard):
+        """The repo copy is the source of truth and is edited normally."""
+        for path in (
+            "plugins/pipeline-guard/__init__.py",
+            "/home/hermes/projects/hermes-pipeline/plugins/pipeline-guard/__init__.py",
+        ):
+            assert (
+                guard._on_pre_tool_call(
+                    tool_name="write_file", args={"path": path, "content": "x\n"}
+                )
+                is None
+            ), path
+
+    def test_does_not_block_a_plugin_tree_inside_a_scratch_worktree(
+        self, guard, tmp_path
+    ):
+        """cache/scratch/.../repo/plugins/ is a checkout, not an install."""
+        target = (
+            tmp_path / "home/.hermes/profiles/qa-judge/cache/scratch/pr27/repo"
+            "/plugins/pipeline-guard/__init__.py"
+        )
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="write_file", args={"path": str(target), "content": "x"}
+            )
+            is None
+        )
+
+
 # --- the guard must not break the mechanism or unrelated work --------------
 
 
