@@ -128,6 +128,76 @@ class TestGenericGateCheckoutHasFullHistory:
         assert "b.txt" in ok.stdout
 
 
+class TestPushEventNamesThePushedRange:
+    """t_82bbec73: a push-to-default run has a base — the previous tip.
+
+    `origin/<default>...HEAD` on a push is HEAD against itself: the workflow's
+    own `Fetch the base ref` step leaves the default ref at HEAD, so every
+    post-merge run scanned 0 files and reported success. The push event does
+    carry a base — `github.event.before` — so the push variant names
+    `before..HEAD` instead. Two dots, because a rebase-merge rewrites history:
+    `before` is not an ancestor, so a three-dot spec would widen the diff to
+    already-merged commits.
+    """
+
+    def test_generic_jobs_name_the_pushed_range_and_fetch_it(self, tmp_path):
+        """One assertion per way this regresses: the spec, and the depth.
+
+        `before` sits outside a depth-1 clone, so naming the pushed range is
+        only honest if the checkout that runs it can resolve it.
+        """
+        manifest = _skafferi_shaped(tmp_path)
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        for job in GENERIC_JOBS:
+            steps = wf["jobs"][job]["steps"]
+            source = next(s for s in steps if s.get("name") == "Resolve the diff source")
+            assert "${{ github.event.before }}..HEAD" in source["run"], job
+            assert "origin/main...HEAD" not in source["run"], job
+            checkout = _step(steps, "actions/checkout")
+            assert checkout.get("with", {}).get("fetch-depth") == 0, job
+
+    def test_a_depth_one_clone_cannot_resolve_the_pushed_base(self, tmp_path):
+        """The emitted depth is load-bearing: `before` is not in a shallow clone."""
+        origin = tmp_path / "origin"
+        origin.mkdir()
+
+        def run(*args, cwd=origin):
+            subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True)
+
+        run("git", "init", "-q", "-b", "main")
+        run("git", "config", "user.email", "t@example.com")
+        run("git", "config", "user.name", "t")
+        (origin / "a.txt").write_text("one\n")
+        run("git", "add", "-A")
+        run("git", "commit", "-qm", "one")
+        (origin / "b.txt").write_text("two\n")
+        run("git", "add", "-A")
+        run("git", "commit", "-qm", "two")
+        before = subprocess.run(
+            ["git", "rev-parse", "HEAD~1"], cwd=origin,
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        spec = f"{before}..HEAD"
+
+        shallow = tmp_path / "shallow_push"
+        run("git", "clone", "--quiet", "--depth=1", "--single-branch",
+            "-b", "main", f"file://{origin}", str(shallow))
+        failed = subprocess.run(
+            ["git", "diff", "--unified=0", spec],
+            cwd=shallow, capture_output=True, text=True,
+        )
+        assert failed.returncode != 0, failed.stdout
+
+        # ...which is what `fetch-depth: 0` buys: the pushed change is named.
+        run("git", "fetch", "--unshallow", "--quiet", "origin", cwd=shallow)
+        ok = subprocess.run(
+            ["git", "diff", "--unified=0", spec],
+            cwd=shallow, capture_output=True, text=True,
+        )
+        assert ok.returncode == 0, ok.stderr
+        assert "b.txt" in ok.stdout
+
+
 class TestNodeSetupFollowsTheManifest:
     """Defect 2: the node setup must point at the repo's manifest, not the root."""
 

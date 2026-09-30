@@ -78,6 +78,20 @@ def _declared_source():
     return None
 
 
+def _spec_base(spec: str) -> str:
+    """The base a diff spec names. `A...B` and `A..B` both name A.
+
+    Splitting only on `...` returned the whole spec for a two-dot range, so
+    the receipt claimed a base it never scanned — and the push-to-default
+    workflow names a two-dot range (`github.event.before..HEAD`, card
+    t_82bbec73).
+    """
+    head, three_dot, _ = spec.partition("...")
+    if three_dot:
+        return head
+    return spec.partition("..")[0]
+
+
 def _read_diff():
     """Return (diff_text, receipt). Raises SystemExit(2) when the diff cannot
     be obtained — never returns a scannable empty string for a failed command.
@@ -90,7 +104,7 @@ def _read_diff():
     """
     spec = _declared_source()
     if spec:
-        base = spec.split("...", 1)[0]
+        base = _spec_base(spec)
         resolved_via = "--diff-source"
         declared = spec
     else:

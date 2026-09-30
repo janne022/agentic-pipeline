@@ -600,6 +600,47 @@ class TestVendor:
             f"runner resolved alphabetically: {receipt}"
         )
 
+    def test_committed_vendored_runner_names_the_base_of_a_two_dot_range(
+        self, tmp_path
+    ):
+        """A `A..B` spec names A; the receipt must say A (card t_82bbec73).
+
+        The push-to-default workflow names `${{ github.event.before }}..HEAD`,
+        two dots. Splitting the spec only on `...` recorded the whole range as
+        the base, so the receipt named a diff nobody could check.
+        """
+        checkout = self._ci_shaped_checkout(tmp_path, "committed_two_dot")
+        git = self._git_in
+        git(checkout, "init", "-q", "-b", "main")
+        (checkout / "a.txt").write_text("one\n")
+        git(checkout, "add", "-A")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "base")
+        before = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        (checkout / "pushed.txt").write_text("two\n")
+        git(checkout, "add", "-A")
+        git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "pushed")
+
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+               "HPIPE_DIFF_SOURCE": f"{before}..HEAD"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "secrets"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        assert artifact.exists(), proc.stdout + proc.stderr
+        receipt = json.loads(artifact.read_text())["diff"]
+
+        assert receipt["state"] == "SCANNED", proc.stdout + proc.stderr
+        assert receipt["declared"] == f"{before}..HEAD"
+        assert receipt["base"] == before, (
+            "the receipt must name the base it scanned, not the whole range: "
+            + json.dumps(receipt)
+        )
+
 
 class TestPRTemplate:
     def test_checklist_lines_verbatim(self, tmp_path):
