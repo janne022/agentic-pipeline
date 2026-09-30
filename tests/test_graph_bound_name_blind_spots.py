@@ -24,6 +24,7 @@ import pytest
 from hermes_pipeline.graph_view import (
     _assigned_names,
     _imported_names,
+    _parameter_names,
     project_graph,
 )
 
@@ -191,6 +192,63 @@ class Other:
             f"its receiver resolves: {prose['verification']}"
         )
         assert prose["actionable"] is False
+
+
+class TestTheProseStripDoesNotEatCode:
+    """The shared step under-blanks prose; it must not over-blank code either.
+
+    A marker is only a comment in the languages that define it that way. `//`
+    is a comment in the `.ts`/`.js` files the same scans read and floor
+    division in Python, so blanking it to end of line in a `.py` file deletes
+    a signature's closing paren: `_PARAM_RE`'s `([^)]*)` group then runs on to
+    a later `)`, and every parameter after the `//` stops being evidence. The
+    harm is the direction this class exists to stop - a callback the file
+    really does bind was reported as a missing definition.
+    """
+
+    #: One legal program written two ways: `10 // 3 == 3`, so the two
+    #: signatures differ only in a marker that is not a comment in Python.
+    _PLAIN = """\
+def run(chunk=3, callback=print):
+    callback(1)
+"""
+    _FLOOR_DIVISION = """\
+def run(chunk=10 // 3, callback=print):
+    callback(1)
+"""
+
+    @staticmethod
+    def _callback_row(tmp_path, label: str, source: str) -> dict:
+        from pathlib import Path
+
+        root = Path(tmp_path) / label
+        (root / "src").mkdir(parents=True)
+        (root / "src" / "app.py").write_text(source, encoding="utf-8")
+        view = project_graph(root, build=True)
+        rows = [
+            row
+            for row in view["contracts"]
+            if row["name"].removeprefix("name:") == "callback"
+        ]
+        assert len(rows) == 1, f"{label} produced {len(rows)} callback rows"
+        return rows[0]
+
+    def test_a_floor_division_default_keeps_the_signature_binding(
+        self, tmp_path
+    ) -> None:
+        assert _parameter_names(self._FLOOR_DIVISION) == {"callback", "chunk"}
+
+        plain = self._callback_row(tmp_path, "plain", self._PLAIN)
+        floor = self._callback_row(tmp_path, "floor-div", self._FLOOR_DIVISION)
+
+        assert plain["actionable"] is False
+        assert floor["actionable"] is False, (
+            "a `//` in a default value took the rest of the signature with it, "
+            "so a callback the file binds read as missing: "
+            f"{floor['classification']}/{floor['verification']}"
+        )
+        assert floor["classification"] == plain["classification"]
+        assert floor["verification"] == plain["verification"]
 
 
 class TestBlindSpotsProduceNoFalsePositive:

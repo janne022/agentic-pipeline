@@ -1213,7 +1213,7 @@ def _shadowed_names(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, set[st
             source = (repo / relative).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        local = _assigned_names(source)
+        local = _assigned_names(source, relative)
         for alias in node.get("aliases") or [node["id"]]:
             shadowed[alias] = local
     return shadowed
@@ -1304,7 +1304,7 @@ def _file_evidence(
     # ``def read(payload: Payload)`` or ``server = _Server(...)``. Resolving
     # here, where the file's text is in hand, is what lets the guard tell
     # ``Entity.status`` from ``Payload.status``.
-    types = _local_types(source.decode("utf-8", "replace"))
+    types = _local_types(source.decode("utf-8", "replace"), relative)
     for record in extract.consumer_evidence(source, relative):
         if record.kind == "property":
             reads.add((record.symbol, types.get(record.owner, record.owner)))
@@ -1334,8 +1334,8 @@ def _file_evidence_fallback(source: bytes, relative: str) -> FileEvidence:
     signature is one the body uses. Binding alone is not evidence. The module
     an import names is read off the same line, so the import guard can use it.
     """
-    text = _prose_free(source.decode("utf-8", "replace"))
-    parameters = {n for n in _parameter_names(text) if text.count(n) > 1}
+    text = _prose_free(source.decode("utf-8", "replace"), relative)
+    parameters = {n for n in _parameter_names(text, relative) if text.count(n) > 1}
     imported: set[tuple[str, str]] = set()
     for match in _IMPORT_RE.finditer(text):
         module = match.group(0).split()[1]
@@ -1569,9 +1569,9 @@ _ASSIGNED_TYPE_RE = re.compile(
 )
 
 
-def _local_types(source: str) -> dict[str, str]:
+def _local_types(source: str, relative: str = "") -> dict[str, str]:
     """Map a locally bound name to the class the source says it is."""
-    code = _prose_free(source)
+    code = _prose_free(source, relative)
     types: dict[str, str] = {}
     for match in _ASSIGNED_TYPE_RE.finditer(code):
         types.setdefault(match.group(1), match.group(2))
@@ -1769,12 +1769,12 @@ def _bound_names(
             source = (repo / relative).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        names.update(_imported_names(source))
-        names.update(_assigned_names(source))
+        names.update(_imported_names(source, relative))
+        names.update(_assigned_names(source, relative))
     return frozenset(names)
 
 
-def _prose_free(source: str) -> str:
+def _prose_free(source: str, relative: str = "") -> str:
     """Blank string bodies and comments, keeping every line's anchor.
 
     One step shared by every source scan in this module. The scans are regexes
@@ -1789,15 +1789,26 @@ def _prose_free(source: str) -> str:
     preserved and a nested ``def`` in real code keeps the anchor ``_TARGET_RE``
     depends on. An unterminated quote is left alone rather than blanked to end
     of file: over-blanking invents findings, which is worse than the defect
-    being fixed. ``//`` and backticks cover the ``.ts``/``.js`` files the same
-    scans read.
+    being fixed.
+
+    Which marker *is* a comment depends on the language, so ``relative``
+    decides it rather than a constant. ``//`` is a comment in the
+    ``.ts``/``.js`` files the same scans read and floor division in Python,
+    where blanking it to end of line takes the signature's closing paren with
+    it - a callback binding lost, and a false positive invented. ``#`` is the
+    mirror case: a comment in Python, a private-field sigil in JS. A relative
+    path that names no JS file reads as Python, which is what every other
+    caller in this module is reading.
     """
+    js = relative.endswith((".ts", ".js", ".tsx", ".jsx"))
+    quotes = "\"'`" if js else "\"'"
+    comment = "//" if js else "#"
     out = list(source)
     i = 0
     end = len(source)
     while i < end:
         char = source[i]
-        if char in "\"'`":
+        if char in quotes:
             delimiter = char * 3 if source.startswith(char * 3, i) else char
             close = _literal_end(source, i + len(delimiter), delimiter)
             if close == -1:
@@ -1808,7 +1819,7 @@ def _prose_free(source: str) -> str:
                     out[j] = " "
             i = close
             continue
-        if char == "#" or source.startswith("//", i):
+        if source.startswith(comment, i):
             close = source.find("\n", i)
             close = end if close == -1 else close
             for j in range(i, close):
@@ -1859,9 +1870,9 @@ _PARAM_RE = re.compile(
 )
 
 
-def _imported_names(source: str) -> set[str]:
+def _imported_names(source: str, relative: str = "") -> set[str]:
     found: set[str] = set()
-    for match in _IMPORT_RE.finditer(_prose_free(source)):
+    for match in _IMPORT_RE.finditer(_prose_free(source, relative)):
         chunk = match.group(1)
         for part in chunk.split(","):
             token = part.strip().split(" as ")[0].strip()
@@ -1870,25 +1881,25 @@ def _imported_names(source: str) -> set[str]:
     return found
 
 
-def _assigned_names(source: str) -> set[str]:
+def _assigned_names(source: str, relative: str = "") -> set[str]:
     """Local, attribute and nested-function bindings.
 
     A ``def`` target is included rather than subtracted: a nested helper named
     ``blocked_import`` is bound in the scope that calls it, and excluding
     definition names here would report it as a name the repository is missing.
     """
-    code = _prose_free(source)
+    code = _prose_free(source, relative)
     targets = {m.group(1) for m in _ASSIGN_RE.finditer(code)}
     targets |= {m.group(1) for m in _TARGET_RE.finditer(code)}
-    targets |= _parameter_names(source)
+    targets |= _parameter_names(source, relative)
     targets -= {"self", "cls"}
     return targets
 
 
-def _parameter_names(source: str) -> set[str]:
+def _parameter_names(source: str, relative: str = "") -> set[str]:
     """Names bound by a function signature, including callbacks."""
     found: set[str] = set()
-    for match in _PARAM_RE.finditer(_prose_free(source)):
+    for match in _PARAM_RE.finditer(_prose_free(source, relative)):
         for part in match.group(1).split(","):
             token = part.split(":")[0].split("=")[0].strip().lstrip("*").strip()
             if _is_identifier(token):
@@ -2013,7 +2024,7 @@ def _interface_invoked_members(
             source = (repo / relative).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        hooks = _interface_hooks(source)
+        hooks = _interface_hooks(source, relative)
         if not hooks:
             continue
         for node in symbols:
@@ -2023,7 +2034,7 @@ def _interface_invoked_members(
     return frozenset(members)
 
 
-def _interface_hooks(source: str) -> dict[str, frozenset[str]]:
+def _interface_hooks(source: str, relative: str = "") -> dict[str, frozenset[str]]:
     """Class name -> the hook names the class's own base list invokes.
 
     The hooks come from ``RUNNER_INTERFACES``, keyed by the base class named in
@@ -2031,7 +2042,7 @@ def _interface_hooks(source: str) -> dict[str, frozenset[str]]:
     rather than about the method's spelling.
     """
     hooks: dict[str, frozenset[str]] = {}
-    for match in _CLASS_BASES_RE.finditer(_prose_free(source)):
+    for match in _CLASS_BASES_RE.finditer(_prose_free(source, relative)):
         for base in (match.group(2) or "").split(","):
             # ``http.server.BaseHTTPRequestHandler`` and ``Base[...]`` both name
             # the interface in their last segment; the module is not needed
