@@ -194,15 +194,20 @@ def _pyyaml_pin(stacks: list[str]) -> str | None:
     return None
 
 
-def _diff_source_step(default_branch: str) -> list[str]:
-    """Name the diff for the CI run (card t_2f933f3c, D-DIFF.4).
+def _diff_source_step() -> list[str]:
+    """Name the diff for the CI run (cards t_2f933f3c, t_82bbec73, D-DIFF.4).
 
     A CI job that cannot say which diff it scanned is asserting, not
-    verifying. `github.event.pull_request.base.sha` is the merge base GitHub
-    would actually diff against, and a push-to-default run has no base to
-    name — so that run is told to resolve one and report it, rather than
-    being handed a `HEAD~1` default that is accidentally right on a
-    single-commit branch and wrong on every other one.
+    verifying. The PR path names the PR's own base ref. A push-to-default run
+    has a base too: `github.event.before`, the previous tip of the pushed ref,
+    so the push variant names the pushed range `before..HEAD`.
+
+    Two dots, not three: this board rebase-merges, which rewrites history, so
+    `before` is not an ancestor of HEAD. A three-dot spec would take the
+    merge-base, fall back to an older common commit, and widen the diff to
+    already-merged work — a false-positive source on main. The old
+    `origin/<default>...HEAD` was worse still: on a push that ref IS HEAD, so
+    every post-merge run scanned 0 files and passed.
     """
     return [
         "      - name: Resolve the diff source",
@@ -211,7 +216,7 @@ def _diff_source_step(default_branch: str) -> list[str]:
         "          if [ \"${{ github.event_name }}\" = \"pull_request\" ]; then",
         "            echo \"source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD\" >> \"$GITHUB_OUTPUT\"",
         "          else",
-        f"            echo \"source=origin/{default_branch}...HEAD\" >> \"$GITHUB_OUTPUT\"",
+        "            echo \"source=${{ github.event.before }}..HEAD\" >> \"$GITHUB_OUTPUT\"",
         "          fi",
     ]
 
@@ -274,7 +279,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
         if needs_history:
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
-            lines.extend(_diff_source_step(default_branch))
+            lines.extend(_diff_source_step())
             lines.append("      - name: Fetch the base ref")
             lines.append("        run: git fetch --no-tags --quiet origin")
             lines.append("      - name: Run gate (vendored runner)")

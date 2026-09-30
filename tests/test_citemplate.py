@@ -89,7 +89,15 @@ class TestDiffSourceIsNamed:
         # the PR path names the PR's own base ref
         assert "github.event.pull_request.base.ref" in text
 
-    def test_push_path_names_the_default_branch(self, tmp_path):
+    def test_push_path_names_the_pushed_range(self, tmp_path):
+        """A push run's base is `github.event.before`, not the default branch.
+
+        `origin/trunk...HEAD` on a push to trunk is HEAD against itself (the
+        workflow's own fetch step leaves origin/trunk at HEAD), so every
+        post-merge run scanned 0 files and passed (card t_82bbec73). Two dots:
+        a rebase-merge rewrites history, so `before` is not an ancestor and a
+        three-dot spec would widen to already-merged commits.
+        """
         text = (
             "version: 1\n"
             "repo: { owner: acme, name: widgets, default_branch: trunk }\n"
@@ -99,7 +107,13 @@ class TestDiffSourceIsNamed:
         p.write_text(text)
         m = load_validate(p)
         generated = generate_workflow(m)
-        assert "origin/trunk...HEAD" in generated
+        assert ('echo "source=${{ github.event.before }}..HEAD" '
+                '>> "$GITHUB_OUTPUT"') in generated
+        # the empty-by-construction spec is gone
+        assert "origin/trunk...HEAD" not in generated
+        # ...and the PR path still names the PR's own base ref
+        assert ("refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
+                "...HEAD") in generated
 
     def test_declared_jobs_do_not_get_a_diff_step(self, tmp_path):
         """Only the generic gates read a diff; a lint job has none to name."""
