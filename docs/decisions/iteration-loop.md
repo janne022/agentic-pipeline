@@ -14,7 +14,7 @@ evidence:
   - "module rework clusters, source files touched by more than one merged PR: src/hermes_pipeline/mergereview.py 4 (#34,#53,#54,#58), mergedecide.py 3 (#34,#53,#54), diffsource.py 3 (#20,#23,#25), repo_graph/{store,service}.py 3 each (#9,#62,#63)"
   - "the three merge-gate repair cards t_79a27aa7, t_7bbedf51, t_23fd4143 all have parents=[] -- no edge to the card that shipped the gate they repair (task_links)"
   - "the one fan-out of one feature across sibling cards, t_9e20fcd3 into 5 children, assembled into PR #12 and its QA audit t_2d4ce313 returned FAIL: 13 of 14 criteria pass, 1 blocking. docs/catalog-spec.md at 4d38a32faf computes the derived entry `state` two contradictory ways -- the state block after the table of 'which bucket a fact lands in' says precedence stale > unverified > verified, while 5.4 makes `verified` also require updated_at <= reviewed_at and makes unknown/unattributed outrank stale. PR #12 is still OPEN"
-  - "tasks.result is empty on 140 of 152 done cards (12 carry a line); task_runs.metadata is JSON on 129 of 152 done cards but carries changed_files on only 30 and no changed_files key at all on 93; project_id is NULL on 217 of 217 cards"
+  - "tasks.result is empty on 140 of 152 done cards (12 carry a line); read through the latest run of each done card, task_runs.metadata parses as JSON on all 152, while changed_files is present-and-non-empty on only 30, empty on 6 and absent on 116 (the three sum to 152); project_id is NULL on 217 of 217 cards (re-measured 2026-09-30 03:46Z over 199 done cards, same reading: 40 / 10 / 149, JSON on all 199)"
   - "8 done cards completed having shipped nothing, on a premise that was already satisfied on main: t_82c45945, t_cf8cfb4d, t_33e60176, t_223cd040, t_b66ccaeb, t_c4e23128, plus 2 older (run summaries + metadata.changed_files)"
   - "ponytail is enabled full on the 5 existing profiles (backend-worker, frontend-worker, planner, qa-judge, researcher; config.yaml plugins list), and backend-worker/SOUL.md:7 already carries 'ships the smallest change that satisfies the acceptance criteria'"
   - "scope split: kanban t_096f55ec owns trigger selection (which condition re-opens work); this record, t_e6ed72f9, owns the unit of iteration and the stub question"
@@ -131,12 +131,15 @@ together". That is a check that exists in this pipeline, and it worked.
 ### The ask's premise needs one correction
 
 `tasks.result` is empty on **140 of 152** done cards, not on every one — 12 carry a line. The board
-does hold what shipped, one table over: `task_runs.metadata` is JSON on 129 of 152 done cards, but
-`changed_files` is present-and-non-empty on only **30** and **absent entirely on 93**. And
-`project_id`, the grouping column the schema already provides, is NULL on **217 of 217** cards. The
-gap is therefore not a missing column. It is that the structured handoff is optional in practice,
-and the column every reader looks at is filled by almost no path. The fix is in *The board's record
-of what shipped* below.
+does hold what shipped, one table over, but read through the **latest run of each done card**:
+`task_runs.metadata` parses as JSON on **all 152**, while the `changed_files` key inside it is
+present-and-non-empty on only **30**, empty on **6**, and absent on **116** — the three figures sum
+to 152, and no done card lacks parseable metadata. (Re-measured 2026-09-30 03:46Z over 199 done
+cards, the same reading gives 40 / 10 / 149 and JSON on all 199.) And `project_id`, the grouping
+column the schema already provides, is NULL on **217 of 217** cards. The gap is therefore not a
+missing column. It is that the structured handoff is optional in practice: `metadata` reaches every
+completion, but only 30 of the 152 name what shipped, and `tasks.result` is filled by almost no
+path. The fix is in *The board's record of what shipped* below.
 
 ## What the unit of iteration is
 
@@ -170,7 +173,7 @@ one structural:
 
 - The board already has an unused grouping column. `project_id` is NULL on every one of 217 cards.
   A missing feature entity would be the fourth empty slot next to `project_id`, `tasks.result` and
-  the 93 absent `changed_files`. A field nobody fills is not identity; it is a place to look and
+  the 116 absent `changed_files`. A field nobody fills is not identity; it is a place to look and
   find nothing.
 - The identity that is actually consulted is the path, because the diff names it and every tool in
   this tree already keys on it. `docs/decisions/<key>.md` already carries `scope:`, already parsed
@@ -278,7 +281,8 @@ The gap is real; the card's premise needs the correction above; and the cheapest
 order:
 
 1. **Read the column that is filled.** The completing run's `task_runs.metadata` (with `summary` on
-   the run) is where the handoff actually lands — 129 of 152 done cards. Anything that asks the
+   the run) is where the handoff actually lands — every one of the 152 done cards writes it, against
+   12 that carry a `tasks.result` line. Anything that asks the
    board "what shipped" should read there, not `tasks.result`. **This is a Hermes-kernel change,
    not a hermes-pipeline change** (verified: no `hpipe` command reads the board; `uxreport.py` is
    UI-only). It is janne's call, and an upstream PR if he wants it — not a card in this repo, and
@@ -288,13 +292,13 @@ order:
    needed for the one case that matters. Also a kernel change.
 3. **The part that is one sitting of janne-repo work, once this record is accepted:** one paragraph
    in `skills/pipeline-worker/SKILL.md` making the handoff's `metadata.changed_files` mandatory and
-   naming `metadata` as the record of what shipped. No code, no column, no migration. The 93 cards
+   naming `metadata` as the record of what shipped. No code, no column, no migration. The 116 cards
    with no key are then a measurable intake/worker defect instead of an unanswerable question.
 
 ## Rejected because
 
 - **A feature entity, a roadmap, or a first-class "epic".** `project_id` is NULL on 217 of 217
-  cards and 93 done cards write no `changed_files`: the board's problem is not a missing place to
+  cards and 116 done cards write no `changed_files`: the board's problem is not a missing place to
   put the answer. The path set is the identity, and it is free.
 - **A new column, table, or `feature:` field on cards.** Same reason, plus `docs/decisions/<key>.md`
   already holds a `scope:` that is parsed and path-joinable, and `t_096f55ec` already consumes it.
