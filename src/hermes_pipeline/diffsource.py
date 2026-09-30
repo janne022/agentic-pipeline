@@ -547,7 +547,11 @@ def _looks_like_file(value: str) -> bool:
 
 
 def _base_of_range(spec: str) -> tuple[str | None, None, list[str]]:
-    base = spec.split("...", 1)[0].strip() or None
+    # "..." first, then "..": a two-dot spec carries no "...", so splitting on
+    # "..." alone would leave the whole "A..HEAD" as the base — a base that was
+    # never scanned, printed back as "no changes against A..HEAD".
+    range_sep = "..." if "..." in spec else ".."
+    base = spec.split(range_sep, 1)[0].strip() or None
     return base, None, [f"--diff-source -> {spec} (given)"]
 
 
