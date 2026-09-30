@@ -9,7 +9,7 @@ A program that decides what input *means* is an evaluator. SICP's framing is str
 another program" (§4.1, `index_split_031:347`), and "we can regard almost any program as the
 evaluator for some language" (`:353`). The evaluator is not a tool *about* the semantics; it **is**
 the operational definition of them — the codebase describes a different language by describing a
-changed evaluator, not by writing a specification next to it (§4.1.5, `index_split_033:1487`).
+changed evaluator, not by writing a specification next to it (§4.2, `index_split_033:1491`).
 
 ## The shape
 
@@ -90,4 +90,4 @@ instinct as a small evaluator, but the folder and slice layout rules are
 | the eval/apply cycle; Figure 4.1 "The eval-apply cycle exposes the essence of a computer language." | §4.1, Figure 4.1 | `index_split_031:455`, `:491` |
 | eval and apply are the two critical procedures | §4.1.1 The Core of the Evaluator | `index_split_032:5` |
 | representation-independent abstract syntax | §4.1.1 | `index_split_032:11`–`:17` |
-| a language is redesigned by editing the evaluator | §4.1.5 Data as Programs | `index_split_033:1487` |
+| a language is redesigned by editing the evaluator | §4.2 Variations on a Scheme — Lazy Evaluation | `index_split_033:1491` |
