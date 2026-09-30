@@ -120,6 +120,29 @@ class TestPinnedUvSetup:
         text = generate_workflow(manifest, repo_root=tmp_path)
         assert 'version: "0.11.7"' in text
 
+    def test_a_repo_ahead_of_the_fallback_keeps_its_uv_ref(self, tmp_path):
+        """The repo's ref wins outright; only the version falls back."""
+        _ci_cd(
+            tmp_path,
+            CI_CD.replace(
+                '      - uses: astral-sh/setup-uv@v10.2.0\n'
+                '        with:\n'
+                '          version: "0.12.19"\n',
+                "      - uses: astral-sh/setup-uv@v11.1.0\n",
+            ),
+        )
+        manifest = _manifest(tmp_path)
+        text = generate_workflow(manifest, repo_root=tmp_path)
+        assert "astral-sh/setup-uv@v11.1.0" in text
+        assert 'version: "0.12.19"' in text
+
+    def test_a_malformed_with_block_is_not_a_crash(self, tmp_path):
+        """A `with:` that is not a mapping must not take the generator down."""
+        _ci_cd(tmp_path, CI_CD.replace('          version: "0.12.19"\n', ""))
+        manifest = _manifest(tmp_path)
+        text = generate_workflow(manifest, repo_root=tmp_path)
+        assert "astral-sh/setup-uv@v10.2.0" in text
+
     def test_a_non_python_stack_gets_no_uv_step(self, tmp_path):
         (tmp_path / "package.json").write_text('{"name": "app"}\n')
         manifest = _manifest(tmp_path, "version: 1\nstacks: [node]\n")
