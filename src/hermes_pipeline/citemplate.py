@@ -206,9 +206,13 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
                          + name)
         else:
             workdir = gate.get("workdir", ".")
+            lines.append(f"      - name: Run {name}")
+            # `working-directory` is a key of THIS step's mapping, so it must
+            # follow the `- name:` line; emitted above it, it attached to the
+            # previous step (the pinned-pyyaml install, or the diff-source
+            # step of a generic job) — the P6a pilot defect (t_17e366ac).
             if workdir not in (".", ""):
                 lines.append("        working-directory: " + workdir)
-            lines.append(f"      - name: Run {name}")
             lines.append(f"        run: {gate['cmd']}")
             if name == "e2e" and gate.get("services"):
                 lines.append("        # compose up/down handled by the runner")
