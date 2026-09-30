@@ -255,6 +255,18 @@ workflow can actually restore and build the repo it was generated for. For
 no `setup-dotnet` step at all: a version it invents is a red CI that looks like
 the repo's own fault.
 
+For `node` the manifest is READ from the checkout too — the shallowest
+`package.json`, never one under `node_modules/`. A workspace in `web/` therefore
+gets `package_json_file`, `node-version-file` (that directory's `.nvmrc`, when
+it has one) and `cache-dependency-path` pointed at `web/`, instead of three
+root assumptions that fail in every job. A repo with no `package.json` anywhere
+keeps the root-shaped steps: the generator does not invent a path.
+
+The jobs that run the vendored diff reader — the six generic gates and
+`doc-claims` — check out with `fetch-depth: 0`. Their diff is a three-dot spec,
+which needs the merge base, and `actions/checkout` is depth-1 by default: the
+job would fail with `no merge base` before any gate ran.
+
 `hpipe init` proposes `dotnet build` / `dotnet test` from a root `*.sln` or
 `*.slnx` (or the shallowest `*.csproj` when there is no solution), and only
 proposes the test command when a test project is present. The manifest accepts
@@ -275,11 +287,15 @@ gates exist only when the manifest lists them. Each job installs only its own
 stack's toolchain, per the Stacks section above.
 
 `supply-chain` enforces the release cooldown for the JS ecosystems (pnpm, npm,
-yarn, bun). A repo whose only lockfile is NuGet (`packages.lock.json`) or uv
-(`uv.lock`) gets no cooldown coverage, so the gate reports a WARNING naming the
-lockfile it saw and the ecosystem it could not check, and still exits 0 —
-advisory, not a new blocking rule. A cooldown check for those ecosystems is a
-recorded follow-up.
+yarn, bun). The lockfile and the cooldown config are discovered at **any
+depth** — a pnpm workspace in `web/` is checked where it lives, and a copy
+under `node_modules/` is never mistaken for the repo's own declaration. Three
+config sources count: `package.json`'s `pnpm.minimumReleaseAge`, `.npmrc`'s
+`minimum-release-age`, and `pnpm-workspace.yaml`'s `minimumReleaseAge`. A repo
+whose only lockfile is NuGet (`packages.lock.json`) or uv (`uv.lock`) gets no
+cooldown coverage, so the gate reports a WARNING naming the lockfile it saw and
+the ecosystem it could not check, and still exits 0 — advisory, not a new
+blocking rule. A cooldown check for those ecosystems is a recorded follow-up.
 
 ## Doc claims
 
