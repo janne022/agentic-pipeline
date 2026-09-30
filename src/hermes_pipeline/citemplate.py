@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from .supplychain import LOCKFILES as NODE_LOCKFILES
 
 # The stacks this generator emits CI setup steps for. The README's `## Stacks`
@@ -27,6 +29,31 @@ _PRUNED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 
 _TFM_RE = re.compile(r"<TargetFramework[s]?>\s*([^<]+?)\s*</TargetFramework[s]?>")
 _NET_TFM_RE = re.compile(r"^net(\d+)\.(\d+)")
+
+# The oldest major this generator will emit for each action. Above this the
+# repo's own pin wins (card t_e14ae0d5): an adoption PR must not introduce an
+# action older than the repo already runs, and a repo with an action-staleness
+# tripwire over `.github/workflows/*` goes red on exactly that. The floors are
+# the majors those actions publish today; they are a floor, not the answer,
+# which is why the repo's own workflows are read as well.
+_ACTION_FLOORS = {
+    "actions/checkout": 7,
+    "actions/setup-python": 7,
+    "actions/setup-node": 7,
+    "pnpm/action-setup": 6,
+    "actions/setup-dotnet": 6,
+}
+
+# `astral-sh/setup-uv` publishes no rolling `v<major>` tag — measured
+# 2026-09-30: `git/ref/tags/v10` and `v10.2` are 404 while `v10.2.0` resolves —
+# so its ref is a full release. `0.12.19` is the newest uv binary outside the
+# board's 3-day cooldown (0.12.20/0.12.21 are inside it) and is the pin the
+# pilot repo runs. Both are fallbacks: a repo that pins its own wins.
+_UV_ACTION_FALLBACK = "astral-sh/setup-uv@v10.2.0"
+_UV_VERSION_FALLBACK = "0.12.19"
+
+_USES_RE = re.compile(r"^([\w.-]+/[\w.-]+)@v(\d+)")
+_UV_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+$")
 
 
 def _dotnet_declared_tfm(repo_root: Path | None) -> str | None:
@@ -83,17 +110,93 @@ def _dotnet_sdk_version(repo_root: Path | None) -> str | None:
     return _dotnet_declared_tfm(repo_root)
 
 
-def _checkout(full_history: bool) -> list[str]:
+def _workflow_steps(doc: Any) -> list[dict]:
+    """Every `steps:` entry in a parsed workflow, across all its jobs."""
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return []
+    steps: list[dict] = []
+    for job in jobs.values():
+        job_steps = job.get("steps") if isinstance(job, dict) else None
+        if isinstance(job_steps, list):
+            steps.extend(s for s in job_steps if isinstance(s, dict))
+    return steps
+
+
+def _repo_actions(repo_root: Path | None) -> tuple[dict[str, int], str, str]:
+    """Read the repo's own `.github/workflows/*`: the major each action is
+    pinned at, and the `astral-sh/setup-uv` ref + uv version it pins.
+
+    Reading the checkout beats a hardcoded list for both facts (card
+    t_e14ae0d5), the same way `.nvmrc` and `global.json` beat a literal: the
+    repo is the one running these actions, so a repo ahead of this generator
+    must not be dragged back to an older major on adoption. The generated
+    `pipeline.yml` is read too — it is this generator's own output, so on a
+    re-run it can only agree with the floors below, never lower them.
+    """
+    majors: dict[str, int] = {}
+    uv_ref, uv_version = _UV_ACTION_FALLBACK, _UV_VERSION_FALLBACK
+    if repo_root is None:
+        return majors, uv_ref, uv_version
+    workflows = Path(repo_root) / ".github" / "workflows"
+    if not workflows.is_dir():
+        return majors, uv_ref, uv_version
+    for path in sorted(workflows.iterdir()):
+        if path.suffix not in (".yml", ".yaml"):
+            continue
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        for step in _workflow_steps(doc):
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            match = _USES_RE.match(uses.strip())
+            if not match:
+                continue
+            action, major = match.group(1), int(match.group(2))
+            majors[action] = max(majors.get(action, 0), major)
+            if action == "astral-sh/setup-uv" and uv_ref == _UV_ACTION_FALLBACK:
+                version = (step.get("with") or {}).get("version")
+                if isinstance(version, str) and _UV_VERSION_RE.match(version.strip()):
+                    uv_ref, uv_version = uses.strip(), version.strip()
+    return majors, uv_ref, uv_version
+
+
+def _uses(action: str, majors: dict[str, int]) -> str:
+    """The action ref to emit: `@v<major>`, never older than the repo's own."""
+    return f"{action}@v{max(_ACTION_FLOORS.get(action, 0), majors.get(action, 0))}"
+
+
+def _uv_setup_steps(uv_ref: str, uv_version: str) -> list[str]:
+    """The pinned uv install v1 was missing (card t_e14ae0d5).
+
+    With no uv setup emitted, a consumer has to bootstrap uv itself, and the
+    pilot did it with `curl -LsSf https://astral.sh/uv/install.sh | sh` — a
+    remote script piped into a shell on every PR, in a repo whose
+    supply-chain posture is a cooldown. The ref and version are the repo's own
+    pin where it has one (`_repo_actions`), the documented fallback otherwise.
+    """
+    return [
+        f"      - uses: {uv_ref}",
+        "        with:",
+        f'          version: "{uv_version}"',
+    ]
+
+
+def _checkout(full_history: bool, majors: dict[str, int]) -> list[str]:
     """The checkout step, at full depth only where the diff reader needs it.
 
     `actions/checkout` is depth-1 by default, which leaves no merge base — and
     the generic gates diff `origin/<base>...HEAD`, which needs one (card
     t_6493ed91). The declared gates read the working tree only.
     """
-    steps = ["      - uses: actions/checkout@v4"]
+    steps = [f"      - uses: {_uses('actions/checkout', majors)}"]
     if full_history:
         steps += ["        with:", "          fetch-depth: 0"]
     return steps
+
 
 
 def _node_manifest_dir(repo_root: Path | None) -> Path | None:
@@ -112,7 +215,7 @@ def _node_manifest_dir(repo_root: Path | None) -> Path | None:
     return None
 
 
-def _node_setup_steps(repo_root: Path | None) -> list[str]:
+def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[str]:
     """pnpm + node setup pointed at the repo's manifest, wherever it lives.
 
     Every field is read from the checkout: `package_json_file` (pnpm/action-setup
@@ -123,10 +226,12 @@ def _node_setup_steps(repo_root: Path | None) -> list[str]:
     """
     root = Path(repo_root) if repo_root is not None else None
     manifest_dir = _node_manifest_dir(root)
+    pnpm = _uses("pnpm/action-setup", majors)
+    node_action = _uses("actions/setup-node", majors)
     if manifest_dir is None or root is None:
         return [
-            "      - uses: pnpm/action-setup@v4",
-            "      - uses: actions/setup-node@v4",
+            f"      - uses: {pnpm}",
+            f"      - uses: {node_action}",
             "        with:",
             "          node-version: 22",
             "          cache: pnpm",
@@ -135,7 +240,7 @@ def _node_setup_steps(repo_root: Path | None) -> list[str]:
     if root != manifest_dir:
         rel = manifest_dir.relative_to(root).as_posix() + "/"
 
-    steps = ["      - uses: pnpm/action-setup@v4"]
+    steps = [f"      - uses: {pnpm}"]
     if rel:
         steps += [
             "        with:",
@@ -152,7 +257,7 @@ def _node_setup_steps(repo_root: Path | None) -> list[str]:
         # the root default resolves pnpm-lock.yaml; a subdirectory must say where
         lock = next((lf for lf in NODE_LOCKFILES if (manifest_dir / lf).exists()), None)
         node.append(f"          cache-dependency-path: {rel}{lock or 'pnpm-lock.yaml'}")
-    return steps + ["      - uses: actions/setup-node@v4", "        with:", *node]
+    return steps + [f"      - uses: {node_action}", "        with:", *node]
 
 
 def _setup_steps(
@@ -160,31 +265,33 @@ def _setup_steps(
     repo_root: Path | None = None,
     full_history: bool = False,
 ) -> list[str]:
+    majors, uv_ref, uv_version = _repo_actions(repo_root)
     steps: list[str] = []
     if "python" in stacks:
-        steps += _checkout(full_history)
+        steps += _checkout(full_history, majors)
         steps += [
-            "      - uses: actions/setup-python@v5",
+            f"      - uses: {_uses('actions/setup-python', majors)}",
             "        with:",
             "          python-version: '3.12'",
             "          cache: pip",
         ]
+        steps += _uv_setup_steps(uv_ref, uv_version)
     if "node" in stacks:
-        steps += _checkout(full_history)
-        steps += _node_setup_steps(repo_root)
+        steps += _checkout(full_history, majors)
+        steps += _node_setup_steps(repo_root, majors)
     if "dotnet" in stacks:
-        steps += _checkout(full_history)
+        steps += _checkout(full_history, majors)
         sdk = _dotnet_sdk_version(repo_root)
         if sdk:
             steps += [
-                "      - uses: actions/setup-dotnet@v4",
+                f"      - uses: {_uses('actions/setup-dotnet', majors)}",
                 "        with:",
                 f"          dotnet-version: '{sdk}.x'",
             ]
         # No csproj and no global.json -> no setup-dotnet step at all. A
         # hardcoded '9.0.x' here is what made a net10.0 repo unbuildable.
     if not steps:
-        steps += _checkout(full_history)
+        steps += _checkout(full_history, majors)
     return steps
 
 
