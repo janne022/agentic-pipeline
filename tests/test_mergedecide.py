@@ -366,6 +366,59 @@ class TestBlockingVerdictRule:
         ])
         assert cond.met is False
         assert "author" in cond.evidence
+
+
+class TestApprovalEvidenceNamesTheVerdict:
+    """The met:true evidence must name the verdict word that opened the gate.
+
+    Card t_4c58d303: the live read on PR #41 is `met:true`, but the evidence
+    said `review comment by janne022 (Hermes verdict), janne022 (Hermes
+    verdict) names head 6fa61d666420` — a reader cannot tell that the round-2
+    APPROVE is what cleared it, next to the round-1 follow-up that only
+    replied to the findings. These rows are PR #41's real ones: two verbatim
+    from the corpus, the round-1 follow-up reproduced from its posted body
+    (it cites both heads, so it is not a corpus fixture).
+    """
+
+    def _b(self, monkeypatch, rows, head):
+        _seams(monkeypatch, review=rows, head=head)
+        verdict = decide(REPO, 41, sleep=lambda s: None)
+        return [c for c in verdict.conditions
+                if c.name == "b-review-comment"][0]
+
+    def _rows(self):
+        old = cited_head(VERDICT_FIXTURES["changes_pr41"])
+        new = cited_head(VERDICT_FIXTURES["approve_pr41_r2"])
+        assert old != new
+        return old, new, [
+            {"user": {"login": "janne022"},
+             "body": VERDICT_FIXTURES["changes_pr41"]["body"]},
+            {"user": {"login": "janne022"}, "body": (
+                f"## QA round 1 follow-up — fixed at `{new}`\n\n"
+                f"Reviewed head was `{old}`; this commit extends it.")},
+            {"user": {"login": "janne022"},
+             "body": VERDICT_FIXTURES["approve_pr41_r2"]["body"]},
+        ]
+
+    def test_evidence_names_the_approve_and_the_head(self, monkeypatch):
+        old, new, rows = self._rows()
+        cond = self._b(monkeypatch, rows, new)
+        assert cond.met is True, cond.evidence
+        assert new[:12] in cond.evidence
+        assert "APPROVE" in cond.evidence
+        # The older blocking row cites the pre-fix head only. The widened
+        # marker admits it, and it must not be reported as approving THIS head.
+        assert old[:12] not in cond.evidence
+
+    def test_the_blocking_row_still_wins_when_it_names_the_head(self, monkeypatch):
+        # Widening the marker must not let the old REQUEST CHANGES row open the
+        # gate: aimed at the head it cites, it is still a blocking verdict.
+        old, _new, rows = self._rows()
+        cond = self._b(monkeypatch, rows, old)
+        assert cond.met is False
+        assert "REQUEST CHANGES" in cond.evidence
+
+
 class TestShortShaCitationRule:
     """The gate reads the SHA a reviewer actually writes (t_23fd4143).
 
