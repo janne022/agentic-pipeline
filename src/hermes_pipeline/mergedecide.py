@@ -300,7 +300,7 @@ def _check_review(
         False,
         f"no review comment naming head {head[:12]} on the PR "
         f"(author {author}'s plain comments do not count; a Hermes verdict "
-        f"marked `## QA review` or `reviewer: <agent>` does)",
+        f"carrying a review heading — see mergereview.VERDICT_RE — does)",
     )
 
 

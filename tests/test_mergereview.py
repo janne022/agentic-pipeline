@@ -237,6 +237,36 @@ class TestReviewComments:
         assert [r["verdict"] for r in got] == [False]
         assert [r["author"] for r in got] == [OTHER_A]
 
+    def test_qa_round_verdict_headings_are_admitted(self, pr_view_ok, monkeypatch):
+        """qa-judge writes `## QA round N re-review` / `follow-up` (t_4ec91239).
+
+        PR #41's real verdicts are headed `## QA round 2 re-review — APPROVE
+        at ...` and `## QA round 1 follow-up — fixed at ...`. The old marker
+        admitted only a literal `## QA review`, so both rows were dropped
+        before any SHA was read and the approved head read as stale.
+        """
+        self._rows = [
+            comment_row(AUTHOR, f"## QA round 2 re-review — APPROVE at {PROJECT_HEAD}"),
+            comment_row(AUTHOR, f"## QA round 1 follow-up — fixed at {PROJECT_HEAD}"),
+        ]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True, True]
+
+    def test_an_unmarked_heading_is_not_a_verdict_marker(
+        self, pr_view_ok, monkeypatch
+    ):
+        """Widening the vocabulary must not admit every `##` heading.
+
+        A plain author comment — the planner's `**Planner note ...**`, or a
+        `## QA notes` heading with no verdict word — is still excluded.
+        """
+        self._rows = [
+            comment_row(AUTHOR, f"## Planner note — head {PROJECT_HEAD}"),
+            comment_row(AUTHOR, f"## QA notes: nothing to do here — {PROJECT_HEAD}"),
+        ]
+        got = review_comments(REPO, 15)
+        assert got == []
+
     def test_short_sha_citation_is_extracted(self, pr_view_ok, monkeypatch):
         """The conventional short SHA is a citation (t_23fd4143).
 
@@ -401,6 +431,15 @@ class TestReviewCommentsSign:
         self._rows = [comment_row(
             OTHER_A, f"## QA review — REQUEST CHANGES\nhead {PROJECT_HEAD}")]
         got = review_comments(REPO, 15)
+        assert [r["sign"] for r in got] == ["negative"]
+
+    def test_widened_heading_still_reads_the_sign(self, pr_view_ok):
+        # Admitting the new heading family must not blind the sign read: a
+        # round-N heading carrying REQUEST CHANGES is still blocking.
+        self._rows = [comment_row(
+            AUTHOR, f"## QA round 2 re-review — REQUEST CHANGES\\nhead {PROJECT_HEAD}")]
+        got = review_comments(REPO, 15)
+        assert [r["verdict"] for r in got] == [True]
         assert [r["sign"] for r in got] == ["negative"]
 
     def test_neutral_non_author_row_has_no_sign(self, pr_view_ok):
