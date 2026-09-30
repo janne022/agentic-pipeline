@@ -250,6 +250,23 @@ def _check_contexts(
     )
 
 
+def _citing_label(row: dict) -> str:
+    """`janne022 (Hermes verdict, APPROVE)` — which verdict cleared the head.
+
+    t_4c58d303: naming only the author made the live proof on PR #41 read
+    `review comment by janne022 (Hermes verdict), janne022 (Hermes verdict)
+    names head 6fa61d666420`. That is the round-2 APPROVE and the round-1
+    follow-up that only replied to the findings, printed identically — so the
+    line that opens the gate does not name the verdict that opened it. Print
+    the sign word (`sign_match`: `APPROVE` / `LGTM` / `0 blocking`) that the
+    sign read used. An unsigned row keeps the bare marker tag.
+    """
+    tags = ["Hermes verdict"] if row.get("verdict") else []
+    if row.get("sign_match"):
+        tags.append(row["sign_match"])
+    return row["author"] + (f" ({', '.join(tags)})" if tags else "")
+
+
 def _check_review(
     repo: str, number: int, head: str, *, sleep: Callable[[float], None]
 ) -> Condition:
@@ -278,10 +295,7 @@ def _check_review(
             f"{why!r} is a negative review, which does not open the gate",
         )
     if citing:
-        who = ", ".join(
-            r["author"] + (" (Hermes verdict)" if r.get("verdict") else "")
-            for r in citing
-        )
+        who = ", ".join(_citing_label(r) for r in citing)
         return Condition(
             "b-review-comment",
             True,
