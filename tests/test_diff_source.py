@@ -1086,17 +1086,24 @@ class TestReporting:
 class TestDiffSource:
     """AC7: --diff-source names the diff for CI and the value is recorded."""
 
-    def test_diff_source_range_is_used_and_recorded(self, feature_repo, capsys):
+    @pytest.mark.parametrize("spec", ["main...HEAD", "main..HEAD"])
+    def test_diff_source_range_is_used_and_recorded(self, feature_repo, capsys, spec):
+        """Both spec shapes must name their real base.
+
+        A two-dot spec (`A..HEAD`) contains no `...`, so a split on `...`
+        alone leaves `base` as the whole `A..HEAD` string — a base that was
+        never scanned (card t_0ca82b32).
+        """
         code = main([
             "check", "--repo", str(feature_repo),
-            "--diff-source", "main...HEAD",
+            "--diff-source", spec,
         ])
         out = capsys.readouterr().out
         assert code == 1
-        assert "git diff --unified=0 main...HEAD" in out
+        assert f"git diff --unified=0 {spec}" in out
         receipt = _receipt(feature_repo)
         assert receipt["source"] == "git"
-        assert receipt["declared"] == "main...HEAD"
+        assert receipt["declared"] == spec
         assert receipt["base"] == "main"
 
     def test_diff_source_file_is_read_and_recorded(self, feature_repo, capsys):
