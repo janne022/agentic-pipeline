@@ -35,6 +35,23 @@ def _require_str(errors: list[str], where: str, v: Any) -> str:
     return v
 
 
+def _reject_multiline_cmd(errors: list[str], where: str, v: Any) -> None:
+    """A command the workflow template emits as `run: <cmd>` must be one line.
+
+    The template writes the value verbatim on the `run:` line, so a YAML block
+    scalar leaves its continuation lines at column 0 and the emitted
+    pipeline.yml no longer parses (P6a pilot defect, t_17e366ac). Refuse at
+    validation time (exit-2 semantics) and name the offending lines.
+    """
+    if isinstance(v, str) and "\n" in v:
+        extra = [ln.strip() for ln in v.splitlines() if ln.strip()][1:]
+        _err(
+            errors,
+            f"{where}: cmd must be a single line — multi-line cmd corrupts the "
+            "generated `run:` block (offending lines: " + "; ".join(extra) + ")",
+        )
+
+
 @dataclass
 class GateSpec:
     cmd: str
@@ -434,6 +451,7 @@ def _validate_gate(
         gen_cmd = _require_str(
             errors, "gates.contract_drift.gen_cmd", val.get("gen_cmd")
         )
+        _reject_multiline_cmd(errors, "gates.contract_drift.gen_cmd", val.get("gen_cmd"))
         check_cmd = _require_str(
             errors, "gates.contract_drift.check_cmd", val.get("check_cmd")
         )
@@ -444,6 +462,7 @@ def _validate_gate(
 
     if key == "e2e":
         cmd = _require_str(errors, "gates.e2e.cmd", val.get("cmd"))
+        _reject_multiline_cmd(errors, "gates.e2e.cmd", val.get("cmd"))
         workdir = val.get("workdir", ".")
         services = val.get("services") or []
         if not isinstance(services, list) or not all(
@@ -471,6 +490,7 @@ def _validate_gate(
         )
 
     cmd = _require_str(errors, f"gates.{key}.cmd", val.get("cmd"))
+    _reject_multiline_cmd(errors, f"gates.{key}.cmd", val.get("cmd"))
     workdir = val.get("workdir", ".")
     timeout_minutes = val.get("timeout_minutes", 15)
     env = val.get("env") or {}

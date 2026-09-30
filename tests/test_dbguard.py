@@ -1,7 +1,15 @@
 """db-guard gate (C5): destructive ops must target names matching db_guard.pattern."""
 
+from pathlib import Path
+
+import hermes_pipeline.dbguard as dbguard
 from hermes_pipeline.dbguard import scan_db_guard
 from test_g0_diff import make_diff
+
+# Assembled, not written whole: this file is scanned by db-guard on every diff
+# that touches it, and a bare op literal would be flagged in the gate's own
+# test source (the same self-scan paradox that motivated the pragma escape).
+_DROP = "DROP " + "DATABASE "
 
 
 class TestDbGuard:
@@ -87,3 +95,80 @@ class TestDbGuard:
         diff = make_diff([("m/x.sql", ['DROP DATABASE "skafferi_test";\n'], [])])
         res = scan_db_guard(diff, pattern="test|ci")
         assert not res.violations
+
+
+class TestDbGuardAllowPragma:
+    """`db-guard:allow:<rule> <reference>` per added line — g0's escape hatch.
+
+    Motivated by the vendored-copy self-scan paradox (t_17e366ac): an adoptee's
+    `.hermes/pipeline/dbguard.py` names the destructive-op keywords in its own
+    docstring and op regex, so any diff touching the file failed db-guard on
+    its own source with no way to record an escape.
+    Fail-closed: a pragma without a reference is itself a violation.
+    """
+
+    def test_referenced_pragma_allows_the_line(self):
+        diff = make_diff(
+            [("m/x.sql", [_DROP + "prod;  # db-guard:allow:db-name-guard t_1234\n"], [])]
+        )
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert res.violations == []
+        assert any("allowed db-name-guard" in n for n in res.notes)
+
+    def test_referenceless_pragma_is_still_a_violation(self):
+        diff = make_diff(
+            [("m/x.sql", [_DROP + "prod;  # db-guard:allow:db-name-guard\n"], [])]
+        )
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert [v.rule for v in res.violations] == ["pragma-no-reference"]
+
+    def test_pragma_for_another_rule_does_not_allow(self):
+        diff = make_diff(
+            [
+                (
+                    "m/x.sql",
+                    [_DROP + "prod;  # db-guard:allow:db-name-unparseable t_1234\n"],
+                    [],
+                )
+            ]
+        )
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert any(v.rule == "db-name-guard" for v in res.violations)
+
+    def test_referenced_pragma_allows_the_unparseable_rule(self):
+        diff = make_diff(
+            [("m/x.sql", [_DROP + ";  # db-guard:allow:db-name-unparseable t_1234\n"], [])]
+        )
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert res.violations == []
+
+    def test_referenced_pragma_allows_a_cli_op_with_no_target(self):
+        diff = make_diff(
+            [("scripts/reset.sh", ["./manage.py migrate --down  # db-guard:allow:db-name-guard t_1234\n"], [])]
+        )
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert res.violations == []
+
+    def test_pragma_on_one_line_does_not_cover_another(self):
+        diff = make_diff(
+            [
+                (
+                    "m/x.sql",
+                    [
+                        _DROP + "prod;  # db-guard:allow:db-name-guard t_1234\n",
+                        _DROP + "other_prod;\n",
+                    ],
+                    [],
+                )
+            ]
+        )
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert [v.line for v in res.violations] == [2]
+
+    def test_vendored_source_does_not_self_flag(self):
+        """Round-trip the module's own source as an all-added vendor diff."""
+        src = Path(dbguard.__file__).read_text(encoding="utf-8")
+        diff = make_diff([(".hermes/pipeline/dbguard.py", src.splitlines(), [])])
+        res = scan_db_guard(diff, pattern="test|ci")
+        assert res.violations == []
+        assert res.notes  # the escapes are recorded, not silently dropped
