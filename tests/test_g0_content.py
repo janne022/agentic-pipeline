@@ -135,3 +135,33 @@ class TestEmptyBody:
         diff = make_diff([("types.d.ts", ["declare function later(): void;\n"], [])])
         res = g0_scan(diff, stacks=["node"])
         assert not any(r.rule == "empty-body" for r in res.violations)
+
+
+def test_a_fresh_vendor_does_not_self_flag(tmp_path):
+    """The generator's output must pass the toolkit's own g0 scan.
+
+    Measured (card t_dd885124): staging a fresh `vendor_pipeline()` tree as an
+    all-added diff flagged three lines of the vendored `g0.py` — its own
+    ``TODO_RE`` literal, the token literal `_empty_python_body` compares
+    against, and the comment naming the token rule. So every repository that
+    adopted the toolkit began by failing g0-laziness on the toolkit's own
+    source, and its first `hpipe init` commit could not go green. The escapes
+    belong in the vendored source (see dbguard.py for the same paradox), not in
+    a hand-edited copy that the next re-vendor erases.
+    """
+    from hermes_pipeline.init import VENDORED_MODULES, vendor_pipeline
+
+    vendor_pipeline(tmp_path)
+    vendored = tmp_path / ".hermes" / "pipeline"
+    diff = make_diff(
+        [
+            (
+                f".hermes/pipeline/{name}",
+                (vendored / name).read_text(encoding="utf-8").splitlines(),
+                [],
+            )
+            for name in VENDORED_MODULES
+        ]
+    )
+    res = g0_scan(diff, stacks=["python"])
+    assert [v.format() for v in res.violations] == []
