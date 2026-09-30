@@ -9,14 +9,21 @@ Per-stack setup steps; timeout-minutes from the GateSpec.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
+
+from .supplychain import LOCKFILES as NODE_LOCKFILES
 
 # The stacks this generator emits CI setup steps for. The README's `## Stacks`
 # section lists exactly these, and tests/test_dotnet_support.py fails on drift
 # between the two (card t_c5a1ec08).
 SETUP_STACKS = ("python", "node", "dotnet")
+
+# Directories never walked for a repo's own JS manifest: an installed or
+# vendored copy of a dependency is not the repo's project (card t_6493ed91).
+_PRUNED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 
 _TFM_RE = re.compile(r"<TargetFramework[s]?>\s*([^<]+?)\s*</TargetFramework[s]?>")
 _NET_TFM_RE = re.compile(r"^net(\d+)\.(\d+)")
@@ -76,27 +83,97 @@ def _dotnet_sdk_version(repo_root: Path | None) -> str | None:
     return _dotnet_declared_tfm(repo_root)
 
 
-def _setup_steps(stacks: list[str], repo_root: Path | None = None) -> list[str]:
-    steps: list[str] = []
-    if "python" in stacks:
-        steps += [
-            "      - uses: actions/checkout@v4",
-            "      - uses: actions/setup-python@v5",
-            "        with:",
-            "          python-version: '3.12'",
-            "          cache: pip",
-        ]
-    if "node" in stacks:
-        steps += [
-            "      - uses: actions/checkout@v4",
+def _checkout(full_history: bool) -> list[str]:
+    """The checkout step, at full depth only where the diff reader needs it.
+
+    `actions/checkout` is depth-1 by default, which leaves no merge base — and
+    the generic gates diff `origin/<base>...HEAD`, which needs one (card
+    t_6493ed91). The declared gates read the working tree only.
+    """
+    steps = ["      - uses: actions/checkout@v4"]
+    if full_history:
+        steps += ["        with:", "          fetch-depth: 0"]
+    return steps
+
+
+def _node_manifest_dir(repo_root: Path | None) -> Path | None:
+    """The directory holding the repo's own JS manifest, or None.
+
+    The manifest is not always at the root: skafferi's pnpm workspace lives in
+    `web/` and the root has no `package.json` at all (card t_6493ed91). The
+    shallowest match wins, and installed/vendored copies are pruned.
+    """
+    if repo_root is None:
+        return None
+    for dirpath, dirnames, filenames in os.walk(Path(repo_root)):
+        dirnames[:] = sorted(d for d in dirnames if d not in _PRUNED_DIRS)
+        if "package.json" in filenames:
+            return Path(dirpath)
+    return None
+
+
+def _node_setup_steps(repo_root: Path | None) -> list[str]:
+    """pnpm + node setup pointed at the repo's manifest, wherever it lives.
+
+    Every field is read from the checkout: `package_json_file` (pnpm/action-setup
+    reads a ROOT package.json by default, so a `web/` workspace dies in the
+    action), `.nvmrc` for the version the repo pins, and the lockfile the cache
+    step must hash. A repo that declares no JS manifest anywhere keeps the v1
+    shape: the generator does not invent a path.
+    """
+    root = Path(repo_root) if repo_root is not None else None
+    manifest_dir = _node_manifest_dir(root)
+    if manifest_dir is None or root is None:
+        return [
             "      - uses: pnpm/action-setup@v4",
             "      - uses: actions/setup-node@v4",
             "        with:",
             "          node-version: 22",
             "          cache: pnpm",
         ]
+    rel = ""
+    if root != manifest_dir:
+        rel = manifest_dir.relative_to(root).as_posix() + "/"
+
+    steps = ["      - uses: pnpm/action-setup@v4"]
+    if rel:
+        steps += [
+            "        with:",
+            f"          package_json_file: {rel}package.json",
+        ]
+    nvmrc = manifest_dir / ".nvmrc"
+    node = [
+        f"          node-version-file: {rel}.nvmrc"
+        if nvmrc.exists()
+        else "          node-version: 22",
+        "          cache: pnpm",
+    ]
+    if rel:
+        # the root default resolves pnpm-lock.yaml; a subdirectory must say where
+        lock = next((lf for lf in NODE_LOCKFILES if (manifest_dir / lf).exists()), None)
+        node.append(f"          cache-dependency-path: {rel}{lock or 'pnpm-lock.yaml'}")
+    return steps + ["      - uses: actions/setup-node@v4", "        with:", *node]
+
+
+def _setup_steps(
+    stacks: list[str],
+    repo_root: Path | None = None,
+    full_history: bool = False,
+) -> list[str]:
+    steps: list[str] = []
+    if "python" in stacks:
+        steps += _checkout(full_history)
+        steps += [
+            "      - uses: actions/setup-python@v5",
+            "        with:",
+            "          python-version: '3.12'",
+            "          cache: pip",
+        ]
+    if "node" in stacks:
+        steps += _checkout(full_history)
+        steps += _node_setup_steps(repo_root)
     if "dotnet" in stacks:
-        steps.append("      - uses: actions/checkout@v4")
+        steps += _checkout(full_history)
         sdk = _dotnet_sdk_version(repo_root)
         if sdk:
             steps += [
@@ -107,7 +184,7 @@ def _setup_steps(stacks: list[str], repo_root: Path | None = None) -> list[str]:
         # No csproj and no global.json -> no setup-dotnet step at all. A
         # hardcoded '9.0.x' here is what made a net10.0 repo unbuildable.
     if not steps:
-        steps.append("      - uses: actions/checkout@v4")
+        steps += _checkout(full_history)
     return steps
 
 
@@ -185,15 +262,16 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             lines.append("    if: github.event_name == 'pull_request'")
             lines.append("    # push variant omits this job: github.event_name == 'push' skips it")
         lines.append("    steps:")
-        lines.extend(_setup_steps(stacks, repo_root))
-        if yaml_pin:
-            lines.append("      - name: Install pyyaml (pinned)")
-            lines.append("        run: python -m pip install " + yaml_pin)
         # doc-claims is declared (it needs the manifest's file set) but
         # toolkit-implemented like a generic gate, so it runs through the
         # vendored runner — the branch that emits `run: {gate['cmd']}` has no
         # command to emit for it.
-        if gate["kind"] == "generic" or name == "doc-claims":
+        needs_history = gate["kind"] == "generic" or name == "doc-claims"
+        lines.extend(_setup_steps(stacks, repo_root, full_history=needs_history))
+        if yaml_pin:
+            lines.append("      - name: Install pyyaml (pinned)")
+            lines.append("        run: python -m pip install " + yaml_pin)
+        if needs_history:
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
             lines.extend(_diff_source_step(default_branch))

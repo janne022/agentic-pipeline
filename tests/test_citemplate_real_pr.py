@@ -1,0 +1,212 @@
+"""t_6493ed91 — the generated workflow must actually run on a real PR.
+
+Four defects surfaced by the P6a pilot (janne022/skafferi PR #24), the first
+repo where a generated `pipeline.yml` was asked to run on a real pull request.
+Every fixture here mirrors the shape that reproduced its defect: a checkout with
+no manifest at the root and the JS app under `web/`.
+
+The git test near the bottom is the card's reproduction turned into a test.
+"""
+
+import subprocess
+from pathlib import Path
+
+import yaml
+
+from hermes_pipeline.citemplate import generate_workflow
+from hermes_pipeline.g0 import g0_scan
+from hermes_pipeline.manifest import load_validate
+from test_g0_diff import make_diff
+
+GENERIC_JOBS = (
+    "g0-laziness",
+    "secrets",
+    "db-guard",
+    "pr-checklist",
+    "supply-chain",
+    "decision-citation",
+)
+
+
+def _manifest(root: Path, text: str):
+    path = root / ".hermes" / "pipeline.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return load_validate(path)
+
+
+def _skafferi_shaped(root: Path):
+    """pnpm workspace under `web/`, no root manifest, both stacks declared."""
+    (root / "web").mkdir(parents=True, exist_ok=True)
+    (root / "web" / "package.json").write_text('{"name": "web"}\n')
+    (root / "web" / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    (root / "web" / ".nvmrc").write_text("24.21.0\n")
+    return _manifest(
+        root,
+        "version: 1\n"
+        "stacks: [python, node]\n"
+        'gates:\n  unit: { cmd: "pytest -q" }\n',
+    )
+
+
+def _step(steps, needle):
+    return next(s for s in steps if needle in str(s.get("uses", "")))
+
+
+class TestGenericGateCheckoutHasFullHistory:
+    """Defect 1: the job that reads the diff must be able to read it."""
+
+    def test_every_generic_job_fetches_the_full_history(self, tmp_path):
+        manifest = _skafferi_shaped(tmp_path)
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        for job in GENERIC_JOBS:
+            checkout = _step(wf["jobs"][job]["steps"], "actions/checkout")
+            assert checkout.get("with", {}).get("fetch-depth") == 0, job
+
+    def test_declared_gate_checkout_is_left_unchanged(self, tmp_path):
+        """Only the jobs that run the vendored diff reader need the history."""
+        manifest = _skafferi_shaped(tmp_path)
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        assert wf["jobs"]["unit"]["steps"][0] == {"uses": "actions/checkout@v4"}
+
+    def test_depth_one_clone_cannot_answer_the_generated_diff_command(self, tmp_path):
+        """The card's reproduction, as a test.
+
+        The emitted PR path is a three-dot spec, which needs the merge base;
+        `actions/checkout` at its default depth leaves none, so the command the
+        workflow runs fails. `fetch-depth: 0` is what the assertion above buys.
+        """
+        origin = tmp_path / "origin"
+        origin.mkdir()
+
+        def run(*args, cwd=origin):
+            subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True)
+
+        run("git", "init", "-q", "-b", "main")
+        run("git", "config", "user.email", "t@example.com")
+        run("git", "config", "user.name", "t")
+        (origin / "a.txt").write_text("one\n")
+        run("git", "add", "-A")
+        run("git", "commit", "-qm", "one")
+        run("git", "checkout", "-q", "-b", "feature")
+        (origin / "b.txt").write_text("three\n")
+        run("git", "add", "-A")
+        run("git", "commit", "-qm", "three")
+        run("git", "checkout", "-q", "main")
+
+        emitted = generate_workflow(
+            _manifest(tmp_path, "version: 1\n"), repo_root=tmp_path
+        )
+        assert (
+            "refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD"
+            in emitted
+        )
+        spec = "refs/remotes/origin/main...HEAD"
+
+        shallow = tmp_path / "shallow"
+        run(
+            "git", "clone", "--quiet", "--depth=1", "--single-branch",
+            "-b", "feature", f"file://{origin}", str(shallow),
+        )
+        run("git", "remote", "set-branches", "origin", "*", cwd=shallow)
+        run("git", "fetch", "--no-tags", "--quiet", "origin", cwd=shallow)
+        failed = subprocess.run(
+            ["git", "diff", "--unified=0", spec],
+            cwd=shallow, capture_output=True, text=True,
+        )
+        assert failed.returncode != 0, failed.stdout
+        assert "no merge base" in failed.stderr
+
+        # ... which is exactly what `fetch-depth: 0` prevents: the full clone
+        # answers the same command, and names the change the PR made.
+        run("git", "fetch", "--unshallow", "--quiet", "origin", cwd=shallow)
+        ok = subprocess.run(
+            ["git", "diff", "--unified=0", spec],
+            cwd=shallow, capture_output=True, text=True,
+        )
+        assert ok.returncode == 0, ok.stderr
+        assert "b.txt" in ok.stdout
+
+
+class TestNodeSetupFollowsTheManifest:
+    """Defect 2: the node setup must point at the repo's manifest, not the root."""
+
+    def test_web_manifest_emits_path_qualified_node_setup(self, tmp_path):
+        manifest = _skafferi_shaped(tmp_path)
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        steps = wf["jobs"]["g0-laziness"]["steps"]
+
+        assert _step(steps, "pnpm/action-setup")["with"]["package_json_file"] == (
+            "web/package.json"
+        )
+        node = _step(steps, "actions/setup-node")["with"]
+        assert node["node-version-file"] == "web/.nvmrc"
+        assert node["cache"] == "pnpm"
+        assert node["cache-dependency-path"] == "web/pnpm-lock.yaml"
+        assert "node-version" not in node  # no more hardcoded 22
+
+    def test_root_manifest_keeps_the_current_shape(self, tmp_path):
+        (tmp_path / "package.json").write_text('{"name": "app"}\n')
+        (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        manifest = _manifest(tmp_path, "version: 1\nstacks: [node]\n")
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        steps = wf["jobs"]["g0-laziness"]["steps"]
+
+        assert _step(steps, "pnpm/action-setup") == {"uses": "pnpm/action-setup@v4"}
+        assert _step(steps, "actions/setup-node") == {
+            "uses": "actions/setup-node@v4",
+            "with": {"node-version": 22, "cache": "pnpm"},
+        }
+
+    def test_root_nvmrc_is_honoured_too(self, tmp_path):
+        (tmp_path / "package.json").write_text('{"name": "app"}\n')
+        (tmp_path / ".nvmrc").write_text("24.21.0\n")
+        manifest = _manifest(tmp_path, "version: 1\nstacks: [node]\n")
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        node = _step(wf["jobs"]["g0-laziness"]["steps"], "actions/setup-node")
+        assert node["with"]["node-version-file"] == ".nvmrc"
+
+    def test_an_installed_copy_is_not_the_repo_manifest(self, tmp_path):
+        """`node_modules/**/package.json` is a dependency, not the repo's project."""
+        (tmp_path / "node_modules" / "dep").mkdir(parents=True)
+        (tmp_path / "node_modules" / "dep" / "package.json").write_text(
+            '{"name": "dep"}\n'
+        )
+        manifest = _manifest(tmp_path, "version: 1\nstacks: [node]\n")
+        text = generate_workflow(manifest, repo_root=tmp_path)
+        assert "package_json_file" not in text
+        assert "node-version: 22" in text
+
+
+class TestDeclaringNodeKeepsTheJobsRunnable:
+    """Defect 3: `stacks` may pick the g0 rules; it must not break the jobs."""
+
+    NINE_CONTROLS = (
+        ["export function RecipeEditor() {", "  return <form>"]
+        + [f'    <input name="f{i}" />' for i in range(9)]
+        + ["  </form>;", "}"]
+    )
+
+    def test_node_rules_and_runnable_jobs_coexist(self, tmp_path):
+        manifest = _skafferi_shaped(tmp_path)  # stacks: [python, node]
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        for job in GENERIC_JOBS:
+            pnpm = _step(wf["jobs"][job]["steps"], "pnpm/action-setup")
+            assert pnpm["with"]["package_json_file"] == "web/package.json", job
+
+        diff = make_diff([("web/src/RecipeForm.tsx", self.NINE_CONTROLS, [])])
+        res = g0_scan(diff, stacks=manifest.stacks)
+        assert [v.rule for v in res.warnings] == ["ui-field-count"]
+
+    def test_the_ui_rules_are_not_gated_by_stacks(self):
+        """Re-measured, not quoted: the card records that the g0 UI rules only
+        fire when `node` is declared. They in fact run for every changed JS/TS
+        file, whatever `stacks` says — so the only half of the coupling that
+        ever broke the generated jobs was the CI setup. Pinned so a future
+        change that DOES gate them is a deliberate one, not a silent flip.
+        """
+        diff = make_diff([("web/src/RecipeForm.tsx", self.NINE_CONTROLS, [])])
+        assert [v.rule for v in g0_scan(diff, stacks=[]).warnings] == ["ui-field-count"]
+        assert [v.rule for v in g0_scan(diff, stacks=["python"]).warnings] == [
+            "ui-field-count"
+        ]
