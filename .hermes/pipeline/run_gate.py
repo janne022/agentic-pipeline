@@ -43,55 +43,52 @@ def _declared_source():
 def _read_diff():
     """Return (diff_text, receipt). Raises SystemExit(2) when the diff cannot
     be obtained — never returns a scannable empty string for a failed command.
+
+    Both ways of naming a diff (a declared HPIPE_DIFF_SOURCE/GITHUB_BASE_REF,
+    and a resolved base) fall through ONE classification of the diff bytes.
+    Two branches each classifying their own copy of the result is how the
+    declared branch came to record a SCANNED pass for a diff that named no
+    files (card t_f4729c55): the base was right, the state was assumed.
     """
     spec = _declared_source()
     if spec:
-        proc = subprocess.run(
-            ["git", "diff", "--unified=0", spec],
-            cwd=ROOT, capture_output=True, text=True, check=False,
-        )
-        if proc.returncode != 0:
-            print(f"vendored runner: `git diff --unified=0 {spec}` exited "
-                  f"{proc.returncode}: {(proc.stderr or '').strip()}",
-                  file=sys.stderr)
-            print("no gate ran: the diff could not be obtained.", file=sys.stderr)
+        base = spec.split("...", 1)[0]
+        resolved_via = "--diff-source"
+        declared = spec
+    else:
+        base, resolved_via = _resolve_base()
+        if base is None:
+            print(f"vendored runner: could not resolve a base for the diff: "
+                  f"{resolved_via}. Name it with HPIPE_DIFF_SOURCE=<ref-range> "
+                  "— there is no HEAD~1 fallback.", file=sys.stderr)
             raise SystemExit(2)
-        receipt = {
-            "state": "SCANNED", "source": "git", "declared": spec,
-            "base": spec.split("...", 1)[0], "resolved_via": "--diff-source",
-            "command": f"git diff --unified=0 {spec}", "returncode": 0,
-        }
-        return proc.stdout, receipt
+        spec = f"{base}...HEAD"
+        declared = None
 
-    base, via = _resolve_base()
-    if base is None:
-        print(f"vendored runner: could not resolve a base for the diff: {via}. "
-              "Name it with HPIPE_DIFF_SOURCE=<ref-range> — there is no HEAD~1 "
-              "fallback.", file=sys.stderr)
-        raise SystemExit(2)
-    spec = f"{base}...HEAD"
+    command = f"git diff --unified=0 {spec}"
     proc = subprocess.run(
         ["git", "diff", "--unified=0", spec],
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
-        print(f"vendored runner: `git diff --unified=0 {spec}` exited "
-              f"{proc.returncode}: {(proc.stderr or '').strip()}",
-              file=sys.stderr)
+        print(f"vendored runner: `{command}` exited {proc.returncode}: "
+              f"{(proc.stderr or '').strip()}", file=sys.stderr)
         print("no gate ran: the diff could not be obtained.", file=sys.stderr)
         raise SystemExit(2)
+
     receipt = {
         "state": "SCANNED", "source": "git", "base": base,
-        "resolved_via": via,
-        "command": f"git diff --unified=0 {spec}", "returncode": 0,
+        "resolved_via": resolved_via, "command": command, "returncode": 0,
     }
+    if declared is not None:
+        receipt["declared"] = declared
     if not proc.stdout.strip():
         receipt["state"] = "EMPTY"
         receipt["state_reason"] = f"no changes against {base}"
         print(f"EMPTY (no changes against {base})", file=sys.stderr)
     else:
         print(f"base: {base}", file=sys.stderr)
-        print(f"command: git diff --unified=0 {spec}", file=sys.stderr)
+        print(f"command: {command}", file=sys.stderr)
     return proc.stdout, receipt
 
 
