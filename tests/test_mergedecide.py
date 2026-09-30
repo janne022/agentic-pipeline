@@ -367,6 +367,26 @@ class TestBlockingVerdictRule:
         assert cond.met is False
         assert "author" in cond.evidence
 
+    def test_markerless_round_negative_is_not_hidden_by_a_marked_approve(
+        self, monkeypatch
+    ):
+        # t_7fb1dd55: the fail-open mirror. A `## QA round 2 re-review —
+        # REQUEST CHANGES` naming the head matched no marker, so the author
+        # filter dropped it BEFORE any SHA was collected — while the marked
+        # APPROVE naming the same head was admitted. The gate read met:true
+        # and the blocking verdict was invisible. Both rows are the author's;
+        # the negative wins whatever heading it wears.
+        cond = self._b_condition(monkeypatch, [
+            {"user": {"login": "janne022"},
+             "body": f"## QA review — PR #41, head {HEAD}\n\n"
+                     f"**Verdict: APPROVE — 0 blocking.**"},
+            {"user": {"login": "janne022"},
+             "body": f"## QA round 2 re-review — REQUEST CHANGES\nhead {HEAD}"},
+        ])
+        assert cond.met is False, cond.evidence
+        assert "REQUEST CHANGES" in cond.evidence
+        assert HEAD[:12] in cond.evidence
+
 
 class TestApprovalEvidenceNamesTheVerdict:
     """The met:true evidence must name the verdict word that opened the gate.
