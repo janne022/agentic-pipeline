@@ -90,7 +90,9 @@ class TestDotnetSetupStep:
         assert "dotnet-version: '10.0.x'" in out.read_text(encoding="utf-8")
 
     def test_empty_setup_steps_fall_back_to_checkout(self):
-        assert _setup_steps(["go"]) == ["      - uses: actions/checkout@v4"]
+        # `_setup_steps` with no `repo_root` reads no workflow, so this is the
+        # t_e14ae0d5 floor; an unknown stack still gets a real checkout.
+        assert _setup_steps(["go"]) == ["      - uses: actions/checkout@v7"]
 
 
 class TestDotnetMarkers:
@@ -200,7 +202,7 @@ class TestReadmeStacksAgree:
         (tmp_path / "global.json").write_text('{"sdk": {"version": "10.0.302"}}\n')
         for stack in SETUP_STACKS:
             steps = _setup_steps([stack], repo_root=tmp_path)
-            assert steps != ["      - uses: actions/checkout@v4"], stack
+            assert steps != ["      - uses: actions/checkout@v7"], stack
 
 
 class TestGeneratedWorkflowStillParses:
