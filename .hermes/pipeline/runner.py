@@ -201,7 +201,8 @@ def _run_gate(
                 repo_root, pnpm_minimum_release_age=manifest.pnpm_minimum_release_age
             )
             violations = [v.format() for v in res.violations]
-            warnings = []
+            # An uncovered ecosystem (NuGet/uv) is advisory: WARN, exit 0.
+            warnings = list(res.warnings)
             notes = res.notes
             if res.skipped:
                 entry = _gate_entry(
