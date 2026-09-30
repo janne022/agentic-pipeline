@@ -102,7 +102,7 @@ def classify_mode(files: list[DiffFile], stacks: list[str]) -> tuple[str, str | 
 
 # --- content rules -----------------------------------------------------------
 
-TODO_RE = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b")
+TODO_RE = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b")  # g0:allow:TODO hpipe-vendor: token regex literal, not a TODO
 NOT_IMPLEMENTED = {
     "python": re.compile(r"\bNotImplementedError\b"),
     "dotnet": re.compile(r"\bNotImplementedException\b"),
@@ -677,7 +677,7 @@ def _empty_python_body(added: list[tuple[int, str]], idx: int) -> bool:
             continue
         if len(text) - len(text.lstrip()) <= def_indent:
             break
-        return text.strip() in ("pass", "...", "raise NotImplementedError")
+        return text.strip() in ("pass", "...", "raise NotImplementedError")  # g0:allow:not-implemented hpipe-vendor: token literal, not a stub
     return False
 
 
@@ -733,7 +733,7 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                 elif re.match(r"class\s+\w+", text):
                     in_protocol = False
 
-            # TODO tokens (all languages, comments or strings alike)
+            # TODO tokens (all languages, comments or strings alike)  # g0:allow:TODO hpipe-vendor: comment names the rule, not a TODO
             m = TODO_RE.search(text)
             if m:
                 _maybe_allow(
