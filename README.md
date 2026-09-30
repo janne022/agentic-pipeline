@@ -243,6 +243,27 @@ ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contra
 Exit codes everywhere: `0` pass, `1` violation, `2` config error.
 Violation lines: `GATE:<rule>:<path>:<line>: <evidence>`.
 
+## Stacks
+
+Stacks with generated CI setup steps: `python`, `node`, `dotnet`.
+
+`hpipe ci-template` emits the setup action each one needs, so a generated
+workflow can actually restore and build the repo it was generated for. For
+`dotnet` the SDK version is READ from the checkout — `global.json`'s
+`sdk.version` first, otherwise the highest `<TargetFramework>` declared in any
+`*.csproj` or `Directory.Build.props`. When neither exists the generator emits
+no `setup-dotnet` step at all: a version it invents is a red CI that looks like
+the repo's own fault.
+
+`hpipe init` proposes `dotnet build` / `dotnet test` from a root `*.sln` or
+`*.slnx` (or the shallowest `*.csproj` when there is no solution), and only
+proposes the test command when a test project is present. The manifest accepts
+other `stacks` values (`go`, `rust`, `java-kotlin`) but emits no setup step for
+them.
+
+`tests/test_dotnet_support.py::TestReadmeStacksAgree` fails if this list and
+the generator's disagree.
+
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
@@ -250,7 +271,15 @@ Violation lines: `GATE:<rule>:<path>:<line>: <evidence>`.
 -> `contract-drift` -> `e2e`.
 
 Generic gates ship with the pipeline and run with zero manifest. Declared
-gates exist only when the manifest lists them.
+gates exist only when the manifest lists them. Each job installs only its own
+stack's toolchain, per the Stacks section above.
+
+`supply-chain` enforces the release cooldown for the JS ecosystems (pnpm, npm,
+yarn, bun). A repo whose only lockfile is NuGet (`packages.lock.json`) or uv
+(`uv.lock`) gets no cooldown coverage, so the gate reports a WARNING naming the
+lockfile it saw and the ecosystem it could not check, and still exits 0 —
+advisory, not a new blocking rule. A cooldown check for those ecosystems is a
+recorded follow-up.
 
 ## Doc claims
 

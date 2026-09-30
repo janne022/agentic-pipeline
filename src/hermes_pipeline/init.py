@@ -310,7 +310,45 @@ def detect_markers(repo_root: Path) -> dict[str, str]:
     if typecheck:
         gates["typecheck"] = typecheck
 
+    for name, cmd in _dotnet_commands(repo_root).items():
+        gates.setdefault(name, cmd)
+
     return gates
+
+
+def _dotnet_commands(repo_root: Path) -> dict[str, str]:
+    """`dotnet build` / `dotnet test` for a .NET repo, from a real marker.
+
+    The subject is the root solution (`*.sln`/`*.slnx`) when there is one —
+    that is the MILTON layout — otherwise the shallowest `*.csproj`. No
+    solution and no csproj means no command: this function never invents one.
+    """
+    solutions = sorted(repo_root.glob("*.sln")) + sorted(repo_root.glob("*.slnx"))
+    projects = sorted(repo_root.rglob("*.csproj"))
+    if solutions:
+        subject = solutions[0].name
+    elif projects:
+        shallowest = min(projects, key=lambda p: (len(p.parts), str(p)))
+        subject = str(shallowest.relative_to(repo_root))
+    else:
+        return {}
+    commands = {"build": f"dotnet build {subject}"}
+    if any(_is_test_project(p) for p in projects):
+        commands["unit"] = f"dotnet test {subject}"
+    return commands
+
+
+def _is_test_project(csproj: Path) -> bool:
+    """`.Tests`/`.Test` in the name, or the project says so about itself."""
+    if set(re.split(r"[.\-_]", csproj.stem.lower())) & {"test", "tests"}:
+        return True
+    try:
+        text = csproj.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return ("Microsoft.NET.Test.Sdk" in text
+            or re.search(r"<IsTestProject>\s*true\s*</IsTestProject>", text,
+                         re.IGNORECASE) is not None)
 
 
 def _read_json(path: Path):

@@ -8,10 +8,75 @@ Per-stack setup steps; timeout-minutes from the GateSpec.
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from typing import Any
 
+# The stacks this generator emits CI setup steps for. The README's `## Stacks`
+# section lists exactly these, and tests/test_dotnet_support.py fails on drift
+# between the two (card t_c5a1ec08).
+SETUP_STACKS = ("python", "node", "dotnet")
 
-def _setup_steps(stacks: list[str]) -> list[str]:
+_TFM_RE = re.compile(r"<TargetFramework[s]?>\s*([^<]+?)\s*</TargetFramework[s]?>")
+_NET_TFM_RE = re.compile(r"^net(\d+)\.(\d+)")
+
+
+def _dotnet_declared_tfm(repo_root: Path | None) -> str | None:
+    """The highest `netX.Y` declared as a TargetFramework in the repo, or None.
+
+    None means "the repo did not say", and the caller then emits NO
+    setup-dotnet step rather than a version guess: a wrong guess is a red CI
+    that looks like the repo's own fault (card t_c5a1ec08).
+    """
+    if repo_root is None:
+        return None
+    sources = sorted(Path(repo_root).rglob("*.csproj"))
+    props = Path(repo_root) / "Directory.Build.props"
+    if props.exists():
+        sources.append(props)
+    found: set[tuple[int, int]] = set()
+    for path in sources:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for declaration in _TFM_RE.findall(text):
+            for tfm in declaration.split(";"):
+                match = _NET_TFM_RE.match(tfm.strip())
+                if match:
+                    found.add((int(match.group(1)), int(match.group(2))))
+    if not found:
+        return None
+    return "%d.%d" % max(found)
+
+
+def _dotnet_sdk_version(repo_root: Path | None) -> str | None:
+    """The SDK version CI should install for a .NET repo, or None.
+
+    `global.json` `sdk.version` WINS over the csproj target framework: it is
+    the repo pinning the SDK it actually builds with, which is a stronger
+    statement than "the highest framework any project targets". The highest
+    declared TFM is the fallback, and nothing declared means None.
+    """
+    if repo_root is None:
+        return None
+    try:
+        data = json.loads(
+            (Path(repo_root) / "global.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        version = (data.get("sdk") or {}).get("version")
+        if isinstance(version, str):
+            match = re.match(r"^(\d+)\.(\d+)", version)
+            if match:
+                return f"{match.group(1)}.{match.group(2)}"
+    return _dotnet_declared_tfm(repo_root)
+
+
+def _setup_steps(stacks: list[str], repo_root: Path | None = None) -> list[str]:
     steps: list[str] = []
     if "python" in stacks:
         steps += [
@@ -31,12 +96,16 @@ def _setup_steps(stacks: list[str]) -> list[str]:
             "          cache: pnpm",
         ]
     if "dotnet" in stacks:
-        steps += [
-            "      - uses: actions/checkout@v4",
-            "      - uses: actions/setup-dotnet@v4",
-            "        with:",
-            "          dotnet-version: '9.0.x'",
-        ]
+        steps.append("      - uses: actions/checkout@v4")
+        sdk = _dotnet_sdk_version(repo_root)
+        if sdk:
+            steps += [
+                "      - uses: actions/setup-dotnet@v4",
+                "        with:",
+                f"          dotnet-version: '{sdk}.x'",
+            ]
+        # No csproj and no global.json -> no setup-dotnet step at all. A
+        # hardcoded '9.0.x' here is what made a net10.0 repo unbuildable.
     if not steps:
         steps.append("      - uses: actions/checkout@v4")
     return steps
@@ -70,8 +139,14 @@ def _diff_source_step(default_branch: str) -> list[str]:
     ]
 
 
-def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
-    """Emit pipeline.yml text from the manifest's gate plan."""
+def generate_workflow(manifest, repo_root: Path | None = None) -> str:
+    """Emit pipeline.yml text from the manifest's gate plan.
+
+    `repo_root` is the checkout the workflow is generated FOR: the .NET SDK
+    version is read from it (global.json / csproj TFM) instead of hardcoded,
+    because a version this generator invents is a red CI that looks like the
+    target repo's fault (card t_c5a1ec08).
+    """
     from .manifest import plan_gates
 
     plan = plan_gates(manifest)
@@ -110,7 +185,7 @@ def generate_workflow(manifest, repo: dict[str, str] | None = None) -> str:
             lines.append("    if: github.event_name == 'pull_request'")
             lines.append("    # push variant omits this job: github.event_name == 'push' skips it")
         lines.append("    steps:")
-        lines.extend(_setup_steps(stacks))
+        lines.extend(_setup_steps(stacks, repo_root))
         if yaml_pin:
             lines.append("      - name: Install pyyaml (pinned)")
             lines.append("        run: python -m pip install " + yaml_pin)
