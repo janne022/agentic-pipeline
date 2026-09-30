@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from hermes_pipeline.cli import main
 from hermes_pipeline.init import (
     FRONTEND_UX_CHECKLIST,
     detect_markers,
@@ -651,3 +652,55 @@ class TestPRTemplate:
         for line in FRONTEND_UX_CHECKLIST:
             assert line in text
         assert "- [ ] failed submit preserves typed input (R2)" in text
+
+
+class TestArtifactsDirIsIgnored:
+    """`hpipe init` must leave the directory the ladder writes its artifact in
+    ignored (t_444c2b5e).
+
+    The vendored ladder writes `.hermes/artifacts/last-check.json` on every
+    run and no generated workflow uploads it, so an un-ignored copy never
+    reaches CI — it only dirties a local worktree, where a worker's
+    `git add -A` commits a gate artifact.
+    """
+
+    def _init(self, tmp_path: Path) -> None:
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path,
+                       check=True)
+        assert main(["init", "--repo", str(tmp_path)]) == 0
+
+    @staticmethod
+    def _check_ignore(repo: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "check-ignore", "-v", ".hermes/artifacts/last-check.json"],
+            cwd=repo, capture_output=True, text=True,
+        )
+
+    def test_init_leaves_the_gate_artifact_dir_ignored(self, tmp_path):
+        self._init(tmp_path)
+        proc = self._check_ignore(tmp_path)
+        assert proc.returncode == 0, (
+            "`hpipe init` left the directory the vendored ladder writes its "
+            "artifact into committable: `git check-ignore -v "
+            ".hermes/artifacts/last-check.json` exited "
+            f"{proc.returncode} ({proc.stdout}{proc.stderr})"
+        )
+
+    def test_init_twice_does_not_duplicate_the_entry(self, tmp_path):
+        self._init(tmp_path)
+        assert main(["init", "--repo", str(tmp_path)]) == 0
+        lines = [line.strip() for line in
+                 (tmp_path / ".gitignore").read_text().splitlines()]
+        assert lines.count(".hermes/artifacts/") == 1, lines
+
+    def test_existing_gitignore_is_kept_and_appended_to(self, tmp_path):
+        """The skafferi shape: an adopter's own .gitignore, no entry.
+
+        It ends without a newline, so a naive append also glues the entry onto
+        the adopter's last line.
+        """
+        (tmp_path / ".gitignore").write_text(".venv/\n__pycache__/")
+        self._init(tmp_path)
+        text = (tmp_path / ".gitignore").read_text()
+        assert text.startswith(".venv/\n__pycache__/\n"), text
+        assert self._check_ignore(tmp_path).returncode == 0
