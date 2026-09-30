@@ -28,6 +28,7 @@ and it refuses to run if a skill has no declared destination.
 
 ```bash
 hpipe init                 # propose a pipeline.yaml from markers, vendor the runner
+                           # and gitignore .hermes/artifacts/ (the ladder's output)
 hpipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 hpipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 hpipe graph build [--full] # build or incrementally refresh .hermes/graph/repo.duckdb
