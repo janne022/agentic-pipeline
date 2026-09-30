@@ -123,6 +123,75 @@ ghost(1)
             assert row["actionable"] is True, label
         assert clean["classification"] == prose["classification"]
 
+    #: A receiver typed by its parameter annotation, and the same call with a
+    #: prose line in the docstring that assigns a different class to the name.
+    _TYPED = '''\
+from src.entity import Entity
+
+
+def read(payload: Entity) -> str:
+    """Read the status."""
+    return payload.status
+'''
+    _TYPED_WITH_PROSE = '''\
+from src.entity import Entity
+
+
+def read(payload: Entity) -> str:
+    """Read the status.
+
+    payload = Other()
+    """
+    return payload.status
+'''
+    _ENTITY = '''\
+class Entity:
+    @property
+    def status(self) -> str:
+        return "new"
+
+
+class Other:
+    def __init__(self) -> None:
+        self.status = "other"
+'''
+
+    @staticmethod
+    def _status_row(tmp_path, name: str, reader: str) -> dict:
+        from pathlib import Path
+
+        root = Path(tmp_path) / name
+        (root / "src").mkdir(parents=True)
+        (root / "src" / "entity.py").write_text(
+            TestProseIsNotSource._ENTITY, encoding="utf-8"
+        )
+        (root / "src" / "reader.py").write_text(reader, encoding="utf-8")
+        view = project_graph(root, build=True)
+        rows = [
+            row
+            for row in view["contracts"]
+            if row["name"].removeprefix("name:") == "status"
+        ]
+        assert len(rows) == 1, f"{name} produced {len(rows)} status rows"
+        return rows[0]
+
+    def test_a_prose_assignment_does_not_retype_a_receiver(self, tmp_path) -> None:
+        # `_local_types` reads an assignment before an annotation, so a prose
+        # `payload = Other()` line used to retype the receiver and stop the
+        # genuine read of `Entity.status` from counting. Same defect as the
+        # ghost case above, arriving through the receiver guard instead of the
+        # binding scan, so it is asserted separately.
+        typed = self._status_row(tmp_path, "typed", self._TYPED)
+        prose = self._status_row(tmp_path, "typed-with-prose", self._TYPED_WITH_PROSE)
+
+        assert typed["verification"] == "property-read"
+        assert typed["actionable"] is False
+        assert prose["verification"] == typed["verification"], (
+            "a prose line inside the reading function's docstring changed how "
+            f"its receiver resolves: {prose['verification']}"
+        )
+        assert prose["actionable"] is False
+
 
 class TestBlindSpotsProduceNoFalsePositive:
     """The harm a blind spot could do is a false positive, not a miss."""

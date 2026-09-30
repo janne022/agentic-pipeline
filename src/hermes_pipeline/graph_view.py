@@ -1571,10 +1571,11 @@ _ASSIGNED_TYPE_RE = re.compile(
 
 def _local_types(source: str) -> dict[str, str]:
     """Map a locally bound name to the class the source says it is."""
+    code = _prose_free(source)
     types: dict[str, str] = {}
-    for match in _ASSIGNED_TYPE_RE.finditer(source):
+    for match in _ASSIGNED_TYPE_RE.finditer(code):
         types.setdefault(match.group(1), match.group(2))
-    for match in _ANNOTATION_RE.finditer(source):
+    for match in _ANNOTATION_RE.finditer(code):
         for part in match.group(1).split(","):
             if ":" not in part:
                 continue
