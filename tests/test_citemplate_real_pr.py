@@ -64,10 +64,14 @@ class TestGenericGateCheckoutHasFullHistory:
             assert checkout.get("with", {}).get("fetch-depth") == 0, job
 
     def test_declared_gate_checkout_is_left_unchanged(self, tmp_path):
-        """Only the jobs that run the vendored diff reader need the history."""
+        """Only the jobs that run the vendored diff reader need the history.
+
+        `@v7` is the emitted floor here: this fixture declares no workflow of
+        its own, so the generator has nothing newer to read (card t_e14ae0d5).
+        """
         manifest = _skafferi_shaped(tmp_path)
         wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
-        assert wf["jobs"]["unit"]["steps"][0] == {"uses": "actions/checkout@v4"}
+        assert wf["jobs"]["unit"]["steps"][0] == {"uses": "actions/checkout@v7"}
 
     def test_depth_one_clone_cannot_answer_the_generated_diff_command(self, tmp_path):
         """The card's reproduction, as a test.
@@ -222,9 +226,11 @@ class TestNodeSetupFollowsTheManifest:
         wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
         steps = wf["jobs"]["g0-laziness"]["steps"]
 
-        assert _step(steps, "pnpm/action-setup") == {"uses": "pnpm/action-setup@v4"}
+        # root-shaped, with no `with:` on pnpm; the majors are the floor of
+        # t_e14ae0d5, this fixture declaring no workflow of its own.
+        assert _step(steps, "pnpm/action-setup") == {"uses": "pnpm/action-setup@v6"}
         assert _step(steps, "actions/setup-node") == {
-            "uses": "actions/setup-node@v4",
+            "uses": "actions/setup-node@v7",
             "with": {"node-version": 22, "cache": "pnpm"},
         }
 

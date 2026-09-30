@@ -262,6 +262,20 @@ it has one) and `cache-dependency-path` pointed at `web/`, instead of three
 root assumptions that fail in every job. A repo with no `package.json` anywhere
 keeps the root-shaped steps: the generator does not invent a path.
 
+For `python` the generated jobs install uv with a pinned `astral-sh/setup-uv`
+step. v1 emitted no uv setup at all, which left each consumer to bootstrap uv
+itself — the pilot's `unit` gate ran
+`curl -LsSf https://astral.sh/uv/install.sh | sh` on every PR. The action ref
+and the uv version are READ from the repo's own `.github/workflows/*` where it
+pins them (that action publishes no rolling `v<major>` tag, so its ref is a
+full release, not `@v10`); a repo that pins neither gets a documented fallback.
+
+Every action the generator emits is pinned to a major that is no older than the
+one the repo's own `.github/workflows/*` already runs, and never older than the
+major that action publishes today. v1 emitted `actions/checkout@v4` and
+`actions/setup-python@v5` into repos already on `@v7`, which turns an adoption
+PR red on any action-staleness tripwire that scans `.github/workflows/*`.
+
 The jobs that run the vendored diff reader — the six generic gates and
 `doc-claims` — check out with `fetch-depth: 0`. Their diff is a three-dot spec,
 which needs the merge base, and `actions/checkout` is depth-1 by default: the
