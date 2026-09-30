@@ -30,7 +30,7 @@ the sentence.
 | **snapshot** | one seed artifact, dated by `manifest.snapshot_at`. |
 | **`as_of`** | the date every staleness window is measured against: the request's, else the snapshot's. |
 | **fact bucket** | per candidate fact: `fresh` / `stale` / `unknown` / `unattributed`, plus `not-applicable`. |
-| **entry `state`** | the derived `verified` / `stale` / `unverified`, precedence `stale > unverified > verified`. Never authored. |
+| **entry `state`** | the derived `verified` / `stale` / `unverified`, computed by the one `state(scope)` statement in §3.6. Never authored. |
 | **unknown** | determined to be undetermined ("nobody checked"). Never a stand-in for permissive, free, or `false`. |
 | **not-applicable** | there is nothing to determine — a runtime/stdlib candidate has no licence to declare. Not the same as unknown. |
 ---
@@ -478,11 +478,12 @@ whole state model is which bucket a fact lands in:
 
 ```
 state(scope) =
-    "stale"       if stale_facts(scope) is non-empty
     "unverified"  if unknown_facts(scope) or unattributed_facts(scope) is non-empty
-                  or (entry scope) reviewed_at / reviewed_by is null
+    "unverified"  if (entry scope) reviewed_at / reviewed_by is null
+    "unverified"  if (entry scope) updated_at > reviewed_at
+    "stale"       if stale_facts(scope) is non-empty
     "verified"    otherwise
-precedence: stale > unverified > verified
+precedence: unverified > stale > verified
 ```
 
 Derived, and therefore **never authored**: `state`, `stale_facts[]`,
@@ -527,9 +528,15 @@ P5).
 `updated_at` is never a substitute for any of these: it moves when an author
 edits prose, which says nothing about when a registry fact was last read.
 
-**A stale entry is served as stale** (labelled with the fact and its age), and
-an entry carrying unknowns is served as `unverified` with them enumerated. Three
-consequences worth stating because they are choices, not accidents:
+**The statement above is the only place the order is written down.** A `stale`
+entry is served as stale (labelled with the fact and its age) and an entry
+carrying unknowns is served as `unverified` with them enumerated — and an entry
+that is both computes `unverified` while still carrying its non-empty
+`stale_facts[]`, because `unverified` is the weaker promise and a `stale` label
+must not hide an undetermined fact. Every other section cites this statement
+instead of restating an order; §5.8's combined fixture is the case that keeps the
+two apart. Three consequences worth stating because they are choices, not
+accidents:
 
 - **`unknown` facts are legitimate values, and they are not errors.** A
   `verified` entry is one whose facts are all attributed and reviewed; an
@@ -597,8 +604,9 @@ order, so the contract fixes both:
 Numbered so a test can name them. `validate(entry) -> [error]`, empty means the
 entry is a valid seed. V1–V25 were exercised by `validate_entry_contract.py`
 (scratch, card `t_dd42f52f`, §3.14) against the worked example and six mutations
-of it; V25's added clause and V26 arrive with this integration and are exercised
-by `check_spec_integration.py` (§12) against the same example.
+of it; the clauses V25 and V26 gained with this integration — the review pair's
+all-`null`-or-all-set shape, and `superseded.history[]` — are exercised by
+`check_spec_integration.py` (§12) against the same example.
 
 | id | rule |
 |---|---|
@@ -626,7 +634,7 @@ by `check_spec_integration.py` (§12) against the same example.
 | V22 | Candidate `name`s unique within the entry; no name appears in both `superseded.from` and `superseded.to`. |
 | V23 | `slug` unique corpus-wide (corpus-level check). |
 | V24 | Derived fields (`state`, `stale_facts`, `unknown_facts`, `unattributed_facts`, and any authored `entry_state`) are ignored and recomputed, never read. |
-| V25 | `provenance` keys present, `seeded_at` and `updated_at` dates, `reviewed_at`/`reviewed_by`/`admission` all `null` or all set (the review pair and the merge URL move together), and `updated_at <= reviewed_at` whenever the pair is set. |
+| V25 | `provenance` keys present, `seeded_at` and `updated_at` dates, `reviewed_at`/`reviewed_by`/`admission` all `null` or all set (the review pair and the merge URL move together). `updated_at > reviewed_at` is **not** a validation error: it is the review-freshness input of §3.6's `state(scope)`, so an entry edited after its approval loads and serves as `unverified` until it is re-approved (P13). |
 | V26 | `superseded.history[]`: each row carries `from`/`to`/`reason`/`evidence`/`upstream_deprecated`/`upstream_deprecated_note`/**`changed_at`/`changed_by`/`changed_because`**; `history[].from` values are unique; none equals `superseded.from` (one `from` in one slot, §4.5.3). The append-only prefix rule needs the previous revision and is enforced in CI, not at load. |
 
 ---
@@ -792,12 +800,14 @@ document** — the block below is compared byte-for-byte on every run, so the
 prose and the run cannot drift apart:
 
 ```
-$ python3 check_spec_integration.py catalog-spec.integrated.md
+$ python3 check_spec_integration.py docs/catalog-spec.md
 VALIDATION PASSED (V1-V26)
   derived state: unverified
+  derived stale_facts: []
   derived unknown_facts: [current_answer.deprecated, current_answer.last_release, current_answer.maintainers, current_answer.repo_example, median_answer.cost, median_answer.deprecated, median_answer.last_release, median_answer.license, median_answer.maintainers, median_answer.repo_example]
   derived unattributed_facts: [current_answer.cost, current_answer.license, current_answer.popularity, current_answer.unpacked_size, current_answer.works_in, median_answer.popularity, median_answer.unpacked_size, median_answer.works_in, superseded.evidence]
   derived reviewed: False
+  fixture lapsed+unknown: state=unverified, stale_facts=['current_answer.works_in']
 
   rejected: M1 still_reasonable flipped true under a non-null superseded
   rejected: M2 moment licence hand-set permissive with no declared id
@@ -974,7 +984,7 @@ served.
 | **release data** (`last_release`) | author | `registry` / `registry-metadata` (`time.<version>`) | the field itself is a **fact date**, not a measurement date | evidence item on the candidate | catalog | yes → `null` = unknown |
 | **maintenance data** (`deprecated`) | author | `registry` / `registry-metadata` (`versions.<v>.deprecated`) | `deprecated_measured_at` | evidence item on the candidate | catalog | yes → `null` = **not measured** (never `false`) |
 | **advisories** | **nobody** — refused at every scope (§6.3, entry contract §3.8) | none possible; the *route* is the answer | — | `routes[]` names the owner | **`t_57cd00ba`** (`deps scan`, per version, per lockfile) | an advisory claim in the corpus is a **validation error**, not an unverified fact |
-| **downloads / popularity** | **`t_57cd00ba` only** | the deps-scan record | `popularity.measured_at`, which MUST equal the referenced record's | `popularity.evidence_ref` = `<repo>#<slug>@<measured_at>` — a pointer, never a copy | `t_57cd00ba` | yes → `state: unverified` with `value`, `source`, `threshold`, `measured_at` all cleared |
+| **downloads / popularity** | **`t_57cd00ba` only** | the deps-scan record | `popularity.measured_at`, which MUST equal the referenced record's | `popularity.evidence_ref` = `<repo>#<slug>@<measured_at>` — a pointer, never a copy | `t_57cd00ba` | yes → `state: unverified` with `source`, `threshold`, `measured_at`, `evidence_ref` all `null` (`value` is left as it is — V16, §6.2) |
 | **compatibility** (`works_in`) | author | `registry-metadata` (`engines`, `peerDependencies`, `requires_python`) **or** a real `repo-example` | `works_in.verified_at` | evidence item on the candidate | catalog | yes → `null` = not determined (an unattributed fact, not an error) |
 | **real-repository example** (`repo_example`) | author | `repo-example` at a pinned-commit URL | `repo_example.measured_at` | the object's own `ref` | catalog | yes → the object is `null` |
 | **superseded-idiom mapping** | author | `superseded.evidence[]` (§3.3.3 shape) | each item's `measured_at` (oldest drives the window) | `superseded.evidence[]` | catalog | **yes for a proposal, no for an approval** — see P5 |
@@ -1069,8 +1079,10 @@ it broke rather than a pile:
 4. **ownership** — no popularity value and no advisory field exists in the entry
    (the §6.2/§6.3 refusals, checked as absence);
 5. **review pair** — `reviewed_at`/`reviewed_by`/`admission` all `null` or all
-   set, and `updated_at <= reviewed_at` whenever the pair is set (§5.5's
-   one-comparison rule);
+   set. Whether the approval still covers the content is not checked here: the
+   `updated_at > reviewed_at` comparison is an input of §3.6's `state(scope)`, so
+   an entry edited after its approval is admitted and served as `unverified`
+   (§5.5 P13);
 6. **freshness** — no fact outside its window against `as_of`, else the entry is
    `stale` and `--max-staleness-days` decides whether that fails the build;
 7. **manifest** — the corpus on disk matches the committed manifest (§5.0);
@@ -1336,9 +1348,9 @@ adds is what the state *means for the agent holding it*:
 
 | derived `state` | how it is computed | what the read emits | what the agent may do | what the agent may not do |
 |---|---|---|---|---|
-| `verified` | all facts attributed and inside their windows **and** `reviewed_at`/`reviewed_by` set **and** `updated_at <= reviewed_at` | the full result, with `fact_states` all `fresh` | act on it, present it as the current answer, and cite `evidence_run` in the PR that adopts it | skip the supply-chain ask — a verified entry is a *catalogued* decision, not a decision taken for this repo |
-| `stale` | ≥1 fact outside its window, no unknown/unattributed fact, review pair set | result labelled `stale`, with `stale_facts[]` naming each fact and its age; the value is still matched and still shown | use the value, **say how old it is**, and route the refresh (T1/T2) | present it as current, or let a filter hide the stale label |
-| `unverified` | an `unknown_facts[]` or `unattributed_facts[]` entry, or the review pair is `null`, or `updated_at > reviewed_at` | result labelled `unverified`, with both accounting lists enumerating the dotted paths | present the options, state that a fact is undetermined, ask before adopting | present it as a settled recommendation, or claim a licence/cost it does not have |
+| `verified` | §3.6 `state(scope)` — the fully attributed, reviewed, un-edited case | the full result, with `fact_states` all `fresh` | act on it, present it as the current answer, and cite `evidence_run` in the PR that adopts it | skip the supply-chain ask — a verified entry is a *catalogued* decision, not a decision taken for this repo |
+| `stale` | §3.6 `state(scope)` — a fact outside its window, and no unknown or unattributed fact | result labelled `stale`, with `stale_facts[]` naming each fact and its age; the value is still matched and still shown | use the value, **say how old it is**, and route the refresh (T1/T2) | present it as current, or let a filter hide the stale label |
+| `unverified` | §3.6 `state(scope)` — an unknown or unattributed fact, the review pair `null`, or `updated_at > reviewed_at` | result labelled `unverified`, with both accounting lists enumerating the dotted paths | present the options, state that a fact is undetermined, ask before adopting | present it as a settled recommendation, or claim a licence/cost it does not have |
 | `conflicting` (fact-level, licence) | two authoritative sources disagree (loader-set) | emitted verbatim; fails `license_verified: ["verified"]` | treat the licence as unresolved and ask | resolve it by picking the friendlier declaration |
 | retired (file-level) | the file is a tombstone (§4.5.4) | excluded from `match`; `show` returns `empty.reason: decision_retired` with the `retired` block and `replaced_by` | use `explain` to find what replaced a mapping | treat its absence as "never considered" |
 
@@ -1366,9 +1378,12 @@ answer; it is simply not a recommendation.
 | `superseded` edge (`from`, `to[]`, `reason`, `evidence`, `history`) | **no** — never self-merged | **always** | the move shape of §4.5.3, ≥1 item at approval (P5) | rejected by `verify` |
 | `provenance.*`, `updated_at` | no (approval revision only, P2) | — | — | — |
 
-**P13 — one comparison, not a path allow-list.** `verified` requires
-`updated_at <= reviewed_at`. Any content change after the approval therefore
-re-opens the review, including a typo fix in a sentence.
+**P13 — one comparison, not a path allow-list.** `updated_at <= reviewed_at` is
+the review-freshness input of §3.6's `state(scope)`, and it is a **computed
+state**, never a `validate()` refusal: a revision that changes content after the
+approval stays loadable and serves as `unverified` until it is re-approved. Any
+content change after the approval therefore re-opens the review, including a
+typo fix in a sentence.
 
 That is deliberately blunt, and the alternative is why: "which edits escape
 review" can only be answered by classifying a diff into reviewed and unreviewed
@@ -1423,7 +1438,7 @@ Settled here (so the integrator rules nothing twice):
 | # | decision |
 |---|---|
 | D-P1 | `provenance.admission` (one PR URL, updated by each re-approval) is required from `schema_version: 1` forward (§4.1) |
-| D-P2 | the approval is its own revision (P2) and `updated_at <= reviewed_at` is the single review-freshness rule (P13) |
+| D-P2 | the approval is its own revision (P2) and `updated_at <= reviewed_at` is the single review-freshness input to §3.6's `state(scope)` (P13) |
 | D-P3 | the evidence validator is the re-run (`seed --recheck`), named by `provenance.evidence_run` (P1) |
 | D-P4 | a `superseded` edge may be proposed with `evidence: []`, and an approval requires ≥1 `repo-license-file` / `repo-example` item (P5) |
 | D-P5 | `superseded.history[]`: append-only, one `from` per slot, live-or-history never both, removal is a move (§4.5.3) |
@@ -1435,7 +1450,7 @@ Settled here (so the integrator rules nothing twice):
 | D-P11 | one clock read exists, in `verify --max-snapshot-age-days`, and it never writes a value (P9) (§5.1) |
 
 The amendments this section required of its siblings — `provenance.admission` and
-`updated_at <= reviewed_at` in §3.1/`V25`, `cost.evidence[]` and the
+the review-freshness comparison in §3.6/`V25`, `cost.evidence[]` and the
 `pricing-page` kind in §3.3.2/§3.3.3, `superseded.history[]` in §3.5, the two
 180 d windows and the `as_of` sentence in §3.6, `decision_retired` and
 `explain --history` in §8.2/§8.9, and `--max-snapshot-age-days` in §8.15 — **are
@@ -1445,12 +1460,14 @@ the rulings this integration made on top of them.
 ### 5.8 The check behind this section
 
 `check_provenance_lifecycle.py` (scratch workspace of card `t_a497fad7`, attached
-to it) implements the
+to it, extended for `t_c9d86dbc`) implements the
 rules that a document can get wrong about itself: it parses the manifest example
 out of **this file**, recomputes the corpus digests from `origin/main` (so the
 example cannot rot against the corpus it indexes), computes the derived state for
-five fixture entries against an `as_of` taken from this section's own
-`manifest.snapshot_at`, and then re-runs eight mutations of the accepted shapes —
+six fixture entries against an `as_of` taken from this section's own
+`manifest.snapshot_at` — including the combined lapsed-and-unknown fixture that
+tells §3.6's order apart from the stale-first reading — and then re-runs eight
+mutations of the accepted shapes —
 each with a positive control, because a rule that only ever matches is not a
 rule. It is scratch evidence, not a deliverable, and not repo code: the
 implementation card writes the real validator, whose tests must cover the
@@ -1477,6 +1494,7 @@ contradicts it.
     C-not-reviewed           state=unverified
     D-fresh-reviewed         state=verified
     E-edited-after           state=unverified
+    F-lapsed-and-unknown     state=unverified  stale=popularity (47d)  unknown=license
   
   mutations re-run, every one must be rejected
     ok   M1 manifest digest tampered - digest mismatch vs origin/main bytes
@@ -1530,7 +1548,10 @@ Concretely, and this is the rule a future reader must not accidentally break:
   than `unverified`, and MUST name a `t_57cd00ba` record.
 - If the referenced record is absent, or its `measured_at` is older than the
   popularity window, the loader **downgrades** `popularity.state` to
-  `unverified` and clears `value`, `threshold` and `measured_at`.
+  `unverified` and sets `source`, `threshold`, `measured_at` and `evidence_ref`
+  to `null`. `value` is left as it is — V16 permits an unverified popularity to
+  carry a `value` (§3.11's example does), and §3.6 reads the fact from the value
+  that is there.
 - `hpipe deps scan --refresh` is the **only** writer of popularity facts, in
   both files. It is also what advances `popularity.evidence_ref` for a
   catalog entry — the two stay in step because one writes both.
@@ -1816,6 +1837,13 @@ carried by the entry's `superseded` edge and by each candidate's own
 wrong field, which is why the text render of §8.15 prints `do not` under every
 candidate including the ones that meet.
 
+**`…` is the elision marker.** The worked examples of §8.10–§8.12 are abbreviated
+renders, and no abbreviation is silent: a key whose value the render abbreviates
+is emitted with `…`, and an object with keys left out carries a trailing `…`
+entry. A required key of §3.4 / V16 / V17 is therefore present with its value or
+present with `…`, never simply absent — "the contract's fields verbatim" above is
+a claim about the key set, and only the values may be elided.
+
 ---
 
 ### 8.3 Text/decision matching
@@ -1990,8 +2018,9 @@ that is merely formatted:
    object or an omitted key is a defect: "no unknowns" and "not reported" must
    be distinguishable.
 2. **The entry carries the derived `state` and the three accounting lists** —
-   `stale_facts`, `unknown_facts`, `unattributed_facts`, dotted paths, from the
-   entry contract §3.6, precedence `stale > unverified > verified`.
+   `stale_facts`, `unknown_facts`, `unattributed_facts`, dotted paths, computed
+   by the entry contract's one `state(scope)` statement (§3.6). No order is
+   stated or implied here: §3.6 holds it, and this section only reads it.
 3. **No filter may suppress a label.** `state` is the only filter that reads
    evidence state, it *selects*, and it never rewrites: a `state: ["verified"]`
    query returns only verified entries — an `unverified` entry is absent, not
@@ -2181,8 +2210,10 @@ Response, abbreviated — the full object is the envelope of §8.2:
                "verification": "unverified"},
       "popularity": {"state": "popular", "value": "26772079",
                      "source": "npm:downloads/point/last-week",
+                     "threshold": "…", "evidence_ref": "…",
                      "measured_at": "2026-09-25"},
-      "unpacked_size": {"stated": null, "bytes": null, "state": "unverified"},
+      "unpacked_size": {"stated": null, "bytes": null, "source": null,
+                        "measured_at": null, "state": "unverified"},
       "deprecated": null, "maintainers": [], "last_release": "2026-09-15",
       "works_in": {"ecosystem": "npm", "runtime": null, "frameworks": ["react"],
                    "verified_at": null},
@@ -2207,8 +2238,10 @@ Response, abbreviated — the full object is the envelope of §8.2:
                "verification": "verified"},
       "popularity": {"state": "popular", "value": "51325671",
                      "source": "npm:downloads/point/last-week",
+                     "threshold": "…", "evidence_ref": "…",
                      "measured_at": "2026-09-25"},
-      "unpacked_size": {"stated": null, "bytes": null, "state": "unverified"},
+      "unpacked_size": {"stated": null, "bytes": null, "source": null,
+                        "measured_at": null, "state": "unverified"},
       "deprecated": null, "maintainers": ["iamkun"], "last_release": "2026-08-17",
       "works_in": {"ecosystem": "npm", "runtime": "node >= 12, all modern browsers",
                    "frameworks": ["react", "vue", "svelte", "next"],
@@ -2756,7 +2789,7 @@ wiring. Those are the follow-up implementation card.
 | S3 | Every fact about a package lives on the candidate that names it; an entry-scope copy is a validation error. | §3.0–§3.2, V4/V6 |
 | S4 | `superseded` is governed by `median_answer.still_reasonable == false`, not by name inequality; `superseded.from == median_answer.name`. | §3.5.1, V9/V10 |
 | S5 | The reverse lookup is derived from the forward edges, never stored. | §3.5.2, V11 |
-| S6 | `state` / `stale_facts` / `unknown_facts` / `unattributed_facts` are computed at load and never authored; precedence `stale > unverified > verified`. | §3.6, §5.4, V24 |
+| S6 | `state` / `stale_facts` / `unknown_facts` / `unattributed_facts` are computed at load and never authored; their order is stated once, in §3.6's `state(scope)`, and §5.4, §8.6 and this row only cite it. | §3.6 (the one statement), §5.4, §8.6, V24 |
 | S7 | Licence and cost are two independent **hard filters**; `unknown` never satisfies one; a `null` licence on a runtime/stdlib candidate is `not-applicable`, not unknown. | §3.3.1 rule 5, §8.4, §8.5.1–§8.5.3 |
 | S8 | A declared registry licence can never produce `license.verified: verified`; `verified` needs a `repo-license-file` item at a pinned commit. | §4.2, §4.3, V13 |
 | S9 | `advisories` is refused as a field at every scope and answered by a route naming `t_57cd00ba`. | §3.8, §6.3, §8.8 |
@@ -2806,10 +2839,12 @@ open work rather than as results.
 
 | check | how | result |
 |---|---|---|
-| The contract in §3 is internally consistent and the one complete example satisfies it | `check_spec_integration.py` (scratch, card `t_0c05453e`): V1–V26 over the §3.11 JSON **extracted from this file**, including the closed key sets, the licence-unknown rules and the new `history` / `admission` keys | 0 failed; the transcript §3.11 embeds is compared byte-for-byte against a live run on every invocation |
+| The contract in §3 is internally consistent and the one complete example satisfies it | `check_spec_integration.py` (scratch, card `t_0c05453e`, extended for `t_c9d86dbc`): V1–V26 over the §3.11 JSON **extracted from this file**, including the closed key sets, the licence-unknown rules and the new `history` / `admission` keys, plus the derived `state` computed against `as_of = manifest.snapshot_at` with §3.6's window table and its review-freshness clause | 0 failed; the transcript §3.11 embeds is compared byte-for-byte against a live run on every invocation |
 | Every cross-reference in this document resolves | the same script: every `§x.y` in the text must match a heading or a numbered sub-part label | 0 unresolved |
 | The amendments between the three sections are actually applied | the same script asserts the presence of `provenance.admission`, `pricing-page`, `superseded.history`, both 180 d windows, `decision_retired`, `explain --history`, `--max-snapshot-age-days` and the `as_of`-from-snapshot rule, and the absence of draft-scope scaffolding | all present, scaffolding absent |
 | The rules bite: a specification whose validator accepts everything proves nothing | the same script mutates the example seven ways (flipped `still_reasonable`, a licence asserted without an id, a candidate with no licence block, `verified` cost with no measurement, metadata hoisted to entry scope, attributed popularity with no date, a history row with no `changed_by`) | 7 of 7 rejected |
+| §3.6's one order is visible to the checks, not merely written | three non-vacuity runs: `check_spec_integration.py` with the staleness branch removed, the same with §3.6's precedence flipped `stale`-first, and `check_provenance_lifecycle.py` with the same flip — each re-run against this file | all three **fail** (exit 1): the lapsed+unknown fixture loses its `stale_facts` in the first, computes `stale` in the other two. Restored, both checks exit 0 — the check that passed either way is the blind spot F-1 shipped through |
+| §5.8's fixtures cover the combined case | `check_provenance_lifecycle.py` (scratch, card `t_a497fad7`, extended for `t_c9d86dbc`): six fixtures including `F-lapsed-and-unknown`, computed against this section's own `manifest.snapshot_at` | `F` computes `unverified` with `stale_facts: [popularity (47d)]` and `unknown_facts: [license]`; the embedded block is compared byte-for-byte on every run |
 | No literal this repo's own `secrets` gate refuses | `uv run --frozen hpipe check --diff <the real PR diff, merge-base 2ff684b…HEAD>` | `PASS: g0-laziness`, `PASS: secrets`, `PASS: db-guard`, exit 0. Note the shape of this gate: it scans a **diff**, not a tree, so the same command with no diff argument passes vacuously — which is exactly how the previous revision shipped a `repo_example.ref` shape the gate rejects (§3.4 fixes it to a pinned URL). |
 | The repository's own suite | `uv run --frozen pytest -q` at this head | 212 passed — a specification-only change, so the count is unchanged from the head it replaces |
 | The section drafts themselves | authored and checked on cards `t_dd42f52f`, `t_a497fad7`, `t_1fa62cdb`, each with its own scratch check attached to that card (§3.14, §5.8, §8.16) | those cards' handoffs |
