@@ -450,6 +450,41 @@ def vendor_pipeline(target_root: Path) -> list[Path]:
     return written
 
 
+ARTIFACTS_GITIGNORE_ENTRY = ".hermes/artifacts/"
+ARTIFACTS_GITIGNORE_COMMENT = (
+    "# Local pipeline artifacts (written by .hermes/pipeline/ — never committed)"
+)
+
+
+def ensure_artifacts_gitignored(repo_root: Path) -> Path:
+    """Append `ARTIFACTS_GITIGNORE_ENTRY` to the target repo's `.gitignore`.
+
+    The vendored ladder writes `.hermes/artifacts/last-check.json` on every run
+    (`runner.py` `_write_artifact`, `run_gate.py` `_write_empty_artifact`) and
+    no generated workflow uploads it, so an un-ignored copy never reaches CI —
+    it only dirties a local worktree, where a worker's `git add -A` commits a
+    gate artifact. `.hermes/pipeline/` stays tracked; only the artifact
+    directory is ignored.
+
+    Creates `.gitignore` when the repo has none and never duplicates the entry,
+    so re-running `hpipe init` is how an already-adopted repo picks the entry
+    up — the same vendoring path, no separate reconcile command. Returns the
+    `.gitignore` path.
+    """
+    path = Path(repo_root) / ".gitignore"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    ignored = {line.strip().strip("/") for line in text.splitlines()}
+    if ARTIFACTS_GITIGNORE_ENTRY.strip("/") in ignored:
+        return path
+    if text and not text.endswith("\n"):
+        text += "\n"
+    path.write_text(
+        text + ARTIFACTS_GITIGNORE_COMMENT + "\n" + ARTIFACTS_GITIGNORE_ENTRY + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def write_pr_template(repo_root: Path) -> Path:
     out = Path(repo_root) / ".github" / "pull_request_template.md"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -489,11 +524,13 @@ def init_repo(repo_root: Path) -> int:
 
     vendored = vendor_pipeline(repo_root)
     template = write_pr_template(repo_root)
+    gitignore = ensure_artifacts_gitignored(repo_root)
 
     print(proposal_summary(repo_root))
     print(f"proposed manifest: {proposed_path}")
     print("review it, then commit as .hermes/pipeline.yaml")
     print(f"vendored {len(vendored)} files into .hermes/pipeline/")
     print(f"PR template: {template}")
+    print(f"gitignore: {ARTIFACTS_GITIGNORE_ENTRY} ignored in {gitignore}")
     return 0
 
