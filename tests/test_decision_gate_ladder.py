@@ -158,8 +158,12 @@ class TestVendoredCopy:
             "HOME": str(tmp_path),
             # main names the diff (no HEAD~1 fallback); the generated
             # workflow sets this, the fresh checkout here must too.
+            # A declared diff that names no files is EMPTY and runs no gate
+            # (card t_f4729c55), so stage the vendored tree: `git diff HEAD`
+            # must have something to scan for the gate to be planned.
             "HPIPE_DIFF_SOURCE": "HEAD",
         }
+        subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
         proc = subprocess.run(
             [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
              "decision-citation"],

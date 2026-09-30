@@ -147,6 +147,50 @@ class TestVendor:
         assert data["diff"]["declared"] == "HEAD~1...HEAD"
         assert data["diff"]["state"] == "SCANNED"
 
+    def test_vendored_runner_declared_empty_range_is_empty_not_a_pass(
+        self, tmp_path
+    ):
+        """A DECLARED range that names no files is EMPTY, never a SCANNED pass.
+
+        `_read_diff` must classify from the diff BYTES on both branches. The
+        declared branch used to write `"state": "SCANNED"` unconditionally, so
+        an empty range (base == HEAD) ran every generic gate over an empty
+        string and printed PASS lines a reader could not tell from a real scan
+        (card t_f4729c55). `HEAD~1...HEAD` after an empty commit names no
+        files, which is the base == HEAD case a push-to-default job hits.
+        """
+        checkout = tmp_path / "checkout_empty_declared"
+        (checkout / ".hermes").mkdir(parents=True)
+        vendor_pipeline(checkout)
+        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=checkout,
+                       check=True)
+        (checkout / "a.txt").write_text("x\n")
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "add", "-A"], cwd=checkout, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "base"], cwd=checkout, check=True)
+        # An empty commit so HEAD~1 exists and the named range is empty.
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "--allow-empty", "-m", "noop"],
+                       cwd=checkout, check=True)
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+               "HPIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
+        proc = subprocess.run(
+            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+             "g0-laziness", "secrets"],
+            cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
+        )
+        combined = proc.stdout + proc.stderr
+        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        assert artifact.exists(), combined
+        data = json.loads(artifact.read_text())
+        assert data["diff"]["state"] == "EMPTY", combined
+        assert data["diff"]["declared"] == "HEAD~1...HEAD", combined
+        assert data["gates"] == [], combined
+        assert "PASS" not in combined and "GATE:" not in combined, combined
+        assert proc.returncode == 0, combined
+
     def test_this_repos_vendored_copy_matches_the_generator(self):
         """The copy that runs is the one the generator produces — checked.
 
