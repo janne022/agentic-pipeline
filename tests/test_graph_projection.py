@@ -498,6 +498,38 @@ class TestFrameworkHandlerHooks:
             assert row["classification"] == "local-contract", symbol
             assert row["actionable"] is True, symbol
 
+    def test_a_class_statement_in_a_docstring_does_not_opt_the_class_in(
+        self, tmp_path: Path
+    ) -> None:
+        # `_CLASS_BASES_RE` reads a class statement out of source. A class
+        # whose *docstring* spells one was read as inheriting the interface,
+        # which cleared the very methods this class of test keeps as findings.
+        sneaky = tmp_path / "sneaky-repo"
+        _write(
+            sneaky / "src" / "sneaky.py",
+            '''\
+class Sneaky:
+    """A class that inherits nothing.
+
+    class Sneaky(http.server.BaseHTTPRequestHandler):
+        pass
+    """
+
+    def do_POST(self):
+        return 1
+
+    def log_message(self, format, *args):
+        return None
+''',
+        )
+        _commit(sneaky)
+        rows = self._by_symbol(project_graph(sneaky, build=True))
+
+        for symbol in ("Sneaky.do_POST", "Sneaky.log_message"):
+            row = rows[symbol]
+            assert row["classification"] == "local-contract", symbol
+            assert row["actionable"] is True, symbol
+
     def test_the_hooks_are_stated_with_a_reading_in_the_vocabulary(
         self, handlers: Path
     ) -> None:

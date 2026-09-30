@@ -56,6 +56,74 @@ class TestKnownBlindSpots:
         )
 
 
+class TestProseIsNotSource:
+    """A line that looks like source inside a string is not a binding.
+
+    The scans are regexes anchored at line starts, so a docstring - or a string
+    constant holding a code sample - was read as source. Direction of the harm
+    is the same one the blind-spot class above names: a prose line *binds* a
+    name, a genuinely unresolved call is reclassified as external, and it
+    leaves the actionable set. The measured corpus is the guard for the other
+    direction, so what is pinned here is the finding that must survive.
+    """
+
+    #: The same call, with and without a docstring that spells a definition.
+    #: Only the second one was read as a binding.
+    _PROSE = '''\
+"""A module that calls an undefined name.
+
+def ghost(x):
+    return x
+"""
+
+ghost(1)
+'''
+    _CLEAN = "ghost(1)\n"
+
+    @staticmethod
+    def _ghost_row(tmp_path, name: str, source: str) -> dict:
+        from pathlib import Path
+
+        root = Path(tmp_path) / name
+        (root / "src").mkdir(parents=True)
+        (root / "src" / "app.py").write_text(source, encoding="utf-8")
+        view = project_graph(root, build=True)
+        rows = [
+            row
+            for row in view["contracts"]
+            if row["name"].removeprefix("name:") == "ghost"
+        ]
+        assert rows, f"the undefined call in {name} produced no contract row"
+        return rows[0]
+
+    def test_a_def_line_inside_a_docstring_does_not_bind(self) -> None:
+        assert _bindable('"""\ndef ghost(x):\n"""\n') == set()
+        assert _bindable("'''\nimport os\n'''\n") == set()
+        assert _bindable("# def ghost(x):\n") == set()
+        assert _bindable('SAMPLE = """\n    class Base(Sneaky):\n"""\n') == {"SAMPLE"}
+
+    def test_a_real_indented_definition_still_binds(self) -> None:
+        # The nested-helper case _TARGET_RE's comment describes: the leading
+        # whitespace class is the point, and it must survive the prose strip.
+        assert _bindable("    def nested():\n") == {"nested"}
+        assert _bindable("class Outer:\n    def method(self, value):\n") == {
+            "Outer",
+            "method",
+            "value",
+        }
+
+    def test_a_prose_line_does_not_disarm_a_missing_definition(
+        self, tmp_path
+    ) -> None:
+        clean = self._ghost_row(tmp_path, "clean", self._CLEAN)
+        prose = self._ghost_row(tmp_path, "prose", self._PROSE)
+
+        for label, row in (("clean", clean), ("prose", prose)):
+            assert row["classification"] == "local-unresolved", label
+            assert row["actionable"] is True, label
+        assert clean["classification"] == prose["classification"]
+
+
 class TestBlindSpotsProduceNoFalsePositive:
     """The harm a blind spot could do is a false positive, not a miss."""
 

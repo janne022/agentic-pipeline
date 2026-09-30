@@ -1334,7 +1334,7 @@ def _file_evidence_fallback(source: bytes, relative: str) -> FileEvidence:
     signature is one the body uses. Binding alone is not evidence. The module
     an import names is read off the same line, so the import guard can use it.
     """
-    text = source.decode("utf-8", "replace")
+    text = _prose_free(source.decode("utf-8", "replace"))
     parameters = {n for n in _parameter_names(text) if text.count(n) > 1}
     imported: set[tuple[str, str]] = set()
     for match in _IMPORT_RE.finditer(text):
@@ -1773,6 +1773,73 @@ def _bound_names(
     return frozenset(names)
 
 
+def _prose_free(source: str) -> str:
+    """Blank string bodies and comments, keeping every line's anchor.
+
+    One step shared by every source scan in this module. The scans are regexes
+    anchored at a line start, so a line that merely *looks* like source - a
+    docstring, or a string constant holding a code sample - was read as source:
+    a ``def`` line in prose bound a name and disarmed a genuine unresolved
+    call, and a ``class X(Base)`` line in prose opted a class into
+    ``RUNNER_INTERFACES``. The language does not execute either, so neither is
+    a binding.
+
+    Blanking is per character, so lengths, line breaks and indentation are
+    preserved and a nested ``def`` in real code keeps the anchor ``_TARGET_RE``
+    depends on. An unterminated quote is left alone rather than blanked to end
+    of file: over-blanking invents findings, which is worse than the defect
+    being fixed. ``//`` and backticks cover the ``.ts``/``.js`` files the same
+    scans read.
+    """
+    out = list(source)
+    i = 0
+    end = len(source)
+    while i < end:
+        char = source[i]
+        if char in "\"'`":
+            delimiter = char * 3 if source.startswith(char * 3, i) else char
+            close = _literal_end(source, i + len(delimiter), delimiter)
+            if close == -1:
+                i += 1
+                continue
+            for j in range(i, close):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = close
+            continue
+        if char == "#" or source.startswith("//", i):
+            close = source.find("\n", i)
+            close = end if close == -1 else close
+            for j in range(i, close):
+                out[j] = " "
+            i = close
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _literal_end(source: str, start: int, delimiter: str) -> int:
+    """Index just past the closing ``delimiter``, or -1 when there is none.
+
+    A single-quoted literal may not cross a line, so an unterminated one ends
+    there; a triple-quoted one may. A backslash escapes the next character -
+    and an odd run of them escapes the delimiter - so those are skipped rather
+    than read as the close.
+    """
+    index = start
+    end = len(source)
+    while index < end:
+        if source[index] == "\\":
+            index += 2
+            continue
+        if source.startswith(delimiter, index):
+            return index + len(delimiter)
+        if len(delimiter) == 1 and source[index] == "\n":
+            return -1
+        index += 1
+    return -1
+
+
 _IMPORT_RE = re.compile(
     r"^[ \t]*from\s+[\w.]+\s+import\s+(?:\(\s*)?([^\n)#]+)",
     re.MULTILINE,
@@ -1793,7 +1860,7 @@ _PARAM_RE = re.compile(
 
 def _imported_names(source: str) -> set[str]:
     found: set[str] = set()
-    for match in _IMPORT_RE.finditer(source):
+    for match in _IMPORT_RE.finditer(_prose_free(source)):
         chunk = match.group(1)
         for part in chunk.split(","):
             token = part.strip().split(" as ")[0].strip()
@@ -1809,8 +1876,9 @@ def _assigned_names(source: str) -> set[str]:
     ``blocked_import`` is bound in the scope that calls it, and excluding
     definition names here would report it as a name the repository is missing.
     """
-    targets = {m.group(1) for m in _ASSIGN_RE.finditer(source)}
-    targets |= {m.group(1) for m in _TARGET_RE.finditer(source)}
+    code = _prose_free(source)
+    targets = {m.group(1) for m in _ASSIGN_RE.finditer(code)}
+    targets |= {m.group(1) for m in _TARGET_RE.finditer(code)}
     targets |= _parameter_names(source)
     targets -= {"self", "cls"}
     return targets
@@ -1819,7 +1887,7 @@ def _assigned_names(source: str) -> set[str]:
 def _parameter_names(source: str) -> set[str]:
     """Names bound by a function signature, including callbacks."""
     found: set[str] = set()
-    for match in _PARAM_RE.finditer(source):
+    for match in _PARAM_RE.finditer(_prose_free(source)):
         for part in match.group(1).split(","):
             token = part.split(":")[0].split("=")[0].strip().lstrip("*").strip()
             if _is_identifier(token):
@@ -1962,7 +2030,7 @@ def _interface_hooks(source: str) -> dict[str, frozenset[str]]:
     rather than about the method's spelling.
     """
     hooks: dict[str, frozenset[str]] = {}
-    for match in _CLASS_BASES_RE.finditer(source):
+    for match in _CLASS_BASES_RE.finditer(_prose_free(source)):
         for base in (match.group(2) or "").split(","):
             # ``http.server.BaseHTTPRequestHandler`` and ``Base[...]`` both name
             # the interface in their last segment; the module is not needed
