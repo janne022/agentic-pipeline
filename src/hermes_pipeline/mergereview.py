@@ -158,8 +158,27 @@ class ReviewEvidence:
 # starts a line, still names the reviewing agent, and the same words inside a
 # sentence still do not match (there is no space allowed between the emphasis
 # and the label, so a `* reviewer:` bullet is not read as emphasis either).
+#
+# THE ACCEPTED VERDICT VOCABULARY (t_4ec91239) — the one place to change it:
+#
+#   `## QA review`                    plain verdict
+#   `## QA review round 2`            plain verdict, round named after
+#   `## QA round N re-review`         re-review of an earlier round
+#   `## QA round N follow-up`         the reply to a round's findings
+#   `reviewer: <agent>`               the machine label (any emphasis)
+#
+# The heading is matched as a stable PREFIX — `## QA ` plus a review-ish word
+# (`review`/`re-review`, or `follow-up`) with an optional `round N` on either
+# side — rather than enumerating today's phrasings. qa-judge's real verdicts
+# (PR #41: `## QA round 2 re-review — APPROVE at ...`) were dropped by the old
+# literal `## QA review` before any SHA was read, so an approved head read as
+# stale. A heading with no verdict word (`## QA notes`) is still not a marker.
 VERDICT_RE = re.compile(
-    r"(?im)^\s*[*_]{0,3}(?:##+\s*QA review\b|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+)"
+    r"(?im)^\s*[*_]{0,3}(?:"
+    r"##+\s*QA\s+(?:(?:round\s+\d+)\s+)?"
+    r"(?:re[-\s]?review|review|follow[-\s]?up)\b"
+    r"|reviewer\s*:\s*[@`]?[A-Za-z0-9._-]+"
+    r")"
 )
 
 # The verdict's SIGN (t_7bbedf51). Citing the head is not enough: a blocking
