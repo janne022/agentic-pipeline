@@ -266,9 +266,10 @@ For `python` the generated jobs install uv with a pinned `astral-sh/setup-uv`
 step. v1 emitted no uv setup at all, which left each consumer to bootstrap uv
 itself — the pilot's `unit` gate ran
 `curl -LsSf https://astral.sh/uv/install.sh | sh` on every PR. The action ref
-and the uv version are READ from the repo's own `.github/workflows/*` where it
-pins them (that action publishes no rolling `v<major>` tag, so its ref is a
-full release, not `@v10`); a repo that pins neither gets a documented fallback.
+is READ from the repo's own `.github/workflows/*` (`version:` too, when the
+repo pins one); that action publishes no rolling `v<major>` tag, so its ref is
+a full release, not `@v10`. A repo that declares neither gets a documented
+fallback.
 
 Every action the generator emits is pinned to a major that is no older than the
 one the repo's own `.github/workflows/*` already runs, and never older than the
