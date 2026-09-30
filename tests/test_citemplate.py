@@ -1,9 +1,10 @@
 """citemplate: generated workflow job names == C1 canonical list, exactly."""
 
 import yaml
+import pytest
 
 from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import load_validate
+from hermes_pipeline.manifest import ManifestError, load_validate
 
 C1_GENERIC = ["g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
               "decision-citation"]
@@ -116,3 +117,100 @@ class TestDiffSourceIsNamed:
         assert "Resolve the diff source" in step_names
         run_step = next(s for s in g0_job["steps"] if s.get("name") == "Run gate (vendored runner)")
         assert "HPIPE_DIFF_SOURCE" in run_step["env"]
+
+
+def _write_manifest(tmp_path, text: str):
+    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return p
+
+
+class TestWorkdirLandsOnTheRunStep:
+    """A gate's `workdir` belongs to the step that runs the gate command.
+
+    Regression (P6a pilot t_8875ea11): the attr was appended before the
+    `- name: Run <gate>` line, so it attached to the PREVIOUS step — the
+    pinned-pyyaml install, or the diff-source step of a generic job.
+    """
+
+    MANIFEST = (
+        "version: 1\n"
+        "stacks: [python]\n"
+        "gates:\n"
+        '  unit: { cmd: "pytest -q", workdir: "services/core" }\n'
+    )
+
+    def test_run_step_carries_the_workdir(self, tmp_path):
+        m = load_validate(_write_manifest(tmp_path, self.MANIFEST))
+        wf = yaml.safe_load(generate_workflow(m))
+        steps = wf["jobs"]["unit"]["steps"]
+        run = next(s for s in steps if s.get("name") == "Run unit")
+        assert run["working-directory"] == "services/core"
+        assert run["run"] == "pytest -q"
+
+    def test_no_other_step_carries_the_workdir(self, tmp_path):
+        m = load_validate(_write_manifest(tmp_path, self.MANIFEST))
+        wf = yaml.safe_load(generate_workflow(m))
+        steps = wf["jobs"]["unit"]["steps"]
+        carriers = [s.get("name") or s.get("uses") for s in steps
+                    if "working-directory" in s]
+        assert carriers == ["Run unit"]
+
+    def test_pyyaml_setup_step_never_inherits_it(self, tmp_path):
+        m = load_validate(_write_manifest(tmp_path, self.MANIFEST))
+        text = generate_workflow(m)
+        pyyaml_block = text.split("- name: Install pyyaml (pinned)")[1].split("- name: Run unit")[0]
+        assert "working-directory" not in pyyaml_block
+
+    def test_generic_job_has_no_workdir_on_any_step(self, tmp_path):
+        """Generic gates run the vendored runner; no step of that job may
+        carry a workdir, and none of the emitted YAML is left dangling."""
+        m = load_validate(_write_manifest(tmp_path, "version: 1\n"))
+        wf = yaml.safe_load(generate_workflow(m))
+        for job_name, job in wf["jobs"].items():
+            for s in job["steps"]:
+                assert "working-directory" not in s, (job_name, s)
+
+
+class TestMultilineCmdIsRefused:
+    """`run: <cmd>` is emitted verbatim, so a block-scalar cmd leaves its
+    continuation lines at column 0 and the workflow no longer parses."""
+
+    def test_multiline_cmd_is_rejected_at_validation(self, tmp_path):
+        p = _write_manifest(
+            tmp_path,
+            "version: 1\n"
+            "gates:\n"
+            "  unit:\n"
+            "    cmd: |\n"
+            "      uv sync --frozen\n"
+            "      uv run pytest -q\n",
+        )
+        with pytest.raises(ManifestError) as ei:
+            load_validate(p)
+        msg = str(ei.value)
+        assert "gates.unit.cmd" in msg
+        # names every line that would be pushed to column 0
+        assert "uv run pytest -q" in msg
+        assert "single line" in msg
+
+    def test_multiline_e2e_cmd_is_rejected_too(self, tmp_path):
+        p = _write_manifest(
+            tmp_path,
+            "version: 1\n"
+            "gates:\n"
+            "  e2e:\n"
+            "    cmd: |\n"
+            "      pnpm build\n"
+            "      pnpm test:e2e\n",
+        )
+        with pytest.raises(ManifestError) as ei:
+            load_validate(p)
+        assert "gates.e2e.cmd" in str(ei.value)
+
+    def test_single_line_cmd_still_accepted_and_emitted(self, tmp_path):
+        m = load_validate(
+            _write_manifest(tmp_path, 'version: 1\ngates:\n  unit: { cmd: "pytest -q" }\n')
+        )
+        assert yaml.safe_load(generate_workflow(m))["jobs"]["unit"]["steps"][-1]["run"] == "pytest -q"
