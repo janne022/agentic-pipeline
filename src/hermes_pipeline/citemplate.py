@@ -3,7 +3,7 @@
 One job per gate; job names EXACTLY the canonical names (C1). Triggers:
 pull_request (opened/synchronize/reopened) + push to default_branch. The push
 variant omits pr-checklist (expressed as a job-level `if` condition).
-Per-stack setup steps; timeout-minutes from the GateSpec.
+Per-job checkout then per-stack setup steps; timeout-minutes from the GateSpec.
 """
 
 from __future__ import annotations
@@ -278,9 +278,12 @@ def _setup_steps(
     full_history: bool = False,
 ) -> list[str]:
     majors, uv_ref, uv_version = _repo_actions(repo_root)
-    steps: list[str] = []
+    # ONE checkout per job, whatever `stacks` says (card t_ae1fef92): a second
+    # stack entry is a second toolchain, not a second clone. Emitted inside
+    # each stack branch below, a two-stack repo checked out twice per job —
+    # twice at full depth for the generic gates.
+    steps: list[str] = _checkout(full_history, majors)
     if "python" in stacks:
-        steps += _checkout(full_history, majors)
         steps += [
             f"      - uses: {_uses('python', majors)}",
             "        with:",
@@ -289,10 +292,8 @@ def _setup_steps(
         ]
         steps += _uv_setup_steps(uv_ref, uv_version)
     if "node" in stacks:
-        steps += _checkout(full_history, majors)
         steps += _node_setup_steps(repo_root, majors)
     if "dotnet" in stacks:
-        steps += _checkout(full_history, majors)
         sdk = _dotnet_sdk_version(repo_root)
         if sdk:
             steps += [
@@ -302,8 +303,6 @@ def _setup_steps(
             ]
         # No csproj and no global.json -> no setup-dotnet step at all. A
         # hardcoded '9.0.x' here is what made a net10.0 repo unbuildable.
-    if not steps:
-        steps += _checkout(full_history, majors)
     return steps
 
 
