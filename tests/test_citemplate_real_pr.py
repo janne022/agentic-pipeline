@@ -286,3 +286,39 @@ class TestDeclaringNodeKeepsTheJobsRunnable:
         assert [v.rule for v in g0_scan(diff, stacks=["python"]).warnings] == [
             "ui-field-count"
         ]
+
+
+class TestOneCheckoutPerJob:
+    """t_ae1fef92: `_setup_steps` emitted one `actions/checkout` per entry in
+    `stacks:` instead of one per job.
+
+    A second stack entry is not a second clone. On a two-stack repo every job
+    paid two checkouts, and once t_6493ed91 made the generic checkouts deep
+    (`fetch-depth: 0`) that was two full-history clones per job.
+    """
+
+    @staticmethod
+    def _checkouts(steps):
+        return [s for s in steps if "actions/checkout" in str(s.get("uses", ""))]
+
+    def test_every_job_checks_out_exactly_once(self, tmp_path):
+        manifest = _skafferi_shaped(tmp_path)  # stacks: [python, node]
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        assert len(wf["jobs"]) == 7  # 6 generic + the declared unit gate
+        for job, spec in wf["jobs"].items():
+            assert len(self._checkouts(spec["steps"])) == 1, job
+
+    def test_the_generic_jobs_single_checkout_is_full_history(self, tmp_path):
+        """The one checkout the diff-reading jobs keep is still deep."""
+        manifest = _skafferi_shaped(tmp_path)
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        for job in GENERIC_JOBS:
+            (checkout,) = self._checkouts(wf["jobs"][job]["steps"])
+            assert checkout["with"]["fetch-depth"] == 0, job
+
+    def test_the_declared_jobs_single_checkout_stays_bare(self, tmp_path):
+        """The depth is per job, not per repo: a declared gate reads the tree."""
+        manifest = _skafferi_shaped(tmp_path)
+        wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
+        (checkout,) = self._checkouts(wf["jobs"]["unit"]["steps"])
+        assert checkout == {"uses": "actions/checkout@v7"}
