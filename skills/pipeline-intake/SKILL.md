@@ -27,7 +27,7 @@ contract, not permission to implement the cards it creates.
 - A planning card needs explicit boundaries, dependencies, and acceptance evidence.
 
 Do not use this skill to perform implementation, rewrite CI to make a task pass, or
-route a child without carrying the parent's settled decisions into its body.
+route a child without its parent's settled decisions in its body.
 
 ## Prerequisites
 
@@ -112,13 +112,9 @@ source of truth; do not restate defaults in prose here. If the block is absent,
 the honest fallback is: detect the toolchain from the repository and report
 missing conventions rather than inventing them.
 
-Micro-examples. Backend: a feature needs an HTML extractor — research two
-PyPI candidates, record both in `.hermes/deps/html-extract.json` with
-`popularity.state` from the live PyPI counts, ask Janne `package` or
-`self_implemented` with both costs, write his answer into the card body. Frontend:
-a table-heavy dashboard needs a grid — research two npm candidates, record both
-with `popularity.state` from the live `api.npmjs.org` weekly counts, ask once
-with both costs, write the answer into the card body.
+Micro-example: an HTML extractor (PyPI) and a data grid (npm) are the same
+question — research two candidates, record both with `popularity.state`, ask
+once with both costs, write the answer into the card body.
 
 ### 1c. Pend a DECISION card to the deliberation lane
 
@@ -178,6 +174,28 @@ Intake refusals (mechanical, before any consult goes out):
 
 Refusing at intake means: no consult is sent and no card re-routes — the ruling
 is posted on the card, and the card stays with the planner.
+
+### 1d. Route a request to its lane
+
+A request is not a card. One question picks the lane — **D-L1: can I write this
+card's acceptance criteria without asking Janne anything?** Yes → a card with its
+own contract (the rest of this skill). No, and it needs shaping → `triage`. No, and
+it needs a decision → a card blocked with `block_kind: needs_input`, naming the
+missing decision. **Never invent the spec to avoid sitting in a lane.**
+
+**D-L2** — pending decisions live in `tenant: janne-decision`, safe only on a blocked
+card: the dispatcher does not filter on `tenant`, so a ready one still runs.
+`hermes kanban list --tenant janne-decision` is the queue. There is no
+`hermes kanban edit --tenant`; the label is set at `kanban_create(tenant=...)`.
+
+**D-L3** — a decision is not a wall: tag only `needs_input`. A `capability` block and
+a dependency wait are not Janne's decisions.
+
+**D-L5** — a shipped capability gets one reference line in the profile souls that use
+it; asserted by `tests/skills/test_soul_references.py`.
+
+Worked examples (request → lane → command), the answered-request rule, and the
+architecture default are in `references/request-lane.md`.
 
 ### 2. Decompose by independently shippable behavior
 
