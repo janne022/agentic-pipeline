@@ -197,51 +197,63 @@ def classify_architecture(repo: Path) -> dict:
 
 def _switch_cost(
     classification: dict, target: str, repo: Path
-) -> tuple[str, str]:
-    """The cost of switching INTO `target` from the classified current state."""
+) -> tuple[str, str, int | None]:
+    """The cost of switching INTO `target` from the classified current state.
+
+    Returns ``(claim, evidence, relocated_files)``. ``relocated_files`` is the
+    only cost the tool can measure locally: source files that change directory
+    to satisfy the target. ``None`` means the current shape is unclassified, so
+    nothing can be priced. A target that adds a boundary in place (a modular
+    monolith, or an inward boundary on an already feature-shaped tree) relocates
+    nothing, which is measured as 0 rather than guessed.
+    """
     style = classification["style"]
     layer_dirs = sorted({d["dir"] for d in classification["decided_by"] if d["shape"] == "layer"})
     feature_dirs = sorted({d["dir"] for d in classification["decided_by"] if d["shape"] == "feature"})
-    moving = classification["layer_files"] if target == "vertical-slice" else 0
-    moving = moving or classification["feature_files"]
 
     if style == "unknown":
         return (
             f"switching to {target} cannot be priced: the current shape is unclassified",
             f"classification is unknown: {classification['evidence']}",
+            None,
         )
     if style == target:
         return (
             f"already shaped for {target}: no restructuring implied",
             f"classification found {', '.join(feature_dirs or layer_dirs)} "
             f"({classification['evidence']})",
+            0,
         )
-    if target == "vertical-slice" and style == "horizontal-layers":
+    if style == "horizontal-layers":
+        if target == "vertical-slice":
+            return (
+                f"{classification['layer_files']} source file(s) under "
+                f"{', '.join(layer_dirs)} would move into feature directories",
+                f"classification found layer-named directories {', '.join(layer_dirs)} "
+                f"({classification['evidence']})",
+                classification["layer_files"],
+            )
+        if target == "modular-monolith":
+            return (
+                f"no source files need to move: {', '.join(layer_dirs)} stay in "
+                "place and become internal modules with enforced boundaries",
+                f"classification found layer-named directories {', '.join(layer_dirs)} "
+                f"({classification['evidence']})",
+                0,
+            )
         return (
             f"{classification['layer_files']} source file(s) under "
-            f"{', '.join(layer_dirs)} would move into feature directories",
+            f"{', '.join(layer_dirs)} would be re-homed behind an inbound port",
             f"classification found layer-named directories {', '.join(layer_dirs)} "
             f"({classification['evidence']})",
-        )
-    if target == "vertical-slice":
-        return (
-            f"{classification['feature_files']} source file(s) under "
-            f"{', '.join(feature_dirs)} are already feature-named but not verified as slices",
-            f"classification found feature-named directories {', '.join(feature_dirs)} "
-            f"({classification['evidence']})",
-        )
-    if target in {"clean-hexagonal", "modular-monolith"} and style == "horizontal-layers":
-        return (
-            f"{classification['layer_files']} source file(s) under {', '.join(layer_dirs)} "
-            f"would be re-homed behind an inbound port",
-            f"classification found layer-named directories {', '.join(layer_dirs)} "
-            f"({classification['evidence']})",
+            classification["layer_files"],
         )
     return (
         f"{classification['feature_files']} source file(s) under {', '.join(feature_dirs)} "
         f"would gain an explicit inward boundary",
         f"classification found feature-named directories {', '.join(feature_dirs)} "
         f"({classification['evidence']})",
+        0,
     )
 
 
@@ -279,8 +291,11 @@ def architecture_bundle(repo: Path, now: datetime, *, confidence: float = 0.6) -
     )
 
     options: list[Option] = []
+    relocated: dict[str, int] = {}
     for target, description in TARGETS:
-        cost_claim, cost_evidence = _switch_cost(classification, target, repo)
+        cost_claim, cost_evidence, moved = _switch_cost(classification, target, repo)
+        if moved is not None:
+            relocated[target] = moved
         option = Option(id=target)
         option.cost(cost_claim, cost_evidence)
         option.benefit(
@@ -302,7 +317,7 @@ def architecture_bundle(repo: Path, now: datetime, *, confidence: float = 0.6) -
     options.append(keep)
 
     verdict, recommendation_id, reason, rec_confidence = _recommendation(
-        style, classification, options, confidence
+        style, classification, relocated, confidence
     )
     return build_bundle(
         signal="architecture",
@@ -320,7 +335,7 @@ def architecture_bundle(repo: Path, now: datetime, *, confidence: float = 0.6) -
 def _recommendation(
     style: str,
     classification: dict,
-    options: list[Option],
+    relocated: dict[str, int],
     confidence: float,
 ) -> tuple[str, str | None, str, float]:
     if style == "unknown":
@@ -340,14 +355,25 @@ def _recommendation(
             "is the current state, so a human confirming that is the whole decision",
             min(confidence + 0.1, CONFIDENCE_CEILING),
         )
-    cheapest = options[0]
-    return (
-        "candidate",
-        cheapest.id,
-        (
-            f"the repository is layer-shaped ({classification['evidence']}); switching to "
-            f"{cheapest.id} is the smallest measured move among the targets, and a human "
-            "still decides whether it is worth the churn"
-        ),
-        min(confidence, CONFIDENCE_CEILING),
+    # Rank the targets by the one cost the tool actually measures — source files
+    # that change directory — and break ties by id, so the choice can never come
+    # from the declaration order of TARGETS.
+    ranked = sorted(relocated.items(), key=lambda item: (item[1], item[0]))
+    if not ranked:
+        return (
+            "unknown",
+            None,
+            "no target could be priced against the current shape, so naming one "
+            "would be a guess",
+            0.2,
+        )
+    cheapest_id, cheapest_moves = ranked[0]
+    alternatives = ", ".join(f"{tid} relocates {moves}" for tid, moves in ranked[1:])
+    reason = (
+        f"the repository is layer-shaped ({classification['evidence']}); of the "
+        f"targets, {cheapest_id} relocates the fewest source files ({cheapest_moves}"
+        + (f"; {alternatives}" if alternatives else "")
+        + ") — the smallest measured move among the targets, and a human still "
+        "decides whether it is worth the churn"
     )
+    return ("candidate", cheapest_id, reason, min(confidence, CONFIDENCE_CEILING))

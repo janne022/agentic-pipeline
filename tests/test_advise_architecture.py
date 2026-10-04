@@ -151,6 +151,31 @@ class TestRecommendationTargetsOnly:
         assert bundle["classification"]["evidence"]
 
 
+class TestRecommendationIsMeasuredNotTargetOrder:
+    """F2: the recommended target must come from a measurement, not from the
+    declaration order of the module-level `TARGETS` tuple. From a layer-shaped
+    repository the measurable quantity is source files that change directory."""
+
+    def test_permuting_targets_does_not_move_the_recommendation(self, tmp_path, monkeypatch):
+        import hermes_pipeline.advise.architecture_signal as arch
+
+        repo = _horizontal_repo(tmp_path)
+        baseline = build_advice(repo, signal="architecture", now=NOW)
+        monkeypatch.setattr(arch, "TARGETS", tuple(reversed(arch.TARGETS)))
+        permuted = build_advice(repo, signal="architecture", now=NOW)
+        assert permuted["recommendation"]["id"] == baseline["recommendation"]["id"]
+        assert permuted["recommendation"]["reason"] == baseline["recommendation"]["reason"]
+
+    def test_recommendation_names_the_measured_cheapest_move(self, tmp_path):
+        bundle = build_advice(_horizontal_repo(tmp_path), signal="architecture", now=NOW)
+        chosen = bundle["recommendation"]["id"]
+        # modular-monolith keeps the layer directories and adds boundaries in
+        # place; the others relocate every layer file.
+        assert chosen == "modular-monolith"
+        assert "no source files" in _opts(bundle, chosen)["costs"][0]["claim"]
+        assert "smallest measured move" in bundle["recommendation"]["reason"]
+
+
 class TestNoNetworkInArchitecturePath:
     def test_sockets_are_never_touched(self, tmp_path, monkeypatch):
         import socket
