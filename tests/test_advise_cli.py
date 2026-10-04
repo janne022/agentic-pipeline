@@ -178,4 +178,3 @@ class TestCliIsReadOnly:
         capsys.readouterr()
         after = (report.store_path.stat().st_mtime_ns, report.store_path.stat().st_size)
         assert after == before
-

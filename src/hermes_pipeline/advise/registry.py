@@ -193,19 +193,33 @@ def package_types(
         )
 
     shipped = _shipped_declarations(name, version)
-    if shipped is True:
+    if shipped is None:
         return PackageTypes(
-            name=name, version=version, state="typed",
-            reason="registry manifest declares no `types` field, but the tarball ships .d.ts files",
-            evidence=f"{UNPKG}/{name}@{version}/?meta lists .d.ts files",
+            name=name, version=version, state="unknown",
+            reason=(
+                f"the published file listing for {name}@{version} was unreadable, so "
+                "whether it ships .d.ts files is unknown, not untyped"
+            ),
+            evidence=f"{UNPKG}/{name}@{version}/?meta -> not found / unreadable",
             fetched_at=fetched_at,
         )
 
-    count = shipped if isinstance(shipped, int) else 0
+    total_files, dts_files = shipped
+    if dts_files:
+        return PackageTypes(
+            name=name, version=version, state="typed",
+            reason=(
+                f"registry manifest declares no `types` field, but the tarball ships "
+                f"{dts_files} .d.ts file(s) among its {total_files} published files"
+            ),
+            evidence=f"{UNPKG}/{name}@{version}/?meta lists {dts_files} .d.ts file(s)",
+            fetched_at=fetched_at,
+        )
+
     substitute = _types_substitute(name)
     reason = (
         f"no `types` field in the registry manifest for {name}@{version} and no "
-        f".d.ts file among its {count} published files"
+        f".d.ts file among its {total_files} published files"
     )
     if substitute:
         reason += (
@@ -216,7 +230,8 @@ def package_types(
         name=name, version=version, state="untyped", reason=reason,
         evidence=(
             f"{REGISTRY}/{name}/{version} (types absent) + "
-            f"{UNPKG}/{name}@{version}/?meta + {REGISTRY}/@types/{name}/latest"
+            f"{UNPKG}/{name}@{version}/?meta ({dts_files} .d.ts of {total_files} files) + "
+            f"{REGISTRY}/@types/{name}/latest"
             + (f" -> {substitute}" if substitute else " -> 404")
         ),
         types_package=substitute,
@@ -224,19 +239,23 @@ def package_types(
     )
 
 
-def _shipped_declarations(name: str, version: str) -> int | None:
-    """Return how many .d.ts files the tarball ships, or None if unlistable.
+def _shipped_declarations(name: str, version: str) -> tuple[int, int] | None:
+    """Return (published file count, .d.ts count) for the tarball, or None.
 
-    None means "we could not look" — which is an unknown, not a zero. Returning
-    0 is a real answer: the listing worked and the package ships no declarations.
+    None means "we could not look" — which is an unknown, not a zero. A readable
+    listing with no .d.ts files is a real answer, so (N, 0) is returned, and the
+    caller must keep the published-file total distinct from the .d.ts count.
     """
     listing = _get_json(f"{UNPKG}/{name}@{version}/?meta")
     if not isinstance(listing, dict):
         return None
-    files = [f.get("path", "") for f in listing.get("files", []) if isinstance(f, dict)]
+    raw = listing.get("files")
+    if not isinstance(raw, list):
+        return None
+    files = [f.get("path", "") for f in raw if isinstance(f, dict)]
     if not files:
         return None
-    return sum(1 for f in files if f.endswith(".d.ts"))
+    return len(files), sum(1 for f in files if f.endswith(".d.ts"))
 
 
 def _types_substitute(name: str) -> str | None:

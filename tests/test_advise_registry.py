@@ -21,28 +21,48 @@ from hermes_pipeline.advise.registry import PackageTypes, package_types, resolve
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)
 
 
-def _fake_registry(monkeypatch, documents: dict[str, dict], *, fail: set[str] | frozenset[str] = frozenset()):
-    """Serve a fixed packument per package; names in `fail` are unreachable.
+def _fake_registry(
+    monkeypatch,
+    documents: dict[str, dict],
+    *,
+    unpkg: dict[str, dict] | None = None,
+    fail: set[str] | frozenset[str] = frozenset(),
+):
+    """Serve a fixed packument per package and a fixed unpkg `?meta` per package.
 
     `_get_json` returns None for anything it cannot read in production, so the
     fake does the same: a failed query must look like a miss, not an exception.
+    A package present in `documents` but absent from `unpkg` has *no readable
+    file listing* — the "we could not look" case, never a fabricated zero.
     """
     from hermes_pipeline.advise import registry
 
     calls: list[str] = []
+    listings = unpkg or {}
 
     def fake_get(url: str):
         calls.append(url)
+        if url.startswith(registry.UNPKG):
+            tail = url[len(registry.UNPKG) + 1:]
+            for name, listing in listings.items():
+                if tail.startswith(f"{name}@"):
+                    return listing
+            return None
+        if not url.startswith(registry.REGISTRY):
+            return None
+        tail = url[len(registry.REGISTRY) + 1:]
         for name, document in documents.items():
-            if not url.startswith(registry.REGISTRY):
-                continue
-            tail = url[len(registry.REGISTRY) + 1:]
             if tail == name or tail.startswith(f"{name}/"):
                 return None if name in fail else document
         return None
 
     monkeypatch.setattr(registry, "_get_json", fake_get)
     return calls
+
+
+def _listing(*paths: str) -> dict:
+    """An unpkg `?meta` payload naming the published file paths."""
+    return {"files": [{"path": path} for path in paths]}
 
 
 def _packument(name: str, versions: dict[str, dict]) -> dict:
@@ -101,6 +121,7 @@ class TestPackageTypes:
         calls = _fake_registry(
             monkeypatch,
             {"express": {"dist-tags": {"latest": "4.21.2"}, "versions": {"4.21.2": {}}}},
+            unpkg={"express": _listing("index.js", "package.json")},
         )
         result = package_types("express", "4.21.2", now=NOW)
         assert result.version == "4.21.2"
@@ -148,13 +169,14 @@ class TestPackageTypes:
                     "versions": {"4.21.2": {"version": "4.21.2"}},
                 }
             },
+            unpkg={"express": _listing("index.js", "lib/router.js", "package.json")},
         )
         result = package_types("express", "^4.21.2", now=NOW)
         assert result.state == "untyped"
         assert "no `types` field" in result.reason
         assert "express" in result.reason
 
-    def test_a_shipped_dts_file_counts_as_typed(self, monkeypatch):
+    def test_a_shipped_dts_file_counts_as_typed_without_a_types_field(self, monkeypatch):
         _fake_registry(
             monkeypatch,
             {
@@ -163,12 +185,45 @@ class TestPackageTypes:
                     "versions": {"1.0.0": {"version": "1.0.0"}},
                 }
             },
+            unpkg={"weird": _listing("index.js", "index.d.ts", "sub/mod.d.ts")},
         )
         result = package_types("weird", "^1.0.0", now=NOW)
-        # The fake registry serves the packument for any URL containing the name,
-        # so the unpkg listing resolves to the same document, which has no files.
-        assert result.state in {"untyped", "typed"}
-        assert result.evidence
+        assert result.state == "typed"
+        assert "2" in result.reason  # the count of .d.ts files found
+        assert result.evidence.count("unpkg.com") == 1
+
+    def test_the_reason_names_the_published_file_count_not_the_dts_count(self, monkeypatch):
+        _fake_registry(
+            monkeypatch,
+            {
+                "big": {
+                    "dist-tags": {"latest": "1.0.0"},
+                    "versions": {"1.0.0": {"version": "1.0.0"}},
+                }
+            },
+            unpkg={"big": _listing(*[f"lib/f{i}.js" for i in range(16)])},
+        )
+        result = package_types("big", "^1.0.0", now=NOW)
+        assert result.state == "untyped"
+        assert "16 published files" in result.reason
+        assert "0 published files" not in result.reason
+
+    def test_an_unreadable_listing_is_unknown_not_untyped(self, monkeypatch):
+        _fake_registry(
+            monkeypatch,
+            {
+                "mystery": {
+                    "dist-tags": {"latest": "1.0.0"},
+                    "versions": {"1.0.0": {"version": "1.0.0"}},
+                }
+            },
+            # no unpkg entry: the file listing cannot be read
+        )
+        result = package_types("mystery", "^1.0.0", now=NOW)
+        assert result.state == "unknown"
+        assert "not untyped" in result.reason
+        assert "untyped" not in result.reason.replace("not untyped", "")
+        assert "published files" not in result.reason
 
     def test_a_nonexistent_package_is_unknown_not_untyped(self, monkeypatch):
         _fake_registry(monkeypatch, {})
@@ -201,11 +256,10 @@ class TestPackageTypes:
                     "versions": {"4.17.21": {"version": "4.17.21"}},
                 }
             },
+            unpkg={"lodash": _listing("lodash.js", "package.json")},
         )
         result = package_types("lodash", "^4.17.21", now=NOW)
-        # The fake serves the lodash document for any lodash URL, so a substitute
-        # may or may not be detected; either way the reason must stay precise.
-        assert result.state in {"untyped", "typed"}
+        assert result.state == "untyped"
         if result.types_package:
             assert result.types_package.startswith("@types/lodash@")
             assert result.types_package in result.reason
