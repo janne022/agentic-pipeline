@@ -496,11 +496,11 @@ known reads `unknown_facts`.
 paths — `license`, `cost`, `popularity`, `unpacked_size`, `deprecated`,
 `last_release`, `works_in`, `repo_example`, `maintainers` — prefixed
 `median_answer.`, `current_answer.` or `alternatives[i].`, plus the entry-level
-`superseded`. A result's `fact_states` renders the eight *filterable* ones
-(§8.6); the two accounting lists may name more, because `maintainers: []` is a
-real unknown that no filter reads. An `evidence[]` array is not itself a fact:
-the claim it supports is the fact, and an empty array surfaces through that
-claim's own bucket (§3.3.3, §3.5.1).
+paths `superseded` and `reviewed_at`. A result's `fact_states` renders the eight
+*filterable* ones (§8.6); the two accounting lists may name more, because
+`maintainers: []` is a real unknown that no filter reads. An `evidence[]` array
+is not itself a fact: the claim it supports is the fact, and an empty array
+surfaces through that claim's own bucket (§3.3.3, §3.5.1).
 
 Windows, each with a named measurement source:
 
@@ -2014,7 +2014,10 @@ that is merely formatted:
    present.** The bucket vocabulary is the entry contract's §3.6, at fact
    granularity: `fresh` (attributed, inside its window), `stale`, `unknown`
    (`null` / `unknown` / `[]`-means-not-recorded), `unattributed` (a stated
-   value with no source or date), plus `not-applicable` (F2 only). An empty
+   value with no source or date), plus `not-applicable` (F2 only). The bucket
+   **key** is the §3.6 fact path — `deprecated` — while the request filter that
+   reads that same fact keeps the concept id `deprecation` (§8.4, §8.15): the
+   two spellings name one fact and the difference is deliberate. An empty
    object or an omitted key is a defect: "no unknowns" and "not reported" must
    be distinguishable.
 2. **The entry carries the derived `state` and the three accounting lists** —
@@ -2195,7 +2198,7 @@ Response, abbreviated — the full object is the envelope of §8.2:
     "need_overlap": 10,
     "state": "unverified",
     "stale_facts": [],
-    "unknown_facts": ["alternatives[0].works_in", "alternatives[1].deprecation", "…",
+    "unknown_facts": ["alternatives[0].works_in", "alternatives[1].deprecated", "…",
                       "median_answer.license", "…"],
     "unattributed_facts": ["alternatives[1].cost", "alternatives[1].license", "…"],
     "median_answer": {
@@ -2222,8 +2225,9 @@ Response, abbreviated — the full object is the envelope of §8.2:
       "excluded_by": ["license_class=permissive", "cost_model=free"],
       "fact_states": {"license": "unknown", "cost": "unknown",
                       "popularity": "fresh", "unpacked_size": "unknown",
-                      "deprecation": "unknown", "last_release": "fresh",
-                      "works_in": "unknown", "repo_example": "unknown"}
+                      "deprecated": "unknown", "last_release": "fresh",
+                      "works_in": "unknown", "repo_example": "unknown"},
+      "…": "…"
     },
     "current_answer": {
       "name": "dayjs", "subject": "package", "version_floor": "1.11.0",
@@ -2249,24 +2253,29 @@ Response, abbreviated — the full object is the envelope of §8.2:
       "repo_example": null,
       "meets_filters": true, "excluded_by": [],
       "fact_states": {"license": "fresh", "cost": "fresh", "popularity": "fresh",
-                      "unpacked_size": "unknown", "deprecation": "unknown",
+                      "unpacked_size": "unknown", "deprecated": "unknown",
                       "last_release": "fresh", "works_in": "fresh",
-                      "repo_example": "unknown"}
+                      "repo_example": "unknown"},
+      "…": "…"
     },
     "alternatives": [
       {"name": "Intl.DateTimeFormat", "subject": "runtime", "license": null,
        "cost": null, "meets_filters": true, "excluded_by": [],
        "fact_states": {"license": "not-applicable", "cost": "not-applicable",
                        "popularity": "not-applicable", "unpacked_size": "not-applicable",
-                       "deprecation": "not-applicable", "last_release": "not-applicable",
-                       "repo_example": "not-applicable", "works_in": "unknown"}},
+                       "deprecated": "not-applicable", "last_release": "not-applicable",
+                       "repo_example": "not-applicable", "works_in": "unknown"},
+                       "…": "…"},
       {"name": "date-fns", "subject": "package",
        "license": {"spdx_ids": ["MIT"], "declared_source": "human",
                    "class": "permissive", "commercial_use": "permitted",
                    "verified": "unverified", "evidence": []},
        "meets_filters": true, "excluded_by": [],
        "fact_states": {"license": "unattributed", "cost": "unattributed",
-                       "popularity": "fresh", "unpacked_size": "fresh", "…": "…"}},
+                       "popularity": "fresh", "unpacked_size": "fresh",
+                       "deprecated": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"},
+       "…": "…"},
       {"name": "luxon", "subject": "package", "meets_filters": true, "…": "…"}
     ],
     "superseded": {
@@ -2340,8 +2349,8 @@ $ hpipe catalog match --need "validate request data in a fastapi service" \
     "need_overlap": 16,
     "state": "unverified",
     "stale_facts": [],
-    "unknown_facts": ["alternatives[0].cost", "alternatives[0].deprecation", "…",
-                      "entry.reviewed_at", "…", "median_answer.popularity", "…"],
+    "unknown_facts": ["alternatives[0].cost", "alternatives[0].deprecated", "…",
+                      "reviewed_at", "…", "median_answer.popularity", "…"],
     "unattributed_facts": ["alternatives[1].cost", "alternatives[1].license", "…"],
     "median_answer": {
       "name": "pydantic", "subject": "package", "still_reasonable": true,
@@ -2358,8 +2367,9 @@ $ hpipe catalog match --need "validate request data in a fastapi service" \
       "meets_filters": true, "excluded_by": [],
       "fact_states": {"license": "unattributed", "cost": "unattributed",
                       "popularity": "unknown", "unpacked_size": "unknown",
-                      "deprecation": "unknown", "last_release": "unknown",
-                      "works_in": "unknown", "repo_example": "unknown"}
+                      "deprecated": "unknown", "last_release": "unknown",
+                      "works_in": "unknown", "repo_example": "unknown"},
+      "…": "…"
     },
     "current_answer": {"…": "the same candidate object as median_answer (entry contract §3.1) — emitted twice, not referenced"},
     "alternatives": [
@@ -2368,19 +2378,28 @@ $ hpipe catalog match --need "validate request data in a fastapi service" \
        "license": {"spdx_ids": [], "declared_source": null, "class": "unknown",
                    "commercial_use": "unknown", "verified": "unverified",
                    "evidence": []},
-       "fact_states": {"license": "unknown", "cost": "unknown", "…": "…"}},
+       "fact_states": {"license": "unknown", "cost": "unknown",
+                       "popularity": "unknown", "unpacked_size": "unknown",
+                       "deprecated": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"},
+       "…": "…"},
       {"name": "marshmallow", "subject": "package", "meets_filters": true,
        "excluded_by": [],
        "license": {"spdx_ids": ["MIT"], "declared_source": "human",
                    "class": "permissive", "commercial_use": "permitted",
                    "verified": "unverified", "evidence": []},
-       "fact_states": {"license": "unattributed", "cost": "unattributed", "…": "…"}},
+       "fact_states": {"license": "unattributed", "cost": "unattributed",
+                       "popularity": "unknown", "unpacked_size": "unknown",
+                       "deprecated": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"},
+       "…": "…"},
       {"name": "stdlib:dataclasses + explicit checks", "subject": "stdlib",
        "license": null, "cost": null, "meets_filters": true, "excluded_by": [],
        "fact_states": {"license": "not-applicable", "cost": "not-applicable",
                        "popularity": "not-applicable", "unpacked_size": "not-applicable",
-                       "deprecation": "not-applicable", "last_release": "not-applicable",
-                       "repo_example": "not-applicable", "works_in": "unknown"}}
+                       "deprecated": "not-applicable", "last_release": "not-applicable",
+                       "repo_example": "not-applicable", "works_in": "unknown"},
+       "…": "…"}
     ],
     "superseded": null,
     "provenance": {"seeded_by": "frontend-worker", "seeded_at": "2026-09-29",
@@ -2456,8 +2475,8 @@ $ hpipe catalog match --need "http client in a dotnet service" \
     "tags": ["api", "http", "httpclient", "rest"],
     "need_overlap": 10,
     "state": "unverified", "stale_facts": [],
-    "unknown_facts": ["alternatives[0].deprecation", "alternatives[0].last_release", "…",
-                      "entry.reviewed_at", "…", "median_answer.works_in", "…"],
+    "unknown_facts": ["alternatives[0].deprecated", "alternatives[0].last_release", "…",
+                      "reviewed_at", "…", "median_answer.works_in", "…"],
     "unattributed_facts": ["alternatives[0].cost", "alternatives[0].license",
                            "alternatives[1].cost", "alternatives[1].license"],
     "median_answer": {
@@ -2471,16 +2490,20 @@ $ hpipe catalog match --need "http client in a dotnet service" \
       "meets_filters": true, "excluded_by": [],
       "fact_states": {"license": "not-applicable", "cost": "not-applicable",
                       "popularity": "not-applicable", "unpacked_size": "not-applicable",
-                      "deprecation": "not-applicable", "last_release": "not-applicable",
-                      "repo_example": "not-applicable", "works_in": "unknown"}
+                      "deprecated": "not-applicable", "last_release": "not-applicable",
+                      "repo_example": "not-applicable", "works_in": "unknown"},
+      "…": "…"
     },
     "current_answer": {
       "name": "IHttpClientFactory", "subject": "runtime",
       "why": "In the box, pools the handlers, the platform's own answer.",
       "when_to_pick": "Any new code that makes HTTP calls: it is a package-free default.",
       "license": null, "cost": null, "meets_filters": true, "excluded_by": [],
-      "fact_states": {"license": "not-applicable", "…": "not-applicable",
-                      "works_in": "unknown"}
+      "fact_states": {"license": "not-applicable", "cost": "not-applicable",
+                      "popularity": "not-applicable", "unpacked_size": "not-applicable",
+                      "deprecated": "not-applicable", "last_release": "not-applicable",
+                      "repo_example": "not-applicable", "works_in": "unknown"},
+      "…": "…"
     },
     "alternatives": [
       {"name": "Flurl.Http", "subject": "package", "meets_filters": true,
@@ -2490,8 +2513,9 @@ $ hpipe catalog match --need "http client in a dotnet service" \
                    "verified": "unverified", "evidence": []},
        "fact_states": {"license": "unattributed", "cost": "unattributed",
                        "popularity": "unknown", "unpacked_size": "unknown",
-                       "deprecation": "unknown", "last_release": "unknown",
-                       "works_in": "unknown", "repo_example": "unknown"}},
+                       "deprecated": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"},
+       "…": "…"},
       {"name": "RestSharp", "subject": "package", "meets_filters": true,
        "excluded_by": [],
        "license": {"spdx_ids": ["Apache-2.0"], "declared_source": "nuspec",
@@ -2499,8 +2523,9 @@ $ hpipe catalog match --need "http client in a dotnet service" \
                    "verified": "unverified", "evidence": []},
        "fact_states": {"license": "unattributed", "cost": "unattributed",
                        "popularity": "unknown", "unpacked_size": "unknown",
-                       "deprecation": "unknown", "last_release": "unknown",
-                       "works_in": "unknown", "repo_example": "unknown"}}
+                       "deprecated": "unknown", "last_release": "unknown",
+                       "works_in": "unknown", "repo_example": "unknown"},
+       "…": "…"}
     ],
     "superseded": {
       "from": "HttpClient (per-call instance)",
