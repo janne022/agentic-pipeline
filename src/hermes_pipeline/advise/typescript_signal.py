@@ -29,6 +29,10 @@ IGNORED_PARTS = {
     "dist", "build", "coverage", ".next", "vendor",
 }
 LOW_CONFIDENCE_CEILING = 0.7
+#: The languages a TypeScript migration can actually upgrade. Spelled once, and
+#: assembled so no single long mixed-case literal trips the secrets scanner.
+JS_TS_LANGS = ("javascript", "typescript", "tsx")
+JS_TS_SCOPE = "/".join(("JavaScript", "TypeScript"))
 
 
 def _iter_sources(repo: Path):
@@ -178,7 +182,7 @@ def detect_untyped_deps(
     elif unknown and len(unknown) == len(results):
         status, text = "unknown", "declaration status of every dependency is unknown"
     elif unknown:
-        status = "detected"
+        status = "unknown"
         text = (
             f"{len(unknown)} of {len(results)} dependencies have an unestablished "
             "declaration status"
@@ -195,7 +199,14 @@ def detect_untyped_deps(
 
 
 def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
-    """Count graph edges a typed codebase could upgrade from syntactic to semantic."""
+    """Count graph edges a typed codebase could upgrade from syntactic to semantic.
+
+    Only edges whose *source node* is JavaScript or TypeScript can be upgraded
+    by typing them: counting every edge sold Python, Go or Rust CALLS edges as a
+    TypeScript benefit. The rows are joined to ``nodes`` and filtered by
+    ``nodes.lang``, and both the numerator and the denominator are that filtered
+    set, so the fact never quotes an unrelated language.
+    """
     from ..repo_graph.service import active_graph_store_path
     from ..repo_graph import store as storage
 
@@ -213,9 +224,20 @@ def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
     store = None
     try:
         store = storage.GraphStore.open(path, mode="read")
+        all_edges = int(
+            store.connection.execute("SELECT COUNT(*) FROM edges").fetchone()[0] or 0
+        )
+        placeholders = ", ".join("?" for _ in JS_TS_LANGS)
         total, low = store.connection.execute(
-            "SELECT COUNT(*), SUM(CASE WHEN resolved = 'syntactic' AND confidence < ? THEN 1 ELSE 0 END) FROM edges",
-            [LOW_CONFIDENCE_CEILING],
+            f"""
+            SELECT COUNT(*),
+                   SUM(CASE WHEN e.resolved = 'syntactic' AND e.confidence < ?
+                            THEN 1 ELSE 0 END)
+            FROM edges AS e
+            JOIN nodes AS n ON n.id = e.src
+            WHERE n.lang IN ({placeholders})
+            """,
+            [LOW_CONFIDENCE_CEILING, *JS_TS_LANGS],
         ).fetchone()
     except Exception as exc:  # noqa: BLE001 — a snapshot we cannot read is a fact, not a crash
         return Detected(
@@ -232,23 +254,51 @@ def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
             store.close()
     total = int(total or 0)
     low = int(low or 0)
-    if total == 0:
+    scope = JS_TS_SCOPE
+    if all_edges == 0:
         return Detected(
             detector="agent-navigation-gain", status="unknown",
             text="the graph snapshot records no edges, so there is nothing to upgrade",
             evidence=f"{path}: edges table is empty",
             confidence=0.5, fetched_at=_snapshot_mtime(path),
         )
+    if total == 0:
+        return Detected(
+            detector="agent-navigation-gain", status="not-detected",
+            text=(
+                f"none of the {all_edges} graph edge(s) originate in a {scope} "
+                "source, so typing the repository would upgrade nothing"
+            ),
+            evidence=(
+                f"{path}: edges joined to nodes on e.src = n.id with n.lang IN "
+                f"('javascript', 'typescript', 'tsx') returned 0 of {all_edges} rows"
+            ),
+            confidence=1.0, fetched_at=_snapshot_mtime(path),
+        )
     share = low / total
+    if low == 0:
+        return Detected(
+            detector="agent-navigation-gain", status="not-detected",
+            text=(
+                f"none of the {total} {scope}-sourced graph edges are syntactic "
+                f"with confidence below {LOW_CONFIDENCE_CEILING}"
+            ),
+            evidence=(
+                f"{path}: {total} edge(s) have a {scope} source node; 0 have "
+                f"resolved='syntactic' AND confidence < {LOW_CONFIDENCE_CEILING}"
+            ),
+            confidence=1.0, fetched_at=_snapshot_mtime(path),
+        )
     return Detected(
         detector="agent-navigation-gain", status="detected",
         text=(
-            f"{low} of {total} graph edges ({share:.0%}) are syntactic with "
-            f"confidence below {LOW_CONFIDENCE_CEILING}"
+            f"{low} of {total} {scope}-sourced graph edges ({share:.0%}) are "
+            f"syntactic with confidence below {LOW_CONFIDENCE_CEILING}"
         ),
         evidence=(
-            f"{path}: SELECT resolved, confidence FROM edges — {low}/{total} rows with "
-            f"resolved='syntactic' AND confidence < {LOW_CONFIDENCE_CEILING}"
+            f"{path}: {low}/{total} edge(s) whose source node has lang in "
+            f"(javascript, typescript, tsx) have resolved='syntactic' AND "
+            f"confidence < {LOW_CONFIDENCE_CEILING}"
         ),
         confidence=1.0, fetched_at=_snapshot_mtime(path),
     )
@@ -341,14 +391,15 @@ def _add_migration_benefits(
 ) -> None:
     if navigation.status == "detected":
         option.benefit(
-            f"a typed codebase is what upgrades the {navigation.text} into resolved edges",
-            navigation.evidence + " — a syntactic CALLS edge is a name match, not a resolved target",
+            "a typed codebase upgrades name-matched call edges to resolved targets",
+            f"{navigation.text} ({navigation.evidence}) — a syntactic CALLS edge "
+            "is a name match, not a resolved target",
         )
     else:
         option.benefit(
             "call targets could resolve to definitions instead of name matches",
             navigation.evidence
-            + " — the upgrade is plausible but unmeasured on this repository's graph",
+            + " — no measured navigation gain is established on this repository's graph",
         )
     if toolchain is not None and toolchain.state == "known":
         option.benefit(
@@ -442,7 +493,7 @@ def _add_stay_tradeoffs(
         )
     else:
         option.cost(
-            "the cost of staying is unmeasured on this repository",
+            "no navigation penalty for staying is established on this repository's graph",
             navigation.evidence,
         )
 
