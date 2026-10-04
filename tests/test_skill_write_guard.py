@@ -252,6 +252,99 @@ class TestReviewBlockerRegressions:
             is None
         )
 
+    # --- B1b: cp's packed dest-first arm --------------------------------
+
+    def test_blocks_cp_packed_t_attached_dir(self, guard):
+        """`cp -tDEST SRC` is GNU's dest-first arm with the DIR attached: the
+        remainder after `t` in the cluster is the destination, not an operand."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -t/home/hermes/.hermes/profiles/planner/skills/doc-index/ "
+                    "/tmp/src.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_cp_packed_at_spaced_dir(self, guard):
+        """`cp -at DEST SRC`: `t` inside the cluster still names DEST, and with
+        no remainder the next token is the DIR."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -at /home/hermes/.hermes/profiles/planner/skills/doc-index/ "
+                    "/tmp/src.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_cp_packed_rt_spaced_dir(self, guard):
+        """The recursion flag packed in front of `-t` is the same arm."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -rt /home/hermes/.hermes/profiles/planner/skills/doc-index/ "
+                    "/tmp/src.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_cp_packed_at_attached_dir(self, guard):
+        """`cp -atDEST SRC`: the remainder after `t` (not just after the last
+        flag letter) is the DIR."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -at/home/hermes/.hermes/profiles/planner/skills/doc-index/ "
+                    "/tmp/src.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_blocks_cp_suffix_cluster_does_not_shadow_dest_last(self, guard):
+        """`-S` consumes the rest of its own cluster as SUFFIX, so a `t` inside
+        it is not the target-directory arm; the real destination is still the
+        last operand and it is a profile copy."""
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={
+                "command": (
+                    "cp -St.bak /tmp/src.md "
+                    "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                )
+            },
+        )
+        assert result is not None
+        assert result["action"] == "block"
+
+    def test_allows_cp_packed_t_to_a_non_profile_dir(self, guard):
+        """The positive arm of the same arm: `cp -t /tmp/dest <profile copy>`
+        writes into /tmp, so extracting the DEST correctly must still allow it."""
+        assert (
+            guard._on_pre_tool_call(
+                tool_name="terminal",
+                args={
+                    "command": (
+                        "cp -t /tmp/restore "
+                        "/home/hermes/.hermes/profiles/planner/skills/doc-index/SKILL.md"
+                    )
+                },
+            )
+            is None
+        )
+
     # --- B2: packed short flags ----------------------------------------
 
     def test_blocks_packed_i_with_script_cluster(self, guard):

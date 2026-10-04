@@ -637,11 +637,18 @@ _SHELL_SKILL_WRITERS = (
 # blocked).
 _TOKEN_WRITERS = frozenset({"sed", "tee", "cp"})
 
-# cp's dest-first arm: `-t DEST`, `-tDEST`, and `--target-directory[=DEST]`
+# cp's dest-first arm: `-t DEST`, `-tDEST`, `--target-directory[=DEST]`
 # name the destination; every remaining operand is a source. Without that
 # arm the destination is the LAST operand (the GNU/BSD dest-last form).
+#
+# Short flags pack into one cluster (`-at DEST`, `-rtDEST`), so the arm is
+# found by scanning the cluster's bytes rather than by an exact `-t` token.
+# GNU getopt's cluster rule: a letter that takes an argument swallows the
+# REST of its own token as that argument, so `-S`/`-b`/`-Z` end the scan
+# before a later `t` (e.g. `-St.bak` is `-S t.bak`, not a target-directory).
 _CP_DEST_LONG = "--target-directory"
-_CP_DEST_SHORT = "-t"
+_CP_DEST_SHORT = "t"
+_CP_CLUSTER_ARG_SHORT = "SbZ"
 
 # A command is a sequence of pipelines; each stage is an independent writer.
 _COMMAND_SEPARATORS = re.compile(r"[|;&\n]+|&&|\|\|")
@@ -803,9 +810,11 @@ def _cp_write_targets(tokens: list[str]) -> list[str]:
 
     With the dest-first arm (`-t DEST`, `-tDEST`, `--target-directory[=DEST]`)
     the flagged directory is the destination and every other operand is a
-    source. Without it, the destination is the last operand (dest-last). The
-    old pattern modeled only dest-last and captured the SOURCE on the
-    dest-first shape.
+    source. The short arm is read from the packed cluster: the `t` may sit
+    inside `-at`, and the byte after it is the DIR when present, else the
+    next token is. Without the arm the destination is the last operand
+    (dest-last). The old pattern modeled only dest-last and captured the
+    SOURCE on the dest-first shape.
     """
     operands: list[str] = []
     dest: str | None = None
@@ -823,11 +832,22 @@ def _cp_write_targets(tokens: list[str]) -> list[str]:
                 dest = token[len(_CP_DEST_LONG) + 1 :]
             index += 1
             continue
-        if token == _CP_DEST_SHORT and index + 1 < len(tokens):
-            dest = tokens[index + 1]
-            index += 1
-            continue
         if token.startswith("-") and len(token) > 1:
+            # A single-dash token is a cluster of short flags. Scan its bytes:
+            # `t` names the destination, and a letter that takes an argument
+            # ends the cluster (its own argument is the rest of the token).
+            cluster = token[1:]
+            for position, letter in enumerate(cluster):
+                if letter == _CP_DEST_SHORT:
+                    remainder = cluster[position + 1 :]
+                    if remainder:
+                        dest = remainder
+                    elif index + 1 < len(tokens):
+                        dest = tokens[index + 1]
+                        index += 1
+                    break
+                if letter in _CP_CLUSTER_ARG_SHORT:
+                    break
             index += 1
             continue
         operands.append(token)
