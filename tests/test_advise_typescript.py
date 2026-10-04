@@ -8,6 +8,7 @@ untyped dependency individually.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 
 import pytest
 
@@ -402,3 +403,85 @@ class TestTheRecommendationReasonAgreesWithItsEntries:
                 f"reason claims {number} untyped packages but the entries show "
                 f"{untyped_count}"
             )
+
+
+def _node(nid, lang, file):
+    return (nid, nid.split("#", 1)[-1], "function", "svc", lang, file, None, None, "{}")
+
+
+def _edge(src, dst, resolved, confidence):
+    return (src, dst, "CALLS", resolved, confidence, "tier-a", None, None, "{}")
+
+
+def _snapshot_store(repo, nodes, edges):
+    """Write a readable graph snapshot with explicit node/edge rows.
+
+    A real `build_graph` run's low-confidence counts depend on the extractor, so
+    these tests construct the rows directly: that pins the SQL's *scope* (only
+    edges whose source node is JavaScript/TypeScript) rather than the parser.
+    """
+    from hermes_pipeline.repo_graph import store as storage
+
+    path = repo / ".hermes" / "graph" / "repo.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = storage.GraphStore.open(path, mode="stdlib")
+    store._create_schema()
+    for row in nodes:
+        store.connection.execute("INSERT INTO nodes VALUES (?,?,?,?,?,?,?,?,?)", row)
+    for row in edges:
+        store.connection.execute("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?)", row)
+    store.connection.commit()
+    store.close()
+    (path.parent / "active.json").write_text(
+        json.dumps({"store": str(path)}), encoding="utf-8"
+    )
+    return path
+
+
+class TestNavigationGainCountsOnlyJavascriptEdges:
+    """F1: an edge only counts as a TypeScript gain when its *source* node is
+    JavaScript/TypeScript, and zero low-confidence edges is `not-detected` —
+    never `detected` at confidence 1.0 feeding an unearned +0.5 into the
+    recommendation."""
+
+    def _repo(self, tmp_path):
+        repo = tmp_path / "polyglot"
+        _write(repo / "src" / "js0.js", "module.exports = {};\n")
+        _write(repo / "src" / "js1.js", "module.exports = {};\n")
+        _write(repo / "package.json", "{}\n")
+        return repo
+
+    def test_python_edges_are_not_sold_as_a_navigation_gain(self, tmp_path):
+        repo = self._repo(tmp_path)
+        js = [_node(f"javascript:svc/src/js{i}.js#go{i}", "javascript", f"src/js{i}.js") for i in range(2)]
+        py = [_node(f"python:svc/src/py{i}.py#fn{i}", "python", f"src/py{i}.py") for i in range(8)]
+        edges = [_edge(py[i % 8][0], py[(i + 1) % 8][0], "syntactic", 0.5) for i in range(16)]
+        edges.append(_edge(js[0][0], js[1][0], "semantic", 1.0))
+        edges.append(_edge(js[1][0], js[0][0], "syntactic", 0.5))
+        _snapshot_store(repo, js + py, edges)
+
+        bundle = build_advice(repo, signal="typescript", now=NOW, offline=True)
+        entry = _detectors(bundle)["agent-navigation-gain"]
+        assert entry["status"] == "detected"
+        assert "1 of 2" in entry["fact"], entry["fact"]
+        assert "16" not in entry["fact"] and "18" not in entry["fact"]
+        claims = " ".join(b["claim"] for b in bundle["options"][0]["benefits"])
+        assert "16" not in claims, claims
+
+    def test_zero_low_confidence_edges_is_not_detected(self, tmp_path):
+        repo = self._repo(tmp_path)
+        node = _node("javascript:svc/src/js0.js#go", "javascript", "src/js0.js")
+        _snapshot_store(repo, [node], [_edge(node[0], node[0], "semantic", 1.0)])
+        bundle = build_advice(repo, signal="typescript", now=NOW, offline=True)
+        assert _detectors(bundle)["agent-navigation-gain"]["status"] == "not-detected"
+        assert bundle["recommendation"]["confidence"] <= 0.5
+
+    def test_no_edges_at_all_is_unknown_never_a_clean_graph(self, tmp_path):
+        repo = self._repo(tmp_path)
+        node = _node("javascript:svc/src/js0.js#go", "javascript", "src/js0.js")
+        _snapshot_store(repo, [node], [])
+        entry = _detectors(
+            build_advice(repo, signal="typescript", now=NOW, offline=True)
+        )["agent-navigation-gain"]
+        assert entry["status"] == "unknown"
+        assert "empty" in entry["evidence"]
