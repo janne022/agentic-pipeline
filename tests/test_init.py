@@ -88,6 +88,18 @@ class TestProposeManifest:
 
 
 class TestVendor:
+    def test_flat_collapses_a_parenthesized_package_import(self):
+        """The formatter-wrapped form must become one valid flat import.
+
+        `from . import (\n    a,\n    b,\n)` cannot become the invalid
+        `import (...)` — the vendored runner must stay importable in a
+        fresh checkout (t_721843ff: the wrap in runner.py caught this).
+        """
+        from hermes_pipeline.init import _flat
+
+        text = "from . import (\n    alpha,\n    beta,\n)\n"
+        assert _flat(text) == "import alpha, beta\n"
+
     def test_vendors_flat_modules_no_relative_imports(self, tmp_path):
         out = tmp_path / "target" / ".hermes" / "pipeline"
         files = vendor_pipeline(tmp_path / "target")
