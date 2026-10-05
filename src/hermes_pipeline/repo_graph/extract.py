@@ -9,7 +9,7 @@ optional store backend.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import hashlib
 import subprocess
@@ -20,6 +20,11 @@ from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
 IGNORED_PARTS = {
     ".git", ".hermes", ".venv", "node_modules", "__pycache__", ".pytest_cache"
 }
+#: Parsers memoised per grammar. Building one re-derives the whole grammar
+#: table, and the contract view parses the same files the extractor did.
+_PARSERS: dict[int, Any] = {}
+
+
 PARSER_LANGUAGES = {"python", "typescript", "tsx"}
 
 
@@ -44,6 +49,43 @@ def tier_a_available() -> bool:
     except ImportError:
         return False
     return True
+
+
+def parser_language(lang: str) -> Any:
+    """Load the tree-sitter grammar for one of ``PARSER_LANGUAGES``.
+
+    Exposed rather than inlined in the parser so a second consumer of the same
+    grammar - the contract view's consumer-evidence pass - cannot drift from
+    the extractor about which grammar a language gets. Loading a grammar is
+    cheap after the first call but not free, so results are memoised.
+    """
+    import tree_sitter
+
+    if lang == "python":
+        import tree_sitter_python
+
+        return tree_sitter.Language(tree_sitter_python.language())
+    import tree_sitter_typescript
+
+    raw = (
+        tree_sitter_typescript.language_typescript()
+        if lang == "typescript"
+        else tree_sitter_typescript.language_tsx()
+    )
+    return tree_sitter.Language(raw)
+
+
+def parser_for(language: Any) -> Any:
+    """A tree-sitter parser for a language, memoised per grammar object."""
+    import tree_sitter
+
+    key = id(language)
+    cached = _PARSERS.get(key)
+    if cached is None:
+        cached = tree_sitter.Parser(language)
+        _PARSERS[key] = cached
+    return cached
+
 
 
 def discover_files(repo: Path) -> list[str]:
@@ -164,24 +206,9 @@ def _parse_tier_a(
     props: dict[str, Any],
     digest: str,
 ) -> FileFacts:
-    import tree_sitter
-
-    if lang == "python":
-        import tree_sitter_python
-
-        language = tree_sitter.Language(tree_sitter_python.language())
-    else:
-        import tree_sitter_typescript
-
-        raw_language = (
-            tree_sitter_typescript.language_typescript()
-            if lang == "typescript"
-            else tree_sitter_typescript.language_tsx()
-        )
-        language = tree_sitter.Language(raw_language)
-
+    language = parser_language(lang)
     source = path.read_bytes()
-    tree = tree_sitter.Parser(language).parse(source)
+    tree = parser_for(language).parse(source)
     file_id = _file_id(lang, service, relative)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
@@ -411,3 +438,299 @@ def _git_sha(repo: Path) -> str:
         ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
     )
     return proc.stdout.strip() if proc.returncode == 0 else "working-tree"
+
+
+# --------------------------------------------------------------------------
+# Consumer evidence
+# --------------------------------------------------------------------------
+
+#: The settled ways a name is used that the graph's only edge type - ``CALLS`` -
+#: cannot express. Downstream resolution reads these values, so the spellings
+#: are a contract rather than an implementation detail.
+CONSUMER_EVIDENCE_KINDS = (
+    "parameter",
+    "value",
+    "with",
+    "decorator",
+    "property",
+    "import",
+)
+
+#: Parameters the interpreter supplies rather than a caller: ``self`` is bound
+#: by the attribute machinery and ``cls`` by the class decorator, so no
+#: definition outside them is the thing a caller supplied.
+_IMPLICIT_RECEIVERS = frozenset({"cls", "self"})
+
+#: One field per node that binds a name rather than using one, and is therefore
+#: not a use site: an assignment target, a loop variable, a keyword argument's
+#: label, a definition's own name and its parameters. ``augmented_assignment``
+#: is absent on purpose: ``total += 1`` reads ``total`` as well as writing it.
+_BOUND_FIELDS = {
+    "assignment": ("left",),
+    "named_expression": ("name",),
+    "for_statement": ("left",),
+    "for_in_clause": ("left",),
+    "lambda": ("parameters",),
+    "keyword_argument": ("name",),
+    "function_definition": ("name", "parameters"),
+    "class_definition": ("name",),
+}
+
+#: Nodes that name no use site at all: a bare ``import x`` is a declaration
+#: already carried by a ``DEPENDS_ON`` edge, a ``global``/``nonlocal`` statement
+#: is a declaration of scope, and an ``as`` target is a fresh binding. A
+#: ``from module import name`` statement is *not* here: the bound name is
+#: evidence about the module it names, and the edge carries only the module.
+_NOT_USE_SITES = frozenset(
+    {
+        "as_pattern_target",
+        "global_statement",
+        "import_statement",
+        "nonlocal_statement",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ConsumerEvidence:
+    """One located use site that consumes ``symbol``.
+
+    ``file``, ``module`` and ``symbol`` are what a resolution pass needs to find
+    the definition a use site belongs to - the file first, then the module it
+    lives in - and ``kind`` says which position consumed it. ``line`` is 1-based
+    and ``column`` 0-based, both the identifier's own start, so a reader can
+    open the site.
+    """
+
+    file: str
+    module: str
+    symbol: str
+    kind: str
+    line: int
+    column: int
+    #: What the position hangs off: for an attribute read, the receiver it is
+    #: read from (``x.counts`` -> ``x``); for an import, the module the name
+    #: comes from. A reader needs it to tell ``Entity.status`` from
+    #: ``Payload.status`` and ``src.theirs.helper`` from ``src.ours.helper``.
+    #: Empty when the position carries no owner.
+    owner: str = ""
+
+
+def module_of(relative: str) -> str:
+    """Dotted module path of a repository-relative file.
+
+    ``pkg/sub/mod.py`` becomes ``pkg.sub.mod``, and a package's ``__init__.py``
+    belongs to the package itself. The literal path form is deliberate: a
+    resolution pass only ever compares two modules of the same repository, so a
+    reversible name beats a guess at the import root.
+    """
+    parts = list(PurePosixPath(relative).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def consumer_evidence(source: bytes, relative: str) -> tuple[ConsumerEvidence, ...]:
+    """Every use site in one Python file that consumes a name.
+
+    The pass runs over the same grammar the extractor parses with
+    (``parser_language``/``parser_for``), so the two cannot disagree about what
+    a file says - it is a second reading of the tree the extractor already
+    builds, not a second parser. It emits one record per identifier use site,
+    which is exactly what the graph cannot express: a name handed to a function
+    as a parameter, read as an attribute, used inside a ``with``, or named by a
+    decorator has no edge at all, so a contract view built on edges alone
+    reports live symbols as unconsumed.
+
+    Declarations are not evidence. A definition's own name, a bare import, a
+    binding target, a keyword argument's label and an ``as`` target are all
+    excluded, so a symbol nothing uses yields no record - ``as_query_dict``
+    stays unconsumed. A parameter counts only where the body uses it, because
+    ``def decoy(x)`` whose body never mentions ``x`` binds nothing a caller
+    could have supplied. A ``from module import name`` statement is the one
+    declaration that is reported, because the *pair* is what a consumer
+    resolution needs and the graph's edge carries only the module.
+
+    Ordering is source order, ties broken by symbol and kind, so two runs over
+    the same bytes are identical. Only the Python grammar is read here; a file
+    in another language keeps its edges and contributes no evidence.
+    """
+    if language_for(relative) != "python" or not tier_a_available():
+        return ()
+    tree = parser_for(parser_language("python")).parse(source)
+    module = module_of(relative)
+    sites: set[tuple[str, str, int, int, str]] = set()
+    _collect_evidence(tree.root_node, source, "value", sites)
+    return tuple(
+        ConsumerEvidence(relative, module, symbol, kind, line, column, owner)
+        for symbol, kind, line, column, owner in sorted(
+            sites, key=lambda site: (site[2], site[3], site[0], site[1], site[4])
+        )
+    )
+
+
+def _collect_evidence(
+    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int, str]]
+) -> None:
+    """Record the use sites under ``node``, classified by the position ``kind``."""
+    if node.type == "import_from_statement":
+        _collect_imports(node, source, sites)
+        return
+    if node.type in _NOT_USE_SITES:
+        return
+    if node.type == "identifier":
+        _record_site(node, source, kind, sites)
+        return
+    if node.type == "attribute":
+        # The member is a read of some receiver's member, and the receiver is an
+        # ordinary use of the name bound to it. The receiver is recorded as the
+        # member's *owner* as well, so a reader can tell ``Entity.status`` from
+        # ``Payload.status`` - the member name alone clears neither safely.
+        member = node.child_by_field_name("attribute")
+        receiver = node.child_by_field_name("object")
+        if member is not None:
+            _record_site(
+                member,
+                source,
+                "property",
+                sites,
+                _text(receiver, source) if receiver is not None else "",
+            )
+        if receiver is not None:
+            _collect_evidence(receiver, source, kind, sites)
+        return
+    if node.type == "call":
+        # The callee already has a CALLS edge; its arguments and receivers do not.
+        arguments = node.child_by_field_name("arguments")
+        if arguments is not None:
+            _collect_evidence(arguments, source, kind, sites)
+        callee = node.child_by_field_name("function")
+        if callee is not None and callee.type == "attribute":
+            # ``receiver.method()``: the method name is covered by the edge, the
+            # receiver it is read from is not.
+            _collect_evidence(callee, source, kind, sites)
+        return
+    if node.type == "decorated_definition":
+        for child in node.named_children:
+            _collect_evidence(
+                child, source, "decorator" if child.type == "decorator" else kind, sites
+            )
+        return
+    if node.type == "with_item":
+        for child in node.named_children:
+            _collect_evidence(child, source, "with", sites)
+        return
+    if node.type == "function_definition":
+        _collect_parameters(node, source, kind, sites)
+
+    declared = [
+        node.child_by_field_name(field) for field in _BOUND_FIELDS.get(node.type, ())
+    ]
+    for child in node.named_children:
+        if child in declared:
+            continue
+        _collect_evidence(child, source, kind, sites)
+
+
+def _collect_parameters(
+    node: Any, source: bytes, kind: str, sites: set[tuple[str, str, int, int, str]]
+) -> None:
+    """Record a function's parameters, and the annotations and defaults on them.
+
+    A parameter is evidence only where the body uses it. ``def decoy(x)`` whose
+    body never mentions ``x`` binds nothing an observable consumer could have
+    supplied, so the name is not evidence that a definition called ``x`` is
+    consumed - counting it would clear a symbol nothing reads.
+    """
+    parameters = node.child_by_field_name("parameters")
+    body = node.child_by_field_name("body")
+    if parameters is None or body is None:
+        return
+    used = _body_uses(body, source)
+    for child in parameters.named_children:
+        name = _first_identifier(child)
+        if name is not None:
+            text = _text(name, source)
+            if text not in _IMPLICIT_RECEIVERS and text in used:
+                _record_site(name, source, "parameter", sites)
+        for part in child.named_children:
+            # An annotation or a default value is a use site of its own; the
+            # bound name above is not.
+            if part != name:
+                _collect_evidence(part, source, kind, sites)
+
+
+def _body_uses(node: Any, source: bytes) -> set[str]:
+    """Identifiers the body uses, minus attribute member names.
+
+    ``return thing.x`` reads a member of ``thing``; it does not use a parameter
+    called ``x``. Every other identifier counts.
+    """
+    used: set[str] = set()
+    members: set[str] = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type == "attribute":
+            member = current.child_by_field_name("attribute")
+            if member is not None:
+                members.add(_text(member, source))
+        elif current.type == "identifier":
+            used.add(_text(current, source))
+        stack.extend(current.named_children)
+    return used - members
+
+
+def _first_identifier(node: Any) -> Any:
+    """The first identifier in ``node``, which is a parameter's bound name."""
+    if node.type == "identifier":
+        return node
+    for child in node.named_children:
+        found = _first_identifier(child)
+        if found is not None:
+            return found
+    return None
+
+
+def _record_site(
+    node: Any,
+    source: bytes,
+    kind: str,
+    sites: set[tuple[str, str, int, int, str]],
+    owner: str = "",
+) -> None:
+    text = _text(node, source)
+    if text.isidentifier():
+        sites.add((text, kind, node.start_point[0] + 1, node.start_point[1], owner))
+
+
+def _collect_imports(
+    node: Any, source: bytes, sites: set[tuple[str, str, int, int, str]]
+) -> None:
+    """Record every name a ``from module import name`` statement binds.
+
+    The pair is the whole point: ``from src.theirs import helper`` is evidence
+    about the ``helper`` in ``src/theirs.py`` and about no other ``helper``,
+    while the ``DEPENDS_ON`` edge the same statement produces carries only the
+    module. The module is recorded as written - a relative form is resolved by
+    the reader, which is the only side that knows where the tree's package root
+    is. A bare ``import x`` names no bound symbol here, so it contributes
+    nothing: the name it binds is the module itself.
+    """
+    module_node = node.children[1] if len(node.children) > 1 else None
+    if module_node is None or module_node.type not in {"relative_import", "dotted_name"}:
+        return
+    module = _text(module_node, source)
+    for child in node.named_children:
+        if child is module_node or child.type not in {
+            "aliased_import",
+            "dotted_name",
+            "identifier",
+        }:
+            continue
+        # ``from x import name as alias`` binds the alias, and the alias is the
+        # last identifier the statement names.
+        bound = child
+        while bound.type == "aliased_import" and bound.named_children:
+            bound = bound.named_children[-1]
+        _record_site(bound, source, "import", sites, module)
