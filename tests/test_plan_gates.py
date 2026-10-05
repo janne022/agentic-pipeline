@@ -15,6 +15,7 @@ LADDER = [
     ("unit", "declared"),
     ("build", "declared"),
     ("contract-drift", "declared"),
+    ("contract-orphans", "declared"),
     ("e2e", "declared"),
 ]
 
