@@ -15,7 +15,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import contractorphans, dbguard, decisions, docclaims, g0, prchecklist, secrets, supplychain
+from . import (
+    contractorphans,
+    dbguard,
+    decisions,
+    docclaims,
+    g0,
+    prchecklist,
+    secrets,
+    supplychain,
+)
 from .manifest import ManifestError, load_validate, plan_gates, resolve_defaults
 
 GENERIC_ORDER = (
