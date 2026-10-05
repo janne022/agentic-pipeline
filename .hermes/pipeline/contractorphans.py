@@ -131,16 +131,15 @@ def _actionable_rows(
     the returned notes and the gate skips loudly.
     """
     try:
-        import importlib
-
         # The module lives beside this one: the installed package's
         # `graph_view` in src/, a sibling flat `graph_view` in the vendored
         # runner. `__package__` tells the two apart without a try/except
         # chain around the import.
         module = f"{__package__}.graph_view" if __package__ else "graph_view"
-        actionable_unmatched_contracts = importlib.import_module(
-            module
-        ).actionable_unmatched_contracts
+        actionable_unmatched_contracts = (
+            __import__(module, fromlist=["actionable_unmatched_contracts"])
+            .actionable_unmatched_contracts
+        )
         try:
             return actionable_unmatched_contracts(repo_root, build=build), []
         except Exception as exc:  # noqa: BLE001 — the gate reports, never crashes
