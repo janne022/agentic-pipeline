@@ -437,6 +437,17 @@ def _flat(text: str) -> str:
         r"^([ \t]*)from \.(\w+) import", r"\1from \2 import", text, flags=re.M
     )
     text = re.sub(r"^from \. import (\w+(?:, \w+)*)$", r"import \1", text, flags=re.M)
+
+    def _collapse(m: re.Match[str]) -> str:
+        # `import (...)` is not valid Python: the parenthesized form (a block
+        # the formatter wrapped) must become one flat `import a, b, c` line.
+        names = [n.strip().rstrip(",") for n in m.group(1).split(",")]
+        return "import " + ", ".join(n for n in names if n)
+
+    text = re.sub(
+        r"^from \. import \((.*?)\)", _collapse, text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
     return text
 
 
