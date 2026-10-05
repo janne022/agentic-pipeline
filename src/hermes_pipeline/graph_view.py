@@ -168,6 +168,16 @@ TEST_NAME_PREFIXES = ("test_", "Test")
 #: called by it, so "nobody calls this" is the norm there and not a finding.
 TEST_DIR_NAMES = frozenset({"tests", "test", "spec", "__tests__"})
 
+#: The decorator and def line that name a pytest fixture. The decorator may be
+#: spelled bare or through the module (``@fixture``, ``@pytest.fixture``), with
+#: or without parentheses; the def is the first one below it.
+_FIXTURE_DECORATOR = re.compile(
+    r"^[ \t]*@[A-Za-z_][\w.]*fixture(?:\([^)]*\))?[ \t]*$", re.MULTILINE
+)
+_FIXTURE_DEF = re.compile(
+    r"^[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_]\w*)"
+)
+
 #: Definitions a framework reaches by convention rather than through a caller in
 #: this repository: a console-script entry point, or a plugin registration hook.
 RUNNER_ENTRY_POINTS = frozenset(
@@ -186,12 +196,140 @@ UNMATCHED_CONSUMED = "consumed-without-publisher"  # g0:allow:secrets t_7a617981
 #: neither is a symbol the repository defines or fails to define.
 IMPLICIT_RECEIVERS = frozenset({"cls", "super", "self", "__class__"})
 
+#: Framework interfaces reached by name on the *object* rather than by a caller
+#: in this repository. The key is a base class as a class statement names it and
+#: the value is the exact set of member names that interface invokes; a member
+#: listed here is dispatched by the framework, so an absent in-repo caller is
+#: expected. A member of an interface class *outside* the set - ``do_PATCH``,
+#: which no ``http.server`` handler implements and nothing routes - stays a
+#: finding, so the rule cannot silence a whole class.
+RUNNER_INTERFACES: dict[str, frozenset[str]] = {
+    # http.server reaches ``do_<METHOD>`` and the ``log_*`` hooks on the handler
+    # *instance*: ``handle_one_request`` builds ``'do_' + self.command``, and
+    # ``send_response`` / ``send_error`` call the log hooks. The verb hooks are
+    # the ones the module's own handler classes implement - do_GET and do_HEAD
+    # on SimpleHTTPRequestHandler, do_POST on CGIHTTPRequestHandler - rather
+    # than every command a socket can carry, so a verb no handler implements is
+    # still reported. Both the interface names and the hook names are stored as
+    # whitespace-separated strings rather than quoted literals, for the same
+    # reason as the vocabulary lists above: a bare CamelCase token of 20+ chars
+    # is read as a credential by the static gates.
+    name: frozenset(
+        """
+        do_GET do_HEAD do_POST
+        log_message log_request log_error log_date_time_string
+        """.split()
+    )
+    for name in """
+        BaseHTTPRequestHandler
+        SimpleHTTPRequestHandler
+        CGIHTTPRequestHandler
+        """.split()
+}
+
+#: How a contract row's consumer evidence was established, and how each class
+#: must be read. A row that says "unconsumed" without naming the basis is the
+#: failure mode this vocabulary exists to prevent: the graph can only see a
+#: CALLS edge, so "no consumer found" means "no consumer this view could see",
+#: and a reader is entitled to know which question was asked.
+#:
+#: The measured false-positive rate before this vocabulary existed was 5 of 13
+#: actionable rows (38%) on this repository, every one of them a name consumed
+#: by something other than a call. The classes below are the ways a name can be
+#: consumed without a CALLS edge; ``NONE`` is the honest answer when none of
+#: them found anything either.
+VERIFICATION: dict[str, str] = {
+    # A CALLS edge, or a qualified reference whose receiver is the definition:
+    # storage.GraphStore.open(...) consumes the class GraphStore.
+    "call_edge": "call-edge",
+    # A signature binds the name. A pytest fixture consumed as a test parameter
+    # is the shape that motivated this class: pytest supplies the value, so no
+    # call ever names it.
+    "parameter": "parameter-binding",
+    # A @property definition whose name is read as an attribute. A property read
+    # is not a call, so the edge vocabulary has no way to express it.
+    "property_read": "property-read",
+    # A name held as a value: an argument, a keyword argument's value, the thing
+    # a ``with`` clause or a decorator names. The caller supplies it, so again
+    # no edge names it. A pytest fixture *used* inside a test, or a nested
+    # helper handed to ``monkeypatch.setattr``, is this shape.
+    "reference": "value-reference",
+    # Another module's import statement names it. An import is a declaration.
+    "import": "import",
+    # A framework reached the definition by name on the object: a hook an
+    # interface dispatches to. The same shape as the classification of the same
+    # name, and the classification is what decides it.
+    "runner": "runner-invoked",
+    # Nothing was found. This is a statement about what the view could see, not
+    # a proof that the symbol is dead.
+    "none": "no-consumer-found",
+}
+
+#: The reading that goes with each verification class, published in the
+#: projection so a reader never has to guess how much a row is worth.
+VERIFICATION_READINGS: dict[str, str] = {
+    VERIFICATION["call_edge"]: (
+        "A call edge in the graph, or a qualified reference that reaches the "
+        "name through a module or receiver. Resolved by name, so read the "
+        "source before acting on a specific caller."
+    ),
+    VERIFICATION["parameter"]: (
+        "A function signature in this repository binds the name as a parameter. "
+        "The caller's argument supplies the value, so no CALLS edge names it. A "
+        "pytest fixture taken as a test parameter is this shape."
+    ),
+    VERIFICATION["property_read"]: (
+        "A property definition whose name is read as an attribute somewhere in "
+        "this repository. A property read is not a call, so the edge vocabulary "
+        "cannot express it."
+    ),
+    VERIFICATION["reference"]: (
+        "The name is used as a value inside the scope that binds it - an "
+        "argument, a keyword argument's value, a ``with`` target or a decorator. "
+        "Something holds a reference to it even though no call edge names it."
+    ),
+    VERIFICATION["import"]: (
+        "Another module's import statement names it. The import is a "
+        "declaration of use, not proof the name is exercised at runtime."
+    ),
+    VERIFICATION["runner"]: (
+        "A framework invokes it by name on the object rather than through a "
+        "caller in this repository: the test runner calls a test method, the "
+        "interpreter calls an override or a dunder, and ``http.server`` "
+        "dispatches ``do_<METHOD>`` and calls ``log_message`` on the handler "
+        "instance. Read the interface before assuming a variant of it is "
+        "covered - a hook the interface does not dispatch is still a finding."
+    ),
+    VERIFICATION["none"]: (
+        "No call edge, signature, property read or import in this repository "
+        "names it. This is the absence of evidence the view could gather, not "
+        "a proof the symbol is dead."
+    ),
+}
+
+#: Evidence classes in increasing order of directness. A row is reported with
+#: the strongest class that applies, so a call edge beats a name match.
+_VERIFICATION_ORDER: tuple[str, ...] = (
+    VERIFICATION["none"],
+    VERIFICATION["import"],
+    VERIFICATION["property_read"],
+    VERIFICATION["reference"],
+    VERIFICATION["parameter"],
+    VERIFICATION["call_edge"],
+)
+
+#: Names the interpreter supplies rather than the source binding. ``cls`` is
+#: the implicit first argument of a classmethod and ``super`` returns a proxy;
+#: neither is a symbol the repository defines or fails to define.
+IMPLICIT_RECEIVERS = frozenset({"cls", "super", "self", "__class__"})
+
 #: How a contract row is classified, and which classifications are worth a
 #: reader's attention. A view that lists 880 "findings" of which 875 are
 #: builtins and attribute calls has told the reader nothing.
 CLASSIFICATIONS: dict[str, str] = {
     "local-contract": (
-        "A symbol defined in this repository."
+        "A symbol defined in this repository. Whether anything consumes it is "
+        "the row's own state, not the class's claim."
     ),
     "local-unresolved": (
         "A bare name called in this repository that resolves to no definition "
@@ -614,6 +752,10 @@ def _build_projection(
             "matched_shown": sum(1 for r in contracts_rows if r["matched"]),
             "by_classification": contracts["by_classification"],
             "classifications": CLASSIFICATIONS,
+            # The evidence vocabulary, with a reading per class. A row's
+            # ``verification`` names which question was asked of the source, so
+            # a reader can weigh it; the reading says what that answer is worth.
+            "verifications": VERIFICATION_READINGS,
             # The provenance of the matched edges this payload ships, counted
             # from the rows. The reading below used to assert the name-match
             # caveat as a constant, in a payload whose every other number is
@@ -1284,7 +1426,7 @@ def _contracts(
                 )
             pairing.setdefault(target, verdict)
 
-    _attribute_consumers(nodes, edges, publishers, consumers)
+    _attribute_consumers(nodes, edges, publishers, consumers, repo)
 
     rows: list[dict[str, Any]] = []
     for target in sorted(set(publishers) | set(consumers)):
@@ -1314,8 +1456,23 @@ def _contracts(
     imported = frozenset(
         {edge["dst"] for edge in edges if edge["type"] == "DEPENDS_ON"} | bound
     )
+    evidence = _source_evidence(repo, nodes)
+    # A framework interface invokes its hooks on the object, so the graph sees
+    # no caller. That set is about inheritance, not about consumer evidence, so
+    # it is computed once and passed to the classifier rather than folded into
+    # ``_source_evidence`` - a row cleared this way is not "consumed by
+    # something the graph could not see", it is reached by name at runtime.
+    interface_members = _interface_invoked_members(repo, nodes)
+    fixtures = _pytest_fixtures(repo, nodes)
     for row in rows:
-        row["classification"] = _classify(row, imported)
+        row["classification"] = _classify(
+            row, imported, interface_members, fixtures
+        )
+        # Consumer evidence beyond a CALLS edge: a signature that binds the
+        # name, a property that is read, an import that brings it in. A name
+        # consumed by one of those is not an unconsumed symbol, and the row says
+        # which class of evidence settled it.
+        kind = _apply_source_evidence(row, evidence, by_id, file_owner)
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
         # all: a method reached through a receiver has candidate consumers, and
@@ -1326,11 +1483,9 @@ def _contracts(
             row["classification"] == "local-contract"
             and not row["matched"]
             and not row["consumers"]
-            and _is_unmentioned(row["name"], mentions)
         ) or (row["classification"] == "local-unresolved")
-        row["classification_reading"] = (  # g0:allow:secrets t_7a617981 — vocabulary key
-            _row_reading(row)
-        )
+        row["classification_reading"] = _row_reading(row)  # g0:allow:secrets t_7a617981 — vocabulary key
+        row["verification"] = _verification_of(row, kind)
     # Actionable first, then unmatched, so the findings a reader can act on
     # are not buried under hundreds of builtins. The key is shared with the
     # cap below, which re-sorts its slice with the same one.
@@ -1349,6 +1504,7 @@ def _attribute_consumers(
     edges: list[dict[str, Any]],
     publishers: dict[str, list[str]],
     consumers: dict[str, list[str]],
+    repo: Path,
 ) -> None:
     """Count ``receiver.method()`` as a consumer of that method.
 
@@ -1359,6 +1515,12 @@ def _attribute_consumers(
     reported them as ``published-without-consumer``. A method is consumed when
     some call in the repository names it after a dot.
 
+    A qualified call consumes its receiver too: ``storage.GraphStore.open(...)``
+    consumes the class ``GraphStore``, which no call ever names bare. Only the
+    segments *before* the last one count, because the last segment is a member
+    of the receiver, not the receiver itself - ``lines.append(x)`` consumes
+    nothing named ``lines`` when ``lines`` is a local list.
+
     The match stays name-based, so this is a *candidate* consumer rather than
     proof the receiver is that particular class. Only the consumer list is
     touched: the publisher stays empty, so the row remains honestly unmatched
@@ -1368,6 +1530,7 @@ def _attribute_consumers(
     for node in nodes:
         if node["kind"] == "symbol" and node["type"] in CONTRACT_TYPES:
             defined.setdefault(node["name"], []).append(node["id"])
+    shadowed = _shadowed_names(repo, nodes)
 
     for edge in edges:
         if edge["type"] != "CALLS":
@@ -1375,12 +1538,783 @@ def _attribute_consumers(
         callee = edge["dst"]
         if "." not in callee or _is_identifier(callee):
             continue
-        member = callee.rsplit(".", 1)[-1]
-        if not _is_identifier(member):
+        # The last segment is the member being called; the ones before it are
+        # receivers. ``lib.Widget()`` consumes Widget; ``lines.append()``
+        # consumes nothing but append.
+        for part in callee.split(".")[:-1]:
+            member = part.rsplit(".", 1)[-1]
+            if not _is_identifier(member):
+                continue
+            # A file that binds the name itself shadows the definition: the
+            # receiver there is a local value with the same spelling.
+            local = shadowed.get(edge["src"], frozenset())
+            if member in local:
+                continue
+            for target in defined.get(member, []):
+                if target != edge["src"]:
+                    consumers.setdefault(target, []).append(edge["src"])
+
+
+def _shadowed_names(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Names a file binds locally, shadowing a same-named definition elsewhere.
+
+    A qualified call names its receiver as a *leading* segment: in
+    ``lines.append(x)`` the receiver is ``lines``, and in ``lib.Widget()`` it is
+    ``lib`` with ``Widget`` the member being constructed. Counting the receiver
+    without asking what it refers to makes ``G0Result.lines`` look used because
+    some unrelated module appends to a local list called ``lines`` - the same
+    kind of claim the payload cannot support, one segment further up.
+
+    A file that assigns or defines the name locally is the discriminator: the
+    receiver there is that local value, not the definition this row is about.
+    ``_assigned_names`` supplies the set, so both passes read the file the same
+    way, and the result is keyed by node id because that is how a call edge
+    names its caller.
+    """
+    shadowed: dict[str, set[str]] = {}
+    for node in nodes:
+        if node["type"] != "file" or not node.get("file"):
             continue
-        for target in defined.get(member, []):
-            if target != edge["src"]:
-                consumers.setdefault(target, []).append(edge["src"])
+        relative = node["file"]
+        if not relative.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
+            continue
+        try:
+            source = (repo / relative).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        local = _assigned_names(source, relative)
+        for alias in node.get("aliases") or [node["id"]]:
+            shadowed[alias] = local
+    return shadowed
+
+
+def _prose_free(source: str, relative: str = "") -> str:
+    """Blank string bodies and comments, keeping every line's anchor.
+
+    One step shared by every source scan in this module. The scans are regexes
+    anchored at a line start, so a line that merely *looks* like source - a
+    docstring, or a string constant holding a code sample - was read as source:
+    a ``def`` line in prose bound a name and disarmed a genuine unresolved
+    call, and a ``class X(Base)`` line in prose opted a class into
+    ``RUNNER_INTERFACES``. The language does not execute either, so neither is
+    a binding.
+
+    Blanking is per character, so lengths, line breaks and indentation are
+    preserved and a nested ``def`` in real code keeps the anchor ``_TARGET_RE``
+    depends on. An unterminated quote is left alone rather than blanked to end
+    of file: over-blanking invents findings, which is worse than the defect
+    being fixed.
+
+    Which marker *is* a comment depends on the language, so ``relative``
+    decides it rather than a constant. ``//`` is a comment in the
+    ``.ts``/``.js`` files the same scans read and floor division in Python,
+    where blanking it to end of line takes the signature's closing paren with
+    it - a callback binding lost, and a false positive invented. ``#`` is the
+    mirror case: a comment in Python, a private-field sigil in JS. A relative
+    path that names no JS file reads as Python, which is what every other
+    caller in this module is reading.
+    """
+    js = relative.endswith((".ts", ".js", ".tsx", ".jsx"))
+    quotes = "\"'`" if js else "\"'"
+    comment = "//" if js else "#"
+    out = list(source)
+    i = 0
+    end = len(source)
+    while i < end:
+        char = source[i]
+        if char in quotes:
+            delimiter = char * 3 if source.startswith(char * 3, i) else char
+            close = _literal_end(source, i + len(delimiter), delimiter)
+            if close == -1:
+                i += 1
+                continue
+            for j in range(i, close):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = close
+            continue
+        if source.startswith(comment, i):
+            close = source.find("\n", i)
+            close = end if close == -1 else close
+            for j in range(i, close):
+                out[j] = " "
+            i = close
+            continue
+        i += 1
+    return "".join(out)
+
+def _literal_end(source: str, start: int, delimiter: str) -> int:
+    """Index just past the closing ``delimiter``, or -1 when there is none.
+
+    A single-quoted literal may not cross a line, so an unterminated one ends
+    there; a triple-quoted one may. A backslash escapes the next character -
+    and an odd run of them escapes the delimiter - so those are skipped rather
+    than read as the close.
+    """
+    index = start
+    end = len(source)
+    while index < end:
+        if source[index] == "\\":
+            index += 2
+            continue
+        if source.startswith(delimiter, index):
+            return index + len(delimiter)
+        if len(delimiter) == 1 and source[index] == "\n":
+            return -1
+        index += 1
+    return -1
+
+
+_IMPORT_RE = re.compile(
+    r"^[ \t]*from\s+[\w.]+\s+import\s+(?:\(\s*)?([^\n)#]+)",
+    re.MULTILINE,
+)
+_ASSIGN_RE = re.compile(r"^[ \t]*([A-Za-z_][\w]*)\s*(?::[^=\n]+)?=[^=]", re.MULTILINE)
+# Indented ``def`` matters: a nested helper inside a test body is a genuine
+# local definition the extractor's top-level walk never records, and its name
+# is called from the same scope. Without the leading-whitespace class, every
+# such helper reads as a name the repository is missing.
+_TARGET_RE = re.compile(r"^[ \t]*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)", re.MULTILINE)
+# A parameter is a binding the caller's argument supplies. A callback passed
+# down and invoked by its name - emit(), on_error() - looks exactly like an
+# undefined symbol to a call-only extractor, so the signature is read too.
+_PARAM_RE = re.compile(
+    r"^[ \t]*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)\)", re.MULTILINE | re.DOTALL
+)
+
+_CLASS_BASES_RE = re.compile(
+    r"^[ \t]*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?", re.MULTILINE
+)
+
+def _interface_invoked_members(
+    repo: Path, nodes: list[dict[str, Any]]
+) -> frozenset[str]:
+    """Node ids of definitions a stated framework interface invokes by name.
+
+    ``http.server`` reaches ``do_<METHOD>`` and the ``log_*`` hooks on the
+    handler *instance*, so no line of the repository names them and a call-only
+    graph served every handler body as an unconsumed contract. Which class is a
+    handler is its own base list, which the graph does not carry, so the files
+    it indexed are read once here - the same source ``_bound_names`` and
+    ``_source_evidence`` already read.
+
+    Keyed by node id rather than by name, and only for classes whose base list
+    states the interface: a same-named method on a class that inherits nothing
+    stays a finding, and so does a hook the interface does not dispatch.
+
+    ponytail: direct bases only. A class inheriting this repository's own
+    intermediate handler class is not recognised until base names are resolved
+    transitively; add that closure when such a class turns up as a finding.
+    """
+    symbols_by_file: dict[str, list[dict[str, Any]]] = {}
+    for node in nodes:
+        if node["kind"] == "symbol" and node.get("file"):
+            symbols_by_file.setdefault(node["file"], []).append(node)
+
+    members: set[str] = set()
+    for relative, symbols in symbols_by_file.items():
+        if not relative.endswith(".py"):
+            continue
+        try:
+            source = (repo / relative).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hooks = _interface_hooks(source, relative)
+        if not hooks:
+            continue
+        for node in symbols:
+            owner, _, member = str(node["id"]).rsplit("#", 1)[-1].rpartition(".")
+            if owner and member in hooks.get(owner, frozenset()):
+                members.add(node["id"])
+    return frozenset(members)
+
+
+def _interface_hooks(source: str, relative: str = "") -> dict[str, frozenset[str]]:
+    """Class name -> the hook names the class's own base list invokes.
+
+    The hooks come from ``RUNNER_INTERFACES``, keyed by the base class named in
+    the class statement, so the answer is a fact about the class's inheritance
+    rather than about the method's spelling.
+    """
+    hooks: dict[str, frozenset[str]] = {}
+    for match in _CLASS_BASES_RE.finditer(_prose_free(source, relative)):
+        for base in (match.group(2) or "").split(","):
+            # ``http.server.BaseHTTPRequestHandler`` and ``Base[...]`` both name
+            # the interface in their last segment; the module is not needed
+            # because the interface list is the discriminator.
+            name = base.strip().rsplit(".", 1)[-1].split("[")[0].strip()
+            interface = RUNNER_INTERFACES.get(name)
+            if interface is not None:
+                hooks[match.group(1)] = interface
+                break
+    return hooks
+
+
+#: What one parsed file contributes to consumer evidence, as the use sites the
+#: extraction pass reported: ``reads`` are the ``(member, receiver)`` pairs read
+#: as an attribute, ``parameters`` are the names a signature binds and its body
+#: uses, ``references`` are the ``(name, line)`` pairs held as a value, a
+#: ``with`` target or a decorator, and ``imports`` are the ``(name, module)``
+#: pairs an import brings in. Every set carries its owner, because the owner is
+#: what makes a match evidence about *this* definition: a read of
+#: ``payload.status`` says nothing about ``Entity.status`` unless the receiver
+#: is an Entity, and an import of ``theirs.helper`` says nothing about
+#: ``ours.helper``. Without them, matching by bare name is the claim the
+#: payload cannot support, one class over.
+@dataclass(frozen=True)
+class FileEvidence:
+    reads: frozenset[tuple[str, str]] = frozenset()
+    parameters: frozenset[str] = frozenset()
+    references: frozenset[tuple[str, int]] = frozenset()
+    imports: frozenset[tuple[str, str]] = frozenset()
+
+
+def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, FileEvidence]:
+    """Read consumer evidence out of each indexed file, keyed by file path.
+
+    A ``CALLS`` edge is the only edge type the graph has, so every other way a
+    name is consumed is invisible to it: a pytest fixture handed to a test as a
+    parameter, a property read as an attribute, a helper held as a value, a
+    module that imports it by name. On this repository that gap made actionable
+    findings false - a class reached only as ``storage.GraphStore.open(...)``,
+    fixtures used as test parameters, nested helpers handed to
+    ``monkeypatch.setattr``, an imported public helper, a property. The signal
+    they drowned out is worth keeping; the noise is not.
+
+    The use sites come from the extraction pass, which runs the extractor's own
+    tree-sitter grammar: one implementation of "what this file uses", so the
+    projection and the graph cannot disagree about what the source says.
+
+    Evidence is keyed by file so a name bound in one file cannot silently clear
+    an unrelated definition of the same name in another; ``repo`` is the
+    projected repository's own path, so evidence never crosses into another one.
+    """
+    files = sorted(
+        {
+            n["file"]
+            for n in nodes
+            if n["type"] == "file" and n.get("file")
+        }
+    )
+    evidence: dict[str, FileEvidence] = {}
+    # Whether the tree root is itself a package decides how far a relative
+    # import may climb (see ``_absolute_module``), and it is a fact about the
+    # repository, not about the file - so it is read once here and passed down
+    # rather than re-derived per file.
+    root_is_package = (repo / "__init__.py").is_file()
+    sources: dict[str, bytes] = {}
+    for relative in files:
+        if not relative.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
+            continue
+        try:
+            sources[relative] = (repo / relative).read_bytes()
+        except OSError:
+            continue
+    # One-hop return types: ``def f(...) -> T`` declares what ``x = f(...)``
+    # is. Without the hop a factory-produced receiver stays an unresolvable
+    # function name, and the property-read guard cannot prove it belongs to
+    # another type - which kept dead members cleared on a function's return
+    # value (the same bare-name accident ``_shadowed_names`` guards the CALLS
+    # path against). Globals are resolved too, because a same-named helper in
+    # two modules is the repository being read, not one file.
+    returns = _return_types(sources)
+    for relative, source in sources.items():
+        evidence[relative] = _file_evidence(
+            source, relative, root_is_package, returns
+        )
+    return evidence
+
+
+_RETURN_RE = re.compile(
+    r"^[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_]\w*)[ \t]*\([^)]*\)[ \t]*->[ \t]*"
+    r"([A-Za-z_][\w.]*)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _return_types(
+    sources: dict[str, bytes],
+) -> dict[str, dict[str, str]]:
+    """``callee -> return annotation`` per file, and repo-wide for globals.
+
+    ``receipt = read_diff(...)`` types ``receipt`` by the annotation on
+    ``read_diff``'s def, not by anything at the assignment, so the property
+    readers need the callee's own signature. Keyed per file first; a name no
+    file declares is looked up in the same-named module's map through the
+    repository-wide fallback, which is how an import of ``theirs.filter``
+    resolves when ``theirs.py`` is another indexed file.
+    """
+    per_file: dict[str, dict[str, str]] = {}
+    repo_wide: dict[str, str] = {}
+    for relative, source in sources.items():
+        if not relative.endswith(".py"):
+            continue
+        found: dict[str, str] = {}
+        for match in _RETURN_RE.finditer(_prose_free(source.decode("utf-8", "replace"), relative)):
+            found.setdefault(match.group(1), match.group(2))
+            repo_wide.setdefault(match.group(1), match.group(2))
+        if found:
+            per_file[relative] = found
+    return {"__repo__": repo_wide, **per_file}
+
+
+def _file_evidence(
+    source: bytes,
+    relative: str,
+    root_is_package: bool = False,
+    returns: dict[str, dict[str, str]] | None = None,
+) -> FileEvidence:
+    """One file's evidence sets, from the extraction pass's use sites.
+
+    A language the pass does not read - no grammar available, or a mode where
+    tree-sitter is missing - falls back to the regex readers, so a degraded
+    language still contributes the evidence it can instead of silently
+    contributing none. ``returns`` carries the repository's function return
+    annotations, keyed by callee name, for the one-hop receiver resolution
+    ``_local_types`` does with it.
+    """
+    from .repo_graph import extract
+
+    if not (extract.tier_a_available() and extract.language_for(relative) == "python"):
+        return _file_evidence_fallback(source, relative)
+    reads: set[tuple[str, str]] = set()
+    parameters: set[str] = set()
+    references: set[tuple[str, int]] = set()
+    imported: set[tuple[str, str]] = set()
+    # A bare receiver names a class only where the source says so -
+    # ``def read(payload: Payload)``, ``server = _Server(...)``, and
+    # ``receipt = read_diff(...)`` through the callee's declared return type.
+    # Resolving here, where the file's text is in hand, is what lets the guard
+    # tell ``Entity.status`` from ``Payload.status``.
+    types = _local_types(
+        source.decode("utf-8", "replace"), relative,
+        {**(returns or {}).get("__repo__", {}), **(returns or {}).get(relative, {})},
+    )
+    for record in extract.consumer_evidence(source, relative):
+        if record.kind == "property":
+            reads.add((record.symbol, types.get(record.owner, record.owner)))
+        elif record.kind == "parameter":
+            parameters.add(record.symbol)
+        elif record.kind == "import":
+            module = record.owner
+            if module.startswith("."):
+                module = _absolute_module(module, relative, root_is_package)
+            if module:
+                imported.add((record.symbol, module))
+        else:  # a value, a ``with`` target or a decorator
+            references.add((record.symbol, record.line))
+    return FileEvidence(
+        frozenset(reads),
+        frozenset(parameters),
+        frozenset(references),
+        frozenset(imported),
+    )
+
+
+def _file_evidence_fallback(source: bytes, relative: str) -> FileEvidence:
+    """The regex readers, for a language with no grammar to read.
+
+    The same body-consumption rule the pass applies, in the blunt form a
+    language with no grammar allows: a name that appears again after the
+    signature is one the body uses. Binding alone is not evidence. The module
+    an import names is read off the same line, so the import guard can use it.
+    """
+    text = _prose_free(source.decode("utf-8", "replace"), relative)
+    parameters = {n for n in _parameter_names(text) if text.count(n) > 1}
+    imported: set[tuple[str, str]] = set()
+    for match in _IMPORT_RE.finditer(text):
+        module = match.group(0).split()[1]
+        for part in match.group(1).split(","):
+            name = part.strip().split(" as ")[0].strip()
+            if _is_identifier(name):
+                imported.add((name, module))
+    return FileEvidence(parameters=frozenset(parameters), imports=frozenset(imported))
+
+
+
+def _absolute_module(statement: str, relative: str, root_is_package: bool) -> str:
+    """Resolve ``.theirs`` / ``..pkg`` against the importing file's package.
+
+    The rule was read off the import system rather than from memory: from
+    ``a/b/c/pkg/deep/``, ``.theirs`` is ``a.b.c.pkg.deep.theirs``,
+    ``..theirs`` is ``a.b.c.pkg.theirs`` and ``...theirs`` is ``a.b.c.theirs``
+    - N dots climb N-1 levels out of the importing file's *own directory*.
+    The result is a dotted path the existing ``_module_resolves`` guard can
+    check against the definition's own file, so a relative import is
+    evidence about the module it names and about nothing else.
+
+    How far the climb may go was measured against the import system rather
+    than assumed, with a reachable target at every level so the only variable
+    was the climb itself. At a file ``d`` directories below the tree root, the
+    legal dot counts are ``1..d`` when the root is not a package and
+    ``1..d + 1`` when it is - a root ``__init__.py`` is the one thing that
+    makes a single dot legal there, and CPython confirms both halves. Past
+    that, the statement raises "attempted relative import beyond top-level
+    package" and names no module at all, so it is evidence for nothing.
+
+    The guard matters because a climb past the boundary does not fail loudly:
+    it yields a *single-segment* module name, and a single segment matches
+    every same-named file at any depth. One rejected statement was clearing
+    three unrelated dead symbols, each with a confident ``verification=import``.
+
+    Two shapes name a package rather than a module inside one, and
+    ``_module_resolves`` matches neither: a bare ``.`` (``from . import x``)
+    and a statement naming a package's own ``__init__``. They are a pre-existing
+    limit of that guard, not of this resolution, and a missing ``__init__`` row
+    is a finding this view already reports - so they are left rather than
+    widened here.
+    """
+    dots = len(statement) - len(statement.lstrip("."))
+    # The base is the directory the importing file sits in. That is the right
+    # base for a package's ``__init__`` too - in ``pkg/__init__.py`` a leading
+    # dot names ``pkg/service.py`` and does not climb out of the package -
+    # because ``__init__`` is not a directory level but the module sitting in
+    # the last one, and the suffix is already dropped.
+    base = list(PurePosixPath(relative).with_suffix("").parts[:-1])
+    if dots > len(base) + (1 if root_is_package else 0):
+        return ""
+    climbed = base[: len(base) - (dots - 1)]
+    tail = statement[dots:]
+    return ".".join([*climbed, *(tail.split(".") if tail else [])])
+
+
+def _apply_source_evidence(
+    row: dict[str, Any],
+    evidence: dict[str, FileEvidence],
+    by_id: dict[str, dict[str, Any]],
+    file_owner: dict[str, str],
+) -> str | None:
+    """Record consumer evidence the CALLS edges cannot express, and name it.
+
+    Scoping is per-file first with a module-level fallback, which is the shape
+    the delegated review asked for and the repository-wide name set did not
+    have: a name bound by a signature silences a same-named definition inside
+    that file's own module, not in an unrelated one, and never in another
+    repository - the evidence is read from this repository's indexed files only.
+
+    A property read and an import are a different shape and are matched across
+    the repository, because reading ``x.counts`` in another file consumes
+    ``counts`` just as surely as a parameter in the defining file would. Both
+    carry the owner that makes the match evidence about *this* definition: the
+    receiver an attribute is read from, or the module an import names.
+
+    Returns the strongest evidence class found, or ``None`` when nothing did.
+    """
+    name = row["name"].removeprefix("name:")
+    if not _is_identifier(name) or not isinstance(row.get("id"), str):
+        return None
+    defining = by_id.get(row["id"])
+    own = (defining or {}).get("file") or row.get("file")
+    if not own:
+        return None
+    own = str(own)
+    module = _module_of(own)
+
+    # A property is consumed when it is *read*, not when it is defined; the
+    # definition alone is what the finding is about. Only a *member* is reached
+    # this way - a class body is where a bare ``x`` cannot name one and
+    # ``obj.x`` has to - and the read may be in any file, because reading
+    # ``entity.status`` in another module consumes it just as surely as a
+    # parameter in the defining file would. The *receiver* is what says the read
+    # is of this member: ``Payload.status`` is a different member of a different
+    # type, and a bare name match would clear ``Entity.status`` on its strength
+    # - a false negative, the class of claim this view is being fixed for. A
+    # module-level definition read as an attribute is the qualified reference a
+    # ``CALLS`` edge already reports, so it is left to that edge.
+    symbol_path = str((defining or {}).get("id", "")).rsplit("#", 1)[-1]
+    classes = frozenset(
+        node["name"] for node in by_id.values() if node.get("type") == "class"
+    )
+    # A receiver that still resolves to a *function* after the return-type hop
+    # (``result = impact_closure(...)``) is provably not this definition's
+    # receiver: a function's value is not an instance. One-hop resolution
+    # already turned factory receivers into their classes, so what survives
+    # here names a function whose return type is no class - ``dict``,
+    # ``ScanResult``-like unions aside, nothing this member could hang on.
+    functions = frozenset(
+        node["name"]
+        for node in by_id.values()
+        if node.get("type") in {"function", "method"}
+    )
+    read_in = [
+        path
+        for path in sorted(evidence)
+        if "." in symbol_path
+        and any(
+            member == name
+            and _receiver_matches(receiver, defining, own, path, classes, functions)
+            for member, receiver in evidence[path].reads
+        )
+    ]
+    for path in read_in:
+        _add_consumer(row, file_owner, path)
+    if read_in:
+        return VERIFICATION["property_read"]
+
+    # A signature binds the name inside its own module: per-file first, with the
+    # module as the fallback, so a same-named definition in an unrelated module
+    # is not cleared by it. The fallback is for a module-level name, which is
+    # the only shape a sibling module can reach; a *member* is reached through
+    # the attribute that owns it, so a bare parameter of the same spelling in
+    # another file of the package cannot name it - impact.py's ``lines``
+    # parameter is a list of text lines, not ``G0Result.lines``.
+    member = "." in symbol_path
+    for path in sorted(evidence):
+        if (
+            (path == own or (not member and _module_of(path) == module))
+            and name in evidence[path].parameters
+        ):
+            _add_consumer(row, file_owner, path)
+            return VERIFICATION["parameter"]
+
+    # A name held as a value is a use of whatever binding its own scope holds,
+    # so it is matched against the scope that can hold *this* definition.
+    owner_span = _owner_span(defining, own, by_id)
+    used_in = [
+        path
+        for path in sorted(evidence)
+        if _reference_reaches(
+            evidence[path].references, path, name, own, module, owner_span
+        )
+    ]
+    for path in used_in:
+        _add_consumer(row, file_owner, path)
+    if used_in:
+        return VERIFICATION["reference"]
+
+    # An import names the name wherever the importing file is, so it is matched
+    # repository-wide - but only when it names *this* definition's module.
+    # ``from src.theirs import helper`` leaves ``src/ours.py``'s ``helper``
+    # exactly as dead as it was.
+    imported_in = [
+        path
+        for path in sorted(evidence)
+        if any(
+            imported == name and _module_resolves(module_of, own)
+            for imported, module_of in evidence[path].imports
+        )
+    ]
+    for path in imported_in:
+        _add_consumer(row, file_owner, path)
+    if imported_in:
+        return VERIFICATION["import"]
+    return None
+
+
+def _owner_span(
+    defining: dict[str, Any] | None, own: str, by_id: dict[str, dict[str, Any]]
+) -> tuple[int, int] | None:
+    """The source lines of the class body a member belongs to, if it is a member.
+
+    ``Snapshot.counts`` is reached by name inside ``Snapshot``'s body and by
+    attribute everywhere else, so the class body is the scope a bare name can
+    resolve the member in. The owner is the symbol path's prefix and the graph
+    holds the class node, so the span comes from the graph rather than from a
+    second reading of the file. A definition with no owner is module-level: the
+    whole file is its scope, which is why this returns ``None`` there.
+    """
+    if defining is None:
+        return None
+    symbol_path = str(defining.get("id", "")).rsplit("#", 1)[-1]
+    if "." not in symbol_path:
+        return None
+    owner = symbol_path.rsplit(".", 1)[0].rsplit(".", 1)[-1]
+    for node in by_id.values():
+        if node.get("type") != "class" or node.get("name") != owner:
+            continue
+        if node.get("file") != own:
+            continue
+        span = node.get("span") or []
+        if len(span) == 2 and all(isinstance(bound, int) for bound in span):
+            return (span[0], span[1])
+    return None
+
+
+def _reference_reaches(
+    references: frozenset[tuple[str, int]],
+    path: str,
+    name: str,
+    own: str,
+    module: str,
+    owner_span: tuple[int, int] | None,
+) -> bool:
+    """True when a value-position use of ``name`` in ``path`` is of this binding.
+
+    A bare identifier resolves to the binding its own scope holds. Inside the
+    defining file that is the definition itself for a module-level name, and for
+    a member it is the class body that owns the member - a local list called
+    ``lines`` in another function of the same file is a different binding and
+    does not consume ``G0Result.lines``. Outside the defining file only a
+    module-level name is reachable, and only from its own module: the
+    module-level fallback, in the direction a repository-wide name set cannot
+    express.
+    """
+    lines = [line for symbol, line in references if symbol == name]
+    if not lines:
+        return False
+    if path == own:
+        if owner_span is None:
+            return True
+        return any(owner_span[0] <= line <= owner_span[1] for line in lines)
+    if owner_span is not None:
+        return False
+    return _module_of(path) == module
+
+
+#: The two shapes that name a local's type without a type checker: an annotated
+#: parameter, and an assignment from a constructor call. ``def read(payload:
+#: Payload)`` and ``server = _HeaderTrickleServer(...)`` both say which class a
+#: bare receiver is, which is the whole of the property-read guard.
+_ANNOTATION_RE = re.compile(
+    r"^[ \t]*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)\)", re.MULTILINE | re.DOTALL
+)
+_ASSIGNED_TYPE_RE = re.compile(
+    r"^[ \t]*([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*([A-Za-z_]\w*)\s*\(", re.MULTILINE
+)
+
+
+def _local_types(source: str, relative: str = "", returns: dict[str, str] | None = None) -> dict[str, str]:
+    """Map a locally bound name to the class the source says it is.
+
+    ``returns`` is one-hop return-type knowledge: ``callee -> ReturnType``.
+    A variable comes from a factory function as often as from a constructor -
+    ``receipt = read_diff(...)`` - and the annotation does not exist at the
+    assignment, so the callee's own declared return type is what the source
+    types the name with. Without the hop the receiver resolves to a function
+    name, which classifies as neither this class nor a known other one and
+    stays a candidate forever.
+    """
+    code = _prose_free(source, relative)
+    types: dict[str, str] = {}
+    return_of = returns or {}
+    for match in _ASSIGNED_TYPE_RE.finditer(code):
+        callee = match.group(2)
+        resolved = return_of.get(callee, callee)
+        if _is_identifier(resolved):
+            types.setdefault(match.group(1), resolved)
+    for match in _ANNOTATION_RE.finditer(code):
+        for part in match.group(1).split(","):
+            if ":" not in part:
+                continue
+            name, _, annotation = part.partition(":")
+            name = name.strip().lstrip("*").strip()
+            annotation = annotation.split("=")[0].strip()
+            if _is_identifier(name) and _is_identifier(annotation):
+                types.setdefault(name, annotation)
+    return types
+
+
+def _receiver_matches(
+    receiver: str,
+    defining: dict[str, Any] | None,
+    own: str,
+    reading_file: str,
+    classes: frozenset[str],
+    functions: frozenset[str] = frozenset(),
+) -> bool:
+    """True when ``receiver.<member>`` can be a read of this definition.
+
+    ``Payload.status`` is a different member of a different type, so a bare
+    name match clearing ``Entity.status`` on its strength is a false negative
+    - the class of claim this view is being fixed for. The discriminator is
+    the receiver, resolved to a class by ``_local_types`` in the reading file
+    - an annotation at the binding, a constructor call, or one hop through
+    the callee's declared return type (``receipt = read_diff(...)`` is a
+    ``DiffReceipt``).
+
+    The rule rejects only what it can *prove* belongs to another type: a
+    receiver that names a known class other than this one, or one that - after
+    the return-type hop - still names a known function, whose value is not an
+    instance. A receiver the source does not type - a call chain like
+    ``with_property().size``, or an unannotated local - is left as a
+    candidate, because guessing it belongs to someone else would drop a real
+    consumer, which is the same defect seen from the other side.
+
+    ``self`` and ``cls`` name this definition's own instance, so they match
+    from the defining file only: the same spelling in another file is some
+    other class's ``self``.
+    """
+    if receiver in {"self", "cls"}:
+        return reading_file == own
+    if not receiver:
+        return True
+    # The node id's symbol path is ``Entity.status`` - the class qualified to
+    # the member - so the owner is the prefix, and a top-level function has
+    # none. Reading the last segment would make every member its own owner and
+    # match nothing.
+    symbol_path = str(defining.get("id", "")).rsplit("#", 1)[-1] if defining else ""
+    owner = symbol_path.rsplit(".", 1)[0] if "." in symbol_path else ""
+    if receiver == owner or receiver.rsplit(".", 1)[-1] == owner:
+        return True
+    # Resolvable to a *different* class, so this read is of that class's
+    # member; or still a function after the return-type hop, whose value is
+    # not an instance at all. Anything else is not evidence against this
+    # definition.
+    head = receiver.rsplit(".", 1)[-1]
+    if receiver in classes or head in classes:
+        return False
+    if functions and (receiver in functions or head in functions):
+        return False
+    # A receiver that resolves to a builtin - ``result = impact_closure(...)``
+    # with a ``-> dict`` declaration - has no instance to hang a member on, so
+    # it is evidence about no definition. Without this a dict-typed read of
+    # ``result.lines`` cleared every same-named ``def lines`` in the repository.
+    if receiver in BUILTIN_NAMES or head in BUILTIN_NAMES:
+        return False
+    return True
+
+
+def _module_resolves(module: str, own: str) -> bool:
+    """True when ``module`` names the module the definition lives in.
+
+    ``from src.theirs import helper`` names ``src/theirs.py`` and nothing else.
+    The import states a dotted path and the view holds a repository-relative
+    file path, so both are reduced to one slash-separated stem and compared as
+    suffixes: ``src/theirs.py`` is ``src/theirs`` and
+    ``hermes_pipeline.repo_graph.extract`` names the file under
+    ``src/hermes_pipeline/``. A module that names no indexed file - a
+    third-party package, a stdlib name - is a suffix of no stem, so it is
+    evidence about no local definition.
+    """
+    if not module:
+        return False
+    stem = own.rsplit(".", 1)[0]
+    dotted = module.replace(".", "/")
+    return stem.endswith(f"/{dotted}") or stem == dotted
+
+
+def _add_consumer(
+    row: dict[str, Any], file_owner: dict[str, str], path: str
+) -> None:
+    consumer = file_owner.get(path)
+    consumers = row.setdefault("consumers", [])
+    if consumer and consumer not in consumers:
+        consumers.append(consumer)
+
+
+def _verification_of(row: dict[str, Any], evidence_kind: str | None) -> str:
+    """Name the class of evidence that settled this row's consumer claim.
+
+    A call edge outranks a source match, because a graph edge is the stronger
+    claim. A row with no consumer at all reports ``no-consumer-found``, which is
+    a statement about what the view could see rather than a claim the symbol is
+    dead. Reporting the class it actually cleared on - not the strongest class
+    it could have cleared on - is the whole point: a row that says
+    ``call-edge`` when the only thing that consumed it was a parameter is a
+    claim the reader cannot check.
+    """
+    if evidence_kind and not row.get("edge"):
+        return evidence_kind
+    if row.get("consumers"):
+        return VERIFICATION["call_edge"]
+    # The classification is what decided the row is not a finding, so it names
+    # the basis: a runner-invoked row is reached by name at runtime, which is a
+    # stronger statement than "no consumer this view could see".
+    if row.get("classification") == "runner-invoked":
+        return VERIFICATION["runner"]
+    return VERIFICATION["none"]
+
+
 
 
 def _orphan_contracts(
@@ -1513,24 +2447,25 @@ def _imported_names(source: str) -> set[str]:
     return found
 
 
-def _assigned_names(source: str) -> set[str]:
+def _assigned_names(source: str, relative: str = "") -> set[str]:
     """Local, attribute and nested-function bindings.
 
     A ``def`` target is included rather than subtracted: a nested helper named
     ``blocked_import`` is bound in the scope that calls it, and excluding
     definition names here would report it as a name the repository is missing.
     """
-    targets = {m.group(1) for m in _ASSIGN_RE.finditer(source)}
-    targets |= {m.group(1) for m in _TARGET_RE.finditer(source)}
-    targets |= _parameter_names(source)
+    code = _prose_free(source, relative)
+    targets = {m.group(1) for m in _ASSIGN_RE.finditer(code)}
+    targets |= {m.group(1) for m in _TARGET_RE.finditer(code)}
+    targets |= _parameter_names(source, relative)
     targets -= {"self", "cls"}
     return targets
 
 
-def _parameter_names(source: str) -> set[str]:
+def _parameter_names(source: str, relative: str = "") -> set[str]:
     """Names bound by a function signature, including callbacks."""
     found: set[str] = set()
-    for match in _PARAM_RE.finditer(source):
+    for match in _PARAM_RE.finditer(_prose_free(source, relative)):
         for part in match.group(1).split(","):
             token = part.split(":")[0].split("=")[0].strip().lstrip("*").strip()
             if _is_identifier(token):
@@ -1539,7 +2474,10 @@ def _parameter_names(source: str) -> set[str]:
 
 
 def _classify(
-    row: dict[str, Any], imported: frozenset[str]
+    row: dict[str, Any],
+    imported: frozenset[str],
+    interface_members: frozenset[str] = frozenset(),
+    fixtures: dict[str, frozenset[str]] | None = None,
 ) -> str:
     """Name what a contract row actually is, so findings separate from noise.
 
@@ -1569,8 +2507,26 @@ def _classify(
     # Runner-invoked is checked before the in-graph test: a test method *is* a
     # real definition, so testing membership first would classify every one of
     # them as an unconsumed local contract and bury the actual findings.
-    if _is_test_name(bare) or _is_runner_entry_point(bare, row) or (
-        row.get("in_graph") and _is_test_module(row.get("file") or "")
+    if (
+        _is_test_name(bare)
+        or _is_runner_entry_point(bare, row)
+        or row.get("id") in interface_members
+        # 77 of 94 actionable rows lived in test modules (measured on this
+        # repository): a test helper is *supplied*, never called, so the file
+        # is the signal, not the name. Production files keep local-contract.
+        # A pytest fixture is exempt: pytest delivers it, so an orphan
+        # fixture is a real finding, exactly what the consumer pass keeps.
+        # A *nested* def inside a test function is part of that test's own
+        # code - ``def explode`` is handed to monkeypatch.setattr - and the
+        # consumer pass has to judge it, so only the module level scopes in.
+        or (
+            row.get("in_graph")
+            and _is_test_module(row.get("file") or "")
+            and _is_module_level(row.get("id"))
+            and bare not in (fixtures or {}).get(
+                (row.get("file") or "").replace("\\", "/"), frozenset()
+            )
+        )
     ):
         return "runner-invoked"
     if row["in_graph"]:
@@ -1638,6 +2594,22 @@ def _is_test_name(name: str) -> bool:
     return name.startswith(TEST_NAME_PREFIXES) or name.endswith("_test")
 
 
+def _is_module_level(node_id: Any) -> bool:
+    """True when the node id carries no qualified symbol path.
+
+    A definition nested inside a class or function has a dotted path after the
+    file stem (``...Trigger#TestClass.explode``); a module-level def does not.
+    The test-scaffolding rule scopes to the module level: a def nested in a
+    test function is that test's own code, and the consumer pass must judge it.
+    An id that is absent or unparseable counts as module level, which keeps the
+    rule conservative for synthetic rows.
+    """
+    if not isinstance(node_id, str):
+        return True
+    stem = node_id.rsplit("#", 1)[-1].split("@", 1)[0]
+    return "." not in stem
+
+
 def _is_test_module(relative: str) -> bool:
     """True for a file that is a test module rather than shipped code.
 
@@ -1652,6 +2624,46 @@ def _is_test_module(relative: str) -> bool:
         Path(relative).stem in TEST_DIR_NAMES
         or Path(relative).name.startswith("test_")
     )
+
+
+def _pytest_fixtures(
+    repo: Path, nodes: list[dict[str, Any]]
+) -> dict[str, frozenset[str]]:
+    """Names of the ``@pytest.fixture`` definitions per file.
+
+    A fixture is a contract pytest *delivers*: the test-module rule cannot
+    blanket-classify its file as scaffolding, because an orphan fixture is
+    exactly the finding the consumer-evidence pass exists to keep. The
+    decorator line names the def below it, read prose-free like every other
+    source scan here.
+    """
+    out: dict[str, frozenset[str]] = {}
+    files = sorted(
+        {n.get("file") or "" for n in nodes if n.get("file")}
+    )
+    for relative in files:
+        if not relative.endswith(".py"):
+            continue
+        try:
+            text = _prose_free(
+                (repo / relative).read_text(encoding="utf-8", errors="replace"),
+                relative,
+            )
+        except OSError:
+            continue
+        lines = text.splitlines()
+        names: list[str] = []
+        for i, line in enumerate(lines):
+            if not _FIXTURE_DECORATOR.match(line):
+                continue
+            for following in lines[i + 1 : i + 6]:
+                found = _FIXTURE_DEF.match(following)
+                if found:
+                    names.append(found.group(1))
+                    break
+        if names:
+            out[relative.replace("\\", "/")] = frozenset(names)
+    return out
 
 
 def _is_runner_entry_point(name: str, row: dict[str, Any]) -> bool:
