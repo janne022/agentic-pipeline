@@ -30,7 +30,8 @@ NETWORK_IMPORTS = {
     "requests", "urllib", "urllib3", "httpx", "aiohttp", "socket",
     "playwright", "selenium", "openai", "anthropic", "http",
 }
-# The ladder frozen at origin/main 7fc86fb6d7 — this card must not add to it.
+# The ladder frozen at origin/main 7fc86fb6d7, extended by t_721843ff (the
+# graph gate) — this card must not add to it.
 LADDER_AT_ORIGIN_MAIN = (
     "g0-laziness",
     "secrets",
@@ -44,6 +45,7 @@ LADDER_AT_ORIGIN_MAIN = (
     "unit",
     "build",
     "contract-drift",
+    "contract-orphans",
     "e2e",
 )
 CLEAN_DIFF = (

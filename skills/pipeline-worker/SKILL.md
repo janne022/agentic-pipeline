@@ -118,7 +118,7 @@ hpipe check
 Run it from the task workspace, after committing the change or otherwise ensuring
 the diff is the one you intend to review. The canonical ladder is:
 
-`g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build` -> `contract-drift` -> `e2e`
+`g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build` -> `contract-drift` -> `contract-orphans` -> `e2e`
 
 Generic checks are the first six. Declared checks run only when the manifest
 configures them; do not fabricate a command for an absent gate. Record every gate's

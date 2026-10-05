@@ -388,8 +388,12 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
         # doc-claims is declared (it needs the manifest's file set) but
         # toolkit-implemented like a generic gate, so it runs through the
         # vendored runner — the branch that emits `run: {gate['cmd']}` has no
-        # command to emit for it.
-        needs_history = gate["kind"] == "generic" or name == "doc-claims"
+        # command to emit for it. contract-orphans (t_721843ff) is the same
+        # shape: the engine reads the graph projection, no user command.
+        needs_history = (
+            gate["kind"] == "generic"
+            or name in ("doc-claims", "contract-orphans")
+        )
         lines.extend(_setup_steps(stacks, repo_root, full_history=needs_history))
         if yaml_pin:
             lines.append("      - name: Install pyyaml (pinned)")

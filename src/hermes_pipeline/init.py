@@ -33,6 +33,7 @@ VENDORED_MODULES = (
     "supplychain.py",
     "decisions.py",
     "docclaims.py",
+    "contractorphans.py",
     "runner.py",
 )
 
@@ -427,8 +428,14 @@ def proposal_summary(repo_root: Path) -> str:
 
 
 def _flat(text: str) -> str:
-    """Rewrite package-relative imports to sibling flat imports."""
-    text = re.sub(r"^from \.(\w+) import", r"from \1 import", text, flags=re.M)
+    """Rewrite package-relative imports to sibling flat imports.
+
+    The relative import may sit at any indentation (a lazy import inside a
+    function), so the rewrite keeps the line's leading whitespace.
+    """
+    text = re.sub(
+        r"^([ \t]*)from \.(\w+) import", r"\1from \2 import", text, flags=re.M
+    )
     text = re.sub(r"^from \. import (\w+(?:, \w+)*)$", r"import \1", text, flags=re.M)
     return text
 
