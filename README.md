@@ -297,6 +297,12 @@ gates:
   unit:      { cmd: "pytest -q" }
   build:     { cmd: "pnpm -C web build" }
   contract_drift: { spec: "openapi/openapi.yaml", gen_cmd: "pnpm -C web gen:api", check_cmd: "git diff --exit-code web/src/api" }
+  # The spec-file gate is format-agnostic: any machine-readable contract works.
+  # The non-REST example — an AsyncAPI spec for message/streaming channels —
+  # is exactly what a contract-orphans finding would point at:
+  # contract_drift: { spec: "asyncapi/asyncapi.yaml", gen_cmd: "pnpm -C web gen:asyncapi", check_cmd: "git diff --exit-code web/src/asyncapi" }
+  # contract_orphans is a different source of truth: the graph, not the file.
+  contract_orphans: {}   # FAIL when the diff touches a contract nothing consumes
   e2e:       { cmd: "pnpm -C web test:e2e", services: ["api", "db"] }
 frontend:
   journeys_dir: ".hermes/journeys"
@@ -368,11 +374,27 @@ the generator's disagree.
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
 -> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build`
--> `contract-drift` -> `e2e`.
+-> `contract-drift` -> `contract-orphans` -> `e2e`.
 
 Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them. Each job installs only its own
 stack's toolchain, per the Stacks section above.
+
+`contract-orphans` (t_721843ff) is the graph-level counterpart to
+`contract-drift`. The spec file says what was DECLARED; the graph says what is
+actually WIRED — so a service can add an endpoint, message, or public symbol
+nothing consumes and every other gate stays green. The gate reads the
+projection's **actionable unmatched** contracts (`hpipe graph view`'s
+contract rows classified actionable — `published-without-consumer` /
+`consumed-without-publisher`) and FAILs only when the diff under review
+touches one. It deliberately ignores matched contracts, orphans the diff
+never touches, and the `local-contract` noise rows (methods reached through
+a receiver, names the source binds without a definition) — failing on those
+would train everyone to ignore the gate. Its base is the ladder's one
+diff receipt (see "Which diff `hpipe check` scans" above); it resolves no
+base of its own. The block takes no fields: `contract_orphans: {}` — the
+block's presence is the whole declaration, because building a graph is not
+free and an undeclared gate builds nothing.
 
 `supply-chain` enforces the release cooldown for the JS ecosystems (pnpm, npm,
 yarn, bun). The lockfile and the cooldown config are discovered at **any

@@ -22,18 +22,13 @@ ROUTING_TEMPLATE = """Routing templates (planner copies verbatim; `<...>` substi
 - planner task: `skills=[\"pipeline-intake\"]`.
 - `repo-graph` is pinned only on graph build/re-index tasks (cap 2 skills per task — each pin eats the worker's context)."""
 
-CANONICAL_CHECKS = (
-    "g0-laziness",
-    "secrets",
-    "db-guard",
-    "pr-checklist",
-    "supply-chain",
-    "decision-citation",
+CANONICAL_DECLARED_CHECKS = (
     "lint",
     "typecheck",
     "unit",
     "build",
     "contract-drift",
+    "contract-orphans",
     "e2e",
 )
 
@@ -122,11 +117,11 @@ def test_intake_contains_binding_routing_template_and_decomposition_rules() -> N
 
 def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
     _, body = _parts(WORKER)
-    for name in CANONICAL_CHECKS:
+    for name in CANONICAL_DECLARED_CHECKS:
         assert f"`{name}`" in body
     for rejected in ("secrets" + "-scan", "db" + "-name-guard", "supply-chain" + "-cooldown"):
         assert rejected not in body
-    assert "g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build` -> `contract-drift` -> `e2e`" in body
+    assert "g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build` -> `contract-drift` -> `contract-orphans` -> `e2e`" in body
     assert "`0` pass" in body and "`1` violation" in body and "`2` config error" in body
     assert "`GATE:<rule>:<path>:<line>: <evidence>`" in body
     assert "never completion evidence" in body

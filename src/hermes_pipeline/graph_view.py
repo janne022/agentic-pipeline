@@ -436,6 +436,40 @@ def _read_store(repo_path: Path, store_path: Path) -> dict[str, Any]:
     }
 
 
+def actionable_unmatched_contracts(
+    repo: Path | str,
+    *,
+    build: bool = False,
+) -> list[dict[str, Any]]:
+    """The graph's actionable unmatched contract rows, uncapped.
+
+    The `contract-orphans` gate (t_721843ff) reads this instead of
+    ``project_graph``: the projection caps the rows it ships for a reader,
+    and a cap that binds could hide an actionable row from a verdict. The
+    classification (``actionable``, ``matched``, ``unmatched_reason``,
+    ``classification_reading``) is the projection's own — the gate does not
+    re-derive what a row means, it only decides whether the diff touches it.
+
+    ``build`` is the caller's explicit ask, exactly as for
+    ``project_graph``: reading never rebuilds behind an implicit flag.
+    """
+    raw = read_snapshot(repo, build=build)
+    snapshot = Snapshot(
+        repo=raw["repo"],
+        repo_path=Path(raw["repo_path"]),
+        store_path=Path(raw["store_path"]),
+        backend=raw["backend"],
+        mode=raw["mode"],
+        git_sha=raw["git_sha"],
+        nodes=tuple(raw["nodes"]),
+        edges=tuple(raw["edges"]),
+    )
+    nodes, _alias_map = _enrich_nodes(snapshot)
+    edges = _enrich_edges(snapshot.edges, _alias_map)
+    contracts = _contracts(snapshot.repo_path, nodes, edges)
+    return [row for row in contracts["rows"] if row["actionable"]]
+
+
 def project_graph(
     repo: Path | str,
     *,

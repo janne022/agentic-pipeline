@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import dbguard, decisions, docclaims, g0, prchecklist, secrets, supplychain
+import contractorphans, dbguard, decisions, docclaims, g0, prchecklist, secrets, supplychain
 from manifest import ManifestError, load_validate, plan_gates, resolve_defaults
 
 GENERIC_ORDER = (
@@ -175,6 +175,16 @@ def _run_gate(
             name, kind, "FAIL" if violations else "PASS", violations, [], res.notes
         )
 
+    if name == "contract-orphans":
+        # Declared and toolkit-implemented (t_721843ff), but diff-scoped
+        # where doc-claims is diff-independent: the gate reads the graph
+        # projection's actionable unmatched contracts and fails only when
+        # the diff under review touches one. The `diff` bytes here are the
+        # ladder's one receipt — this gate never resolves its own base.
+        violations, notes = contractorphans.run(repo_root, diff)
+        status = "FAIL" if violations else ("SKIP" if _skipped(notes) else "PASS")
+        return _gate_entry(name, kind, status, violations, [], notes)
+
     if kind == "generic":
         if name == "g0-laziness":
             res = g0.g0_scan(diff, stacks=manifest.stacks)
@@ -254,6 +264,11 @@ def _run_gate(
     _ = started
     status = "PASS" if ok else "FAIL"
     return _gate_entry(name, kind, status, [] if ok else [f"{cmd}: {detail}"], [], [])
+
+
+def _skipped(notes: list[str]) -> bool:
+    """Whether the contract-orphans notes carry a loud skip (no graph)."""
+    return any("skipped" in note for note in notes)
 
 
 def _run_contract_drift(
