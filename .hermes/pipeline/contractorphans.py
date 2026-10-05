@@ -144,14 +144,18 @@ def _actionable_rows(
             return actionable_unmatched_contracts(repo_root, build=build), []
         except Exception as exc:  # noqa: BLE001 — the gate reports, never crashes
             return None, [
-                f"contract-orphans: skipped — the graph projection is unreadable "
-                f"({exc}); build it with `hpipe graph build` and re-run"
+                (
+                    "contract-orphans: skipped — the graph projection is unreadable "
+                    f"({exc}); build it with `hpipe graph build` and re-run"
+                )
             ]
     except ImportError:
         pass
     # No graph module in this environment (the vendored flat runner ships no
     # graph support): a loud skip, never a silent pass.
     return None, [
-        "contract-orphans: skipped — the graph projection is not available in "
-        "this runner; declare the gate only where `hpipe graph` is available"
+        (
+            "contract-orphans: skipped — the graph projection is not available in "
+            "this runner; declare the gate only where `hpipe graph` is available"
+        )
     ]
