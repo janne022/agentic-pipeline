@@ -219,9 +219,10 @@ equally to findings raised by the implementer, a delegated reviewer, or a human.
 - **A review-of-a-PR card completes with `metadata.published_pr` set to the reviewed
   PR's exact URL** (`https://github.com/OWNER/REPO/pull/N`) — not the number, not a
   comment id. The acceptance checker enforces this mechanically and its refusal reads
-  as an acceptance failure, not a metadata hint; two review cards (`t_4cedd072`,
-  `t_99613998`) burned worker cycles on the shape in one night before it was
-  understood. Set it in the same `metadata` dict as the reviewed head SHA. A card
+  as an acceptance failure, not a metadata hint; one review card (`t_99613998`)
+  burned worker cycles twice on the shape in one night before it was understood —
+  the gate re-fires on every retry, so the refusal cost doubles per card. Set it
+  in the same `metadata` dict as the reviewed head SHA. A card
   that reviewed a PR it did not open still names that PR: the field means "the PR
   this card's evidence is about", not "a PR this card created".
 - A green branch badge can belong to a previous SHA; resolve checks by `headRefOid`.
