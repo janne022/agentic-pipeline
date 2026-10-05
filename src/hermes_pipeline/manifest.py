@@ -69,6 +69,20 @@ class ContractDriftSpec:
 
 
 @dataclass
+class ContractOrphansSpec:
+    """The `gates.contract_orphans:` marker (t_721843ff).
+
+    Deliberately EMPTY: the gate takes no options. Its source (the graph
+    projection) and its scope (the actionable unmatched rows the diff
+    touches) are the toolkit's answer, not per-repo configuration — an
+    option here would be a knob nobody can defend a second value for. The
+    block's PRESENCE is the declaration: building a graph is not free, so
+    a repo that does not name the block gets no gate, no graph build, and
+    no FAIL.
+    """
+
+
+@dataclass
 class E2ESpec:
     cmd: str = ""
     workdir: str = "."
@@ -284,7 +298,15 @@ def load_validate(path: Path) -> Manifest:
 
 
 KNOWN_STACKS = ("python", "node", "dotnet", "go", "rust", "java-kotlin")
-GATE_KEYS = ("lint", "typecheck", "unit", "build", "contract_drift", "e2e")
+GATE_KEYS = (
+    "lint",
+    "typecheck",
+    "unit",
+    "build",
+    "contract_drift",
+    "contract_orphans",
+    "e2e",
+)
 CANONICAL_GENERIC = (
     "g0-laziness",
     "secrets",
@@ -327,6 +349,7 @@ LADDER_ORDER = (
     ("unit", "declared"),
     ("build", "declared"),
     ("contract-drift", "declared"),
+    ("contract-orphans", "declared"),
     ("e2e", "declared"),
 )
 
@@ -380,7 +403,11 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {
             "name": name,
             "kind": "declared",
-            "cmd": spec.gen_cmd if key == "contract_drift" else spec.cmd,
+            # contract_orphans is toolkit-implemented with no command and no
+            # per-gate fields (t_721843ff): the engine reads the projection.
+            "cmd": getattr(spec, "gen_cmd", None)
+            if key == "contract_drift"
+            else getattr(spec, "cmd", None),
             "workdir": getattr(spec, "workdir", "."),
             "env": dict(getattr(spec, "env", {}) or {}),
             "timeout_minutes": getattr(spec, "timeout_minutes", 15),
@@ -390,6 +417,12 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
             entry["spec"] = spec.spec
             entry["check_cmd"] = spec.check_cmd
             entry["fail_hint"] = spec.fail_hint
+        if key == "contract_orphans":
+            # Toolkit-implemented like doc-claims: the engine reads the
+            # graph projection itself, so there is no user command and the
+            # CI job runs the vendored runner.
+            entry["cmd"] = None
+            entry["spec"] = spec
         if key == "e2e":
             entry["services"] = spec.services
             entry["compose_file"] = spec.compose_file
@@ -459,6 +492,19 @@ def _validate_gate(
         if fail_hint is not None and not isinstance(fail_hint, str):
             _err(errors, "gates.contract_drift.fail_hint: must be a string")
         return ContractDriftSpec(spec, gen_cmd, check_cmd, fail_hint)
+
+    if key == "contract_orphans":
+        # The block takes no fields (t_721843ff D-G1.1): its presence is the
+        # declaration. Naming any field is a config error, because a field
+        # the gate would silently ignore reads as configured when it is not.
+        if val:
+            _err(
+                errors,
+                f"gates.contract_orphans: takes no fields (got "
+                f"{', '.join(sorted(val))}) — the block's presence is the "
+                "whole declaration",
+            )
+        return ContractOrphansSpec()
 
     if key == "e2e":
         cmd = _require_str(errors, "gates.e2e.cmd", val.get("cmd"))

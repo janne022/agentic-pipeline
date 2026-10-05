@@ -8,7 +8,8 @@ from hermes_pipeline.manifest import ManifestError, load_validate
 
 C1_GENERIC = ["g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
               "decision-citation"]
-C1_DECLARED = ["lint", "typecheck", "unit", "build", "contract-drift", "e2e"]
+C1_DECLARED = ["lint", "typecheck", "unit", "build", "contract-drift",
+               "contract-orphans", "e2e"]
 
 
 def manifest_with_all_gates(tmp_path):
@@ -20,6 +21,7 @@ def manifest_with_all_gates(tmp_path):
         '  unit: { cmd: "pytest -q" }\n'
         '  build: { cmd: "pnpm build" }\n'
         '  contract_drift: { spec: "o.yaml", gen_cmd: "gen", check_cmd: "git diff --exit-code src/gen" }\n'
+        '  contract_orphans: {}\n'
         '  e2e: { cmd: "pnpm test:e2e" }\n'
     )
     p = tmp_path / ".hermes" / "pipeline.yaml"

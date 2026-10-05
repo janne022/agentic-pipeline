@@ -118,7 +118,8 @@ The canonical C1 names are exact strings. The generic set is:
 
 The declared set is:
 
-`lint`, `typecheck`, `unit`, `build`, `contract-drift`, `e2e`.
+`lint`, `typecheck`, `unit`, `build`, `contract-drift`, `contract-orphans`,
+`e2e`.
 
 Only a declared gate that the repository actually configures is required for that
 repository; a check omitted from the manifest is not silently treated as passing.
@@ -130,7 +131,7 @@ outdated green or infer a missing check from a branch-level aggregate.
 
 The canonical ladder is `g0-laziness -> secrets -> db-guard -> pr-checklist ->
 supply-chain -> decision-citation -> lint -> typecheck -> unit -> build ->
-contract-drift -> e2e`; the
+contract-drift -> contract-orphans -> e2e`; the
 order is evidence and review context, not permission to skip a configured gate.
 
 ## Red-CI Recovery (R1–R3)

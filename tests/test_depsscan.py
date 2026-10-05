@@ -737,6 +737,7 @@ class TestCheckUntouched:
             ("unit", "declared"),
             ("build", "declared"),
             ("contract-drift", "declared"),
+            ("contract-orphans", "declared"),
             ("e2e", "declared"),
         )
         assert CANONICAL_GENERIC == (
@@ -744,7 +745,8 @@ class TestCheckUntouched:
             "decision-citation",
         )
         assert GATE_KEYS == (
-            "lint", "typecheck", "unit", "build", "contract_drift", "e2e",
+            "lint", "typecheck", "unit", "build", "contract_drift",
+            "contract_orphans", "e2e",
         )
         assert GENERIC_ORDER == (
             "g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",

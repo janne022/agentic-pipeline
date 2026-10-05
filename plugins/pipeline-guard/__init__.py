@@ -46,6 +46,7 @@ _CANONICAL_DECLARED_CHECKS = (
     "unit",
     "build",
     "contract-drift",
+    "contract-orphans",
     "e2e",
 )
 
