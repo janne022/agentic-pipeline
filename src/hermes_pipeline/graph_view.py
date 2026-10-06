@@ -1378,13 +1378,20 @@ def _contracts(
 
     ``CALLS`` edges name their callee by bare symbol name, not by node id, so a
     publisher is found by resolving that name against the symbols of the calling
-    file's own service. When the name does not resolve, that is the
-    ``consumed-without-publisher`` finding - the call exists in source, the
-    target is not in the graph, and saying so is more useful than dropping it.
+    file's own service. A module-qualified callee - ``storage.load_state`` -
+    names the member through an alias the calling file binds, so the alias head
+    is resolved through the file's own import table and the suffix matched
+    against the imported module's files. An alias the imports of
+    ``_file_evidence`` do not explain (an importlib-loaded plugin attribute) is
+    left to the unique-definition fallback below. When the name does not
+    resolve, that is the ``consumed-without-publisher`` finding - the call
+    exists in source, the target is not in the graph, and saying so is more
+    useful than dropping it.
     """
     by_id = {n["id"]: n for n in nodes}
     by_name = _name_index(nodes)
     file_owner = {n["file"]: n["id"] for n in nodes if n["type"] == "file" and n.get("file")}
+    evidence = _source_evidence(repo, nodes)
 
     publishers: dict[str, list[str]] = {}
     consumers: dict[str, list[str]] = {}
@@ -1404,6 +1411,16 @@ def _contracts(
             # edge's own src for both sides would make every contract look
             # matched and hide exactly the findings this view exists to show.
             targets = [i for i in by_name.get(edge["dst"], []) if i != edge["src"]]
+            # A dotted callee that is an identifier chain (``storage.load_state``)
+            # is a qualified call, not a call expression holding code: the
+            # identifier test is run on the dotted shape re-spelled, because
+            # ``_is_identifier`` is defined for bare names.
+            if not targets and "." in edge["dst"] and _is_identifier(
+                edge["dst"].replace(".", "_")
+            ):
+                targets = _qualified_targets(
+                    edge, evidence, by_name, by_id, file_owner
+                )
             if not targets:
                 key = f"name:{edge['dst']}"
                 verdict["unresolved_target"] = True
@@ -1469,10 +1486,13 @@ def _contracts(
             row, imported, interface_members, fixtures
         )
         # Consumer evidence beyond a CALLS edge: a signature that binds the
-        # name, a property that is read, an import that brings it in. A name
-        # consumed by one of those is not an unconsumed symbol, and the row says
-        # which class of evidence settled it.
-        kind = _apply_source_evidence(row, evidence, by_id, file_owner)
+        # name, a property that is read, an import that brings it in, a
+        # fixture pytest delivers. A name consumed by one of those is not an
+        # unconsumed symbol, and the row says which class of evidence
+        # settled it.
+        kind = _apply_source_evidence(
+            row, evidence, by_id, file_owner, repo, fixtures
+        )
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
         # all: a method reached through a receiver has candidate consumers, and
@@ -1497,6 +1517,69 @@ def _contracts(
         "matched": sum(1 for row in rows if row["matched"]),
         "by_classification": _count_by(rows, "classification"),
     }
+
+
+def _qualified_targets(
+    edge: dict[str, Any],
+    evidence: dict[str, FileEvidence],
+    by_name: dict[str, list[str]],
+    by_id: dict[str, dict[str, Any]],
+    file_owner: dict[str, str],
+) -> list[str]:
+    """Resolve a dotted CALLS dst - ``storage.load_state`` - to its definition.
+
+    The bare-name index keys by symbol name, so a module-qualified callee never
+    matched and the edge was filed under ``name:`` while the member's row was
+    published ``no-consumer-found`` with the caller sitting in the edge store.
+    Two resolution steps, in strictness order:
+
+    1. The alias head (``storage``) through the calling file's own import
+       table: the imports ``_file_evidence`` recorded say which module each
+       alias names, and the member is the definition whose file is that module
+       and whose bare name is the dotted tail - the same ``_module_resolves``
+       suffix match the import-evidence guard already runs. Scoped to the
+       calling file, so an alias reused for a different module elsewhere cannot
+       clear this call.
+    2. ponytail: when no import explains the alias head, an importlib-loaded
+       plugin object binds no import at all (``plugin =
+       _load_plugin()``), so the tail is matched against the repository's
+       definitions and only resolves when exactly one file defines the bare
+       name - ambiguous tails stay unresolved rather than guessed. Falls back
+       to covering the whole dst only when the head names a class-receiver
+       read; a bare unique tail with several receivers is not evidence.
+       Tighten to receiver-typing when a false positive shows up.
+
+    A member reached through a receiver (``self.load_state``, ``store.open``)
+    is deliberately *not* resolved here: the receiver is a value whose type
+    the call site does not state, and ``_attribute_consumers`` already files
+    the receiver-segment consumer it can prove.
+    """
+    dst = edge["dst"]
+    head, _, tail = dst.partition(".")
+    member = tail.rsplit(".", 1)[-1]
+    src_file = next(
+        (f for f, i in file_owner.items() if i == edge["src"]),
+        "",
+    )
+    if src_file:
+        for alias, module_of in evidence.get(src_file, FileEvidence()).imports:
+            if alias != head:
+                continue
+            hits = [
+                node_id
+                for node_id in by_name.get(member, [])
+                if node_id != edge["src"]
+                and _module_resolves(module_of, by_id[node_id].get("file") or "")
+            ]
+            if hits:
+                return hits
+    # No import names the head. Resolve only on a repository-wide unique
+    # tail: one definition of that bare name is the callee a qualified call
+    # names; several are not evidence about any of them.
+    defs = [i for i in by_name.get(member, []) if i != edge["src"]]
+    if len(defs) == 1:
+        return defs
+    return []
 
 
 def _attribute_consumers(
@@ -1684,6 +1767,13 @@ _PARAM_RE = re.compile(
 
 _CLASS_BASES_RE = re.compile(
     r"^[ \t]*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?", re.MULTILINE
+)
+
+#: A ``test_*`` def whose signature closes on its own line: the shape whose
+#: parameter list the fixture scan reads. Matched against one already-blanked
+#: line, so ``[^)]`` cannot run past the signature.
+_TEST_TAKING_PARAM = re.compile(
+    r"^[ \t]*def\s+test_[A-Za-z_]\w*\s*\([^)\n]*\)\s*(?:->[^:\n]+)?:"
 )
 
 def _interface_invoked_members(
@@ -1983,6 +2073,8 @@ def _apply_source_evidence(
     evidence: dict[str, FileEvidence],
     by_id: dict[str, dict[str, Any]],
     file_owner: dict[str, str],
+    repo: Path | None = None,
+    fixtures: dict[str, frozenset[str]] | None = None,
 ) -> str | None:
     """Record consumer evidence the CALLS edges cannot express, and name it.
 
@@ -1997,6 +2089,13 @@ def _apply_source_evidence(
     ``counts`` just as surely as a parameter in the defining file would. Both
     carry the owner that makes the match evidence about *this* definition: the
     receiver an attribute is read from, or the module an import names.
+
+    ``fixtures`` extends the parameter class to the setup-only shape: a fixture
+    defined in a file and taken as a test parameter there is a binding the
+    caller (pytest) supplies even when the consuming body never names it, so
+    ``name in fixtures[file]`` counts as parameter evidence in that file. A
+    fixture defined but never taken is untouched - it stays the finding the
+    pass exists to keep.
 
     Returns the strongest evidence class found, or ``None`` when nothing did.
     """
@@ -2065,6 +2164,25 @@ def _apply_source_evidence(
             and name in evidence[path].parameters
         ):
             _add_consumer(row, file_owner, path)
+            return VERIFICATION["parameter"]
+
+    # A pytest fixture consumed as a test parameter the consuming body never
+    # names: pytest supplies the value, so the parameter record the pass keys
+    # on does not exist. The discriminator is a *test* signature in the
+    # fixture's own file - pytest resolves a fixture per module, so the
+    # module that defines it is where its consumers take it - whose
+    # parameter list literally names the fixture after the fixture def
+    # itself, prose-free so a docstring example cannot pose as a consumer.
+    # The gate on ``evidence`` keeps the fixture evidence inside the pass:
+    # a view whose source-evidence pass is neutered (the rate gate's
+    # candidate run) must offer these rows as candidates again, not clear
+    # them through the fixture table alone.
+    own_fixture_file = (fixtures or {}).get(own, frozenset())
+    if evidence and own_fixture_file and name in own_fixture_file:
+        consumed = _fixture_parameter_files(repo, own, name)
+        for path in consumed:
+            _add_consumer(row, file_owner, path)
+        if consumed:
             return VERIFICATION["parameter"]
 
     # A name held as a value is a use of whatever binding its own scope holds,
@@ -2281,6 +2399,56 @@ def _module_resolves(module: str, own: str) -> bool:
     stem = own.rsplit(".", 1)[0]
     dotted = module.replace(".", "/")
     return stem.endswith(f"/{dotted}") or stem == dotted
+
+
+def _fixture_parameter_files(
+    repo: Path, own: str, name: str
+) -> list[str]:
+    """Files whose TEST signatures take the fixture ``name`` as a parameter.
+
+    pytest resolves a fixture for the module that defines it, so the search is
+    the fixture's own file plus the conftest chain below the project root's
+    tests directory. The signature is read prose-free off the def header: a
+    ``test_*`` function whose parameter list literally carries ``name`` after
+    the fixture's own def line - the def itself is not a consumer. The line
+    ordering is what keeps the fixture's def from counting as its own use.
+    """
+    candidates = [own]
+    if own.endswith("conftest.py"):
+        parent = PurePosixPath(own).parent
+        candidates = [
+            f
+            for f in _indexed_py_files(repo)
+            if str(PurePosixPath(f).parent).startswith(str(parent))
+        ]
+    out: list[str] = []
+    fixture_defs: dict[str, int] = {}
+    for path in candidates:
+        try:
+            text = _prose_free(
+                (repo / path).read_text(encoding="utf-8", errors="replace"),
+                path,
+            )
+        except OSError:
+            continue
+        lines = text.splitlines()
+        out.extend(
+            path
+            for i, line in enumerate(lines)
+            if _TEST_TAKING_PARAM.match(line)
+            and f"{name}," in line
+            and i + 1 > fixture_defs.get(path, 0)
+        )
+    return out
+
+
+def _indexed_py_files(repo: Path) -> list[str]:
+    """Every Python file the repository holds, repository-relative."""
+    return [
+        str(p.relative_to(repo))
+        for p in sorted(repo.rglob("*.py"))
+        if ".hermes" not in p.parts and not p.name.startswith(".")
+    ]
 
 
 def _add_consumer(
