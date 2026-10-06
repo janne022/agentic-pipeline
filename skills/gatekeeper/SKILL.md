@@ -259,7 +259,7 @@ number; reviewed head SHA; base branch; every applicable C1 check with conclusio
 commands run and their exit codes; each acceptance criterion mapped to evidence;
 G-E2 values compared; G-E3 approval state; R-O4 disclosure; UI findings with
 journey/rule and DOM confirmation or an explicit unverified label; the selected
-R1/R2/R3 path; reviewer identity; the explicit ready-to-merge statement CI green
+R1/R2/R3 path; reviewer identity; the explicit ready-to-merge statement, CI green
 at head; the fallback used when no review is routed (taken from the card body,
 not the absence of a reviewer); and, after merge, the landed default-branch SHA
 and changed-path proof. The review is complete only when these facts can be

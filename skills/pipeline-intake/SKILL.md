@@ -109,10 +109,6 @@ block — the single source of truth; do not restate defaults in prose. If absen
 detect the toolchain from the repository and report missing conventions rather
 than inventing them.
 
-Micro-example: an HTML extractor (PyPI) and a data grid (npm) — research two
-candidates each, record both with `popularity.state`, ask once with both costs,
-write the answer into the card body.
-
 ### 1c. Pend a DECISION card to the deliberation lane
 
 DECISION/judgement cards route to `planner` and are run by the planner **as a room
@@ -221,6 +217,9 @@ Use this shape for each child:
 - [ ] <required docs/config/test artifact and its check>
 - [ ] planner merges after verdict (code cards; verdict alone is not done)
 
+## Verification
+<exact commands or probes the worker will run; CI remains authority>
+
 ## Merge criteria
 ready-to-merge = PR open && CI green at head && verdict posted && planner confirms clean mergeable
 ```
@@ -235,6 +234,8 @@ Every acceptance item must be independently verifiable by a test, static check,
 configuration inspection, or an explicitly described manual observation. “looks good,”
 “works,” and “is robust” are not definitions of done — a bullet names the behavior,
 boundary, and evidence, and does not bundle outcomes into one vague sentence.
+Put the acceptance text in the card BODY, not only in a comment or in pinned-skill
+context.
 
 For every code card, set `completion_contract` to the repository's `ci.contract`
 (`OWNER/REPO`). For non-repository work use `local-only`. A missing or mismatched
