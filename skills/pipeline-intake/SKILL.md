@@ -68,8 +68,7 @@ touch — never another project's topology or a sibling worker's context.
 For every task that would add a package not already in the repository, settle the
 route first — the planner asks, Janne decides, then the cards say so. Do not pick
 a package and proceed: a recommendation is not permission (see the
-`dependency-adoption` skill); this step extends that rule earlier in time, since
-choosing late is what produces the rework.
+`dependency-adoption` skill).
 
 Trigger: any task in the plan would add a dependency that is not already declared
 in the repository's manifests (`pyproject.toml`/`uv.lock` for Python,
@@ -77,11 +76,9 @@ in the repository's manifests (`pyproject.toml`/`uv.lock` for Python,
 backend and frontend follow the same gate). Ask once per feature, not once per
 package: a feature that needs three new packages is one decision with three rows.
 
-Do the research before asking, with evidence for every candidate, not only the
-favourite. Pull at least two candidates per ecosystem and record their popularity
-evidence: Python weekly downloads from the PyPI JSON API
-(`pypistats.org`/`pypi.org/pypi/<name>/json`), npm weekly downloads from
-`api.npmjs.org/downloads/point/last-week/<name>`. Then record the proposal in
+Do the research before asking: pull at least two candidates per ecosystem and
+record their popularity evidence — npm weekly downloads from
+`api.npmjs.org/downloads/point/last-week/<name>` — then record the proposal in
 `.hermes/deps/<slug>.json`. A proposal without a record whose `popularity.state`
 is filled in is incomplete, and this step is over only when the record exists.
 
@@ -98,7 +95,7 @@ appears in a card, say which configuration produced it.
 Then ask Janne exactly once for the whole feature, presenting both routes as
 legitimate, neither framed as the default winner:
 
-- `package` — costs: supply-chain surface, a dependency bump, the cooldown
+- `package` — costs: a supply-chain surface, a version bump, a cooldown
   constraint, and a maintainer to rely on;
 - `self_implemented` — costs: the code and its tests are yours forever.
 
@@ -115,7 +112,7 @@ DECISION/judgement cards route to `planner` and are run by the planner **as a ro
 in-run**, not dispatched to a worker: seed spike → N vantage-point consults → one
 adversarial pass → synthesis posted as a comment on the card. This is a documented
 convention, not a card kind — the convention is the mechanism: no `deliberation`
-kind exists and none is added anywhere; no card kind is added by documenting this.
+kind exists and none is added anywhere; no card kind is added by drafting docs.
 One owner skill and one worked example name the convention:
 
 - Skill: `deliberative-recommendation` (the planner profile's software-development
@@ -238,8 +235,12 @@ Put the acceptance text in the card BODY, not only in a comment or in pinned-ski
 context.
 
 For every code card, set `completion_contract` to the repository's `ci.contract`
-(`OWNER/REPO`). For non-repository work use `local-only`. A missing or mismatched
-contract is a routing defect, not something for a worker to repair.
+(`OWNER/REPO`). For non-repository work use `local-only`. The inverse rule: any
+card that does not produce a PR — sweeps, decision/judgement cards, PR-ledger
+bookkeeping — gets `local-only` at intake, not `OWNER/REPO`, because the
+`OWNER/REPO` contract demands `metadata.published_pr` that such a card can never
+satisfy. A missing or mismatched contract is a routing defect, not something for
+a worker to repair.
 
 ### 4. Author UI journeys when UI is touched
 
@@ -272,9 +273,9 @@ deterministic result.
 
 ### 5. Route with the binding template
 
-Skills are first-attempt injection, not authority — a skill must exist before it is
-pinned. Use the following block copied verbatim; replace only the bracketed values
-and the decision text that belongs in the child body:
+Skills are first-attempt injection, not authority. Use the following block copied
+verbatim; replace only the bracketed values and the decision text that belongs in
+the child body:
 
 Routing templates (planner copies verbatim; `<...>` substituted per task):
 
@@ -294,10 +295,10 @@ skills, and dependencies as real `parents` links, not prose.
 - A broad “build the feature” card hides scope and makes every failure subjective.
 - Copying a plan comment into a parent does not give a child sibling context; repeat
   the decisions in the child body.
-- Pinned skills are first-attempt insurance: pinning evaporates on reclaim. The
-  pinning caveat is load-bearing: acceptance criteria and the execution contract
-  must remain in the card body so a retry can execute without the first-turn skill
-  list; tiers 2/3 (`completion_contract`, pipeline guard) must stand alone.
+- Pinned skills are first-attempt insurance: pinning evaporates on reclaim.
+  Acceptance criteria and the execution contract must remain in the card body so a
+  retry can execute without the first-turn skill list; tiers 2/3
+  (`completion_contract`, pipeline guard) must stand alone.
 - A missing `.hermes/pipeline.yaml` means honest defaults and G0-only coverage, not
   invented commands. `contract_drift` is only valid when a committed spec and a real
   generator exist.
