@@ -166,7 +166,9 @@ Before approval, inspect the task metadata, manifest, and diff for these items:
 - **G-E2 — contract equality:** for every code task, its `completion_contract` equals
   the repository's `ci.contract` from `.hermes/pipeline.yaml`. Reject a missing,
   misspelled, or different contract; `local-only` is valid only for genuinely
-  non-repository work. Record the exact values compared.
+  non-repository work, and any card that does not produce a PR — sweeps,
+  decision/judgement cards, PR-ledger bookkeeping — must carry `local-only`, not
+  `OWNER/REPO`. Record the exact values compared.
 - **G-E3 — workflow/gates approval:** any diff touching `.github/workflows/**` or the
   manifest `gates:` section requires out-of-band janne confirmation recorded as
   `workflows_change_approved: true` before merge. Without that durable approval,
