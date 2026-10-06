@@ -1002,7 +1002,7 @@ def test_documented_revert_guard_fails_on_a_missing_anchor() -> None:
         "prints 'guard passed' and exits 0 for a file that is not there"
     )
 
-    def guard(anchor: Path, current: Path) -> subprocess.CompletedProcess[str]:
+    def revert_guard(anchor: Path, current: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 "bash",
@@ -1023,19 +1023,19 @@ def test_documented_revert_guard_fails_on_a_missing_anchor() -> None:
         d = Path(td)
         current = d / "config.yaml"
         current.write_text("skills:\n  disabled:\n    - live\n", encoding="utf-8")
-        gone = guard(d / "config.yaml.good.19990101-000000", current)
+        gone = revert_guard(d / "config.yaml.good.19990101-000000", current)
         assert gone.returncode != 0, (
             "a guard over a MISSING anchor must fail; it printed "
             f"{gone.stdout.strip()!r} and exited 0"
         )
         assert "MISSING" in gone.stdout, gone.stdout
-        identical = guard(current, current)
+        identical = revert_guard(current, current)
         assert "STOP" in identical.stdout, (
             "copying the current config back is a no-op and must be caught"
         )
         pre_edit = d / "pre-edit.yaml"
         pre_edit.write_text("skills:\n  disabled:\n    - old\n", encoding="utf-8")
-        real = guard(pre_edit, current)
+        real = revert_guard(pre_edit, current)
         assert real.returncode == 0 and "passed" in real.stdout, real.stdout
 
 
