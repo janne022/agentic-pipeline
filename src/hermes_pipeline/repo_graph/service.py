@@ -103,15 +103,26 @@ def build_graph(
 def query_graph(
     store_path: Path | str,
     kind: Literal[
-        "definition", "references", "imports", "neighbors", "cochange", "orphans"
+        "definition",
+        "references",
+        "imports",
+        "neighbors",
+        "cochange",
+        "orphans",
+        "documentation",
+        "decision",
     ],
     value: str = "",
-) -> list[dict[str, Any]]:
+) -> Any:
     """Query the most recent snapshot in a graph store.
 
     ``cochange`` returns measured pair weights (optionally for one path) and
     ``orphans`` the adjudication queue; both need a snapshot built by a store
     that recorded git history, and both fail loudly without it.
+
+    A missing snapshot raises FileNotFoundError, which the CLI reports. A
+    query never builds: a query-only task has no snapshot, and the fact that
+    it does not is the answer (see the repo-graph skill's snapshot discipline).
     """
 
     store = storage.GraphStore.open(Path(store_path), mode="read")

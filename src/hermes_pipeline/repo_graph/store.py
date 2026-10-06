@@ -9,6 +9,13 @@ import sqlite3
 from typing import Any
 
 from .cochange import History
+from .docs import (
+    CAVEAT,
+    decision_result,
+    documentation_result,
+    doc_chain,
+    markdown_node_id,
+)
 from .extract import ExtractedGraph
 from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
@@ -16,6 +23,9 @@ from .orphans import adjudication_queue
 DUCK = "duckdb"
 SQLITE = "sqlite"
 ACTIVE_MARKER = "active.json"
+
+# The three edge types the markdown pass owns as one set (card t_52d5b97c D2.1).
+DOC_EDGE_TYPES = ("DOCUMENTED_BY", "RATIONALE_FOR", "SUPERSEDES")
 
 
 def _state_path(path: Path) -> Path:
@@ -79,11 +89,43 @@ class GraphStore:
         if not extracted.files:
             # A deletion-only refresh still changes the partition. Only a truly
             # empty change set advances metadata without touching graph rows.
+            self._replace_doc_edges(extracted.doc_edges)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
         self._upsert_file_rows(extracted)
+        # After the file rows: `_delete_file` clears every edge touching a
+        # file's own node ids, and a doc edge points at a markdown file node.
+        self._replace_doc_edges(extracted.doc_edges)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
+
+    def _replace_doc_edges(self, doc_edges) -> None:
+        """Install the markdown edge set as a unit.
+
+        The set is derived over the whole snapshot, so replacing it wholesale
+        is both cheaper and safer than per-file ownership: an incremental build
+        that changed one markdown file cannot leave the previous run's doc
+        edges for untouched files behind.
+        """
+        placeholders = ", ".join("?" for _ in DOC_EDGE_TYPES)
+        self.connection.execute(
+            f"DELETE FROM edges WHERE type IN ({placeholders})", list(DOC_EDGE_TYPES)
+        )
+        for edge in doc_edges:
+            self.connection.execute(
+                "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    edge.src,
+                    edge.dst,
+                    edge.type,
+                    edge.resolved,
+                    edge.confidence,
+                    edge.pass_name,
+                    edge.span_start,
+                    edge.span_end,
+                    _json(edge.props),
+                ],
+            )
 
     def _write_snapshot(
         self,
@@ -319,7 +361,7 @@ class GraphStore:
             return {"id": None, "git_sha": None, "mode": None}
         return {"id": row[0], "git_sha": row[1], "mode": row[2]}
 
-    def query(self, kind: str, value: str) -> list[dict[str, Any]]:
+    def query(self, kind: str, value: str) -> Any:
         if kind == "definition":
             return self._query_nodes(
                 "SELECT * FROM nodes WHERE name = ? AND type IN ('function', 'class') ORDER BY id",
@@ -351,6 +393,10 @@ class GraphStore:
             return self._cochange(value)
         if kind == "orphans":
             return self._orphans()
+        if kind == "documentation":
+            return self._documentation(value)
+        if kind == "decision":
+            return self._decision(value)
         raise ValueError(f"unsupported graph query kind: {kind}")
 
     def record_history(self, history: History) -> None:
@@ -417,6 +463,7 @@ class GraphStore:
             last_changed={path: (sha, date) for path, sha, date in changes},
             pairs=((src, dst) for src, dst, _ in pairs),
         )
+
     def all_facts(self) -> dict[str, list[dict[str, Any]]]:
         """One decoded read of both tables, for whole-graph consumers."""
         return {
@@ -425,6 +472,69 @@ class GraphStore:
                 "SELECT * FROM edges ORDER BY src, dst, type, pass_name", []
             ),
         }
+
+    def _markdown_nodes(self) -> list[dict[str, Any]]:
+        """Every indexed markdown file node, one row per file path.
+
+        A file carries two node rows by design (`file:<service>/<path>` and
+        `<lang>:<service>/<path>`), so the same file arrives twice. Keying on
+        the path reports it once, keeping the `markdown:` id that the
+        DOCUMENTED_BY / RATIONALE_FOR / SUPERSEDES edges use.
+        """
+        by_path: dict[str, dict[str, Any]] = {}
+        for row in self._query_nodes(
+            "SELECT * FROM nodes WHERE lang = 'markdown' AND file IS NOT NULL ORDER BY id",
+            [],
+        ):
+            if not row["file"]:
+                continue
+            existing = by_path.get(row["file"])
+            if existing is None or row["id"].startswith("markdown:"):
+                by_path[row["file"]] = row
+        return list(by_path.values())
+
+    def _record_payload(self, row: dict[str, Any]) -> dict[str, Any]:
+        """A decision record as the queries report it: path, body, status."""
+        return {
+            "node": row["id"],
+            "path": row["file"],
+            "key": row["props"].get("key"),
+            "status": row["props"].get("status"),
+            "scope": row["props"].get("scope"),
+            "supersedes": row["props"].get("supersedes"),
+            "decided_by": row["props"].get("decided_by"),
+            "decided_at": row["props"].get("decided_at"),
+            "decision": row["props"].get("decision", ""),
+        }
+
+    def _decision_records(self) -> list[dict[str, Any]]:
+        return [
+            self._record_payload(row)
+            for row in self._markdown_nodes()
+            if row["props"].get("key")
+        ]
+
+    def _documentation(self, value: str) -> dict[str, Any]:
+        """The doc chain and governing decisions for one node.
+
+        The chain is rebuilt from the snapshot's own markdown list rather than
+        from the stored DOCUMENTED_BY edges, so a query answers the question
+        even for a snapshot built before those edges existed.
+        """
+        markdown = self._markdown_nodes()
+        indexed = {row["file"] for row in markdown}
+        relative = _relative_for(self.connection, value)
+        documents = doc_chain(relative, indexed.__contains__) if relative else []
+        return documentation_result(
+            value,
+            relative or "",
+            documents,
+            {row["file"]: row["props"] for row in markdown},
+            self._decision_records(),
+        )
+
+    def _decision(self, value: str) -> dict[str, Any]:
+        return decision_result(value, self._decision_records())
 
     def _query_nodes(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
         rows = self.connection.execute(sql, params).fetchall()
@@ -547,6 +657,43 @@ def _facts_dict(facts: FileFacts) -> dict[str, Any]:
         "props": facts.props,
         "digest": facts.digest,
     }
+
+
+def _relative_for(connection: Any, value: str) -> str | None:
+    """The repo-relative path a node id names, or None.
+
+    Accepts a stored node id (`file:`/`markdown:`/`<lang>:` with or without a
+    `#symbol` suffix) and a bare repo-relative path, so an agent can ask about
+    a symbol it just saw in a query result without a second lookup.
+    """
+    if not value:
+        return None
+    if "#" in value:
+        value = value.split("#", 1)[0]
+    for prefix in ("file:", "markdown:"):
+        if value.startswith(prefix):
+            value = value[len(prefix) :]
+            break
+    else:
+        for lang in ("python", "typescript", "tsx", "javascript"):
+            head = f"{lang}:"
+            if value.startswith(head):
+                value = value[len(head) :]
+                break
+    if "/" in value:
+        # `<service>/<path>` -> drop the service segment.
+        parts = value.split("/", 1)
+        if len(parts) == 2:
+            value = parts[1]
+    row = connection.execute(
+        "SELECT path FROM files WHERE path = ?", [value]
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    known = connection.execute(
+        "SELECT file FROM nodes WHERE file = ? LIMIT 1", [value]
+    ).fetchone()
+    return known[0] if known is not None else None
 
 
 def _stable_symbol_name(value: str) -> str | None:
