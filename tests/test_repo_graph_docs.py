@@ -343,6 +343,18 @@ class TestDocQueries:
             "The feature stays one module wide."
         )
 
+    def test_documentation_accepts_a_bare_repo_relative_path(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+
+        report = build_graph(repo, incremental=False)
+
+        result = query_graph(
+            report.store_path, "documentation", "src/feature/deep/inner/mod.py"
+        )
+        assert result["file"] == "src/feature/deep/inner/mod.py"
+        docs = {doc["path"] for doc in result["documents"]}
+        assert "src/feature/index.md" in docs
+
     def test_decision_accepts_a_path_prefix_and_a_bare_key(self, tmp_path: Path) -> None:
         repo = _fixture_repo(tmp_path)
 
