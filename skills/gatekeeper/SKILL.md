@@ -82,8 +82,12 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 8. If a criterion fails, call `kanban_request_changes` with concrete required
    changes. Do not approve, complete, force-complete, or merge while a required
    criterion or gate is unresolved.
-9. On approval, the merge decision is mechanical, not yours to re-derive by hand:
-   run `hpipe merge-decision --repo <o/r> --pr <n>` (repo `janne022/hermes-pipeline`
+9. On approval, state in the review comment that the PR is **ready-to-merge**
+   under the card's `## Merge criteria` (PR open, CI green at the exact head, a
+   verdict posted, and the diff cleanly mergeable). The merge itself belongs to
+   the **planner**, not you. If the card's body routes a merge decision, the
+   planner runs it mechanically with
+   `hpipe merge-decision --repo <o/r> --pr <n>` (repo `janne022/hermes-pipeline`
    or the target repo). It prints `mergeable`, `not yet`, or `blocked` with live,
    per-condition evidence at the exact head SHA — the same five conditions this
    skill's review loop checks (required contexts at the head, a non-author review
@@ -202,13 +206,22 @@ equally to findings raised by the implementer, a delegated reviewer, or a human.
    repair; vague "please fix" feedback is not actionable. Do not merge in parallel
    with a pending change request.
 3. If the work is not authored by the current reviewer and the acceptance contract
-   is satisfied, obtain the delegated review. On approval, rebase the branch onto
-   the current base when required, wait for CI on the resulting exact head, and
-   re-run the review evidence needed after the update.
+   is satisfied, obtain the delegated review. On approval, the reviewer's verdict
+   is a handoff **to the planner** — the reviewer states the PR is ready-to-merge
+   and does not merge. The planner verifies the card's `## Merge criteria` (PR
+   open && CI green at head && verdict posted && clean mergeable — plus, for a
+   card whose body says the review is routed, the posted verdict; where the body
+   says no review is routed, the planner decides from that stated fact, never
+   from the absence of a reviewer on the board) and then rebases the branch onto
+   the current base when required, waits for CI on the resulting exact head, and
+   re-runs the review evidence needed after the update.
 4. Merge with rebase only (`gh pr merge <N> --rebase`); never use a merge commit
    and never use squash. Assert the resulting PR state and verify the paths/content
    on the default branch; a zero exit code alone is not proof that GitHub accepted
-   the merge. Do not merge red or merge an unevaluated head.
+   the merge. Do not merge red or merge an unevaluated head. The planner merges:
+   the reviewer stops at the ready-to-merge statement, and the merge step is a
+   card acceptance item (`planner merges after verdict`), so a PR that stays open
+   with a posted verdict leaves the owning card incomplete.
 5. After the merge is verified, call `kanban_complete` with a structured `summary`
    and `metadata` (PR number, reviewed head SHA, landed base SHA, checks, evidence,
    and any declared waivers). Include `workflows_change_approved` when applicable
@@ -247,7 +260,9 @@ number; reviewed head SHA; base branch; every applicable C1 check with conclusio
 commands run and their exit codes; each acceptance criterion mapped to evidence;
 G-E2 values compared; G-E3 approval state; R-O4 disclosure; UI findings with
 journey/rule and DOM confirmation or an explicit unverified label; the selected
-R1/R2/R3 path; reviewer identity; and, after merge, the landed default-branch SHA
+R1/R2/R3 path; reviewer identity; the explicit ready-to-merge statement CI green
+at head; the fallback used when no review is routed (taken from the card body,
+not the absence of a reviewer); and, after merge, the landed default-branch SHA
 and changed-path proof. The review is complete only when these facts can be
 reproduced by another reader from the PR and repository, not merely by the
 implementer's summary.
