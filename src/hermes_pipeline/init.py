@@ -438,6 +438,10 @@ def _js_gate_note(repo_root: Path) -> str | None:
     declared = conv.js_package_manager if conv is not None else None
     if declared in (None, "auto"):
         return None
+    if conv is None or not conv.is_declared("js_package_manager"):
+        # Undeclared key: the gate falls back to artifacts, so the note must
+        # not claim an assumption the gate is not making.
+        return None
     lock = _JS_LOCK_FOR[declared]
     if (repo_root / lock).exists():
         return None
