@@ -241,6 +241,19 @@ class TestJsGateNote:
         (tmp_path / "package.json").write_text('{"scripts": {"test": "x"}}')
         assert _js_gate_note(tmp_path) is None
 
+    def test_no_note_when_partial_block_omits_js_key(self, tmp_path):
+        """Round-1 blocking fix: a conventions block without the js key means
+        the gate falls back to artifacts, so the note must not claim pnpm."""
+        repo = tmp_path
+        (repo / ".hermes").mkdir()
+        (repo / ".hermes" / "pipeline.yaml").write_text(
+            "version: 1\nconventions:\n  multi_project_orchestrator: none\n"
+        )
+        (repo / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
+        (repo / "package-lock.json").write_text("{}")
+        assert _js_gate_note(repo) is None
+        assert "assumes" not in proposal_summary(repo)
+
 
 class TestJsGateNoteWiredToCliFlow:
     """qa-judge blocker 1: the note must appear in REAL `hpipe init` output.
