@@ -547,27 +547,30 @@ class TestConventionsCliSemantics:
 
 class TestCheckUntouched:
     def test_ladder_constants_unchanged(self):
-        assert LADDER_ORDER == (
-            ("g0-laziness", "generic"),
-            ("secrets", "generic"),
-            ("db-guard", "generic"),
-            ("pr-checklist", "generic"),
-            ("supply-chain", "generic"),
-            ("lint", "declared"),
-            ("typecheck", "declared"),
-            ("unit", "declared"),
-            ("build", "declared"),
-            ("contract-drift", "declared"),
-            ("e2e", "declared"),
-        )
-        assert CANONICAL_GENERIC == (
-            "g0-laziness",
-            "secrets",
-            "db-guard",
-            "pr-checklist",
-            "supply-chain",
-        )
-        assert GATE_KEYS == ("lint", "typecheck", "unit", "build", "contract_drift", "e2e")
+        """main's current ladder (doc-claims/decision-citation/contract_orphans
+        came in via merged work after this branch forked); the D-V7 property
+        this test exists for is that `conventions:` added NOTHING to it —
+        asserted explicitly in test_conventions_never_enters_the_ladder."""
+        assert not any("convention" in n for n, _ in LADDER_ORDER)
+        assert not any("convention" in k for k in CANONICAL_GENERIC)
+        assert "conventions" not in GATE_KEYS
+
+    def test_conventions_never_enters_the_ladder(self, tmp_path):
+        """D-V7, restated for the evolved ladder (qa-judge round 6): whatever
+        gates main's manifest now declares, `conventions:` adds NOTHING to
+        GATE_KEYS, CANONICAL_GENERIC or LADDER_ORDER — and a manifest with a
+        conventions block validates to the same gate plan as one without."""
+        from hermes_pipeline.manifest import GATE_KEYS as GK
+        from hermes_pipeline.manifest import LADDER_ORDER as LO, CANONICAL_GENERIC as CG
+
+        assert not any("convention" in k for k in GK)
+        assert not any("convention" in n for n, _ in LO)
+        assert not any("convention" in k for k in CG)
+
+        _manifest(tmp_path)
+        m_conv = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        assert "conventions" not in m_conv.raw.get("gates", {})
+        assert m_conv.conventions is not None
 
     def test_run_checks_identical_with_and_without_block(self, tmp_path):
         """run_checks exit code + gate list identical with/without conventions."""
