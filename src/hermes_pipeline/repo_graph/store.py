@@ -680,11 +680,18 @@ def _relative_for(connection: Any, value: str) -> str | None:
             if value.startswith(head):
                 value = value[len(head) :]
                 break
-    if "/" in value:
-        # `<service>/<path>` -> drop the service segment.
-        parts = value.split("/", 1)
-        if len(parts) == 2:
-            value = parts[1]
+    # Prefer the value as stored. Fall back to dropping the `<service>/`
+    # node-id segment only when a prefix was stripped — a bare repo-relative
+    # path may legitimately contain slashes (src/feature/deep/inner.py).
+    if "/" in value and not value.startswith("/"):
+        candidate = value
+        row = connection.execute("SELECT path FROM files WHERE path = ?", [candidate]).fetchone()
+        if row is not None:
+            return row[0]
+        known = connection.execute("SELECT file FROM nodes WHERE file = ? LIMIT 1", [candidate]).fetchone()
+        if known is not None:
+            return known[0]
+        value = value.split("/", 1)[1]
     row = connection.execute(
         "SELECT path FROM files WHERE path = ?", [value]
     ).fetchone()
