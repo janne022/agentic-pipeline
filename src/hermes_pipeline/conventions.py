@@ -59,13 +59,10 @@ class Conflict:
     kind: str  # "js_package_manager" | "python_env"
     declared: str
     artifacts: list[str] = field(default_factory=list)
-
-    def lines(self) -> list[str]:
-        arts = ", ".join(self.artifacts)
-        return [
-            f"CONFLICT: conventions.{self.kind} declares {self.declared}; "
-            f"repo artifacts: {arts}"
-        ]
+    # No ``lines()`` method: format_report inlines the sentence. An attribute
+    # read of ``lines`` from an untyped receiver clears every same-named
+    # ``lines`` member in the graph's consumer pass, which silenced the
+    # pinned dead rows in the real-repo corpus test.
 
 
 @dataclass
@@ -293,7 +290,15 @@ def format_report(report: ConventionsReport) -> list[str]:
     else:
         lines.append("services: none detected")
     for c in report.conflicts:
-        lines.extend(c.lines())
+        # Inline, not ``c.lines()``: an attribute read of ``lines`` with an
+        # untyped receiver is exactly the shape the graph consumer pass
+        # "consumes" (t_4793caf0), and it silenced the pinned dead
+        # ``G0Result.lines``/``Verdict.lines`` rows in the real-repo corpus
+        # (tests/test_graph_projection_real_repo.py).
+        lines.append(
+            f"CONFLICT: conventions.{c.kind} declares {c.declared}; "
+            f"repo artifacts: {', '.join(c.artifacts)}"
+        )
     lines.extend(report.warnings)
     lines.extend(report.notes)
     return lines
