@@ -44,7 +44,8 @@ route a child without its parent's settled decisions in its body.
 1. Read the card, request, issue, and repository instructions before designing cards.
 2. Write decisions, boundaries, and independently verifiable acceptance criteria in
    every child body.
-3. Create cards with the routing block below, preserving explicit `parents` links.
+3. Create cards with the routing block below and every code card's `## Merge
+   criteria` + `planner merges after verdict`, preserving explicit `parents` links.
 4. Read each created card back and verify its body, assignee, skills, contract, and
    dependencies. The procedure is complete only when every planned card exists and
    contains its own contract.
@@ -79,8 +80,8 @@ backend and frontend follow the same gate). Ask once per feature, not once per
 package: a feature that needs three new packages is one decision with three rows.
 
 Do the research before asking, with evidence for every candidate, not only the
-favourite. For each ecosystem pull at least two candidates and record their
-popularity evidence: Python weekly downloads from the PyPI JSON API
+favourite. Pull at least two candidates per ecosystem and record their popularity
+evidence: Python weekly downloads from the PyPI JSON API
 (`pypistats.org`/`pypi.org/pypi/<name>/json`), npm weekly downloads from
 `api.npmjs.org/downloads/point/last-week/<name>`. Then record the proposal in
 `.hermes/deps/<slug>.json`. A proposal without a record whose `popularity.state`
@@ -103,18 +104,16 @@ legitimate neither framed as the default winner:
   constraint, and a maintainer to rely on;
 - `self_implemented` — costs: the code and its tests are yours forever.
 
-Write the answer down: the chosen route, the reason, and Janne's answer go into
-the kanban card body and the eventual PR body — not only into chat. Work does
-not start before the answer lands; a decision that only existed in a session is
-not a decision, and a retry cannot re-ask. Toolchain defaults (e.g. pnpm, uv,
-aspire) live in the manifest's `conventions:` block — reference it as the single
-source of truth; do not restate defaults in prose here. If the block is absent,
-the honest fallback is: detect the toolchain from the repository and report
-missing conventions rather than inventing them.
+Write the answer down in the kanban card body and the eventual PR body — not
+only into chat (a decision that only existed in a session is not a decision, and
+a retry cannot re-ask). Toolchain defaults live in the manifest's `conventions:`
+block — the single source of truth; do not restate defaults in prose here. If it
+is absent, detect the toolchain from the repository and report missing
+conventions rather than inventing them.
 
-Micro-example: an HTML extractor (PyPI) and a data grid (npm) are the same
-question — research two candidates, record both with `popularity.state`, ask
-once with both costs, write the answer into the card body.
+Micro-example: an HTML extractor (PyPI) and a data grid (npm) — research two
+candidates each, record both with `popularity.state`, ask once with both costs,
+write the answer into the card body.
 
 ### 1c. Pend a DECISION card to the deliberation lane
 
@@ -136,13 +135,12 @@ example name the convention:
   adversarial pass (verdict SPLIT, delivered verbatim) → synthesis with dissent
   intact. That thread is the demonstration run this section formalizes.
 
-Mechanism, as measured on the worked example (2026-09-26):
+Mechanism, as measured on the worked example:
 
 - Consults are `delegate_task` children: parallel, isolated, synchronous return
-  (both consults returned in 33s and 111s). When the delegate budget is
-  exhausted (measured: 2 children per one-shot run), the fallback channel is
-  `hermes -p <profile> -z "<consult prompt>"` — isolated fresh context, verified
-  working on the demonstration run.
+  (33s and 111s). When the delegate budget is exhausted (measured: 2 children
+  per one-shot run), the fallback channel is `hermes -p <profile> -z "<consult
+  prompt>"` — isolated fresh context, verified working on the demonstration run.
 - Concurrency: consults take ZERO board slots. `kanban.max_in_progress` is 1 on
   this board (`config.yaml`) and must NOT be raised to run a panel. Only the
   degraded mode — consults as board cards with real `parents` fan-in to the
@@ -234,12 +232,11 @@ Use this shape for each child:
 ready-to-merge = PR open && CI green at head && verdict posted && planner confirms clean mergeable
 ```
 
-Every code card body carries the `## Merge criteria` line plus the
-`planner merges after verdict` acceptance item: a card whose PR is opened but
-never reaches verdict-or-merged state is **not done** — a verdict is a handoff
-to the planner, who owns the merge. If no review is routed, the card body says
-`no review routed` plainly; the planner decides from what the body says, not
-from the absence of a reviewer on the board.
+The `## Merge criteria` line and the `planner merges after verdict` acceptance item
+are mandatory in every code card body: a card whose PR never reaches
+verdict-or-merged state is **not done** — a verdict is a handoff to the planner,
+who owns the merge. No review routed: the body says `no review routed` plainly —
+the planner decides from what the body says.
 
 Every acceptance item must be independently verifiable by a test, static check,
 configuration inspection, or an explicitly described manual observation. “looks good,”
