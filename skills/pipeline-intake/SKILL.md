@@ -228,10 +228,21 @@ Use this shape for each child:
 - [ ] <specific observable condition and how it will be checked>
 - [ ] <failure, boundary, or regression condition and its check>
 - [ ] <required docs/config/test artifact and its check>
+- [ ] planner merges after verdict (code cards; verdict alone is not done)
 
-## Verification
-<exact commands or probes the worker will run; CI remains authority>
+## Merge criteria
+ready-to-merge = PR open && CI green at head && verdict posted && planner confirms clean mergeable
 ```
+
+Every code card body carries the `## Merge criteria` line plus the
+`planner merges after verdict` acceptance item. A card whose PR is opened but
+never reaches verdict-or-merged state is **not done** — a review verdict alone
+completes the card only for review cards, and the verdict is a handoff to the
+planner, who owns the merge. If no review is routed (the worker has no
+reviewer), the card body states that plainly: `no review routed` — the planner
+decides from what the body says, not from the absence of a reviewer on the
+board. This is an intake contract written into the body, not a checker rule:
+the acceptance checker and `mergedecide.py` are unchanged.
 
 Every acceptance item must be independently verifiable by a test, static check,
 configuration inspection, or an explicitly described manual observation. “looks good,”
@@ -325,5 +336,8 @@ record the following:
 - `.hermes/pipeline.yaml`/`ci.contract` is recorded, or G0-only is explicitly noted;
 - the routing block matches the role, the maximum of two pins, real parent links,
   and the repository contract on every code card;
+- every code card body has the `## Merge criteria` ready-to-merge line and the
+  `planner merges after verdict` acceptance item — or, where no review is
+  routed, the plain `no review routed` statement instead of nothing;
 - a reclaim-safe retry would still have enough information in the card body to
   execute and verify the task.
