@@ -209,12 +209,11 @@ equally to findings raised by the implementer, a delegated reviewer, or a human.
    is satisfied, obtain the delegated review. On approval, the reviewer's verdict
    is a handoff **to the planner** — the reviewer states the PR is ready-to-merge
    and does not merge. The planner verifies the card's `## Merge criteria` (PR
-   open && CI green at head && verdict posted && clean mergeable — plus, for a
-   card whose body says the review is routed, the posted verdict; where the body
-   says no review is routed, the planner decides from that stated fact, never
-   from the absence of a reviewer on the board) and then rebases the branch onto
-   the current base when required, waits for CI on the resulting exact head, and
-   re-runs the review evidence needed after the update.
+   open && CI green at head && verdict posted && clean mergeable; where the card
+   body states `no review routed`, the planner decides from that stated fact,
+   never from the absence of a reviewer on the board), then rebases the branch
+   onto the current base when required, waits for CI on the resulting exact head,
+   and re-runs the review evidence needed after the update.
 4. Merge with rebase only (`gh pr merge <N> --rebase`); never use a merge commit
    and never use squash. Assert the resulting PR state and verify the paths/content
    on the default branch; a zero exit code alone is not proof that GitHub accepted
