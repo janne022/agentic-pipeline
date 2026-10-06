@@ -54,7 +54,16 @@ def main(argv: list[str] | None = None) -> int:
     p_graph_query.add_argument("--repo", default=".", type=Path)
     p_graph_query.add_argument(
         "kind",
-        choices=("definition", "references", "imports", "neighbors", "cochange", "orphans"),
+        choices=(
+            "definition",
+            "references",
+            "imports",
+            "neighbors",
+            "cochange",
+            "orphans",
+            "documentation",
+            "decision",
+        ),
     )
     p_graph_query.add_argument("value", nargs="?", default="")
 

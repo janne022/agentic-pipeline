@@ -144,7 +144,13 @@ class TestRepoGraphProvenance:
             edge["resolved"] in {"semantic", "syntactic", "declared"}
             for edge in edges
         )
-        assert {edge["pass_name"] for edge in edges} == {"structure"}
+        # The structural edges of a file node are all produced by the structure
+        # pass. Other passes may hang edges off it (card t_52d5b97c adds
+        # DOCUMENTED_BY), so this asserts about the structure subset rather
+        # than about the whole neighbourhood.
+        structural = [edge for edge in edges if edge["type"] == "CONTAINS"]
+        assert structural
+        assert {edge["pass_name"] for edge in structural} == {"structure"}
 
     def test_parser_edges_record_their_pass_and_confidence(self, tmp_path: Path) -> None:
         repo = _fixture_repo(tmp_path)

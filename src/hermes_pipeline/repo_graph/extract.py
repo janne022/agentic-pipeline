@@ -15,6 +15,14 @@ import hashlib
 import subprocess
 from typing import Any, Iterable
 
+from .docs import (
+    RECORD_KEYS,
+    decision_section,
+    doc_chain,
+    doc_edges,
+    parse_record,
+    record_edges,
+)
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
 
 IGNORED_PARTS = {
@@ -38,6 +46,10 @@ class ExtractedGraph:
     removed_files: tuple[str, ...]
     nodes: tuple[NodeRecord, ...]
     edges: tuple[EdgeRecord, ...]
+    # DOCUMENTED_BY / RATIONALE_FOR / SUPERSEDES are derived for the whole
+    # snapshot, not per re-parsed file, so they travel beside `files` and the
+    # store replaces the set wholesale.
+    doc_edges: tuple[EdgeRecord, ...] = ()
     full_rebuild: bool = False
 
 
@@ -157,8 +169,62 @@ def extract_repository(
         removed_files=removed,
         nodes=_nodes_for_files(files, service),
         edges=_edges_for_files(files, service),
+        doc_edges=_doc_pass(service, all_paths, prior, files),
         full_rebuild=not incremental,
     )
+
+
+def _doc_pass(
+    service: str,
+    all_paths: list[str],
+    prior: dict[str, FileFacts],
+    files: dict[str, FileFacts],
+) -> tuple[EdgeRecord, ...]:
+    """The three markdown edge types, derived for the whole snapshot (D2.2).
+
+    Derived over every indexed path, not only the re-parsed ones: a doc edge
+    for an unchanged file still changes when a different file changes (a new
+    head doc above it, a record whose scope now covers it). The store owns
+    these three types as one set and replaces them wholesale, so no build can
+    leave a stale doc edge behind. `prior` supplies props for files that were
+    not re-parsed, so unchanged markdown is never re-read.
+    """
+    # ponytail: re-derived over all indexed paths every build, O(files), with
+    # no file re-read. Per-file incremental ownership pays off only if a repo
+    # large enough to measure this lands.
+    facts: dict[str, FileFacts] = {}
+    for path in all_paths:
+        known = files.get(path) or prior.get(path)
+        if known is not None:
+            facts[path] = known
+
+    record_paths = {
+        str(known.props["key"]): path
+        for path, known in sorted(facts.items())
+        if known.props.get("key")
+    }
+
+    derived: list[GraphEdge] = []
+    for path, known in sorted(facts.items()):
+        derived.extend(doc_edges(service, path, known.props.get("doc")))
+    for path in sorted(record_paths.values()):
+        record = {name: facts[path].props.get(name) for name in RECORD_KEYS}
+        derived.extend(
+            record_edges(
+                service,
+                path,
+                record,
+                all_paths=all_paths,
+                record_paths=record_paths,
+            )
+        )
+
+    unique: dict[tuple[str, str, str, str, str], GraphEdge] = {}
+    for edge in derived:
+        unique.setdefault(
+            (edge.src, edge.dst, edge.type, edge.resolved, edge.pass_name), edge
+        )
+    return tuple(_edge_record(edge) for edge in unique.values())
 
 
 def extract_file(repo: Path, relative: str, service: str) -> FileFacts:
@@ -166,6 +232,18 @@ def extract_file(repo: Path, relative: str, service: str) -> FileFacts:
     path = repo / relative
     doc = doc_pointer(repo, relative)
     props = {"doc": doc}
+    if lang == "markdown":
+        # A decision record is markdown that answers two questions the graph
+        # needs: which area it governs, and what was decided. Carry the
+        # frontmatter in props so the doc pass and the queries agree without
+        # re-parsing the file. A plain doc keeps only its `## Decision` text,
+        # which is what a `documentation` chain reports.
+        text = path.read_text(encoding="utf-8", errors="replace")
+        record = parse_record(text)
+        if record is not None:
+            props = {**props, **record}
+        else:
+            props = {**props, "decision": decision_section(text)}
     digest = _digest(path)
     if lang not in PARSER_LANGUAGES or not tier_a_available():
         return _file_fallback(path, relative, lang, service, props, digest)
@@ -418,15 +496,13 @@ def language_for(relative: str) -> str:
 
 
 def doc_pointer(repo: Path, relative: str) -> str | None:
-    current = (repo / relative).parent
-    while True:
-        for name in ("index.md", "README.md"):
-            candidate = current / name
-            if candidate.is_file():
-                return candidate.relative_to(repo).as_posix()
-        if current == repo:
-            return None
-        current = current.parent
+    """Nearest index.md/README.md above `relative`, or None.
+
+    The first element of the shared walk-up, so the `props.doc` pointer and the
+    DOCUMENTED_BY chain cannot disagree about which doc heads a path.
+    """
+    chain = doc_chain(relative, lambda candidate: (repo / candidate).is_file())
+    return chain[0] if chain else None
 
 
 def _digest(path: Path) -> str:
