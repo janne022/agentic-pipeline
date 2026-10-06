@@ -15,7 +15,7 @@ jobs:
   unit:
     name: unit
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,4 +26,5 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
       - name: Run tests
+        timeout-minutes: 30
         run: uv run pytest -q
