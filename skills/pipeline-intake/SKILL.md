@@ -235,14 +235,11 @@ ready-to-merge = PR open && CI green at head && verdict posted && planner confir
 ```
 
 Every code card body carries the `## Merge criteria` line plus the
-`planner merges after verdict` acceptance item. A card whose PR is opened but
-never reaches verdict-or-merged state is **not done** — a review verdict alone
-completes the card only for review cards, and the verdict is a handoff to the
-planner, who owns the merge. If no review is routed (the worker has no
-reviewer), the card body states that plainly: `no review routed` — the planner
-decides from what the body says, not from the absence of a reviewer on the
-board. This is an intake contract written into the body, not a checker rule:
-the acceptance checker and `mergedecide.py` are unchanged.
+`planner merges after verdict` acceptance item: a card whose PR is opened but
+never reaches verdict-or-merged state is **not done** — a verdict is a handoff
+to the planner, who owns the merge. If no review is routed, the card body says
+`no review routed` plainly; the planner decides from what the body says, not
+from the absence of a reviewer on the board.
 
 Every acceptance item must be independently verifiable by a test, static check,
 configuration inspection, or an explicitly described manual observation. “looks good,”
@@ -336,8 +333,7 @@ record the following:
 - `.hermes/pipeline.yaml`/`ci.contract` is recorded, or G0-only is explicitly noted;
 - the routing block matches the role, the maximum of two pins, real parent links,
   and the repository contract on every code card;
-- every code card body has the `## Merge criteria` ready-to-merge line and the
-  `planner merges after verdict` acceptance item — or, where no review is
-  routed, the plain `no review routed` statement instead of nothing;
+- each code card body carries `## Merge criteria` + `planner merges after
+  verdict`, or plainly states `no review routed` where no review is routed;
 - a reclaim-safe retry would still have enough information in the card body to
   execute and verify the task.
