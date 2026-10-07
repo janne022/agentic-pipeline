@@ -4,7 +4,8 @@ Op list = G-C union: DROP DATABASE|DROP SCHEMA|DROP TABLE|TRUNCATE|  # db-guard:
 CREATE DATABASE|migrate --down|db drop|db reset|db:schema:load|seed-fake-data.  # db-guard:allow:db-name-unparseable hpipe-vendor: self-describing op list, not a statement
 Name extraction (t_0b7d66f8 c6): identifier following the SQL op, else last
 path segment of --database / DATABASE_URL. Unparseable name = violation.
-Pattern applied with UNANCHORED re.search (default `test|ci`).
+The default allows a complete delimiter-separated `test` or `ci` token; an
+explicit configured regex retains Python regex search semantics.
 """
 
 from __future__ import annotations
@@ -87,8 +88,14 @@ def _maybe_allow(result: DbGuardResult, f, line_no: int, text: str, rule: str, e
     emit()
 
 
+_DEFAULT_PATTERN = r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])"
+
+
 def _allowed(name: str, pattern: str) -> bool:
-    return bool(re.search(pattern, name))
+    try:
+        return bool(re.search(pattern, name))
+    except re.error:
+        return False
 
 
 def _check(result: DbGuardResult, f, line_no: int, name: str | None, op: str, pattern: str,
@@ -124,7 +131,7 @@ def _check(result: DbGuardResult, f, line_no: int, name: str | None, op: str, pa
     _maybe_allow(result, f, line_no, text, rule, emit)
 
 
-def scan_db_guard(diff_text: str, pattern: str = "test|ci") -> DbGuardResult:
+def scan_db_guard(diff_text: str, pattern: str = _DEFAULT_PATTERN) -> DbGuardResult:
     """Scan ADDED lines for destructive DB ops; validate target names."""
     result = DbGuardResult()
     files = parse_diff(diff_text)
