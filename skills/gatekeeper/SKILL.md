@@ -109,6 +109,32 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 Each step is complete only when its evidence is recorded in the PR comment or task
 handoff; a description of intended work never satisfies a criterion.
 
+## Review Convergence (hard rule)
+
+A review loop must terminate. A **round** is one posted review verdict on the PR;
+the cap below is 3 rounds, no exceptions:
+
+- **Blocking = the artifact contradicts its own claims.** A declared cap the
+  payload ignores, a classifier that misreports, a verdict citing a head that no
+  longer exists: these cannot ship because the thing lies about itself. Findings
+  of the form "it would be better if" — missing views, style, naming, extra
+  surface — are **advisory by default**, never blocking.
+- **Round cap 3.** The cap governs *findings*. Always blocking at any round: any
+  required gate or acceptance criterion that is not satisfied, red or stale-head
+  CI, and any finding where the artifact contradicts its own claims. From a
+  re-review beyond round 2, the reviewer may also block on (a) a prior finding
+  not actually fixed, verified by execution, or (b) the fix introducing a new
+  defect. Every other remaining finding is converted to a follow-up task card
+  (created at verdict time, parented to the feature's card) and the review
+  approves. A self-contradiction found at round 3+ cannot be repaired into a
+  consistent state on this branch: block, and escalate to a human with
+  `kanban_block`.
+
+Rationale: a thorough reviewer asked to break a fat diff will always find one
+more thing; without a cap the loop is non-convergent by construction and the
+cost is measured in days, not rounds. "Improve later" is a ticket created at
+ship time, not a vague intention.
+
 ## CI Verification
 
 The canonical C1 names are exact strings. The generic set is:
