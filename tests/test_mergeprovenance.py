@@ -23,6 +23,6 @@ def test_trusted_review_requires_independent_completed_run_and_exact_binding(mon
     monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
     comment = {"html_url": "https://example.test/review"}
     assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
-    assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, comment)
+    assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, comment)  # g0:allow:secrets t_28a25e85
     assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40,
-                              {"html_url": "https://example.test/other"})
+                              {"html_url": "https://example.test/other"})  # g0:allow:secrets t_28a25e85
