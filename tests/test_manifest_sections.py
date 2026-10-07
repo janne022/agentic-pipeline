@@ -62,7 +62,7 @@ class TestOtherSections:
     def test_db_guard_default_pattern(self, tmp_path):
         p = write(tmp_path, ".hermes/pipeline.yaml", "version: 1\n")
         m = load_validate(p)
-        assert m.db_guard_pattern == "test|ci"
+        assert m.db_guard_pattern == r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])"
 
     def test_supply_chain_default(self, tmp_path):
         p = write(tmp_path, ".hermes/pipeline.yaml", "version: 1\n")

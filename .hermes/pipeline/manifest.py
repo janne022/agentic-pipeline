@@ -125,7 +125,7 @@ class Manifest:
     ci_provider: str = "github-actions"
     ci_required_checks: list[str] = field(default_factory=list)
     ci_contract: str | None = None
-    db_guard_pattern: str = "test|ci"
+    db_guard_pattern: str = r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])"
     pnpm_minimum_release_age: int = 4320
     deps_popularity: dict[str, int] = field(default_factory=dict)
     deps_max_age_days: int = 90
