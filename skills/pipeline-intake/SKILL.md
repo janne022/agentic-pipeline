@@ -46,7 +46,11 @@ child without its parent's settled decisions in its body.
    every child body.
 3. Create cards with the routing block below and every code card's `## Merge
    criteria` + `planner merges after verdict`, preserving explicit `parents` links.
-4. Read each created card back and verify its body, assignee, skills, contract, and
+4. Keep cards compact: one outcome, essential decisions, and checkable acceptance
+   bullets. Target ≤500 words for ordinary code cards; link to canonical specs
+   instead of copying them. Never paste logs, transcripts, repeated background, or
+   generated analysis. Exceed the target only when execution needs the detail.
+5. Read each created card back and verify its body, assignee, skills, contract, and
    dependencies — complete only when every planned card exists with its contract.
 
 ## Intake Procedure
