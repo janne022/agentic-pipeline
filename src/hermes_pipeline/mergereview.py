@@ -115,11 +115,16 @@ def issue_comments(
     last = ""
     for attempt in range(1, attempts + 1):
         proc = subprocess.run(
-            ["gh", "api", endpoint],
+            ["gh", "api", endpoint, "--paginate", "--slurp"],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode == 0:
-            return _load(proc.stdout)
+            pages = _load(proc.stdout)
+            if pages and isinstance(pages[0], dict):
+                pages = [pages]
+            if not all(isinstance(page, list) for page in pages):
+                raise ReviewGhError("issues-comments pagination returned a non-list page")
+            return [row for page in pages for row in page]
         last = (proc.stderr or "").strip()
         lowered = last.lower()
         if any(

@@ -176,6 +176,24 @@ class TestReviewComments:
         assert OTHER_A in authors
         assert AUTHOR not in authors
 
+    def test_issue_comments_reads_every_page(self, monkeypatch):
+        pages = [[comment_row(OTHER_A, f"Reviewed {PROJECT_HEAD}")],
+                 [comment_row(OTHER_B, f"Reviewed {PROJECT_HEAD}")]]
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            if "pr" in argv and "view" in argv:
+                return gh_view_json({"author": {"login": AUTHOR}})
+            if "--paginate" in argv:
+                return gh_api_json(pages)
+            return gh_api_json(pages[0])
+
+        monkeypatch.setattr(subprocess, "run", run)
+        got = review_comments(REPO, 15)
+        assert {row["author"] for row in got} == {OTHER_A, OTHER_B}
+        assert any("--paginate" in argv for argv in calls)
+
     def test_only_sha_citing_rows_carry_shas(self, pr_view_ok, monkeypatch):
         self._rows = [
             comment_row(OTHER_A, "a general thank-you, no sha"),
