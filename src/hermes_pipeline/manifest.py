@@ -220,7 +220,7 @@ def load_validate(path: Path) -> Manifest:
             _err(errors, f"ci.required_checks: unknown check name {rc!r}")
 
     db_guard = raw.get("db_guard") or {}
-    db_pattern = db_guard.get("pattern", "test|ci")
+    db_pattern = db_guard.get("pattern", r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])")
     try:
         re.compile(db_pattern)
     except re.error as e:
