@@ -96,7 +96,7 @@ class TestSchemaExamples:
         m = load_validate(p)
         assert m.version == 1
         assert m.stacks == []
-        assert m.db_guard_pattern == "test|ci"
+        assert m.db_guard_pattern == r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])"
         assert m.pnpm_minimum_release_age == 4320
         # day-one plan: generic gates only
         plan = plan_gates(m)
