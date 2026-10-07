@@ -136,20 +136,45 @@ def pr_mergeability(
     )
 
 
+def _gh_api_pages(endpoint: str, *, attempts: int = 6,
+                  sleep: Callable[[float], None] = _sleep) -> list[dict]:
+    """Read every REST page; a partial or malformed page is an evidence error."""
+    argv = ["gh", "api", endpoint, "--paginate", "--slurp"]
+    receipts: list[str] = []
+    for attempt in range(1, attempts + 1):
+        try:
+            raw = _run_gh(argv)
+            pages = json.loads(raw)
+            if isinstance(pages, dict):
+                pages = [pages]
+            elif isinstance(pages, list) and pages and isinstance(pages[0], list):
+                pages = [page for group in pages for page in group]
+            if not isinstance(pages, list) or not all(isinstance(page, dict) for page in pages):
+                raise SourceError(f"invalid paginated JSON from {endpoint}: malformed page")
+            return pages
+        except SourceError as exc:
+            if not _retryable(str(exc)):
+                raise
+            receipts.append(f"{attempt}: {exc}")
+            if attempt < attempts:
+                sleep(2.0 * attempt)
+    raise SourceError(f"blocked: rate-limited across {attempts} attempts: {endpoint}: "
+                      + "; ".join(receipts))
+
+
 def actions_runs_for_sha(repo: str, head_sha: str) -> list[dict]:
-    """Workflow runs for a head SHA — the only required-context source this
-    credential can reach (Checks API and statusCheckRollup return 403)."""
+    """Workflow runs for a head SHA — all pages from the Actions API."""
     endpoint = f"repos/{repo}/actions/runs?head_sha={head_sha}&per_page=100"
-    data = gh_api(endpoint)
-    return list(data.get("workflow_runs") or [])
+    return [row for page in _gh_api_pages(endpoint)
+            for row in page.get("workflow_runs", [])]
 
 
 def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
                      sleep: Callable[[float], None] = _sleep) -> list[dict]:
-    """Job rows for one workflow run: name/status/conclusion."""
+    """All job rows for one workflow run: name/status/conclusion."""
     endpoint = f"repos/{repo_owner}/actions/runs/{run_id}/jobs?per_page=100"
-    data = gh_api(endpoint, attempts=attempts, sleep=sleep)
-    return list(data.get("jobs") or [])
+    return [row for page in _gh_api_pages(endpoint, attempts=attempts, sleep=sleep)
+            for row in page.get("jobs", [])]
 
 
 def merge_sha_after_rebase(

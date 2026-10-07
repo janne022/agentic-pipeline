@@ -184,6 +184,8 @@ class TestExecute:
         assert outcome["land_sha"] == NEW
         assert outcome["changed_paths_checked"] == 1
         assert seen and "rebase" in " ".join(seen[0])
+        assert "--match-head-commit" in seen[0]
+        assert HEAD in seen[0]
 
     def test_unreadable_file_list_refuses_before_merging(self, monkeypatch):
         # The changed-file list is read twice: once by D-M2 (before acting)
