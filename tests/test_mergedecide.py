@@ -101,10 +101,13 @@ def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
     """All five evidence seams at once, plus head; each fresh per call."""
     monkeypatch.setattr(mergedecide.mergeprovenance, "trusted_review",
                         lambda repo, number, sha, comment: True)
+    monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                        lambda repo, base: ["unit"])
     ladder = ladder if ladder is not None else StubLadder(0, [("unit", "PASS")])
     monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
     runs = runs if runs is not None else [
-        {"name": "ci", "run_number": 3, "id": 700}]
+        {"name": "ci", "run_number": 3, "id": 700,
+         "status": "completed", "conclusion": "success"}]
     jobs = jobs if jobs is not None else GOOD_JOB
     if fetch is not None:
         monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD", fetch)
@@ -175,10 +178,51 @@ class TestContextRule:
         assert cond.met is True
         assert "success" in cond.evidence and HEAD[:12] in cond.evidence
 
+    def test_non_main_base_requires_its_configured_build_context(self, monkeypatch):
+        _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700}],
+               jobs=[{"name": "build / check", "status": "completed",
+                      "conclusion": "success"}])
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                            lambda repo, base: ["build / check"])
+        cond = mergedecide._check_contexts(REPO, HEAD, base="release/2",
+                                           sleep=lambda s: None)
+        assert cond.met is True
+        assert "build / check" in cond.evidence
+
+    def test_red_matching_job_cannot_be_masked_by_green_duplicate(self, monkeypatch):
+        _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700}],
+               jobs=[{"name": "build / check", "status": "completed",
+                      "conclusion": "success"},
+                     {"name": "build / check", "status": "completed",
+                      "conclusion": "failure"}])
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                            lambda repo, base: ["build / check"])
+        cond = mergedecide._check_contexts(REPO, HEAD, base="release/2",
+                                           sleep=lambda s: None)
+        assert cond.met is False
+        assert "failure" in cond.evidence
+
+    def test_app_bound_context_uses_only_that_apps_check_run(self, monkeypatch):
+        _seams(monkeypatch)
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                            lambda repo, base: [("build / check", 42)])
+        monkeypatch.setattr(mergedecide.mergeauth, "check_runs_for_sha", lambda repo, sha: [
+            {"name": "build / check", "head_sha": HEAD, "status": "completed",
+             "conclusion": "failure", "app": {"id": 42}},
+            {"name": "build / check", "head_sha": HEAD, "status": "completed",
+             "conclusion": "success", "app": {"id": 99}},
+        ])
+        cond = mergedecide._check_contexts(REPO, HEAD, base="release/2",
+                                           sleep=lambda s: None)
+        assert cond.met is False
+        assert "failure" in cond.evidence
+
     def test_no_runs_names_the_never_ran_context(self, monkeypatch):
         # Real shape from recon: PR 12 triggered no ci run at its head,
         # because the pipeline never ran there. The empty list is a fact
         # about THIS SHA, not an error.
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                            lambda repo, base: ["unit"])
         script = make_script(monkeypatch, {
             "headRefOid": lambda a: _view({"headRefOid": HEAD}),
             "head_sha=": lambda a: _view({"workflow_runs": []}),
@@ -196,6 +240,8 @@ class TestContextRule:
         assert "unit" in cond.evidence
 
     def test_failing_job_is_not_met_with_its_conclusion(self, monkeypatch):
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                            lambda repo, base: ["unit"])
         make_script(monkeypatch, {
             "headRefOid": lambda a: _view({"headRefOid": HEAD}),
             "head_sha=": lambda a: _view({"workflow_runs": [
