@@ -187,6 +187,8 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
     monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD",
                         lambda p, repo, number: HEAD)
     monkeypatch.setattr(mergedecide, "_OVERRIDE_REPO", repo_slug)
+    monkeypatch.setattr(mergedecide.mergeprovenance, "trusted_review",
+                        lambda repo, number, sha, comment: True)
 
 
 def _decide_with_ladder(monkeypatch, exit_code, checks):

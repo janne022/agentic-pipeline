@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import mergeauth, mergereview, mergerepo
+from . import mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
 from .mergereview import ReviewGhError
 from .mergerepo import PullNumberError
@@ -298,6 +298,16 @@ def _check_review(
             f"{why!r} is a negative review, which does not open the gate",
         )
     positive = [r for r in citing if r.get("sign") == "positive"]
+    if positive:
+        trusted = []
+        for row in positive:
+            try:
+                if mergeprovenance.trusted_review(repo, number, head, row):
+                    trusted.append(row)
+            except mergeprovenance.ProvenanceError as exc:
+                return Condition("b-review-comment", False,
+                                 f"review provenance blocked: {exc}", blocked=True)
+        positive = trusted
     if positive:
         who = ", ".join(_citing_label(r) for r in positive)
         return Condition(

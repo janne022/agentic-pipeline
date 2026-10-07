@@ -99,6 +99,8 @@ def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
            body=None, ladder=None, raise_head=None, runs=None,
            jobs=None, fetch=None, repo_slug=None):
     """All five evidence seams at once, plus head; each fresh per call."""
+    monkeypatch.setattr(mergedecide.mergeprovenance, "trusted_review",
+                        lambda repo, number, sha, comment: True)
     ladder = ladder if ladder is not None else StubLadder(0, [("unit", "PASS")])
     monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
     runs = runs if runs is not None else [

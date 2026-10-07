@@ -94,6 +94,8 @@ def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
     if run_merge is not None:
         mapping["pr merge"] = run_merge
     make_script(monkeypatch, mapping)
+    monkeypatch.setattr(mergedecide.mergeprovenance, "trusted_review",
+                        lambda repo, number, sha, comment: True)
     return state
 
 

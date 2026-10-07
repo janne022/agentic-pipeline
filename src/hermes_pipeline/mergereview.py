@@ -281,5 +281,7 @@ def review_comments(
         sign, matched = _sign(body)
         rows.append({"author": login, "shas": shas, "verdict": verdict,
                      "sign": sign, "sign_match": matched,
-                     "created_at": comment.get("created_at")})
+                     "created_at": comment.get("created_at"),
+                     "id": comment.get("id"),
+                     "html_url": comment.get("html_url")})
     return rows
