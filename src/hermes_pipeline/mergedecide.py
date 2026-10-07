@@ -370,6 +370,12 @@ def _check_ladder(
         return Condition(
             "d-ladder", False, f"unreadable: {exc}", blocked=True
         )
+    if fetched != head:
+        return Condition(
+            "d-ladder", False,
+            f"fetched PR head {fetched} differs from reviewed head {head}",
+            blocked=True,
+        )
     exit_code, checks = _run_ladder_in_worktree(repo_path, fetched, base)
     detail = "; ".join(f"{n}: {c}" for n, c in checks) or "no gates ran"
     summary = f"ladder exit {exit_code} against the real diff (head {fetched[:12]})"
@@ -538,7 +544,8 @@ def merge_exec(
         out["conflict_assertion"] = "clean"
 
     gh = subprocess.run(
-        ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase"],
+        ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
+         "--match-head-commit", before],
         capture_output=True, text=True, check=False,
     )
     if gh.returncode != 0:
@@ -606,16 +613,22 @@ def _pr_changed_paths(repo: str, number: int) -> list[str] | None:
     """
     endpoint = f"repos/{repo}/pulls/{number}/files?per_page=100"
     proc = subprocess.run(
-        ["gh", "api", endpoint], capture_output=True, text=True, check=False,
+        ["gh", "api", endpoint, "--paginate", "--slurp"],
+        capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
         return None
     try:
-        rows = json.loads(proc.stdout)
+        pages = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return None
-    if not isinstance(rows, list):
+    if not isinstance(pages, list):
         return None
+    if pages and isinstance(pages[0], dict):
+        pages = [pages]
+    if not all(isinstance(page, list) for page in pages):
+        return None
+    rows = [row for page in pages for row in page]
     paths: list[str] = []
     for row in rows:
         name = row.get("filename")
