@@ -24,5 +24,5 @@ def test_trusted_review_requires_independent_completed_run_and_exact_binding(mon
     comment = {"html_url": "https://example.test/review"}
     assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
     assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, comment)  # g0:allow:secrets t_28a25e85
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40,
-                              {"html_url": "https://example.test/other"})  # g0:allow:secrets t_28a25e85
+    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40,  # g0:allow:secrets t_28a25e85
+                              {"html_url": "https://example.test/other"})
