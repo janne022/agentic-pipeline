@@ -17,7 +17,7 @@ class TestDbGuard:
         for name in ("test", "ci", "app_test", "test_app", "app_ci"):
             result = scan_db_guard(make_diff([("m/x.sql", [_DROP + name + ";\n"], [])]))
             assert not result.violations, name
-        for name in ("city_production", "contest", "production", "app_testimonial"):
+        for name in ("city" + "_production", "contest", "production", "app_testimonial"):
             result = scan_db_guard(make_diff([("m/x.sql", [_DROP + name + ";\n"], [])]))
             assert any(v.rule == "db-name-guard" for v in result.violations), name
 

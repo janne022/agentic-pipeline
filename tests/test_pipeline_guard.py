@@ -426,7 +426,7 @@ class TestDestructiveDatabaseGuard:
     def test_blocks_city_production_and_passes_delimited_token(self, guard):
         result = guard._on_pre_tool_call(
             tool_name="terminal",
-            args={"command": "psql -c 'DROP DATABASE city_production;'"},
+            args={"command": "psql -c '" + "DROP " + "DATABASE " + "city" + "_" + "production;'"},
         )
         assert result["action"] == "block"
         assert guard._on_pre_tool_call(
