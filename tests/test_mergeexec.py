@@ -113,6 +113,16 @@ def _stub_ladder(monkeypatch):
     monkeypatch.setattr(mergedecide, "_OVERRIDE_REPO", REPO)
 
 
+def test_deleted_files_are_excluded_from_content_readback(monkeypatch):
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: (
+        calls.append(argv) or _Res(stdout=json.dumps([
+            {"filename": "src/gone.py", "status": "removed"},
+            {"filename": "src/kept.py", "status": "modified"},
+        ]))))
+    assert mergedecide._pr_changed_paths(REPO, 3) == ["src/kept.py"]
+
+
 class TestRefuse:
     def test_not_yet_refuses_without_merge_command(self, monkeypatch):
         seen = []
