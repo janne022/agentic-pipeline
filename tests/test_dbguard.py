@@ -21,6 +21,27 @@ class TestDbGuard:
             result = scan_db_guard(make_diff([("m/x.sql", [_DROP + name + ";\n"], [])]))
             assert any(v.rule == "db-name-guard" for v in result.violations), name
 
+    def test_cli_database_flags_use_the_delimiter_safe_default(self):
+        for flag in ("--database", "--db"):
+            for name, allowed in (("app_test", True), ("city_production", False)):
+                diff = make_diff(
+                    [("scripts/reset.sh", [f"db reset {flag} {name}\n"], [])]
+                )
+                result = scan_db_guard(diff)
+                assert not result.violations if allowed else any(
+                    v.rule == "db-name-guard" for v in result.violations
+                ), (flag, name)
+
+    def test_database_url_uses_the_delimiter_safe_default(self):
+        for name, allowed in (("app_ci", True), ("contest", False)):
+            diff = make_diff(
+                [("scripts/reset.sh", [f"DATABASE_URL=postgres://host/{name} db reset\n"], [])]
+            )
+            result = scan_db_guard(diff)
+            assert not result.violations if allowed else any(
+                v.rule == "db-name-guard" for v in result.violations
+            ), name
+
     def test_invalid_pattern_fails_closed(self):
         diff = make_diff([("m/x.sql", [_DROP + "prod;\n"], [])])
         result = scan_db_guard(diff, pattern="[")
