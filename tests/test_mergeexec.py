@@ -51,7 +51,7 @@ class _Clock:
 
 GOOD_JOB = [{"name": "unit", "status": "completed", "conclusion": "success"}]
 GOOD_BODY = "## Requirements\nx\n\n## Acceptance\ny"
-REVIEW = [{"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}]
+REVIEW = [{"user": {"login": "qa-judge"}, "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}]
 
 
 def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
