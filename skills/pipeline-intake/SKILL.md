@@ -108,95 +108,90 @@ than inventing them.
 
 ### 1c. Pend a DECISION card to the deliberation lane
 
-DECISION/judgement cards route to `planner` and are run by the planner **as a room
-in-run**, not dispatched to a worker: seed spike → N vantage-point consults → one
-adversarial pass → synthesis posted as a comment on the card. This is a documented
-convention, not a card kind — the convention is the mechanism: no `deliberation`
-kind exists and none is added anywhere; no card kind is added by drafting docs.
-One owner skill and one worked example name the convention:
+DECISION/judgement cards route to `planner` and run **as a room in-run**, not
+dispatched: seed spike → N vantage-point consults → one adversarial pass →
+synthesis posted as a comment on the card. A recorded convention, not a card
+kind — no `deliberation` kind exists and none is added anywhere; no card kind
+is added by documenting this. One owner skill and one example name it:
 
-- Skill: `deliberative-recommendation` (the planner profile's software-development
-  skills) owns the room's procedure: seed spike → vantage-point consults →
-  adversarial pass → synthesis; its vantage-point table, noise and false-claim
-  filters, and measured-vs-argued labelling are defined there. Reference it by
-  name; do not move or copy it here.
-- Worked example: the pipeline board card `t_9e2c26d0`, comment thread 326–327 —
-  seed collision probe → backend-worker + researcher consults → mandatory
-  adversarial pass (verdict SPLIT, delivered verbatim) → synthesis with dissent
-  intact — the demonstration run this section formalizes.
+- Skill: `deliberative-recommendation` (planner profile, software-development
+  skills) owns the room procedure and filters. Reference it; do not move or
+  copy it here.
+- Worked example: pipeline card `t_9e2c26d0`, comment thread 326–327 —
+  collision probe, consults, mandatory adversarial pass (SPLIT, verbatim),
+  synthesis with dissent intact; the demonstration run this section
+  formalizes.
 
-Mechanism, as measured on the worked example:
+Mechanism, measured on that example (2026-09-26):
 
-- Consults are `delegate_task` children: parallel, isolated, synchronous return
-  (33s and 111s). When the delegate budget is exhausted (measured: 2 children
-  per one-shot run), the fallback channel is `hermes -p <profile> -z "<consult
-  prompt>"` — isolated fresh context, verified on the demonstration run.
-- Consults take ZERO board slots: `kanban.max_in_progress` is 1 on this board
-  (`config.yaml`) and must NOT be raised to run a panel. Only the degraded mode —
-  consults as board cards with real `parents` fan-in to the synthesis — eats
+- Consults are `delegate_task` children: parallel, isolated (33s and 111s).
+  With the delegate budget exhausted (measured: 2 children per one-shot run),
+  fall back to `hermes -p <profile> -z "<consult prompt>"`; the cap stays 1 in
+  `config.yaml`.
+- Consults take ZERO board slots (must NOT be raised to run a panel). Only
+  the degraded mode — consults as board cards with real `parents` fan-in — eats
   slots, and the card must state that cost.
-The comment thread on the DECISION card is the durable room, so the room survives
-compaction and reclaim: seed, consults, adversarial pass, and synthesis all post
-there (the surfaced, verified state; chat is not). Child summaries are consults —
-one input each, never verified fact. Board writes stay with the planner.
+- The card's comment thread is the durable room: seed, consults, adversarial
+  pass, synthesis all post there — the room survives compaction and reclaim.
+- Child summaries are consults, never verified fact; board writes stay with
+  the planner.
 
 Intake refusals (mechanical, before any consult goes out):
 
-- Refuse a consult asking "do you agree?" — assign consults by vantage point;
-  each consult names the question its tooling actually answers (backend: what
-  breaks/costs/couples; researcher: outside evidence with citations; qa: what
-  would pass that should not; frontend: the user path).
-- Refuse a panel whose question is already settled by executed evidence — the
-  room is refused as theatre: a card whose proof is an executed command's exit
-  code, an attached artifact, CI on the exact head, or a record file the room
-  would only restate.
-- The adversarial pass is mandatory and not waivable by the seed. Refuse a
-  synthesis with no adversarial pass recorded on the card; the pass argues the
-  OPPOSITE case at full strength, and its verdict (WIN/LOSE/SPLIT) is carried
-  verbatim into the synthesis even when it loses. Refuse a synthesis that reports
-  a split as consensus — a split is reported as a split, naming the claim that
-  would resolve it. Refuse a synthesis that marks anything `accepted`: house
-  defaults stay `status: proposed` until janne chooses.
+- Refuse a consult asking "do you agree?" — assign by vantage point; each
+  consult names the question its tooling answers (backend: what
+  breaks/costs/couples; researcher: outside evidence; qa: what would pass that
+  should not; frontend: the user path).
+- Refuse a panel whose question is already settled by executed evidence — an
+  executed command's exit code, an artifact, CI on the head, or a record file
+  the room would only restate is proof; the room is refused as theatre.
+- The adversarial pass is mandatory, not waivable by the seed: it argues the
+  OPPOSITE case at full strength and its verdict is carried verbatim into the
+  synthesis. Refuse a split reported as consensus: a split is reported as a
+  split, naming the claim that would resolve it.
+- Refuse a synthesis that marks anything `accepted`; house defaults stay
+  `status: proposed` until janne chooses.
 
-Refusing at intake means: no consult is sent and no card re-routes — the ruling
-is posted on the card, and the card stays with the planner.
+Refusing at intake: no consult goes out, no card re-routes — the ruling is
+posted on the card, and the card stays with the planner.
 
 ### 1d. Route a request to its lane
 
 A request is not a card. One question picks the lane — **D-L1: can I write this
-card's acceptance criteria without asking Janne anything?** Yes → a card with its
-own contract (the rest of this skill). No, and it needs shaping → `triage`. No, and
-it needs a decision → a card blocked with `block_kind: needs_input`, naming the
-missing decision. **Never invent the spec to avoid sitting in a lane.**
+card's acceptance criteria without asking Janne anything?** Yes → a card with
+its own contract. Needs shaping → `triage`; needs a decision → a card blocked
+with `block_kind: needs_input`, naming the missing decision. **Never invent the
+spec to avoid sitting in a lane.**
 
-**D-L2** — pending decisions live in `tenant: janne-decision`, safe only on a blocked
-card (the dispatcher does not filter on `tenant`, so a ready one still runs).
+**D-L2** — pending decisions live in `tenant: janne-decision`, safe only on a
+blocked card: the dispatcher does not filter on `tenant`, so a ready one runs.
 `hermes kanban list --tenant janne-decision` is the queue; there is no
-`hermes kanban edit --tenant` — the label is set at `kanban_create(tenant=...)`.
+`hermes kanban edit --tenant` — set the label at `kanban_create(tenant=...)`.
 
-**D-L3** — a decision is not a wall: tag only `needs_input`. A `capability` block and
-a dependency wait are not Janne's decisions.
+**D-L3** — a decision is not a wall: tag only `needs_input`; `capability` blocks
+and dependency waits are not Janne's decisions.
 
-**D-L5** — a shipped capability gets one reference line in the profile souls that use
-it; asserted by `tests/skills/test_soul_references.py`.
+**D-L5** — a shipped capability gets one reference line in the profile souls
+using it; asserted by `tests/skills/test_soul_references.py`.
 
 Worked examples (request → lane → command), the answered-request rule, and the
 architecture default are in `references/request-lane.md`.
 
 ### 2. Decompose by independently shippable behavior
 
-Split the request into the smallest vertical slices that can each be reviewed and
-verified. Each child gets one owner, explicit inputs, and a clear output. Make
-sequential dependencies explicit with `parents`; independent slices may run in
-parallel, but never exceed the runtime's concurrency limit. The orchestrator
-settles design decisions before creating children: API shapes, schema changes,
-naming, compatibility promises, rollout order, and whether a change is a
-deliberate scope expansion. Put every decision the worker needs into every child
-body — a worker cannot see sibling context.
+Split the request into the smallest vertical slices, each reviewable and
+verifiable in isolation: one owner, explicit inputs, a clear output. Make
+sequential dependencies explicit with `parents`; parallel slices never exceed
+the runtime's concurrency limit.
+
+Settle design decisions before creating children (API shapes, schemas, naming,
+compatibility, rollout order, deliberate scope). Put every decision the worker
+needs into every child body — a worker cannot see sibling context, and “follow
+the sibling task” is not a substitute.
 
 ### 3. Write machine-checkable cards
 
-Use this shape for each child:
+Card shape:
 
 ```text
 ## Goal
@@ -228,52 +223,42 @@ who owns the merge. No review routed: the body says `no review routed` plainly �
 the planner decides from what the body says.
 
 Every acceptance item must be independently verifiable by a test, static check,
-configuration inspection, or an explicitly described manual observation. “looks good,”
-“works,” and “is robust” are not definitions of done — a bullet names the behavior,
-boundary, and evidence, and does not bundle outcomes into one vague sentence.
-Put the acceptance text in the card BODY, not only in a comment or in pinned-skill
-context.
+configuration inspection, or an explicitly described manual observation. “looks good,” “works,” and “is robust” are not definitions of
+done: each bullet names
+behavior, boundary, and evidence, without bundling outcomes. Acceptance text
+goes in the card BODY, not only in a comment or pinned-skill context.
 
 For every code card, set `completion_contract` to the repository's `ci.contract`
-(`OWNER/REPO`). For non-repository work use `local-only`. The inverse rule: any
-card that does not produce a PR — sweeps, decision/judgement cards, PR-ledger
-bookkeeping — gets `local-only` at intake, not `OWNER/REPO`, because the
-`OWNER/REPO` contract demands `metadata.published_pr` that such a card can never
-satisfy. A missing or mismatched contract is a routing defect, not something for
-a worker to repair.
+(`OWNER/REPO`); non-repository work uses `local-only`. A missing or mismatched
+contract is a routing defect, not for a worker to repair.
 
 **No contract without an evidence rule — `OWNER/REPO` alone is not the contract.**
 The acceptance kernel (`hermes_cli/kanban_pr_acceptance.py`) enforces *required*
-checks, so pin the contract only when one of these held at intake time, freshly
-verified this session:
+checks. Pin the contract only when, freshly verified this session:
 
-1. The repo's base branch requires at least one check:
+1. The base branch requires at least one check:
    `gh api repos/OWNER/REPO/rules/branches/<default>` — a ruleset with
    `required_status_checks: []` does not count. **Or** the gate's
-   `all-runs-green` fallback policy (recorded in the receipt): every workflow run
-   at the exact head green; no run at the head is `missing`, not a pass.
-2. The **running install** can read check evidence. A fine-grained PAT gets 403
-   on `repos/…/commits/<sha>/check-runs` and Actions writes no legacy commit
-   status, so the gate falls back to the Actions API. Verify the fallback exists
-   in the **running install**, never in a worktree:
+   `all-runs-green` fallback policy (recorded in the receipt): every run at the
+   exact head green; no run at the head is `missing`, not a pass. That policy is
+   **not yet in any installed gate** (delivery card `t_7a048f1e`); until it
+   lands, layer 1 rests on required checks alone.
+2. The **running install** can read check evidence (a fine-grained PAT gets 403
+   on check-runs; the Actions API is the fallback): probe in the running
+   install, never a worktree —
    `grep -c 'actions/runs' <install>/hermes_cli/kanban_pr_acceptance.py`.
 
-If either layer fails, the card is structurally unsatisfiable no matter how green
-it is: route the infrastructure fix as its own card, and say plainly in the card
-body which layer blocks it. Never tell a worker to relabel a blocked card to
-`local-only` to get a green completion — that writes a false claim into the
-durable record.
-
-Both layers must be re-checked every session ("re-check each session"), and both
-blocker shapes have already bitten once: (a) the
-empty required-checks list, and (b) a fix merged on an upstream branch but not
-landed in the **running install** — a `grep` against a worktree lies about the
-live gate.
+A failed layer leaves the card structurally unsatisfiable however green it is:
+route the infra fix as its own card, naming the blocking layer in the card body.
+Never relabel a blocked card `local-only` for a green completion — false claims
+do not go into the durable record. Re-check both layers every session
+("re-check each session"); both blocker shapes have bitten once: (a) the empty required-checks list, (b) a fix merged upstream but not landed in the
+**running install** — a worktree `grep` lies about the live gate.
 
 ### 4. Author UI journeys when UI is touched
 
-For a user-visible change, add a Gherkin journey to the task body (or require the
-worker to add it as an acceptance artifact). Use this compact template:
+For a user-visible change, add a Gherkin journey to the task body (or require
+it as an acceptance artifact). Compact template:
 
 ```gherkin
 Feature: <user capability>
@@ -293,17 +278,16 @@ Feature: <user capability>
     Then <explicit empty-state behavior>
 ```
 
-Cover the normal path, a concrete failure/rejection, and an empty or zero-result
-state where the feature can produce one. The validity rules and conversion rule
-belong to `frontend-ux`; load it rather than copying or inventing a parallel
-checklist. Every scenario must be reachable from a testable entry point and name a
-deterministic result.
+Cover the normal path, a concrete failure, and an empty state where one can
+exist. Validity and conversion rules belong to `frontend-ux` — load it and
+reference them; every scenario is reachable from a testable entry point and
+names a deterministic result.
 
 ### 5. Route with the binding template
 
-Skills are first-attempt injection, not authority. Use the following block copied
-verbatim; replace only the bracketed values and the decision text that belongs in
-the child body:
+Skills are first-attempt injection, not authority; a skill must exist before it
+is pinned. Copy the block verbatim, replacing only bracketed values and the
+decision text that belongs in the child body:
 
 Routing templates (planner copies verbatim; `<...>` substituted per task):
 
@@ -313,10 +297,9 @@ Routing templates (planner copies verbatim; `<...>` substituted per task):
 - planner task: `skills=["pipeline-intake"]`.
 - `repo-graph` is pinned only on graph build/re-index tasks (cap 2 skills per task — each pin eats the worker's context).
 
-Before calling `kanban_create`, verify that every skill name resolves in the
-assignee's profile, every code card has the exact contract, and each graph task is
-the only kind that receives `repo-graph`; keep the pin list at no more than two
-skills, and dependencies as real `parents` links, not prose.
+Before `kanban_create`: every skill name resolves in the assignee's profile,
+every code card has the exact contract, `repo-graph` only on graph tasks, pins
+capped at two, dependencies as real `parents` links.
 
 ## Pitfalls
 
@@ -341,17 +324,11 @@ skills, and dependencies as real `parents` links, not prose.
 ## Verification
 
 Before declaring intake complete, read every created card with `kanban_show` and
-record the following:
-
-- every issue/request requirement maps to one card or an explicit out-of-scope note;
-- every child has machine-checkable acceptance bullets, explicit exclusions, and
-  all settled decisions in its body;
-- UI cards have journeys covering success, failure, and empty state, and
-  reference `frontend-ux` for validity;
-- `.hermes/pipeline.yaml`/`ci.contract` is recorded, or G0-only is explicitly noted;
-- the routing block matches the role, the maximum of two pins, real parent links,
-  and the repository contract on every code card;
-- each code card body carries `## Merge criteria` + `planner merges after
-  verdict`, or plainly states `no review routed` where no review is routed;
-- a reclaim-safe retry has enough information in the card body to execute and
-  verify the task.
+record: each requirement maps to one card or an explicit out-of-scope note; every
+child has machine-checkable acceptance bullets, explicit exclusions, and all
+settled decisions in its body; UI cards have journeys covering success, failure,
+and empty state with `frontend-ux` referenced for validity;
+`.hermes/pipeline.yaml`/`ci.contract` is recorded or G0-only noted; the routing
+block matches the role, two pins max, real parent links, and the repository
+contract on every code card; a reclaim-safe retry still has enough information
+in the card body to execute and verify the task.
