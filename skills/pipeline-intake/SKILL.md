@@ -13,9 +13,9 @@ metadata:
 
 # Pipeline Intake Skill
 
-Turn an issue or request into durable kanban cards. The orchestrator owns decisions,
+Turn requests into durable kanban cards. The orchestrator owns decisions,
 scope, and routing; workers execute. This skill supplies the decomposition and
-routing contract, not permission to implement the cards it creates.
+routing contract, not permission to implement its cards.
 
 ## When to Use
 

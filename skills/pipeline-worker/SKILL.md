@@ -13,10 +13,9 @@ metadata:
 
 # Pipeline Worker Skill
 
-Implement one bounded kanban card in any repository and leave a reviewable,
-CI-bound PR. The repository's instructions and manifest define what to build; this
-skill defines the safe path from task body to evidence. `frontend-ux` extends this
-for UI work and never replaces it.
+Implement bounded kanban cards in repositories, delivered through reviewable PRs. The
+repository defines the work; this skill defines safe implementation and evidence.
+`frontend-ux` extends it for UI work.
 
 ## When to Use
 
@@ -214,20 +213,20 @@ same PR fields when it has a PR, but it has no repository CI contract.
 ### Scope, contracts, and the merge trigger
 
 - **Scope is the WRITE TARGET**, never `completion_contract` — it is routinely
-  mislabelled.
+  mislabelled. The live hermes-agent install is always external: worktree and PR.
 - **Attach the PR to the contract LAST**, after the fix is pushed. Only `kanban create`
   accepts the flag; `edit` has none.
 - **`done` triggers `merge-on-done.py`**: mergeable at head, a review naming that head
   sha with an approval verdict, CI green at that exact head. `--apply` to merge.
 - **Review traps:** author cannot prove delegation (all post as `janne022`), so match a
-  verdict marker in the **headline**; never substring-match `APPROVE`.
+  verdict marker in the **headline**; never substring-match `APPROVE`; `done` is not
+  evidence.
 
-```bash
-grep -oE 'janne022/[a-z0-9-]+' <<<"$body"
-grep -oE '[^[:space:]`)>,]*hermes[^[:space:]`)>,]*' <<<"$body"
-grep -oE '[^[:space:]`)>,]*home[^[:space:]`)>,]*' <<<"$body"   # non-empty → out of scope
+```sh
+grep -oE 'janne022/[a-z0-9-]+' "$body"
+grep -oE '[^[:space:]`)>,]*hermes[^[:space:]`)>,]*' "$body"
+grep -oE '[^[:space:]`)>,]*home[^[:space:]`)>,]*' "$body" # non-empty: out of scope
 ```
-
 ## Stack
 
 A large feature ships as an ordered chain of PRs, each one a layer a reviewer can
