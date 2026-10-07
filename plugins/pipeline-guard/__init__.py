@@ -26,7 +26,7 @@ _INTERNAL_ERROR = {
     "message": "pipeline-guard internal error (fail-closed)",
 }
 _DEFAULT_BRANCHES = frozenset({"main", "master"})
-_DEFAULT_DB_PATTERN = r"test|ci"
+_DEFAULT_DB_PATTERN = r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])"
 _PR_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR_URL_RE = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)"
@@ -212,6 +212,13 @@ def _db_guard_pattern() -> str:
     return _DEFAULT_DB_PATTERN
 
 
+def _db_name_allowed(name: str, pattern: str) -> bool:
+    try:
+        return bool(re.search(pattern, name))
+    except re.error:
+        return False
+
+
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
     for match in re.finditer(r"\bgit\s+push\b", command, re.IGNORECASE):
         tail = command[match.end() :].strip()
@@ -303,7 +310,7 @@ def _check_database(command: str) -> dict[str, str] | None:
             "state the database name explicitly and use a name matching test|ci.",
         )
     pattern = _db_guard_pattern()
-    if not all(re.search(pattern, _unquote(name)) for name in names):
+    if not all(_db_name_allowed(_unquote(name), pattern) for name in names):
         return _block(
             _RULE_DATABASE,
             f"refused destructive database operation for {', '.join(map(_unquote, names))}; "
