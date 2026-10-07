@@ -53,8 +53,7 @@ your own PR, or claim completion from a local run.
 4. Delegate review and use the structured evidence transition. Never complete or
    merge from an unverified claim.
 
-The sequence is complete only when the PR head, CI conclusion, review state, and
-completion metadata agree.
+Completion requires the PR head, CI, review, and metadata to agree.
 
 ## Implement and Prove
 
@@ -198,11 +197,12 @@ kanban_request_review(
 )
 ```
 
-The reviewer must post the delegated review as a PR comment and rebase-merge after
-approval. Do not merge your own branch, squash it, or mark the card complete before
-that review and the contract are both satisfied. If review requests changes, fix
-forward on the same branch, rerun the affected tests and exact-head CI, and request
-review again with the new SHA.
+The reviewer posts a PR-comment verdict. The implementer gets **one** fix-forward
+on the same branch, then reruns affected tests and exact-head CI and requests one
+final review. `kanban_request_changes` returns the card to its original implementer.
+This is a new session, not the same conversation; carry concise findings and checks.
+If still blocked, stop and escalate to the planner; do not merge. Kanban does not
+enforce this limit.
 
 For a final completion handoff, retain the evidence block exactly as a metadata
 object with the C4 triple:
