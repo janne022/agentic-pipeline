@@ -206,7 +206,9 @@ def _checkout(full_history: bool, majors: dict[str, int]) -> dict[str, Any]:
     """
     step: dict[str, Any] = {"uses": _uses("checkout", majors)}
     if full_history:
-        step["with"] = {"fetch-depth": "0"}
+        # an int, not a quoted "0": the checkout input is a number the
+        # action parses, and the dumped workflow must read as one.
+        step["with"] = {"fetch-depth": 0}
     return step
 
 
@@ -255,7 +257,7 @@ def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[di
         return [
             {"uses": pnpm},
             {"uses": node_action, "with": {
-                "node-version": "22",
+                "node-version": 22,
                 "cache": "pnpm",
             }},
         ]
@@ -268,7 +270,7 @@ def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[di
         setup["with"] = {"package_json_file": f"{rel}package.json"}
     nvmrc = manifest_dir / ".nvmrc"
     node: dict[str, Any] = {
-        "node-version": "22",
+        "node-version": 22,
         "cache": "pnpm",
     }
     if nvmrc.exists():
@@ -351,7 +353,7 @@ def _diff_source_step() -> list[dict[str, Any]]:
     One step, because the refspec and the diff that consumes it must be
     computed from the same variable — splitting them across two steps means
     threading one through `$GITHUB_OUTPUT` and hoping the two halves stay in
-    step. Both were separately wrong (card t_9e963c3f, measured):
+    step. Both halves were separately wrong (card t_9e963c3f, measured):
 
     - the fetch. A bare `git fetch --no-tags --quiet origin` (the previous
       step) does not create `origin/<base>` in the narrow-refspec clone
@@ -375,17 +377,19 @@ def _diff_source_step() -> list[dict[str, Any]]:
         "id": "diff",
         "run": (
             'if [ "${{ github.event_name }}" = "pull_request" ]; then\n'
-            '  base="${{ github.event.pull_request.base.ref }}"\n'
-            "  spec=+refs/heads/${base}:refs/remotes/origin/${base}\n"
-            "  source=refs/remotes/origin/${base}...HEAD\n"
+            '  echo "source=refs/remotes/origin/'
+            '${{ github.event.pull_request.base.ref }}...HEAD"'
+            ' >> "$GITHUB_OUTPUT"\n'
+            '  echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:'
+            'refs/remotes/origin/${{ github.event.pull_request.base.ref }}"'
+            ' >> "$GITHUB_OUTPUT"\n'
             "else\n"
-            '  base="${{ github.event.before }}"\n'
-            "  spec=+${base}:refs/remotes/origin/push-base\n"
-            "  source=refs/remotes/origin/push-base..HEAD\n"
+            '  echo "source=refs/remotes/origin/push-base..HEAD"'
+            ' >> "$GITHUB_OUTPUT"\n'
+            '  echo "spec=+${{ github.event.before }}:'
+            'refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"\n'
             "fi\n"
-            'git fetch --no-tags --quiet origin "$spec"\n'
-            'echo "source=${source}" >> "$GITHUB_OUTPUT"\n'
-            'echo "base=${base}" >> "$GITHUB_OUTPUT"'
+            'git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"'
         ),
     }]
 
@@ -398,10 +402,25 @@ class _WorkflowDumper(yaml.SafeDumper):
     a human reads while debugging a red run into noise.
     """
 
+    def ignore_aliases(self, data):
+        return True
+
+
+# Values the hand-rolled emitter wrote with explicit quotes, preserved so the
+# workflow a human reads shows `0.12.19` as a PIN, not a float pyyaml could
+# round-trip into 0.12109, and `10.0.x` as the SDK pin, not a bare word.
+# Anything else keeps pyyaml's own plain-or-quoted choice.
+_QUOTE_DOUBLE = re.compile(r"^\d+(?:\.\d+)+$")      # uv pin: version-like
+_QUOTE_SINGLE = re.compile(r"^\d+\.\d+\.x$")        # dotnet SDK: <major>.<minor>.x
+
 
 def _literal_when_multiline(dumper, data: str):
     if "\n" in data:
         return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
+    if _QUOTE_DOUBLE.match(data):
+        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
+    if _QUOTE_SINGLE.match(data):
+        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="'")
     return dumper.represent_scalar("tag:yaml.org,2002:str", data)
 
 
