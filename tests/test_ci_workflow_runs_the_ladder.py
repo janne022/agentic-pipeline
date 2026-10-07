@@ -123,6 +123,13 @@ class TestTheDiffResolvesInACIClone:
     """
 
     def test_checkout_fetches_enough_history_for_a_three_dot_diff(self, tmp_path):
+        """Every DIFF-READING job gets the full history.
+
+        `git diff <base>...HEAD` needs the merge base; at checkout's default
+        depth it exits 128 ("no merge base") and the gate has no diff to scan.
+        Measured: shallow -> git diff exits 128; fetch-depth 0 -> rc 0.
+        The declared gates read the working tree only, so they stay shallow.
+        """
         wf = yaml.safe_load(generate_workflow(_manifest(tmp_path)))
         for gate, job in wf["jobs"].items():
             checkout = next(
@@ -130,12 +137,18 @@ class TestTheDiffResolvesInACIClone:
                  if str(s.get("uses", "")).startswith("actions/checkout")), None
             )
             assert checkout is not None, f"job '{gate}' does not check out"
-            assert str(checkout.get("with", {}).get("fetch-depth")) == "0", (
-                f"job '{gate}' checks out a shallow clone, so "
-                "`git diff <base>...HEAD` cannot compute a merge base and the "
-                "gate has no diff to scan. Measured: shallow -> git diff exits "
-                "128 'no merge base'; fetch-depth 0 -> rc 0 with the real diff"
-            )
+            if gate in CANONICAL_GENERIC:
+                assert str(checkout.get("with", {}).get("fetch-depth")) == "0", (
+                    f"job '{gate}' checks out a shallow clone, so "
+                    "`git diff <base>...HEAD` cannot compute a merge base and "
+                    "the gate has no diff to scan. Measured: shallow -> git "
+                    "diff exits 128 'no merge base'; fetch-depth 0 -> rc 0 "
+                    "with the real diff"
+                )
+            else:
+                # a declared gate runs the repo's own command in the tree;
+                # history would be dead weight, so the generator omits it
+                assert "with" not in checkout, gate
 
     def test_the_fetch_names_the_base_ref_it_needs(self, tmp_path):
         """A fetch that cannot name the base leaves the diff unresolvable.

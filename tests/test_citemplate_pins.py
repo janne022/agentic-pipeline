@@ -152,9 +152,9 @@ class TestPinnedUvSetup:
     def test_the_step_is_a_pinned_action_not_a_shell_bootstrap(self, tmp_path):
         """`pip install uv==x` would be acceptable too; a bare script is not."""
         steps = _setup_steps(["python"], repo_root=None)
-        joined = "\n".join(steps)
+        joined = "\n".join(str(s) for s in steps)
         assert re.search(r"astral-sh/setup-uv@v\d+\.\d+\.\d+", joined), joined
-        assert re.search(r'version: "?\d', joined), joined
+        assert re.search(r"0\.12\.19", joined), joined
 
 
 class TestActionMajorsKeepUpWithTheRepo:
@@ -205,4 +205,4 @@ class TestActionMajorsKeepUpWithTheRepo:
         assert "actions/setup-python@v7" in text
 
     def test_no_setup_for_an_unknown_stack_is_a_checkout_at_the_floor(self):
-        assert _setup_steps(["go"]) == ["      - uses: actions/checkout@v7"]
+        assert _setup_steps(["go"]) == [{"uses": "actions/checkout@v7"}]

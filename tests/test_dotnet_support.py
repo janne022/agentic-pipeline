@@ -92,7 +92,7 @@ class TestDotnetSetupStep:
     def test_empty_setup_steps_fall_back_to_checkout(self):
         # `_setup_steps` with no `repo_root` reads no workflow, so this is the
         # t_e14ae0d5 floor; an unknown stack still gets a real checkout.
-        assert _setup_steps(["go"]) == ["      - uses: actions/checkout@v7"]
+        assert _setup_steps(["go"]) == [{"uses": "actions/checkout@v7"}]
 
 
 class TestDotnetMarkers:

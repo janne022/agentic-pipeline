@@ -154,8 +154,11 @@ class TestPushEventNamesThePushedRange:
         wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
         for job in GENERIC_JOBS:
             steps = wf["jobs"][job]["steps"]
-            source = next(s for s in steps if s.get("name") == "Resolve the diff source")
-            assert "${{ github.event.before }}..HEAD" in source["run"], job
+            source = next(
+                s for s in steps
+                if s.get("name") == "Resolve and fetch the diff source"
+            )
+            assert '"source=refs/remotes/origin/push-base..HEAD"' in source["run"], job
             assert "origin/main...HEAD" not in source["run"], job
             checkout = _step(steps, "actions/checkout")
             assert checkout.get("with", {}).get("fetch-depth") == 0, job

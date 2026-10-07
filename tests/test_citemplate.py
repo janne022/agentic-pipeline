@@ -114,7 +114,8 @@ class TestDiffSourceIsNamed:
         generated = generate_workflow(m)
         # the push branch fetches its own before-SHA onto a named push-base ref
         assert "refs/remotes/origin/push-base" in generated
-        assert "+${base}:refs/remotes/origin/push-base" in generated
+        assert ('echo "spec=+${{ github.event.before }}:'
+                'refs/remotes/origin/push-base"') in generated
         # the diff source names that ref, two dots (rebase-merge rewrites history)
         assert "refs/remotes/origin/push-base..HEAD" in generated
         # the empty-by-construction spec is gone
