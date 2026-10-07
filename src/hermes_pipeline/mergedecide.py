@@ -134,7 +134,7 @@ def decide(
         return verdict
 
     # (a) required contexts at this exact SHA
-    ver_a = _check_contexts(repo, head, sleep=sleep)
+    ver_a = _check_contexts(repo, head, base=base, sleep=sleep)
     conditions.append(ver_a)
     # (b) delegated review comment naming this head, by a non-author
     try:
@@ -169,11 +169,9 @@ def decide(
     return verdict
 
 
-REQUIRED_CONTEXT = "unit"  # ruleset 23960963, "any source"
-
-
 def _check_contexts(
-    repo: str, head: str, *, sleep: Callable[[float], None]
+    repo: str, head: str, *, base: str = "main",
+    sleep: Callable[[float], None]
 ) -> Condition:
     """D-M1(a): every required context completed success at THIS sha.
 
@@ -181,6 +179,27 @@ def _check_contexts(
     The name of the rule is the context name; the evidence names what was
     found at the sha.
     """
+    try:
+        required = mergeauth.required_checks_for_branch(repo, base)
+    except SourceError as exc:
+        return Condition("a-required-contexts", False,
+                         f"base {base!r} required checks unreadable: {exc}",
+                         blocked=True)
+    if not required:
+        try:
+            runs = mergeauth.actions_runs_for_sha(repo, head)
+        except SourceError as exc:
+            return Condition("a-required-contexts", False,
+                             f"unreadable: {exc}", blocked=True)
+        if not runs:
+            return Condition("a-required-contexts", False,
+                             f"no workflow runs at head {head[:12]}")
+        if all(r.get("status") == "completed" and
+               r.get("conclusion") == "success" for r in runs):
+            return Condition("a-required-contexts", True,
+                             f"base {base!r} has no required contexts; all {len(runs)} runs green at {head[:12]}")
+        return Condition("a-required-contexts", False,
+                         f"base {base!r} has no required contexts; not all workflow runs green at {head[:12]}")
     try:
         runs = mergeauth.actions_runs_for_sha(repo, head)
     except SourceError as exc:
@@ -191,62 +210,45 @@ def _check_contexts(
         return Condition(
             "a-required-contexts",
             False,
-            f"no workflow runs at head {head[:12]}; required context "
-            f"'{REQUIRED_CONTEXT}' has never run there",
+            f"no workflow runs at head {head[:12]}; required contexts "
+            f"{required!r} have never run there",
         )
-    # Match the run whose workflow produced the required context. The CI
-    # job is named after the workflow's single job (unit, in ci.yml); the
-    # run's own name is the workflow name. Read the required context from
-    # JOB names, the names the required-check ruleset reports.
-    candidates: dict[str, list[dict]] = {}
-    for run in runs:
-        candidates.setdefault(run.get("name") or "", []).append(run)
-    # Pick the run for the required context by NAME, then read jobs.
-    run = candidates.get("ci") or candidates.get(REQUIRED_CONTEXT)
-    if run is None:
-        names = ", ".join(sorted(n for n in candidates if n))
-        return Condition(
-            "a-required-contexts",
-            False,
-            f"no workflow run named 'ci' or '{REQUIRED_CONTEXT}' at head "
-            f"{head[:12]}; runs found: {names}",
-        )
-    chosen = max(run, key=lambda r: r.get("run_number") or 0)
-    run_id = chosen.get("id")
-    if run_id is None:
-        return Condition(
-            "a-required-contexts", False,
-            f"run without an id at head {head[:12]}", blocked=True,
-        )
+    outcomes = {}
     try:
-        jobs = mergeauth.run_job_outcomes(repo, run_id)
+        for run in runs:
+            run_id = run.get("id")
+            if run_id is None:
+                continue
+            for job in mergeauth.run_job_outcomes(repo, run_id):
+                outcomes.setdefault(job.get("name"), []).append(job)
     except SourceError as exc:
-        return Condition(
-            "a-required-contexts", False, f"unreadable: {exc}", blocked=True
-        )
-    by_name = {j.get("name"): j for j in jobs}
-    job = by_name.get(REQUIRED_CONTEXT)
-    if job is None:
-        names = ", ".join(sorted(n for n in by_name if n))
-        return Condition(
-            "a-required-contexts",
-            False,
-            f"run {run_id} at head {head[:12]} has no job named "
-            f"'{REQUIRED_CONTEXT}' (jobs: {names})",
-        )
-    status = job.get("status")
-    conclusion = job.get("conclusion")
-    if status == "completed" and conclusion == "success":
-        return Condition(
-            "a-required-contexts",
-            True,
-            f"{REQUIRED_CONTEXT}: completed/success at head {head[:12]} (run {run_id})",
-        )
+        return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
+    failures = []
+    for item in required:
+        context, app_id = item if isinstance(item, tuple) else (item, None)
+        matches = outcomes.get(context, [])
+        if app_id is not None:
+            try:
+                checks = mergeauth.check_runs_for_sha(repo, head)
+            except SourceError as exc:
+                return Condition("a-required-contexts", False,
+                                 f"unreadable: {exc}", blocked=True)
+            matches = [check for check in checks
+                       if check.get("name") == context
+                       and (check.get("app") or {}).get("id") == app_id
+                       and check.get("head_sha") == head]
+        if not matches:
+            failures.append(f"{context}: missing")
+        elif any(j.get("status") != "completed" or j.get("conclusion") != "success"
+                 for j in matches):
+            failures.append(f"{context}: {[(j.get('status'), j.get('conclusion')) for j in matches]}")
+    if not failures:
+        return Condition("a-required-contexts", True,
+                         f"{', '.join(item[0] if isinstance(item, tuple) else item for item in required)}: completed/success at head {head[:12]}")
     return Condition(
         "a-required-contexts",
         False,
-        f"{REQUIRED_CONTEXT} at head {head[:12]}: status={status} "
-        f"conclusion={conclusion} (run {run_id})",
+        f"base {base!r} required checks at head {head[:12]}: {'; '.join(failures)}",
     )
 
 

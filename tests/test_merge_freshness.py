@@ -183,6 +183,8 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
         return _Res(returncode=1, stderr=f"unmatched: {text}")
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                        lambda repo, base: ["unit"])
     monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
     monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD",
                         lambda p, repo, number: HEAD)

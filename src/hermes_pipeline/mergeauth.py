@@ -169,6 +169,38 @@ def actions_runs_for_sha(repo: str, head_sha: str) -> list[dict]:
             for row in page.get("workflow_runs", [])]
 
 
+def required_checks_for_branch(repo: str, branch: str) -> list[str]:
+    """Required check names from the target branch's active rulesets.
+
+    A successful empty ruleset read means there is no configured check rule;
+    unreadable policy is an error, not an empty policy.
+    """
+    from urllib.parse import quote
+
+    endpoint = f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100"
+    required = set()
+    for page in _gh_api_pages(endpoint):
+        for rule in page.get("rules", [page]):
+            if rule.get("type") == "required_status_checks":
+                parameters = rule.get("parameters") or {}
+                checks = parameters.get("required_status_checks")
+                if not isinstance(checks, list):
+                    raise SourceError(f"malformed required checks in {endpoint}")
+                for check in checks:
+                    name = check.get("context")
+                    if not isinstance(name, str) or not name:
+                        raise SourceError(f"malformed required check in {endpoint}")
+                    required.add((name, check.get("integration_id")))
+    return sorted(required, key=lambda item: (item[0], str(item[1])))
+
+
+def check_runs_for_sha(repo: str, sha: str) -> list[dict]:
+    """All commit check-runs, preserving app identity and head SHA."""
+    endpoint = f"repos/{repo}/commits/{sha}/check-runs?per_page=100"
+    return [row for page in _gh_api_pages(endpoint)
+            for row in page.get("check_runs", [])]
+
+
 def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
                      sleep: Callable[[float], None] = _sleep) -> list[dict]:
     """All job rows for one workflow run: name/status/conclusion."""
