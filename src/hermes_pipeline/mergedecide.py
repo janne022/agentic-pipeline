@@ -282,7 +282,10 @@ def _check_review(
     """
     author = mergereview.pr_author(repo, number)
     rows = mergereview.review_comments(repo, number, sleep=sleep)
-    citing = [r for r in rows if mergereview.names_head(r["shas"], head)]
+    citing = [
+        r for r in rows
+        if any(len(sha) == 40 and sha == head for sha in r["shas"])
+    ]
     blocking = [r for r in citing if r.get("sign") == "negative"]
     if blocking:
         who = ", ".join(r["author"] for r in blocking)
@@ -294,12 +297,20 @@ def _check_review(
             f"blocking verdict by {who} names head {head[:12]}: "
             f"{why!r} is a negative review, which does not open the gate",
         )
-    if citing:
-        who = ", ".join(_citing_label(r) for r in citing)
+    positive = [r for r in citing if r.get("sign") == "positive"]
+    if positive:
+        who = ", ".join(_citing_label(r) for r in positive)
         return Condition(
             "b-review-comment",
             True,
-            f"review comment by {who} names head {head[:12]}",
+            f"positive review comment by {who} names head {head[:12]}",
+        )
+    if citing:
+        who = ", ".join(r["author"] for r in citing)
+        return Condition(
+            "b-review-comment",
+            False,
+            f"review comment by {who} names head {head[:12]} but has no explicit positive verdict",
         )
     shas = sorted({s for r in rows for s in r["shas"]})
     if shas:

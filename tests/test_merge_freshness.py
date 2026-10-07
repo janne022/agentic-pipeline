@@ -195,7 +195,8 @@ def _decide_with_ladder(monkeypatch, exit_code, checks):
     _seams(
         monkeypatch,
         _StubLadder(exit_code, checks),
-        [{"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
+        [{"user": {"login": "qa-judge"},
+          "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}],
         GOOD_BODY,
         REPO,
     )

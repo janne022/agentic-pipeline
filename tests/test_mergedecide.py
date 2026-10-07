@@ -136,7 +136,8 @@ class TestVerdictShape:
 
     def test_all_met_yields_mergeable(self, monkeypatch):
         _seams(monkeypatch, review=[
-            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}],
+            {"user": {"login": "qa-judge"},
+             "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}],
             repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
         verdict = decide(REPO, 16, repo_path=Path("."),
                          sleep=lambda s: None)
@@ -250,7 +251,8 @@ class TestStaleReviewRule:
 
     def test_review_of_the_current_head_is_met(self, monkeypatch):
         _seams(monkeypatch, review=[
-            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}])
+            {"user": {"login": "qa-judge"},
+             "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}])
         verdict = decide(REPO, 16, sleep=lambda s: None)
         cond = [c for c in verdict.conditions
                 if c.name == "b-review-comment"][0]
@@ -326,6 +328,13 @@ class TestBlockingVerdictRule:
         ])
         assert cond.met is False
         assert "blocking" in cond.evidence.lower()
+
+    def test_unsigned_investigating_comment_does_not_open_review_gate(self, monkeypatch):
+        cond = self._b_condition(monkeypatch, [{
+            "user": {"login": "qa-judge"},
+            "body": f"## QA review\nInvestigating {HEAD}",
+        }])
+        assert cond.met is False
 
     def test_approve_verdict_still_satisfies_and_names_reviewer(self, monkeypatch):
         cond = self._b_condition(monkeypatch, [
@@ -452,25 +461,22 @@ class TestShortShaCitationRule:
         return [c for c in verdict.conditions
                 if c.name == "b-review-comment"][0]
 
-    def test_twelve_char_citation_is_met(self, monkeypatch):
+    def test_twelve_char_citation_is_not_exact_head_evidence(self, monkeypatch):
         _seams(monkeypatch, review=[
             {"user": {"login": "qa-judge"},
-             "body": f"## QA review — round 2\nHead {HEAD[:12]}"}])
-        cond = self._b(decide(REPO, 49, sleep=lambda s: None))
-        assert cond.met is True
-        assert "qa-judge" in cond.evidence
-        assert HEAD[:12] in cond.evidence
+             "body": f"APPROVE, 0 blocking; head {HEAD[:12]}"}])
+        assert self._b(decide(REPO, 49, sleep=lambda s: None)).met is False
 
-    def test_seven_char_citation_is_met(self, monkeypatch):
-        # git's own minimum abbreviation.
+    def test_seven_char_citation_is_not_exact_head_evidence(self, monkeypatch):
         _seams(monkeypatch, review=[
-            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD[:7]}"}])
-        assert self._b(decide(REPO, 49, sleep=lambda s: None)).met is True
+            {"user": {"login": "qa-judge"},
+             "body": f"APPROVE, 0 blocking; reviewed {HEAD[:7]}"}])
+        assert self._b(decide(REPO, 49, sleep=lambda s: None)).met is False
 
-    def test_full_sha_citation_is_still_met(self, monkeypatch):
-        # PR #53's verdict cites the full hash; do not regress it.
+    def test_full_sha_citation_is_met(self, monkeypatch):
         _seams(monkeypatch, review=[
-            {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}])
+            {"user": {"login": "qa-judge"},
+             "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}])
         assert self._b(decide(REPO, 53, sleep=lambda s: None)).met is True
 
     def test_wrong_short_sha_is_stale_not_met(self, monkeypatch):
@@ -526,7 +532,8 @@ class TestLiveEvidenceRule:
         # head it was given, not a cached or card-supplied one.
         for head in (HEAD, OTHER):
             _seams(monkeypatch, head=head, review=[
-                {"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}])
+                {"user": {"login": "qa-judge"},
+                 "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}])
             verdict = decide(REPO, 16, sleep=lambda s: None)
             assert verdict.head_sha == head
             b = [c for c in verdict.conditions
