@@ -17,10 +17,12 @@ def test_trusted_review_requires_independent_completed_run_and_exact_binding(mon
         conn.execute("INSERT INTO task_runs VALUES (1,'task','qa-judge','done','completed','now',?)", (
             json.dumps({"published_pr": "janne022/hermes-pipeline#9",
                         "reviewed_head": "a" * 40,
-                        "review_comment_id": "comment-id"}),))
+                        "review_comment_url": "https://example.test/review"}),))
         conn.execute("INSERT INTO task_events VALUES ('task','review_requested',?)", (
             json.dumps({"implementer": "backend-worker", "reviewer": "qa-judge"}),))
     monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
-    assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, {"id": "comment-id"})
-    assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, {"id": "comment-id"})
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, {"id": "other"})
+    comment = {"html_url": "https://example.test/review"}
+    assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)
+    assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, comment)
+    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40,
+                              {"html_url": "https://example.test/other"})
