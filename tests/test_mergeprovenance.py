@@ -1,0 +1,26 @@
+import json
+import sqlite3
+
+from hermes_pipeline.mergeprovenance import trusted_review
+
+
+def test_trusted_review_requires_independent_completed_run_and_exact_binding(monkeypatch, tmp_path):
+    db = tmp_path / "kanban.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript("""
+            CREATE TABLE task_runs (
+                id INTEGER, task_id TEXT, profile TEXT, status TEXT,
+                outcome TEXT, ended_at TEXT, metadata TEXT
+            );
+            CREATE TABLE task_events (task_id TEXT, kind TEXT, payload TEXT);
+        """)
+        conn.execute("INSERT INTO task_runs VALUES (1,'task','qa-judge','done','completed','now',?)", (
+            json.dumps({"published_pr": "janne022/hermes-pipeline#9",
+                        "reviewed_head": "a" * 40,
+                        "review_comment_id": "77"}),))
+        conn.execute("INSERT INTO task_events VALUES ('task','review_requested',?)", (
+            json.dumps({"implementer": "backend-worker", "reviewer": "qa-judge"}),))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, {"id": 77})
+    assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, {"id": 77})
+    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, {"id": 78})
