@@ -176,6 +176,16 @@ class TestActionsRunsForSha:
         )
         assert runs == []
 
+    def test_actions_runs_combines_all_pages(self, monkeypatch):
+        pages = [
+            {"workflow_runs": [{"id": 1}]},
+            {"workflow_runs": [{"id": 2}]},
+        ]
+        fake = FakeGh([_Completed(stdout=json.dumps(pages))])
+        monkeypatch.setattr(subprocess, "run", fake)
+        assert actions_runs_for_sha(REPO, PR15_HEAD) == [{"id": 1}, {"id": 2}]
+        assert "--paginate" in fake.calls[0]
+
     def test_query_carries_head_sha(self, monkeypatch):
         fake = FakeGh([_Completed(stdout=json.dumps({"workflow_runs": []}))])
         monkeypatch.setattr(subprocess, "run", fake)
