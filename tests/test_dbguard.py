@@ -13,6 +13,19 @@ _DROP = "DROP " + "DATABASE "
 
 
 class TestDbGuard:
+    def test_default_allows_only_delimited_test_or_ci_tokens(self):
+        for name in ("test", "ci", "app_test", "test_app", "app_ci"):
+            result = scan_db_guard(make_diff([("m/x.sql", [_DROP + name + ";\n"], [])]))
+            assert not result.violations, name
+        for name in ("city_production", "contest", "production", "app_testimonial"):
+            result = scan_db_guard(make_diff([("m/x.sql", [_DROP + name + ";\n"], [])]))
+            assert any(v.rule == "db-name-guard" for v in result.violations), name
+
+    def test_invalid_pattern_fails_closed(self):
+        diff = make_diff([("m/x.sql", [_DROP + "prod;\n"], [])])
+        result = scan_db_guard(diff, pattern="[")
+        assert any(v.rule == "db-name-guard" for v in result.violations)
+
     def test_drop_database_on_nonmatching_name_violation(self):
         diff = make_diff([("migrations/01_drop.sql", ["DROP DATABASE skafferi;\n"], [])])
         res = scan_db_guard(diff, pattern="test|ci")
