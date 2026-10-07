@@ -632,7 +632,7 @@ def _pr_changed_paths(repo: str, number: int) -> list[str] | None:
     paths: list[str] = []
     for row in rows:
         name = row.get("filename")
-        if isinstance(name, str):
+        if isinstance(name, str) and row.get("status") != "removed":
             paths.append(name)
     return paths
 
