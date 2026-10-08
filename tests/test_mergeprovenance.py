@@ -1,34 +1,212 @@
+"""Portable lifecycle regressions; set HERMES_NATIVE_SOURCE for real native API probes."""
 import json
+import os
 import sqlite3
 
-from hermes_pipeline.mergeprovenance import trusted_review
+import pytest
+
+from hermes_pipeline.mergeprovenance import ProvenanceError, trusted_review
+
+REPO = "janne022/hermes-pipeline"
+HEAD = "a" * 40
+COMMENT = {"id": 19, "html_url": "https://github.com/janne022/hermes-pipeline/issues/9#issuecomment-19"}
+METADATA = {"published_pr": REPO + "#9", "reviewed_head": HEAD,
+            "review_comment_id": COMMENT["id"], "review_comment_url": COMMENT["html_url"]}
 
 
-def test_trusted_review_requires_independent_completed_run_and_exact_binding(monkeypatch, tmp_path):
-    db = tmp_path / "kanban.db"
-    with sqlite3.connect(db) as conn:
-        conn.executescript("""
-            CREATE TABLE task_runs (
-                id INTEGER, task_id TEXT, profile TEXT, status TEXT,
-                outcome TEXT, ended_at TEXT, metadata TEXT
-            );
-            CREATE TABLE task_events (task_id TEXT, run_id INTEGER, kind TEXT, payload TEXT);
-        """)
-        conn.execute("INSERT INTO task_runs VALUES (1,'task','qa-judge','done','completed','now',?)", (
-            json.dumps({"published_pr": "janne022/hermes-pipeline#9",
-                        "reviewed_head": "a" * 40,
-                        "review_comment_url": "https://example.test/review"}),))
-        conn.execute("INSERT INTO task_events VALUES ('task',2,'review_requested',?)", (
-            json.dumps({"implementer": "backend-worker", "reviewer": "qa-judge"}),))
+@pytest.fixture
+def board(monkeypatch, tmp_path):
+    db = tmp_path / "native-test-board" / "kanban.db"
+    db.parent.mkdir()
     monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
-    comment = {"html_url": "https://example.test/review"}
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
-    with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE task_events SET run_id=1")
-    assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
-    assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, comment)  # g0:allow:secrets t_28a25e85
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40,  # g0:allow:secrets t_28a25e85
-                              {"html_url": "https://example.test/other"})
-    with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE task_runs SET profile='backend-worker'")
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+    for name in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    native = None
+    if source := os.environ.get("HERMES_NATIVE_SOURCE"):
+        monkeypatch.syspath_prepend(source)
+        from hermes_cli import kanban_db as native
+        native.init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    if native is not None:
+        # Disable notifications only; the lifecycle and provenance writes are real.
+        monkeypatch.setattr(native, "_fire_task_hook", lambda *a, **kw: None)
+        task = native.create_task(conn, title="Native provenance regression", assignee="backend-worker",
+                                  workspace_kind="scratch", completion_contract="local-only")
+        implementer = native.claim_task(conn, task).current_run_id
+        assert native.request_review(conn, task, summary="Ready for independent review",
+                                     reviewer="qa-judge", expected_run_id=implementer)
+        reviewer = native.claim_review_task(conn, task).current_run_id
+        assert native.complete_task(conn, task, summary="Independent review approved",
+                                    metadata=METADATA, expected_run_id=reviewer, fire_lifecycle_hook=False)
+    else:
+        # Native table/row shapes for CI, which does not install Hermes Agent.
+        conn.executescript("""
+            CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT,
+                status TEXT, outcome TEXT, started_at INTEGER, ended_at INTEGER, metadata TEXT);
+            CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, run_id INTEGER,
+                kind TEXT, payload TEXT, created_at INTEGER);
+        """)
+        task, implementer, reviewer = "task", 1, 2
+        conn.execute("INSERT INTO task_runs VALUES (1,?,'backend-worker','review','review_requested',10,11,'{}')", (task,))
+        conn.execute("INSERT INTO task_runs VALUES (2,?,'qa-judge','done','completed',11,12,?)", (task, json.dumps(METADATA)))
+        for event_id, run, kind, payload, at in (
+            (1, 1, "claimed", {"run_id": 1}, 10),
+            (2, 1, "review_requested", {"implementer": "backend-worker", "reviewer": "qa-judge"}, 11),
+            (3, 2, "claimed", {"run_id": 2, "source_status": "review"}, 11),
+            (4, 2, "completed", {}, 12),
+        ):
+            conn.execute("INSERT INTO task_events VALUES (?,?,?,?,?,?)", (event_id, task, run, kind, json.dumps(payload), at))
+        conn.commit()
+    assert implementer != reviewer
+    yield conn, task, implementer, reviewer
+    conn.close()
+
+
+def test_native_review_chain_accepts_distinct_implementer_and_reviewer_runs(board):
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("damage", [
+    "unrelated_run", "prior_run", "superseded", "non_review_claim", "missing_claim",
+    "ambiguous_claim", "missing_request_run", "wrong_request_profile", "wrong_request_outcome",
+    "missing_claim_run", "payload_run_mismatch", "malformed_claim", "wrong_task",
+    "self_review", "wrong_profile", "unfinished", "invalidated", "reopened",
+    "claim_before_request", "completion_before_claim", "missing_completion", "ambiguous_completion",
+    "changed_pr", "changed_head", "changed_comment_id", "changed_comment_url",
+])
+def test_review_chain_rejects_broken_linkage(board, damage):
+    conn, task, implementer, reviewer = board
+    request = conn.execute("SELECT * FROM task_events WHERE kind='review_requested'").fetchone()
+    claim = conn.execute("SELECT * FROM task_events WHERE kind='claimed' AND run_id=?", (reviewer,)).fetchone()
+    completion = conn.execute("SELECT * FROM task_events WHERE kind='completed'").fetchone()
+    if damage in ("unrelated_run", "prior_run"):
+        conn.execute("UPDATE task_events SET run_id=? WHERE id=?", (reviewer + 100, claim["id"]))
+        if damage == "prior_run":
+            conn.execute("UPDATE task_runs SET ended_at=0 WHERE id=?", (reviewer,))
+    elif damage in ("superseded", "invalidated", "reopened"):
+        kind = {"superseded": "review_requested", "invalidated": "changes_requested", "reopened": "promoted"}[damage]
+        conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,?,?)",
+                     (task, implementer, kind, request["payload"], completion["created_at"]))
+    elif damage in ("non_review_claim", "payload_run_mismatch", "malformed_claim"):
+        payload = {"non_review_claim": '{"run_id": %d}' % reviewer,
+                   "payload_run_mismatch": json.dumps({"run_id": implementer, "source_status": "review"}),
+                   "malformed_claim": "[]"}[damage]
+        conn.execute("UPDATE task_events SET payload=? WHERE id=?", (payload, claim["id"]))
+    elif damage in ("missing_claim", "missing_completion"):
+        conn.execute("DELETE FROM task_events WHERE id=?", ((claim if damage == "missing_claim" else completion)["id"],))
+    elif damage in ("ambiguous_claim", "ambiguous_completion"):
+        row = claim if damage == "ambiguous_claim" else completion
+        conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,?,?)",
+                     tuple(row[k] for k in ("task_id", "run_id", "kind", "payload", "created_at")))
+    elif damage == "missing_request_run":
+        conn.execute("UPDATE task_events SET run_id=NULL WHERE id=?", (request["id"],))
+    elif damage == "missing_claim_run":
+        conn.execute("DELETE FROM task_runs WHERE id=?", (reviewer,))
+    elif damage == "wrong_request_profile":
+        conn.execute("UPDATE task_runs SET profile='other' WHERE id=?", (implementer,))
+    elif damage == "wrong_request_outcome":
+        conn.execute("UPDATE task_runs SET outcome='completed' WHERE id=?", (implementer,))
+    elif damage == "wrong_task":
+        conn.execute("UPDATE task_runs SET task_id='other' WHERE id=?", (reviewer,))
+    elif damage in ("self_review", "wrong_profile"):
+        conn.execute("UPDATE task_runs SET profile='backend-worker' WHERE id=?", (reviewer,))
+        if damage == "self_review":
+            conn.execute("UPDATE task_events SET payload=? WHERE id=?",
+                         (json.dumps({"implementer": "backend-worker", "reviewer": "backend-worker"}), request["id"]))
+    elif damage == "unfinished":
+        conn.execute("UPDATE task_runs SET ended_at=NULL WHERE id=?", (reviewer,))
+    elif damage == "claim_before_request":
+        conn.execute("UPDATE task_events SET created_at=0 WHERE id=?", (claim["id"],))
+    elif damage == "completion_before_claim":
+        conn.execute("UPDATE task_runs SET ended_at=0 WHERE id=?", (reviewer,))
+    else:
+        metadata = dict(METADATA)
+        key, value = {"changed_pr": ("published_pr", REPO + "#10"),
+                      "changed_head": ("reviewed_head", "b" * 40),
+                      "changed_comment_id": ("review_comment_id", 20),
+                      "changed_comment_url": ("review_comment_url", COMMENT["html_url"] + "x")}[damage]
+        metadata[key] = value
+        conn.execute("UPDATE task_runs SET metadata=? WHERE id=?", (json.dumps(metadata), reviewer))
+    conn.commit()
+    try:
+        assert not trusted_review(REPO, 9, HEAD, COMMENT)
+    except ProvenanceError:
+        pass  # Malformed evidence is also a fail-closed outcome for consumers.
+
+
+def test_review_metadata_must_match_requested_pr_head_and_comment(board):
+    assert not trusted_review(REPO, 10, HEAD, COMMENT)
+    assert not trusted_review(REPO, 9, "b" * 40, COMMENT)
+    assert not trusted_review(REPO, 9, HEAD, {"id": 20, "html_url": COMMENT["html_url"]})
+
+
+@pytest.mark.parametrize("raw", ["[]", "null", "not-json"])
+def test_malformed_run_metadata_fails_closed(board, raw):
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_runs SET metadata=? WHERE id=?", (raw, reviewer))
+    conn.commit()
+    with pytest.raises(ProvenanceError):
+        trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_matching_prior_same_profile_run_cannot_replace_claimed_run(board):
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_runs SET metadata='{}' WHERE id=?", (reviewer,))
+    conn.execute("INSERT INTO task_runs (task_id,profile,status,outcome,started_at,ended_at,metadata) "
+                 "VALUES (?,'qa-judge','done','completed',0,1,?)", (task, json.dumps(METADATA)))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("kind", ["blocked", "status", "review_reopened", "reclaimed", "assigned"])
+def test_later_transition_invalidates_review(board, kind):
+    conn, task, implementer, reviewer = board
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) "
+                 "SELECT task_id,run_id,?,'{}',created_at FROM task_events WHERE kind='completed'", (kind,))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_event_id_order_is_required_even_when_timestamps_tie(board):
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_events SET id=-id WHERE kind='claimed' AND run_id=?", (reviewer,))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("value", ["prefix " + REPO + "#9", REPO + "#9suffix"])
+def test_published_pr_is_an_exact_identifier(board, value):
+    conn, task, implementer, reviewer = board
+    metadata = {**METADATA, "published_pr": value}
+    conn.execute("UPDATE task_runs SET metadata=? WHERE id=?", (json.dumps(metadata), reviewer))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_comment_only_event_does_not_invalidate_review(board):
+    conn, task, implementer, reviewer = board
+    conn.execute("INSERT INTO task_events (task_id,kind,payload,created_at) "
+                 "SELECT task_id,'commented','{}',created_at FROM task_events WHERE kind='completed'")
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("kind", ["claimed", "completed"])
+def test_duplicate_linkage_before_request_is_ambiguous(board, kind):
+    conn, task, implementer, reviewer = board
+    conn.execute("INSERT INTO task_events (id,task_id,run_id,kind,payload,created_at) "
+                 "SELECT -id,task_id,run_id,kind,payload,created_at FROM task_events "
+                 "WHERE kind=? AND run_id=?", (kind, reviewer))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("raw", ["[]", "null", "not-json"])
+def test_malformed_request_fails_closed(board, raw):
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_events SET payload=? WHERE kind='review_requested'", (raw,))
+    conn.commit()
+    with pytest.raises(ProvenanceError):
+        trusted_review(REPO, 9, HEAD, COMMENT)
