@@ -167,6 +167,20 @@ def decide(
         )
     conditions.append(ver_e)
 
+    # Evidence is valid only for one unchanged PR snapshot throughout collection.
+    try:
+        final_head = mergerepo.pr_oid(repo, number)
+        final_base = mergeauth.pr_base_branch(repo, number)
+    except (PullNumberError, SourceError) as exc:
+        conditions.append(Condition("pr-snapshot-stable", False,
+                                    f"final head/base unreadable: {exc}", blocked=True))
+    else:
+        if final_head != head or final_base != actual_base:
+            conditions.append(Condition(
+                "pr-snapshot-stable", False,
+                f"PR head/base changed during evidence collection "
+                f"({head}/{actual_base} -> {final_head}/{final_base})", blocked=True))
+
     verdict.conditions = conditions
     if any(c.blocked for c in conditions):
         verdict.decision = BLOCKED
