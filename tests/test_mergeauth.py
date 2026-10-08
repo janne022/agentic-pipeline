@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_pipeline import mergeauth
 from hermes_pipeline.mergeauth import (
     SourceError,
     actions_runs_for_sha,
@@ -299,3 +300,21 @@ class TestMergeShaAfterRebase:
             REPO, 15, PR15_HEAD, sleep=clock, rounds=5
         )
         assert out == new_oid
+def test_required_checks_include_branch_protection_contexts(monkeypatch):
+    calls = []
+
+    def pages(endpoint, **kwargs):
+        calls.append(endpoint)
+        return [{"rules": []}]
+
+    def api(endpoint, **kwargs):
+        calls.append(endpoint)
+        return {"contexts": ["build / check"], "checks": [
+            {"context": "build / check", "app_id": 42}]}
+
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
+    monkeypatch.setattr(mergeauth, "gh_api", api)
+    assert mergeauth.required_checks_for_branch("o/r", "release/2") == [
+        ("build / check", 42)]
+    assert any("branches/release%2F2/protection/required_status_checks" in c
+               for c in calls)

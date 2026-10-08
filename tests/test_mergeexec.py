@@ -75,6 +75,7 @@ def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
         return _view({"state": "OPEN", "mergedAt": None, "mergeCommit": None})
 
     mapping = {
+        "baseRefName": lambda a: _view({"baseRefName": "main"}),
         "headRefOid": lambda a: _view({"headRefOid": head}),
         "head_sha=": lambda a: _view({"workflow_runs": [
             {"name": "ci", "run_number": 3, "id": 700}]}),
