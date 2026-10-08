@@ -618,6 +618,15 @@ class TestLiveEvidenceRule:
         assert first is not second
 
 
+def test_pr_files_duplicate_path_refuses_untrustworthy_listing(monkeypatch):
+    result = type("Result", (), {"returncode": 0, "stdout": json.dumps([
+        [{"filename": "a.py", "status": "modified"}],
+        [{"filename": "a.py", "status": "modified"}],
+    ])})()
+    monkeypatch.setattr(mergedecide.subprocess, "run", lambda *a, **kw: result)
+    assert mergedecide._pr_changed_paths("o/r", 4) is None
+
+
 class TestMergeableRule:
     def test_unknown_mergeable_is_not_met_not_blocked(self, monkeypatch):
         # `mergeable: UNKNOWN` encodes as null in gh --json. Polled, never
