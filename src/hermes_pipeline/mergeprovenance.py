@@ -17,8 +17,18 @@ def _pr_matches(value: object, repo: str, number: int) -> bool:
     text = str(value or "")
     if text.isdigit():
         return int(text) == number
-    m = re.search(r"(?:github\.com/)?([\w.-]+/[\w.-]+)(?:/pull/|#)(\d+)", text)
+    m = re.fullmatch(r"(?:https://github\.com/|github\.com/)?([\w.-]+/[\w.-]+)(?:/pull/|#)(\d+)", text)
     return bool(m and m.group(1).lower() == repo.lower() and int(m.group(2)) == number)
+
+
+def _object(raw: str | None, label: str) -> dict:
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ProvenanceError(f"malformed {label}") from exc
+    if not isinstance(value, dict):
+        raise ProvenanceError(f"malformed {label}")
+    return value
 
 
 def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
@@ -31,48 +41,76 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
         raise ProvenanceError("HERMES_KANBAN_DB does not name a readable database")
     try:
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")  # Runs and events must describe the same snapshot.
             runs = conn.execute(
-                "SELECT id, task_id, profile, metadata FROM task_runs "
-                "WHERE status='done' AND outcome='completed' AND ended_at IS NOT NULL"
+                "SELECT id, task_id, profile, status, outcome, started_at, ended_at, metadata FROM task_runs"
             ).fetchall()
             events = conn.execute(
-                "SELECT task_id, run_id, payload FROM task_events WHERE kind='review_requested'"
+                "SELECT id, task_id, run_id, kind, payload, created_at FROM task_events ORDER BY id"
             ).fetchall()
     except (sqlite3.Error, OSError) as exc:
         raise ProvenanceError(f"kanban provenance unreadable: {exc}") from exc
-    comment_id = str(comment.get("id", ""))
+    comment_id = str(comment.get("id") or "")
     comment_url = comment.get("html_url")
-    if not comment_id and not comment_url:
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or (not comment_id and not comment_url):
         return False
     run_index = {}
-    for run_id, task_id, profile, raw in runs:
-        try:
-            metadata = json.loads(raw or "{}")
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise ProvenanceError("malformed reviewer run metadata") from exc
-        if not isinstance(metadata, dict):
-            raise ProvenanceError("malformed reviewer run metadata")
-        run_index.setdefault(task_id, {})[run_id] = (profile, metadata)
-    for task_id, event_run_id, raw in events:
-        try:
-            payload = json.loads(raw or "{}")
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise ProvenanceError("malformed review_requested event") from exc
-        if not isinstance(payload, dict):
-            raise ProvenanceError("malformed review_requested event")
+    for run in runs:
+        metadata = _object(run["metadata"], "reviewer run metadata")
+        run_index[(run["task_id"], run["id"])] = (run, metadata)
+    task_events = {}
+    requests = {}
+    for event in events:
+        task_events.setdefault(event["task_id"], []).append(event)
+        if event["kind"] == "review_requested":
+            payload = _object(event["payload"], "review_requested event")
+            requests[event["task_id"]] = (event, payload)
+    # Only non-lifecycle observations may intervene; unknown transitions fail closed.
+    observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized"}
+    for task_id, (request, payload) in requests.items():
         implementer, reviewer = payload.get("implementer"), payload.get("reviewer")
-        if not isinstance(implementer, str) or not isinstance(reviewer, str) or reviewer == implementer:
+        if (not isinstance(implementer, str) or not implementer.strip()
+                or not isinstance(reviewer, str) or not reviewer.strip() or reviewer == implementer):
             continue
-        run = run_index.get(task_id, {}).get(event_run_id)
-        if run is None:
+        origin = run_index.get((task_id, request["run_id"]))
+        if origin is None:
             continue
-        profile, metadata = run
-        if profile != reviewer or not _pr_matches(metadata.get("published_pr"), repo, number):
+        origin_run, _ = origin
+        if (origin_run["profile"] != implementer or origin_run["status"] != "review"
+                or origin_run["outcome"] != "review_requested"):
             continue
-        if metadata.get("reviewed_head") != head:
+        subsequent = [e for e in task_events[task_id]
+                      if e["id"] > request["id"] and e["kind"] not in observations]
+        if [e["kind"] for e in subsequent] != ["claimed", "completed"]:
             continue
-        if comment_url and metadata.get("review_comment_url") == comment_url:
-            return True
-        if comment_id and str(metadata.get("review_comment_id", "")) == comment_id:
-            return True
+        claim, completion = subsequent
+        claimed = _object(claim["payload"], "review claimed event")
+        _object(completion["payload"], "review completed event")
+        run_id = claim["run_id"]
+        if (type(run_id) is not int or type(claimed.get("run_id")) is not int
+                or claimed["run_id"] != run_id or claimed.get("source_status") != "review"
+                or run_id == request["run_id"] or completion["run_id"] != run_id):
+            continue
+        linked = [e for e in task_events[task_id]
+                  if e["run_id"] == run_id and e["kind"] in {"claimed", "completed"}]
+        if len(linked) != 2:
+            continue
+        candidate = run_index.get((task_id, run_id))
+        if candidate is None:
+            continue
+        run, metadata = candidate
+        if run["profile"] != reviewer or run["status"] != "done" or run["outcome"] != "completed":
+            continue
+        times = (origin_run["started_at"], origin_run["ended_at"], request["created_at"],
+                 run["started_at"], claim["created_at"], run["ended_at"], completion["created_at"])
+        if any(type(t) is not int for t in times) or list(times) != sorted(times):
+            continue
+        if not _pr_matches(metadata.get("published_pr"), repo, number) or metadata.get("reviewed_head") != head:
+            continue
+        if comment_url and metadata.get("review_comment_url") != comment_url:
+            continue
+        if comment_id and str(metadata.get("review_comment_id", "")) != comment_id:
+            continue
+        return True
     return False
