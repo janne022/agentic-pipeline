@@ -136,6 +136,16 @@ def pr_mergeability(
     )
 
 
+def pr_base_branch(repo: str, number: int) -> str:
+    """Read the PR's actual base branch; caller defaults are not evidence."""
+    data = _load(_run_gh(["gh", "pr", "view", str(number), "--repo", repo,
+                          "--json", "baseRefName"]))
+    branch = data.get("baseRefName")
+    if not isinstance(branch, str) or not branch:
+        raise SourceError(f"PR #{number} has no readable baseRefName")
+    return branch
+
+
 def _gh_api_pages(endpoint: str, *, attempts: int = 6,
                   sleep: Callable[[float], None] = _sleep) -> list[dict]:
     """Read every REST page; a partial or malformed page is an evidence error."""

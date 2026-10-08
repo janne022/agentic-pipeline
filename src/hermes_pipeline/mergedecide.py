@@ -133,8 +133,16 @@ def decide(
         verdict.decision = BLOCKED
         return verdict
 
+    try:
+        actual_base = mergeauth.pr_base_branch(repo, number)
+    except SourceError as exc:
+        verdict.conditions = [Condition("pr-base-readable", False,
+                                        f"base branch unreadable: {exc}", blocked=True)]
+        verdict.decision = BLOCKED
+        return verdict
+
     # (a) required contexts at this exact SHA
-    ver_a = _check_contexts(repo, head, base=base, sleep=sleep)
+    ver_a = _check_contexts(repo, head, base=actual_base, sleep=sleep)
     conditions.append(ver_a)
     # (b) delegated review comment naming this head, by a non-author
     try:
@@ -148,7 +156,7 @@ def decide(
     ver_c = _check_mergeable(repo, number, sleep=sleep)
     conditions.append(ver_c)
     # (d) the ladder against the REAL PR diff
-    ver_d = _check_ladder(repo_path, number, head, base, sleep=sleep)
+    ver_d = _check_ladder(repo_path, number, head, actual_base, sleep=sleep)
     conditions.append(ver_d)
     # (e) PR body headings, and only claims the diff supports
     try:

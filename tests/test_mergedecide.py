@@ -59,6 +59,7 @@ def _view(payload):
 
 def make_script(monkeypatch, mapping):
     """subprocess.run seam: dispatch on the first mapping key found in argv."""
+    mapping.setdefault("baseRefName", lambda a: _view({"baseRefName": "main"}))
     def run(argv, **kw):
         text = " ".join(str(a) for a in argv)
         for key, responder in mapping.items():
@@ -97,7 +98,7 @@ GOOD_BODY = "## Requirements\nx\n\n## Acceptance\ny"
 
 def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
            body=None, ladder=None, raise_head=None, runs=None,
-           jobs=None, fetch=None, repo_slug=None):
+           jobs=None, fetch=None, repo_slug=None, base_branch="main"):
     """All five evidence seams at once, plus head; each fresh per call."""
     monkeypatch.setattr(mergedecide.mergeprovenance, "trusted_review",
                         lambda repo, number, sha, comment: True)
@@ -114,6 +115,7 @@ def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
     if repo_slug is not None:
         monkeypatch.setattr(mergedecide, "_OVERRIDE_REPO", repo_slug)
     return make_script(monkeypatch, {
+        "baseRefName": lambda a: _view({"baseRefName": base_branch}),
         "headRefOid": (
             (lambda a: (_ for _ in ()).throw(raise_head)) if raise_head else
             (lambda a: _view({"headRefOid": head}))
@@ -177,6 +179,14 @@ class TestContextRule:
                 if c.name == "a-required-contexts"][0]
         assert cond.met is True
         assert "success" in cond.evidence and HEAD[:12] in cond.evidence
+
+    def test_decision_uses_fetched_pr_base_not_caller_default(self, monkeypatch):
+        _seams(monkeypatch, base_branch="release/2")
+        seen = []
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                            lambda repo, base: seen.append(base) or ["unit"])
+        decide(REPO, 16, sleep=lambda s: None)
+        assert seen == ["release/2"]
 
     def test_non_main_base_requires_its_configured_build_context(self, monkeypatch):
         _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700}],
