@@ -119,20 +119,12 @@ def issue_comments(
             capture_output=True, text=True, check=False,
         )
         if proc.returncode == 0:
-            pages = _load(proc.stdout)
-            if pages and isinstance(pages[0], dict):
-                pages = [pages]
-            if not all(isinstance(page, list) for page in pages):
-                raise ReviewGhError("issues-comments pagination returned a non-list page")
-            rows = [row for page in pages for row in page]
-            if not all(isinstance(row, dict) for row in rows):
-                raise ReviewGhError("issues-comments pagination returned malformed row")
-            ids = [row["id"] for row in rows if "id" in row]
-            if ids and len(ids) != len(rows):
-                raise ReviewGhError("issues-comments pagination returned incomplete IDs")
-            if len(ids) != len(set(ids)):
-                raise ReviewGhError("issues-comments pagination returned duplicate ids")
-            return rows
+            from . import mergeauth
+            try:
+                return mergeauth._array_rows(_load(proc.stdout), endpoint, lambda row:
+                    row["id"] if mergeauth._positive_id(row.get("id")) else None)
+            except mergeauth.SourceError as exc:
+                raise ReviewGhError(f"issues-comments pagination: {exc}") from exc
         last = (proc.stderr or "").strip()
         lowered = last.lower()
         if any(

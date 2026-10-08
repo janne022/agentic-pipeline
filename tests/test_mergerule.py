@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from merge_evidence_fixtures import api_payload
 
 from hermes_pipeline import mergerepo, mergedecide
 from hermes_pipeline.mergedecide import merge_exec
@@ -35,7 +36,7 @@ class _Res:
 
 
 def _view(payload):
-    return _Res(stdout=json.dumps(payload))
+    return _Res(stdout=json.dumps(api_payload(payload)))
 
 
 def make_script(monkeypatch, mapping):
@@ -74,7 +75,7 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
 
     def files(argv):
         return _Res(stdout=json.dumps(
-            [{"filename": p} for p in paths]))
+            [[{"filename": p, "status": "modified"} for p in paths]]))
 
     def contents(argv):
         # Every path resolves unless the caller names it in the argv.
@@ -96,6 +97,7 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
         "--json body": lambda a: _view({"body": GOOD_BODY}),
         "mergeCommit": merge_commit,
         "/files": files,
+        f"repos/{REPO}/pulls/": lambda a: _view({"changed_files": len(paths)}),
         "/contents/": contents,
     }
     if merge_calls is not None:

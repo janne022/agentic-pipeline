@@ -154,12 +154,10 @@ def _gh_api_pages(endpoint: str, *, attempts: int = 6,
     for attempt in range(1, attempts + 1):
         try:
             raw = _run_gh(argv)
-            pages = json.loads(raw)
-            if isinstance(pages, dict):
-                pages = [pages]
-            elif isinstance(pages, list) and pages and isinstance(pages[0], list):
-                pages = [page for group in pages for page in group]
-            if not isinstance(pages, list) or not all(isinstance(page, dict) for page in pages):
+            pages = _load(raw)
+            if not isinstance(pages, list) or not pages or not all(
+                isinstance(page, (dict, list)) for page in pages
+            ):
                 raise SourceError(f"invalid paginated JSON from {endpoint}: malformed page")
             return pages
         except SourceError as exc:
@@ -172,25 +170,55 @@ def _gh_api_pages(endpoint: str, *, attempts: int = 6,
                       + "; ".join(receipts))
 
 
+def _array_rows(pages: list, endpoint: str, identity: Callable) -> list[dict]:
+    """gh's successful --paginate exhausts Link; validate every array page.
+
+    Array endpoints do not declare totals. Nonterminal pages must be full
+    (all callers request per_page=100); duplicates/missing identities refuse.
+    """
+    if not pages or not all(isinstance(page, list) for page in pages):
+        raise SourceError(f"malformed array page from {endpoint}")
+    if any(len(page) != 100 for page in pages[:-1]) or len(pages[-1]) > 100:
+        raise SourceError(f"truncated array page from {endpoint}")
+    rows = [row for page in pages for row in page]
+    if not all(isinstance(row, dict) for row in rows):
+        raise SourceError(f"malformed row from {endpoint}")
+    ids = [identity(row) for row in rows]
+    if any(value is None for value in ids):
+        raise SourceError(f"missing or malformed id from {endpoint}")
+    if len(ids) != len(set(ids)):
+        raise SourceError(f"duplicate id across pages from {endpoint}")
+    return rows
+
+
+def _positive_id(value) -> bool:
+    return type(value) is int and value > 0
+
+
 def _rows_from_pages(pages: list[dict], key: str, endpoint: str) -> list[dict]:
     rows = []
     declared = set()
+    if not pages:
+        raise SourceError(f"missing pages from {endpoint}")
     for page in pages:
+        if not isinstance(page, dict):
+            raise SourceError(f"malformed {key} page from {endpoint}")
         values = page.get(key)
         if not isinstance(values, list) or not all(isinstance(row, dict) for row in values):
             raise SourceError(f"malformed {key} page from {endpoint}")
-        if "total_count" in page:
-            total = page["total_count"]
-            if not isinstance(total, int) or total < 0:
-                raise SourceError(f"malformed total_count from {endpoint}")
-            declared.add(total)
+        total = page.get("total_count")
+        if type(total) is not int or total < 0:
+            raise SourceError(f"missing or malformed total_count from {endpoint}")
+        declared.add(total)
         rows.extend(values)
-    if len(declared) > 1:
+    if len(declared) != 1:
         raise SourceError(f"inconsistent total_count from {endpoint}")
-    ids = [row["id"] for row in rows if "id" in row]
+    if not all(_positive_id(row.get("id")) for row in rows):
+        raise SourceError(f"missing or malformed id from {endpoint}")
+    ids = [row["id"] for row in rows]
     if len(ids) != len(set(ids)):
         raise SourceError(f"duplicate id across pages from {endpoint}")
-    if declared and len(rows) != next(iter(declared)):
+    if len(rows) != next(iter(declared)):
         raise SourceError(f"incomplete pagination from {endpoint}: expected {next(iter(declared))}, got {len(rows)}")
     return rows
 
@@ -211,29 +239,41 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
 
     endpoint = f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100"
     required = set()
-    for page in _gh_api_pages(endpoint):
-        for rule in page.get("rules", [page]):
-            if rule.get("type") == "required_status_checks":
-                parameters = rule.get("parameters") or {}
-                checks = parameters.get("required_status_checks")
-                if not isinstance(checks, list):
-                    raise SourceError(f"malformed required checks in {endpoint}")
-                for check in checks:
-                    name = check.get("context")
-                    if not isinstance(name, str) or not name:
-                        raise SourceError(f"malformed required check in {endpoint}")
-                    required.add((name, check.get("integration_id")))
+    rules = _array_rows(_gh_api_pages(endpoint), endpoint, lambda rule: (
+        (rule["ruleset_id"], rule["type"])
+        if _positive_id(rule.get("ruleset_id")) and isinstance(rule.get("type"), str)
+        and rule["type"] else None))
+    for rule in rules:
+        if rule["type"] == "required_status_checks":
+            parameters = rule.get("parameters")
+            checks = parameters.get("required_status_checks") if isinstance(parameters, dict) else None
+            if not isinstance(checks, list):
+                raise SourceError(f"malformed required checks in {endpoint}")
+            for check in checks:
+                if not isinstance(check, dict):
+                    raise SourceError(f"malformed required check in {endpoint}")
+                name, app_id = check.get("context"), check.get("integration_id")
+                if not isinstance(name, str) or not name or (app_id is not None and not _positive_id(app_id)):
+                    raise SourceError(f"malformed required check in {endpoint}")
+                required.add((name, app_id))
     protection = (f"repos/{repo}/branches/{quote(branch, safe='')}"
                   "/protection/required_status_checks")  # g0:allow:secrets t_28a25e85
     try:
-        policy = gh_api(protection)
+        # This endpoint is a singleton object, not a paginated collection.
+        # gh still exhausts any Link response; never silently drop another object.
+        policies = _gh_api_pages(protection)
+        if len(policies) != 1 or not isinstance(policies[0], dict):
+            raise SourceError(f"malformed branch protection policy in {protection}")
+        policy = policies[0]
     except SourceError as exc:
         if "HTTP 404" not in str(exc):
             raise
     else:
-        contexts = policy.get("contexts", [])
-        checks = policy.get("checks", [])
-        if not isinstance(contexts, list) or not isinstance(checks, list):
+        contexts = policy.get("contexts")
+        checks = policy.get("checks")
+        if not isinstance(contexts, list) or not isinstance(checks, list) or not all(
+            isinstance(check, dict) for check in checks
+        ):
             raise SourceError(f"malformed branch protection checks in {protection}")
         checked_names = {check.get("context") for check in checks
                          if isinstance(check, dict)}
@@ -245,7 +285,11 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
         for check in checks:
             name = check.get("context")
             app_id = check.get("app_id")
-            if not isinstance(name, str) or not name:
+            if "app_id" not in check:
+                raise SourceError(f"missing app binding in {protection}")
+            if app_id == -1:
+                app_id = None  # REST's documented "any app" sentinel.
+            if not isinstance(name, str) or not name or (app_id is not None and not _positive_id(app_id)):
                 raise SourceError(f"malformed required check in {protection}")
             required.add((name, app_id))
     return sorted(required, key=lambda item: (item[0], str(item[1])))
@@ -253,14 +297,14 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
 
 def check_runs_for_sha(repo: str, sha: str) -> list[dict]:
     """All commit check-runs, preserving app identity and head SHA."""
-    endpoint = f"repos/{repo}/commits/{sha}/check-runs?per_page=100"
+    endpoint = f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=all"
     return _rows_from_pages(_gh_api_pages(endpoint), "check_runs", endpoint)
 
 
 def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
                      sleep: Callable[[float], None] = _sleep) -> list[dict]:
     """All job rows for one workflow run: name/status/conclusion."""
-    endpoint = f"repos/{repo_owner}/actions/runs/{run_id}/jobs?per_page=100"
+    endpoint = f"repos/{repo_owner}/actions/runs/{run_id}/jobs?per_page=100&filter=all"
     return _rows_from_pages(_gh_api_pages(endpoint, attempts=attempts, sleep=sleep),
                             "jobs", endpoint)
 

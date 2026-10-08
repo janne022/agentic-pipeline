@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from merge_evidence_fixtures import api_payload
 
 from hermes_pipeline import mergerepo, mergedecide
 
@@ -158,7 +159,7 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
             self.stderr = stderr
 
     def _view(payload):
-        return _Res(stdout=json.dumps(payload))
+        return _Res(stdout=json.dumps(api_payload(payload)))
 
     def run(argv, **kw):
         text = " ".join(str(a) for a in argv)
