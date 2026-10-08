@@ -201,6 +201,31 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
                     if not isinstance(name, str) or not name:
                         raise SourceError(f"malformed required check in {endpoint}")
                     required.add((name, check.get("integration_id")))
+    protection = (f"repos/{repo}/branches/{quote(branch, safe='')}"
+                  "/protection/required_status_checks")
+    try:
+        policy = gh_api(protection)
+    except SourceError as exc:
+        if "HTTP 404" not in str(exc):
+            raise
+    else:
+        contexts = policy.get("contexts", [])
+        checks = policy.get("checks", [])
+        if not isinstance(contexts, list) or not isinstance(checks, list):
+            raise SourceError(f"malformed branch protection checks in {protection}")
+        checked_names = {check.get("context") for check in checks
+                         if isinstance(check, dict)}
+        for name in contexts:
+            if not isinstance(name, str) or not name:
+                raise SourceError(f"malformed required context in {protection}")
+            if name not in checked_names:
+                required.add((name, None))
+        for check in checks:
+            name = check.get("context")
+            app_id = check.get("app_id")
+            if not isinstance(name, str) or not name:
+                raise SourceError(f"malformed required check in {protection}")
+            required.add((name, app_id))
     return sorted(required, key=lambda item: (item[0], str(item[1])))
 
 
