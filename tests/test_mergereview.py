@@ -194,6 +194,15 @@ class TestReviewComments:
         assert {row["author"] for row in got} == {OTHER_A, OTHER_B}
         assert any("--paginate" in argv for argv in calls)
 
+    def test_duplicate_comment_ids_across_pages_refuse(self, monkeypatch):
+        pages = [[dict(comment_row(OTHER_A, "hello"), id=5)],
+                 [dict(comment_row(OTHER_B, "later negative"), id=5)]]
+        monkeypatch.setattr(subprocess, "run", lambda argv, **kw:
+                            gh_view_json({"author": {"login": AUTHOR}})
+                            if "view" in argv else gh_api_json(pages))
+        with pytest.raises(ReviewGhError, match="duplicate ids"):
+            issue_comments(REPO, 15)
+
     def test_only_sha_citing_rows_carry_shas(self, pr_view_ok, monkeypatch):
         self._rows = [
             comment_row(OTHER_A, "a general thank-you, no sha"),

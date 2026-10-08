@@ -124,7 +124,15 @@ def issue_comments(
                 pages = [pages]
             if not all(isinstance(page, list) for page in pages):
                 raise ReviewGhError("issues-comments pagination returned a non-list page")
-            return [row for page in pages for row in page]
+            rows = [row for page in pages for row in page]
+            if not all(isinstance(row, dict) for row in rows):
+                raise ReviewGhError("issues-comments pagination returned malformed row")
+            ids = [row["id"] for row in rows if "id" in row]
+            if ids and len(ids) != len(rows):
+                raise ReviewGhError("issues-comments pagination returned incomplete IDs")
+            if len(ids) != len(set(ids)):
+                raise ReviewGhError("issues-comments pagination returned duplicate ids")
+            return rows
         last = (proc.stderr or "").strip()
         lowered = last.lower()
         if any(
