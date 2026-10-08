@@ -22,13 +22,13 @@ def test_trusted_review_requires_independent_completed_run_and_exact_binding(mon
             json.dumps({"implementer": "backend-worker", "reviewer": "qa-judge"}),))
     monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
     comment = {"html_url": "https://example.test/review"}
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)
+    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE task_events SET run_id=1")
-    assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)
+    assert trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
     assert not trusted_review("janne022/hermes-pipeline", 9, "b" * 40, comment)  # g0:allow:secrets t_28a25e85
     assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40,  # g0:allow:secrets t_28a25e85
                               {"html_url": "https://example.test/other"})
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE task_runs SET profile='backend-worker'")
-    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)
+    assert not trusted_review("janne022/hermes-pipeline", 9, "a" * 40, comment)  # g0:allow:secrets t_28a25e85
