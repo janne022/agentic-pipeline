@@ -674,11 +674,16 @@ def _pr_changed_paths(repo: str, number: int) -> list[str] | None:
     if not all(isinstance(page, list) for page in pages):
         return None
     rows = [row for page in pages for row in page]
+    if not all(isinstance(row, dict) and isinstance(row.get("filename"), str)
+               and row.get("filename") for row in rows):
+        return None
+    names = [row["filename"] for row in rows]
+    if len(names) != len(set(names)):
+        return None
     paths: list[str] = []
     for row in rows:
-        name = row.get("filename")
-        if isinstance(name, str) and row.get("status") != "removed":
-            paths.append(name)
+        if row.get("status") != "removed":
+            paths.append(row["filename"])
     return paths
 
 
