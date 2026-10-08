@@ -67,7 +67,8 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             payload = _object(event["payload"], "review_requested event")
             requests[event["task_id"]] = (event, payload)
     # Only non-lifecycle observations may intervene; unknown transitions fail closed.
-    observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized"}
+    observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized",
+                    "heartbeat", "spawned"}
     for task_id, (request, payload) in requests.items():
         implementer, reviewer = payload.get("implementer"), payload.get("reviewer")
         if (not isinstance(implementer, str) or not implementer.strip()
