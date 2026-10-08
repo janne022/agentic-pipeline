@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from merge_evidence_fixtures import api_payload
 
 from hermes_pipeline import mergedecide
 from hermes_pipeline.mergedecide import merge_exec
@@ -24,7 +25,7 @@ class _Res:
 
 
 def _view(payload):
-    return _Res(stdout=json.dumps(payload))
+    return _Res(stdout=json.dumps(api_payload(payload)))
 
 
 def make_script(monkeypatch, mapping):
@@ -87,7 +88,8 @@ def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
         "--json body": lambda a: _view({"body": GOOD_BODY}),
         "mergeCommit": merge_commit,
         "/files": lambda a: _Res(stdout=json.dumps(
-            [{"filename": p} for p in paths])),
+            [[{"filename": p, "status": "modified"} for p in paths]])),
+        f"repos/{REPO}/pulls/": lambda a: _view({"changed_files": len(paths)}),
         "/contents/": lambda a: _view({"type": "file"}),
     }
     if mergeable is not None:
@@ -121,10 +123,10 @@ def _stub_ladder(monkeypatch):
 def test_deleted_files_are_excluded_from_content_readback(monkeypatch):
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: (
-        calls.append(argv) or _Res(stdout=json.dumps([
+        calls.append(argv) or _Res(stdout=json.dumps([[
             {"filename": "src/gone.py", "status": "removed"},
             {"filename": "src/kept.py", "status": "modified"},
-        ]))))
+        ]] if "/files" in argv[2] else {"changed_files": 2}))))
     assert mergedecide._pr_changed_paths(REPO, 3) == ["src/kept.py"]
 
 
@@ -202,6 +204,34 @@ class TestExecute:
         assert "--match-head-commit" in seen[0]
         assert HEAD in seen[0]
 
+    def test_server_refuses_race_after_preflight_with_verified_head(self, monkeypatch):
+        seen = []
+        def endpoint(argv):
+            seen.append(argv)
+            expected = argv[argv.index("--match-head-commit") + 1]
+            assert expected == HEAD
+            # The branch advanced after the final preflight read.
+            assert expected != NEW
+            return _Res(returncode=1, stderr="head commit does not match")
+        _mergeable_script(monkeypatch, run_merge=endpoint)
+        _stub_ladder(monkeypatch)
+        _stub_dm5(monkeypatch)
+        outcome = merge_exec(REPO, 16, repo_path=Path("."), confirm=True, sleep=lambda _: None)
+        assert seen and not outcome["ok"]
+        assert "does not match" in outcome["refused"]
+
+    def test_base_change_after_conflict_assertion_refuses_before_mutation(self, monkeypatch):
+        seen = []
+        _mergeable_script(monkeypatch, run_merge=lambda argv: seen.append(argv) or _Res())
+        _stub_ladder(monkeypatch)
+        def conflict(*args, **kwargs):
+            monkeypatch.setattr(mergedecide.mergeauth, "pr_base_branch", lambda *a: "release/2")
+            return {"ok": True}
+        monkeypatch.setattr(mergedecide, "check_conflicts", conflict)
+        outcome = merge_exec(REPO, 16, repo_path=Path("."), confirm=True, sleep=lambda _: None)
+        assert not outcome["ok"] and not seen
+        assert "base" in outcome["refused"]
+
     def test_unreadable_file_list_refuses_before_merging(self, monkeypatch):
         # The changed-file list is read twice: once by D-M2 (before acting)
         # and once for the landing assertion (after). If it cannot be read
@@ -245,7 +275,7 @@ class TestExecute:
         _stub_dm5(monkeypatch)
         outcome = merge_exec(REPO, 16, repo_path=Path("."),
                              confirm=True, sleep=lambda s: None)
-        assert calls["files"] == 2, "expected a pre-merge and a post-merge read"
+        assert calls["files"] == 7, "one pre-merge read plus six failed post-merge retries"
         assert outcome.get("ok") is False, outcome
         assert "unasserted" in outcome.get("refused", "")
         assert outcome["land_sha"] == NEW, "the landed sha is still reported"
