@@ -163,6 +163,7 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
     def run(argv, **kw):
         text = " ".join(str(a) for a in argv)
         for key, responder in {
+            "baseRefName": lambda a: _view({"baseRefName": "main"}),
             "headRefOid": lambda a: _view({"headRefOid": HEAD}),
             "head_sha=": lambda a: _view({"workflow_runs": [
                 {"name": "ci", "run_number": 3, "id": 700}]}),
