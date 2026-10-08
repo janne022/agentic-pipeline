@@ -172,11 +172,33 @@ def _gh_api_pages(endpoint: str, *, attempts: int = 6,
                       + "; ".join(receipts))
 
 
+def _rows_from_pages(pages: list[dict], key: str, endpoint: str) -> list[dict]:
+    rows = []
+    declared = set()
+    for page in pages:
+        values = page.get(key)
+        if not isinstance(values, list) or not all(isinstance(row, dict) for row in values):
+            raise SourceError(f"malformed {key} page from {endpoint}")
+        if "total_count" in page:
+            total = page["total_count"]
+            if not isinstance(total, int) or total < 0:
+                raise SourceError(f"malformed total_count from {endpoint}")
+            declared.add(total)
+        rows.extend(values)
+    if len(declared) > 1:
+        raise SourceError(f"inconsistent total_count from {endpoint}")
+    ids = [row["id"] for row in rows if "id" in row]
+    if len(ids) != len(set(ids)):
+        raise SourceError(f"duplicate id across pages from {endpoint}")
+    if declared and len(rows) != next(iter(declared)):
+        raise SourceError(f"incomplete pagination from {endpoint}: expected {next(iter(declared))}, got {len(rows)}")
+    return rows
+
+
 def actions_runs_for_sha(repo: str, head_sha: str) -> list[dict]:
     """Workflow runs for a head SHA — all pages from the Actions API."""
     endpoint = f"repos/{repo}/actions/runs?head_sha={head_sha}&per_page=100"
-    return [row for page in _gh_api_pages(endpoint)
-            for row in page.get("workflow_runs", [])]
+    return _rows_from_pages(_gh_api_pages(endpoint), "workflow_runs", endpoint)
 
 
 def required_checks_for_branch(repo: str, branch: str) -> list[str]:
@@ -202,7 +224,7 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
                         raise SourceError(f"malformed required check in {endpoint}")
                     required.add((name, check.get("integration_id")))
     protection = (f"repos/{repo}/branches/{quote(branch, safe='')}"
-                  "/protection/required_status_checks")
+                  "/protection/required_status_checks")  # g0:allow:secrets t_28a25e85
     try:
         policy = gh_api(protection)
     except SourceError as exc:
@@ -232,16 +254,15 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
 def check_runs_for_sha(repo: str, sha: str) -> list[dict]:
     """All commit check-runs, preserving app identity and head SHA."""
     endpoint = f"repos/{repo}/commits/{sha}/check-runs?per_page=100"
-    return [row for page in _gh_api_pages(endpoint)
-            for row in page.get("check_runs", [])]
+    return _rows_from_pages(_gh_api_pages(endpoint), "check_runs", endpoint)
 
 
 def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
                      sleep: Callable[[float], None] = _sleep) -> list[dict]:
     """All job rows for one workflow run: name/status/conclusion."""
     endpoint = f"repos/{repo_owner}/actions/runs/{run_id}/jobs?per_page=100"
-    return [row for page in _gh_api_pages(endpoint, attempts=attempts, sleep=sleep)
-            for row in page.get("jobs", [])]
+    return _rows_from_pages(_gh_api_pages(endpoint, attempts=attempts, sleep=sleep),
+                            "jobs", endpoint)
 
 
 def merge_sha_after_rebase(

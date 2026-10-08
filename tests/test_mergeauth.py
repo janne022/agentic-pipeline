@@ -187,6 +187,16 @@ class TestActionsRunsForSha:
         assert actions_runs_for_sha(REPO, PR15_HEAD) == [{"id": 1}, {"id": 2}]
         assert "--paginate" in fake.calls[0]
 
+    def test_duplicate_ids_across_pages_refuse_partial_or_corrupt_evidence(self, monkeypatch):
+        payload = [
+            {"total_count": 2, "workflow_runs": [{"id": 7}]},
+            {"total_count": 2, "workflow_runs": [{"id": 7}]},
+        ]
+        monkeypatch.setattr(subprocess, "run", FakeGh([
+            _Completed(stdout=json.dumps(payload))]))
+        with pytest.raises(SourceError, match="duplicate id"):
+            actions_runs_for_sha(REPO, PR15_HEAD)
+
     def test_query_carries_head_sha(self, monkeypatch):
         fake = FakeGh([_Completed(stdout=json.dumps({"workflow_runs": []}))])
         monkeypatch.setattr(subprocess, "run", fake)
