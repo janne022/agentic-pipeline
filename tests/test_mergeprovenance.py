@@ -193,6 +193,25 @@ def test_comment_only_event_does_not_invalidate_review(board):
     assert trusted_review(REPO, 9, HEAD, COMMENT)
 
 
+@pytest.mark.parametrize("kind", ["heartbeat", "spawned"])
+def test_worker_observations_do_not_invalidate_review(board, kind):
+    conn, task, implementer, reviewer = board
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) "
+                 "SELECT task_id,run_id,?, '{}',created_at FROM task_events WHERE kind='claimed' AND run_id=?",
+                 (kind, reviewer))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_latest_valid_review_chain_survives_earlier_review_request(board):
+    conn, task, implementer, reviewer = board
+    conn.execute("INSERT INTO task_events (id,task_id,run_id,kind,payload,created_at) "
+                 "SELECT -id,task_id,run_id,kind,payload,created_at-2 FROM task_events "
+                 "WHERE kind='review_requested'")
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
 @pytest.mark.parametrize("kind", ["claimed", "completed"])
 def test_duplicate_linkage_before_request_is_ambiguous(board, kind):
     conn, task, implementer, reviewer = board
