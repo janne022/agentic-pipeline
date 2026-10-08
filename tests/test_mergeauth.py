@@ -179,8 +179,8 @@ class TestActionsRunsForSha:
 
     def test_actions_runs_combines_all_pages(self, monkeypatch):
         pages = [
-            {"workflow_runs": [{"id": 1}]},
-            {"workflow_runs": [{"id": 2}]},
+            {"total_count": 2, "workflow_runs": [{"id": 1}]},
+            {"total_count": 2, "workflow_runs": [{"id": 2}]},
         ]
         fake = FakeGh([_Completed(stdout=json.dumps(pages))])
         monkeypatch.setattr(subprocess, "run", fake)
@@ -198,7 +198,7 @@ class TestActionsRunsForSha:
             actions_runs_for_sha(REPO, PR15_HEAD)
 
     def test_query_carries_head_sha(self, monkeypatch):
-        fake = FakeGh([_Completed(stdout=json.dumps({"workflow_runs": []}))])
+        fake = FakeGh([_Completed(stdout=json.dumps([{"total_count": 0, "workflow_runs": []}]))])
         monkeypatch.setattr(subprocess, "run", fake)
         actions_runs_for_sha(REPO, PR15_HEAD)
         endpoint = fake.calls[0][2]
@@ -278,11 +278,11 @@ class TestRunJobOutcomes:
         assert by_name["unit"]["conclusion"] == "success"
 
     def test_jobs_endpoint_names_owner_and_run_id(self, monkeypatch):
-        fake = FakeGh([_Completed(stdout=json.dumps({"jobs": []}))])
+        fake = FakeGh([_Completed(stdout=json.dumps([{"total_count": 0, "jobs": []}]))])
         monkeypatch.setattr(subprocess, "run", fake)
         assert run_job_outcomes("octocat", 42) == []
         endpoint = fake.calls[0][2]
-        assert endpoint == "repos/octocat/actions/runs/42/jobs?per_page=100"
+        assert endpoint == "repos/octocat/actions/runs/42/jobs?per_page=100&filter=all"
 
 
 class TestMergeShaAfterRebase:
@@ -315,15 +315,13 @@ def test_required_checks_include_branch_protection_contexts(monkeypatch):
 
     def pages(endpoint, **kwargs):
         calls.append(endpoint)
-        return [{"rules": []}]
-
-    def api(endpoint, **kwargs):
-        calls.append(endpoint)
-        return {"contexts": ["build / check"], "checks": [
-            {"context": "build / check", "app_id": 42}]}
+        if "/rules/" in endpoint:
+            return [[]]
+        return [{"contexts": ["build / check"], "checks": [
+            {"context": "build / check", "app_id": 42}]}]
 
     monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
-    monkeypatch.setattr(mergeauth, "gh_api", api)
+
     assert mergeauth.required_checks_for_branch("o/r", "release/2") == [
         ("build / check", 42)]
     assert any("branches/release%2F2/protection/required_status_checks" in c

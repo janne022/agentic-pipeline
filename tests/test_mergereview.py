@@ -13,10 +13,12 @@ D-M1(b) shape, reduced to unit tests on the gh-seam:
 from __future__ import annotations
 
 import json
+import itertools
 import subprocess
 from pathlib import Path
 
 import pytest
+from merge_evidence_fixtures import api_payload
 
 from hermes_pipeline.mergereview import (
     SHA_RE,
@@ -46,7 +48,7 @@ OTHER_SHA = "d" * 40
 def gh_api_json(payload):
     """An ok `gh api` completion returning `payload` as JSON."""
     return subprocess.CompletedProcess(
-        [], 0, stdout=json.dumps(payload), stderr=""
+        [], 0, stdout=json.dumps(api_payload(payload)), stderr=""
     )
 
 
@@ -56,8 +58,12 @@ def gh_view_json(payload):
     )
 
 
+COMMENT_IDS = itertools.count(1)
+
+
 def comment_row(login, body, created="2026-09-26T10:00:00Z"):
     return {
+        "id": next(COMMENT_IDS),
         "user": {"login": login},
         "body": body,
         "created_at": created,
@@ -177,7 +183,7 @@ class TestReviewComments:
         assert AUTHOR not in authors
 
     def test_issue_comments_reads_every_page(self, monkeypatch):
-        pages = [[comment_row(OTHER_A, f"Reviewed {PROJECT_HEAD}")],
+        pages = [[comment_row(OTHER_A, f"Reviewed {PROJECT_HEAD}") for _ in range(100)],
                  [comment_row(OTHER_B, f"Reviewed {PROJECT_HEAD}")]]
         calls = []
 
@@ -195,12 +201,12 @@ class TestReviewComments:
         assert any("--paginate" in argv for argv in calls)
 
     def test_duplicate_comment_ids_across_pages_refuse(self, monkeypatch):
-        pages = [[dict(comment_row(OTHER_A, "hello"), id=5)],
+        pages = [[dict(comment_row(OTHER_A, "hello"), id=i) for i in range(1, 101)],
                  [dict(comment_row(OTHER_B, "later negative"), id=5)]]
         monkeypatch.setattr(subprocess, "run", lambda argv, **kw:
                             gh_view_json({"author": {"login": AUTHOR}})
                             if "view" in argv else gh_api_json(pages))
-        with pytest.raises(ReviewGhError, match="duplicate ids"):
+        with pytest.raises(ReviewGhError, match="duplicate id"):
             issue_comments(REPO, 15)
 
     def test_only_sha_citing_rows_carry_shas(self, pr_view_ok, monkeypatch):

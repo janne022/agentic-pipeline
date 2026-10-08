@@ -207,12 +207,15 @@ def _check_contexts(
         return Condition("a-required-contexts", False,
                          f"base {base!r} required checks unreadable: {exc}",
                          blocked=True)
+    try:
+        runs = mergeauth.actions_runs_for_sha(repo, head)
+    except SourceError as exc:
+        return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
+    if any(not mergeauth._positive_id(run.get("id")) or run.get("head_sha") != head
+           for run in runs):
+        return Condition("a-required-contexts", False,
+                         f"malformed or stale workflow run for head {head[:12]}", blocked=True)
     if not required:
-        try:
-            runs = mergeauth.actions_runs_for_sha(repo, head)
-        except SourceError as exc:
-            return Condition("a-required-contexts", False,
-                             f"unreadable: {exc}", blocked=True)
         if not runs:
             return Condition("a-required-contexts", False,
                              f"no workflow runs at head {head[:12]}")
@@ -222,12 +225,6 @@ def _check_contexts(
                              f"base {base!r} has no required contexts; all {len(runs)} runs green at {head[:12]}")
         return Condition("a-required-contexts", False,
                          f"base {base!r} has no required contexts; not all workflow runs green at {head[:12]}")
-    try:
-        runs = mergeauth.actions_runs_for_sha(repo, head)
-    except SourceError as exc:
-        return Condition(
-            "a-required-contexts", False, f"unreadable: {exc}", blocked=True
-        )
     if not runs:
         return Condition(
             "a-required-contexts",
@@ -238,10 +235,14 @@ def _check_contexts(
     outcomes = {}
     try:
         for run in runs:
-            run_id = run.get("id")
-            if run_id is None:
-                continue
+            run_id = run["id"]
             for job in mergeauth.run_job_outcomes(repo, run_id):
+                if (not mergeauth._positive_id(job.get("id")) or
+                    not mergeauth._positive_id(job.get("run_id")) or
+                    job.get("run_id") != run_id or job.get("head_sha") != head or
+                    not isinstance(job.get("name"), str) or not job["name"]):
+                    return Condition("a-required-contexts", False,
+                                     f"malformed job in workflow run {run_id}", blocked=True)
                 outcomes.setdefault(job.get("name"), []).append(job)
     except SourceError as exc:
         return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
@@ -255,6 +256,12 @@ def _check_contexts(
             except SourceError as exc:
                 return Condition("a-required-contexts", False,
                                  f"unreadable: {exc}", blocked=True)
+            if any(not mergeauth._positive_id(check.get("id")) or check.get("head_sha") != head
+                   or not isinstance(check.get("app"), dict)
+                   or not mergeauth._positive_id(check["app"].get("id"))
+                   for check in checks):
+                return Condition("a-required-contexts", False,
+                                 f"malformed or stale check-run for head {head[:12]}", blocked=True)
             matches = [check for check in checks
                        if check.get("name") == context
                        and (check.get("app") or {}).get("id") == app_id
@@ -528,6 +535,11 @@ def merge_exec(
     Without `confirm` the command is a verdict-only dry run (safe default).
     """
     out = {"repo": repo, "pr": number, "ok": False, "decision": ""}
+    try:
+        actual_base = mergeauth.pr_base_branch(repo, number)
+    except SourceError as exc:
+        out["refused"] = f"base unreadable: {exc}"
+        return out
     verdict = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep)
     out["decision"] = verdict.decision
     out["head_sha"] = verdict.head_sha
@@ -578,7 +590,7 @@ def merge_exec(
     # computed answer from whenever; this is a real merge on local refs.
     if repo_path is not None:
         conflict = check_conflicts(
-            repo_path, repo, number, base=_branch_of(base)
+            repo_path, repo, number, base=actual_base
         )
         if not conflict.get("ok"):
             out["refused"] = (
@@ -587,6 +599,15 @@ def merge_exec(
             )
             return out
         out["conflict_assertion"] = "clean"
+
+    try:
+        if (mergerepo.pr_oid(repo, number) != before or
+            mergeauth.pr_base_branch(repo, number) != actual_base):
+            out["refused"] = "PR head/base changed after preflight"
+            return out
+    except (PullNumberError, SourceError) as exc:
+        out["refused"] = f"final head/base unreadable: {exc}"
+        return out
 
     gh = subprocess.run(
         ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
@@ -649,42 +670,23 @@ def merge_exec(
     return out
 
 
-def _pr_changed_paths(repo: str, number: int) -> list[str] | None:
-    """Files this PR changes, from GitHub's PR files listing (live).
-
-    `None` means the listing could not be read — distinct from an empty
-    list, and never the same thing. A caller that treats `None` as "no
-    files changed" has just rubber-stamped an unread gate.
-    """
+def _pr_changed_paths(repo: str, number: int, *, include_removed: bool = False) -> list[str] | None:
+    """Read all files and check REST changed_files, including deleted rows."""
     endpoint = f"repos/{repo}/pulls/{number}/files?per_page=100"
-    proc = subprocess.run(
-        ["gh", "api", endpoint, "--paginate", "--slurp"],
-        capture_output=True, text=True, check=False,
-    )
-    if proc.returncode != 0:
-        return None
     try:
-        pages = json.loads(proc.stdout)
-    except json.JSONDecodeError:
+        rows = mergeauth._array_rows(mergeauth._gh_api_pages(endpoint), endpoint,
+            lambda row: row.get("filename") if isinstance(row.get("filename"), str)
+            and row["filename"] else None)
+        total = mergeauth.gh_api(f"repos/{repo}/pulls/{number}").get("changed_files")
+        if type(total) is not int or total != len(rows):
+            return None
+        if not all(row.get("status") in {"added", "modified", "removed", "renamed", "copied", "changed", "unchanged"}
+                   for row in rows):
+            return None
+    except (SourceError, AttributeError):
         return None
-    if not isinstance(pages, list):
-        return None
-    if pages and isinstance(pages[0], dict):
-        pages = [pages]
-    if not all(isinstance(page, list) for page in pages):
-        return None
-    rows = [row for page in pages for row in page]
-    if not all(isinstance(row, dict) and isinstance(row.get("filename"), str)
-               and row.get("filename") for row in rows):
-        return None
-    names = [row["filename"] for row in rows]
-    if len(names) != len(set(names)):
-        return None
-    paths: list[str] = []
-    for row in rows:
-        if row.get("status") != "removed":
-            paths.append(row["filename"])
-    return paths
+    return [row["filename"] for row in rows
+            if include_removed or row["status"] != "removed"]
 
 
 def _branch_of(base: str) -> str:
@@ -717,7 +719,7 @@ def enforcement_diff_paths(
     approving on an unestablished fact.
     """
     if paths is None:
-        paths = _pr_changed_paths(repo, number)
+        paths = _pr_changed_paths(repo, number, include_removed=True)
     if paths is None:
         return {
             "readable": False,

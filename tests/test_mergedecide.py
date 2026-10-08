@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from merge_evidence_fixtures import api_payload
 
 from hermes_pipeline import mergedecide
 from hermes_pipeline.mergeauth import SourceError
@@ -54,7 +55,7 @@ class _Res:
 
 
 def _view(payload):
-    return _Res(stdout=json.dumps(payload))
+    return _Res(stdout=json.dumps(api_payload(payload)))
 
 
 def make_script(monkeypatch, mapping):
@@ -92,7 +93,7 @@ def stub_ladder_exit(monkeypatch, exit_code, checks):
     return stub
 
 
-GOOD_JOB = [{"name": "unit", "status": "completed", "conclusion": "success"}]
+GOOD_JOB = [{"id": 1, "name": "unit", "status": "completed", "conclusion": "success"}]
 GOOD_BODY = "## Requirements\nx\n\n## Acceptance\ny"
 
 
@@ -108,7 +109,7 @@ def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
     monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
     runs = runs if runs is not None else [
         {"name": "ci", "run_number": 3, "id": 700,
-         "status": "completed", "conclusion": "success"}]
+         "head_sha": head, "status": "completed", "conclusion": "success"}]
     jobs = jobs if jobs is not None else GOOD_JOB
     if fetch is not None:
         monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD", fetch)
@@ -121,7 +122,7 @@ def _seams(monkeypatch, *, head=HEAD, review=None, mergeable=None,
             (lambda a: _view({"headRefOid": head}))
         ),
         "head_sha=": lambda a: _view({"workflow_runs": runs}),
-        "/jobs": lambda a: _view({"jobs": jobs}),
+        "/jobs": lambda a: _Res(stdout=json.dumps(api_payload({"jobs": jobs}, head))),
         "/comments": lambda a: _view(review if review is not None else []),
         "author": lambda a: _view({"author": {"login": "janne022"}}),
         "mergeable": lambda a: _view(mergeable if mergeable is not None else {
@@ -198,7 +199,7 @@ class TestContextRule:
         assert "changed during" in verdict.conditions[-1].evidence
 
     def test_non_main_base_requires_its_configured_build_context(self, monkeypatch):
-        _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700}],
+        _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700, "head_sha": HEAD}],
                jobs=[{"name": "build / check", "status": "completed",
                       "conclusion": "success"}])
         monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
@@ -209,7 +210,7 @@ class TestContextRule:
         assert "build / check" in cond.evidence
 
     def test_red_matching_job_cannot_be_masked_by_green_duplicate(self, monkeypatch):
-        _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700}],
+        _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700, "head_sha": HEAD}],
                jobs=[{"name": "build / check", "status": "completed",
                       "conclusion": "success"},
                      {"name": "build / check", "status": "completed",
@@ -226,9 +227,9 @@ class TestContextRule:
         monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
                             lambda repo, base: [("build / check", 42)])
         monkeypatch.setattr(mergedecide.mergeauth, "check_runs_for_sha", lambda repo, sha: [
-            {"name": "build / check", "head_sha": HEAD, "status": "completed",
+            {"id": 1, "name": "build / check", "head_sha": HEAD, "status": "completed",
              "conclusion": "failure", "app": {"id": 42}},
-            {"name": "build / check", "head_sha": HEAD, "status": "completed",
+            {"id": 2, "name": "build / check", "head_sha": HEAD, "status": "completed",
              "conclusion": "success", "app": {"id": 99}},
         ])
         cond = mergedecide._check_contexts(REPO, HEAD, base="release/2",

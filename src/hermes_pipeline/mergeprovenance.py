@@ -36,7 +36,7 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
                 "WHERE status='done' AND outcome='completed' AND ended_at IS NOT NULL"
             ).fetchall()
             events = conn.execute(
-                "SELECT task_id, payload FROM task_events WHERE kind='review_requested'"
+                "SELECT task_id, run_id, payload FROM task_events WHERE kind='review_requested'"
             ).fetchall()
     except (sqlite3.Error, OSError) as exc:
         raise ProvenanceError(f"kanban provenance unreadable: {exc}") from exc
@@ -45,15 +45,15 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
     if not comment_id and not comment_url:
         return False
     run_index = {}
-    for _run_id, task_id, profile, raw in runs:
+    for run_id, task_id, profile, raw in runs:
         try:
             metadata = json.loads(raw or "{}")
         except (TypeError, json.JSONDecodeError) as exc:
             raise ProvenanceError("malformed reviewer run metadata") from exc
         if not isinstance(metadata, dict):
             raise ProvenanceError("malformed reviewer run metadata")
-        run_index.setdefault(task_id, []).append((profile, metadata))
-    for task_id, raw in events:
+        run_index.setdefault(task_id, {})[run_id] = (profile, metadata)
+    for task_id, event_run_id, raw in events:
         try:
             payload = json.loads(raw or "{}")
         except (TypeError, json.JSONDecodeError) as exc:
@@ -63,13 +63,16 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
         implementer, reviewer = payload.get("implementer"), payload.get("reviewer")
         if not isinstance(implementer, str) or not isinstance(reviewer, str) or reviewer == implementer:
             continue
-        for profile, metadata in run_index.get(task_id, []):
-            if profile != reviewer or not _pr_matches(metadata.get("published_pr"), repo, number):
-                continue
-            if metadata.get("reviewed_head") != head:
-                continue
-            if comment_url and metadata.get("review_comment_url") == comment_url:
-                return True
-            if comment_id and str(metadata.get("review_comment_id", "")) == comment_id:
-                return True
+        run = run_index.get(task_id, {}).get(event_run_id)
+        if run is None:
+            continue
+        profile, metadata = run
+        if profile != reviewer or not _pr_matches(metadata.get("published_pr"), repo, number):
+            continue
+        if metadata.get("reviewed_head") != head:
+            continue
+        if comment_url and metadata.get("review_comment_url") == comment_url:
+            return True
+        if comment_id and str(metadata.get("review_comment_id", "")) == comment_id:
+            return True
     return False
