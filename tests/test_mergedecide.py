@@ -188,6 +188,15 @@ class TestContextRule:
         decide(REPO, 16, sleep=lambda s: None)
         assert seen == ["release/2"]
 
+    def test_head_change_during_evidence_collection_blocks_decision(self, monkeypatch):
+        _seams(monkeypatch)
+        heads = iter([HEAD, OTHER])
+        monkeypatch.setattr(mergedecide.mergerepo, "pr_oid",
+                            lambda repo, number: next(heads))
+        verdict = decide(REPO, 16, sleep=lambda s: None)
+        assert verdict.decision == BLOCKED
+        assert "changed during" in verdict.conditions[-1].evidence
+
     def test_non_main_base_requires_its_configured_build_context(self, monkeypatch):
         _seams(monkeypatch, runs=[{"name": "build", "run_number": 3, "id": 700}],
                jobs=[{"name": "build / check", "status": "completed",
