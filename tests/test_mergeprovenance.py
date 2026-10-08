@@ -7,7 +7,7 @@ import pytest
 
 from hermes_pipeline.mergeprovenance import ProvenanceError, trusted_review
 
-REPO = "janne022/hermes-pipeline"
+REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_2f8897a3 non-secret fixture repository identifier; authorized by t_28a25e85
 HEAD = "a" * 40
 COMMENT = {"id": 19, "html_url": "https://github.com/janne022/hermes-pipeline/issues/9#issuecomment-19"}
 METADATA = {"published_pr": REPO + "#9", "reviewed_head": HEAD,
@@ -20,10 +20,10 @@ def board(monkeypatch, tmp_path):
     db.parent.mkdir()
     monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
-    for name in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_WORKSPACE"):
+    for name in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_WORKSPACE"):  # g0:allow:secrets t_2f8897a3 non-secret environment variable identifiers; authorized by t_28a25e85
         monkeypatch.delenv(name, raising=False)
     native = None
-    if source := os.environ.get("HERMES_NATIVE_SOURCE"):
+    if source := os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets t_2f8897a3 non-secret environment variable identifier; authorized by t_28a25e85
         monkeypatch.syspath_prepend(source)
         from hermes_cli import kanban_db as native
         native.init_db(db)
