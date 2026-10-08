@@ -82,8 +82,12 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
 
     mapping = {
         "headRefOid": lambda a: _view({"headRefOid": head}),
+        "baseRefName": lambda a: _view({"baseRefName": "main"}),
+        "rules/branches": lambda a: _view({"rules": []}),
+        "required_status_checks": lambda a: _Res(returncode=1, stderr="HTTP 404"),
         "head_sha=": lambda a: _view({"workflow_runs": [
-            {"name": "ci", "run_number": 3, "id": 700}]}),
+            {"name": "ci", "run_number": 3, "id": 700,
+             "status": "completed", "conclusion": "success"}]}),
         "/jobs": lambda a: _view({"jobs": GOOD_JOB}),
         "/comments": lambda a: _view(review),
         "author": lambda a: _view({"author": {"login": "janne022"}}),
@@ -97,6 +101,9 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
     if merge_calls is not None:
         mapping["pr merge"] = merge_calls
     make_script(monkeypatch, mapping)
+    monkeypatch.setattr(mergedecide, "_check_review",
+                        lambda *a, **kw: mergedecide.Condition(
+                            "b-review-comment", True, "approved review fixture"))
     return state
 
 
