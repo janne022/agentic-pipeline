@@ -98,14 +98,17 @@ def test_native_ready_task_review_request_uses_synthesized_origin(board, monkeyp
     implementer = conn.execute("SELECT run_id FROM task_events WHERE task_id=? AND kind='review_requested'",
                               (task,)).fetchone()[0]
     reviewer = native.claim_review_task(conn, task).current_run_id
+    unique_comment = {"id": 29, "html_url": "https://github.com/janne022/hermes-pipeline/pull/9#issuecomment-29"}
+    unique_metadata = {**METADATA, "review_comment_id": unique_comment["id"],
+                       "review_comment_url": unique_comment["html_url"]}
     monkeypatch.setattr(kanban_pr_acceptance_store, "collect_acceptance",
                         lambda contract, pr, **kw: {"ok": True, "classification": "accepted",
                                                    "pr_url": pr, "head_sha": HEAD, "checks": []})
-    assert native.complete_task(conn, task, summary="Independent review approved", metadata=METADATA,
+    assert native.complete_task(conn, task, summary="Independent review approved", metadata=unique_metadata,
                                 expected_run_id=reviewer, fire_lifecycle_hook=False)
     origin = conn.execute("SELECT status,outcome FROM task_runs WHERE id=?", (implementer,)).fetchone()
     assert tuple(origin) == ("review_requested", "review_requested")
-    assert trusted_review(REPO, 9, HEAD, COMMENT)
+    assert trusted_review(REPO, 9, HEAD, unique_comment)
 
 
 def test_ready_origin_run_is_not_accepted_as_a_completed_handoff(board):
@@ -115,11 +118,11 @@ def test_ready_origin_run_is_not_accepted_as_a_completed_handoff(board):
     assert not trusted_review(REPO, 9, HEAD, COMMENT)
 
 
-def test_review_requested_origin_status_is_not_accepted_as_a_completed_handoff(board):
+def test_review_requested_origin_status_is_accepted_as_a_completed_handoff(board):
     conn, _, implementer, _ = board
     conn.execute("UPDATE task_runs SET status='review_requested' WHERE id=?", (implementer,))
     conn.commit()
-    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
 
 
 @pytest.mark.parametrize("damage", [

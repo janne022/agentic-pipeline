@@ -79,7 +79,7 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             continue
         origin_run, _ = origin
         if (origin_run["profile"] != implementer
-                or origin_run["status"] != "review"
+                or origin_run["status"] not in {"review", "review_requested"}
                 or origin_run["outcome"] != "review_requested"):
             continue
         subsequent = [e for e in task_events[task_id]
