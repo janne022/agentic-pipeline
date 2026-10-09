@@ -79,14 +79,22 @@ the stop condition, not an invitation to pick a sensible default. Toolchain
 defaults live in the manifest's `conventions:` block — report a missing block
 instead of inventing a toolchain.
 
+**Fact probe — run before the first edit** and paste the report into a card
+comment:
+
+```text
+hpipe probe facts --repo . --scope <path-prefix> [--json]
+```
+
+It reports evidence, not recommendations or conclusions. Never turn a probe fact
+into an unstated decision.
+
 Re-read the card and acceptance criteria before each substantial change. If an
 acceptance item is ambiguous, comment the exact question and stop. If the requested
 change would alter a schema, public API, or contract outside the card boundary,
 report it for an orchestrator decision; do not quietly broaden the work.
 
-Decide here whether the change is one PR or a stack of layers, and settle it before
-typing: the Stack section below is the decision procedure, and it is much cheaper to
-apply before the files exist than to retrofit afterwards.
+Decide here whether this is one PR or a stack, using the Stack section before editing.
 
 ### 2. Test-first vertical slice
 
@@ -127,9 +135,7 @@ result and the exact command. A violation is printed as
 real violation, correct the manifest or invocation when configuration is wrong, and
 re-run. A skipped optional gate must be reported as skipped, never as passed.
 
-Local results are advisory and are never completion evidence: they are trivially
-forgeable. CI is the authority. The local run is included to catch failures early
-and to show reviewers what was attempted, not to replace the required checks.
+Local results are advisory, never completion evidence: they are forgeable; CI is the authority.
 
 ### 4. Open a PR with a verifiable checklist
 

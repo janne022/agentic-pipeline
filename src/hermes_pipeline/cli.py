@@ -86,6 +86,21 @@ def main(argv: list[str] | None = None) -> int:
         "--refresh", action="store_true",
         help="allow registry lookups for the typescript signal (offline by default)",
     )
+    p_probe = sub.add_parser(
+        "probe", help="report facts and decisions about a scope before work starts"
+    )
+    probe_sub = p_probe.add_subparsers(dest="probe_command", required=True)
+    p_probe_facts = probe_sub.add_parser(
+        "facts", help="scan a scope and report the facts the user must decide"
+    )
+    p_probe_facts.add_argument("--repo", default=".", type=Path)
+    p_probe_facts.add_argument("--scope", required=True,
+                               help="path prefix the probe is asked about")
+    p_probe_facts.add_argument("--json", action="store_true", dest="as_json")
+    # `probe decision` is deliberately NOT registered here. It reads the
+    # record format owned by card t_f0d0f40b (PR #16, still in review);
+    # advertising the subcommand before that format exists would send a
+    # worker to a command that cannot parse a single file.
 
     p_md = sub.add_parser("merge-decision",
                           help="D-M1 verdict: mergeable / not yet / blocked")
@@ -259,6 +274,8 @@ def main(argv: list[str] | None = None) -> int:
                   if args.ciw_operation == "begin" else ci_wait.tick(limit=args.limit))
         print(json.dumps(result, sort_keys=True))
         return 0
+    if args.command == "probe":
+        return _probe(args)
 
     repo: Path = args.repo.resolve()
     if args.command == "check":
@@ -547,6 +564,23 @@ def _advise(repo: Path, args) -> int:
         print(f"advise error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(bundle, indent=2, sort_keys=True) if args.json else render_bundle(bundle))
+    return 0
+
+
+def _probe(args) -> int:
+    """`hpipe probe <sub>` — report, never ask (D6.4)."""
+    import json
+
+    from .probe import collect_facts, render
+
+    if args.probe_command != "facts":
+        print(f"hpipe: unknown probe command: {args.probe_command}", file=sys.stderr)
+        return 2
+    facts = collect_facts(args.repo.resolve(), args.scope)
+    if args.as_json:
+        print(json.dumps({"facts": [f.as_dict() for f in facts]}, indent=2, sort_keys=True))
+    else:
+        print(render(facts, args.scope), end="")
     return 0
 
 
