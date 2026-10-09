@@ -576,7 +576,11 @@ def _probe(args) -> int:
     if args.probe_command != "facts":
         print(f"hpipe: unknown probe command: {args.probe_command}", file=sys.stderr)
         return 2
-    facts = collect_facts(args.repo.resolve(), args.scope)
+    try:
+        facts = collect_facts(args.repo.resolve(), args.scope)
+    except ValueError as exc:
+        print(f"hpipe probe: {exc}", file=sys.stderr)
+        return 2
     if args.as_json:
         print(json.dumps({"facts": [f.as_dict() for f in facts]}, indent=2, sort_keys=True))
     else:

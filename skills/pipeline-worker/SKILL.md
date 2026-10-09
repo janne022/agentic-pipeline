@@ -94,7 +94,9 @@ acceptance item is ambiguous, comment the exact question and stop. If the reques
 change would alter a schema, public API, or contract outside the card boundary,
 report it for an orchestrator decision; do not quietly broaden the work.
 
-Decide here whether this is one PR or a stack, using the Stack section before editing.
+Decide here whether the change is one PR or a stack of layers, and settle it before
+typing: the Stack section below is the decision procedure, and it is much cheaper to
+apply before the files exist than to retrofit afterwards.
 
 ### 2. Test-first vertical slice
 
@@ -135,7 +137,9 @@ result and the exact command. A violation is printed as
 real violation, correct the manifest or invocation when configuration is wrong, and
 re-run. A skipped optional gate must be reported as skipped, never as passed.
 
-Local results are advisory, never completion evidence: they are forgeable; CI is the authority.
+Local results are advisory and are never completion evidence: they are trivially
+forgeable. CI is the authority. The local run is included to catch failures early
+and to show reviewers what was attempted, not to replace the required checks.
 
 ### 4. Open a PR with a verifiable checklist
 
@@ -270,14 +274,7 @@ The rules that decide the layers:
 
 ### When not to stack
 
-Stay **one PR** unless both are true: the change spans **≥3 distinct concerns**
-(concern = a behavior or a contract, not a file), and **at least one concern is
-usable on its own** — a reviewer could approve that layer without the others
-present. A cohesive fix, a single bug, one schema with its consumers in one
-coherent change, or anything under three concerns stays one PR: never split a
-change a reviewer can hold in one sitting, and never open a stack for a single
-layer. A stack that is not linearly dependent on itself is not a stack; use
-separate branches and separate PRs instead.
+Stay **one PR** unless both conditions hold: ≥3 distinct concerns (behaviors or contracts, not files) and one concern is independently usable. Keep cohesive fixes, single bugs, and schemas with consumers in one PR. Do not split work a reviewer can hold in one sitting; never stack a single layer. For parallel work, use separate branches and PRs.
 
 ### Two corrections to the `gh-stack` skill, measured in this repo
 

@@ -80,6 +80,13 @@ def normalise_scope(scope: str) -> str:
     return text.rstrip("/")
 
 
+def validate_scope(root: Path, prefix: str) -> None:
+    """Reject absolute, traversal, and symlink scopes outside the repository."""
+    base = (root / prefix).resolve() if prefix not in {"", "."} else root.resolve()
+    if not base.is_relative_to(root.resolve()):
+        raise ValueError(f"scope escapes repository: {prefix}")
+
+
 def _under(root: Path, prefix: str) -> Path:
     return (root / prefix) if prefix not in {"", "."} else root
 
@@ -234,6 +241,7 @@ def collect_facts(repo: Path, scope: str) -> list[Fact]:
     each. Deterministic order keeps two runs byte-identical, which is what
     makes the report pasteable into a card."""
     prefix = normalise_scope(scope)
+    validate_scope(repo, prefix)
     facts: list[Fact] = []
     js = detect_js_without_ts(repo, prefix)
     if js:
