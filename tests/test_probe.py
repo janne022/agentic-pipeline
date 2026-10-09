@@ -186,6 +186,35 @@ def test_facts_confines_itself_to_the_scope(tmp_path: Path, capsys):
     assert _facts(out) == []
 
 
+def test_facts_rejects_scope_outside_repo_without_reading_it(tmp_path: Path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.js").write_text("1;\n", encoding="utf-8")
+    code, out, err = _run(
+        ["probe", "facts", "--repo", str(repo), "--scope", "../outside", "--json"], capsys
+    )
+    assert code == 2
+    assert out == ""
+    assert "scope" in err.lower()
+
+
+def test_facts_rejects_symlink_scope_escaping_repo(tmp_path: Path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.js").write_text("1;\n", encoding="utf-8")
+    (repo / "linked").symlink_to(outside, target_is_directory=True)
+    code, out, err = _run(
+        ["probe", "facts", "--repo", str(repo), "--scope", "linked", "--json"], capsys
+    )
+    assert code == 2
+    assert out == ""
+    assert "scope" in err.lower()
+
+
 def test_probe_makes_no_network_call_and_spawns_no_subprocess(
     monkeypatch, capsys, js_repo: Path
 ):
