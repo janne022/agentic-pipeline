@@ -326,3 +326,19 @@ def test_required_checks_include_branch_protection_contexts(monkeypatch):
         ("build / check", 42)]
     assert any("branches/release%2F2/protection/required_status_checks" in c
                for c in calls)
+
+
+def test_rulesets_only_repo_does_not_read_legacy_branch_protection(monkeypatch):
+    calls = []
+
+    def pages(endpoint, **kwargs):
+        calls.append(endpoint)
+        return [[{"ruleset_id": 23960963, "type": "required_status_checks",
+                  "parameters": {"required_status_checks": [
+                      {"context": "unit", "integration_id": 15368}]}}]]
+
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
+    assert mergeauth.required_checks_for_branch("janne022/hermes-pipeline", "main") == [
+        ("unit", 15368)]
+    assert len(calls) == 1
+    assert "/rules/branches/main" in calls[0]

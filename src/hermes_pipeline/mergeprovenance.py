@@ -68,7 +68,7 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             requests[event["task_id"]] = (event, payload)
     # Only non-lifecycle observations may intervene; unknown transitions fail closed.
     observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized",
-                    "heartbeat", "spawned"}
+                    "heartbeat", "spawned", "pr_acceptance"}
     for task_id, (request, payload) in requests.items():
         implementer, reviewer = payload.get("implementer"), payload.get("reviewer")
         if (not isinstance(implementer, str) or not implementer.strip()
@@ -78,7 +78,8 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
         if origin is None:
             continue
         origin_run, _ = origin
-        if (origin_run["profile"] != implementer or origin_run["status"] != "review"
+        if (origin_run["profile"] != implementer
+                or origin_run["status"] not in {"review", "review_requested"}
                 or origin_run["outcome"] != "review_requested"):
             continue
         subsequent = [e for e in task_events[task_id]

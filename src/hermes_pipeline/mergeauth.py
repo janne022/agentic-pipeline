@@ -23,6 +23,7 @@ UNSET = "unset"
 BARRIER = "barrier"
 BLOCKED = "blocked"
 POLL_ROUNDS = 10
+RULESETS_ONLY_REPOS = {"janne022/hermes-pipeline"}
 
 
 class SourceError(Exception):
@@ -256,6 +257,8 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
                 if not isinstance(name, str) or not name or (app_id is not None and not _positive_id(app_id)):
                     raise SourceError(f"malformed required check in {endpoint}")
                 required.add((name, app_id))
+    if repo.lower() in RULESETS_ONLY_REPOS:
+        return sorted(required, key=lambda item: (item[0], str(item[1])))
     protection = (f"repos/{repo}/branches/{quote(branch, safe='')}"
                   "/protection/required_status_checks")  # g0:allow:secrets t_28a25e85
     try:
