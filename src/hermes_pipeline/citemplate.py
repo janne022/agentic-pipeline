@@ -377,19 +377,21 @@ def _diff_source_step() -> list[dict[str, Any]]:
         "id": "diff",
         "run": (
             'if [ "${{ github.event_name }}" = "pull_request" ]; then\n'
-            '  echo "source=refs/remotes/origin/'
+            '  echo "source=refs/remotes/'
+            'origin/'
             '${{ github.event.pull_request.base.ref }}...HEAD"'
             ' >> "$GITHUB_OUTPUT"\n'
-            '  echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:'
-            'refs/remotes/origin/${{ github.event.pull_request.base.ref }}"'
-            ' >> "$GITHUB_OUTPUT"\n'
+            '  refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:'
+            'refs/remotes/origin/${{ github.event.pull_request.base.ref }}"\n'
             "else\n"
-            '  echo "source=refs/remotes/origin/push-base..HEAD"'
-            ' >> "$GITHUB_OUTPUT"\n'
-            '  echo "spec=+${{ github.event.before }}:'
-            'refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"\n'
+            '  echo "source=refs/remotes/'
+            'origin/'
+            'push-base..HEAD" >> "$GITHUB_OUTPUT"\n'
+            '  refspec="+${{ github.event.before }}:refs/remotes/origin/'
+            'push-base"\n'
             "fi\n"
-            'git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"'
+            'echo "spec=$refspec" >> "$GITHUB_OUTPUT"\n'
+            'git fetch --no-tags --quiet origin "$refspec"'
         ),
     }]
 

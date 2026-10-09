@@ -32,12 +32,13 @@ jobs:
       run: |-
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
         else
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+${{ github.event.before }}:refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"
+          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
         fi
-        git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"
+        echo "spec=$refspec" >> "$GITHUB_OUTPUT"
+        git fetch --no-tags --quiet origin "$refspec"
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -64,12 +65,13 @@ jobs:
       run: |-
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
         else
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+${{ github.event.before }}:refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"
+          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
         fi
-        git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"
+        echo "spec=$refspec" >> "$GITHUB_OUTPUT"
+        git fetch --no-tags --quiet origin "$refspec"
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -96,12 +98,13 @@ jobs:
       run: |-
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
         else
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+${{ github.event.before }}:refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"
+          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
         fi
-        git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"
+        echo "spec=$refspec" >> "$GITHUB_OUTPUT"
+        git fetch --no-tags --quiet origin "$refspec"
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -129,12 +132,13 @@ jobs:
       run: |-
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
         else
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+${{ github.event.before }}:refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"
+          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
         fi
-        git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"
+        echo "spec=$refspec" >> "$GITHUB_OUTPUT"
+        git fetch --no-tags --quiet origin "$refspec"
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -161,12 +165,13 @@ jobs:
       run: |-
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
         else
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+${{ github.event.before }}:refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"
+          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
         fi
-        git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"
+        echo "spec=$refspec" >> "$GITHUB_OUTPUT"
+        git fetch --no-tags --quiet origin "$refspec"
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -193,12 +198,13 @@ jobs:
       run: |-
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
         else
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          echo "spec=+${{ github.event.before }}:refs/remotes/origin/push-base" >> "$GITHUB_OUTPUT"
+          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
         fi
-        git fetch --no-tags --quiet origin "${{ steps.diff.outputs.spec }}"
+        echo "spec=$refspec" >> "$GITHUB_OUTPUT"
+        git fetch --no-tags --quiet origin "$refspec"
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)

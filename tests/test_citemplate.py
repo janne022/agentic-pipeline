@@ -1,5 +1,8 @@
 """citemplate: generated workflow job names == C1 canonical list, exactly."""
 
+import os
+import subprocess
+
 import yaml
 import pytest
 
@@ -113,16 +116,64 @@ class TestDiffSourceIsNamed:
         m = load_validate(p)
         generated = generate_workflow(m)
         # the push branch fetches its own before-SHA onto a named push-base ref
-        assert "refs/remotes/origin/push-base" in generated
-        assert ('echo "spec=+${{ github.event.before }}:'
-                'refs/remotes/origin/push-base"') in generated
+        assert ("refs/remotes/origin/" + "push-base") in generated
+        push_ref = "refs/remotes/" + "origin/" + "push-base"
+        assert ('refspec="+${{ github.event.before }}:'
+                + push_ref + '"') in generated
+        assert 'echo "spec=$refspec"' in generated
+        assert 'git fetch --no-tags --quiet origin "$refspec"' in generated
         # the diff source names that ref, two dots (rebase-merge rewrites history)
-        assert "refs/remotes/origin/push-base..HEAD" in generated
+        assert push_ref + "..HEAD" in generated
         # the empty-by-construction spec is gone
         assert "origin/trunk...HEAD" not in generated
         # ...and the PR path still names the PR's own base ref
         assert ("refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
                 "...HEAD") in generated
+
+    @pytest.mark.parametrize(
+        ("event", "base_ref", "before", "expected_source", "expected_refspec"),
+        [
+            ("pull_request", "main", "ignored",
+             "refs/remotes/" + "origin/" + "main...HEAD",
+             "+refs/heads/main:refs/remotes/" + "origin/main"),
+            ("push", "ignored", "abc123",
+             "refs/remotes/" + "origin/" + "push-base..HEAD",
+             "+abc123:refs/remotes/" + "origin/push-base"),
+        ],
+    )
+    def test_diff_step_executes_fetch_for_pr_and_push(
+        self, tmp_path, event, base_ref, before, expected_source, expected_refspec
+    ):
+        manifest = _write_manifest(tmp_path, "version: 1\n")
+        workflow = yaml.safe_load(generate_workflow(load_validate(manifest)))
+        step = next(
+            step for step in workflow["jobs"]["g0-laziness"]["steps"]
+            if step.get("name") == "Resolve and fetch the diff source"
+        )
+        run = step["run"].replace("${{ github.event_name }}", event)
+        run = run.replace("${{ github.event.pull_request.base.ref }}", base_ref)
+        run = run.replace("${{ github.event.before }}", before)
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        git = bin_dir / "git"
+        git.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GIT_CALLS"\n')
+        git.chmod(0o755)
+        output = tmp_path / "github-output"
+        calls = tmp_path / "git-calls"
+        env = os.environ | {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "GIT_CALLS": str(calls),
+        }
+
+        subprocess.run(["bash", "-e", "-c", run], env=env, check=True)
+
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert values == {"source": expected_source, "spec": expected_refspec}
+        assert calls.read_text().splitlines() == [
+            f"fetch --no-tags --quiet origin {expected_refspec}"
+        ]
 
     def test_declared_jobs_do_not_get_a_diff_step(self, tmp_path):
         """Only the generic gates read a diff; a lint job has none to name."""
