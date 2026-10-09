@@ -77,10 +77,9 @@ def test_native_review_chain_accepts_distinct_implementer_and_reviewer_runs(boar
     assert trusted_review(REPO, 9, HEAD, COMMENT)
 
 
-@pytest.mark.parametrize("status", ["review", "review_requested"])
-def test_native_request_origin_status_is_accepted(board, status):
+def test_native_request_origin_status_is_accepted(board):
     conn, task, implementer, reviewer = board
-    conn.execute("UPDATE task_runs SET status=? WHERE id=?", (status, implementer))
+    conn.execute("UPDATE task_runs SET status='review' WHERE id=?", (implementer,))
     conn.commit()
     assert trusted_review(REPO, 9, HEAD, COMMENT)
 
@@ -112,6 +111,13 @@ def test_native_ready_task_review_request_uses_synthesized_origin(board, monkeyp
 def test_ready_origin_run_is_not_accepted_as_a_completed_handoff(board):
     conn, task, implementer, reviewer = board
     conn.execute("UPDATE task_runs SET status='ready' WHERE id=?", (implementer,))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_review_requested_origin_status_is_not_accepted_as_a_completed_handoff(board):
+    conn, _, implementer, _ = board
+    conn.execute("UPDATE task_runs SET status='review_requested' WHERE id=?", (implementer,))
     conn.commit()
     assert not trusted_review(REPO, 9, HEAD, COMMENT)
 
