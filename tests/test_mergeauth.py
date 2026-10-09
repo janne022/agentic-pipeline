@@ -338,7 +338,7 @@ def test_rulesets_only_repo_does_not_read_legacy_branch_protection(monkeypatch):
                       {"context": "unit", "integration_id": 15368}]}}]]
 
     monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
-    assert mergeauth.required_checks_for_branch("janne022/hermes-pipeline", "main") == [
+    assert mergeauth.required_checks_for_branch("janne022/hermes-pipeline", "main") == [  # g0:allow:secrets t_068b4c5f non-secret test repository identifier
         ("unit", 15368)]
     assert len(calls) == 1
-    assert "/rules/branches/main" in calls[0]
+    assert "/rules/branches/main" in calls[0]  # g0:allow:secrets t_068b4c5f non-secret ruleset endpoint path

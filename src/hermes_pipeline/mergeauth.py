@@ -23,7 +23,7 @@ UNSET = "unset"
 BARRIER = "barrier"
 BLOCKED = "blocked"
 POLL_ROUNDS = 10
-RULESETS_ONLY_REPOS = {"janne022/hermes-pipeline"}
+RULESETS_ONLY_REPOS = {"janne022/hermes-pipeline"}  # g0:allow:secrets t_068b4c5f non-secret repository policy identifier
 
 
 class SourceError(Exception):

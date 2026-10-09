@@ -86,7 +86,7 @@ def test_native_request_origin_status_is_accepted(board, status):
 
 
 def test_native_ready_task_review_request_uses_synthesized_origin(board, monkeypatch):
-    if not os.environ.get("HERMES_NATIVE_SOURCE"):
+    if not os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets t_068b4c5f non-secret environment variable identifier
         pytest.skip("native producer lifecycle requires HERMES_NATIVE_SOURCE")
     from hermes_cli import kanban_db as native
     from hermes_cli import kanban_pr_acceptance_store
