@@ -9,8 +9,9 @@ from hermes_pipeline.mergeprovenance import ProvenanceError, trusted_review
 
 REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_2f8897a3 non-secret fixture repository identifier; authorized by t_28a25e85
 HEAD = "a" * 40
-COMMENT = {"id": 19, "html_url": "https://github.com/janne022/hermes-pipeline/issues/9#issuecomment-19"}
-METADATA = {"published_pr": REPO + "#9", "reviewed_head": HEAD,
+PR_URL = "https://github.com/janne022/hermes-pipeline/pull/9"
+COMMENT = {"id": 19, "html_url": "https://github.com/janne022/hermes-pipeline/pull/9#issuecomment-19"}
+METADATA = {"published_pr": PR_URL, "reviewed_head": HEAD,
             "review_comment_id": COMMENT["id"], "review_comment_url": COMMENT["html_url"]}
 
 
@@ -33,13 +34,20 @@ def board(monkeypatch, tmp_path):
         # Disable notifications only; the lifecycle and provenance writes are real.
         monkeypatch.setattr(native, "_fire_task_hook", lambda *a, **kw: None)
         task = native.create_task(conn, title="Native provenance regression", assignee="backend-worker",
-                                  workspace_kind="scratch", completion_contract="local-only")
+                                  workspace_kind="scratch", completion_contract=REPO)
         implementer = native.claim_task(conn, task).current_run_id
         assert native.request_review(conn, task, summary="Ready for independent review",
                                      reviewer="qa-judge", expected_run_id=implementer)
         reviewer = native.claim_review_task(conn, task).current_run_id
+        from hermes_cli import kanban_pr_acceptance_store
+        monkeypatch.setattr(kanban_pr_acceptance_store, "collect_acceptance",
+                            lambda contract, pr, **kw: {"ok": True, "classification": "accepted",
+                                                       "pr_url": pr, "head_sha": HEAD, "checks": []})
         assert native.complete_task(conn, task, summary="Independent review approved",
                                     metadata=METADATA, expected_run_id=reviewer, fire_lifecycle_hook=False)
+        kinds = [row[0] for row in conn.execute(
+            "SELECT kind FROM task_events WHERE run_id=? ORDER BY id", (reviewer,))]
+        assert kinds == ["claimed", "pr_acceptance", "completed"]
     else:
         # Native table/row shapes for CI, which does not install Hermes Agent.
         conn.executescript("""
@@ -54,8 +62,9 @@ def board(monkeypatch, tmp_path):
         for event_id, run, kind, payload, at in (
             (1, 1, "claimed", {"run_id": 1}, 10),
             (2, 1, "review_requested", {"implementer": "backend-worker", "reviewer": "qa-judge"}, 11),
-            (3, 2, "claimed", {"run_id": 2, "source_status": "review"}, 11),
-            (4, 2, "completed", {}, 12),
+            (3, 1, "pr_acceptance", {}, 11),
+            (4, 2, "claimed", {"run_id": 2, "source_status": "review"}, 11),
+            (5, 2, "completed", {}, 12),
         ):
             conn.execute("INSERT INTO task_events VALUES (?,?,?,?,?,?)", (event_id, task, run, kind, json.dumps(payload), at))
         conn.commit()
@@ -66,6 +75,45 @@ def board(monkeypatch, tmp_path):
 
 def test_native_review_chain_accepts_distinct_implementer_and_reviewer_runs(board):
     assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("status", ["review", "review_requested"])
+def test_native_request_origin_status_is_accepted(board, status):
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_runs SET status=? WHERE id=?", (status, implementer))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_native_ready_task_review_request_uses_synthesized_origin(board, monkeypatch):
+    if not os.environ.get("HERMES_NATIVE_SOURCE"):
+        pytest.skip("native producer lifecycle requires HERMES_NATIVE_SOURCE")
+    from hermes_cli import kanban_db as native
+    from hermes_cli import kanban_pr_acceptance_store
+
+    conn, _, _, _ = board
+    task = native.create_task(conn, title="Ready handoff provenance", assignee="backend-worker",
+                              workspace_kind="scratch", completion_contract=REPO)
+    assert native.request_review(conn, task, summary="Operator requests review from ready task",
+                                 reviewer="qa-judge")
+    implementer = conn.execute("SELECT run_id FROM task_events WHERE task_id=? AND kind='review_requested'",
+                              (task,)).fetchone()[0]
+    reviewer = native.claim_review_task(conn, task).current_run_id
+    monkeypatch.setattr(kanban_pr_acceptance_store, "collect_acceptance",
+                        lambda contract, pr, **kw: {"ok": True, "classification": "accepted",
+                                                   "pr_url": pr, "head_sha": HEAD, "checks": []})
+    assert native.complete_task(conn, task, summary="Independent review approved", metadata=METADATA,
+                                expected_run_id=reviewer, fire_lifecycle_hook=False)
+    origin = conn.execute("SELECT status,outcome FROM task_runs WHERE id=?", (implementer,)).fetchone()
+    assert tuple(origin) == ("review_requested", "review_requested")
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_ready_origin_run_is_not_accepted_as_a_completed_handoff(board):
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_runs SET status='ready' WHERE id=?", (implementer,))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
 
 
 @pytest.mark.parametrize("damage", [
