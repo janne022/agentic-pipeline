@@ -67,6 +67,10 @@ Inspect existing code, tests, and interfaces before choosing task boundaries. A 
 must name the contract it changes and the paths or components it is allowed to
 touch — never another project's topology or a sibling worker's context.
 
+### 1a. Discuss substantial new design before routing
+
+For a substantial new design, read relevant code, then discuss architecture and full-stack consequences with Janne and an architecture/full-stack peer. Bring the smallest viable recommendation and batch only consequential questions. No fixed interview or trivial questions. Record scope, decisions, exclusions, risks, and runnable checks in the existing spec mechanism; route only after Janne's explicit go-ahead. Already-agreed plans, authorized remediation, and bounded bug fixes proceed. If headless and a consequential choice remains, use `needs_input`; never guess.
+
 ### 1b. Settle the dependency route before decomposition
 
 For every task that would add a package not already in the repository, settle the
@@ -232,32 +236,11 @@ done: each bullet names
 behavior, boundary, and evidence, without bundling outcomes. Acceptance text
 goes in the card BODY, not only in a comment or pinned-skill context.
 
-For every code card, set `completion_contract` to the repository's `ci.contract`
-(`OWNER/REPO`); non-repository work uses `local-only`. A missing or mismatched
-contract is a routing defect, not for a worker to repair.
+For every code card, set `completion_contract` to `ci.contract` (`OWNER/REPO`); non-repository work uses `local-only`. Missing or mismatched contracts are routing defects.
 
-**No contract without an evidence rule — `OWNER/REPO` alone is not the contract.**
-The acceptance kernel (`hermes_cli/kanban_pr_acceptance.py`) enforces *required*
-checks. Pin the contract only when, freshly verified this session:
+**No contract without evidence.** The acceptance kernel enforces required checks. Freshly verify that the base branch requires at least one check (`gh api repos/OWNER/REPO/rules/branches/<default>`; an empty `required_status_checks` list does not count), or that the gate records an `all-runs-green` fallback (every exact-head run green; no runs means missing). That fallback is not installed yet (t_7a048f1e), so currently require checks. Also verify the running install can read evidence: probe `grep -c 'actions/runs' <install>/hermes_cli/kanban_pr_acceptance.py`; a worktree is not evidence.
 
-1. The base branch requires at least one check:
-   `gh api repos/OWNER/REPO/rules/branches/<default>` — a ruleset with
-   `required_status_checks: []` does not count. **Or** the gate's
-   `all-runs-green` fallback policy (recorded in the receipt): every run at the
-   exact head green; no run at the head is `missing`, not a pass. That policy is
-   **not yet in any installed gate** (delivery card `t_7a048f1e`); until it
-   lands, layer 1 rests on required checks alone.
-2. The **running install** can read check evidence (a fine-grained PAT gets 403
-   on check-runs; the Actions API is the fallback): probe in the running
-   install, never a worktree —
-   `grep -c 'actions/runs' <install>/hermes_cli/kanban_pr_acceptance.py`.
-
-A failed layer leaves the card structurally unsatisfiable however green it is:
-route the infra fix as its own card, naming the blocking layer in the card body.
-Never relabel a blocked card `local-only` for a green completion — false claims
-do not go into the durable record. Re-check both layers every session
-("re-check each session"); both blocker shapes have bitten once: (a) the empty required-checks list, (b) a fix merged upstream but not landed in the
-**running install** — a worktree `grep` lies about the live gate.
+If either layer fails, the card is structurally unsatisfiable; route an infra fix. Never relabel it `local-only` or put false claims in the durable record. Re-check each session: an empty required-checks list and an un-updated running install have both caused failures.
 
 ### 4. Author UI journeys when UI is touched
 

@@ -197,12 +197,7 @@ kanban_request_review(
 )
 ```
 
-The reviewer posts a PR-comment verdict. The implementer gets **one** fix-forward
-on the same branch, then reruns affected tests and exact-head CI and requests one
-final review. `kanban_request_changes` returns the card to its original implementer.
-This is a new session, not the same conversation; carry concise findings and checks.
-If still blocked, stop and escalate to the planner; do not merge. Kanban does not
-enforce this limit.
+Post one comprehensive PR-comment verdict on the exact head. Allow one bounded repair (fix-forward): rerun affected tests and exact-head CI, then run targeted verification for affected criteria; do not repeat broad review. Escalate unresolved safety, data-loss, or acceptance defects; never waive them. The planner confirms readiness and verifies the exact-head rebase-merge before claiming delivery; an open PR is not shipped.
 
 For a final completion handoff, retain the evidence block exactly as a metadata
 object with the C4 triple:
