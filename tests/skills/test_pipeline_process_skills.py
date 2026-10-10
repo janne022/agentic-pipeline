@@ -12,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 INTAKE = ROOT / "skills" / "pipeline-intake" / "SKILL.md"
 WORKER = ROOT / "skills" / "pipeline-worker" / "SKILL.md"
+GATEKEEPER = ROOT / "skills" / "gatekeeper" / "SKILL.md"
 INSPIRATION = ROOT / "skills" / "frontend-inspiration-sources" / "SKILL.md"
 
 ROUTING_TEMPLATE = """Routing templates (planner copies verbatim; `<...>` substituted per task):
@@ -153,9 +154,29 @@ def test_intake_pins_contract_only_when_acceptance_is_satisfiable() -> None:
     assert "local-only" in guidance_window
     assert "durable record" in guidance_window
     # Decision 2 — the recorded blocker shapes to re-check each session.
-    assert "re-check each session" in guidance_window
+    assert "re-check each session" in guidance_window.lower()
     assert "empty required-checks list" in guidance_window
     assert "running install" in guidance_window
+
+
+def test_intake_and_delivery_policies_preserve_discussion_and_bounded_merge() -> None:
+    _, intake = _parts(INTAKE)
+    _, worker = _parts(WORKER)
+    assert "substantial new design" in intake.lower()
+    assert "architecture/full-stack peer" in intake
+    assert "explicit go-ahead" in intake
+    assert "already-agreed plans" in intake.lower()
+    assert "needs_input" in intake
+    assert "one bounded repair" in worker
+    assert "targeted verification" in worker
+    assert "planner" in worker and "rebase-merge" in worker
+    assert "not shipped" in worker
+    _, gatekeeper = _parts(GATEKEEPER)
+    assert "one comprehensive" in gatekeeper
+    assert "without repeating the broad review" in gatekeeper
+    assert "Never waive an unresolved safety" in gatekeeper
+    assert "do not auto-approve" in gatekeeper
+    assert "claim delivery only after verifying the merge" in gatekeeper
 
 
 def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
