@@ -95,6 +95,20 @@ def main(argv: list[str] | None = None) -> int:
                       help="local checkout for the ladder (D-M1 d)")
     p_md.add_argument("--base", default="origin/main")
 
+    p_civ = sub.add_parser("ci-verdict", help="read current-head required CI evidence")
+    p_civ.add_argument("--repo", required=True)
+    p_civ.add_argument("--pr", type=int, required=True)
+
+    p_ciw = sub.add_parser("ci-wait", help="begin or tick an opt-in native CI wait")
+    ciw_sub = p_ciw.add_subparsers(dest="ciw_operation", required=True)
+    p_ciw_begin = ciw_sub.add_parser("begin")
+    p_ciw_begin.add_argument("--task", required=True)
+    p_ciw_begin.add_argument("--pr-url", required=True)
+    p_ciw_begin.add_argument("--reviewer", required=True)
+    p_ciw_begin.add_argument("--delay", type=int, default=300)
+    p_ciw_tick = ciw_sub.add_parser("tick")
+    p_ciw_tick.add_argument("--limit", type=int, default=20)
+
     p_dec = sub.add_parser(
         "decisions", help="read, write and check decision records"
     )
@@ -233,6 +247,18 @@ def main(argv: list[str] | None = None) -> int:
         return _merge_decision_cmd(args)
     if args.command == "merge-exec":
         return _merge_exec_cmd(args)
+    if args.command == "ci-verdict":
+        from .ci_verdict import verdict
+        import json
+        print(json.dumps(verdict(args.repo, args.pr), sort_keys=True))
+        return 0
+    if args.command == "ci-wait":
+        from . import ci_wait
+        import json
+        result = (ci_wait.begin(args.task, args.pr_url, args.reviewer, delay=args.delay)
+                  if args.ciw_operation == "begin" else ci_wait.tick(limit=args.limit))
+        print(json.dumps(result, sort_keys=True))
+        return 0
 
     repo: Path = args.repo.resolve()
     if args.command == "check":

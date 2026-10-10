@@ -2,6 +2,7 @@
 key: discussion-first-planning
 status: accepted
 decided_by: janne
+decided_at: 2026-10-10
 scope:
   - skills/pipeline-intake/**
   - skills/pipeline-worker/**

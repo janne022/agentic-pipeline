@@ -50,12 +50,12 @@ def _run_gh(args: list[str]) -> str:
 
 
 _RETRY_MARKERS = (
-    "rate limit",
-    "secondary rate",
+    "api rate limit exceeded",
+    "secondary rate limit",
     "http 429",
-    "http 403",
     "http 502",
     "http 503",
+    "http 504",
     "temporarily unavailable",
 )
 
