@@ -35,7 +35,7 @@ def _native(tmp_path, applied):
         applied.append((task_id, kwargs))
         return True
 
-    return db_path, (object(), SimpleNamespace(connect=connect), SimpleNamespace(apply_scheduled_wait_result=apply))
+    return db_path, (SimpleNamespace(connect=connect), SimpleNamespace(apply_scheduled_wait_result=apply))
 
 
 def test_tick_routes_passed_receipt_to_native_review_transition(monkeypatch, tmp_path):
