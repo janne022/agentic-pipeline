@@ -259,11 +259,12 @@ board** is denied in any profile. "Non-archived" is the card's own wording and
 so its pins are still binding. The pin set is the union over every board under
 `~/.hermes/kanban/boards/*/kanban.db`: a card on the smart-migrator board pins a
 skill for a worker on any profile, so a check that read one board proved
-nothing. Measured across all five boards on 2026-09-27, **26** skills are pinned
+nothing. Measured across all five boards on 2026-10-10, **28** skills are pinned
 on non-archived cards (`acceptance-criterion-design`, `claim-integrity`,
 `code-graph-navigation-systems`, `data-intensive-design`,
 `deliberative-recommendation`, `dependency-adoption`, `frontend-polish`,
 `frontend-ux`, `gatekeeper`, `gh-stack`, `github-issues`, `github-pr-workflow`,
+`hermes-agent`, `hermes-kanban-operations`,
 `hermes-agent-skill-authoring`, `hermes-plugin-development`, `impeccable`,
 `incoming-pr-review`, `mcp-server-development`, `pipeline-intake`,
 `pipeline-worker`, `repo-graph`, `shadcn`, `stale-toolchain-verification`,
@@ -378,9 +379,15 @@ compares this repo's own skills against the installed copies.
 
 ### What `sync-skills.sh --check` reports, and whose drift it is
 
-A **separate** gate from the audit, and it is **not** clean on this host — a
-fact that moves with `main`, so it is recorded per measurement rather than as a
-standing claim. What this card's own diff does **not** touch is `skills/`: its
+**Current measurement:** at candidate head `9e49fee1f7`, attended
+`bash scripts/sync-skills.sh --check --ref HEAD` exits 0: every declared
+skill/plugin copy matches, including `gatekeeper`. AC1/A3's install gap is
+resolved at this head. This is not a claim about the eventual merge head;
+repeat the check there before delivery. There is no remaining install-drift
+owner at this measured head.
+
+The historical measurements below are superseded snapshots, not current
+blockers. What this card's own diff does **not** touch is `skills/`: its
 three files are the audit script, its tests and this record.
 
 At head `b940b54` the check reports **9** DRIFT lines — `frontend-ux` x3,
