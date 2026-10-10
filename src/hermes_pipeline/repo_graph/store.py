@@ -579,6 +579,7 @@ class GraphStore:
             json.dumps(
                 {
                     "git_sha": extracted.git_sha,
+                    "repo_root": str(extracted.repo.resolve()),
                     "snapshot_id": snapshot_id,
                     "files": {path: merged[path] for path in sorted(merged)},
                 },
