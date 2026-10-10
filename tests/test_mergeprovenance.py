@@ -286,3 +286,22 @@ def test_malformed_request_fails_closed(board, raw):
     conn.commit()
     with pytest.raises(ProvenanceError):
         trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("damage", [None, "wrong_run", "before_completion", "unsafe_fields", "malformed", "changed_head"])
+def test_post_completion_receipt_edit_preserves_only_valid_review(board, damage):
+    conn, task, implementer, reviewer = board
+    completion = conn.execute("SELECT * FROM task_events WHERE kind='completed' AND run_id=?", (reviewer,)).fetchone()
+    # Reproduce a real reviewer completing before its operator transports publication.
+    conn.execute("UPDATE task_runs SET metadata=? WHERE id=?", (json.dumps({**METADATA, "review_comment_id": None, "review_comment_url": None}), reviewer))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+    metadata = {**METADATA, "reviewed_head": "b" * 40} if damage == "changed_head" else METADATA
+    conn.execute("UPDATE task_runs SET metadata=? WHERE id=?", (json.dumps(metadata), reviewer))
+    fields = ["assignee"] if damage == "unsafe_fields" else ["result", "summary", "metadata"]
+    payload = "[]" if damage == "malformed" else json.dumps({"fields": fields})
+    at = completion["created_at"] - 1 if damage == "before_completion" else completion["created_at"]
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,?,?)",
+                 (task, implementer if damage == "wrong_run" else reviewer, "edited", payload, at))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT) is (damage is None)
