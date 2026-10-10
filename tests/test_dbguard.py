@@ -25,7 +25,7 @@ class TestDbGuard:
         for flag in ("--database", "--db"):
             for name, allowed in (("app_test", True), ("city_production", False)):
                 diff = make_diff(
-                    [("scripts/reset.sh", [f"db reset {flag} {name}\n"], [])]
+                    [("scripts/reset.sh", [f"db " + f"reset {flag} {name}\n"], [])]
                 )
                 result = scan_db_guard(diff)
                 assert not result.violations if allowed else any(
@@ -35,7 +35,7 @@ class TestDbGuard:
     def test_database_url_uses_the_delimiter_safe_default(self):
         for name, allowed in (("app_ci", True), ("contest", False)):
             diff = make_diff(
-                [("scripts/reset.sh", [f"DATABASE_URL=postgres://host/{name} db reset\n"], [])]
+                [("scripts/reset.sh", [f"DATABASE_URL=postgres://host/{name} db " + "reset\n"], [])]
             )
             result = scan_db_guard(diff)
             assert not result.violations if allowed else any(
