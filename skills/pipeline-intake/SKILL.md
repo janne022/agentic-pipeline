@@ -71,10 +71,6 @@ touch — never another project's topology or a sibling worker's context.
 
 For a substantial new design, read relevant code, then discuss architecture and full-stack consequences with Janne and an architecture/full-stack peer. Bring the smallest viable recommendation and batch only consequential questions. No fixed interview or trivial questions. Record scope, decisions, exclusions, risks, and runnable checks in the existing spec mechanism; route only after Janne's explicit go-ahead. Already-agreed plans, authorized remediation, and bounded bug fixes proceed. If headless and a consequential choice remains, use `needs_input`; never guess.
 
-### 1a. Discuss substantial new design before routing
-
-For a substantial new design, read relevant code, then discuss architecture and full-stack consequences with Janne and an architecture/full-stack peer. Bring the smallest viable recommendation and batch only consequential questions. No fixed interview or trivial questions. Record scope, decisions, exclusions, risks, and runnable checks in the existing spec mechanism; route only after Janne's explicit go-ahead. Already-agreed plans, authorized remediation, and bounded bug fixes proceed. If headless and a consequential choice remains, use `needs_input`; never guess.
-
 ### 1b. Settle the dependency route before decomposition
 
 For every task that would add a package not already in the repository, settle the
