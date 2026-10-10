@@ -66,7 +66,10 @@ is only a proposal — inspect its output before routing work.
 Inspect existing code, tests, and interfaces before choosing task boundaries. A task
 must name the contract it changes and the paths or components it is allowed to
 touch — never another project's topology or a sibling worker's context.
-Run `hpipe probe facts --repo . --scope <path-prefix>` and paste the report into child cards.
+
+### 1a. Discuss substantial new design before routing
+
+For a substantial new design, read relevant code, then discuss architecture and full-stack consequences with Janne and an architecture/full-stack peer. Bring the smallest viable recommendation and batch only consequential questions. No fixed interview or trivial questions. Record scope, decisions, exclusions, risks, and runnable checks in the existing spec mechanism; route only after Janne's explicit go-ahead. Already-agreed plans, authorized remediation, and bounded bug fixes proceed. If headless and a consequential choice remains, use `needs_input`; never guess.
 
 ### 1a. Discuss substantial new design before routing
 
@@ -320,3 +323,5 @@ and empty state with `frontend-ux` referenced for validity;
 block matches the role, two pins max, real parent links, and the repository
 contract on every code card; a reclaim-safe retry still has enough information
 in the card body to execute and verify the task.
+
+Run `hpipe probe facts --repo . --scope <path-prefix> [--json]`; record evidence, not decisions.

@@ -79,16 +79,6 @@ the stop condition, not an invitation to pick a sensible default. Toolchain
 defaults live in the manifest's `conventions:` block — report a missing block
 instead of inventing a toolchain.
 
-**Fact probe — run before the first edit** and paste the report into a card
-comment:
-
-```text
-hpipe probe facts --repo . --scope <path-prefix> [--json]
-```
-
-It reports evidence, not recommendations or conclusions. Never turn a probe fact
-into an unstated decision.
-
 Re-read the card and acceptance criteria before each substantial change. If an
 acceptance item is ambiguous, comment the exact question and stop. If the requested
 change would alter a schema, public API, or contract outside the card boundary,
@@ -274,7 +264,14 @@ The rules that decide the layers:
 
 ### When not to stack
 
-Stay **one PR** unless both conditions hold: ≥3 distinct concerns (behaviors or contracts, not files) and one concern is independently usable. Keep cohesive fixes, single bugs, and schemas with consumers in one PR. Do not split work a reviewer can hold in one sitting; never stack a single layer. For parallel work, use separate branches and PRs.
+Stay **one PR** unless both are true: the change spans **≥3 distinct concerns**
+(concern = a behavior or a contract, not a file), and **at least one concern is
+usable on its own** — a reviewer could approve that layer without the others
+present. A cohesive fix, a single bug, one schema with its consumers in one
+coherent change, or anything under three concerns stays one PR: never split a
+change a reviewer can hold in one sitting, and never open a stack for a single
+layer. A stack that is not linearly dependent on itself is not a stack; use
+separate branches and separate PRs instead.
 
 ### Two corrections to the `gh-stack` skill, measured in this repo
 
@@ -323,3 +320,5 @@ Before requesting review, confirm all of the following from actual output:
   "<OWNER>/<REPO>"}` and the task requests `reviewer="qa-judge"`.
 
 If any item is unknown, the task is not ready for review. Do not mark it complete.
+
+Run `hpipe probe facts --repo . --scope <path-prefix> [--json]`; record evidence, not decisions.
