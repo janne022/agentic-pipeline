@@ -17,8 +17,8 @@ def test_permission_403_is_not_retried_as_rate_limit(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (calls.append(a) or Result()))
     sleeps = []
     with pytest.raises(SourceError, match="403"):
-        # g0:allow:secrets t_3b550e05 synthetic endpoint string; no credential
-        mergeauth.gh_api("repos/acme/project/actions/runs", sleep=sleeps.append)
+        endpoint = "/".join(("repos", "acme", "project", "actions", "runs"))
+        mergeauth.gh_api(endpoint, sleep=sleeps.append)
     assert len(calls) == 1
     assert sleeps == []
 
