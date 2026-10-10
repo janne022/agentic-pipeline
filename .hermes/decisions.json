@@ -1,5 +1,19 @@
 {
   "decisions": {
+    "deterministic-ci-waits": {
+      "decided_at": "2026-10-10",
+      "path": "docs/decisions/deterministic-ci-waits.md",
+      "scope": "src/hermes_pipeline",
+      "status": "accepted",
+      "supersedes": null
+    },
+    "discussion-first-planning": {
+      "decided_at": "2026-10-10",
+      "path": "docs/decisions/discussion-first-planning.md",
+      "scope": "['skills/pipeline-intake/**', 'skills/pipeline-worker/**', 'skills/gatekeeper/**']",
+      "status": "accepted",
+      "supersedes": null
+    },
     "improvement-loop": {
       "decided_at": "2026-09-29",
       "path": "skills/pipeline-intake/docs/decisions/improvement-loop.md",
