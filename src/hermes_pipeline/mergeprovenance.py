@@ -84,9 +84,24 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             continue
         subsequent = [e for e in task_events[task_id]
                       if e["id"] > request["id"] and e["kind"] not in observations]
+        edits = [e for e in subsequent if e["kind"] == "edited"]
+        subsequent = [e for e in subsequent if e["kind"] != "edited"]
         if [e["kind"] for e in subsequent] != ["claimed", "completed"]:
             continue
         claim, completion = subsequent
+        try:
+            valid_edits = all(
+                e["run_id"] == completion["run_id"] and e["id"] > completion["id"]
+                and type(e["created_at"]) is int and e["created_at"] >= completion["created_at"]
+                and isinstance(fields := _object(e["payload"], "receipt edit").get("fields"), list)
+                and all(isinstance(field, str) for field in fields)
+                and "metadata" in fields and set(fields) <= {"metadata", "summary", "result"}
+                for e in edits
+            )
+        except ProvenanceError:
+            valid_edits = False
+        if not valid_edits:
+            continue
         claimed = _object(claim["payload"], "review claimed event")
         _object(completion["payload"], "review completed event")
         run_id = claim["run_id"]
