@@ -48,7 +48,15 @@ def tick(*, limit: int = 20) -> dict:
     results = []
     try:
         now = int(time.time())
-        tasks = conn.execute("SELECT * FROM tasks WHERE status='scheduled' ORDER BY id LIMIT ?", (limit,)).fetchall()
+        tasks = conn.execute(
+            "SELECT t.* FROM tasks AS t "
+            "WHERE t.status='scheduled' AND EXISTS ("
+            "SELECT 1 FROM task_events AS e WHERE e.task_id=t.id "
+            "AND e.kind='scheduled_wait' AND e.id=("
+            "SELECT MAX(latest.id) FROM task_events AS latest "
+            "WHERE latest.task_id=t.id AND latest.kind='scheduled_wait')"
+            ") ORDER BY t.id LIMIT ?", (limit,)
+        ).fetchall()
         for task in tasks:
             event = conn.execute("SELECT * FROM task_events WHERE task_id=? AND kind='scheduled_wait' ORDER BY id DESC LIMIT 1", (task["id"],)).fetchone()
             if event is None:

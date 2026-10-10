@@ -69,3 +69,22 @@ def test_tick_keeps_changed_pr_head_pending(monkeypatch, tmp_path):
     assert result["processed"] == 2
     assert [call[1]["verdict"] for call in applied] == ["pending", "pending"]
     assert all("head/base changed" in call[1]["error"] for call in applied)
+
+
+def test_legacy_scheduled_tasks_do_not_starve_due_waits(monkeypatch, tmp_path):
+    applied = []
+    path, native = _native(tmp_path, applied)
+    _waiting_board(path)
+    conn = sqlite3.connect(path)
+    conn.executemany("INSERT INTO tasks VALUES (?, 'scheduled', 'legacy')",
+                     [(f"legacy-{i}",) for i in range(25)])
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(ci_wait, "_native", lambda: native)
+    monkeypatch.setattr(ci_wait, "verdict", lambda *a: {"state": "pending", "head": "a" * 40,
+                                                          "base": "main", "retry_after": 60})
+
+    result = ci_wait.tick(limit=1)
+
+    assert result["results"] == [{"task": "task-0", "state": "pending"}]
+    assert [call[0] for call in applied] == ["task-0"]
