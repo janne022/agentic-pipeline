@@ -32,7 +32,7 @@ After planner approval and deployment of this reviewed change, register the boun
 scripts/register-ci-wait-cron.sh --apply
 ```
 
-The job runs every five minutes, handles at most one due wait per tick, and uses no agent. Existing same-name jobs are left untouched. Remove the job ID shown by `hermes cron list --all`, then remove `~/.hermes/scripts/ci-wait-tick.py` to roll back. No service or daemon is introduced.
+The job runs every five minutes, handles at most one due wait per tick, and uses no agent. Existing same-name jobs are left untouched. Remove the job ID shown by `hermes cron list --all`, then remove `ci-wait-tick.py` from the active profile's Hermes `scripts/` directory to roll back. No service or daemon is introduced.
 
 Start an opt-in wait only from the task's active owned worker run, after publishing the PR:
 

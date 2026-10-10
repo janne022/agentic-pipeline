@@ -11,10 +11,9 @@ from .ci_verdict import verdict
 
 
 def _native():
-    from hermes_cli import kanban_db as db
     from hermes_cli import kanban_db_connect as connect
     from hermes_cli import kanban_db_scheduled_wait as waits
-    return db, connect, waits
+    return connect, waits
 
 
 def begin(task_id: str, pr_url: str, reviewer: str, *, delay: int = 300) -> dict:
@@ -25,7 +24,7 @@ def begin(task_id: str, pr_url: str, reviewer: str, *, delay: int = 300) -> dict
     current = verdict(repo, number)
     if current["state"] == "auth_error" or current["state"] == "transient_error":
         return current
-    db, connect, waits = _native()
+    connect, waits = _native()
     conn = connect.connect()
     try:
         task = conn.execute("SELECT current_run_id, assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -44,7 +43,7 @@ def begin(task_id: str, pr_url: str, reviewer: str, *, delay: int = 300) -> dict
 
 def tick(*, limit: int = 20) -> dict:
     limit = max(1, min(int(limit), 20))
-    db, connect, waits = _native()
+    connect, waits = _native()
     conn = connect.connect()
     results = []
     try:

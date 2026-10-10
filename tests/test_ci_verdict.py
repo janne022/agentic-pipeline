@@ -6,6 +6,11 @@ from hermes_pipeline import ci_verdict, mergeauth
 from hermes_pipeline.mergeauth import SourceError
 
 
+@pytest.fixture(autouse=True)
+def no_app_bound_contexts(monkeypatch):
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: [])
+
+
 class Result:
     returncode = 1
     stdout = ""
@@ -69,6 +74,22 @@ def test_current_head_terminal_failure_includes_job_reference(monkeypatch):
     assert result["state"] == "failed"
     assert result["failed_jobs"][0]["id"] == 15
     assert result["head"] == "b" * 40
+
+
+def test_stable_green_current_head_is_passed(monkeypatch):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "e" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "release/3")
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": True, "evidence": "unit success"})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [
+        {"id": 44, "head_sha": "e" * 40, "html_url": "https://github.com/acme/project/actions/runs/44"}
+    ])
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a: [])
+    result = ci_verdict.verdict("acme/project", 44)
+    assert result["state"] == "passed"
+    assert result["head"] == "e" * 40
+    assert result["base"] == "release/3"
+    assert result["runs"][0]["html_url"].endswith("/44")
 
 
 def test_head_change_during_read_invalidates_prior_green(monkeypatch):
