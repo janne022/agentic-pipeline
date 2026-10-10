@@ -379,12 +379,17 @@ compares this repo's own skills against the installed copies.
 
 ### What `sync-skills.sh --check` reports, and whose drift it is
 
-**Current measurement:** at candidate head `9e49fee1f7`, attended
-`bash scripts/sync-skills.sh --check --ref HEAD` exits 0: every declared
-skill/plugin copy matches, including `gatekeeper`. AC1/A3's install gap is
-resolved at this head. This is not a claim about the eventual merge head;
-repeat the check there before delivery. There is no remaining install-drift
-owner at this measured head.
+**Current measurement:** at candidate head
+`2e65627a502944727e437bbec2c6a28e71479cae`, attended
+`bash scripts/sync-skills.sh --check --ref HEAD` exits 1: **12 DRIFT lines**,
+`gatekeeper` x4, `pipeline-intake` x4 and `pipeline-worker` x4, across
+backend-worker, frontend-worker, planner and qa-judge. The other 27 declared
+copies match. AC1/A3 therefore retain an install gap, owned by the **default
+attended operator** after merge; no installation is claimed or authorized by
+this record correction. Repeat the check at the actual merge head.
+
+**Historical measurement:** at `9e49fee1f7`, the same check exited 0 and every
+declared copy matched. That clean snapshot is not the current measurement.
 
 The historical measurements below are superseded snapshots, not current
 blockers. What this card's own diff does **not** touch is `skills/`: its
