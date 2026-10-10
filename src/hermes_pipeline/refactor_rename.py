@@ -936,17 +936,15 @@ def _report_occurrences(
 
 
 def _resolve_store(repo_path: Path, store: str | None) -> str:
-    if store:
-        path = Path(store)
-        if not path.is_file():
-            raise GraphError(f"graph store not found: {path}")
-        return str(path)
-    path = Path(active_graph_store_path(repo_path))
+    path = Path(store) if store else Path(active_graph_store_path(repo_path))
     if not path.is_file():
-        raise GraphError(
-            "no graph store built yet — run `hpipe graph build` first "
-            f"({path} is missing)"
-        )
+        raise GraphError(f"graph store not found: {path}; run `hpipe graph build` first")
+    try:
+        state = json.loads(path.with_name(path.name + ".state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise GraphError(f"graph repository identity unavailable: {path}; rebuild the requested repository") from exc
+    if not isinstance(state, dict) or state.get("repo_root") != str(repo_path):
+        raise GraphError(f"graph snapshot does not belong to repository {repo_path}: {path}; rebuild the requested repository")
     return str(path)
 
 

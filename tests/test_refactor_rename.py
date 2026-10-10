@@ -86,6 +86,21 @@ def _simple_repo(tmp_path: Path):
 
 
 class TestDryRunDefault:
+    @pytest.mark.parametrize("force", [False, True])
+    def test_foreign_repository_store_refuses_without_writing(self, tmp_path, capsys, force):
+        repo, store = _simple_repo(tmp_path)
+        other = tmp_path / "other" / "fixture-repo"
+        _write(other / "src" / "alu.py", SIMPLE)
+        _seed_commit(other)
+        _build(other)
+        before = {p: p.read_bytes() for root in (repo, other) for p in root.rglob("*") if p.is_file()}
+        code, payload = _run(other, SIMPLE_SYMBOL, "sum_bits", store, capsys,
+                             "--apply", *(["--force"] if force else []))
+        assert code == 2
+        assert payload["applied"] is False
+        assert "repository" in payload["blocks"][0]["detail"]
+        assert {p: p.read_bytes() for root in (repo, other) for p in root.rglob("*") if p.is_file()} == before
+
     def test_default_invocation_writes_nothing_and_prints_the_planned_edits(
         self, tmp_path: Path, capsys
     ) -> None:
