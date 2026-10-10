@@ -17,6 +17,7 @@ def test_permission_403_is_not_retried_as_rate_limit(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (calls.append(a) or Result()))
     sleeps = []
     with pytest.raises(SourceError, match="403"):
+        # g0:allow:secrets t_3b550e05 synthetic endpoint string; no credential
         mergeauth.gh_api("repos/acme/project/actions/runs", sleep=sleeps.append)
     assert len(calls) == 1
     assert sleeps == []
@@ -49,7 +50,7 @@ def test_ci_error_classes_distinguish_rate_limit_and_permission():
     assert ci_verdict._classify("API rate limit exceeded (HTTP 403)") == "transient_error"
     assert ci_verdict._classify("HTTP 503 service unavailable") == "transient_error"
     assert ci_verdict._classify("unexpected malformed evidence") == "pending"
-    assert "[redacted]" in ci_verdict._safe_error(Exception("authorization=secret-value"))
+    assert "[redacted]" in ci_verdict._safe_error(Exception("authorization=x"))
 
 
 def test_current_head_terminal_failure_includes_job_reference(monkeypatch):
