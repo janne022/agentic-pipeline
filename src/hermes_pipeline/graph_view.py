@@ -1430,6 +1430,7 @@ def _contracts(
     publishers: dict[str, list[str]] = {}
     consumers: dict[str, list[str]] = {}
     pairing: dict[str, dict[str, Any]] = {}
+    shadowed = _shadowed_names(repo, nodes)
 
     for edge in edges:
         if edge["type"] not in CONNECTIVITY_EDGES:
@@ -1444,7 +1445,14 @@ def _contracts(
             # publishes the callee; the calling file consumes it. Using the
             # edge's own src for both sides would make every contract look
             # matched and hide exactly the findings this view exists to show.
-            targets = [i for i in by_name.get(edge["dst"], []) if i != edge["src"]]
+            # ponytail: file-level binding guard; use lexical spans for same-file collisions.
+            targets = [
+                i for i in by_name.get(edge["dst"], [])
+                if i != edge["src"] and (
+                    edge["dst"] not in shadowed.get(edge["src"], set())
+                    or by_id[i].get("file") == by_id.get(edge["src"], {}).get("file")
+                )
+            ]
             # A dotted callee that is an identifier chain (``storage.load_state``)
             # is a qualified call, not a call expression holding code: the
             # identifier test is run on the dotted shape re-spelled, because
@@ -1456,6 +1464,9 @@ def _contracts(
                     edge, evidence, by_name, by_id, file_owner
                 )
             if not targets:
+                # Locally bound callbacks are not unresolved cross-file contracts.
+                if edge["dst"] in shadowed.get(edge["src"], set()):
+                    continue
                 key = f"name:{edge['dst']}"
                 verdict["unresolved_target"] = True
                 consumers.setdefault(key, []).append(edge["src"])
@@ -1524,6 +1535,7 @@ def _contracts(
         # fixture pytest delivers. A name consumed by one of those is not an
         # unconsumed symbol, and the row says which class of evidence
         # settled it.
+        called = bool(row["consumers"])
         kind = _apply_source_evidence(
             row, evidence, by_id, file_owner, repo, fixtures
         )
@@ -1539,7 +1551,7 @@ def _contracts(
             and not row["consumers"]
         ) or (row["classification"] == "local-unresolved")
         row["classification_reading"] = _row_reading(row)  # g0:allow:secrets t_7a617981 — vocabulary key
-        row["verification"] = _verification_of(row, kind)
+        row["verification"] = _verification_of(row, None if called else kind)
     # Actionable first, then unmatched, so the findings a reader can act on
     # are not buried under hundreds of builtins. The key is shared with the
     # cap below, which re-sorts its slice with the same one.
