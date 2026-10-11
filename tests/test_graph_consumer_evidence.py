@@ -219,6 +219,37 @@ def _by_name_and_file(view: dict) -> dict[tuple[str, str], dict]:
     return {(row["name"], row.get("file")): row for row in view["contracts"]}
 
 
+def test_local_callback_call_does_not_consume_an_unrelated_definition(tmp_path):
+    repo = tmp_path / "callback-repo"
+    _write(repo / "src" / "library.py", "def callback():\n    return 1\n")
+    _write(
+        repo / "tests" / "consumer.py",
+        "def invoke():\n    callback = lambda: 2\n    return callback()\n",
+    )
+    view = project_graph(_commit(repo), build=True)
+    row = next(r for r in view["contracts"] if r["id"].endswith("/src/library.py#callback"))
+    assert row["actionable"] is True
+    assert not row["consumers"]
+    assert row["verification"] == VERIFICATION["none"]
+    assert not any(r["id"] == "name:callback" for r in view["contracts"])
+
+
+def test_qualified_class_call_outranks_an_import_of_the_same_class(tmp_path):
+    repo = tmp_path / "class-call-repo"
+    _write(
+        repo / "src" / "library.py",
+        "class Carrier:\n    @classmethod\n    def open(cls):\n        return cls()\n",
+    )
+    _write(
+        repo / "src" / "consumer.py",
+        "import src.library as lib\nfrom src.library import Carrier\n"
+        "def invoke():\n    return lib.Carrier.open()\n",
+    )
+    row = _rows(project_graph(_commit(repo), build=True))["Carrier"]
+    assert row["consumers"]
+    assert row["verification"] == VERIFICATION["call_edge"]
+
+
 class TestParameterBindingEvidence:
     def test_a_fixture_consumed_as_a_test_parameter_is_not_a_finding(
         self, evidence: dict
