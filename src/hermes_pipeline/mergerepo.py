@@ -304,17 +304,20 @@ def _run_ladder_in_worktree(
                   f"FAIL: worktree path not found after add "
                   f"({proc.stdout.strip() or proc.stderr.strip()})")],
             )
-        uv = shutil.which("uv")
-        argv = ([uv, "run", "hpipe", "check"] if uv else
-                [str(Path(sys.executable).parent / "hpipe"), "check"])
+        # Use this toolkit's installation, not the target checkout's uv
+        # project (which may not even be Python).
+        argv = [str(Path(sys.executable).parent / "hpipe"), "check"]
         # The base goes on the command line, the way `hpipe check --base`
         # actually reads it. Setting HPIPE_BASE instead would be a comment:
         # no code reads that variable, so the caller's named base would be
         # dropped and the ladder would resolve its own.
         argv = [*argv, "--base", base]
-        proc2 = subprocess.run(
-            argv, cwd=wt_path, capture_output=True, text=True, check=False,
-        )
+        try:
+            proc2 = subprocess.run(
+                argv, cwd=wt_path, capture_output=True, text=True, check=False,
+            )
+        except OSError as exc:
+            return 2, [("ladder", f"FAIL: cannot execute {argv[0]}: {exc}")]
         artifact = wt_path / ".hermes" / "artifacts" / "last-check.json"
         checks: list[tuple[str, str]] = []
         if artifact.exists():
