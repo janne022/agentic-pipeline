@@ -269,6 +269,12 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
             raise SourceError(f"malformed branch protection policy in {protection}")
         policy = policies[0]
     except SourceError as exc:
+        if "HTTP 403" in str(exc):
+            # Ordinary branch metadata can prove legacy protection is absent
+            # without granting Administration:read. Rulesets were read above.
+            info = gh_api(f"repos/{repo}/branches/{quote(branch, safe='')}")
+            if isinstance(info, dict) and info.get("name") == branch and info.get("protected") is False:
+                return sorted(required, key=lambda item: (item[0], str(item[1])))
         if "HTTP 404" not in str(exc):
             raise
     else:
