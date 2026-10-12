@@ -1526,6 +1526,15 @@ def _contracts(
     # something the graph could not see", it is reached by name at runtime.
     interface_members = _interface_invoked_members(repo, nodes)
     fixtures = _pytest_fixtures(repo, nodes)
+    classes = frozenset(
+        node["name"] for node in by_id.values() if node.get("type") == "class"
+    )
+    functions = frozenset(
+        node["name"]
+        for node in by_id.values()
+        if node.get("type") in {"function", "method"}
+    )
+    evidence_paths = sorted(evidence)
     for row in rows:
         row["classification"] = _classify(
             row, imported, interface_members, fixtures
@@ -1537,7 +1546,8 @@ def _contracts(
         # settled it.
         called = bool(row["consumers"])
         kind = _apply_source_evidence(
-            row, evidence, by_id, file_owner, repo, fixtures
+            row, evidence, by_id, file_owner, repo, fixtures,
+            classes=classes, functions=functions, evidence_paths=evidence_paths,
         )
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
@@ -2121,6 +2131,10 @@ def _apply_source_evidence(
     file_owner: dict[str, str],
     repo: Path | None = None,
     fixtures: dict[str, frozenset[str]] | None = None,
+    *,
+    classes: frozenset[str],
+    functions: frozenset[str],
+    evidence_paths: list[str],
 ) -> str | None:
     """Record consumer evidence the CALLS edges cannot express, and name it.
 
@@ -2167,23 +2181,15 @@ def _apply_source_evidence(
     # module-level definition read as an attribute is the qualified reference a
     # ``CALLS`` edge already reports, so it is left to that edge.
     symbol_path = str((defining or {}).get("id", "")).rsplit("#", 1)[-1]
-    classes = frozenset(
-        node["name"] for node in by_id.values() if node.get("type") == "class"
-    )
     # A receiver that still resolves to a *function* after the return-type hop
     # (``result = impact_closure(...)``) is provably not this definition's
     # receiver: a function's value is not an instance. One-hop resolution
     # already turned factory receivers into their classes, so what survives
     # here names a function whose return type is no class - ``dict``,
     # ``ScanResult``-like unions aside, nothing this member could hang on.
-    functions = frozenset(
-        node["name"]
-        for node in by_id.values()
-        if node.get("type") in {"function", "method"}
-    )
     read_in = [
         path
-        for path in sorted(evidence)
+        for path in evidence_paths
         if "." in symbol_path
         and any(
             member == name
@@ -2204,7 +2210,7 @@ def _apply_source_evidence(
     # another file of the package cannot name it - impact.py's ``lines``
     # parameter is a list of text lines, not ``G0Result.lines``.
     member = "." in symbol_path
-    for path in sorted(evidence):
+    for path in evidence_paths:
         if (
             (path == own or (not member and _module_of(path) == module))
             and name in evidence[path].parameters
@@ -2236,7 +2242,7 @@ def _apply_source_evidence(
     owner_span = _owner_span(defining, own, by_id)
     used_in = [
         path
-        for path in sorted(evidence)
+        for path in evidence_paths
         if _reference_reaches(
             evidence[path].references, path, name, own, module, owner_span
         )
@@ -2252,7 +2258,7 @@ def _apply_source_evidence(
     # exactly as dead as it was.
     imported_in = [
         path
-        for path in sorted(evidence)
+        for path in evidence_paths
         if any(
             imported == name and _module_resolves(module_of, own)
             for imported, module_of in evidence[path].imports
