@@ -16,10 +16,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+from types import GeneratorType
 
 import pytest
 
 from hermes_pipeline.graph_view import VERIFICATION, project_graph
+import hermes_pipeline.graph_view as graph_view
 
 LIBRARY = """
 class Widget:
@@ -207,6 +209,32 @@ def positioned(tmp_path: Path) -> dict:
 
 def _rows(view: dict) -> dict[str, dict]:
     return {row["name"]: row for row in view["contracts"]}
+
+
+def test_source_evidence_invariants_are_computed_once_per_projection(tmp_path, monkeypatch):
+    scans = {"classes": 0, "functions": 0, "paths": 0}
+
+    def counted_frozenset(values=()):
+        if isinstance(values, GeneratorType):
+            constants = values.gi_code.co_consts
+            if "class" in constants:
+                scans["classes"] += 1
+            if frozenset({"function", "method"}) in constants:
+                scans["functions"] += 1
+        return frozenset(values)
+
+    def counted_sorted(values, *args, **kwargs):
+        if isinstance(values, dict) and values and all(
+            isinstance(value, graph_view.FileEvidence) for value in values.values()
+        ):
+            scans["paths"] += 1
+        return sorted(values, *args, **kwargs)
+
+    monkeypatch.setattr(graph_view, "frozenset", counted_frozenset, raising=False)
+    monkeypatch.setattr(graph_view, "sorted", counted_sorted, raising=False)
+    view = project_graph(_evidence_repo(tmp_path), build=True)
+    assert len(view["contracts"]) > 1
+    assert scans == {"classes": 1, "functions": 1, "paths": 1}
 
 
 def _by_name_and_file(view: dict) -> dict[tuple[str, str], dict]:
