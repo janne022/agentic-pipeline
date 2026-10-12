@@ -4,6 +4,11 @@ Recorded by kanban card `t_8cd7f94d` (2026-09-26). This is the reversible
 record of an edit made **in place** to janne's live profile installs, which live
 at `~/.hermes/profiles/<name>/config.yaml` and are not in this repository.
 
+Snapshot reconciled by `t_b419036a` on 2026-10-12 after the attended operator
+removed only `chashack-admin` from all four board profiles' `skills.disabled`,
+with explicit user authorization. This repository change records that applied
+edit; it makes no profile or default-config writes.
+
 ## What was measured, and the one finding that changed the design
 
 **No skill needed copying from the default profile.** Every board profile
@@ -36,41 +41,46 @@ in this Hermes version. Deleting a skill directory was rejected in favour of
 config, because config is reviewable, trivially reversible, survives a re-sync
 from the default profile, and does not fight `scripts/sync-skills.sh`.
 
-All 20 stale entries were pruned in the same commit that added real ones, so
-every configured entry now resolves to an installed skill (audit: 0 stale).
+All 20 stale entries were pruned in the original edit (2026-09-26 audit: 0 stale).
+The 2026-10-12 read-only audit finds two configured but no longer installed names
+in each board profile: `pantry-meal-planner` and `swedish-grocery-apis`. They remain
+in the recorded lists; no further config cleanup is authorized by this snapshot.
 
 | profile | denied | enabled |
 |---|---|---|
-| planner | 36 | 64 |
-| backend-worker | 33 | 63 |
-| frontend-worker | 31 | 67 |
-| qa-judge | 30 | 65 |
+| planner | 35 | 61 |
+| backend-worker | 32 | 63 |
+| frontend-worker | 30 | 66 |
+| qa-judge | 29 | 65 |
 | default (untouched) | 13 | 75 |
 
-The `denied` column matches each profile's list below; the `enabled` column is
-a snapshot of 2026-09-26 — **live counts move as skills are installed**, so
+The `denied` column counts configured entries and matches each profile's list
+below, including stale names. Board-profile `enabled` counts were remeasured
+on 2026-10-12; the untouched default row retains its 2026-09-26 snapshot.
+**Live counts move as skills are installed**, so
 re-derive them with `scripts/audit-profile-skills.sh` (it prints LIVE, DENIED,
 ENABLED per profile) rather than trusting this table.
 
-Enabled counts were confirmed against the runtime itself
+The original enabled counts were confirmed against the runtime itself
 (`tools.skills_tool._find_all_skills`), not only against the audit script.
 
 ### Why the lists differ
 
-All 36 denied names split into **30 common to all four** and **6 that only some
+All 35 denied names split into **29 common to all four** and **6 that only some
 deny**, and every one of the 6 is a role judgment rather than a stale entry.
 The sets below are the ones the four `### <profile>` lists in this file
 actually hold; `tests/test_profile_skill_audit.py` derives them from those lists
 and fails if this prose and they disagree.
 
-- **Common to all four** (in addition to the 13 the profiles inherited): 17
-  further names, denied by every board role. Ten are the project-specific and
-  personal-assistant skills — `chashack-admin`, `pantry-meal-planner`,
+- **Common to all four** (in addition to the 13 the profiles inherited): 16
+  further configured names, denied by every board role when installed. Nine are
+  the project-specific and personal-assistant skills — `pantry-meal-planner`,
   `product-price-monitor`, `swedish-grocery-apis`, `discord-bot-ts`,
   `aspire-azure-deployment`, `aspire-polyglot`, `huggingface-hub`, `llama-cpp`,
   `petdex` — and seven more: `smart-migrator`, `weekly-review-planning`,
   `document-to-action-items`, `evaluating-llms-harness`, `jupyter-live-kernel`,
-  `segment-anything-model`, `serving-llms-vllm`. None is a board role's work.
+  `segment-anything-model`, `serving-llms-vllm`. These remain role-specific exclusions;
+  the stale names remain configured, not installed denials.
 - **planner** denies three more that no other profile denies:
   `dead-code-removal`, `dogfood` and `simplify-code`. It plans and reviews; it
   does not run cleanup passes or exploratory QA against a live app.
@@ -93,7 +103,7 @@ non-archived card pins it), and it called `design-md` planner-only while the
 next bullet claimed qa-judge and backend-worker differed on it, which is only
 true because backend-worker denies it too.
 
-### planner — 36 entries
+### planner — 35 entries
 
 ```yaml
 skills:
@@ -101,7 +111,6 @@ skills:
     - aspire-azure-deployment
     - aspire-polyglot
     - audiocraft-audio-generation
-    - chashack-admin
     - competitor-news-monitor
     - dead-code-removal
     - design-md
@@ -136,7 +145,7 @@ skills:
     - yuanbao
 ```
 
-### backend-worker — 33 entries
+### backend-worker — 32 entries
 
 ```yaml
 skills:
@@ -144,7 +153,6 @@ skills:
     - aspire-azure-deployment
     - aspire-polyglot
     - audiocraft-audio-generation
-    - chashack-admin
     - competitor-news-monitor
     - design-md
     - discord-bot-ts
@@ -176,7 +184,7 @@ skills:
     - yuanbao
 ```
 
-### frontend-worker — 31 entries
+### frontend-worker — 30 entries
 
 ```yaml
 skills:
@@ -184,7 +192,6 @@ skills:
     - aspire-azure-deployment
     - aspire-polyglot
     - audiocraft-audio-generation
-    - chashack-admin
     - competitor-news-monitor
     - discord-bot-ts
     - document-to-action-items
@@ -214,7 +221,7 @@ skills:
     - yuanbao
 ```
 
-### qa-judge — 30 entries
+### qa-judge — 29 entries
 
 ```yaml
 skills:
@@ -222,7 +229,6 @@ skills:
     - aspire-azure-deployment
     - aspire-polyglot
     - audiocraft-audio-generation
-    - chashack-admin
     - competitor-news-monitor
     - discord-bot-ts
     - document-to-action-items
@@ -259,14 +265,14 @@ board** is denied in any profile. "Non-archived" is the card's own wording and
 so its pins are still binding. The pin set is the union over every board under
 `~/.hermes/kanban/boards/*/kanban.db`: a card on the smart-migrator board pins a
 skill for a worker on any profile, so a check that read one board proved
-nothing. Measured across all five boards on 2026-10-10, **28** skills are pinned
-on non-archived cards (`acceptance-criterion-design`, `claim-integrity`,
+nothing. Measured across all six boards on 2026-10-12, **30** skills are pinned
+on non-archived cards (`acceptance-criterion-design`, `chashack-admin`, `claim-integrity`,
 `code-graph-navigation-systems`, `data-intensive-design`,
 `deliberative-recommendation`, `dependency-adoption`, `frontend-polish`,
 `frontend-ux`, `gatekeeper`, `gh-stack`, `github-issues`, `github-pr-workflow`,
 `hermes-agent`, `hermes-kanban-operations`,
 `hermes-agent-skill-authoring`, `hermes-plugin-development`, `impeccable`,
-`incoming-pr-review`, `mcp-server-development`, `pipeline-intake`,
+`incoming-pr-review`, `mcp-server-development`, `multi-tenant-hardening`, `pipeline-intake`,
 `pipeline-worker`, `repo-graph`, `shadcn`, `stale-toolchain-verification`,
 `systematic-debugging`, `test-driven-development`, `two-tier-migration-design`,
 `web-ui-screenshots`).
@@ -305,11 +311,12 @@ ever stops being true. It takes `HERMES_KANBAN_BOARDS_ROOT` (the honest input);
 when both are set neither is discarded. A board it cannot read is **named on
 stderr**, never dropped in silence.
 
-This constraint changed the lists twice. The first pass denied `shadcn` and
+This constraint changed the lists three times. The first pass denied `shadcn` and
 `web-ui-screenshots` for planner; `t_90df224d` on the smart-migrator board pins
 both, so they are now **enabled** for planner — 39 entries down to 37. The
-`frontend-polish` fix took it to the **36** its list and the summary table both
-carry today.
+`frontend-polish` fix took it to 36. The attended 2026-10-12 `chashack-admin`
+removal took planner to **35**, and removed one entry from each other board
+profile; the lists and summary table above record the applied result.
 
 ## Archive cleanup
 
