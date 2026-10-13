@@ -1,10 +1,117 @@
 """secrets gate: gitleaks-style scan on ADDED lines only (fixed patterns)."""
 
+import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from hermes_pipeline.secrets import scan_secrets
 from test_g0_diff import make_diff
+
+
+PUBLIC_JSON_KEYS = (
+    "ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL",  # g0:allow:secrets t_d4258618
+    "ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL",  # g0:allow:secrets t_d4258618
+    "ASPIRE_ALLOW_UNSECURED_TRANSPORT",  # g0:allow:secrets t_d4258618
+    "forceConsistentCasingInFileNames",  # g0:allow:secrets t_d4258618
+)
+
+
+def test_public_json_properties_six_lines_real_git_diff(tmp_path):
+    documents = {
+        "aspire.config.json": {
+            "dashboard": dict(zip(PUBLIC_JSON_KEYS[:2], ["http://localhost:4317"] * 2)),
+            "apphost": dict(zip(PUBLIC_JSON_KEYS[:3], ["http://localhost:5000"] * 2 + [True])),
+        },
+        "tsconfig.apphost.json": {"compilerOptions": {PUBLIC_JSON_KEYS[3]: True}},
+    }
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    for path, document in documents.items():
+        text = json.dumps(document, indent=2) + "\n"
+        assert json.loads(text) == document
+        (tmp_path / path).write_text(text)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    diff = subprocess.run(
+        ["git", "diff", "--cached", "--unified=3"], cwd=tmp_path,
+        capture_output=True, text=True, check=True,
+    ).stdout
+    result = scan_secrets(diff)
+    assert not result.violations
+    assert len(result.notes) == 6
+    for key in PUBLIC_JSON_KEYS:
+        assert any(key in note and "t_d4258618" in note for note in result.notes)
+    assert all("high-entropy" in note and "JSON property" in note for note in result.notes)
+
+
+@pytest.mark.parametrize("key", PUBLIC_JSON_KEYS)
+def test_public_property_does_not_hide_same_line_opaque_value(key):
+    from hermes_pipeline.secrets import _match_line
+
+    line = json.dumps({key: CREDENTIAL})
+    assert _match_line(line) == ("high-entropy", CREDENTIAL)
+    result = scan_secrets(_one_literal_line(line))
+    assert [v.rule for v in result.violations] == ["high-entropy"]
+    assert len(result.notes) == 1
+
+
+def test_multiple_public_properties_do_not_hide_later_literal():
+    line = json.dumps(dict.fromkeys(PUBLIC_JSON_KEYS, True) | {"opaque": CREDENTIAL})
+    result = scan_secrets(_one_literal_line(line))
+    assert [v.rule for v in result.violations] == ["high-entropy"]
+    assert len(result.notes) == 4
+
+
+@pytest.mark.parametrize("key", PUBLIC_JSON_KEYS)
+@pytest.mark.parametrize("suffix", ["", "_BACKUP"])
+def test_public_key_names_are_not_exempt_values(key, suffix):
+    result = scan_secrets(_one_literal(key + suffix))
+    assert [v.rule for v in result.violations] == ["high-entropy"]
+    assert not result.notes
+
+
+@pytest.mark.parametrize("key", PUBLIC_JSON_KEYS)
+def test_suffixed_public_property_is_not_exempt(key):
+    result = scan_secrets(_one_literal_line(json.dumps({key + "_BACKUP": True})))
+    assert [v.rule for v in result.violations] == ["high-entropy"]
+    assert not result.notes
+
+
+@pytest.mark.parametrize("key", PUBLIC_JSON_KEYS)
+@pytest.mark.parametrize("name", ["api_key", "password", "token", "secret"])
+def test_public_property_name_in_credential_assignment_still_fails(key, name):
+    result = scan_secrets(_one_literal_line(f'{name} = "{key}"'))
+    assert [v.rule for v in result.violations] == ["api-key"]
+    assert not result.notes
+
+
+@pytest.mark.parametrize("key", PUBLIC_JSON_KEYS)
+@pytest.mark.parametrize("rule", ["private-key", "aws-key", "api-key"])
+def test_fixed_patterns_take_priority_over_public_property(key, rule):
+    values = {
+        "private-key": "-----BEGIN RSA PRIVATE KEY-----",
+        "aws-key": "AKIA" + "0123456789ABCDEF",
+        "api-key": 'api_key = "' + CREDENTIAL + '"',
+    }
+    result = scan_secrets(_one_literal_line(json.dumps({key: values[rule]}) if rule != "api-key"
+                                         else f'"{key}": true, {values[rule]}'))
+    assert [v.rule for v in result.violations] == [rule]
+    assert not result.notes
+
+
+@pytest.mark.parametrize("line", [
+    lambda key: f"'{key}': true",
+    lambda key: f'"{key}" = true',
+    lambda key: f'"{key}"',
+    lambda key: f"payload = '{{\"{key}\": true}}'",
+    lambda key: json.dumps({"payload": f'{{"{key}": true}}'}),
+])
+def test_only_actual_double_quoted_property_position_is_exempt(line):
+    result = scan_secrets(_one_literal_line(line(PUBLIC_JSON_KEYS[0])))
+    # JSON escaping already broke the entropy candidate before this repair.
+    if "\\" not in line(PUBLIC_JSON_KEYS[0]):
+        assert [v.rule for v in result.violations] == ["high-entropy"]
+    assert not result.notes
 
 
 class TestSecrets:
