@@ -249,6 +249,7 @@ def _match_line(text: str, property_notes: list[str] | None = None) -> tuple[str
                 value in JSON_PROPERTY_REASONS
                 and m.start() in string_starts
                 and m.group(0).startswith('"')
+                and m.group(0).endswith('"')
                 and (not prefix or prefix.endswith(("{", ",")))
                 and text[m.end():].lstrip().startswith(":")
             ):
