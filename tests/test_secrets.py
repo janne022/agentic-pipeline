@@ -103,6 +103,7 @@ def test_fixed_patterns_take_priority_over_public_property(key, rule):
     lambda key: f"'{key}': true",
     lambda key: f'"{key}" = true',
     lambda key: f'"{key}"',
+    lambda key: f'"{key}\': true"',
     lambda key: f"payload = '{{\"{key}\": true}}'",
     lambda key: json.dumps({"payload": f'{{"{key}": true}}'}),
 ])
