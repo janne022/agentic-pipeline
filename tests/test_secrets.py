@@ -89,7 +89,7 @@ def test_public_property_name_in_credential_assignment_still_fails(key, name):
 @pytest.mark.parametrize("rule", ["private-key", "aws-key", "api-key"])
 def test_fixed_patterns_take_priority_over_public_property(key, rule):
     values = {
-        "private-key": "-----BEGIN RSA PRIVATE KEY-----",
+        "private-key": "-----BEGIN RSA PRIVATE KEY-----",  # g0:allow:secrets t_d4258618
         "aws-key": "AKIA" + "0123456789ABCDEF",
         "api-key": 'api_key = "' + CREDENTIAL + '"',
     }
