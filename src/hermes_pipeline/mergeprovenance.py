@@ -65,7 +65,8 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
         task_events.setdefault(event["task_id"], []).append(event)
         if event["kind"] == "review_requested":
             payload = _object(event["payload"], "review_requested event")
-            requests[event["task_id"]] = (event, payload)
+            if payload.get("phase") != "planner_approval":
+                requests[event["task_id"]] = (event, payload)
     # Only non-lifecycle observations may intervene; unknown transitions fail closed.
     observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized",
                     "heartbeat", "spawned", "pr_acceptance"}
@@ -86,7 +87,22 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
                       if e["id"] > request["id"] and e["kind"] not in observations]
         edits = [e for e in subsequent if e["kind"] == "edited"]
         subsequent = [e for e in subsequent if e["kind"] != "edited"]
-        if [e["kind"] for e in subsequent] != ["claimed", "completed"]:
+        planner_handoff = (
+            len(subsequent) >= 2 and subsequent[1]["kind"] == "review_requested"
+            and _object(subsequent[1]["payload"], "planner handoff").get("phase") == "planner_approval"
+        )
+        if planner_handoff:
+            final = _object(subsequent[1]["payload"], "planner handoff")
+            if final.get("reviewer") != "planner" or final.get("implementer") != implementer:
+                continue
+            # The QA receipt remains valid during its explicit planner-only successor.
+            if any(e["kind"] not in {"claimed", "completed", "delivery_refused"}
+                   or run_index.get((task_id, e["run_id"]), ({"profile": None}, {}))[0]["profile"] != "planner"
+                   for e in subsequent[2:]):
+                continue
+            subsequent = subsequent[:2]
+        expected = ["claimed", "review_requested"] if planner_handoff else ["claimed", "completed"]
+        if [e["kind"] for e in subsequent] != expected:
             continue
         claim, completion = subsequent
         try:
@@ -110,14 +126,14 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
                 or run_id == request["run_id"] or completion["run_id"] != run_id):
             continue
         linked = [e for e in task_events[task_id]
-                  if e["run_id"] == run_id and e["kind"] in {"claimed", "completed"}]
+                  if e["run_id"] == run_id and e["kind"] in {"claimed", "completed", "review_requested"}]
         if len(linked) != 2:
             continue
         candidate = run_index.get((task_id, run_id))
         if candidate is None:
             continue
         run, metadata = candidate
-        if run["profile"] != reviewer or run["status"] != "done" or run["outcome"] != "completed":
+        if run["profile"] != reviewer or run["status"] != ("review" if planner_handoff else "done") or run["outcome"] != "completed":
             continue
         times = (origin_run["started_at"], origin_run["ended_at"], request["created_at"],
                  run["started_at"], claim["created_at"], run["ended_at"], completion["created_at"])
