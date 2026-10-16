@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 import uuid
+import yaml
 
 from hermes_pipeline.acceptance_executor import execute, require_negative_control, digest, freeze, verify_frozen
 from hermes_pipeline.testing_contracts import resolve_strategy, require_boundary, admit_check, ContractError
@@ -19,7 +20,7 @@ out.mkdir(mode=0o700)
 results = {}
 baseline = freeze(root)
 baseline_digest = digest(baseline)
-contract = validate_contract('feature', json.loads((root / 'contracts/pipeline-v2-p1.json').read_text()))
+contract = validate_contract('feature', yaml.safe_load((root / 'contracts/pipeline-v2-p1.yaml').read_text()))
 assert contract['contract_sha256'] == digest((root / 'features/pipeline-v2/delivery.feature').read_bytes())
 
 
@@ -40,7 +41,7 @@ for label, mutation, oracle, expected in [
     ('broken-authorization', 'broken-authorization', '', 'TENANT_READ_ORACLE'),
     ('no-op', '', 'no-op', 'MISSING_RUNTIME_ASSERTION'),
     ('preview', 'preview', '', 'SERVED_ROUTE_ORACLE'),
-    ('failed-hook', 'failed-hook', '', 'INJECTED_HOOK_FAILURE'),
+    ('failed-hook', 'failed-hook', '', 'INJECTED_HOOK_FAILURE'),  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public fault enum, not a credential
 ]:
     require_negative_control(run(label, mutation=mutation, oracle=oracle), expected)
 for label, tags in [('zero-selected', '@does-not-exist'), ('excluded-security', '@p1 and not @security')]:
