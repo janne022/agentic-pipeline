@@ -120,7 +120,7 @@ def admit_check(check: dict, observed: dict) -> None:
     if not set(check['case_ids']).issubset(set(observed.get('case_ids', []))):
         raise ContractError('MISSING_REQUIRED', '$.case_ids', repr(check['case_ids']), observed.get('case_ids'))
     if observed.get('measurement') != 'measured' or type(observed.get('exit_code')) is not int or observed['exit_code'] != 0:
-        raise ContractError('NOT_MEASURED_OR_FAILED', '$.measurement', 'measured successful execution', observed.get('measurement'))
+        raise ContractError('NOT_MEASURED_OR_FAILED', '$.measurement', 'measured successful execution', observed.get('measurement'))  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
 
 
 def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,

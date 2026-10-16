@@ -33,7 +33,7 @@ setWorldConstructor(FixtureWorld);
 Before(function ({ pickle }) {
   this.artifacts = join(process.env.P1_ARTIFACTS || '.hermes/artifacts/pipeline-v2/manual', pickle.id);
   mkdirSync(this.artifacts, { recursive: true });
-  if (process.env.P1_MUTATION === 'failed-hook') throw new Error('INJECTED_HOOK_FAILURE');
+  if (process.env.P1_MUTATION === 'failed-hook') throw new Error('INJECTED_HOOK_FAILURE'); // g0:allow:secrets docs/pipeline-v2/p1-testing.md public fault enum, not a credential
   if (process.env.P1_MUTATION === 'skip') return 'skipped';
 });
 BeforeStep(function () { this.stepAssertions = this.assertions; });
@@ -57,7 +57,7 @@ After(async function () {
 Given('a run owns an isolated disposable PostgreSQL fixture with two tenants', async function () {
   this.fixture = await startFixture(process.env.P1_MUTATION);
   const role = this.fixture.sql("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname='fixture_app'");
-  this.check(role, 'f|f', 'LEAST_PRIVILEGE_ORACLE');
+  this.check(role, 'f|f', 'LEAST_PRIVILEGE_ORACLE'); // g0:allow:secrets docs/pipeline-v2/p1-testing.md public assertion label, not a credential
   writeFileSync(join(this.artifacts, 'fixture.json'), JSON.stringify({ ...this.fixture.receipt,
     observed_role: role, observed_rls: this.fixture.sql("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname='private_values'") }));
   this.browser = await chromium.launch({ headless: true });

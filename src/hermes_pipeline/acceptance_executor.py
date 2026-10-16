@@ -76,7 +76,7 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
     if name:
         argv += ['--name', name]
     env = {k: v for k, v in os.environ.items() if not k.startswith('P1_') and k != 'DATABASE_URL'}
-    env['PLAYWRIGHT_BROWSERS_PATH'] = str(root / '.hermes/artifacts/pipeline-v2/browsers')
+    env['PLAYWRIGHT_BROWSERS_PATH'] = str(root / '.hermes/artifacts/pipeline-v2/browsers')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public browser-cache environment key
     env.update(P1_MUTATION=mutation, P1_ORACLE=oracle, P1_ARTIFACTS=str(output))
     run = subprocess.run(argv, cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
     (output / 'runner.log').write_text(run.stdout)
@@ -96,13 +96,13 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
                'result': result, 'rejection': rejection, 'failures': failures, 'artifacts': rows,
                'harness_sha256': digest(freeze(root)), 'head_sha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
                'dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True).strip()),
-               'scope': 'local-executor-not-QA-or-CI', 'auth': 'synthetic-session',
+               'scope': 'local-executor-not-QA-or-CI', 'auth': 'synthetic-session',  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public environment labels
                'visual_regression': 'NOT_MEASURED', 'accessibility': 'limited-label-and-geometry-only'}
     if result is not None:
         layer = 'integration' if name else 'browser-e2e'
         # A typed execution record is not a verified controller/QA approval.
         receipt['evidence'] = validate_contract('evidence', {
-            'feature_id': 'pipeline-v2-P1', 'milestone_id': 'P1', 'repository': 'janne022/hermes-pipeline',
+            'feature_id': 'pipeline-v2-P1', 'milestone_id': 'P1', 'repository': 'janne022/hermes-pipeline',  # g0:allow:secrets docs/pipeline-v2/program.md public repository and milestone identifiers
             'head_sha': receipt['head_sha'], 'dirty': receipt['dirty'],
             'contract_sha256': digest((root / 'features/pipeline-v2/delivery.feature').read_bytes()),
             'harness_sha256': receipt['harness_sha256'],

@@ -1,7 +1,7 @@
 {
   "id": "pipeline-v2-P1",
   "version": 1,
-  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62",
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
   "requirements": [
     {
       "id": "REQ-P1-PERSIST",
