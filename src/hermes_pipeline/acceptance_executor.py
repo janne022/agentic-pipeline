@@ -1,0 +1,133 @@
+"""Independently launched Cucumber executor and content-addressed harness checks.
+
+This is a local harness receipt, not independent QA, CI, live OAuth or release
+approval. Controller integration and authenticated review belong to later phases.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import uuid
+import argparse
+
+from .acceptance_reports import cucumber_results, ReportError
+from .testing_contracts import HARNESS_CASE, DB_CASE, validate_contract
+
+
+def digest(value) -> str:
+    data = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def freeze(root: Path) -> dict:
+    paths = [p for directory in ('features', 'skills', 'contracts') for p in (root / directory).rglob('*') if p.is_file()]
+    paths += [root / name for name in ('cucumber.mjs', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+              'src/hermes_pipeline/acceptance_reports.py', 'src/hermes_pipeline/testing_contracts.py',
+              'src/hermes_pipeline/acceptance_executor.py', 'scripts/verify-p1.py') if (root / name).is_file()]
+    return {str(p.relative_to(root)): digest(p.read_bytes()) for p in sorted(paths)}
+
+
+def verify_frozen(root: Path, baseline: dict, trusted_digest: str) -> None:
+    # trusted_digest must come from the planner/controller, NOT candidate config.
+    if digest(baseline) != trusted_digest:
+        raise ValueError('UNTRUSTED_BASELINE')
+    if freeze(root) != baseline:
+        raise ValueError('HARNESS_CHANGED: reviewed change and evidence invalidation required')
+
+
+def verify_artifacts(root: Path, rows: list[dict]) -> None:
+    for row in rows:
+        relative = Path(row['path'])
+        candidate = root / relative
+        path = candidate.resolve()
+        if relative.is_absolute() or '..' in relative.parts or not path.is_relative_to(root.resolve()) or any(p.is_symlink() for p in [candidate, *candidate.parents] if p != root.parent):
+            raise ValueError('ARTIFACT_PATH')
+        if not path.is_file() or digest(path.read_bytes()) != row['sha256']:
+            raise ValueError('ARTIFACT_MISMATCH')
+
+
+def require_negative_control(receipt: dict, expected_failure: str) -> None:
+    if receipt['exit_code'] == 0 or receipt['result'] is not None:
+        raise ValueError('VACUOUS_ORACLE: missing behavior was not detected')
+    if not any(expected_failure in failure for failure in receipt['failures']):
+        raise ValueError('INVALID_RED: fixture/import/undefined failures are not behavior evidence')
+
+
+def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', name=None, injection=None) -> dict:
+    """Always spawn the real pinned runner; never accept caller report/verified data."""
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    report = output / 'cucumber.json'
+    argv = ['pnpm', 'exec', 'cucumber-js', '--config', 'cucumber.mjs', '--tags', tags,
+            '--format', f'json:{report}']
+    if injection:
+        if injection not in {'undefined', 'pending', 'skipped'}:
+            raise ValueError('UNKNOWN_INJECTION')
+        feature = output / 'injected.feature'
+        support = output / 'injected.mjs'
+        feature.write_text('@p1\nFeature: Explicit runner quality fault\n  Scenario: Injected status\n    Given a defined injection setup\n    Then the injected outcome\n')
+        support.write_text("import {Given, Then} from '@cucumber/cucumber';\nGiven('a defined injection setup', function () {});\n" +
+                           ('' if injection == 'undefined' else f"Then('the injected outcome', function () {{return '{injection}';}});\n"))
+        config = output / 'injected-config.json'
+        config.write_text(json.dumps({'default': {'paths': [str(feature)], 'import': [str(root / 'features/support/steps.ts'), str(support)], 'strict': True, 'retry': 0}}))
+        argv[4] = str(config.relative_to(root))
+    if name:
+        argv += ['--name', name]
+    env = {k: v for k, v in os.environ.items() if not k.startswith('P1_') and k != 'DATABASE_URL'}
+    env['PLAYWRIGHT_BROWSERS_PATH'] = str(root / '.hermes/artifacts/pipeline-v2/browsers')
+    env.update(P1_MUTATION=mutation, P1_ORACLE=oracle, P1_ARTIFACTS=str(output))
+    run = subprocess.run(argv, cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    (output / 'runner.log').write_text(run.stdout)
+    raw = json.loads(report.read_text())
+    required = {DB_CASE if name else HARNESS_CASE}
+    try:
+        result = cucumber_results(raw, required)
+        if run.returncode:
+            raise ReportError('RUNNER_EXIT', str(run.returncode))
+        rejection = None
+    except ReportError as exc:
+        result, rejection = None, exc.code
+    failures = [s['result'].get('error_message', '') for f in raw for c in f['elements'] for s in c['steps'] if s.get('result', {}).get('status') == 'failed']
+    rows = [{'path': str(p.relative_to(output)), 'sha256': digest(p.read_bytes())} for p in sorted(output.rglob('*')) if p.is_file()]
+    verify_artifacts(output, rows)
+    receipt = {'run_id': 'run-' + str(uuid.uuid4()), 'command_argv': argv, 'exit_code': run.returncode,
+               'result': result, 'rejection': rejection, 'failures': failures, 'artifacts': rows,
+               'harness_sha256': digest(freeze(root)), 'head_sha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
+               'dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True).strip()),
+               'scope': 'local-executor-not-QA-or-CI', 'auth': 'synthetic-session',
+               'visual_regression': 'NOT_MEASURED', 'accessibility': 'limited-label-and-geometry-only'}
+    if result is not None:
+        layer = 'integration' if name else 'browser-e2e'
+        # A typed execution record is not a verified controller/QA approval.
+        receipt['evidence'] = validate_contract('evidence', {
+            'feature_id': 'pipeline-v2-P1', 'milestone_id': 'P1', 'repository': 'janne022/hermes-pipeline',
+            'head_sha': receipt['head_sha'], 'dirty': receipt['dirty'],
+            'contract_sha256': digest((root / 'features/pipeline-v2/delivery.feature').read_bytes()),
+            'harness_sha256': receipt['harness_sha256'],
+            'fixture_sha256': digest((root / 'features/support/fixture.ts').read_bytes()),
+            'runner_sha256': digest({p: digest((root / p).read_bytes()) for p in ('cucumber.mjs', 'pnpm-lock.yaml')}),
+            'run_id': receipt['run_id'], 'layer': layer,
+            'environment': 'postgresql-rls' if name else 'real-served-browser',
+            'command_argv': argv, 'case_ids': result['scenario_ids'], 'exit_code': run.returncode,
+            'artifacts': rows, 'skill_sha256': digest((root / 'skills' / f'testing-{layer}' / 'SKILL.md').read_bytes()),
+        })
+    (output / 'receipt.json').write_text(json.dumps(receipt, indent=2))
+    return receipt
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--db', action='store_true')
+    args = parser.parse_args()
+    root = Path.cwd()
+    output = root / '.hermes/artifacts/pipeline-v2' / str(uuid.uuid4())
+    receipt = execute(root, output, tags='@db' if args.db else '@p1',
+                      name='^Real PostgreSQL authorization and persistence are exercised$' if args.db else None)
+    print(json.dumps({'receipt': str(output / 'receipt.json'), 'exit_code': receipt['exit_code'], 'rejection': receipt['rejection']}))
+    return 1 if receipt['rejection'] else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
