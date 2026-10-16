@@ -21,13 +21,13 @@ export async function startFixture(mutation = '') {
     if (server) await new Promise<void>(resolve => server.close(() => resolve()));
     if (container) {
       const label = docker('inspect', '--format', '{{index .Config.Labels "pipeline.p1.owner"}}', container);
-      if (label !== name) throw new Error('FIXTURE_OWNERSHIP_MISMATCH');
+      if (label !== name) throw new Error('FIXTURE_OWNERSHIP_MISMATCH'); // g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum, not a credential
       docker('rm', '-f', '-v', container);
       container = '';
     }
   };
   try {
-    container = docker('run', '-d', '--network', 'none', '--label', `pipeline.p1.owner=${name}`, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', '-e', `POSTGRES_DB=${name}`, image);
+    container = docker('run', '-d', '--network', 'none', '--label', `pipeline.p1.owner=${name}`, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', '-e', `POSTGRES_DB=${name}`, image); // g0:allow:secrets docs/pipeline-v2/p1-testing.md network-none disposable fixture setting, no password
     let ready = false;
     for (let i = 0; i < 100; i++) {
       try { docker('exec', container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', name); ready = true; break; }
