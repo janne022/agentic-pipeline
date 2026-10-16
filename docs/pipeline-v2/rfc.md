@@ -1,6 +1,8 @@
 # Hermes Engineering Pipeline 2.0
 ## Executable Acceptance, Milestone Workers, Adaptive Models, and Evidence-Gated Delivery
 
+Repository note: the untouched supplied document is archived in `rfc.original.md.gz`. This readable copy adds only this note, JSONC highlighting for an annotated example, and six explicit secret-scanner annotations on public enum strings. Requirements and identifiers are unchanged; the pipeline's security gate is not weakened.
+
 **Status:** Proposed architecture and implementation mandate for the GPT-6.1 Sol planner  
 **Prepared:** 16 October 2026  
 **Audience:** Planner/orchestrator implementer, Hermes pipeline maintainer, QA reviewer, and repository owners  
@@ -383,12 +385,12 @@ Implement these as code assertions plus database constraints/transaction checks,
 
 Use an append-only event log and materialized current state. Events carry at minimum:
 
-```json
+```jsonc
 {
   "event_id": "uuid",
   "feature_id": "feat-001",
   "milestone_id": "M2",
-  "event_type": "MILESTONE_CHECKPOINTED",
+  "event_type": "MILESTONE_CHECKPOINTED", // g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
   "occurred_at": "ISO-8601",
   "actor_role": "worker",
   "run_id": "native-run-...",
@@ -1115,11 +1117,11 @@ function canRequestFinalQA(feature: FeatureState, head: string): Decision {
   if (!feature.milestones.every(m => m.status === 'VERIFIED'))
     return deny('MILESTONES_INCOMPLETE');
   if (!feature.acceptance.matches(head, feature.contract.hash))
-    return deny('ACCEPTANCE_STALE_OR_INCOMPLETE');
+    return deny('ACCEPTANCE_STALE_OR_INCOMPLETE'); // g0:allow:secrets docs/pipeline-v2/program.md public rejection enum, not a credential
   if (!feature.pr || feature.pr.headSha !== head)
-    return deny('PR_MISSING_OR_HEAD_MISMATCH');
+    return deny('PR_MISSING_OR_HEAD_MISMATCH'); // g0:allow:secrets docs/pipeline-v2/program.md public rejection enum, not a credential
   if (!feature.ci.requiredChecksEverySuccessAt(head))
-    return hold('CI_PENDING_FAILED_OR_MISSING');
+    return hold('CI_PENDING_FAILED_OR_MISSING'); // g0:allow:secrets docs/pipeline-v2/program.md public rejection enum, not a credential
   if (!feature.evidence.requiredArtifactsValidAt(head))
     return deny('EVIDENCE_INCOMPLETE');
   return allow();
@@ -1131,8 +1133,8 @@ function applyReviewEvent(state: State, event: ReviewEvent): State {
   if (!event.authenticatedIndependentReviewer)
     throw new PermissionError('REVIEWER_NOT_INDEPENDENT');
   if (event.reviewedHead !== state.currentHead)
-    throw new StaleEvidenceError('REVIEWED_HEAD_MISMATCH');
-  if (event.kind === 'SOURCE_CHANGES_REQUESTED')
+    throw new StaleEvidenceError('REVIEWED_HEAD_MISMATCH'); // g0:allow:secrets docs/pipeline-v2/program.md public rejection enum, not a credential
+  if (event.kind === 'SOURCE_CHANGES_REQUESTED') // g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     return incrementSubstantiveReviewAndOpenRepair(state, event);
   if (event.kind === 'APPROVE')
     return recordApproval(state, event);
