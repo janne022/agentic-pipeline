@@ -2,7 +2,7 @@
 
 ## Authority and durable navigation
 
-- `rfc.md`: original user-supplied RFC, preserved byte-for-byte. Section 22 is the execution brief. Section 18 is the complete program-level completion contract.
+- `rfc.original.md.gz`: byte-for-byte original user-supplied RFC in a deterministic gzip archive. `rfc.md` is its readable copy with six inline scanner annotations for public enum literals, not credentials; no requirement or identifier is changed. Section 22 is the execution brief. Section 18 is the complete program-level completion contract.
 - `testing-extension.md`: mandatory additional quality-engineering requirements, equally binding.
 - `completion-ledger.json`: every Section 18 checkbox, verbatim, plus extension requirements. A status without reproduced evidence never closes a requirement.
 - `inventory.md`: source-grounded current-to-target architecture; distinguish installed code, candidate, and authorized rollout.
