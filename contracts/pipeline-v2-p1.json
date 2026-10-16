@@ -1,0 +1,151 @@
+{
+  "id": "pipeline-v2-P1",
+  "version": 1,
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62",
+  "requirements": [
+    {
+      "id": "REQ-P1-PERSIST",
+      "description": "Real browser writes are independently read from PostgreSQL",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P1-RLS",
+      "description": "Tenant B cannot read or mutate tenant A private data",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P1-QUALITY",
+      "description": "Real runner faults and nonasserting/weak oracle negative controls fail closed",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p1-quality-matrix"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P1-SCHEMA",
+      "description": "Strict schemas, coverage, strategy, evidence and typed validation errors",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p1-schema-tests"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P1-SKILLS",
+      "description": "Eight candidate skills have declared source install destinations and staged drift verification",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p1-staged-skills"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P1-FREEZE",
+      "description": "Frozen acceptance and harness require trusted rebaseline approval",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p1-oracle-freeze"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P1-CLASSIFY",
+      "description": "Unmeasured a11y/visual layers refuse full-layer admission",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p1-measurement-classification"
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-P1-PERSIST",
+      "case_ids": [
+        "owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend"
+      ],
+      "layer": "browser-e2e"
+    },
+    {
+      "requirement_id": "REQ-P1-RLS",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P1-QUALITY",
+      "case_ids": [
+        "p1-quality-matrix"
+      ],
+      "layer": "bdd-acceptance"
+    },
+    {
+      "requirement_id": "REQ-P1-SCHEMA",
+      "case_ids": [
+        "p1-schema-tests"
+      ],
+      "layer": "unit"
+    },
+    {
+      "requirement_id": "REQ-P1-SKILLS",
+      "case_ids": [
+        "p1-staged-skills"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P1-FREEZE",
+      "case_ids": [
+        "p1-oracle-freeze"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P1-CLASSIFY",
+      "case_ids": [
+        "p1-measurement-classification"
+      ],
+      "layer": "accessibility"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "P1",
+      "requirements": [
+        "REQ-P1-PERSIST",
+        "REQ-P1-RLS",
+        "REQ-P1-QUALITY",
+        "REQ-P1-SCHEMA",
+        "REQ-P1-SKILLS",
+        "REQ-P1-FREEZE",
+        "REQ-P1-CLASSIFY"
+      ],
+      "case_ids": [
+        "owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend",
+        "evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised",
+        "p1-quality-matrix",
+        "p1-schema-tests",
+        "p1-staged-skills",
+        "p1-oracle-freeze",
+        "p1-measurement-classification"
+      ]
+    }
+  ]
+}

@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections import Counter
 from xml.etree import ElementTree
 
+from .testing_contracts import validate_contract
+
 
 class ReportError(ValueError):
     """Machine-readable runner rejection; no lifecycle or QA-budget effect."""
@@ -16,6 +18,9 @@ class ReportError(ValueError):
         self.code = code
         self.field_path = 'report'
         self.retryable = True
+        self.expected_schema = 'nonempty passing runner report'
+        self.provided_type = 'invalid report'
+        self.required_action = 'rerun the required selection and retain the actual runner report'
         super().__init__(f'{code}: {detail}')
 
 
@@ -73,7 +78,8 @@ def cucumber_results(report: list[dict], required: set[str]) -> dict:
                 for hook in hooks:
                     _passed(hook, binding=False)
             for step in steps:
-                _passed(step, binding=case['type'] == 'scenario')
+                hook = isinstance(step, dict) and step.get('hidden') is True and step.get('keyword') in {'Before', 'After', 'BeforeStep', 'AfterStep'}
+                _passed(step, binding=case['type'] == 'scenario' and not hook)
             if case['type'] == 'background':
                 continue
             sid = case.get('id')

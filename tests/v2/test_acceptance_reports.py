@@ -102,3 +102,13 @@ def test_reports_are_normalization_not_semantic_oracle_certification():
     # negative controls and immutable harness validation are separate required gates.
     assert result['assurance'] == 'runner-results-only'
     assert result['oracle_verified'] is False
+
+
+def test_cucumber_12_embedded_hidden_hooks_need_results_not_step_bindings():
+    cucumber, _, error = parser()
+    case = scenario()
+    case['steps'].insert(0, {'keyword': 'Before', 'hidden': True, 'result': {'status': 'passed'}})
+    assert cucumber([{'elements': [case]}], {'feature;persists'})['passed'] == 1
+    case['steps'][0]['result']['status'] = 'failed'
+    with pytest.raises(error, match='NONPASS'):
+        cucumber([{'elements': [case]}], {'feature;persists'})
