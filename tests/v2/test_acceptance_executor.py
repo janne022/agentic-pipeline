@@ -26,6 +26,24 @@ def test_harness_freeze_rejects_source_mutation_and_forged_baseline(tmp_path):
         module.verify_frozen(tmp_path, module.freeze(tmp_path), digest)
 
 
+def test_rebaseline_records_reviewed_change_and_invalidates_prior_evidence(tmp_path):
+    module = executor()
+    assert callable(getattr(module, 'rebaseline', None)), 'reviewed rebaseline event helper is missing'
+    (tmp_path / 'features').mkdir()
+    path = tmp_path / 'features' / 'x.feature'
+    path.write_text('v1')
+    old_map = module.freeze(tmp_path)
+    old_digest = module.digest(old_map)
+    path.write_text('v2')
+    with pytest.raises(ValueError, match='REBASELINE_APPROVAL_REQUIRED'):
+        module.rebaseline(tmp_path, old_map, old_digest, approver='', reason='updated step')
+    event = module.rebaseline(tmp_path, old_map, old_digest, approver='planner', reason='clarified step')
+    assert event['old_sha256'] == old_digest and event['new_sha256'] != old_digest
+    assert event['changed_paths'] == ['features/x.feature']
+    assert event['evidence_invalidated'] is True
+    module.verify_frozen(tmp_path, event['baseline'], event['new_sha256'])
+
+
 def test_artifact_admission_reads_bytes_and_refuses_escape_or_corruption(tmp_path):
     module = executor()
     path = tmp_path / 'trace.zip'
