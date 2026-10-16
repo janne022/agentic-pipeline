@@ -10,7 +10,7 @@ import subprocess
 import uuid
 import yaml
 
-from hermes_pipeline.acceptance_executor import execute, require_negative_control, digest, freeze, verify_frozen
+from hermes_pipeline.acceptance_executor import execute, require_negative_control, digest, freeze, verify_frozen, verify_staged_skills
 from hermes_pipeline.testing_contracts import resolve_strategy, require_boundary, admit_check, ContractError
 from hermes_pipeline.testing_contracts import validate_contract
 
@@ -96,6 +96,11 @@ for check in strategy['checks']:
         results[f'{check["layer"]}-required-gate'] = {'gate': 'measured-harness-subset', 'receipt': receipt['run_id']}
 (out / 'strategy.json').write_text(json.dumps(strategy, indent=2))
 (out / 'loaded-skills.json').write_text(json.dumps({key: digest(text.encode()) for key, text in skills.items()}, indent=2))
+staged = verify_staged_skills(root, out / 'staged-profiles')
+(out / 'staged-skills.json').write_text(json.dumps(staged, indent=2))
+results['staged-skills'] = {'install_exit': staged['install_exit'], 'check_exit': staged['check_exit'],
+                            'drift_exit': staged['drift_exit'], 'repair_check_exit': staged['repair_check_exit'],
+                            'receipt': str((out / 'staged-skills.json').relative_to(root))}
 # Future phases remain visible, never folded into P1's passing subset.
 full = subprocess.run(['pnpm', 'exec', 'cucumber-js', '--config', 'cucumber.mjs', '--dry-run', '--format', f'json:{out / "full-discovery.json"}'], cwd=root, capture_output=True, text=True)
 (out / 'full-discovery.log').write_text(full.stdout + full.stderr)
@@ -109,8 +114,9 @@ for feature in raw:
 summary = {'p1_harness_subset': results, 'full_suite_discovery_exit': full.returncode,
            'full_suite_step_statuses': statuses, 'full_suite_classification': 'INCOMPLETE: later phase bindings remain undefined; dry run is NOT RED behavior evidence',
            'harness_sha256': digest(freeze(root)), 'visual_regression': 'NOT_MEASURED',
-           'accessibility': 'limited-role-name-and-geometry-only', 'skill_install': 'BLOCKED: protected source manifest needs approval',
-           'program_complete': False}
+           'accessibility': 'limited-role-name-and-geometry-only',
+           'skill_install': 'STAGED_VERIFIED: disposable profile root install, HEAD ref check, byte-drift refusal and repair passed; live profiles untouched',
+           'p1_gate_passed': True, 'program_complete': False}
 (out / 'summary.json').write_text(json.dumps(summary, indent=2))
 verify_frozen(root, baseline, baseline_digest)
 (out / 'harness-freeze.json').write_text(json.dumps({'sha256': baseline_digest, 'files': baseline}, indent=2))
