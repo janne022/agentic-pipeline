@@ -10,7 +10,7 @@ DOCS = Path(__file__).resolve().parents[2] / 'docs' / 'pipeline-v2'
 
 def test_original_rfc_and_every_section_18_obligation_survive():
     original = gzip.decompress((DOCS / 'rfc.original.md.gz').read_bytes())
-    assert hashlib.sha256(original).hexdigest() == '554ce88c6f95c2641abdc3168845ec5da7f25f34ae20d705777bd82ce2be18a0'
+    assert hashlib.sha256(original).hexdigest() == '554ce88c6f95c2641abdc3168845ec5da7f25f34ae20d705777bd82ce2be18a0'  # g0:allow:secrets docs/pipeline-v2/program.md verified public document digest
     section = original.decode().split('# 18. Program-level Definition of Done', 1)[1].split('# 19.', 1)[0]
     required = re.findall(r'^- \[ \] (.+)$', section, re.M)
     ledger = json.loads((DOCS / 'completion-ledger.json').read_text())
