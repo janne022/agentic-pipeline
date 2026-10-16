@@ -1,0 +1,220 @@
+{
+  "schema_version": 1,
+  "authority": [
+    "rfc.md#22",
+    "rfc.md#18",
+    "testing-extension.md"
+  ],
+  "requirements": [
+    {
+      "id": "DOD-01",
+      "source": "RFC section 18",
+      "requirement": "Written, reviewed transition model with enforceable invariants and an append-only event/evidence audit trail.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-02",
+      "source": "RFC section 18",
+      "requirement": "One feature card/branch supports multiple durable verified milestones and bounded fresh worker sessions.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-03",
+      "source": "RFC section 18",
+      "requirement": "Worker timeout/crash/clean exit without protocol termination safely resumes same milestone and preserves candidate work.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-04",
+      "source": "RFC section 18",
+      "requirement": "No simultaneous same-worktree writers; stale leases and duplicate events are harmless.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-05",
+      "source": "RFC section 18",
+      "requirement": "Source, QA, CI, tool failures and external blocks have distinct representations and accounting.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-06",
+      "source": "RFC section 18",
+      "requirement": "Real executable Gherkin suite with strict `undefined/pending/skipped/zero-selected` handling.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-07",
+      "source": "RFC section 18",
+      "requirement": "Independent, reviewable step definitions with reliable RED baseline or negative controls.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-08",
+      "source": "RFC section 18",
+      "requirement": "Real served browser and DB integration evidence, including tenancy, failures and persistence; synthetic sessions clearly labeled.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-09",
+      "source": "RFC section 18",
+      "requirement": "Complete requirement coverage ledger accounting for BDD and non-BDD gates.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-10",
+      "source": "RFC section 18",
+      "requirement": "Tests cannot be made green by silently weakening planner-owned acceptance without an approved contract change.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-11",
+      "source": "RFC section 18",
+      "requirement": "Exact-head PR/CI admission and merge checks; stale SHA rejected; landing verified.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-12",
+      "source": "RFC section 18",
+      "requirement": "Genuine independent QA and authenticated readback for required risk classes.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-13",
+      "source": "RFC section 18",
+      "requirement": "Pending CI, tool-schema error and infra wait do not consume source QA/repair budgets.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-14",
+      "source": "RFC section 18",
+      "requirement": "Visual/accessibility/code-quality/security obligations have explicit gates or accountable reviewers.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-15",
+      "source": "RFC section 18",
+      "requirement": "Protected files, test DB isolation, process cleanup and branch permissions enforced by code.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-16",
+      "source": "RFC section 18",
+      "requirement": "Planner-selected milestone model tiers with recorded rationale, allowed-model resolution and user overrides.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-17",
+      "source": "RFC section 18",
+      "requirement": "Escalation based on substantive failure, not mere waiting or quota timing.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-18",
+      "source": "RFC section 18",
+      "requirement": "Per-feature and per-model measures of cost, calls, retries, human intervention and verified completion quality.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-19",
+      "source": "RFC section 18",
+      "requirement": "Shadow-mode/pilot, rollback and disaster recovery tested.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-20",
+      "source": "RFC section 18",
+      "requirement": "Documentation and runbooks adequate for operator maintenance without oral lore.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-21",
+      "source": "RFC section 18",
+      "requirement": "Participant-appearance partial/no-PR/theme-missing simulation is blocked before final QA and automatically continues correct milestones.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-22",
+      "source": "RFC section 18",
+      "requirement": "PR #40 pending-CI simulation does not debit QA and eventually enables the real review.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-23",
+      "source": "RFC section 18",
+      "requirement": "Genuine source defects trigger one bounded repair and targeted re-verification without accounting deadlock.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "DOD-24",
+      "source": "RFC section 18",
+      "requirement": "Fake-green BDD test and stale-head merge are both detected.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "QE-01",
+      "source": "testing-extension.md",
+      "requirement": "Seven separated testing layers share enforceable foundations and dedicated skills with repository-specific tooling/fixtures, assertions, isolation, cleanup, negative paths, evidence, shortcuts and deterministic gates.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "QE-02",
+      "source": "testing-extension.md",
+      "requirement": "Executable Gherkin binds acceptance to real appropriate layers; undefined, pending, skipped and nonasserting required scenarios are rejected.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "QE-03",
+      "source": "testing-extension.md",
+      "requirement": "Planner emits milestone-specific surface/risk/architecture/behavior test strategy and loads appropriate skills; milestone workers implement and run tests.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "QE-04",
+      "source": "testing-extension.md",
+      "requirement": "Controller independently validates execution and evidence with no unit/integration/DB/browser/live-service substitution.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "QE-05",
+      "source": "testing-extension.md",
+      "requirement": "Fault injections of weak tests, missing assertions, skipped scenarios, wrong fixtures, false-green browser, broken authorization and incomplete acceptance fail at correct gates.",
+      "status": "OPEN",
+      "evidence": []
+    },
+    {
+      "id": "QE-06",
+      "source": "testing-extension.md",
+      "requirement": "Pipeline automated integration and fault-injection tests demonstrate skill contracts are enforced, not optional prose.",
+      "status": "OPEN",
+      "evidence": []
+    }
+  ]
+}
