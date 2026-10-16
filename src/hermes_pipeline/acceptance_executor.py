@@ -38,6 +38,19 @@ def verify_frozen(root: Path, baseline: dict, trusted_digest: str) -> None:
         raise ValueError('HARNESS_CHANGED: reviewed change and evidence invalidation required')
 
 
+def rebaseline(root: Path, baseline: dict, trusted_digest: str, *, approver: str, reason: str) -> dict:
+    if digest(baseline) != trusted_digest:
+        raise ValueError('UNTRUSTED_BASELINE')
+    if not approver.strip() or not reason.strip():
+        raise ValueError('REBASELINE_APPROVAL_REQUIRED')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+    current = freeze(root)
+    changed = sorted(k for k in set(baseline) | set(current) if baseline.get(k) != current.get(k))
+    if not changed:
+        raise ValueError('NO_HARNESS_CHANGE')
+    return {'approver': approver.strip(), 'reason': reason.strip(), 'old_sha256': trusted_digest,
+            'new_sha256': digest(current), 'changed_paths': changed, 'evidence_invalidated': True, 'baseline': current}
+
+
 def verify_artifacts(root: Path, rows: list[dict]) -> None:
     for row in rows:
         relative = Path(row['path'])
@@ -54,6 +67,36 @@ def require_negative_control(receipt: dict, expected_failure: str) -> None:
         raise ValueError('VACUOUS_ORACLE: missing behavior was not detected')
     if not any(expected_failure in failure for failure in receipt['failures']):
         raise ValueError('INVALID_RED: fixture/import/undefined failures are not behavior evidence')
+
+
+def verify_staged_skills(root: Path, staged_root: Path) -> dict:
+    """Exercise sync-skills.sh against an owned disposable profile root only."""
+    profiles = ('backend-worker', 'frontend-worker', 'planner', 'qa-judge')
+    skills = ('testing-foundations', 'testing-unit', 'testing-integration', 'testing-browser-e2e',
+              'testing-bdd-acceptance', 'testing-accessibility', 'testing-visual-regression', 'testing-security')
+    for profile in profiles:
+        (staged_root / profile / 'skills').mkdir(parents=True, exist_ok=True)
+        (staged_root / profile / 'plugins').mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, HERMES_PROFILE_ROOT=str(staged_root))
+    script = str(root / 'scripts/sync-skills.sh')
+    install = subprocess.run(['bash', script], cwd=root, env=env, text=True, capture_output=True)
+    check = subprocess.run(['bash', script, '--check', '--ref', 'HEAD'], cwd=root, env=env, text=True, capture_output=True)
+    target = staged_root / 'backend-worker/skills/software-development/testing-foundations/SKILL.md'
+    target.write_text(target.read_text() + '\nmutated-staged-byte\n')
+    drift = subprocess.run(['bash', script, '--check', '--ref', 'HEAD'], cwd=root, env=env, text=True, capture_output=True)
+    repair = subprocess.run(['bash', script], cwd=root, env=env, text=True, capture_output=True)
+    repair_check = subprocess.run(['bash', script, '--check', '--ref', 'HEAD'], cwd=root, env=env, text=True, capture_output=True)
+    if install.returncode != 0 or check.returncode != 0 or drift.returncode != 1 or 'DRIFT' not in drift.stdout or repair.returncode != 0 or repair_check.returncode != 0:
+        raise ValueError('STAGED_SKILL_SYNC_FAILED')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+    for skill in skills:
+        source = (root / 'skills' / skill / 'SKILL.md').read_bytes()
+        for profile in profiles:
+            dest = staged_root / profile / 'skills/software-development' / skill / 'SKILL.md'
+            if not dest.is_file() or dest.read_bytes() != source:
+                raise ValueError('STAGED_SKILL_PARITY_MISMATCH')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+    return {'staged_root': str(staged_root), 'install_exit': install.returncode, 'check_exit': check.returncode,
+            'drift_exit': drift.returncode, 'repair_exit': repair.returncode,
+            'repair_check_exit': repair_check.returncode, 'testing_skills': list(skills), 'profiles': list(profiles)}
 
 
 def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', name=None, injection=None) -> dict:
