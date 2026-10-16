@@ -42,3 +42,11 @@ systems-under-the-hood	software-development	backend-worker	frontend-worker	qa-ju
 frontend-inspiration-sources	.	frontend-worker
 abstraction-and-evaluation	software-development	backend-worker	frontend-worker	qa-judge
 clean-architecture	software-development	backend-worker	frontend-worker	qa-judge
+testing-foundations	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-unit	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-integration	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-browser-e2e	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-bdd-acceptance	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-accessibility	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-visual-regression	software-development	backend-worker	frontend-worker	planner	qa-judge
+testing-security	software-development	backend-worker	frontend-worker	planner	qa-judge
