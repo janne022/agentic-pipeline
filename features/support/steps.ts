@@ -39,6 +39,7 @@ class FixtureWorld extends World {
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir });
     execFileSync('git', ['config', 'user.name', 'janne022'], { cwd: repoDir });
     execFileSync('git', ['config', 'user.email', 'jannis020609@gmail.com'], { cwd: repoDir });
+    writeFileSync(join(repoDir, '.gitignore'), '.hermes/\n__pycache__/\n*.pyc\n.pytest_cache/\n');
     writeFileSync(join(repoDir, 'app.txt'), 'initial\n');
     writeFileSync(join(repoDir, 'test_m1.py'), 'def test_m1_ok():\n    assert 1 + 1 == 2\n');
     writeFileSync(join(repoDir, 'features', 'spec.feature'), 'Feature: Spec\n  Scenario: Public page\n    Given x\n    Then y\n');
@@ -497,4 +498,427 @@ Then('a production-like database target is refused before any write', function (
   this.check(prodCheck.ok, false, 'PROD_DB_DENIED');
   this.check(prodCheck.error.code, 'unsafe_database_target', 'UNSAFE_DB_CODE');
 });
+
+// P3 step bindings — QA accounting, CI waiting, and exact-head release governor
+Given('a fully implemented candidate has complete local evidence and a published PR', function () {
+  this.initP2Repo();
+  const fid = 'p3-ci-wait';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p3-create-ci-1'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p3-approve-ci-1'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-ci', '--run-id', 'r-ci',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p3-lease-ci-1'
+  ]);
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M1',
+    '--lease-id', leased.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 ready',
+    '--expected-revision', String(leased.data.state.revision), '--idempotency-key', 'p3-reqv-ci-1'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M1',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p3-ver-ci-1',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  const leaseM2 = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M2',
+    '--worker', 'w-ci2', '--run-id', 'r-ci2',
+    '--expected-revision', String(reqVer.data.revision + 1), '--idempotency-key', 'p3-lease-ci-2'
+  ]);
+  const reqVerM2 = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M2',
+    '--lease-id', leaseM2.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M2 ready',
+    '--expected-revision', String(leaseM2.data.state.revision), '--idempotency-key', 'p3-reqv-ci-2'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M2',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'themes;tenant-isolated',
+    '--expected-revision', String(reqVerM2.data.revision), '--idempotency-key', 'p3-ver-ci-2',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  this.p2.featureId = fid;
+  this.p2.prNumber = 40;
+  const qaRes = this.hpipeController([
+    'request-qa', '--feature', fid, '--head-sha', this.p2.head,
+    '--pr', '40', '--ci-state', 'PENDING',
+    '--expected-revision', String(reqVerM2.data.revision + 1), '--idempotency-key', 'p3-req-qa-pending'
+  ]);
+  this.p2.state = qaRes.data.state;
+  this.p2.preCIWorkerAttempts = qaRes.data.state.counters.worker_attempts;
+});
+
+Given('its required exact-head CI remains pending for thirty simulated minutes', function () {
+  this.hpipeController([
+    'process-ci', '--feature', this.p2.featureId, '--head-sha', this.p2.head,
+    '--ci-state', 'PENDING', '--idempotency-key', 'p3-ci-pending-30m'
+  ]);
+});
+
+When('repeated CI notifications and controller ticks are processed', function () {
+  for (let i = 1; i <= 3; i++) {
+    this.hpipeController([
+      'process-ci', '--feature', this.p2.featureId, '--head-sha', this.p2.head,
+      '--ci-state', 'PENDING', '--idempotency-key', `p3-ci-tick-${i}`
+    ]);
+  }
+});
+
+Then('no source review or repair allowance is spent', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.counters.substantive_qa_reviews, 0, 'ZERO_REVIEW_SPENT');
+  this.check(st.data.counters.source_repair_rounds, 0, 'ZERO_REPAIR_SPENT');
+});
+
+Then('no model worker is invoked merely to poll CI', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.active_leases.length, 0, 'ZERO_LEASES_ACTIVE');
+  this.check(st.data.counters.worker_attempts, this.p2.preCIWorkerAttempts, 'NO_MODEL_WORKER_POLLED');
+});
+
+When("the same head's required CI succeeds", function () {
+  this.hpipeController([
+    'process-ci', '--feature', this.p2.featureId, '--head-sha', this.p2.head,
+    '--ci-state', 'SUCCESS', '--idempotency-key', 'p3-ci-success-event'
+  ]);
+});
+
+Then('exactly one eligible final review is scheduled', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.feature_state, 'QA_READY', 'QA_READY_SCHEDULED');
+  this.check(st.data.qa_state, 'ELIGIBLE', 'QA_ELIGIBLE_SCHEDULED');
+  this.check(st.data.counters.substantive_qa_reviews, 0, 'REVIEW_NOT_DEBITED_YET');
+});
+
+Given('a candidate previously encountered CI waits and rejected metadata', function () {
+  this.initP2Repo();
+  const fid = 'p3-dm-repair';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p3-create-dm'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p3-approve-dm'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-dm', '--run-id', 'r-dm',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p3-lease-dm'
+  ]);
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M1',
+    '--lease-id', leased.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 ready',
+    '--expected-revision', String(leased.data.state.revision), '--idempotency-key', 'p3-reqv-dm'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M1',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p3-ver-dm',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  this.p2.featureId = fid;
+  this.hpipeController([
+    'request-qa', '--feature', fid, '--head-sha', this.p2.head,
+    '--pr', '40', '--ci-state', 'PENDING',
+    '--expected-revision', String(reqVer.data.revision + 1), '--idempotency-key', 'p3-dm-ci-wait'
+  ]);
+  this.hpipeController([
+    'process-ci', '--feature', fid, '--head-sha', this.p2.head,
+    '--ci-state', 'SUCCESS', '--idempotency-key', 'p3-dm-ci-succ'
+  ]);
+});
+
+Given('an authenticated independent reviewer finds stale unauthorized DM controls', function () {
+  this.p2.reviewer = 'qa-judge';
+  this.p2.defectDescription = 'stale unauthorized DM controls';
+});
+
+When('the controller records the substantive source defect', function () {
+  const defects = [{ defect_id: 'DEF-DM-1', description: this.p2.defectDescription, category: 'SOURCE_DEFECT' }];
+  this.hpipeController([
+    'record-review', '--feature', this.p2.featureId, '--head-sha', this.p2.head,
+    '--verdict', 'DEFECTS_FOUND', '--reviewer', this.p2.reviewer,
+    '--defects-json', JSON.stringify(defects), '--idempotency-key', 'p3-rev-dm-defect'
+  ]);
+});
+
+Then('exactly one substantive review and one bounded repair are accounted for', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.counters.substantive_qa_reviews, 1, 'sub-qa-1');
+  this.check(st.data.counters.source_repair_rounds, 1, 'repair-1');
+  this.check(st.data.qa_state, 'DEFECTS_FOUND', 'qa-defects');
+  this.check(st.data.feature_state, 'QA_DEFECTS', 'feat-defects');
+});
+
+When('the worker fixes the cited defect and required targeted checks pass on the new head', function () {
+  writeFileSync(join(this.p2.repoDir, 'app.txt'), 'fixed dm controls\n');
+  execFileSync('git', ['add', '.'], { cwd: this.p2.repoDir });
+  execFileSync('git', ['commit', '-q', '-m', 'fix dm controls'], { cwd: this.p2.repoDir });
+  const newHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: this.p2.repoDir, encoding: 'utf8' }).trim();
+  this.hpipeController([
+    'record-repair', '--feature', this.p2.featureId,
+    '--old-head-sha', this.p2.head, '--new-head-sha', newHead,
+    '--repair-diff', '--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-initial\n+fixed dm controls\n',
+    '--affected-path', 'app.txt', '--cited-defect', this.p2.defectDescription,
+    '--idempotency-key', 'p3-repair-dm-commit'
+  ]);
+  this.p2.oldHead = this.p2.head;
+  this.p2.head = newHead;
+});
+
+When('the original independent reviewer verifies the repair on that head', function () {
+  this.hpipeController([
+    'verify-targeted', '--feature', this.p2.featureId, '--head-sha', this.p2.head,
+    '--reviewer', this.p2.reviewer, '--original-reviewer', this.p2.reviewer,
+    '--passed', '--idempotency-key', 'p3-targeted-ver-pass'
+  ]);
+});
+
+Then('the controller records targeted approval without erasing review history', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.qa_state, 'APPROVED', 'tar-app');
+  this.check(st.data.feature_state, 'QA_APPROVED', 'feat-tar-app');
+  this.check(st.data.counters.targeted_qa_verifications, 1, 'tar-count');
+  this.check(st.data.counters.substantive_qa_reviews, 1, 'sub-rev-ok');
+  this.check(st.data.counters.source_repair_rounds, 1, 'repair-ok');
+  this.check(st.data.journal_replay_verified, true, 'replay-ok');
+});
+
+Given('a high-risk UI candidate passes its behavioral scenarios', function () {
+  this.initP2Repo();
+  const fid = 'p3-visual-candidate';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p3-create-vis'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p3-approve-vis'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-vis', '--run-id', 'r-vis',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p3-lease-vis'
+  ]);
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M1',
+    '--lease-id', leased.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 ready',
+    '--expected-revision', String(leased.data.state.revision), '--idempotency-key', 'p3-reqv-vis'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M1',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p3-ver-vis',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  this.hpipeController([
+    'process-ci', '--feature', fid, '--head-sha', this.p2.head,
+    '--ci-state', 'SUCCESS', '--idempotency-key', 'p3-vis-ci-succ'
+  ]);
+  this.p2.featureId = fid;
+});
+
+Given('actual desktop and mobile artifacts are available', function () {
+  writeFileSync(join(this.artifacts, 'desktop.png'), 'desktop-bytes');
+  writeFileSync(join(this.artifacts, 'mobile.png'), 'mobile-bytes');
+  this.p2.visualArtifacts = { desktop: 'desktop.png', mobile: 'mobile.png' };
+});
+
+When('the independent reviewer rejects its visual or accessibility acceptance with concrete evidence', function () {
+  const visualEvidence = {
+    viewport: 'mobile-375x667',
+    element: 'button.submit',
+    defect: 'clipped offscreen',
+    screenshot_artifact: 'mobile.png'
+  };
+  this.hpipeController([
+    'record-review', '--feature', this.p2.featureId, '--head-sha', this.p2.head,
+    '--verdict', 'REJECTED_VISUAL', '--reviewer', 'qa-judge',
+    '--visual-json', JSON.stringify(visualEvidence), '--idempotency-key', 'p3-vis-reject'
+  ]);
+});
+
+Then('the controller blocks product approval and merge eligibility', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.qa_state, 'DEFECTS_FOUND', 'vis-qa-def');
+  this.check(st.data.feature_state, 'QA_DEFECTS', 'vis-feat-def');
+  const rel = this.hpipeController(['evaluate-release', '--feature', this.p2.featureId, '--expected-head-sha', this.p2.head]);
+  this.check(rel.data.eligible, false, 'vis-ineligible');
+  this.check(rel.data.reasons.includes('QA_NOT_APPROVED'), true, 'vis-reason-qa');
+});
+
+Given('head A has complete acceptance, successful required CI and genuine independent approval', function () {
+  this.initP2Repo();
+  const fid = 'p3-stale-head';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p3-create-stale'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p3-approve-stale'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-stale', '--run-id', 'r-stale',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p3-lease-stale'
+  ]);
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M1',
+    '--lease-id', leased.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 ready',
+    '--expected-revision', String(leased.data.state.revision), '--idempotency-key', 'p3-reqv-stale'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M1',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p3-ver-stale',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  this.hpipeController([
+    'process-ci', '--feature', fid, '--head-sha', this.p2.head,
+    '--ci-state', 'SUCCESS', '--idempotency-key', 'p3-stale-ci-succ'
+  ]);
+  this.hpipeController([
+    'record-review', '--feature', fid, '--head-sha', this.p2.head,
+    '--verdict', 'APPROVED', '--reviewer', 'qa-judge',
+    '--idempotency-key', 'p3-stale-app-a'
+  ]);
+  this.p2.featureId = fid;
+  this.p2.headA = this.p2.head;
+});
+
+When('the PR head changes to B before the guarded merge request', function () {
+  writeFileSync(join(this.p2.repoDir, 'app.txt'), 'head B changes\n');
+  execFileSync('git', ['add', '.'], { cwd: this.p2.repoDir });
+  execFileSync('git', ['commit', '-q', '-m', 'head B'], { cwd: this.p2.repoDir });
+  this.p2.headB = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: this.p2.repoDir, encoding: 'utf8' }).trim();
+});
+
+Then("the controller refuses to merge B using head A's evidence", function () {
+  const prSnap = { head_sha: this.p2.headB, mergeable: 'clean', isDraft: false };
+  const rel = this.hpipeController([
+    'evaluate-release', '--feature', this.p2.featureId,
+    '--expected-head-sha', this.p2.headB, '--pr-json', JSON.stringify(prSnap)
+  ]);
+  this.check(rel.data.eligible, false, 'merge-b-refused');
+  this.check(rel.data.reasons.includes('STALE_HEAD_EVIDENCE'), true, 'stale-head-reason');
+});
+
+Then('the new head requires applicable verification and approval', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.head_sha === this.p2.headA, true, 'head-a-current');
+  this.check(st.data.feature_state !== 'LANDED_VERIFIED', true, 'not-landed-stale');
+});
+
+Given('an eligible exact-head candidate is submitted to an authorized provider adapter', function () {
+  this.initP2Repo();
+  const fid = 'p3-release-landing';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p3-create-land'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p3-approve-land'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-land', '--run-id', 'r-land',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p3-lease-land'
+  ]);
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M1',
+    '--lease-id', leased.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 ready',
+    '--expected-revision', String(leased.data.state.revision), '--idempotency-key', 'p3-reqv-land'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M1',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p3-ver-land',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  const leaseM2 = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M2',
+    '--worker', 'w-land2', '--run-id', 'r-land2',
+    '--expected-revision', String(reqVer.data.revision + 1), '--idempotency-key', 'p3-lease-land-m2'
+  ]);
+  const reqVerM2 = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M2',
+    '--lease-id', leaseM2.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M2 ready',
+    '--expected-revision', String(leaseM2.data.state.revision), '--idempotency-key', 'p3-reqv-land-m2'
+  ]);
+  this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M2',
+    '--layer', 'unit', '--environment', 'python-unit', '--case-id', 'themes;tenant-isolated',
+    '--expected-revision', String(reqVerM2.data.revision), '--idempotency-key', 'p3-ver-land-m2',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ]);
+  this.hpipeController([
+    'process-ci', '--feature', fid, '--head-sha', this.p2.head,
+    '--ci-state', 'SUCCESS', '--idempotency-key', 'p3-land-ci-succ'
+  ]);
+  this.hpipeController([
+    'record-review', '--feature', fid, '--head-sha', this.p2.head,
+    '--verdict', 'APPROVED', '--reviewer', 'qa-judge',
+    '--idempotency-key', 'p3-land-rev-app'
+  ]);
+  this.p2.featureId = fid;
+});
+
+When('the provider acknowledges the merge request but the target content is not landed', function () {
+  this.hpipeController([
+    'submit-release', '--feature', this.p2.featureId,
+    '--expected-head-sha', this.p2.head,
+    '--idempotency-key', 'sub-rel-step'
+  ]);
+});
+
+Then('the feature remains unlanded', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.feature_state, 'MERGING', 'feat-merging');
+  this.check(st.data.landing_verified, false, 'not-landed');
+});
+
+When('repository readback confirms the expected content including intended deletions on the target', function () {
+  writeFileSync(join(this.p2.repoDir, 'landed_success.txt'), 'landed\n');
+  this.p2.landingSha = 'e'.repeat(40);
+  this.hpipeController([
+    'verify-landing', '--feature', this.p2.featureId,
+    '--landing-sha', this.p2.landingSha, '--target-branch', 'main',
+    '--expected-present', 'landed_success.txt',
+    '--idempotency-key', 'p3-land-verify-step'
+  ]);
+});
+
+Then('the controller records the actual landing SHA and verified outcome', function () {
+  const st = this.hpipeController(['status', '--feature', this.p2.featureId]);
+  this.check(st.data.feature_state, 'LANDED_VERIFIED', 'feat-landed');
+  this.check(st.data.landing_sha, this.p2.landingSha, 'landing-sha');
+  this.check(st.data.landing_verified, true, 'landed-ok');
+});
+
 
