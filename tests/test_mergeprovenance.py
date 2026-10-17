@@ -305,3 +305,31 @@ def test_post_completion_receipt_edit_preserves_only_valid_review(board, damage)
                  (task, implementer if damage == "wrong_run" else reviewer, "edited", payload, at))
     conn.commit()
     assert trusted_review(REPO, 9, HEAD, COMMENT) is (damage is None)
+
+
+def test_aborted_qa_and_timed_out_planner_do_not_erase_completed_review(board):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets t_ff4c1144 non-secret native-fixture selector
+        pytest.skip("portable historical event fixture; native lifecycle is covered separately")
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_events SET id=id+10 WHERE id>=4")
+    conn.execute("UPDATE task_runs SET status='review' WHERE id=?", (reviewer,))
+    conn.execute("UPDATE task_events SET kind='review_requested',payload=? WHERE id=15",
+                 (json.dumps({'phase': 'planner_approval', 'implementer': 'backend-worker', 'reviewer': 'planner'}),))
+    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review','reclaimed',11,11,'{}')", (task,))
+    conn.execute("INSERT INTO task_runs VALUES (4,?,'planner','review','timed_out',12,13,'{}')", (task,))
+    for event_id, run, kind, payload, at in (
+        (4, 3, 'claimed', {'run_id': 3, 'source_status': 'review'}, 11),
+        (5, 3, 'reclaimed', {}, 11),
+        (6, None, 'gave_up', {}, 11),
+        (7, None, 'unblocked', {}, 11),
+        (17, 4, 'claimed', {'run_id': 4, 'source_status': 'review'}, 12),
+        (18, 4, 'timed_out', {}, 13),
+        (19, None, 'gave_up', {}, 13),
+    ):
+        conn.execute('INSERT INTO task_events VALUES (?,?,?,?,?,?)', (event_id, task, run, kind, json.dumps(payload), at))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+    # A substantive earlier QA decision is not an aborted attempt.
+    conn.execute("UPDATE task_runs SET outcome='changes_requested' WHERE id=3")
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
