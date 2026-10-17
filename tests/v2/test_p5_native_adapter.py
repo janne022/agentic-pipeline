@@ -38,6 +38,12 @@ def disposable_env():
 
 
 def test_probe_native_environment():
+    import shutil
+    if shutil.which("hermes") is None or not Path("/home/hermes/.hermes/hermes-agent").is_dir():
+        facts = probe_native_environment()
+        assert facts["ok"] is False
+        assert facts["runtime_isolation"] is False
+        return
     facts = probe_native_environment()
     assert facts["ok"] is True
     assert "python_command" in facts
@@ -126,6 +132,11 @@ def test_shadow_mode_and_replay_comparison(disposable_env):
     assert shadow_result["ok"] is True
     assert shadow_result["legacy_mutations"] == 0
     assert shadow_result["tasks_replayed"] >= 1
+    assert shadow_result.get("controller_events_recorded", 0) >= 1
+    shadow_fid = f"shadow-{t1['id']}"
+    shadow_feat = ctrl.get_feature(shadow_fid)
+    assert shadow_feat["feature_id"] == shadow_fid
+    assert ctrl.verify_journal_replay(shadow_fid) is True
     assert "comparison_receipt" in shadow_result
 
     # Confirm legacy board state is untouched
@@ -157,12 +168,18 @@ def test_rehearsed_rollout_and_rollback(disposable_env):
     assert rehearsal["ok"] is True
     assert rehearsal["snapshot_saved"] is True
 
+    # Mutate board after snapshot to prove rollback actually restores state
+    mutated_card = board.create_task(title="Post-rollout transient card", body="Should vanish on rollback", assignee="backend-worker")
+    board.complete_task(sentinel["id"], summary="Accidental rollout mutation", metadata={"mutated": True})
+    assert board.get_task(sentinel["id"])["status"] == "done"
+
     # Simulate operator rollback
     rollback_res = execute_rollback(rollback_dir, board)
     assert rollback_res["ok"] is True
     assert rollback_res["restored"] is True
 
-    # Assert historical events, counters, and active-card sentinel remain intact
+    # Assert post-rollout transient card is gone and historical events/counters/sentinel are intact
+    assert board.get_task(mutated_card["id"]) is None
     post_state = board.snapshot_board()
     assert post_state["events_count"] == baseline_state["events_count"]
     assert post_state["counters"] == baseline_state["counters"]
@@ -219,3 +236,5 @@ def test_rfc16_fault_matrix_simulation(disposable_env):
     assert matrix_results["passed"] == 12
     for scenario_name, res in matrix_results["scenarios"].items():
         assert res["ok"] is True, f"Scenario {scenario_name} failed: {res}"
+        assert res.get("executed") is True, f"Scenario {scenario_name} was not genuinely executed"
+        assert isinstance(res.get("evidence"), dict) and res["evidence"], f"Scenario {scenario_name} missing evidence"

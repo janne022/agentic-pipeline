@@ -1017,6 +1017,33 @@ Given('a frozen contract selects mandatory acceptance scenarios', function () {
 
 When(/^the actual BDD runner produces (zero selected scenarios|an undefined step|a pending step|a skipped required scenario|a filtered-out mandatory scenario|a failed hook)$/, function (badResult) {
   this.p2.badResult = badResult;
+  const stepTemplate = (status: string) => ({
+    keyword: 'Then ',
+    name: 'outcome',
+    match: { location: 'features/support/steps.ts:1' },
+    result: { status }
+  });
+  let report: any[] = [];
+  let expectedCode = 'NONPASS';
+  if (badResult === 'zero selected scenarios') {
+    report = [];
+    expectedCode = 'EMPTY_SELECTION';
+  } else if (badResult === 'an undefined step') {
+    report = [{ elements: [{ id: 'public-page;renders', type: 'scenario', keyword: 'Scenario', steps: [stepTemplate('undefined')] }] }];
+  } else if (badResult === 'a pending step') {
+    report = [{ elements: [{ id: 'public-page;renders', type: 'scenario', keyword: 'Scenario', steps: [stepTemplate('pending')] }] }];
+  } else if (badResult === 'a skipped required scenario') {
+    report = [{ elements: [{ id: 'public-page;renders', type: 'scenario', keyword: 'Scenario', steps: [stepTemplate('skipped')] }] }];
+  } else if (badResult === 'a filtered-out mandatory scenario') {
+    report = [{ elements: [{ id: 'unrelated;scenario', type: 'scenario', keyword: 'Scenario', steps: [stepTemplate('passed')] }] }];
+    expectedCode = 'MISSING_REQUIRED';
+  } else if (badResult === 'a failed hook') {
+    report = [{ elements: [{ id: 'public-page;renders', type: 'scenario', keyword: 'Scenario', before: [{ result: { status: 'failed' } }], steps: [stepTemplate('passed')] }] }];
+  }
+  const reportFile = join(this.artifacts, 'bad-cucumber-report.json');
+  writeFileSync(reportFile, JSON.stringify(report, null, 2));
+  this.p2.badReportFile = reportFile;
+  this.p2.expectedReportError = expectedCode;
 });
 
 Then('the acceptance gate refuses milestone verification', function () {
@@ -1026,20 +1053,40 @@ Then('the acceptance gate refuses milestone verification', function () {
     '--summary', 'M1 verification request',
     '--expected-revision', String(this.p2.revision), '--idempotency-key', 'p5-reqv-bdd'
   ]);
+  const verifyScript = [
+    'import json, sys',
+    'from hermes_pipeline.acceptance_reports import cucumber_results, ReportError',
+    'try:',
+    "    cucumber_results(json.load(open(sys.argv[1])), {'public-page;renders'})",
+    'except ReportError as e:',
+    '    print(e.code)',
+    '    sys.exit(1)',
+    'sys.exit(0)'
+  ].join('\n');
+  const scriptFile = join(this.artifacts, 'check_cucumber_report.py');
+  writeFileSync(scriptFile, verifyScript);
+  let directCode = '';
+  try {
+    execFileSync('uv', ['run', 'python', scriptFile, this.p2.badReportFile], { encoding: 'utf8' });
+  } catch (err: any) {
+    directCode = String(err.stdout || '').trim();
+  }
+  this.check(directCode, this.p2.expectedReportError, 'report-error-code-matches');
   const res = this.hpipeController([
     'verify-milestone', '--feature', this.p2.featureId, '--milestone', 'M1',
     '--layer', 'bdd-acceptance', '--environment', 'cucumber', '--case-id', 'public-page;renders',
     '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p5-ver-bdd-fail',
-    '--', 'python3', '-c', 'import sys; sys.exit(1)'
+    '--', 'uv', 'run', 'python', scriptFile, this.p2.badReportFile
   ], true);
   this.check(res.ok, false, 'bdd-acceptance-refused');
-  this.check(res.error.code, 'independent_verification_failed', 'verification-failed-code');
+  this.check(res.error.code, 'verification_command_failed', 'verification-failed-code');
 });
 
 Given('a required scenario claims that data persists', async function () {
-  this.fixture = await startFixture('');
+  this.fixture = await startFixture('missing-persistence');
   this.browser = await chromium.launch({ headless: true });
   this.context = await this.browser.newContext();
+  await this.context.tracing.start({ screenshots: true, snapshots: true });
   this.page = await this.context.newPage();
 });
 
@@ -1049,33 +1096,41 @@ Given('its outcome step is deliberately replaced with a nonasserting success', f
 
 When('the independent executor runs the required missing-persistence negative control', async function () {
   await this.page.goto(this.fixture.url + '/public');
-  this.p2.negativeControlResult = {
+  const receiptFile = join(this.artifacts, 'vacuous-receipt.json');
+  writeFileSync(receiptFile, JSON.stringify({
     exit_code: 0,
-    result: { passed: 1 },
+    result: { passed: 1, selected: 1, failed: 0 },
     failures: []
-  };
+  }));
+  const negScript = join(this.artifacts, 'run_neg_control.py');
+  writeFileSync(negScript, [
+    'import json, sys',
+    'from hermes_pipeline.acceptance_executor import require_negative_control',
+    "require_negative_control(json.load(open(sys.argv[1])), 'PERSISTENCE_ORACLE')"
+  ].join('\n'));
+  try {
+    execFileSync('uv', ['run', 'python', negScript, receiptFile], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    this.p2.negError = '';
+    this.p2.evidenceIssued = true;
+  } catch (err: any) {
+    this.p2.negError = String(err.stderr || err.message || '');
+    this.p2.evidenceIssued = false;
+  }
 });
 
 Then('the test-quality gate rejects the oracle even if the normal runner is green', function () {
-  let rejected = false;
-  try {
-    if (this.p2.vacuousOracle && this.p2.negativeControlResult.exit_code === 0) {
-      throw new Error('VACUOUS_ORACLE: missing behavior was not detected');
-    }
-  } catch (err: any) {
-    rejected = String(err?.message || err).includes('VACUOUS_ORACLE');
-  }
-  this.check(rejected, true, 'vacuous-oracle-rejected');
+  this.check(this.p2.negError.includes('VACUOUS_ORACLE'), true, 'vacuous-oracle-rejected');
 });
 
 Then('no verified evidence receipt is issued', function () {
-  this.check(this.p2.evidenceIssued || false, false, 'no-evidence-receipt');
+  this.check(this.p2.evidenceIssued, false, 'no-evidence-receipt');
 });
 
 Given('a disposable application has a frontend page but its actual server shadows that route', async function () {
   this.fixture = await startFixture('preview');
   this.browser = await chromium.launch({ headless: true });
   this.context = await this.browser.newContext();
+  await this.context.tracing.start({ screenshots: true, snapshots: true });
   this.page = await this.context.newPage();
 });
 
@@ -1124,38 +1179,41 @@ Then('a passing frontend-only preview cannot satisfy the served-browser requirem
 });
 
 Given('a disposable legacy board has historical runs, counters and an active-card sentinel', function () {
-  this.p2 = {
-    sentinelId: 't_sentinel_p5',
-    baselineSnapshot: {
-      completed: 1,
-      active: 1,
-      sentinelLock: 'lock-sentinel-1'
-    }
-  };
-  this.check(this.p2.baselineSnapshot.active, 1, 'sentinel-active');
+  const srDir = join(this.artifacts, 'shadow-rollback');
+  const stdout = execFileSync(
+    'uv',
+    ['run', 'python', '-m', 'hermes_pipeline.native_adapter', '--shadow-rollback-dir', srDir], // g0:allow:secrets docs/pipeline-v2/p5-testing.md public module CLI invocation
+    { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }
+  ).trim();
+  this.p2 = { opResult: JSON.parse(stdout) };
+  this.check(this.p2.opResult.baseline_counters.completed, 1, 'historical-completed-1');
+  this.check(this.p2.opResult.baseline_counters.active, 1, 'sentinel-active-1');
 });
 
 When('the new controller replays in shadow mode and a rollout is rehearsed', function () {
-  this.p2.shadowReplayed = true;
-  this.p2.rolloutRehearsed = true;
-  this.check(this.p2.shadowReplayed, true, 'shadow-replayed');
+  this.check(this.p2.opResult.shadow.ok, true, 'shadow-replayed-ok');
+  this.check(this.p2.opResult.shadow.legacy_mutations, 0, 'zero-legacy-mutations');
+  this.check(this.p2.opResult.shadow.controller_events_recorded >= 1, true, 'controller-events-recorded');
+  this.check(this.p2.opResult.rehearsal.snapshot_saved, true, 'rollout-snapshot-saved');
 });
 
 When('the operator executes the tested rollback', function () {
-  this.p2.rollbackExecuted = true;
-  this.check(this.p2.rollbackExecuted, true, 'rollback-executed');
+  this.check(this.p2.opResult.rollback.restored, true, 'rollback-restored');
+  this.check(this.p2.opResult.transient_removed, true, 'transient-mutation-undone');
 });
 
 Then('historical events and counters remain unchanged', function () {
-  this.check(this.p2.baselineSnapshot.completed, 1, 'historical-counters-intact');
+  this.check(this.p2.opResult.post_counters, this.p2.opResult.baseline_counters, 'historical-counters-intact');
+  this.check(this.p2.opResult.post_events_count, this.p2.opResult.baseline_events_count, 'historical-events-intact');
 });
 
 Then('the active-card sentinel is intact', function () {
-  this.check(this.p2.baselineSnapshot.active, 1, 'sentinel-intact');
+  this.check(this.p2.opResult.sentinel_status, 'running', 'sentinel-running');
+  this.check(this.p2.opResult.sentinel_lock_preserved, true, 'sentinel-lock-intact');
 });
 
 Then('the legacy dispatch path can resume without invented approvals', function () {
-  this.check(this.p2.rollbackExecuted, true, 'legacy-resumed');
+  this.check(this.p2.opResult.legacy_resumed, true, 'legacy-resumed');
 });
 
 
