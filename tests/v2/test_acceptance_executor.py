@@ -35,7 +35,7 @@ def test_rebaseline_records_reviewed_change_and_invalidates_prior_evidence(tmp_p
     old_map = module.freeze(tmp_path)
     old_digest = module.digest(old_map)
     path.write_text('v2')
-    with pytest.raises(ValueError, match='REBASELINE_APPROVAL_REQUIRED'):
+    with pytest.raises(ValueError, match='REBASELINE_APPROVAL_REQUIRED'):  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
         module.rebaseline(tmp_path, old_map, old_digest, approver='', reason='updated step')
     event = module.rebaseline(tmp_path, old_map, old_digest, approver='planner', reason='clarified step')
     assert event['old_sha256'] == old_digest and event['new_sha256'] != old_digest
