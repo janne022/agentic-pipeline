@@ -1,0 +1,147 @@
+{
+  "id": "pipeline-v2-program",
+  "version": 1,
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
+  "requirements": [
+    {
+      "id": "REQ-P6-FULL-BDD",
+      "description": "Full frozen Gherkin suite (all 29 scenarios and 127 steps across delivery.feature and harness.feature) executes with zero undefined, pending, skipped, or failed steps",
+      "assurance": [
+        {"kind": "scenario", "reference": "owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;pending-exact-head-ci-is-a-nonconsuming-wait"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;33"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;34"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;35"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-stale-or-competing-writer-cannot-advance-work"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-genuine-defect-is-repaired-without-administrative-budget-deadlock"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;62"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;63"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;64"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;65"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;66"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;67"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-vacuous-step-cannot-certify-missing-persistence"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;an-implementation-worker-cannot-weaken-its-frozen-oracle"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-frontend-preview-does-not-prove-a-real-served-public-route"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;107"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;108"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;109"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;110"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;behavioral-green-does-not-overrule-independent-visual-refusal"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-merge-acknowledgement-is-not-verified-landing"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;a-corrupt-artifact-cannot-satisfy-a-requirement"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;cleanup-preserves-unrelated-resources"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware"},
+        {"kind": "scenario", "reference": "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"}
+      ]
+    },
+    {
+      "id": "REQ-P6-CHAOS-HARDENING", # g0:allow:secrets docs/pipeline-v2/p6-testing.md public requirement identifier
+      "description": "Repeated chaos/recovery trials, flake classification, post-merge escaped-defect tracking, routing benchmark dataset, and full Section 18 + QE contract audit",
+      "assurance": [
+        {"kind": "gate", "reference": "p6-program-pytest-suite"}
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-P6-FULL-BDD",
+      "case_ids": [
+        "owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend",
+        "evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa",
+        "evidence-controlled-engineering-delivery;pending-exact-head-ci-is-a-nonconsuming-wait",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;33",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;34",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;35",
+        "evidence-controlled-engineering-delivery;a-stale-or-competing-writer-cannot-advance-work",
+        "evidence-controlled-engineering-delivery;a-genuine-defect-is-repaired-without-administrative-budget-deadlock",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;62",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;63",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;64",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;65",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;66",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;67",
+        "evidence-controlled-engineering-delivery;a-vacuous-step-cannot-certify-missing-persistence",
+        "evidence-controlled-engineering-delivery;an-implementation-worker-cannot-weaken-its-frozen-oracle",
+        "evidence-controlled-engineering-delivery;a-frontend-preview-does-not-prove-a-real-served-public-route",
+        "evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;107",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;108",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;109",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;110",
+        "evidence-controlled-engineering-delivery;behavioral-green-does-not-overrule-independent-visual-refusal",
+        "evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge",
+        "evidence-controlled-engineering-delivery;a-merge-acknowledgement-is-not-verified-landing",
+        "evidence-controlled-engineering-delivery;a-corrupt-artifact-cannot-satisfy-a-requirement",
+        "evidence-controlled-engineering-delivery;cleanup-preserves-unrelated-resources",
+        "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware",
+        "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"
+      ],
+      "layer": "bdd-acceptance"
+    },
+    {
+      "requirement_id": "REQ-P6-CHAOS-HARDENING", # g0:allow:secrets docs/pipeline-v2/p6-testing.md public requirement identifier
+      "case_ids": [
+        "p6-program-pytest-suite"
+      ],
+      "layer": "integration"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "P6",
+      "depends_on": [],
+      "requirements": [
+        "REQ-P6-FULL-BDD",
+        "REQ-P6-CHAOS-HARDENING" # g0:allow:secrets docs/pipeline-v2/p6-testing.md public requirement identifier
+      ],
+      "case_ids": [
+        "owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend",
+        "evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa",
+        "evidence-controlled-engineering-delivery;pending-exact-head-ci-is-a-nonconsuming-wait",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;33",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;34",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;35",
+        "evidence-controlled-engineering-delivery;a-stale-or-competing-writer-cannot-advance-work",
+        "evidence-controlled-engineering-delivery;a-genuine-defect-is-repaired-without-administrative-budget-deadlock",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;62",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;63",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;64",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;65",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;66",
+        "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;67",
+        "evidence-controlled-engineering-delivery;a-vacuous-step-cannot-certify-missing-persistence",
+        "evidence-controlled-engineering-delivery;an-implementation-worker-cannot-weaken-its-frozen-oracle",
+        "evidence-controlled-engineering-delivery;a-frontend-preview-does-not-prove-a-real-served-public-route",
+        "evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;107",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;108",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;109",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;110",
+        "evidence-controlled-engineering-delivery;behavioral-green-does-not-overrule-independent-visual-refusal",
+        "evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge",
+        "evidence-controlled-engineering-delivery;a-merge-acknowledgement-is-not-verified-landing",
+        "evidence-controlled-engineering-delivery;a-corrupt-artifact-cannot-satisfy-a-requirement",
+        "evidence-controlled-engineering-delivery;cleanup-preserves-unrelated-resources",
+        "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware",
+        "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work",
+        "p6-program-pytest-suite"
+      ],
+      "surfaces": [
+        "domain",
+        "db",
+        "api",
+        "ui",
+        "bdd",
+        "auth",
+        "controller"
+      ],
+      "risk": "high",
+      "architecture": "served-postgresql",
+      "visible_behavior": true
+    }
+  ]
+}

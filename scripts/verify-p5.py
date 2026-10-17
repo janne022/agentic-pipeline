@@ -64,9 +64,17 @@ junit_summary = junit_results(
 
 # 2. Execute P5 Cucumber slice via acceptance_executor
 p5_cucumber_cases = {
+    "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;62",
+    "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;63",
+    "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;64",
+    "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;65",
+    "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;66",
+    "evidence-controlled-engineering-delivery;nonpassing-or-incomplete-required-acceptance-fails-closed;67",
+    "evidence-controlled-engineering-delivery;a-vacuous-step-cannot-certify-missing-persistence",
+    "evidence-controlled-engineering-delivery;a-frontend-preview-does-not-prove-a-real-served-public-route",
     "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work",
 }
-p5_tags = "@operations"
+p5_tags = "@bdd or (@browser and @e2e) or @operations"
 p5_cucumber_receipt = execute(
     root,
     out / "p5-cucumber",
@@ -78,7 +86,7 @@ p5_cucumber_receipt = execute(
     environment_override="cucumber",
 )
 assert p5_cucumber_receipt["exit_code"] == 0 and p5_cucumber_receipt["rejection"] is None
-assert p5_cucumber_receipt["result"]["passed"] == 1
+assert p5_cucumber_receipt["result"]["passed"] == 9
 assert p5_cucumber_receipt.get("evidence"), "P5 Cucumber run must emit validated evidence envelope"
 
 # 3. Exercise real Controller + native adapter on disposable state

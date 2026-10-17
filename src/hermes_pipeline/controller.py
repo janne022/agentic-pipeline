@@ -1908,6 +1908,16 @@ class Controller:
         """Independently execute verification command, check oracle freeze & artifacts, and record MILESTONE_VERIFIED."""
         if layer not in LAYERS:
             raise ControllerError("invalid_layer", "$.layer", repr(LAYERS), layer)
+        if environment in {"frontend-preview", "frontend preview", "mock-db", "mocked database"}:
+            raise ControllerError(
+                "environment_mismatch",
+                "$.environment",
+                "real-served-browser or isolated database environment",
+                environment,
+                category="ACCEPTANCE_GAP",
+                retryable=False,
+                required_action="supply evidence from the required real served or database testing boundary",
+            )
         if not isinstance(command_argv, list) or not command_argv or any(type(x) is not str or not x for x in command_argv):
             raise ControllerError("invalid_command_argv", "$.command_argv", "nonempty argv list", command_argv)
         idem_payload = {
