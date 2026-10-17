@@ -1,0 +1,142 @@
+{
+  "id": "pipeline-v2-P3",
+  "version": 1,
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
+  "requirements": [
+    {
+      "id": "REQ-P3-CI-WAIT",
+      "description": "Pending exact-head CI is a nonconsuming wait; repeated notifications process without debiting review/repair budget, and succeeding CI schedules eligible final review",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;pending-exact-head-ci-is-a-nonconsuming-wait"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P3-QA",
+      "description": "Authenticated independent reviewer defect debits exactly one review and one bounded repair; worker fix on new head with targeted checks and original reviewer verification records targeted approval without erasing history",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;a-genuine-defect-is-repaired-without-administrative-budget-deadlock"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P3-VISUAL-BLOCK",
+      "description": "Independent reviewer visual or accessibility rejection with concrete evidence blocks product approval and merge eligibility despite behavioral green",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;behavioral-green-does-not-overrule-independent-visual-refusal"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P3-STALE-HEAD",
+      "description": "Release governor refuses merge when PR head changes after review approval, requiring applicable verification and approval on the new head",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P3-LANDING",
+      "description": "Provider merge acknowledgement alone does not complete landing; controller records actual landing SHA and verified outcome only after repository readback confirms expected content and intended deletions on target",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;a-merge-acknowledgement-is-not-verified-landing"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P3-SUITE",
+      "description": "P3 substantive QA accounting, CI waiting, and release governor unit and integration suite",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p3-controller-pytest-suite"
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-P3-CI-WAIT",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;pending-exact-head-ci-is-a-nonconsuming-wait"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P3-QA",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;a-genuine-defect-is-repaired-without-administrative-budget-deadlock"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P3-VISUAL-BLOCK",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;behavioral-green-does-not-overrule-independent-visual-refusal"
+      ],
+      "layer": "visual-regression"
+    },
+    {
+      "requirement_id": "REQ-P3-STALE-HEAD",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P3-LANDING",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;a-merge-acknowledgement-is-not-verified-landing"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P3-SUITE",
+      "case_ids": [
+        "p3-controller-pytest-suite"
+      ],
+      "layer": "unit"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "P3",
+      "depends_on": [],
+      "requirements": [
+        "REQ-P3-CI-WAIT",
+        "REQ-P3-QA",
+        "REQ-P3-VISUAL-BLOCK",
+        "REQ-P3-STALE-HEAD",
+        "REQ-P3-LANDING",
+        "REQ-P3-SUITE"
+      ],
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;pending-exact-head-ci-is-a-nonconsuming-wait",
+        "evidence-controlled-engineering-delivery;a-genuine-defect-is-repaired-without-administrative-budget-deadlock",
+        "evidence-controlled-engineering-delivery;behavioral-green-does-not-overrule-independent-visual-refusal",
+        "evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge",
+        "evidence-controlled-engineering-delivery;a-merge-acknowledgement-is-not-verified-landing",
+        "p3-controller-pytest-suite"
+      ],
+      "surfaces": [
+        "controller",
+        "auth",
+        "bdd",
+        "ui"
+      ],
+      "risk": "high",
+      "architecture": "controller-sqlite",
+      "visible_behavior": false
+    }
+  ]
+}
