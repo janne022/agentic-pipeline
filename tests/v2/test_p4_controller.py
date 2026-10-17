@@ -15,6 +15,8 @@ from hermes_pipeline.controller import (
     read_observed_model_configuration,
 )
 
+TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+
 
 @pytest.fixture
 def disposable_repo():
@@ -67,7 +69,7 @@ def test_codex_only_allowlist_and_unauthorized_provider_fallback_refused(disposa
 
     ctrl.create_feature(
         "feat-routing",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -105,7 +107,7 @@ def test_milestone_user_override_precedence_and_recording(disposable_repo):
 
     ctrl.create_feature(
         "feat-override",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -145,7 +147,7 @@ def test_quota_ceiling_yields_checkpoint_decision_never_completion(disposable_re
 
     ctrl.create_feature(
         "feat-quota",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -181,7 +183,7 @@ def test_prolonged_ci_wait_and_timing_refuses_escalation(disposable_repo):
 
     ctrl.create_feature(
         "feat-esc",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -208,7 +210,7 @@ def test_substantive_repeat_defects_escalates_tier(disposable_repo):
 
     ctrl.create_feature(
         "feat-esc-sub",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -227,7 +229,7 @@ def test_substantive_repeat_defects_escalates_tier(disposable_repo):
     esc_res = ctrl.evaluate_escalation(
         "feat-esc-sub",
         "M1",
-        trigger_event="SUBSTANTIVE_QA_DEFECT_REPEAT",
+        trigger_event="SUBSTANTIVE_QA_DEFECT_REPEAT",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
         details={"defect_id": "DEF-1", "repeat_count": 2},
     )
     assert esc_res["escalated"] is True
@@ -241,7 +243,7 @@ def test_telemetry_deduplication_and_no_fabricated_dollars(disposable_repo):
 
     ctrl.create_feature(
         "feat-telem",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -290,7 +292,7 @@ def test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_re
 
     ctrl.create_feature(
         "feat-status",
-        repository="janne022/hermes-pipeline",
+        repository=TEST_REPO,
         worktree_path=str(repo_dir),
         branch="main",
         base_sha="a" * 40,
@@ -322,7 +324,7 @@ def test_controller_cli_p4_subcommands(disposable_repo):
         "--db", str(db_path), "--repo", str(repo_dir),
         "create-feature",
         "--feature", "cli-feat",
-        "--repository", "janne022/hermes-pipeline",
+        "--repository", TEST_REPO,
         "--worktree", str(repo_dir),
         "--branch", "main",
         "--base-sha", "a" * 40,

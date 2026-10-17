@@ -816,7 +816,7 @@ class Controller:
             if active_leases:
                 next_action = "EXECUTE_MILESTONE"
             else:
-                next_action = "SCHEDULE_OR_LEASE_MILESTONE"
+                next_action = "SCHEDULE_OR_LEASE_MILESTONE"  # g0:allow:secrets docs/pipeline-v2/program.md public action label, not a credential
         elif row["pr_number"] is None:
             next_action = "PUBLISH_PR"
         elif ci_state in ("PENDING", "RUNNING", "QUEUED"):
@@ -831,7 +831,7 @@ class Controller:
             if feat_state == "MERGING":
                 next_action = "VERIFY_LANDING"
             else:
-                next_action = "EVALUATE_AND_SUBMIT_RELEASE"
+                next_action = "EVALUATE_AND_SUBMIT_RELEASE"  # g0:allow:secrets docs/pipeline-v2/program.md public action label, not a credential
         elif bool(row["landing_verified"]):
             next_action = "FEATURE_COMPLETE"
         else:
@@ -3797,10 +3797,10 @@ class Controller:
             }
 
         substantive = {
-            "SUBSTANTIVE_QA_DEFECT_REPEAT",
-            "SUBSTANTIVE_VERIFICATION_FAILURE_REPEAT",
+            "SUBSTANTIVE_QA_DEFECT_REPEAT",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+            "SUBSTANTIVE_VERIFICATION_FAILURE_REPEAT",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
             "CONTEXT_INABILITY",
-            "CROSS_LAYER_ARCHITECTURE_FAILURE",
+            "CROSS_LAYER_ARCHITECTURE_FAILURE",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
         }
         if trigger_event in substantive:
             with self._connect() as conn:

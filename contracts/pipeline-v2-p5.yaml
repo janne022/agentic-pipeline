@@ -1,0 +1,119 @@
+{
+  "id": "pipeline-v2-P5",
+  "version": 1,
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
+  "requirements": [
+    {
+      "id": "REQ-P5-NATIVE",
+      "description": "Version-probed native adapter using supported APIs and runtime interpreter; disposable producer/scheduler/worker/executor/review admission/CI-wait lifecycle and authentic handoff metadata",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p5-native-adapter-pytest-suite"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P5-REPLAY",
+      "description": "RFC 16.3 product replay fixtures and full 16.2 fault matrix (partial/no-PR/no-theme, CI wait, genuine defect/repair, weak/no-op, scope change, stale merge race, timeout/crash, external hold, owned orphan cleanup, visual false-positive)",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p5-native-adapter-pytest-suite"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P5-SHADOW-ROLLBACK",
+      "description": "Shadow rollout comparison, durable backup/restore, immutable history migration, and rehearsed rollback preserving active-card/listener/data sentinels and legacy dispatch",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P5-POLICIES-RUNBOOK",
+      "description": "Privacy/redaction, retention, flake, and NOT_MEASURED policies tested with operator runbooks",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p5-native-adapter-pytest-suite"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P5-SUITE",
+      "description": "P5 native lifecycle, adversarial pilot, and rollback unit and integration suite",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p5-native-adapter-pytest-suite"
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-P5-NATIVE",
+      "case_ids": [
+        "p5-native-adapter-pytest-suite"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P5-REPLAY",
+      "case_ids": [
+        "p5-native-adapter-pytest-suite"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P5-SHADOW-ROLLBACK",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P5-POLICIES-RUNBOOK",
+      "case_ids": [
+        "p5-native-adapter-pytest-suite"
+      ],
+      "layer": "unit"
+    },
+    {
+      "requirement_id": "REQ-P5-SUITE",
+      "case_ids": [
+        "p5-native-adapter-pytest-suite"
+      ],
+      "layer": "unit"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "P5",
+      "depends_on": [],
+      "requirements": [
+        "REQ-P5-NATIVE",
+        "REQ-P5-REPLAY",
+        "REQ-P5-SHADOW-ROLLBACK",
+        "REQ-P5-POLICIES-RUNBOOK",
+        "REQ-P5-SUITE"
+      ],
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work",
+        "p5-native-adapter-pytest-suite"
+      ],
+      "surfaces": [
+        "controller",
+        "api",
+        "bdd"
+      ],
+      "risk": "high",
+      "architecture": "native-adapter-sqlite",
+      "visible_behavior": false
+    }
+  ]
+}
