@@ -1,33 +1,39 @@
-# Pipeline 2.0 Operator Runbook — Native Adapter, Rehearsed Rollout & Rollback
+# Pipeline 2.0 Operator Runbook — Native Adapter, Exception Recovery, Rollout & Rollback
 
-This runbook documents operational procedures for Pipeline 2.0 native adapter lifecycle, shadow mode comparison, rollout rehearsal, disaster recovery / rollback, and privacy/retention policies.
+This runbook documents operational procedures for Pipeline 2.0 native adapter lifecycle, RFC Section 20 exception recovery, user overrides, requirement amendments (`rebaseline`), flake classification, escaped-defect tracking, privacy/retention policies, and rehearsed rollout/rollback.
 
 ## 1. Native Runtime & Environment Probing
 
 - Probe public native launcher: `hermes --print-runtime-command` returns the isolated runtime command without mixing virtualenv site packages.
 - Probe capabilities: `hermes_pipeline.native_adapter.probe_native_environment()` checks version string, `kanban_db`, `kanban_db_scheduled_wait`, and `runtime_isolation`.
-- Native isolation: All operations on disposable boards must clear `HERMES_DELEGATED_CHILD_CONTEXT` and `HERMES_KANBAN_TASK` to avoid child-delegation fences.
+- Native isolation: All operations on disposable boards clear `HERMES_DELEGATED_CHILD_CONTEXT` and `HERMES_KANBAN_TASK` to avoid child-delegation fences.
 
-## 2. Shadow Mode Replay & Parity Verification
+## 2. Exception & Recovery Runbooks (RFC Section 20)
 
-- Before enabling any live controller cutover, shadow mode replays legacy Kanban board events against the new controller journal.
-- Execution: `hermes_pipeline.native_adapter.run_shadow_comparison(board, controller)`
-- Verification: confirms zero mutations on the legacy board (`legacy_mutations == 0`) while replaying task transitions.
+- **Worker declares completion early**: `hpipe controller request-qa` compares verified milestones against the approved contract. Missing milestones return `admitted: false` with `missing_milestones` and `scheduled_milestone_id`, spending 0 substantive QA budget.
+- **CI pending at exact head**: `hpipe controller process-ci --ci-state PENDING` records nonconsuming wait in `CI_WAIT` state. No model worker is invoked to poll CI and 0 review/repair budget is spent. When `--ci-state SUCCESS` arrives on the exact head, `qa_state` transitions to `ELIGIBLE`.
+- **CI passed but PR HEAD moved**: `hpipe controller evaluate-release --expected-head-sha <new_sha>` rejects stale evidence (`STALE_HEAD_EVIDENCE`). `hpipe controller invalidate-mutation` invalidates affected milestone evidence and re-queues verification for the new head.
+- **QA finds missing behaviors or weak tests**: `hpipe controller record-review --verdict DEFECTS_FOUND` records substantive defects (`SOURCE_DEFECT` vs `TEST_DEFECT`), increments `substantive_qa_reviews` (max 1) and `source_repair_rounds` (max 1). Worker commits a bounded repair (`record-repair`) and original reviewer performs targeted verification (`verify-targeted`).
+- **Tool rejects a terminal/review call**: `validate_native_review_metadata` and `ControllerError` return field-level structured errors (`code`, `category`, `field_path`, `expected_schema`, `provided_type`, `retryable`, `required_action`) without debiting review or repair budgets.
+- **Worker exits unexpectedly (`zero exit without protocol`, `crash after commit`, `runtime deadline`)**: `hpipe controller recover-worker` fences the expired/interrupted lease (`stale_or_fenced_lease`), preserves committed and dirty worktree files, cleans only resources registered to that lease (`register-resource`), and builds a fresh pinned session package (`session-package`) for the same milestone in `CHECKPOINTED` state.
+- **Visual or accessibility quality rejected despite BDD green**: `hpipe controller record-review --verdict REJECTED_VISUAL` (or `REJECTED_A11Y`) with concrete viewport/element/screenshot evidence transitions `qa_state` to `DEFECTS_FOUND` and blocks release (`QA_NOT_APPROVED`).
+- **Repeated substantive source failures / quota ceilings**: `hpipe controller evaluate-escalation` escalates tier only on repeated substantive source defects (never on `CI_WAIT` or `QUOTA_TIMING`). `hpipe controller check-ceilings` halts safely with a checkpoint/decision (`NEEDS_POLICY_DECISION`) and never marks work complete.
 
-## 3. Rehearsed Rollout and Disaster Recovery / Rollback
+## 3. User Model Overrides & Requirement Amendments
 
-- Rehearsal procedure:
-  1. Take a durable snapshot of the SQLite database and its WAL file using `rehearse_rollout(board, rollback_dir)`.
-  2. Plant sentinels: active-card sentinels (in running or claimed status) and listener sentinels.
-  3. Rehearse controller cutover and migration in isolated state.
-- Rollback procedure:
-  1. If anomaly or rejection occurs, invoke `execute_rollback(rollback_dir, board)`.
-  2. The snapshot replaces the board file and resets WAL.
-  3. Verify that historical events, counters, and active-card sentinels remain identical to baseline.
-  4. Verify that legacy dispatch path (`claim_task(..., force=True)`) resumes immediately without invented approvals.
+- **User model overrides**: Pass `--override-json '{"tier":"strong","model":"gpt-6.1-sol","provider":"openai-codex","reason":"operator pin"}'` to `hpipe controller route-milestone`. Overrides are validated against `DEFAULT_CODEX_ALLOWLIST` (unauthorized providers fail with `SECURITY_INCIDENT`) and recorded in `model_selections` with `user_override=1`.
+- **Requirement & oracle amendments (`rebaseline`)**: Implementation workers cannot edit frozen feature/step/harness files (`frozen_oracle_modified`). When an authorized contract change occurs, planner runs `hermes_pipeline.acceptance_executor.rebaseline(root, baseline, trusted_digest, approver="planner", reason="...")` and re-approves the contract (`approve-contract`), which increments `contract_version`, records the new harness digest, and invalidates stale evidence.
 
-## 4. Privacy, Redaction, and Retention Policies
+## 4. Shadow Mode, Rehearsed Rollout & Disaster Recovery / Rollback
 
-- Redaction: `redact_sensitive_payload(payload)` scrubs API keys (`sk-*`), GitHub tokens (`ghp_*`), Bearer tokens, passwords, and email addresses from recorded artifacts and journals.
-- Retention: `evaluate_retention_policy(events, current_time, retention_seconds)` evaluates transient events (e.g. heartbeat) older than the retention window (default 30 days) for garbage collection while preserving immutable task audit trails.
-- Telemetry & Flake Policy: `record_unmeasured_metric(metric, reason)` explicitly marks incomplete or unavailable metrics as `NOT_MEASURED` rather than inventing dollar costs or fabricating passes.
+- **Shadow mode comparison**: `hermes_pipeline.native_adapter.run_shadow_comparison(board, controller)` replays native board tasks into the controller journal (`shadow-<task_id>`) while verifying `legacy_mutations == 0` on the native board.
+- **Rollout rehearsal & atomic backup**: `rehearse_rollout(board, rollback_dir)` checkpoints WAL and uses SQLite online backup (`src_conn.backup(dst_conn)`) to write a self-contained, digest-verified snapshot (`board_backup.db`).
+- **Tested rollback**: `execute_rollback(rollback_dir, board)` removes stale `-wal`/`-shm` files, restores `board_backup.db`, and runs `PRAGMA integrity_check`. Historical events, counters, and active-card sentinels (`claim_lock`) are preserved, and legacy dispatch (`claim_task(..., force=True)`) resumes without invented approvals.
+- **Controlled cutover switch**: Live cutover remains disabled/shadow by default (`shadow_mode=True` in `evaluate_release`; native `planner_final_approval` remains authoritative). Enabling live controller merge or cross-profile skill installation requires explicit owner approval after independent QA and landing.
+
+## 5. Privacy, Redaction, Retention, Flake & Escaped-Defect Policies
+
+- **Privacy & redaction**: `redact_sensitive_payload(payload)` scrubs API keys (`sk-*`), GitHub tokens (`ghp_*`), Bearer tokens, passwords, and email addresses before artifact or journal persistence.
+- **Retention**: `evaluate_retention_policy(events, current_time, retention_seconds)` identifies transient events (`heartbeat`, `ping`) older than the retention window (default 30 days) for garbage collection while preserving immutable audit events (` immutable_audit_preserved: true`).
+- **Flake management & `NOT_MEASURED`**: `classify_flake_outcomes(...)` distinguishes `INFRASTRUCTURE_FLAKE` (no source change, infra/CI wait error) from `DETERMINISTIC_REGRESSION` and `UNSTABLE_TEST_OR_PRODUCT_DEFECT`, requiring a clean rerun and never waiving a failure (`waived: false`). `record_unmeasured_metric(metric, reason)` records `NOT_MEASURED` rather than fabricating passes or dollar costs.
+- **Post-merge escaped defects**: `record_escaped_defect(controller, ...)` logs escaped defects by severity, requirement ID, and model into `telemetry_events` for reliability-adjusted model evaluation (`evaluate_demotion`).

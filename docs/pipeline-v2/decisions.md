@@ -1,47 +1,69 @@
 # Architecture decisions — Pipeline 2.0 candidate
 
-Status: implementation decisions for this authorized candidate; no live cutover or merge-permission change is implied. Each decision remains OPEN until its tests are stored in the completion ledger. Native source discovery is recorded separately in inventory.md.
+Status: all 11 architecture decisions (`ADR-01` through `ADR-11`) are implemented and verified with reproduced candidate test evidence in the completion ledger. Live runtime cutover and merge-permission changes remain shadow/disabled pending explicit owner authorization.
 
 ## ADR-01 — One BDD runner
 
-Choose Cucumber.js as the canonical Gherkin orchestrator, with Playwright as browser driver only (not a second BDD runner). Preserve pytest and existing fast tests in this Python toolkit; preserve consuming repositories' Vitest/native-CDP suites. The RFC explicitly authorizes evaluation/adoption of these runners; record exact package versions, installed/latest distinctions, lockfile footprint and cooldown before candidate adoption. Additional dependencies beyond the named runner/driver require owner review. No hand-written Gherkin parser or fake report generator may stand in for executing a mature BDD runner. Reversal: change adapter after replay parity, not scenario semantics.
+Choose Cucumber.js (`@cucumber/cucumber` 12.2.0) as the canonical Gherkin orchestrator, with Playwright (`playwright` 1.56.1) as browser driver only (not a second BDD runner). Preserve pytest and existing fast tests in this Python toolkit; preserve consuming repositories' Vitest/native-CDP suites. Exact package versions, installed/latest distinctions, lockfile footprint and `minimumReleaseAge: 4320` cooldown are recorded in `pnpm-workspace.yaml`, `pnpm-lock.yaml`, and `docs/pipeline-v2/p1-testing.md`.
+- **Evidence**: `cucumber.mjs`, `package.json`, `pnpm-lock.yaml`, `scripts/verify-p1.py`, `scripts/verify-p6.py`.
+- **Reversal**: change adapter in `src/hermes_pipeline/acceptance_executor.py` after replay parity, without altering scenario semantics.
 
 ## ADR-02 — Independent oracle boundary
 
-Planner freezes feature contract and requirement ledger. Acceptance author establishes executable RED (assertion failure, not undefined step/import/fixture failure). Protect scenario, step, hook, runner and fixture hashes. Implementation workers request reviewed changes; never edit a failing oracle silently. Required negative controls prove representative missing behavior and broken authorization fail. Final QA independently attacks assertion adequacy. Reversal: ownership can be tightened; no unreviewed weakening.
+Planner freezes feature contract (`features/pipeline-v2/delivery.feature`, SHA-256 `16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62`) and requirement ledger. Acceptance author establishes executable RED and negative controls. Scenario, step, hook, runner and fixture hashes are frozen via `freeze`/`verify_frozen` and require `rebaseline` with explicit approver and reason.
+- **Evidence**: `src/hermes_pipeline/acceptance_executor.py`, `tests/v2/test_acceptance_executor.py`, `features/support/steps.ts`, `scripts/verify-p1.py`, `scripts/verify-p6.py`.
+- **Reversal**: ownership can be tightened; no unreviewed weakening.
 
 ## ADR-03 — Dedicated transactional controller journal
 
-Use Python stdlib SQLite for the controller event journal/materialized state, with atomic transitions, revision compare-and-swap, uniqueness constraints, leases and outbox. Native Kanban remains the card/run store through an adapter; do not write native tables directly. Existing native states do not express the full RFC lifecycle. Two databases plus GitHub cannot share a transaction: use durable intent, idempotency/readback and crash reconciliation. Test every uncertain side-effect boundary. Reversal: export events and replay into another store after parity checks.
+Use Python stdlib SQLite (`src/hermes_pipeline/controller.py`) in WAL mode for the controller append-only `journal_events` and materialized state (`features`, `milestones`, `leases`, `owned_resources`, `evidence_records`, `outbox`, `model_selections`, `telemetry_events`), with optimistic `expected_revision` compare-and-swap, idempotency payload hash binding, and `verify_journal_replay`. Native Kanban remains the card/run store through `src/hermes_pipeline/native_adapter.py` without direct native SQL writes.
+- **Evidence**: `src/hermes_pipeline/controller.py`, `src/hermes_pipeline/native_adapter.py`, `tests/v2/test_controller.py`, `tests/v2/test_p5_native_adapter.py`, `scripts/verify-p2.py`, `scripts/verify-p5.py`.
+- **Reversal**: export `journal_events` and replay into another store after parity checks.
 
 ## ADR-04 — Sequential milestone writers
 
-One feature card, one worktree/branch, one writer. Fresh bounded sessions advance small verified milestones and preserve checkpoints. Parallel writing is disabled initially; independent read-only acceptance/QA work is allowed. For bootstrapping this engine, native phase tasks may temporarily model the implementation program's milestones with explicit dependencies and local checkpoint completion only. They do not declare the program delivered or reset review history. Reversal: separate worktrees and explicit integration ownership only with tested policy.
+One feature card, one canonical worktree (`os.path.realpath`), one exclusive writer lease (`idx_active_worktree_lease`). Fresh bounded sessions (`build_session_package`) advance verified milestones and preserve committed and dirty checkpoints on interruption (`recover_interrupted_worker`).
+- **Evidence**: `src/hermes_pipeline/controller.py`, `tests/v2/test_controller.py`, `features/support/steps.ts`, `scripts/verify-p2.py`, `scripts/verify-p6.py`.
+- **Reversal**: separate worktrees and explicit integration ownership only with tested policy.
 
 ## ADR-05 — Reuse release/CI adapters; retain live authority
 
-Reuse `ci_verdict.py`, `ci_wait.py`, `mergeauth.py`, `mergereview.py`, `mergeprovenance.py`, `mergedecide.py` and CLI merge-exec instead of introducing a competing GitHub client. Add controller evidence admission before existing gates. Native planner-final-approval remains on; controller merge is shadow/deny-by-default until independently proven and owner-authorized. Test exact candidate/base snapshots and merge-result semantics, provider head guard, fetched receipt identity and content landing including deletions. Reversal: rollout switch restores old route; no history rewriting.
+Reuse existing exact-head CI and merge modules (`ci_verdict.py`, `ci_wait.py`, `mergeauth.py`, `mergereview.py`, `mergeprovenance.py`, `mergedecide.py`) while adding controller pre-QA admission (`request_final_qa`), release evaluation (`evaluate_release`), provider merge submission (`submit_release`), and target content/deletion readback (`verify_landing`). Native planner-final-approval remains authoritative; controller merge defaults to `shadow_mode=True` until owner-authorized cutover.
+- **Evidence**: `src/hermes_pipeline/controller.py`, `tests/v2/test_p3_controller.py`, `scripts/verify-p3.py`, `scripts/verify-p6.py`.
+- **Reversal**: rollout switch restores legacy route with zero history rewriting.
 
 ## ADR-06 — No low-risk QA bypass
 
-Disabled by default. The owner requested independent QA for security/UI/high-risk work. Deterministic checks do not waive judgment. Budget one comprehensive review, one repair and targeted verification, with administrative counters separate. Reversal requires explicit owner-approved eligibility and measured escaped-defect history.
+Independent QA is required and cannot be bypassed by local deterministic checks. Budget is strictly bounded to one comprehensive review (`substantive_qa_reviews <= 1`), one repair round (`source_repair_rounds <= 1`), and original-reviewer targeted verification (`targeted_qa_verifications`), with administrative holds and CI waits tracked separately.
+- **Evidence**: `src/hermes_pipeline/controller.py`, `tests/v2/test_p3_controller.py`, `scripts/verify-p3.py`, `scripts/verify-p6.py`.
+- **Reversal**: requires explicit owner-approved eligibility and measured escaped-defect history.
 
 ## ADR-07 — Codex-only authorized routing
 
-Observed default planner model `gpt-6.1-sol`; implementation and QA `gpt-6-luna`; default and worker delegation override `gpt-6-luna`, all through `openai-codex`. These are observed configured models, not proof of unlimited quota. New controller resolves tiers through a user-controlled allowlist; log actual requested/resolved model and provider. Strong implementation may pin the currently authorized Sol model for high-risk controller/security work. Do not change profiles/subscriptions, assume prices, or silently fall back. Reversal: owner adjusts explicit allowlist.
+Observed default planner model `gpt-6.1-sol` and worker/QA model `gpt-6-luna` through `openai-codex` are enforced via `DEFAULT_CODEX_ALLOWLIST` and `evaluate_risk_rubric`. Unauthorized provider fallbacks fail closed with `SECURITY_INCIDENT`. CI waits and quota timing never trigger model escalation (`evaluate_escalation`).
+- **Evidence**: `src/hermes_pipeline/controller.py`, `tests/v2/test_p4_controller.py`, `tests/v2/test_p6_program_audit.py`, `scripts/verify-p4.py`, `scripts/verify-p6.py`.
+- **Reversal**: owner adjusts explicit allowlist or passes `--override-json`.
 
 ## ADR-08 — Private content-addressed evidence
 
-Store report/trace/screenshot artifacts outside tracked source, indexed by digest and exact provenance tuple. Redact at source and ingestion; fixture credentials/sessions never enter prompts or published receipts. Define bounded retention with protected audit manifests and safe run-scoped garbage collection. An artifact path is not proof until bytes and digest are read back. Reversal: export manifests/artifacts to approved storage without changing identities.
+Artifacts (Cucumber JSON, Playwright traces, screenshots, AX snapshots, JUnit XML) are stored under untracked `.hermes/artifacts/pipeline-v2/` with mode `0700`, indexed by SHA-256 digest and verified via `verify_artifacts`. `redact_sensitive_payload` scrubs secrets/tokens/emails and `evaluate_retention_policy` garbage-collects transient heartbeats while preserving immutable audit history.
+- **Evidence**: `src/hermes_pipeline/acceptance_executor.py`, `src/hermes_pipeline/native_adapter.py`, `tests/v2/test_p5_native_adapter.py`, `scripts/verify-p5.py`, `scripts/verify-p6.py`.
+- **Reversal**: export manifests/artifacts to approved storage without changing digest identities.
 
 ## ADR-09 — Protected policy
 
-Feature branches cannot approve their own policy/test-oracle edits. Resolve trusted policy independently of candidate checkout; require approved change events with diff, approver, old/new hash and evidence invalidation. Protected workflows/instructions and merge permissions require separate explicit owner authorization. Reversal: restore prior trusted version through the same change process.
+Feature branches cannot approve their own policy or test-oracle edits. `verify_frozen` compares candidate harness files against the controller's stored baseline digest and refuses verification (`frozen_oracle_modified`) unless an authorized `rebaseline` change event is recorded and prior evidence is invalidated (`detect_source_or_contract_mutation`).
+- **Evidence**: `src/hermes_pipeline/acceptance_executor.py`, `src/hermes_pipeline/controller.py`, `tests/v2/test_controller.py`, `scripts/verify-p2.py`, `scripts/verify-p6.py`.
+- **Reversal**: restore prior trusted version through `rebaseline`.
 
 ## ADR-10 — Legacy history is immutable
 
-Pilot only disposable boards/repositories/services. Shadow compares decisions without mutating active cards, old counters or old approvals. Migration maps historical events with their original meaning; it never backfills fictitious approvals or resets spent budgets. Rehearse backup/restore/rollback and recovery before switching. Reversal: disable controller dispatch and resume old adapter with preserved native state.
+Shadow comparison (`run_shadow_comparison`), SQLite online backup (`rehearse_rollout`), and tested rollback (`execute_rollback`) operate on isolated disposable native boards without mutating active legacy cards, counters, or sentinel locks.
+- **Evidence**: `src/hermes_pipeline/native_adapter.py`, `tests/v2/test_p5_native_adapter.py`, `features/support/steps.ts`, `scripts/verify-p5.py`, `scripts/verify-p6.py`.
+- **Reversal**: execute `execute_rollback(rollback_dir, board)` and resume legacy dispatch.
 
 ## ADR-11 — Testing layers are enforceable capabilities
 
-Seven dedicated skills share foundations. Planner selects a per-milestone test strategy by surfaces, architecture, security and visible behavior. Executor runs approved commands with independently observed fixture capabilities. Evidence carries actual layer and environment; unit cannot satisfy integration, mocks cannot prove PostgreSQL/RLS, preview cannot prove served E2E, synthetic OAuth cannot prove live service. Skill/hash/version, selected checks and negative controls are machine-enforced admission inputs. Reversal: contract changes require owner approval and re-baselining, never weakening by report shape.
+Eight dedicated candidate skills (`testing-foundations` plus unit, integration, browser-e2e, bdd-acceptance, accessibility, visual-regression, security) are validated by `resolve_strategy` and `admit_check`. Weaker boundaries (`unit` for `integration`, `mock-db` for `postgresql-rls`, `frontend-preview` for `real-served-browser`, `synthetic-session` for `live-oauth`) are rejected by `require_boundary` and `run_independent_milestone_verification`.
+- **Evidence**: `src/hermes_pipeline/testing_contracts.py`, `tests/v2/test_testing_contracts.py`, `skills/testing-*/SKILL.md`, `scripts/verify-p1.py`, `scripts/verify-p6.py`.
+- **Reversal**: contract changes require owner approval and `rebaseline`, never weakening by report shape.
