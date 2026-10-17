@@ -186,22 +186,36 @@
       "id": "DOD-16",
       "source": "RFC section 18",
       "requirement": "Planner-selected milestone model tiers with recorded rationale, allowed-model resolution and user overrides.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p4_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p4.py"
+      ]
     },
     {
       "id": "DOD-17",
       "source": "RFC section 18",
       "requirement": "Escalation based on substantive failure, not mere waiting or quota timing.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p4_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p4.py"
+      ]
     },
     {
       "id": "DOD-18",
       "source": "RFC section 18",
       "requirement": "Per-feature and per-model measures of cost, calls, retries, human intervention and verified completion quality.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p4_controller.py",
+        "scripts/verify-p4.py"
+      ]
     },
     {
       "id": "DOD-19",
