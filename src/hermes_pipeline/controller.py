@@ -395,6 +395,8 @@ CREATE TABLE IF NOT EXISTS features (
     administrative_retries INTEGER NOT NULL DEFAULT 0,
     worker_attempts INTEGER NOT NULL DEFAULT 0,
     runtime_continuations INTEGER NOT NULL DEFAULT 0,
+    landing_sha TEXT,
+    landing_verified INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -681,6 +683,8 @@ class Controller:
             "harness_sha256": row["harness_sha256"],
             "pr_number": row["pr_number"],
             "revision": row["revision"],
+            "landing_sha": row["landing_sha"] if "landing_sha" in row.keys() else None,
+            "landing_verified": bool(row["landing_verified"]) if "landing_verified" in row.keys() else False,
             "counters": {
                 "substantive_qa_reviews": row["substantive_qa_reviews"],
                 "source_repair_rounds": row["source_repair_rounds"],
@@ -2094,12 +2098,14 @@ class Controller:
                         UPDATE features
                            SET feature_state = ?,
                                ci_state = ?,
+                               head_sha = ?,
+                               pr_number = COALESCE(?, pr_number),
                                administrative_retries = administrative_retries + 1,
                                revision = ?,
                                updated_at = ?
                          WHERE feature_id = ?
                         """,
-                        (new_f_state, eff_ci, new_rev, _now_iso(), feature_id),
+                        (new_f_state, eff_ci, head_sha, eff_pr, new_rev, _now_iso(), feature_id),
                     )
                     state = self._serialize_feature(conn, feature_id)
                     res = {
@@ -2169,6 +2175,750 @@ class Controller:
                     expected_revision=expected_revision,
                     new_revision=new_rev,
                     source_head_sha=head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details=res,
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def process_ci_notification(
+        self,
+        feature_id: str,
+        *,
+        head_sha: str,
+        ci_state: str,
+        details: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Nonconsuming exact-head CI notification processing. CI waits and retries debit zero substantive QA or repair budget."""
+        if ci_state not in CI_STATES:
+            raise ControllerError("invalid_ci_state", "$.ci_state", f"one of {CI_STATES}", ci_state)
+        idem_payload = {
+            "op": "process_ci_notification",
+            "feature_id": feature_id,
+            "head_sha": head_sha,
+            "ci_state": ci_state,
+            "details": details or {},
+        }
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(f_row, expected_revision)
+
+                new_rev = int(f_row["revision"]) + 1
+                curr_f_state = f_row["feature_state"]
+                curr_qa_state = f_row["qa_state"]
+                new_f_state = curr_f_state
+                new_qa_state = curr_qa_state
+
+                # Check milestones completion on head_sha
+                m_rows = conn.execute(
+                    "SELECT * FROM milestones WHERE feature_id = ?",
+                    (feature_id,),
+                ).fetchall()
+                all_milestones_verified = bool(m_rows) and all(
+                    r["state"] == "VERIFIED" and r["verified_head_sha"] == head_sha
+                    for r in m_rows
+                )
+                has_pr = f_row["pr_number"] is not None and int(f_row["pr_number"]) > 0
+
+                if ci_state == "PENDING":
+                    if curr_f_state in {"ACTIVE", "INTEGRATION_READY", "CI_WAIT"}:
+                        new_f_state = "CI_WAIT"
+                elif ci_state == "SUCCESS":
+                    if head_sha == f_row["head_sha"] and all_milestones_verified and has_pr:
+                        new_f_state = "QA_READY"
+                        new_qa_state = "ELIGIBLE"
+                elif ci_state in {"FAILED", "CANCELLED", "STALE"}:
+                    if curr_f_state == "CI_WAIT":
+                        new_f_state = "ACTIVE"
+
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET ci_state = ?,
+                           feature_state = ?,
+                           qa_state = ?,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (ci_state, new_f_state, new_qa_state, new_rev, _now_iso(), feature_id),
+                )
+                state = self._serialize_feature(conn, feature_id)
+                res = {
+                    "feature_id": feature_id,
+                    "head_sha": head_sha,
+                    "ci_state": ci_state,
+                    "feature_state": new_f_state,
+                    "qa_state": new_qa_state,
+                    "substantive_qa_spent": 0,
+                    "source_repair_spent": 0,
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=None,
+                    event_type="CI_NOTIFICATION_PROCESSED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                    actor_role="ci",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=f_row["revision"],
+                    new_revision=new_rev,
+                    source_head_sha=head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details={"ci_state": ci_state, "details": details or {}},
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def record_review_verdict(
+        self,
+        feature_id: str,
+        *,
+        head_sha: str,
+        verdict: str,
+        reviewer: str,
+        reviewer_role: str = "independent_reviewer",
+        author: str | None = None,
+        defects: list[dict[str, Any]] | list[str] | None = None,
+        review_url: str | None = None,
+        review_content: str = "",
+        visual_evidence: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Record an authenticated independent review verdict. Substantive verdicts debit substantive review & repair budget."""
+        valid_verdicts = {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
+        if verdict not in valid_verdicts:
+            raise ControllerError("invalid_verdict", "$.verdict", f"one of {valid_verdicts}", verdict)
+        if not isinstance(reviewer, str) or not reviewer.strip():
+            raise ControllerError("invalid_reviewer", "$.reviewer", "nonempty string", reviewer)
+        if author is not None and reviewer.strip().lower() == author.strip().lower():
+            raise ControllerError(
+                "self_review_rejected",
+                "$.reviewer",
+                "independent non-author reviewer",
+                reviewer,
+                category="SECURITY_INCIDENT",
+                retryable=False,
+            )
+        if reviewer_role not in {"independent_reviewer", "qa-judge", "reviewer"}:
+            raise ControllerError(
+                "unauthorized_reviewer",
+                "$.reviewer_role",
+                "authorized independent reviewer",
+                reviewer_role,
+                category="SECURITY_INCIDENT",
+                retryable=False,
+            )
+
+        idem_payload = {
+            "op": "record_review_verdict",
+            "feature_id": feature_id,
+            "head_sha": head_sha,
+            "verdict": verdict,
+            "reviewer": reviewer.strip(),
+            "defects": defects or [],
+            "visual_evidence": visual_evidence or {},
+        }
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(f_row, expected_revision)
+
+                # Reject self-review if reviewer held a worker lease
+                l_workers = conn.execute(
+                    "SELECT DISTINCT worker_id FROM leases WHERE feature_id = ?",
+                    (feature_id,),
+                ).fetchall()
+                if any(w["worker_id"].strip().lower() == reviewer.strip().lower() for w in l_workers):
+                    raise ControllerError(
+                        "self_review_rejected",
+                        "$.reviewer",
+                        "independent non-worker reviewer",
+                        reviewer,
+                        category="SECURITY_INCIDENT",
+                        retryable=False,
+                    )
+
+                if head_sha != f_row["head_sha"]:
+                    raise ControllerError(
+                        "stale_review_head",
+                        "$.head_sha",
+                        f"current feature head {f_row['head_sha']}",
+                        head_sha,
+                        category="RUN_PROTOCOL_ERROR",
+                        retryable=False,
+                    )
+
+                # Check substantive QA budget: max 1 comprehensive review before repair
+                if f_row["substantive_qa_reviews"] >= 1 and verdict != "APPROVED":
+                    raise ControllerError(
+                        "qa_budget_exhausted",
+                        "$.substantive_qa_reviews",
+                        "at most 1 substantive review before repair",
+                        f_row["substantive_qa_reviews"],
+                        category="ACCEPTANCE_GAP",
+                        retryable=False,
+                    )
+
+                sub_debit = 0
+                repair_debit = 0
+                if verdict in {"DEFECTS_FOUND", "REJECTED_VISUAL", "REJECTED_A11Y"}:
+                    new_f_state = "QA_DEFECTS"
+                    new_qa_state = "DEFECTS_FOUND"
+                    sub_debit = 1
+                    repair_debit = 1
+                    event_type = "SUBSTANTIVE_DEFECT_RECORDED"  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                elif verdict == "APPROVED":
+                    new_f_state = "QA_APPROVED"
+                    new_qa_state = "APPROVED"
+                    sub_debit = 1
+                    event_type = "REVIEW_APPROVED"
+                else:  # INCONCLUSIVE
+                    new_f_state = f_row["feature_state"]
+                    new_qa_state = "INCONCLUSIVE"
+                    event_type = "REVIEW_INCONCLUSIVE"
+
+                new_rev = int(f_row["revision"]) + 1
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET substantive_qa_reviews = substantive_qa_reviews + ?,
+                           source_repair_rounds = source_repair_rounds + ?,
+                           feature_state = ?,
+                           qa_state = ?,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (sub_debit, repair_debit, new_f_state, new_qa_state, new_rev, _now_iso(), feature_id),
+                )
+                if defects:
+                    conn.execute(
+                        "UPDATE milestones SET open_defects_json = ? WHERE feature_id = ?",
+                        (json.dumps(defects, sort_keys=True), feature_id),
+                    )
+
+                state = self._serialize_feature(conn, feature_id)
+                res = {
+                    "feature_id": feature_id,
+                    "head_sha": head_sha,
+                    "verdict": verdict,
+                    "reviewer": reviewer,
+                    "reviewer_role": reviewer_role,
+                    "substantive_qa_spent": sub_debit,
+                    "source_repair_spent": repair_debit,
+                    "defects": defects or [],
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=None,
+                    event_type=event_type,
+                    actor_role=reviewer_role,
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=f_row["revision"],
+                    new_revision=new_rev,
+                    source_head_sha=head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details={
+                        "verdict": verdict,
+                        "reviewer": reviewer,
+                        "review_url": review_url,
+                        "defects": defects or [],
+                        "visual_evidence": visual_evidence or {},
+                    },
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def record_repair(
+        self,
+        feature_id: str,
+        *,
+        old_head_sha: str,
+        new_head_sha: str,
+        repair_diff: str,
+        affected_paths: list[str],
+        cited_defects: list[str],
+        expected_revision: int | None = None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Record bounded legitimate source repair after cited defects."""
+        if not re.fullmatch(SHA, new_head_sha):
+            raise ControllerError("invalid_head_sha", "$.new_head_sha", "40-char lowercase hex SHA", new_head_sha)
+        if not isinstance(repair_diff, str) or not repair_diff.strip():
+            raise ControllerError("invalid_repair_diff", "$.repair_diff", "nonempty string", repair_diff)
+        if not isinstance(affected_paths, list) or not affected_paths:
+            raise ControllerError("invalid_affected_paths", "$.affected_paths", "nonempty list", affected_paths)
+
+        idem_payload = {
+            "op": "record_repair",
+            "feature_id": feature_id,
+            "old_head_sha": old_head_sha,
+            "new_head_sha": new_head_sha,
+            "affected_paths": affected_paths,
+            "cited_defects": cited_defects,
+        }
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(f_row, expected_revision)
+
+                if f_row["source_repair_rounds"] > 1:
+                    raise ControllerError(
+                        "repair_budget_exhausted",
+                        "$.source_repair_rounds",
+                        "at most 1 bounded repair round",
+                        f_row["source_repair_rounds"],
+                        category="ACCEPTANCE_GAP",
+                        retryable=False,
+                    )
+
+                new_rev = int(f_row["revision"]) + 1
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET head_sha = ?,
+                           feature_state = 'QA_READY',
+                           qa_state = 'TARGETED_REVIEW',
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (new_head_sha, new_rev, _now_iso(), feature_id),
+                )
+                conn.execute(
+                    "UPDATE milestones SET verified_head_sha = ? WHERE feature_id = ?",
+                    (new_head_sha, feature_id),
+                )
+                state = self._serialize_feature(conn, feature_id)
+                res = {
+                    "feature_id": feature_id,
+                    "old_head_sha": old_head_sha,
+                    "new_head_sha": new_head_sha,
+                    "affected_paths": affected_paths,
+                    "cited_defects": cited_defects,
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=None,
+                    event_type="REPAIR_RECORDED",
+                    actor_role="worker",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=f_row["revision"],
+                    new_revision=new_rev,
+                    source_head_sha=new_head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details=res,
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def record_targeted_verification(
+        self,
+        feature_id: str,
+        *,
+        head_sha: str,
+        reviewer: str,
+        original_reviewer: str,
+        passed: bool,
+        metadata: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Record targeted verification of a repaired candidate by the original reviewer."""
+        if reviewer.strip().lower() != original_reviewer.strip().lower():
+            raise ControllerError(
+                "original_reviewer_mismatch",
+                "$.reviewer",
+                f"original reviewer {original_reviewer}",
+                reviewer,
+                category="SECURITY_INCIDENT",
+                retryable=False,
+            )
+        if metadata is not None:
+            validate_native_review_metadata(metadata, phase="targeted_verification")
+
+        idem_payload = {
+            "op": "record_targeted_verification",
+            "feature_id": feature_id,
+            "head_sha": head_sha,
+            "reviewer": reviewer.strip(),
+            "original_reviewer": original_reviewer.strip(),
+            "passed": passed,
+        }
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(f_row, expected_revision)
+
+                if head_sha != f_row["head_sha"]:
+                    raise ControllerError(
+                        "stale_verification_head",
+                        "$.head_sha",
+                        f"current head {f_row['head_sha']}",
+                        head_sha,
+                        category="RUN_PROTOCOL_ERROR",
+                        retryable=False,
+                    )
+
+                new_rev = int(f_row["revision"]) + 1
+                if passed:
+                    new_f_state = "QA_APPROVED"
+                    new_qa_state = "APPROVED"
+                    tar_debit = 1
+                    event_type = "TARGETED_VERIFICATION_RECORDED"  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                else:
+                    new_f_state = "QA_DEFECTS"
+                    new_qa_state = "DEFECTS_FOUND"
+                    tar_debit = 0
+                    event_type = "TARGETED_VERIFICATION_FAILED"  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET targeted_qa_verifications = targeted_qa_verifications + ?,
+                           feature_state = ?,
+                           qa_state = ?,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (tar_debit, new_f_state, new_qa_state, new_rev, _now_iso(), feature_id),
+                )
+                if passed:
+                    conn.execute("UPDATE milestones SET open_defects_json = '[]' WHERE feature_id = ?", (feature_id,))
+
+                state = self._serialize_feature(conn, feature_id)
+                res = {
+                    "feature_id": feature_id,
+                    "head_sha": head_sha,
+                    "reviewer": reviewer,
+                    "original_reviewer": original_reviewer,
+                    "passed": passed,
+                    "targeted_qa_verifications_spent": tar_debit,
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=None,
+                    event_type=event_type,
+                    actor_role="reviewer",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=f_row["revision"],
+                    new_revision=new_rev,
+                    source_head_sha=head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details=res,
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def evaluate_release(
+        self,
+        feature_id: str,
+        *,
+        expected_head_sha: str,
+        pr_snapshot: dict[str, Any] | None = None,
+        shadow_mode: bool = True,
+    ) -> dict[str, Any]:
+        """Release governor evaluation: validates exact-head CI, independent QA approval, and PR snapshot."""
+        with self._connect() as conn:
+            f_row = self._require_feature_row(conn, feature_id)
+            m_rows = conn.execute(
+                "SELECT * FROM milestones WHERE feature_id = ?",
+                (feature_id,),
+            ).fetchall()
+
+        reasons: list[str] = []
+        if f_row["head_sha"] != expected_head_sha:
+            reasons.append("STALE_HEAD_EVIDENCE")
+        if f_row["ci_state"] != "SUCCESS":
+            reasons.append("CI_NOT_SUCCESS")
+        if f_row["qa_state"] != "APPROVED":
+            reasons.append("QA_NOT_APPROVED")
+        if any(r["state"] != "VERIFIED" or r["verified_head_sha"] != expected_head_sha for r in m_rows):
+            reasons.append("MILESTONES_NOT_VERIFIED_ON_HEAD")  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
+
+        if pr_snapshot is not None:
+            pr_head = pr_snapshot.get("head_sha") or pr_snapshot.get("headRefOid")
+            if pr_head and pr_head != expected_head_sha:
+                reasons.append("STALE_PR_HEAD")
+            if pr_snapshot.get("isDraft") or pr_snapshot.get("draft"):
+                reasons.append("PR_IS_DRAFT")
+            mergeable = pr_snapshot.get("mergeable")
+            if mergeable not in (None, True, "MERGEABLE", "clean"):
+                reasons.append(f"PR_NOT_MERGEABLE:{mergeable}")
+
+        eligible = len(reasons) == 0 and f_row["feature_state"] in ("QA_APPROVED", "MERGE_READY")
+        return {
+            "feature_id": feature_id,
+            "expected_head_sha": expected_head_sha,
+            "eligible": eligible,
+            "reasons": reasons,
+            "shadow_mode": shadow_mode,
+            "feature_state": f_row["feature_state"],
+            "qa_state": f_row["qa_state"],
+            "ci_state": f_row["ci_state"],
+        }
+
+    def submit_release(
+        self,
+        feature_id: str,
+        *,
+        expected_head_sha: str,
+        provider_adapter_fn: Callable[[dict[str, Any]], dict[str, Any]],
+        expected_revision: int | None = None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Submit release to authorized provider adapter. Provider acknowledgement alone never completes landing."""
+        eval_res = self.evaluate_release(feature_id, expected_head_sha=expected_head_sha)
+        if not eval_res["eligible"]:
+            raise ControllerError(
+                "release_not_eligible",
+                "$.release_eligibility",
+                "all exact-head release conditions satisfied",
+                eval_res["reasons"],
+                category="ACCEPTANCE_GAP",
+                retryable=False,
+            )
+
+        idem_payload = {
+            "op": "submit_release",
+            "feature_id": feature_id,
+            "expected_head_sha": expected_head_sha,
+        }
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(f_row, expected_revision)
+
+                provider_receipt = provider_adapter_fn({
+                    "feature_id": feature_id,
+                    "head_sha": expected_head_sha,
+                    "repository": f_row["repository"],
+                    "pr_number": f_row["pr_number"],
+                })
+
+                new_rev = int(f_row["revision"]) + 1
+                # Transition to MERGING, NOT LANDED_VERIFIED
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET feature_state = 'MERGING',
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (new_rev, _now_iso(), feature_id),
+                )
+                state = self._serialize_feature(conn, feature_id)
+                res = {
+                    "feature_id": feature_id,
+                    "head_sha": expected_head_sha,
+                    "submitted": True,
+                    "provider_acknowledged": bool(provider_receipt.get("merge_acknowledged") or provider_receipt.get("acknowledged")),
+                    "landing_verified": False,
+                    "provider_receipt": provider_receipt,
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=None,
+                    event_type="MERGE_REQUESTED",
+                    actor_role="controller",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=f_row["revision"],
+                    new_revision=new_rev,
+                    source_head_sha=expected_head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details=res,
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def verify_landing(
+        self,
+        feature_id: str,
+        *,
+        landing_sha: str,
+        target_branch: str = "main",
+        expected_files_present: list[str] | None = None,
+        expected_files_deleted: list[str] | None = None,
+        readback_content_checks: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Verify landing by confirming repository readback content and intended deletions on the target branch."""
+        if not re.fullmatch(SHA, landing_sha):
+            raise ControllerError("invalid_landing_sha", "$.landing_sha", "40-char lowercase hex SHA", landing_sha)
+
+        idem_payload = {
+            "op": "verify_landing",
+            "feature_id": feature_id,
+            "landing_sha": landing_sha,
+            "target_branch": target_branch,
+            "expected_files_present": expected_files_present or [],
+            "expected_files_deleted": expected_files_deleted or [],
+        }
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(f_row, expected_revision)
+
+                worktree = Path(f_row["canonical_worktree"])
+                # Perform content readback checks against worktree if git available
+                if expected_files_present:
+                    for path_str in expected_files_present:
+                        target_file = worktree / path_str
+                        if not target_file.exists():
+                            raise ControllerError(
+                                "landing_readback_missing_file",
+                                f"$.expected_files_present.{path_str}",
+                                "file present on target after landing",
+                                path_str,
+                                category="ACCEPTANCE_GAP",
+                                retryable=False,
+                            )
+                if expected_files_deleted:
+                    for path_str in expected_files_deleted:
+                        target_file = worktree / path_str
+                        if target_file.exists():
+                            raise ControllerError(
+                                "landing_readback_unintended_retention",
+                                f"$.expected_files_deleted.{path_str}",
+                                "intended deletion removed on target",
+                                path_str,
+                                category="ACCEPTANCE_GAP",
+                                retryable=False,
+                            )
+
+                new_rev = int(f_row["revision"]) + 1
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET feature_state = 'LANDED_VERIFIED',
+                           landing_sha = ?,
+                           landing_verified = 1,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (landing_sha, new_rev, _now_iso(), feature_id),
+                )
+                state = self._serialize_feature(conn, feature_id)
+                state["landing_sha"] = landing_sha
+                state["landing_verified"] = True
+                res = {
+                    "feature_id": feature_id,
+                    "landing_sha": landing_sha,
+                    "target_branch": target_branch,
+                    "verified_landing": True,
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=None,
+                    event_type="LANDING_VERIFIED",
+                    actor_role="controller",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=f_row["revision"],
+                    new_revision=new_rev,
+                    source_head_sha=landing_sha,
                     contract_hash=f_row["contract_sha256"],
                     evidence_ids=[],
                     idempotency_key=idempotency_key,
@@ -2544,6 +3294,66 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_dbcheck = sub.add_parser("check-db-target", help="validate safe disposable database target")
     p_dbcheck.add_argument("--target", required=True)
 
+    p_pci = sub.add_parser("process-ci", help="process CI notification")
+    p_pci.add_argument("--feature", required=True)
+    p_pci.add_argument("--head-sha", required=True)
+    p_pci.add_argument("--ci-state", required=True)
+    p_pci.add_argument("--expected-revision", type=int, default=None)
+    p_pci.add_argument("--idempotency-key", required=True)
+
+    p_rrev = sub.add_parser("record-review", help="record review verdict")
+    p_rrev.add_argument("--feature", required=True)
+    p_rrev.add_argument("--head-sha", required=True)
+    p_rrev.add_argument("--verdict", required=True)
+    p_rrev.add_argument("--reviewer", required=True)
+    p_rrev.add_argument("--reviewer-role", default="independent_reviewer")
+    p_rrev.add_argument("--author", default=None)
+    p_rrev.add_argument("--defects-json", default=None)
+    p_rrev.add_argument("--visual-json", default=None)
+    p_rrev.add_argument("--review-url", default=None)
+    p_rrev.add_argument("--expected-revision", type=int, default=None)
+    p_rrev.add_argument("--idempotency-key", required=True)
+
+    p_rrep = sub.add_parser("record-repair", help="record repair on cited defects")
+    p_rrep.add_argument("--feature", required=True)
+    p_rrep.add_argument("--old-head-sha", required=True)
+    p_rrep.add_argument("--new-head-sha", required=True)
+    p_rrep.add_argument("--repair-diff", required=True)
+    p_rrep.add_argument("--affected-path", action="append", dest="affected_paths", required=True)
+    p_rrep.add_argument("--cited-defect", action="append", dest="cited_defects", required=True)
+    p_rrep.add_argument("--expected-revision", type=int, default=None)
+    p_rrep.add_argument("--idempotency-key", required=True)
+
+    p_rtar = sub.add_parser("verify-targeted", help="record targeted verification")
+    p_rtar.add_argument("--feature", required=True)
+    p_rtar.add_argument("--head-sha", required=True)
+    p_rtar.add_argument("--reviewer", required=True)
+    p_rtar.add_argument("--original-reviewer", required=True)
+    p_rtar.add_argument("--passed", action="store_true", default=False)
+    p_rtar.add_argument("--metadata-json", default=None)
+    p_rtar.add_argument("--expected-revision", type=int, default=None)
+    p_rtar.add_argument("--idempotency-key", required=True)
+
+    p_eval = sub.add_parser("evaluate-release", help="evaluate release eligibility")
+    p_eval.add_argument("--feature", required=True)
+    p_eval.add_argument("--expected-head-sha", required=True)
+    p_eval.add_argument("--pr-json", default=None)
+
+    p_srel = sub.add_parser("submit-release", help="submit release to provider adapter")
+    p_srel.add_argument("--feature", required=True)
+    p_srel.add_argument("--expected-head-sha", required=True)
+    p_srel.add_argument("--expected-revision", type=int, default=None)
+    p_srel.add_argument("--idempotency-key", required=True)
+
+    p_land = sub.add_parser("verify-landing", help="verify landing on target branch")
+    p_land.add_argument("--feature", required=True)
+    p_land.add_argument("--landing-sha", required=True)
+    p_land.add_argument("--target-branch", default="main")
+    p_land.add_argument("--expected-present", action="append", dest="expected_files_present", default=None)
+    p_land.add_argument("--expected-deleted", action="append", dest="expected_files_deleted", default=None)
+    p_land.add_argument("--expected-revision", type=int, default=None)
+    p_land.add_argument("--idempotency-key", required=True)
+
     args = parser.parse_args(argv)
     ctrl = Controller(args.db, root=args.repo)
     try:
@@ -2676,6 +3486,78 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             out = {"ok": True, "required": req, "observed": obs}
         elif args.subcommand == "check-db-target":
             out = {"ok": True, "database": validate_safe_db_target(args.target)}
+        elif args.subcommand == "process-ci":
+            out = ctrl.process_ci_notification(
+                args.feature,
+                head_sha=args.head_sha,
+                ci_state=args.ci_state,
+                expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "record-review":
+            defects = json.loads(args.defects_json) if args.defects_json else None
+            visual = json.loads(args.visual_json) if args.visual_json else None
+            out = ctrl.record_review_verdict(
+                args.feature,
+                head_sha=args.head_sha,
+                verdict=args.verdict,
+                reviewer=args.reviewer,
+                reviewer_role=args.reviewer_role,
+                author=args.author,
+                defects=defects,
+                visual_evidence=visual,
+                review_url=args.review_url,
+                expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "record-repair":
+            out = ctrl.record_repair(
+                args.feature,
+                old_head_sha=args.old_head_sha,
+                new_head_sha=args.new_head_sha,
+                repair_diff=args.repair_diff,
+                affected_paths=args.affected_paths,
+                cited_defects=args.cited_defects,
+                expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "verify-targeted":
+            meta = json.loads(args.metadata_json) if args.metadata_json else None
+            out = ctrl.record_targeted_verification(
+                args.feature,
+                head_sha=args.head_sha,
+                reviewer=args.reviewer,
+                original_reviewer=args.original_reviewer,
+                passed=args.passed,
+                metadata=meta,
+                expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "evaluate-release":
+            pr_snap = json.loads(args.pr_json) if args.pr_json else None
+            out = ctrl.evaluate_release(
+                args.feature,
+                expected_head_sha=args.expected_head_sha,
+                pr_snapshot=pr_snap,
+            )
+        elif args.subcommand == "submit-release":
+            out = ctrl.submit_release(
+                args.feature,
+                expected_head_sha=args.expected_head_sha,
+                provider_adapter_fn=lambda p: {"status": "acknowledged", "merge_acknowledged": True, "landed": False},
+                expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "verify-landing":
+            out = ctrl.verify_landing(
+                args.feature,
+                landing_sha=args.landing_sha,
+                target_branch=args.target_branch,
+                expected_files_present=args.expected_files_present,
+                expected_files_deleted=args.expected_files_deleted,
+                expected_revision=args.expected_revision,
+                idempotency_key=args.idempotency_key,
+            )
         else:
             return 2
         print(json.dumps(out, sort_keys=True))

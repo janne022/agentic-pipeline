@@ -126,29 +126,49 @@
       "id": "DOD-11",
       "source": "RFC section 18",
       "requirement": "Exact-head PR/CI admission and merge checks; stale SHA rejected; landing verified.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "DOD-12",
       "source": "RFC section 18",
       "requirement": "Genuine independent QA and authenticated readback for required risk classes.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "DOD-13",
       "source": "RFC section 18",
       "requirement": "Pending CI, tool-schema error and infra wait do not consume source QA/repair budgets.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "DOD-14",
       "source": "RFC section 18",
       "requirement": "Visual/accessibility/code-quality/security obligations have explicit gates or accountable reviewers.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "DOD-15",
@@ -213,22 +233,37 @@
       "id": "DOD-22",
       "source": "RFC section 18",
       "requirement": "PR #40 pending-CI simulation does not debit QA and eventually enables the real review.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "DOD-23",
       "source": "RFC section 18",
       "requirement": "Genuine source defects trigger one bounded repair and targeted re-verification without accounting deadlock.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "DOD-24",
       "source": "RFC section 18",
       "requirement": "Fake-green BDD test and stale-head merge are both detected.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py"
+      ]
     },
     {
       "id": "QE-01",
