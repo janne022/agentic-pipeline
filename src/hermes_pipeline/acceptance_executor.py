@@ -26,7 +26,8 @@ def freeze(root: Path) -> dict:
     paths = [p for directory in ('features', 'skills', 'contracts') for p in (root / directory).rglob('*') if p.is_file()]
     paths += [root / name for name in ('cucumber.mjs', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
               'src/hermes_pipeline/acceptance_reports.py', 'src/hermes_pipeline/testing_contracts.py',
-              'src/hermes_pipeline/acceptance_executor.py', 'scripts/verify-p1.py') if (root / name).is_file()]
+              'src/hermes_pipeline/acceptance_executor.py', 'src/hermes_pipeline/controller.py',
+              'scripts/verify-p1.py', 'scripts/verify-p2.py') if (root / name).is_file()]
     return {str(p.relative_to(root)): digest(p.read_bytes()) for p in sorted(paths)}
 
 
@@ -99,7 +100,10 @@ def verify_staged_skills(root: Path, staged_root: Path) -> dict:
             'repair_check_exit': repair_check.returncode, 'testing_skills': list(skills), 'profiles': list(profiles)}
 
 
-def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', name=None, injection=None) -> dict:
+def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', name=None, injection=None,
+            required_cases: set[str] | None = None, feature_id: str = 'pipeline-v2-P1',
+            milestone_id: str = 'P1', layer_override: str | None = None,
+            environment_override: str | None = None) -> dict:
     """Always spawn the real pinned runner; never accept caller report/verified data."""
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     report = output / 'cucumber.json'
@@ -124,7 +128,7 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
     run = subprocess.run(argv, cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
     (output / 'runner.log').write_text(run.stdout)
     raw = json.loads(report.read_text())
-    required = {DB_CASE if name else HARNESS_CASE}
+    required = required_cases if required_cases is not None else {DB_CASE if name else HARNESS_CASE}
     try:
         result = cucumber_results(raw, required)
         if run.returncode:
@@ -133,7 +137,7 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
     except ReportError as exc:
         result, rejection = None, exc.code
     failures = [s['result'].get('error_message', '') for f in raw for c in f['elements'] for s in c['steps'] if s.get('result', {}).get('status') == 'failed']
-    rows = [{'path': str(p.relative_to(output)), 'sha256': digest(p.read_bytes())} for p in sorted(output.rglob('*')) if p.is_file()]
+    rows = [{'path': str(p.relative_to(output)), 'sha256': digest(p.read_bytes())} for p in sorted(output.rglob('*')) if p.is_file() and p.is_relative_to(output) and not p.is_symlink()]
     verify_artifacts(output, rows)
     receipt = {'run_id': 'run-' + str(uuid.uuid4()), 'command_argv': argv, 'exit_code': run.returncode,
                'result': result, 'rejection': rejection, 'failures': failures, 'artifacts': rows,
@@ -142,17 +146,18 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
                'scope': 'local-executor-not-QA-or-CI', 'auth': 'synthetic-session',  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public environment labels
                'visual_regression': 'NOT_MEASURED', 'accessibility': 'limited-label-and-geometry-only'}
     if result is not None:
-        layer = 'integration' if name else 'browser-e2e'
+        layer = layer_override or ('integration' if name else 'browser-e2e')
+        environment = environment_override or ('postgresql-rls' if name else 'real-served-browser')
         # A typed execution record is not a verified controller/QA approval.
         receipt['evidence'] = validate_contract('evidence', {
-            'feature_id': 'pipeline-v2-P1', 'milestone_id': 'P1', 'repository': 'janne022/hermes-pipeline',  # g0:allow:secrets docs/pipeline-v2/program.md public repository and milestone identifiers
+            'feature_id': feature_id, 'milestone_id': milestone_id, 'repository': 'janne022/hermes-pipeline',  # g0:allow:secrets docs/pipeline-v2/program.md public repository and milestone identifiers
             'head_sha': receipt['head_sha'], 'dirty': receipt['dirty'],
             'contract_sha256': digest((root / 'features/pipeline-v2/delivery.feature').read_bytes()),
             'harness_sha256': receipt['harness_sha256'],
             'fixture_sha256': digest((root / 'features/support/fixture.ts').read_bytes()),
             'runner_sha256': digest({p: digest((root / p).read_bytes()) for p in ('cucumber.mjs', 'pnpm-lock.yaml')}),
             'run_id': receipt['run_id'], 'layer': layer,
-            'environment': 'postgresql-rls' if name else 'real-served-browser',
+            'environment': environment,
             'command_argv': argv, 'case_ids': result['scenario_ids'], 'exit_code': run.returncode,
             'artifacts': rows, 'skill_sha256': digest((root / 'skills' / f'testing-{layer}' / 'SKILL.md').read_bytes()),
         })

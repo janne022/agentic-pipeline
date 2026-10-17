@@ -1,0 +1,832 @@
+"""Comprehensive unit, SQLite persistence, concurrency, and crash-recovery tests for P2 controller."""
+from __future__ import annotations
+
+import copy
+from concurrent.futures import ProcessPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+import pytest
+
+
+def _controller():
+    import importlib.util
+    assert importlib.util.find_spec("hermes_pipeline.controller"), "P2 controller module is missing"
+    from hermes_pipeline import controller
+    return controller
+
+
+TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+
+
+def _sample_contract(contract_sha: str | None = None) -> dict:
+    return {
+        "id": "participant-appearance",
+        "version": 1,
+        "contract_sha256": contract_sha or ("a" * 64),
+        "requirements": [
+            {
+                "id": "REQ-PUB-1",
+                "description": "Public signup page renders and persists",
+                "assurance": [{"kind": "scenario", "reference": "public-page;renders"}],
+            },
+            {
+                "id": "REQ-THEME-1",
+                "description": "Tenant-scoped saved themes",
+                "assurance": [{"kind": "scenario", "reference": "themes;tenant-isolated"}],
+            },
+        ],
+        "coverage": [
+            {"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders"], "layer": "browser-e2e"},
+            {"requirement_id": "REQ-THEME-1", "case_ids": ["themes;tenant-isolated"], "layer": "security"},
+        ],
+        "milestones": [
+            {
+                "id": "M1",
+                "depends_on": [],
+                "requirements": ["REQ-PUB-1"],
+                "case_ids": ["public-page;renders"],
+                "surfaces": ["ui", "api"],
+                "risk": "low",
+                "architecture": "served-web",
+                "visible_behavior": True,
+            },
+            {
+                "id": "M2",
+                "depends_on": ["M1"],
+                "requirements": ["REQ-THEME-1"],
+                "case_ids": ["themes;tenant-isolated"],
+                "surfaces": ["db", "auth", "ui"],
+                "risk": "high",
+                "architecture": "served-postgresql",
+                "visible_behavior": True,
+            },
+        ],
+    }
+
+
+def _init_git_repo(path: Path) -> str:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
+    subprocess.run(["git", "config", "user.name", "janne022"], cwd=path, check=True)
+    subprocess.run(["git", "config", "user.email", "jannis020609@gmail.com"], cwd=path, check=True)
+    (path / "app.txt").write_text("initial\n")
+    (path / "features").mkdir(exist_ok=True)
+    (path / "features" / "spec.feature").write_text("Feature: Spec\n  Scenario: S\n    Given x\n    Then y\n")
+    subprocess.run(["git", "add", "."], cwd=path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=path, text=True).strip()
+
+
+def _attempt_acquire_in_worker(args: tuple[str, str, str, str, int]) -> dict:
+    db_path, feature_id, milestone_id, worker_id, revision = args
+    from hermes_pipeline import controller
+    ctrl = controller.Controller(Path(db_path))
+    try:
+        res = ctrl.acquire_lease(
+            feature_id,
+            milestone_id,
+            worker_id=worker_id,
+            run_id=f"run-{worker_id}",
+            expected_revision=revision,
+            ttl_seconds=60,
+            idempotency_key=f"acq-{worker_id}",
+        )
+        return {"ok": True, "lease_id": res["lease"]["lease_id"]}
+    except controller.ControllerError as exc:
+        return {"ok": False, "code": exc.code, "category": exc.category}
+
+
+def test_separate_state_machines_and_exhaustive_transition_guards(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    ctrl = ctrl_mod.Controller(db_path)
+
+    state = ctrl.create_feature(
+        "participant-appearance",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="feat/participant",
+        base_sha=head,
+        idempotency_key="create-1",
+    )
+    assert state["feature_state"] == "DRAFT"
+    assert state["qa_state"] == "NOT_REQUESTED"
+    assert state["ci_state"] == "NOT_STARTED"
+    assert state["revision"] == 1
+
+    # Illegal transition before contract approval: cannot ready or activate feature
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.schedule_next_milestone("participant-appearance", expected_revision=state["revision"], idempotency_key="bad-sched")
+    assert exc.value.code == "illegal_feature_transition"
+
+    # Approve contract
+    contract = _sample_contract()
+    state = ctrl.approve_contract(
+        "participant-appearance",
+        contract=contract,
+        expected_revision=state["revision"],
+        approver="planner",
+        idempotency_key="approve-1",
+    )
+    assert state["feature_state"] == "READY"
+    assert state["milestones"]["M1"]["state"] == "QUEUED"
+    assert state["milestones"]["M2"]["state"] == "QUEUED"
+
+    # M2 depends on M1 -> cannot lease M2 while M1 is not VERIFIED
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.acquire_lease(
+            "participant-appearance",
+            "M2",
+            worker_id="w1",
+            run_id="run-1",
+            expected_revision=state["revision"],
+            idempotency_key="lease-m2-early",
+        )
+    assert exc.value.code == "milestone_dependency_unsatisfied"
+
+    # Schedule picks earliest ready milestone M1
+    sched = ctrl.schedule_next_milestone("participant-appearance", expected_revision=state["revision"], idempotency_key="sched-1")
+    assert sched["scheduled_milestone_id"] == "M1"
+
+    # Illegal transition table checks across all 4 state dimensions
+    assert ctrl_mod.can_transition_feature("DRAFT", "CONTRACT_APPROVED") is True
+    assert ctrl_mod.can_transition_feature("DRAFT", "MERGE_READY") is False
+    assert ctrl_mod.can_transition_feature("ACTIVE", "QA_APPROVED") is False
+    assert ctrl_mod.can_transition_milestone("QUEUED", "VERIFIED") is False
+    assert ctrl_mod.can_transition_milestone("RUNNING", "VERIFIED") is False
+    assert ctrl_mod.can_transition_milestone("VERIFYING", "VERIFIED") is True
+    assert ctrl_mod.can_transition_qa("NOT_REQUESTED", "APPROVED") is False
+    assert ctrl_mod.can_transition_ci("NOT_STARTED", "PENDING") is True
+    assert ctrl_mod.can_transition_ci("NOT_STARTED", "UNKNOWN_STATE") is False
+
+
+def test_milestone_dag_rejects_cycles_and_unknown_dependencies(tmp_path):
+    ctrl_mod = _controller()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    state = ctrl.create_feature(
+        "feat-dag",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="feat/dag",
+        base_sha=head,
+        idempotency_key="create-dag",
+    )
+    cyclic = _sample_contract()
+    cyclic["milestones"][0]["depends_on"] = ["M2"]
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.approve_contract(
+            "feat-dag",
+            contract=cyclic,
+            expected_revision=state["revision"],
+            approver="planner",
+            idempotency_key="approve-cyclic",
+        )
+    assert exc.value.code == "milestone_dag_cycle"
+    assert exc.value.field_path == "$.milestones"
+
+    unknown_dep = _sample_contract()
+    unknown_dep["milestones"][0]["depends_on"] = ["M99"]
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.approve_contract(
+            "feat-dag",
+            contract=unknown_dep,
+            expected_revision=state["revision"],
+            approver="planner",
+            idempotency_key="approve-unknown",
+        )
+    assert exc.value.code == "unknown_milestone_dependency"
+
+
+def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+
+    ctrl1 = ctrl_mod.Controller(db_path)
+    s1 = ctrl1.create_feature(
+        "feat-idem",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="feat/idem",
+        base_sha=head,
+        idempotency_key="idem-create",
+    )
+    # Duplicate idempotency key with identical payload returns stored receipt without advancing revision
+    s1_dup = ctrl1.create_feature(
+        "feat-idem",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="feat/idem",
+        base_sha=head,
+        idempotency_key="idem-create",
+    )
+    assert s1_dup["revision"] == s1["revision"] == 1
+    assert len(ctrl1.list_events("feat-idem")) == 1
+
+    # Conflicting payload on same idempotency key fails closed
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl1.create_feature(
+            "feat-idem",
+            repository="janne022/other-repo",
+            worktree_path=str(repo_dir),
+            branch="feat/idem",
+            base_sha=head,
+            idempotency_key="idem-create",
+        )
+    assert exc.value.code == "idempotency_payload_conflict"
+
+    # Stale expected_revision fails closed
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl1.approve_contract(
+            "feat-idem",
+            contract=_sample_contract(),
+            expected_revision=999,
+            approver="planner",
+            idempotency_key="approve-stale",
+        )
+    assert exc.value.code == "stale_revision"
+
+    # Re-open controller from SQLite file (simulated restart) and verify state + replay parity
+    ctrl2 = ctrl_mod.Controller(db_path)
+    loaded = ctrl2.get_feature("feat-idem")
+    assert loaded["revision"] == 1
+    assert ctrl2.verify_journal_replay("feat-idem") is True
+
+
+def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_contention(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "real_repo"
+    head = _init_git_repo(repo_dir)
+    alias_link = tmp_path / "alias_repo"
+    alias_link.symlink_to(repo_dir)
+
+    ctrl = ctrl_mod.Controller(db_path)
+    state = ctrl.create_feature(
+        "feat-lease",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="feat/lease",
+        base_sha=head,
+        idempotency_key="create-lease",
+    )
+    state = ctrl.approve_contract(
+        "feat-lease",
+        contract=_sample_contract(),
+        expected_revision=state["revision"],
+        approver="planner",
+        idempotency_key="approve-lease",
+    )
+
+    # Concurrent multi-process lease acquisition on the same canonical worktree: exactly one wins
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        outcomes = list(
+            pool.map(
+                _attempt_acquire_in_worker,
+                [
+                    (str(db_path), "feat-lease", "M1", "worker-A", state["revision"]),
+                    (str(db_path), "feat-lease", "M1", "worker-B", state["revision"]),
+                ],
+            )
+        )
+    winners = [o for o in outcomes if o["ok"]]
+    losers = [o for o in outcomes if not o["ok"]]
+    assert len(winners) == 1
+    assert len(losers) == 1
+    assert losers[0]["code"] in {"worktree_lease_busy", "stale_revision"}
+
+    current = ctrl.get_feature("feat-lease")
+    first_lease_id = winners[0]["lease_id"]
+
+    # Another feature pointing at a symlink/relative alias of the same worktree cannot acquire a concurrent writer lease
+    s2 = ctrl.create_feature(
+        "feat-alias",
+        repository=TEST_REPO,
+        worktree_path=str(alias_link / "."),
+        branch="feat/lease",
+        base_sha=head,
+        idempotency_key="create-alias",
+    )
+    s2 = ctrl.approve_contract(
+        "feat-alias",
+        contract=_sample_contract(),
+        expected_revision=s2["revision"],
+        approver="planner",
+        idempotency_key="approve-alias",
+    )
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.acquire_lease(
+            "feat-alias",
+            "M1",
+            worker_id="worker-C",
+            run_id="run-C",
+            expected_revision=s2["revision"],
+            idempotency_key="acq-alias",
+        )
+    assert exc.value.code == "worktree_lease_busy"
+
+    # Expire first lease and acquire with a new worker; stale lease is fenced from checkpointing or completing
+    ctrl.expire_leases(now_epoch=time.time() + 3600)
+    current = ctrl.get_feature("feat-lease")
+    reacquired = ctrl.acquire_lease(
+        "feat-lease",
+        "M1",
+        worker_id="worker-D",
+        run_id="run-D",
+        expected_revision=current["revision"],
+        idempotency_key="acq-d",
+    )
+    new_lease_id = reacquired["lease"]["lease_id"]
+    assert new_lease_id != first_lease_id
+
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.record_checkpoint(
+            "feat-lease",
+            "M1",
+            lease_id=first_lease_id,
+            head_sha=head,
+            changed_paths=["app.txt"],
+            tests_run=[],
+            open_criteria=["REQ-PUB-1"],
+            owned_resources=[],
+            next_command=["pytest"],
+            expected_revision=reacquired["state"]["revision"],
+            idempotency_key="stale-ckpt",
+        )
+    assert exc.value.code == "stale_or_fenced_lease"
+
+
+def test_worker_completion_requests_independent_verification_and_rejects_forged_evidence(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    ctrl = ctrl_mod.Controller(db_path, root=Path(__file__).resolve().parents[2])
+
+    state = ctrl.create_feature(
+        "participant-appearance",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="main",
+        base_sha=head,
+        idempotency_key="c1",
+    )
+    contract = _sample_contract()
+    # Simplify M1 to unit layer in disposable repo so independent executor can run pytest
+    contract["coverage"][0]["layer"] = "unit"
+    contract["milestones"][0]["surfaces"] = ["domain"]
+    contract["milestones"][0]["visible_behavior"] = False
+    (repo_dir / "test_m1.py").write_text("def test_m1():\n    assert 1 + 1 == 2\n")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add m1 test"], cwd=repo_dir, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+
+    state = ctrl.approve_contract(
+        "participant-appearance",
+        contract=contract,
+        expected_revision=state["revision"],
+        approver="planner",
+        idempotency_key="a1",
+    )
+    acq = ctrl.acquire_lease(
+        "participant-appearance",
+        "M1",
+        worker_id="w1",
+        run_id="run-1",
+        expected_revision=state["revision"],
+        idempotency_key="l1",
+    )
+    lease_id = acq["lease"]["lease_id"]
+
+    # Pinned session package contains only current milestone context and no unbounded history
+    pkg = ctrl.build_session_package("participant-appearance", "M1")
+    assert pkg["feature_id"] == "participant-appearance"
+    assert pkg["milestone_id"] == "M1"
+    assert pkg["completion_rule"] == "checkpoint, milestone_done, genuinely_blocked; NEVER feature_done from worker text"
+    assert "chat_transcript" not in pkg
+    assert "unit" in pkg["loaded_skills"]
+
+    # Worker calls native-compatible complete -> transitions milestone to VERIFYING, NOT VERIFIED or feature done
+    req = ctrl.request_milestone_verification(
+        "participant-appearance",
+        "M1",
+        lease_id=lease_id,
+        head_sha=head,
+        summary="Implemented M1",
+        worker_claim={"verified": True, "forged_receipt": "fake-123"},
+        expected_revision=acq["state"]["revision"],
+        idempotency_key="req-ver-1",
+    )
+    assert req["milestones"]["M1"]["state"] == "VERIFYING"
+    assert req["feature_state"] == "ACTIVE"
+
+    # Worker-supplied evidence cannot verify milestone without independent executor run
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.verify_milestone_from_worker_claim("participant-appearance", "M1", worker_evidence={"verified": True})
+    assert exc.value.code == "untrusted_worker_evidence"
+
+    # Independent executor runs actual command in repo_dir, verifies clean tree, and records MILESTONE_VERIFIED
+    verified = ctrl.run_independent_milestone_verification(
+        "participant-appearance",
+        "M1",
+        command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        case_ids=["public-page;renders"],
+        layer="unit",
+        environment="python-unit",
+        expected_revision=req["revision"],
+        idempotency_key="ind-ver-1",
+    )
+    assert verified["milestones"]["M1"]["state"] == "VERIFIED"
+    # Feature is still ACTIVE because M2 is not verified
+    assert verified["feature_state"] == "ACTIVE"
+
+    # Partial public-page implementation cannot request final QA
+    qa_refusal = ctrl.request_final_qa(
+        "participant-appearance",
+        head_sha=head,
+        pr_number=None,
+        expected_revision=verified["revision"],
+        idempotency_key="qa-early",
+    )
+    assert qa_refusal["admitted"] is False
+    assert "M2" in qa_refusal["missing_milestones"]
+    assert qa_refusal["missing_pr"] is True
+    assert qa_refusal["state"]["counters"]["substantive_qa_reviews"] == 0
+    assert qa_refusal["scheduled_milestone_id"] == "M2"
+
+    # Source mutation after verification invalidates M1 evidence
+    (repo_dir / "app.txt").write_text("mutated after verify\n")
+    subprocess.run(["git", "add", "app.txt"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "mutate source"], cwd=repo_dir, check=True)
+    new_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+
+    invalidated = ctrl.detect_source_or_contract_mutation(
+        "participant-appearance",
+        current_head_sha=new_head,
+        expected_revision=qa_refusal["state"]["revision"],
+        idempotency_key="mut-1",
+    )
+    assert invalidated["milestones"]["M1"]["state"] == "QUEUED"
+    assert invalidated["evidence_invalidated"] is True
+
+
+def test_worker_interruption_recovery_preserves_dirty_work_and_cleans_only_owned_resources(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    ctrl = ctrl_mod.Controller(db_path)
+
+    state = ctrl.create_feature(
+        "feat-recover",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="main",
+        base_sha=head,
+        idempotency_key="cr-1",
+    )
+    state = ctrl.approve_contract(
+        "feat-recover",
+        contract=_sample_contract(),
+        expected_revision=state["revision"],
+        approver="planner",
+        idempotency_key="ap-1",
+    )
+
+    for idx, outcome in enumerate(["zero_exit_without_protocol", "crash_after_commit", "runtime_deadline"], start=1):
+        curr = ctrl.get_feature("feat-recover")
+        acq = ctrl.acquire_lease(
+            "feat-recover",
+            "M1",
+            worker_id=f"w-{idx}",
+            run_id=f"run-{idx}",
+            expected_revision=curr["revision"],
+            idempotency_key=f"acq-{idx}",
+        )
+        lease_id = acq["lease"]["lease_id"]
+        # Dirty candidate file in worktree
+        dirty_file = repo_dir / f"candidate_{idx}.txt"
+        dirty_file.write_text(f"candidate work {idx}\n")
+
+        # Spawn an owned child process and an unrelated listener process
+        owned_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        unrelated_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            ctrl.register_owned_resource(
+                "feat-recover",
+                "M1",
+                lease_id=lease_id,
+                resource_type="process",
+                resource_id=str(owned_proc.pid),
+                metadata={"pid": owned_proc.pid, "role": "owned-test-server"},
+            )
+            recovered = ctrl.recover_interrupted_worker(
+                "feat-recover",
+                "M1",
+                lease_id=lease_id,
+                outcome=outcome,
+                expected_revision=ctrl.get_feature("feat-recover")["revision"],
+                idempotency_key=f"rec-{idx}",
+            )
+            assert recovered["fenced_lease_id"] == lease_id
+            assert dirty_file.read_text() == f"candidate work {idx}\n"
+            assert recovered["state"]["milestones"]["M1"]["state"] in {"CHECKPOINTED", "QUEUED"}
+            assert recovered["state"]["milestones"]["M1"]["state"] != "VERIFIED"
+            assert recovered["state"]["feature_state"] != "LANDED_VERIFIED"
+            assert recovered["state"]["counters"]["substantive_qa_reviews"] == 0
+            assert recovered["resumed_session_package"]["milestone_id"] == "M1"
+
+            # Owned process was terminated; unrelated process is still alive
+            owned_proc.wait(timeout=5)
+            assert owned_proc.poll() is not None
+            assert unrelated_proc.poll() is None
+        finally:
+            for p in (owned_proc, unrelated_proc):
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=5)
+
+
+def test_durable_outbox_crash_reconciliation_and_native_shadow_bridge(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    ctrl = ctrl_mod.Controller(db_path)
+
+    state = ctrl.create_feature(
+        "feat-outbox",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="main",
+        base_sha=head,
+        idempotency_key="ob-create",
+    )
+    outbox_entry = ctrl.enqueue_outbox(
+        "feat-outbox",
+        action_type="native_review_handoff",
+        target_id="t_disposable_1",
+        payload={"reviewer": "qa-judge", "head_sha": head},
+        idempotency_key="ob-1",
+    )
+    assert outbox_entry["status"] == "PENDING"
+    # Duplicate enqueue with same idempotency key is a no-op
+    dup = ctrl.enqueue_outbox(
+        "feat-outbox",
+        action_type="native_review_handoff",
+        target_id="t_disposable_1",
+        payload={"reviewer": "qa-judge", "head_sha": head},
+        idempotency_key="ob-1",
+    )
+    assert dup["outbox_id"] == outbox_entry["outbox_id"]
+
+    # Simulate crash after remote side effect succeeded before local ack: reconciliation reads remote state and marks APPLIED without re-executing
+    calls = []
+
+    def executor_fn(entry):
+        calls.append(entry["outbox_id"])
+        return {"applied": True, "remote_id": "evt-100"}
+
+    def readback_fn(entry):
+        return {"already_applied": True, "remote_id": "evt-99"}
+
+    reconciled = ctrl.reconcile_outbox("feat-outbox", executor_fn=executor_fn, readback_fn=readback_fn)
+    assert len(reconciled) == 1
+    assert reconciled[0]["status"] == "APPLIED"
+    assert reconciled[0]["receipt"]["remote_id"] == "evt-99"
+    assert calls == []  # executor_fn was NOT called because readback_fn saw remote state already applied
+
+
+def test_native_compatibility_bridge_and_safe_db_guard(tmp_path):
+    ctrl_mod = _controller()
+    db_path = tmp_path / "controller.db"
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    ctrl = ctrl_mod.Controller(db_path)
+
+    state = ctrl.create_feature(
+        "feat-native",
+        repository=TEST_REPO,
+        worktree_path=str(repo_dir),
+        branch="main",
+        base_sha=head,
+        idempotency_key="nat-create",
+    )
+    state = ctrl.approve_contract(
+        "feat-native",
+        contract=_sample_contract(),
+        expected_revision=state["revision"],
+        approver="planner",
+        idempotency_key="nat-approve",
+    )
+    acq = ctrl.acquire_lease(
+        "feat-native",
+        "M1",
+        worker_id="w1",
+        run_id="run-1",
+        expected_revision=state["revision"],
+        idempotency_key="nat-lease-1",
+    )
+
+    # kanban_block without external prerequisite becomes a checkpoint, not BLOCKED_EXTERNAL
+    res_ckpt = ctrl.handle_native_compatibility_request(
+        "feat-native",
+        "M1",
+        native_action="kanban_block",
+        lease_id=acq["lease"]["lease_id"],
+        head_sha=head,
+        reason="Still working on tests",
+        external_prerequisite=None,
+        expected_revision=acq["state"]["revision"],
+        idempotency_key="nat-block-ckpt",
+    )
+    assert res_ckpt["translated_action"] == "MILESTONE_CHECKPOINTED"  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    assert res_ckpt["state"]["milestones"]["M1"]["state"] == "CHECKPOINTED"
+    assert res_ckpt["state"]["feature_state"] == "ACTIVE"
+
+    # Re-acquire and block with a genuine external prerequisite -> BLOCKED_EXTERNAL
+    acq2 = ctrl.acquire_lease(
+        "feat-native",
+        "M1",
+        worker_id="w2",
+        run_id="run-2",
+        expected_revision=res_ckpt["state"]["revision"],
+        idempotency_key="nat-lease-2",
+    )
+    # Refuse production-like database target on resource registration
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.register_owned_resource(
+            "feat-native",
+            "M1",
+            lease_id=acq2["lease"]["lease_id"],
+            resource_type="database_namespace",
+            resource_id="postgresql://postgres@127.0.0.1:5432/chashack_prod",
+        )
+    assert exc.value.code == "unsafe_database_target"
+    assert exc.value.category == "SECURITY_INCIDENT"
+
+    res_ext = ctrl.handle_native_compatibility_request(
+        "feat-native",
+        "M1",
+        native_action="kanban_block",
+        lease_id=acq2["lease"]["lease_id"],
+        head_sha=head,
+        reason="Waiting on owner OAuth credentials",
+        external_prerequisite="github_app_installation_secret",
+        expected_revision=acq2["state"]["revision"],
+        idempotency_key="nat-block-ext",
+    )
+    assert res_ext["translated_action"] == "BLOCKED_EXTERNAL"
+    assert res_ext["state"]["milestones"]["M1"]["state"] == "BLOCKED_EXTERNAL"
+    assert res_ext["state"]["feature_state"] == "BLOCKED_EXTERNAL"
+
+    # Field-level metadata validation for targeted_verification
+    with pytest.raises(ctrl_mod.ControllerError) as exc_meta:
+        ctrl_mod.validate_native_review_metadata(
+            {"pr": 40, "head_sha": head, "contract": TEST_REPO, "verification": {"cited_defects": []}},
+            phase="targeted_verification",
+        )
+    assert exc_meta.value.field_path == "$.metadata.verification.cited_defects"
+
+
+def test_hpipe_controller_cli_end_to_end(tmp_path):
+    from hermes_pipeline.cli import main as hpipe_main
+    import yaml
+
+    db_path = tmp_path / "cli_controller.db"
+    repo_dir = tmp_path / "cli_repo"
+    head = _init_git_repo(repo_dir)
+    (repo_dir / "test_cli.py").write_text("def test_cli_ok():\n    assert True\n")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add cli test"], cwd=repo_dir, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+
+    contract = _sample_contract()
+    contract["coverage"][0]["layer"] = "unit"
+    contract["milestones"][0]["surfaces"] = ["domain"]
+    contract["milestones"][0]["visible_behavior"] = False
+    contract_file = tmp_path / "contract.yaml"
+    contract_file.write_text(yaml.safe_dump(contract))
+
+    root_dir = str(Path(__file__).resolve().parents[2])
+    assert (
+        hpipe_main(
+            [
+                "controller",
+                "--db",
+                str(db_path),
+                "--repo",
+                root_dir,
+                "create-feature",
+                "--feature",
+                "cli-feat",
+                "--repository",
+                TEST_REPO,
+                "--worktree",
+                str(repo_dir),
+                "--branch",
+                "main",
+                "--base-sha",
+                head,
+                "--idempotency-key",
+                "cli-1",
+            ]
+        )
+        == 0
+    )
+    assert (
+        hpipe_main(
+            [
+                "controller",
+                "--db",
+                str(db_path),
+                "--repo",
+                root_dir,
+                "approve-contract",
+                "--feature",
+                "cli-feat",
+                "--contract-file",
+                str(contract_file),
+                "--expected-revision",
+                "1",
+                "--idempotency-key",
+                "cli-2",
+            ]
+        )
+        == 0
+    )
+    assert (
+        hpipe_main(
+            [
+                "controller",
+                "--db",
+                str(db_path),
+                "--repo",
+                root_dir,
+                "acquire-lease",
+                "--feature",
+                "cli-feat",
+                "--milestone",
+                "M1",
+                "--worker",
+                "w-cli",
+                "--run-id",
+                "r-cli",
+                "--expected-revision",
+                "2",
+                "--idempotency-key",
+                "cli-3",
+            ]
+        )
+        == 0
+    )
+    assert (
+        hpipe_main(
+            [
+                "controller",
+                "--db",
+                str(db_path),
+                "--repo",
+                root_dir,
+                "verify-milestone",
+                "--feature",
+                "cli-feat",
+                "--milestone",
+                "M1",
+                "--layer",
+                "unit",
+                "--environment",
+                "python-unit",
+                "--case-id",
+                "public-page;renders",
+                "--expected-revision",
+                "3",
+                "--idempotency-key",
+                "cli-4",
+                "--",
+                sys.executable,
+                "-m",
+                "pytest",
+                "test_cli.py",
+                "-q",
+            ]
+        )
+        == 0
+    )
+    ctrl = _controller().Controller(db_path, root=Path(root_dir))
+    st = ctrl.get_feature("cli-feat")
+    assert st["milestones"]["M1"]["state"] == "VERIFIED"
+    assert ctrl.verify_journal_replay("cli-feat") is True
+
