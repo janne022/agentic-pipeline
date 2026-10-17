@@ -69,7 +69,7 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
                 requests[event["task_id"]] = (event, payload)
     # Only non-lifecycle observations may intervene; unknown transitions fail closed.
     observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized",
-                    "heartbeat", "spawned", "pr_acceptance"}
+                    "heartbeat", "spawned", "pr_acceptance", "model_override_set", "reasoning_effort_set"}
     for task_id, (request, payload) in requests.items():
         implementer, reviewer = payload.get("implementer"), payload.get("reviewer")
         if (not isinstance(implementer, str) or not implementer.strip()
@@ -85,6 +85,24 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             continue
         subsequent = [e for e in task_events[task_id]
                       if e["id"] > request["id"] and e["kind"] not in observations]
+        # A reclaimed review attempt with no verdict is not a review. Discard only
+        # its own claim and immediately following scheduler recovery events.
+        ignored = set()
+        for pos, event in enumerate(subsequent):
+            if event["kind"] != "reclaimed":
+                continue
+            rid = event["run_id"]
+            prior = run_index.get((task_id, rid))
+            claims = [e for e in subsequent[:pos] if e["run_id"] == rid]
+            if (prior is None or prior[0]["profile"] != reviewer or prior[0]["outcome"] != "reclaimed"
+                    or len(claims) != 1 or claims[0]["kind"] != "claimed"):
+                continue
+            ignored.update((claims[0]["id"], event["id"]))
+            for recovery in subsequent[pos + 1:]:
+                if recovery["kind"] not in {"gave_up", "unblocked"} or recovery["run_id"] is not None:
+                    break
+                ignored.add(recovery["id"])
+        subsequent = [e for e in subsequent if e["id"] not in ignored]
         edits = [e for e in subsequent if e["kind"] == "edited"]
         subsequent = [e for e in subsequent if e["kind"] != "edited"]
         planner_handoff = (
@@ -95,10 +113,19 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             final = _object(subsequent[1]["payload"], "planner handoff")
             if final.get("reviewer") != "planner" or final.get("implementer") != implementer:
                 continue
-            # The QA receipt remains valid during its explicit planner-only successor.
-            if any(e["kind"] not in {"claimed", "completed", "delivery_refused"}
-                   or run_index.get((task_id, e["run_id"]), ({"profile": None}, {}))[0]["profile"] != "planner"
-                   for e in subsequent[2:]):
+            # Planner retries do not change the completed QA verdict; only a
+            # planner-owned timeout paired with its claim may be ignored.
+            planner_claims = {e["run_id"] for e in subsequent[2:] if e["kind"] == "claimed"
+                              and run_index.get((task_id, e["run_id"]), ({"profile": None}, {}))[0]["profile"] == "planner"}
+            def planner_tail_ok(index, event):
+                if event["kind"] == "gave_up" and event["run_id"] is None:
+                    return index > 0 and subsequent[2:][index - 1]["kind"] == "timed_out"
+                run = run_index.get((task_id, event["run_id"]))
+                return (run is not None and run[0]["profile"] == "planner" and
+                        (event["kind"] in {"claimed", "completed", "delivery_refused"} or
+                         event["kind"] == "timed_out" and event["run_id"] in planner_claims
+                         and run[0]["outcome"] == "timed_out"))
+            if not all(planner_tail_ok(index, event) for index, event in enumerate(subsequent[2:])):
                 continue
             subsequent = subsequent[:2]
         expected = ["claimed", "review_requested"] if planner_handoff else ["claimed", "completed"]
