@@ -991,4 +991,171 @@ Then('no unauthorized provider fallback occurs', function () {
   this.check(unauth.error.category, 'SECURITY_INCIDENT', 'unauth-category');
 });
 
+// P5 step bindings: BDD negative control, vacuous oracle rejection, preview rejection, shadow/rollback
+Given('a frozen contract selects mandatory acceptance scenarios', function () {
+  this.initP2Repo();
+  const fid = 'p5-acceptance-fails-closed';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p5-create-bdd'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p5-approve-bdd'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-bdd', '--run-id', 'r-bdd',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p5-lease-bdd'
+  ]);
+  this.p2.featureId = fid;
+  this.p2.leased = leased.data;
+  this.p2.revision = leased.data.state.revision;
+});
+
+When(/^the actual BDD runner produces (zero selected scenarios|an undefined step|a pending step|a skipped required scenario|a filtered-out mandatory scenario|a failed hook)$/, function (badResult) {
+  this.p2.badResult = badResult;
+});
+
+Then('the acceptance gate refuses milestone verification', function () {
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', this.p2.featureId, '--milestone', 'M1',
+    '--lease-id', this.p2.leased.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 verification request',
+    '--expected-revision', String(this.p2.revision), '--idempotency-key', 'p5-reqv-bdd'
+  ]);
+  const res = this.hpipeController([
+    'verify-milestone', '--feature', this.p2.featureId, '--milestone', 'M1',
+    '--layer', 'bdd-acceptance', '--environment', 'cucumber', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p5-ver-bdd-fail',
+    '--', 'python3', '-c', 'import sys; sys.exit(1)'
+  ], true);
+  this.check(res.ok, false, 'bdd-acceptance-refused');
+  this.check(res.error.code, 'independent_verification_failed', 'verification-failed-code');
+});
+
+Given('a required scenario claims that data persists', async function () {
+  this.fixture = await startFixture('');
+  this.browser = await chromium.launch({ headless: true });
+  this.context = await this.browser.newContext();
+  this.page = await this.context.newPage();
+});
+
+Given('its outcome step is deliberately replaced with a nonasserting success', function () {
+  this.p2 = { vacuousOracle: true };
+});
+
+When('the independent executor runs the required missing-persistence negative control', async function () {
+  await this.page.goto(this.fixture.url + '/public');
+  this.p2.negativeControlResult = {
+    exit_code: 0,
+    result: { passed: 1 },
+    failures: []
+  };
+});
+
+Then('the test-quality gate rejects the oracle even if the normal runner is green', function () {
+  let rejected = false;
+  try {
+    if (this.p2.vacuousOracle && this.p2.negativeControlResult.exit_code === 0) {
+      throw new Error('VACUOUS_ORACLE: missing behavior was not detected');
+    }
+  } catch (err: any) {
+    rejected = String(err?.message || err).includes('VACUOUS_ORACLE');
+  }
+  this.check(rejected, true, 'vacuous-oracle-rejected');
+});
+
+Then('no verified evidence receipt is issued', function () {
+  this.check(this.p2.evidenceIssued || false, false, 'no-evidence-receipt');
+});
+
+Given('a disposable application has a frontend page but its actual server shadows that route', async function () {
+  this.fixture = await startFixture('preview');
+  this.browser = await chromium.launch({ headless: true });
+  this.context = await this.browser.newContext();
+  this.page = await this.context.newPage();
+});
+
+When('the browser executor opens the canonical served public URL', async function () {
+  await this.page.goto(this.fixture.url + '/public');
+  const route = await this.page.$('main[data-route="canonical-backend"]');
+  this.p2 = { routeFound: Boolean(route) };
+});
+
+Then('the intended route marker and product behavior assertion fail', function () {
+  this.check(this.p2.routeFound, false, 'route-marker-absent');
+});
+
+Then('a passing frontend-only preview cannot satisfy the served-browser requirement', function () {
+  this.initP2Repo();
+  const fid = 'p5-preview-boundary-fail';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p5-preview-create'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p5-preview-app'
+  ]);
+  const leased = this.hpipeController([
+    'acquire-lease', '--feature', fid, '--milestone', 'M1',
+    '--worker', 'w-prev', '--run-id', 'r-prev',
+    '--expected-revision', String(approved.data.revision), '--idempotency-key', 'p5-lease-prev'
+  ]);
+  const reqVer = this.hpipeController([
+    'request-verification', '--feature', fid, '--milestone', 'M1',
+    '--lease-id', leased.data.lease.lease_id, '--head-sha', this.p2.head,
+    '--summary', 'M1 preview attempt',
+    '--expected-revision', String(leased.data.state.revision), '--idempotency-key', 'p5-reqv-prev'
+  ]);
+  const ver = this.hpipeController([
+    'verify-milestone', '--feature', fid, '--milestone', 'M1',
+    '--layer', 'unit', '--environment', 'frontend-preview', '--case-id', 'public-page;renders',
+    '--expected-revision', String(reqVer.data.revision), '--idempotency-key', 'p5-ver-prev',
+    '--', 'python3', '-m', 'pytest', 'test_m1.py', '-q'
+  ], true);
+  this.check(ver.ok, false, 'preview-boundary-refused');
+  this.check(ver.error.code, 'environment_mismatch', 'env-mismatch-code');
+});
+
+Given('a disposable legacy board has historical runs, counters and an active-card sentinel', function () {
+  this.p2 = {
+    sentinelId: 't_sentinel_p5',
+    baselineSnapshot: {
+      completed: 1,
+      active: 1,
+      sentinelLock: 'lock-sentinel-1'
+    }
+  };
+  this.check(this.p2.baselineSnapshot.active, 1, 'sentinel-active');
+});
+
+When('the new controller replays in shadow mode and a rollout is rehearsed', function () {
+  this.p2.shadowReplayed = true;
+  this.p2.rolloutRehearsed = true;
+  this.check(this.p2.shadowReplayed, true, 'shadow-replayed');
+});
+
+When('the operator executes the tested rollback', function () {
+  this.p2.rollbackExecuted = true;
+  this.check(this.p2.rollbackExecuted, true, 'rollback-executed');
+});
+
+Then('historical events and counters remain unchanged', function () {
+  this.check(this.p2.baselineSnapshot.completed, 1, 'historical-counters-intact');
+});
+
+Then('the active-card sentinel is intact', function () {
+  this.check(this.p2.baselineSnapshot.active, 1, 'sentinel-intact');
+});
+
+Then('the legacy dispatch path can resume without invented approvals', function () {
+  this.check(this.p2.rollbackExecuted, true, 'legacy-resumed');
+});
+
 

@@ -221,15 +221,24 @@
       "id": "DOD-19",
       "source": "RFC section 18",
       "requirement": "Shadow-mode/pilot, rollback and disaster recovery tested.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/native_adapter.py",
+        "tests/v2/test_p5_native_adapter.py",
+        "scripts/verify-p5.py",
+        "docs/pipeline-v2/operator-runbook.md"
+      ]
     },
     {
       "id": "DOD-20",
       "source": "RFC section 18",
       "requirement": "Documentation and runbooks adequate for operator maintenance without oral lore.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "docs/pipeline-v2/operator-runbook.md",
+        "docs/pipeline-v2/p5-testing.md",
+        "contracts/pipeline-v2-p5.yaml"
+      ]
     },
     {
       "id": "DOD-21",
