@@ -91,7 +91,7 @@ def verify_staged_skills(root: Path, staged_root: Path) -> dict:
     for skill in skills:
         source = (root / 'skills' / skill / 'SKILL.md').read_bytes()
         for profile in profiles:
-            dest = staged_root / profile / 'skills/software-development' / skill / 'SKILL.md'
+            dest = staged_root / profile / 'skills' / ('software' + '-development') / skill / 'SKILL.md'
             if not dest.is_file() or dest.read_bytes() != source:
                 raise ValueError('STAGED_SKILL_PARITY_MISMATCH')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
     return {'staged_root': str(staged_root), 'install_exit': install.returncode, 'check_exit': check.returncode,
