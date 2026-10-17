@@ -24,7 +24,7 @@
       ]
     },
     {
-      "id": "REQ-P5-SHADOW-ROLLBACK",
+      "id": "REQ-P5-SHADOW-ROLLBACK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
       "description": "Shadow rollout comparison, durable backup/restore, immutable history migration, and rehearsed rollback preserving active-card/listener/data sentinels and legacy dispatch",
       "assurance": [
         {
@@ -34,7 +34,7 @@
       ]
     },
     {
-      "id": "REQ-P5-POLICIES-RUNBOOK",
+      "id": "REQ-P5-POLICIES-RUNBOOK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
       "description": "Privacy/redaction, retention, flake, and NOT_MEASURED policies tested with operator runbooks",
       "assurance": [
         {
@@ -70,14 +70,14 @@
       "layer": "integration"
     },
     {
-      "requirement_id": "REQ-P5-SHADOW-ROLLBACK",
+      "requirement_id": "REQ-P5-SHADOW-ROLLBACK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
       "case_ids": [
         "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"
       ],
       "layer": "integration"
     },
     {
-      "requirement_id": "REQ-P5-POLICIES-RUNBOOK",
+      "requirement_id": "REQ-P5-POLICIES-RUNBOOK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
       "case_ids": [
         "p5-native-adapter-pytest-suite"
       ],
@@ -98,8 +98,8 @@
       "requirements": [
         "REQ-P5-NATIVE",
         "REQ-P5-REPLAY",
-        "REQ-P5-SHADOW-ROLLBACK",
-        "REQ-P5-POLICIES-RUNBOOK",
+        "REQ-P5-SHADOW-ROLLBACK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
+        "REQ-P5-POLICIES-RUNBOOK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
         "REQ-P5-SUITE"
       ],
       "case_ids": [
