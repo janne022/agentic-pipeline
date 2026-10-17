@@ -45,36 +45,59 @@
       "id": "DOD-06",
       "source": "RFC section 18",
       "requirement": "Real executable Gherkin suite with strict `undefined/pending/skipped/zero-selected` handling.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/acceptance_reports.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "tests/v2/test_acceptance_reports.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "DOD-07",
       "source": "RFC section 18",
       "requirement": "Independent, reviewable step definitions with reliable RED baseline or negative controls.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "features/support/steps.ts",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "tests/v2/test_acceptance_executor.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "DOD-08",
       "source": "RFC section 18",
       "requirement": "Real served browser and DB integration evidence, including tenancy, failures and persistence; synthetic sessions clearly labeled.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "features/support/fixture.ts",
+        "features/support/steps.ts",
+        "features/pipeline-v2/harness.feature",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "DOD-09",
       "source": "RFC section 18",
       "requirement": "Complete requirement coverage ledger accounting for BDD and non-BDD gates.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "contracts/pipeline-v2-p1.yaml",
+        "src/hermes_pipeline/testing_contracts.py",
+        "tests/v2/test_testing_contracts.py"
+      ]
     },
     {
       "id": "DOD-10",
       "source": "RFC section 18",
       "requirement": "Tests cannot be made green by silently weakening planner-owned acceptance without an approved contract change.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/acceptance_executor.py",
+        "tests/v2/test_acceptance_executor.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "DOD-11",
@@ -178,43 +201,78 @@
       "id": "QE-01",
       "source": "testing-extension.md",
       "requirement": "Seven separated testing layers share enforceable foundations and dedicated skills with repository-specific tooling/fixtures, assertions, isolation, cleanup, negative paths, evidence, shortcuts and deterministic gates.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "skills/testing-foundations/SKILL.md",
+        "skills/testing-unit/SKILL.md",
+        "skills/testing-integration/SKILL.md",
+        "skills/testing-browser-e2e/SKILL.md",
+        "skills/testing-bdd-acceptance/SKILL.md",
+        "skills/testing-accessibility/SKILL.md",
+        "skills/testing-visual-regression/SKILL.md",
+        "skills/testing-security/SKILL.md",
+        ".hermes/skills-to-profiles.tsv",
+        "tests/v2/test_testing_contracts.py"
+      ]
     },
     {
       "id": "QE-02",
       "source": "testing-extension.md",
       "requirement": "Executable Gherkin binds acceptance to real appropriate layers; undefined, pending, skipped and nonasserting required scenarios are rejected.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "features/support/steps.ts",
+        "src/hermes_pipeline/acceptance_reports.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "QE-03",
       "source": "testing-extension.md",
       "requirement": "Planner emits milestone-specific surface/risk/architecture/behavior test strategy and loads appropriate skills; milestone workers implement and run tests.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/testing_contracts.py",
+        "tests/v2/test_testing_contracts.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "QE-04",
       "source": "testing-extension.md",
       "requirement": "Controller independently validates execution and evidence with no unit/integration/DB/browser/live-service substitution.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/testing_contracts.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "tests/v2/test_testing_contracts.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "QE-05",
       "source": "testing-extension.md",
       "requirement": "Fault injections of weak tests, missing assertions, skipped scenarios, wrong fixtures, false-green browser, broken authorization and incomplete acceptance fail at correct gates.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "features/support/fixture.ts",
+        "features/support/steps.ts",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "scripts/verify-p1.py"
+      ]
     },
     {
       "id": "QE-06",
       "source": "testing-extension.md",
       "requirement": "Pipeline automated integration and fault-injection tests demonstrate skill contracts are enforced, not optional prose.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "tests/v2/test_testing_contracts.py",
+        "tests/v2/test_acceptance_executor.py",
+        "scripts/verify-p1.py",
+        "docs/pipeline-v2/p1-testing.md"
+      ]
     }
   ]
 }
