@@ -85,6 +85,8 @@ def cucumber_results(report: list[dict], required: set[str]) -> dict:
             sid = case.get('id')
             if not isinstance(sid, str) or not sid.strip():
                 raise ReportError('MALFORMED', 'scenario ID is required')
+            if case.get('keyword') == 'Scenario Outline' and isinstance(case.get('line'), int) and not sid.endswith(f";{case['line']}"):
+                sid = f"{sid};{case['line']}"
             if not steps or not any(str(s.get('keyword', '')).strip() in {'Then', 'Alors', 'Så', 'Då', 'Dann', 'Entonces'} for s in steps):
                 raise ReportError('MISSING_ORACLE', 'scenario must contain an explicit outcome step')
             ids.append(sid)

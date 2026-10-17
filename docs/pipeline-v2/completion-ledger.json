@@ -10,36 +10,59 @@
       "id": "DOD-01",
       "source": "RFC section 18",
       "requirement": "Written, reviewed transition model with enforceable invariants and an append-only event/evidence audit trail.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-02",
       "source": "RFC section 18",
       "requirement": "One feature card/branch supports multiple durable verified milestones and bounded fresh worker sessions.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "contracts/pipeline-v2-p2.yaml",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-03",
       "source": "RFC section 18",
       "requirement": "Worker timeout/crash/clean exit without protocol termination safely resumes same milestone and preserves candidate work.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-04",
       "source": "RFC section 18",
       "requirement": "No simultaneous same-worktree writers; stale leases and duplicate events are harmless.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-05",
       "source": "RFC section 18",
       "requirement": "Source, QA, CI, tool failures and external blocks have distinct representations and accounting.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-06",
@@ -131,8 +154,13 @@
       "id": "DOD-15",
       "source": "RFC section 18",
       "requirement": "Protected files, test DB isolation, process cleanup and branch permissions enforced by code.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-16",
@@ -173,8 +201,13 @@
       "id": "DOD-21",
       "source": "RFC section 18",
       "requirement": "Participant-appearance partial/no-PR/theme-missing simulation is blocked before final QA and automatically continues correct milestones.",
-      "status": "OPEN",
-      "evidence": []
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py"
+      ]
     },
     {
       "id": "DOD-22",
