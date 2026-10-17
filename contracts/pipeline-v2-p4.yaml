@@ -1,0 +1,119 @@
+{
+  "id": "pipeline-v2-P4",
+  "version": 1,
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
+  "requirements": [
+    {
+      "id": "REQ-P4-ROUTING",
+      "description": "Planner classifies milestone risk and selects authorized Codex tier with explainable rationale and actual model; unauthorized provider fallback is strictly refused",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P4-ESCALATION",
+      "description": "Model escalation triggers only on repeated substantive defects, while CI waits and quota timing do not trigger escalation",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P4-TELEMETRY",
+      "description": "Measured calls, tokens, known cost or NOT_MEASURED, retries, and quality are recorded with deduplication and no fabricated dollars",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p4-controller-pytest-suite"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P4-STATUS",
+      "description": "Actual status CLI/JSON names source, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action, and cost",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p4-controller-pytest-suite"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P4-SUITE",
+      "description": "P4 risk-aware Codex routing, quotas, escalation, and telemetry unit and integration suite",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p4-controller-pytest-suite"
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-P4-ROUTING",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P4-ESCALATION",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P4-TELEMETRY",
+      "case_ids": [
+        "p4-controller-pytest-suite"
+      ],
+      "layer": "unit"
+    },
+    {
+      "requirement_id": "REQ-P4-STATUS",
+      "case_ids": [
+        "p4-controller-pytest-suite"
+      ],
+      "layer": "unit"
+    },
+    {
+      "requirement_id": "REQ-P4-SUITE",
+      "case_ids": [
+        "p4-controller-pytest-suite"
+      ],
+      "layer": "unit"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "P4",
+      "depends_on": [],
+      "requirements": [
+        "REQ-P4-ROUTING",
+        "REQ-P4-ESCALATION",
+        "REQ-P4-TELEMETRY",
+        "REQ-P4-STATUS",
+        "REQ-P4-SUITE"
+      ],
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;codex-only-routing-is-explicit-and-risk-aware",
+        "p4-controller-pytest-suite"
+      ],
+      "surfaces": [
+        "controller",
+        "auth",
+        "bdd"
+      ],
+      "risk": "high",
+      "architecture": "controller-sqlite",
+      "visible_behavior": false
+    }
+  ]
+}

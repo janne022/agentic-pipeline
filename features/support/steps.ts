@@ -921,4 +921,74 @@ Then('the controller records the actual landing SHA and verified outcome', funct
   this.check(st.data.landing_verified, true, 'landed-ok');
 });
 
+// P4 step bindings: Codex-only routing, risk rubric, quota/CI non-escalation, no unauthorized fallback
+Given("the authorized model allowlist contains only the user's configured Codex models", function () {
+  this.initP2Repo();
+  const fid = 'p4-models-feature';
+  this.hpipeController([
+    'create-feature', '--feature', fid,
+    '--repository', P2_REPO, '--worktree', this.p2.repoDir,
+    '--branch', 'main', '--base-sha', this.p2.head, '--idempotency-key', 'p4-models-create'
+  ]);
+  const approved = this.hpipeController([
+    'approve-contract', '--feature', fid,
+    '--contract-file', this.p2.contractFile, '--expected-revision', '1',
+    '--idempotency-key', 'p4-models-approve'
+  ]);
+  this.p2.featureId = fid;
+  this.p2.revision = approved.data.revision;
+});
+
+When('the planner classifies a security-sensitive cross-layer milestone', function () {
+  const risk = {
+    cross_system: 3,
+    security_isolation: 3,
+    ui_complexity: 2,
+    evidence_complexity: 3
+  };
+  const surfaces = ['controller', 'auth'];
+  const res = this.hpipeController([
+    'route-milestone', '--feature', this.p2.featureId, '--milestone', 'M1',
+    '--risk-json', JSON.stringify(risk),
+    '--surfaces-json', JSON.stringify(surfaces),
+    '--idempotency-key', 'p4-route-m1'
+  ]);
+  this.p2.routingResult = res.data;
+});
+
+Then('a strong authorized tier is selected with recorded rationale and actual model', function () {
+  const routing = this.p2.routingResult;
+  this.check(routing.requested_tier, 'strong', 'strong-tier');
+  this.check(routing.resolved_provider, 'openai-codex', 'codex-provider');
+  this.check(routing.resolved_model, 'gpt-6.1-sol', 'codex-sol-model');
+  this.check(routing.rationale.includes('high-risk override') || routing.rationale.includes('Strong tier'), true, 'rationale-recorded');
+  this.check(routing.routing_policy_version, 1, 'version-1');
+});
+
+Then('CI waits and quota timing do not trigger substantive-failure escalation', function () {
+  const ciEsc = this.hpipeController([
+    'evaluate-escalation', '--feature', this.p2.featureId, '--milestone', 'M1',
+    '--trigger-event', 'CI_WAIT'
+  ]);
+  this.check(ciEsc.data.escalated, false, 'ci-no-escalate');
+  this.check(ciEsc.data.category, 'ADMINISTRATIVE_WAIT', 'ci-admin-wait');
+
+  const quotaEsc = this.hpipeController([
+    'evaluate-escalation', '--feature', this.p2.featureId, '--milestone', 'M1',
+    '--trigger-event', 'QUOTA_TIMING'
+  ]);
+  this.check(quotaEsc.data.escalated, false, 'quota-no-escalate');
+});
+
+Then('no unauthorized provider fallback occurs', function () {
+  const unauth = this.hpipeController([
+    'route-milestone', '--feature', this.p2.featureId, '--milestone', 'M2',
+    '--provider', 'anthropic', '--model', 'claude-3-5-sonnet',
+    '--idempotency-key', 'p4-unauth-attempt'
+  ], true);
+  this.check(unauth.ok, false, 'unauth-refused');
+  this.check(unauth.error.code, 'unauthorized_provider', 'unauth-code');
+  this.check(unauth.error.category, 'SECURITY_INCIDENT', 'unauth-category');
+});
+
 

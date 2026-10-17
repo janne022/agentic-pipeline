@@ -509,7 +509,128 @@ CREATE TABLE IF NOT EXISTS outbox (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS model_selections (
+    selection_id TEXT PRIMARY KEY,
+    feature_id TEXT NOT NULL,
+    milestone_id TEXT NOT NULL,
+    routing_policy_version INTEGER NOT NULL DEFAULT 1,
+    risk_json TEXT NOT NULL DEFAULT '{}',
+    requested_tier TEXT NOT NULL,
+    requested_model TEXT NOT NULL,
+    requested_provider TEXT NOT NULL,
+    resolved_model TEXT NOT NULL,
+    resolved_provider TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    user_override INTEGER NOT NULL DEFAULT 0,
+    retry_policy_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_events (
+    event_id TEXT PRIMARY KEY,
+    feature_id TEXT NOT NULL,
+    milestone_id TEXT,
+    model TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 1,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    wall_time_seconds REAL NOT NULL DEFAULT 0.0,
+    cost TEXT NOT NULL DEFAULT 'NOT_MEASURED',
+    retries_administrative INTEGER NOT NULL DEFAULT 0,
+    retries_substantive INTEGER NOT NULL DEFAULT 0,
+    human_interventions INTEGER NOT NULL DEFAULT 0,
+    first_pass_verified INTEGER,
+    first_pass_qa INTEGER,
+    escaped_defects INTEGER NOT NULL DEFAULT 0,
+    landed_outcome INTEGER NOT NULL DEFAULT 0,
+    dedup_key TEXT UNIQUE NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
+
+DEFAULT_CODEX_ALLOWLIST: dict[str, Any] = {
+    "provider": "openai-codex",
+    "allowed_providers": ["openai-codex", "codex"],
+    "allowed_models": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6", "gpt-6-mini"],
+    "tier_defaults": {
+        "economy": "gpt-6-luna",
+        "standard": "gpt-6-luna",
+        "strong": "gpt-6.1-sol",
+    },
+}
+
+
+def evaluate_risk_rubric(
+    scores: dict[str, Any],
+    surfaces: list[str] | None = None,
+) -> dict[str, Any]:
+    surfaces = surfaces or []
+    norm_scores = {str(k): int(v) for k, v in scores.items()}
+    red_flags: list[str] = []
+
+    sec_keys = {"security_isolation", "auth", "security", "tenancy", "rls", "state_data"}
+    if any(norm_scores.get(k, 0) >= 3 for k in sec_keys) or any(s in ("auth", "security", "rls", "tenancy") for s in surfaces):
+        red_flags.append("high_risk_security_isolation")
+
+    if norm_scores.get("state_data", 0) >= 3 or norm_scores.get("reversibility", 0) >= 3 or "migration" in surfaces:
+        red_flags.append("high_risk_state_data_integrity")
+
+    if norm_scores.get("ui_complexity", 0) >= 3 or ("ui" in surfaces and norm_scores.get("evidence_complexity", 0) >= 3):
+        red_flags.append("high_risk_complex_ux")
+
+    if norm_scores.get("cross_system", 0) >= 3 or norm_scores.get("scope", 0) >= 3:
+        red_flags.append("high_risk_cross_system_scope")
+
+    composite_score = sum(norm_scores.values())
+    max_val = max(norm_scores.values()) if norm_scores else 0
+
+    if red_flags:
+        requested_tier = "strong"
+        rationale = f"Strong tier selected due to high-risk override: {', '.join(red_flags)}"
+    elif composite_score <= 3 and max_val <= 1:
+        requested_tier = "economy"
+        rationale = f"Economy tier selected (composite score {composite_score})"
+    elif composite_score <= 7 and max_val <= 2:
+        requested_tier = "standard"
+        rationale = f"Standard tier selected (composite score {composite_score})"
+    else:
+        requested_tier = "strong"
+        rationale = f"Strong tier selected (composite score {composite_score})"
+
+    return {
+        "routing_policy_version": 1,
+        "scores": norm_scores,
+        "composite_score": composite_score,
+        "red_flags": red_flags,
+        "requested_tier": requested_tier,
+        "rationale": rationale,
+    }
+
+
+def read_observed_model_configuration(config_path: Path | None = None) -> dict[str, Any]:
+    target = config_path or (Path.home() / ".hermes/config.yaml")
+    cfg: dict[str, Any] = {
+        "read_only": True,
+        "config_path": str(target),
+        "provider": DEFAULT_CODEX_ALLOWLIST["provider"],
+        "allowed_providers": list(DEFAULT_CODEX_ALLOWLIST["allowed_providers"]),
+        "allowed_models": list(DEFAULT_CODEX_ALLOWLIST["allowed_models"]),
+    }
+    if target.is_file():
+        try:
+            import yaml
+            parsed = yaml.safe_load(target.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                delegation = parsed.get("delegation", {})
+                if isinstance(delegation, dict):
+                    cfg["delegation_model"] = delegation.get("model")
+                    cfg["delegation_provider"] = delegation.get("provider")
+        except Exception:
+            pass
+    return cfg
 
 
 def _now_iso() -> str:
@@ -667,6 +788,64 @@ class Controller:
                 (feature_id,),
             ).fetchall()
         ]
+
+        missing_requirements: list[str] = []
+        if row["contract_json"] and row["contract_json"] != "{}":
+            try:
+                c_data = json.loads(row["contract_json"])
+                req_list = c_data.get("requirements", [])
+                verified_reqs = set()
+                for m in milestones.values():
+                    if m["state"] == "VERIFIED":
+                        verified_reqs.update(m.get("requirements", []))
+                for r in req_list:
+                    rid = r.get("id")
+                    if rid and rid not in verified_reqs:
+                        missing_requirements.append(rid)
+            except Exception:
+                pass
+
+        feat_state = row["feature_state"]
+        ci_state = row["ci_state"]
+        qa_state = row["qa_state"]
+        all_milestones_verified = bool(milestones) and all(m["state"] == "VERIFIED" for m in milestones.values())
+
+        if feat_state in ("INIT", "DEFINED", "DRAFT"):
+            next_action = "APPROVE_CONTRACT"
+        elif not all_milestones_verified:
+            if active_leases:
+                next_action = "EXECUTE_MILESTONE"
+            else:
+                next_action = "SCHEDULE_OR_LEASE_MILESTONE"
+        elif row["pr_number"] is None:
+            next_action = "PUBLISH_PR"
+        elif ci_state in ("PENDING", "RUNNING", "QUEUED"):
+            next_action = "WAIT_FOR_CI"
+        elif ci_state == "FAILED":
+            next_action = "FIX_CI_FAILURE"
+        elif ci_state == "SUCCESS" and qa_state in ("PENDING", "NONE", "UNREVIEWED"):
+            next_action = "REQUEST_FINAL_QA"
+        elif qa_state == "DEFECTS_FOUND":
+            next_action = "BOUNDED_REPAIR"
+        elif qa_state == "APPROVED" and not bool(row["landing_verified"]):
+            if feat_state == "MERGING":
+                next_action = "VERIFY_LANDING"
+            else:
+                next_action = "EVALUATE_AND_SUBMIT_RELEASE"
+        elif bool(row["landing_verified"]):
+            next_action = "FEATURE_COMPLETE"
+        else:
+            next_action = "CHECK_DECISION"
+
+        t_rows = conn.execute(
+            "SELECT cost FROM telemetry_events WHERE feature_id = ?",
+            (feature_id,),
+        ).fetchall()
+        if t_rows and all(r["cost"] != "NOT_MEASURED" for r in t_rows):
+            cost_val = f"{sum(float(r['cost']) for r in t_rows):.4f}"
+        else:
+            cost_val = "NOT_MEASURED"
+
         return {
             "feature_id": row["feature_id"],
             "repository": row["repository"],
@@ -685,6 +864,24 @@ class Controller:
             "revision": row["revision"],
             "landing_sha": row["landing_sha"] if "landing_sha" in row.keys() else None,
             "landing_verified": bool(row["landing_verified"]) if "landing_verified" in row.keys() else False,
+            "source": {
+                "repository": row["repository"],
+                "worktree_path": row["worktree_path"],
+                "canonical_worktree": row["canonical_worktree"],
+                "branch": row["branch"],
+                "base_sha": row["base_sha"],
+                "head_sha": row["head_sha"],
+                "landing_sha": row["landing_sha"] if "landing_sha" in row.keys() else None,
+                "landing_verified": bool(row["landing_verified"]) if "landing_verified" in row.keys() else False,
+            },
+            "contract": {
+                "version": row["contract_version"],
+                "contract_sha256": row["contract_sha256"],
+                "harness_sha256": row["harness_sha256"],
+            },
+            "missing_requirements": missing_requirements,
+            "next_safe_action": next_action,
+            "cost": cost_val,
             "counters": {
                 "substantive_qa_reviews": row["substantive_qa_reviews"],
                 "source_repair_rounds": row["source_repair_rounds"],
@@ -3181,6 +3378,498 @@ class Controller:
             native_action,
         )
 
+    def resolve_milestone_routing(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        risk_scores: dict[str, Any] | None = None,
+        requested_tier: str | None = None,
+        requested_model: str | None = None,
+        requested_provider: str | None = None,
+        allowlist: dict[str, Any] | None = None,
+        user_override: dict[str, Any] | None = None,
+        surfaces: list[str] | None = None,
+        rationale: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            feat = self._require_feature_row(conn, feature_id)
+            eff_allowlist = allowlist or DEFAULT_CODEX_ALLOWLIST
+            allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
+            allowed_models = eff_allowlist.get("allowed_models", ["gpt-6-luna", "gpt-6.1-sol"])
+            tier_defaults = eff_allowlist.get(
+                "tier_defaults",
+                {"economy": "gpt-6-luna", "standard": "gpt-6-luna", "strong": "gpt-6.1-sol"},
+            )
+
+            is_override = False
+            if user_override and isinstance(user_override, dict):
+                is_override = True
+                tier = str(user_override.get("tier") or "standard")
+                model = str(user_override.get("model") or tier_defaults.get(tier, "gpt-6-luna"))
+                provider = str(user_override.get("provider") or eff_allowlist.get("provider", "openai-codex"))
+                reason = str(user_override.get("reason") or "User explicit override")
+            else:
+                provider = requested_provider or eff_allowlist.get("provider", "openai-codex")
+                if risk_scores or surfaces:
+                    rubric = evaluate_risk_rubric(risk_scores or {}, surfaces=surfaces)
+                    tier = rubric["requested_tier"]
+                    reason = rationale or rubric["rationale"]
+                elif requested_tier:
+                    tier = requested_tier
+                    reason = rationale or f"Requested tier {requested_tier}"
+                else:
+                    tier = "standard"
+                    reason = rationale or "Default standard tier"
+                model = requested_model or tier_defaults.get(tier, "gpt-6-luna")
+
+            if provider not in allowed_providers:
+                raise ControllerError(
+                    "unauthorized_provider",
+                    "$.provider",
+                    f"one of {allowed_providers}",
+                    provider,
+                    category="SECURITY_INCIDENT",
+                    retryable=False,
+                    required_action="use locally authorized Codex model provider",
+                )
+            if model not in allowed_models:
+                raise ControllerError(
+                    "unauthorized_model",
+                    "$.model",
+                    f"one of {allowed_models}",
+                    model,
+                    category="SECURITY_INCIDENT",
+                    retryable=False,
+                    required_action="use locally authorized Codex model",
+                )
+
+            selection_id = f"sel-{uuid.uuid4().hex[:12]}"
+            now = _now_iso()
+            retry_policy = {
+                "same_defect_limit": 2,
+                "escalate_on_substantive_repeat": True,
+            }
+
+            conn.execute(
+                """
+                INSERT INTO model_selections (
+                    selection_id, feature_id, milestone_id, routing_policy_version,
+                    risk_json, requested_tier, requested_model, requested_provider,
+                    resolved_model, resolved_provider, rationale, user_override,
+                    retry_policy_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    selection_id,
+                    feature_id,
+                    milestone_id,
+                    1,
+                    json.dumps(risk_scores or {}),
+                    tier,
+                    requested_model or model,
+                    requested_provider or provider,
+                    model,
+                    provider,
+                    reason,
+                    1 if is_override else 0,
+                    json.dumps(retry_policy),
+                    now,
+                ),
+            )
+
+            rec = {
+                "selection_id": selection_id,
+                "feature_id": feature_id,
+                "milestone_id": milestone_id,
+                "routing_policy_version": 1,
+                "risk": risk_scores or {},
+                "requested_tier": tier,
+                "requested_model": requested_model or model,
+                "requested_provider": requested_provider or provider,
+                "resolved_model": model,
+                "resolved_provider": provider,
+                "rationale": reason,
+                "user_override": is_override,
+                "retry_policy": retry_policy,
+                "created_at": now,
+            }
+
+            self._append_journal(
+                conn,
+                feature_id=feature_id,
+                milestone_id=milestone_id,
+                event_type="MODEL_ROUTED",
+                actor_role="planner",
+                run_id=None,
+                lease_id=None,
+                expected_revision=feat["revision"],
+                new_revision=feat["revision"] + 1,
+                source_head_sha=feat["head_sha"],
+                contract_hash=feat["contract_sha256"],
+                evidence_ids=[],
+                idempotency_key=idempotency_key or f"model-route-{selection_id}",
+                payload_for_idempotency={"selection": rec},
+                details={"selection_id": selection_id},
+                result_snapshot={"resolved_model": model, "resolved_provider": provider},
+            )
+            conn.execute(
+                "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
+                (now, feature_id),
+            )
+            return rec
+
+    def record_telemetry(
+        self,
+        feature_id: str,
+        *,
+        dedup_key: str,
+        milestone_id: str | None = None,
+        model: str = "gpt-6-luna",
+        provider: str = "openai-codex",
+        calls: int = 1,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int | None = None,
+        wall_time_seconds: float = 0.0,
+        known_cost_dollars: float | None = None,
+        retries_administrative: int = 0,
+        retries_substantive: int = 0,
+        human_interventions: int = 0,
+        first_pass_verified: bool | None = None,
+        first_pass_qa: bool | None = None,
+        escaped_defects: int = 0,
+        landed_outcome: bool = False,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM telemetry_events WHERE dedup_key = ?",
+                (dedup_key,),
+            ).fetchone()
+            if existing is not None:
+                row_dict = dict(existing)
+                row_dict["deduplicated"] = True
+                return row_dict
+
+            tot_tokens = total_tokens if total_tokens is not None else (prompt_tokens + completion_tokens)
+            cost_str = f"{known_cost_dollars:.4f}" if known_cost_dollars is not None else "NOT_MEASURED"
+            event_id = f"telem-{uuid.uuid4().hex[:12]}"
+            now = _now_iso()
+
+            fp_ver = 1 if first_pass_verified is True else (0 if first_pass_verified is False else None)
+            fp_qa = 1 if first_pass_qa is True else (0 if first_pass_qa is False else None)
+
+            conn.execute(
+                """
+                INSERT INTO telemetry_events (
+                    event_id, feature_id, milestone_id, model, provider,
+                    calls, prompt_tokens, completion_tokens, total_tokens,
+                    wall_time_seconds, cost, retries_administrative,
+                    retries_substantive, human_interventions, first_pass_verified,
+                    first_pass_qa, escaped_defects, landed_outcome, dedup_key, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    feature_id,
+                    milestone_id,
+                    model,
+                    provider,
+                    calls,
+                    prompt_tokens,
+                    completion_tokens,
+                    tot_tokens,
+                    wall_time_seconds,
+                    cost_str,
+                    retries_administrative,
+                    retries_substantive,
+                    human_interventions,
+                    fp_ver,
+                    fp_qa,
+                    escaped_defects,
+                    1 if landed_outcome else 0,
+                    dedup_key,
+                    now,
+                ),
+            )
+
+            rec = {
+                "event_id": event_id,
+                "feature_id": feature_id,
+                "milestone_id": milestone_id,
+                "model": model,
+                "provider": provider,
+                "calls": calls,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": tot_tokens,
+                "wall_time_seconds": wall_time_seconds,
+                "cost": cost_str,
+                "retries_administrative": retries_administrative,
+                "retries_substantive": retries_substantive,
+                "human_interventions": human_interventions,
+                "first_pass_verified": first_pass_verified,
+                "first_pass_qa": first_pass_qa,
+                "escaped_defects": escaped_defects,
+                "landed_outcome": landed_outcome,
+                "dedup_key": dedup_key,
+                "deduplicated": False,
+                "created_at": now,
+            }
+            return rec
+
+    def get_telemetry(self, feature_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM telemetry_events WHERE feature_id = ?",
+                (feature_id,),
+            ).fetchall()
+            if not rows:
+                return {
+                    "feature_id": feature_id,
+                    "events_count": 0,
+                    "totals": {
+                        "calls": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "wall_time_seconds": 0.0,
+                        "cost": "NOT_MEASURED",
+                        "retries": {"administrative": 0, "substantive": 0, "total": 0},
+                        "human_interventions": 0,
+                        "escaped_defects": 0,
+                    },
+                    "quality": {
+                        "first_pass_milestone_rate": 1.0,
+                        "first_pass_qa_approved": False,
+                        "verified_landed_outcome": False,
+                    },
+                    "by_model": {},
+                }
+
+            tot_calls = sum(r["calls"] for r in rows)
+            tot_pt = sum(r["prompt_tokens"] for r in rows)
+            tot_ct = sum(r["completion_tokens"] for r in rows)
+            tot_tokens = sum(r["total_tokens"] for r in rows)
+            tot_wall = sum(r["wall_time_seconds"] for r in rows)
+            ret_admin = sum(r["retries_administrative"] for r in rows)
+            ret_sub = sum(r["retries_substantive"] for r in rows)
+            tot_hi = sum(r["human_interventions"] for r in rows)
+            tot_esc = sum(r["escaped_defects"] for r in rows)
+            landed = any(bool(r["landed_outcome"]) for r in rows)
+
+            costs = [r["cost"] for r in rows]
+            if all(c != "NOT_MEASURED" for c in costs) and costs:
+                cost_summary = f"{sum(float(c) for c in costs):.4f}"
+            else:
+                cost_summary = "NOT_MEASURED"
+
+            ver_rows = [r["first_pass_verified"] for r in rows if r["first_pass_verified"] is not None]
+            fp_rate = (sum(1 for v in ver_rows if v == 1) / len(ver_rows)) if ver_rows else 1.0
+            fp_qa = any(r["first_pass_qa"] == 1 for r in rows)
+
+            by_model: dict[str, Any] = {}
+            for r in rows:
+                key = f"{r['provider']}/{r['model']}"
+                if key not in by_model:
+                    by_model[key] = {
+                        "provider": r["provider"],
+                        "model": r["model"],
+                        "calls": 0,
+                        "total_tokens": 0,
+                        "wall_time_seconds": 0.0,
+                        "cost": "NOT_MEASURED",
+                    }
+                by_model[key]["calls"] += r["calls"]
+                by_model[key]["total_tokens"] += r["total_tokens"]
+                by_model[key]["wall_time_seconds"] += r["wall_time_seconds"]
+
+            return {
+                "feature_id": feature_id,
+                "events_count": len(rows),
+                "totals": {
+                    "calls": tot_calls,
+                    "prompt_tokens": tot_pt,
+                    "completion_tokens": tot_ct,
+                    "total_tokens": tot_tokens,
+                    "wall_time_seconds": tot_wall,
+                    "cost": cost_summary,
+                    "retries": {
+                        "administrative": ret_admin,
+                        "substantive": ret_sub,
+                        "total": ret_admin + ret_sub,
+                    },
+                    "human_interventions": tot_hi,
+                    "escaped_defects": tot_esc,
+                },
+                "quality": {
+                    "first_pass_milestone_rate": fp_rate,
+                    "first_pass_qa_approved": fp_qa,
+                    "verified_landed_outcome": landed,
+                },
+                "by_model": by_model,
+            }
+
+    def check_quota_ceilings(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        ceilings: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        limits = ceilings or {
+            "max_tokens": 500_000,
+            "max_calls": 30,
+            "max_wall_time_seconds": 1800.0,
+        }
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM telemetry_events WHERE feature_id = ? AND (milestone_id = ? OR milestone_id IS NULL)",
+                (feature_id, milestone_id),
+            ).fetchall()
+            tot_tokens = sum(r["total_tokens"] for r in rows)
+            tot_calls = sum(r["calls"] for r in rows)
+            tot_wall = sum(r["wall_time_seconds"] for r in rows)
+
+            exceeded_metric = None
+            observed_val: float | int = 0
+            limit_val: float | int = 0
+            if "max_tokens" in limits and tot_tokens >= limits["max_tokens"]:
+                exceeded_metric = "tokens"
+                observed_val = tot_tokens
+                limit_val = limits["max_tokens"]
+            elif "max_calls" in limits and tot_calls >= limits["max_calls"]:
+                exceeded_metric = "calls"
+                observed_val = tot_calls
+                limit_val = limits["max_calls"]
+            elif "max_wall_time_seconds" in limits and tot_wall >= limits["max_wall_time_seconds"]:
+                exceeded_metric = "wall_time_seconds"
+                observed_val = tot_wall
+                limit_val = limits["max_wall_time_seconds"]
+
+            if exceeded_metric:
+                return {
+                    "exceeded": True,
+                    "metric": exceeded_metric,
+                    "observed": observed_val,
+                    "ceiling": limit_val,
+                    "action": "CHECKPOINT_DECISION",
+                    "completion_allowed": False,
+                    "reason": f"Quota ceiling exceeded on {exceeded_metric}: {observed_val} >= {limit_val}; yields checkpoint/decision, never completion",
+                }
+            return {
+                "exceeded": False,
+                "action": "CONTINUE",
+                "completion_allowed": True,
+                "observed": {
+                    "tokens": tot_tokens,
+                    "calls": tot_calls,
+                    "wall_time_seconds": tot_wall,
+                },
+                "limits": limits,
+            }
+
+    def evaluate_escalation(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        trigger_event: str,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        non_substantive = {
+            "CI_WAIT",
+            "CI_PENDING",
+            "QUOTA_TIMING",
+            "RATE_LIMIT",
+            "SCHEMA_ERROR",
+            "METADATA_ERROR",
+            "INFRA_OUTAGE",
+            "PORT_CONFLICT",
+        }
+        if trigger_event in non_substantive:
+            return {
+                "escalated": False,
+                "trigger_event": trigger_event,
+                "category": "ADMINISTRATIVE_WAIT",
+                "reason": f"Non-substantive trigger {trigger_event} does not trigger failure escalation",
+            }
+
+        substantive = {
+            "SUBSTANTIVE_QA_DEFECT_REPEAT",
+            "SUBSTANTIVE_VERIFICATION_FAILURE_REPEAT",
+            "CONTEXT_INABILITY",
+            "CROSS_LAYER_ARCHITECTURE_FAILURE",
+        }
+        if trigger_event in substantive:
+            with self._connect() as conn:
+                last_sel = conn.execute(
+                    "SELECT * FROM model_selections WHERE feature_id = ? AND milestone_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (feature_id, milestone_id),
+                ).fetchone()
+                current_tier = last_sel["requested_tier"] if last_sel else "standard"
+                tier_order = ["economy", "standard", "strong"]
+                idx = tier_order.index(current_tier) if current_tier in tier_order else 1
+                new_tier = tier_order[min(idx + 1, len(tier_order) - 1)]
+                new_model = DEFAULT_CODEX_ALLOWLIST["tier_defaults"].get(new_tier, "gpt-6.1-sol")
+                new_provider = DEFAULT_CODEX_ALLOWLIST["provider"]
+
+                return {
+                    "escalated": True,
+                    "trigger_event": trigger_event,
+                    "old_tier": current_tier,
+                    "new_tier": new_tier,
+                    "resolved_model": new_model,
+                    "resolved_provider": new_provider,
+                    "reason": f"Escalated to {new_tier} on substantive defect repeat ({trigger_event})",
+                }
+
+        return {
+            "escalated": False,
+            "trigger_event": trigger_event,
+            "reason": f"Unrecognized trigger {trigger_event}",
+        }
+
+    def evaluate_demotion(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        requested_tier: str,
+        owner_approved: bool = False,
+        historical_runs_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not owner_approved:
+            raise ControllerError(
+                "demotion_refused",
+                "$.owner_approved",
+                "true",
+                "false",
+                category="POLICY_REFUSAL",
+                retryable=False,
+                required_action="demotion requires explicit owner approval",
+            )
+        data = historical_runs_data or {}
+        first_pass_rate = data.get("first_pass_rate", 0.0)
+        runs_count = data.get("runs_count", 0)
+        if first_pass_rate < 0.90 or runs_count < 3:
+            raise ControllerError(
+                "demotion_refused",
+                "$.first_pass_rate",
+                ">=0.90 across >=3 runs",
+                f"rate={first_pass_rate}, runs={runs_count}",
+                category="POLICY_REFUSAL",
+                retryable=False,
+                required_action="demotion requires measured data supporting reliable simple task",
+            )
+        return {
+            "demotion_approved": True,
+            "new_tier": requested_tier,
+            "resolved_model": DEFAULT_CODEX_ALLOWLIST["tier_defaults"].get(requested_tier, "gpt-6-luna"),
+            "resolved_provider": DEFAULT_CODEX_ALLOWLIST["provider"],
+        }
+
 
 def controller_cli_main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `hpipe controller <subcommand>`."""
@@ -3353,6 +4042,52 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_land.add_argument("--expected-deleted", action="append", dest="expected_files_deleted", default=None)
     p_land.add_argument("--expected-revision", type=int, default=None)
     p_land.add_argument("--idempotency-key", required=True)
+
+    p_route = sub.add_parser("route-milestone", help="resolve authorized model routing for milestone")
+    p_route.add_argument("--feature", required=True)
+    p_route.add_argument("--milestone", required=True)
+    p_route.add_argument("--risk-json", default=None)
+    p_route.add_argument("--tier", default=None)
+    p_route.add_argument("--model", default=None)
+    p_route.add_argument("--provider", default=None)
+    p_route.add_argument("--surfaces-json", default=None)
+    p_route.add_argument("--override-json", default=None)
+    p_route.add_argument("--rationale", default=None)
+    p_route.add_argument("--idempotency-key", default=None)
+
+    p_trec = sub.add_parser("record-telemetry", help="record telemetry event")
+    p_trec.add_argument("--feature", required=True)
+    p_trec.add_argument("--milestone", default=None)
+    p_trec.add_argument("--model", default="gpt-6-luna")
+    p_trec.add_argument("--provider", default="openai-codex")
+    p_trec.add_argument("--calls", type=int, default=1)
+    p_trec.add_argument("--prompt-tokens", type=int, default=0)
+    p_trec.add_argument("--completion-tokens", type=int, default=0)
+    p_trec.add_argument("--total-tokens", type=int, default=None)
+    p_trec.add_argument("--wall-time", type=float, default=0.0)
+    p_trec.add_argument("--cost", type=float, default=None)
+    p_trec.add_argument("--retries-admin", type=int, default=0)
+    p_trec.add_argument("--retries-sub", type=int, default=0)
+    p_trec.add_argument("--human-interventions", type=int, default=0)
+    p_trec.add_argument("--first-pass-verified", action="store_true", default=None)
+    p_trec.add_argument("--first-pass-qa", action="store_true", default=None)
+    p_trec.add_argument("--escaped-defects", type=int, default=0)
+    p_trec.add_argument("--landed-outcome", action="store_true", default=False)
+    p_trec.add_argument("--dedup-key", required=True)
+
+    p_telem = sub.add_parser("telemetry", help="get aggregated telemetry")
+    p_telem.add_argument("--feature", required=True)
+
+    p_eesc = sub.add_parser("evaluate-escalation", help="evaluate model escalation on trigger event")
+    p_eesc.add_argument("--feature", required=True)
+    p_eesc.add_argument("--milestone", required=True)
+    p_eesc.add_argument("--trigger-event", required=True)
+    p_eesc.add_argument("--details-json", default=None)
+
+    p_ceil = sub.add_parser("check-ceilings", help="check quota/time/token ceilings for milestone")
+    p_ceil.add_argument("--feature", required=True)
+    p_ceil.add_argument("--milestone", required=True)
+    p_ceil.add_argument("--ceilings-json", default=None)
 
     args = parser.parse_args(argv)
     ctrl = Controller(args.db, root=args.repo)
@@ -3557,6 +4292,60 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 expected_files_deleted=args.expected_files_deleted,
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "route-milestone":
+            risk = json.loads(args.risk_json) if args.risk_json else None
+            surfaces = json.loads(args.surfaces_json) if args.surfaces_json else None
+            user_override = json.loads(args.override_json) if args.override_json else None
+            out = ctrl.resolve_milestone_routing(
+                args.feature,
+                args.milestone,
+                risk_scores=risk,
+                requested_tier=args.tier,
+                requested_model=args.model,
+                requested_provider=args.provider,
+                surfaces=surfaces,
+                user_override=user_override,
+                rationale=args.rationale,
+                idempotency_key=args.idempotency_key,
+            )
+        elif args.subcommand == "record-telemetry":
+            out = ctrl.record_telemetry(
+                args.feature,
+                milestone_id=args.milestone,
+                model=args.model,
+                provider=args.provider,
+                calls=args.calls,
+                prompt_tokens=args.prompt_tokens,
+                completion_tokens=args.completion_tokens,
+                total_tokens=args.total_tokens,
+                wall_time_seconds=args.wall_time,
+                known_cost_dollars=args.cost,
+                retries_administrative=args.retries_admin,
+                retries_substantive=args.retries_sub,
+                human_interventions=args.human_interventions,
+                first_pass_verified=args.first_pass_verified,
+                first_pass_qa=args.first_pass_qa,
+                escaped_defects=args.escaped_defects,
+                landed_outcome=args.landed_outcome,
+                dedup_key=args.dedup_key,
+            )
+        elif args.subcommand == "telemetry":
+            out = ctrl.get_telemetry(args.feature)
+        elif args.subcommand == "evaluate-escalation":
+            details = json.loads(args.details_json) if args.details_json else None
+            out = ctrl.evaluate_escalation(
+                args.feature,
+                args.milestone,
+                trigger_event=args.trigger_event,
+                details=details,
+            )
+        elif args.subcommand == "check-ceilings":
+            ceilings = json.loads(args.ceilings_json) if args.ceilings_json else None
+            out = ctrl.check_quota_ceilings(
+                args.feature,
+                args.milestone,
+                ceilings=ceilings,
             )
         else:
             return 2
