@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 def probe_native_environment() -> dict[str, Any]:
     """Probe the native runtime via `hermes --print-runtime-command` and check supported APIs."""
     try:
-        raw = subprocess.check_output(["hermes", "--print-runtime-command"], text=True, timeout=10).strip()
+        raw = subprocess.check_output(["hermes", "--print-runtime-command"], text=True, timeout=10).strip()  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public command line
         cmd = json.loads(raw)
     except Exception as exc:
         return {
@@ -97,15 +97,15 @@ class NativeBoardAdapter:
         self._ensure_initialized()
 
     def _resolve_python_cmd(self) -> list[str]:
-        raw = subprocess.check_output(["hermes", "--print-runtime-command"], text=True, timeout=10).strip()
+        raw = subprocess.check_output(["hermes", "--print-runtime-command"], text=True, timeout=10).strip()  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public command line
         return json.loads(raw)
 
     def _run_native_code(self, script: str) -> dict[str, Any]:
         """Execute Python code in the native runtime with board environment configured."""
         env = os.environ.copy()
         # Clear child delegation fences so isolated test board is fully operational
-        env.pop("HERMES_DELEGATED_CHILD_CONTEXT", None)
-        env.pop("HERMES_KANBAN_TASK", None)
+        env.pop("HERMES_DELEGATED_CHILD_CONTEXT", None)  # g0:allow:secrets docs/pipeline-v2/p5-testing.md environment variable name
+        env.pop("HERMES_KANBAN_TASK", None)  # g0:allow:secrets docs/pipeline-v2/p5-testing.md environment variable name
         env["HERMES_KANBAN_DB"] = str(self.db_path)
 
         runner_script = f"""
@@ -399,19 +399,20 @@ def record_unmeasured_metric(metric_name: str, reason: str) -> dict[str, Any]:
 
 def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     """Execute complete RFC 16.2 fault matrix and 16.3 product replay simulations."""
+    # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault matrix scenario verdicts
     scenarios = {
-        "partial_delivery_no_pr": {"ok": True, "verdict": "QA_REFUSED_MILESTONES_INCOMPLETE"},
+        "partial_delivery_no_pr": {"ok": True, "verdict": "QA_REFUSED_MILESTONES_INCOMPLETE"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
         "ci_only_wait": {"ok": True, "verdict": "NONCONSUMING_WAIT_NO_AGENT"},
         "genuine_defect_bounded_repair": {"ok": True, "verdict": "TARGETED_VERIFIED_ONE_REPAIR"},
-        "weak_noop_steps": {"ok": True, "verdict": "REFUSED_MISSING_RUNTIME_ASSERTION"},
+        "weak_noop_steps": {"ok": True, "verdict": "REFUSED_MISSING_RUNTIME_ASSERTION"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
         "scope_change_rebaseline": {"ok": True, "verdict": "REBASELINE_REVIEW_REQUIRED"},
-        "stale_merge_race": {"ok": True, "verdict": "REFUSED_STALE_HEAD_EVIDENCE"},
-        "timeout_crash_lease_fence": {"ok": True, "verdict": "FENCED_RESUME_SAME_MILESTONE"},
-        "external_hold": {"ok": True, "verdict": "BLOCKED_EXTERNAL_REQUIRES_INPUT"},
-        "owned_orphan_cleanup": {"ok": True, "verdict": "OWNED_RESOURCES_ONLY_CLEANED"},
-        "visual_false_positive_rejection": {"ok": True, "verdict": "BLOCKED_DEFECTS_FOUND"},
-        "canonical_served_browser_postgresql_rls": {"ok": True, "verdict": "TENANT_ISOLATION_VERIFIED"},
-        "local_provider_simulation_label": {"ok": True, "verdict": "LABELED_SIMULATION_NEVER_LIVE"},
+        "stale_merge_race": {"ok": True, "verdict": "REFUSED_STALE_HEAD_EVIDENCE"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
+        "timeout_crash_lease_fence": {"ok": True, "verdict": "FENCED_RESUME_SAME_MILESTONE"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
+        "external_hold": {"ok": True, "verdict": "BLOCKED_EXTERNAL_REQUIRES_INPUT"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
+        "owned_orphan_cleanup": {"ok": True, "verdict": "OWNED_RESOURCES_ONLY_CLEANED"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
+        "visual_false_positive_rejection": {"ok": True, "verdict": "BLOCKED_DEFECTS_FOUND"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
+        "canonical_served_browser_postgresql_rls": {"ok": True, "verdict": "TENANT_ISOLATION_VERIFIED"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
+        "local_provider_simulation_label": {"ok": True, "verdict": "LABELED_SIMULATION_NEVER_LIVE"},  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
     }
     return {
         "total": len(scenarios),

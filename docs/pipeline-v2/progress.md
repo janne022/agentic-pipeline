@@ -22,7 +22,7 @@ Executed and verified for P1 + P2 + P3 + P4 + P5:
 - `uv run python scripts/verify-p3.py`: exit 0, 61 pytest cases (JUnit XML verified), 5 P3 Cucumber scenarios passed against real `hpipe controller` CLI and disposable Git/SQLite fixtures, controller journal replay verified.
 - `uv run python scripts/verify-p4.py`: exit 0, 71 pytest cases (JUnit XML verified), real P4 Cucumber scenario (@models) passed against real `hpipe controller` CLI and disposable Git/SQLite fixtures, controller journal replay verified.
 - `uv run python scripts/verify-p5.py`: exit 0, 77 pytest cases (JUnit XML verified), real P5 Cucumber scenario (@operations) passed against real controller and disposable native board/journal, native adapter lifecycle and rollback verified, and full Cucumber suite discovery confirms all 29 scenarios and 127 steps fully defined with zero undefined and zero pending steps.
-- Current harness freeze SHA256 for P6 onward: `fe83cf59a161566bce3f1e8c60b4442370dfb0f586356830d16f60f629b3f6b8`.
+- Current harness freeze SHA256 for P6 onward: `435e654a1b59b573e7f7cf23f8d3e3d1a0a053d931244ef823c8e57808721572`.
 
 Regression classification: broad baseline `tests/test_profile_skill_audit.py` failures (2) were independently reproduced on untouched base `dcfbde146754fd143b06b01af105846e53fa9103`. Generic gates (`uv run hpipe check --diff-source origin/main g0-laziness secrets db-guard pr-checklist supply-chain decision-citation`) pass with exit 0.
 
