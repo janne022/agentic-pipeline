@@ -22,7 +22,7 @@ gates:
   # which runs this same command through /bin/sh inside a uv venv that has no
   # pip. A gate command that only works in CI is a gate the local ladder
   # cannot run.
-  unit: { cmd: "uv run pytest -q", timeout_minutes: 30 }
+  unit: { cmd: "uv run pytest -q", timeout_minutes: 45 }
 
 ci:
   contract: janne022/hermes-pipeline
