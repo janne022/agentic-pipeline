@@ -48,15 +48,16 @@ in the recorded lists; no further config cleanup is authorized by this snapshot.
 
 | profile | denied | enabled |
 |---|---|---|
-| planner | 35 | 61 |
-| backend-worker | 32 | 63 |
-| frontend-worker | 30 | 66 |
-| qa-judge | 29 | 65 |
+| planner | 34 | 62 |
+| backend-worker | 31 | 64 |
+| frontend-worker | 29 | 67 |
+| qa-judge | 28 | 66 |
 | default (untouched) | 13 | 75 |
 
 The `denied` column counts configured entries and matches each profile's list
 below, including stale names. Board-profile `enabled` counts were remeasured
-on 2026-10-12; the untouched default row retains its 2026-09-26 snapshot.
+on 2026-10-17 after enabling a pinned skill; the untouched default row
+retains its 2026-09-26 snapshot.
 **Live counts move as skills are installed**, so
 re-derive them with `scripts/audit-profile-skills.sh` (it prints LIVE, DENIED,
 ENABLED per profile) rather than trusting this table.
@@ -66,16 +67,16 @@ The original enabled counts were confirmed against the runtime itself
 
 ### Why the lists differ
 
-All 35 denied names split into **29 common to all four** and **6 that only some
+All 34 denied names split into **28 common to all four** and **6 that only some
 deny**, and every one of the 6 is a role judgment rather than a stale entry.
 The sets below are the ones the four `### <profile>` lists in this file
 actually hold; `tests/test_profile_skill_audit.py` derives them from those lists
 and fails if this prose and they disagree.
 
-- **Common to all four** (in addition to the 13 the profiles inherited): 16
-  further configured names, denied by every board role when installed. Nine are
+- **Common to all four** (in addition to the 13 the profiles inherited): 15
+  further configured names, denied by every board role when installed. Eight are
   the project-specific and personal-assistant skills — `pantry-meal-planner`,
-  `product-price-monitor`, `swedish-grocery-apis`, `discord-bot-ts`,
+  `product-price-monitor`, `swedish-grocery-apis`,
   `aspire-azure-deployment`, `aspire-polyglot`, `huggingface-hub`, `llama-cpp`,
   `petdex` — and seven more: `smart-migrator`, `weekly-review-planning`,
   `document-to-action-items`, `evaluating-llms-harness`, `jupyter-live-kernel`,
@@ -103,7 +104,7 @@ non-archived card pins it), and it called `design-md` planner-only while the
 next bullet claimed qa-judge and backend-worker differed on it, which is only
 true because backend-worker denies it too.
 
-### planner — 35 entries
+### planner — 34 entries
 
 ```yaml
 skills:
@@ -114,7 +115,6 @@ skills:
     - competitor-news-monitor
     - dead-code-removal
     - design-md
-    - discord-bot-ts
     - document-to-action-items
     - dogfood
     - email-inbox-triage
@@ -145,7 +145,7 @@ skills:
     - yuanbao
 ```
 
-### backend-worker — 32 entries
+### backend-worker — 31 entries
 
 ```yaml
 skills:
@@ -155,7 +155,6 @@ skills:
     - audiocraft-audio-generation
     - competitor-news-monitor
     - design-md
-    - discord-bot-ts
     - document-to-action-items
     - email-inbox-triage
     - evaluating-llms-harness
@@ -184,7 +183,7 @@ skills:
     - yuanbao
 ```
 
-### frontend-worker — 30 entries
+### frontend-worker — 29 entries
 
 ```yaml
 skills:
@@ -193,7 +192,6 @@ skills:
     - aspire-polyglot
     - audiocraft-audio-generation
     - competitor-news-monitor
-    - discord-bot-ts
     - document-to-action-items
     - email-inbox-triage
     - evaluating-llms-harness
@@ -221,7 +219,7 @@ skills:
     - yuanbao
 ```
 
-### qa-judge — 29 entries
+### qa-judge — 28 entries
 
 ```yaml
 skills:
@@ -230,7 +228,6 @@ skills:
     - aspire-polyglot
     - audiocraft-audio-generation
     - competitor-news-monitor
-    - discord-bot-ts
     - document-to-action-items
     - email-inbox-triage
     - evaluating-llms-harness
@@ -265,17 +262,16 @@ board** is denied in any profile. "Non-archived" is the card's own wording and
 so its pins are still binding. The pin set is the union over every board under
 `~/.hermes/kanban/boards/*/kanban.db`: a card on the smart-migrator board pins a
 skill for a worker on any profile, so a check that read one board proved
-nothing. Measured across all six boards on 2026-10-12, **30** skills are pinned
+nothing. Measured across the live boards on 2026-10-17, **28** skills are pinned
 on non-archived cards (`acceptance-criterion-design`, `chashack-admin`, `claim-integrity`,
 `code-graph-navigation-systems`, `data-intensive-design`,
-`deliberative-recommendation`, `dependency-adoption`, `frontend-polish`,
-`frontend-ux`, `gatekeeper`, `gh-stack`, `github-issues`, `github-pr-workflow`,
+`deliberative-recommendation`, `dependency-adoption`, `discord-bot-ts`,
+`frontend-polish`, `frontend-ux`, `gatekeeper`, `gh-stack`, `github-pr-workflow`,
 `hermes-agent`, `hermes-kanban-operations`,
 `hermes-agent-skill-authoring`, `hermes-plugin-development`, `impeccable`,
 `incoming-pr-review`, `mcp-server-development`, `multi-tenant-hardening`, `pipeline-intake`,
-`pipeline-worker`, `repo-graph`, `shadcn`, `stale-toolchain-verification`,
-`systematic-debugging`, `test-driven-development`, `two-tier-migration-design`,
-`web-ui-screenshots`).
+`pipeline-worker`, `repo-graph`, `stale-toolchain-verification`,
+`systematic-debugging`, `test-driven-development`, `two-tier-migration-design`).
 
 That enumeration is a **reading aid, not the check** — the script is the check.
 It is also a snapshot: the board grows, so a new card that pins a skill makes
@@ -316,7 +312,9 @@ This constraint changed the lists three times. The first pass denied `shadcn` an
 both, so they are now **enabled** for planner — 39 entries down to 37. The
 `frontend-polish` fix took it to 36. The attended 2026-10-12 `chashack-admin`
 removal took planner to **35**, and removed one entry from each other board
-profile; the lists and summary table above record the applied result.
+profile. The 2026-10-17 `discord-bot-ts` pin on todo card
+`t_4da6d35d` required enabling that skill for every board profile; planner
+now denies **34**. The lists and summary table above record the applied result.
 
 ## Archive cleanup
 
@@ -326,6 +324,11 @@ The 4.3M `.archive/` duplicate inside each profile was removed
 janne's retired-skill history and remains at 4.3M / 53 entries.
 
 ## Reverting
+
+The 2026-10-17 pin reconciliation has full profile-config backups at
+`~/.hermes/backups/pipeline-pin-20261017T225530Z/`. Those four copies
+precede only the one-skill enablement; compare and restore deliberately, not
+as a substitute for the board pin constraint.
 
 **The durable revert path is this card's own copy, not a config backup.**
 `~/.hermes/profiles/backend-worker/backups/t_8cd7f94d/<profile>.config.yaml.pre-t_8cd7f94d`
