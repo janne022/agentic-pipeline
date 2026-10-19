@@ -332,20 +332,6 @@ def _pyyaml_install() -> list[dict[str, str]]:
     }]
 
 
-def _uv_install() -> list[dict[str, str]]:
-    """Put uv on PATH for a python-stack job.
-
-    A repo that pins its toolchain in `uv.lock` writes its declared gate
-    commands as `uv run ...`, and a job that does not provide uv fails with
-    `uv: command not found` (exit 127) — measured on PR #38. `pipx` needs no
-    Python of its own and is what this repo's pre-existing ci.yml already
-    uses, so the two agree.
-    """
-    return [{
-        "name": "Install uv",
-        "run": "pipx install uv",
-    }]
-
 
 def _diff_source_step() -> list[dict[str, Any]]:
     """Name the diff for the CI run and fetch the ref it names.
@@ -445,13 +431,14 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     plan = plan_gates(manifest)
     stacks = manifest.stacks or []
     default_branch = manifest.default_branch or "main"
+    runs_on = (manifest.raw.get("ci") or {}).get("runs_on", "ubuntu-latest")
 
     jobs: dict[str, Any] = {}
     for gate in plan:
         name = gate["name"]
         job: dict[str, Any] = {
             "name": name,
-            "runs-on": "ubuntu-latest",
+            "runs-on": runs_on,
             "timeout-minutes": gate.get("timeout_minutes", 15),
         }
         if name == "pr-checklist":
@@ -481,10 +468,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             })
         else:
             workdir = gate.get("workdir", ".")
-            # A declared gate runs the repo's own command, which for a uv
-            # project is `uv run ...`; the job has to provide uv first.
-            if "python" in stacks and "uv" in gate["cmd"]:
-                steps += _uv_install()
+            # _setup_steps already provides a pinned setup-uv action for Python.
             run_step: dict[str, Any] = {
                 "name": f"Run {name}",
                 "run": gate["cmd"],

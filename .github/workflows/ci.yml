@@ -14,15 +14,16 @@ permissions:
 jobs:
   unit:
     name: unit
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, hermes-pipeline]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install uv
-        run: pipx install uv
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version: '0.12.19'
       - name: Sync dependencies
         run: uv sync --frozen
       - name: Run tests
