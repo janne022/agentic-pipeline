@@ -12,6 +12,9 @@ def test_configured_runner_is_used_only_by_its_manifest(tmp_path):
     jobs = yaml.safe_load(generate_workflow(load_validate(manifest), repo_root=tmp_path))["jobs"]
     assert all(job["runs-on"] == ["self-hosted", "Linux", "X64", "hermes-pipeline"] for job in jobs.values())
     assert "pipx install uv" not in generate_workflow(load_validate(manifest), repo_root=tmp_path)
+    assert all("setup-python" not in str(job["steps"]) for job in jobs.values())
+    assert all("uv run --no-project --python 3.12 --with pyyaml==6.0.3" in str(jobs[name]["steps"])
+               for name in ("g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain", "decision-citation"))
     manifest.write_text("version: 1\nstacks: [python]\n")
     jobs = yaml.safe_load(generate_workflow(load_validate(manifest), repo_root=tmp_path))["jobs"]
     assert all(job["runs-on"] == "ubuntu-latest" for job in jobs.values())

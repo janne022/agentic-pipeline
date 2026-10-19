@@ -20,14 +20,12 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
@@ -43,12 +41,10 @@ jobs:
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
         git fetch --no-tags --quiet origin "$refspec"
-    - name: Install pyyaml (pinned)
-      run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: python .hermes/pipeline/run_gate.py g0-laziness
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py g0-laziness
   secrets:
     name: secrets
     runs-on:
@@ -57,14 +53,12 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
@@ -80,12 +74,10 @@ jobs:
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
         git fetch --no-tags --quiet origin "$refspec"
-    - name: Install pyyaml (pinned)
-      run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: python .hermes/pipeline/run_gate.py secrets
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py secrets
   db-guard:
     name: db-guard
     runs-on:
@@ -94,14 +86,12 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
@@ -117,12 +107,10 @@ jobs:
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
         git fetch --no-tags --quiet origin "$refspec"
-    - name: Install pyyaml (pinned)
-      run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: python .hermes/pipeline/run_gate.py db-guard
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py db-guard
   pr-checklist:
     name: pr-checklist
     runs-on:
@@ -131,15 +119,13 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
     if: github.event_name == 'pull_request'
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
@@ -155,12 +141,10 @@ jobs:
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
         git fetch --no-tags --quiet origin "$refspec"
-    - name: Install pyyaml (pinned)
-      run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: python .hermes/pipeline/run_gate.py pr-checklist
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py pr-checklist
   supply-chain:
     name: supply-chain
     runs-on:
@@ -169,14 +153,12 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
@@ -192,12 +174,10 @@ jobs:
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
         git fetch --no-tags --quiet origin "$refspec"
-    - name: Install pyyaml (pinned)
-      run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: python .hermes/pipeline/run_gate.py supply-chain
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py supply-chain
   decision-citation:
     name: decision-citation
     runs-on:
@@ -206,14 +186,12 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
@@ -229,12 +207,10 @@ jobs:
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
         git fetch --no-tags --quiet origin "$refspec"
-    - name: Install pyyaml (pinned)
-      run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: python .hermes/pipeline/run_gate.py decision-citation
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py decision-citation
   unit:
     name: unit
     runs-on:
@@ -243,12 +219,10 @@ jobs:
     - X64
     - hermes-pipeline
     timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.12"
     steps:
     - uses: actions/checkout@v7
-    - uses: actions/setup-python@v7
-      with:
-        python-version: "3.12"
-        cache: pip
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
