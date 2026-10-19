@@ -227,4 +227,4 @@ jobs:
       with:
         version: "0.12.19"
     - name: Run unit
-      run: uv run pytest -q
+      run: PYTHONPATH=src uv run pytest -q
