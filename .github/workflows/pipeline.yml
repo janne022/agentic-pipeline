@@ -14,7 +14,11 @@ permissions:
 jobs:
   g0-laziness:
     name: g0-laziness
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
@@ -47,7 +51,11 @@ jobs:
       run: python .hermes/pipeline/run_gate.py g0-laziness
   secrets:
     name: secrets
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
@@ -80,7 +88,11 @@ jobs:
       run: python .hermes/pipeline/run_gate.py secrets
   db-guard:
     name: db-guard
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
@@ -113,7 +125,11 @@ jobs:
       run: python .hermes/pipeline/run_gate.py db-guard
   pr-checklist:
     name: pr-checklist
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 15
     if: github.event_name == 'pull_request'
     steps:
@@ -147,7 +163,11 @@ jobs:
       run: python .hermes/pipeline/run_gate.py pr-checklist
   supply-chain:
     name: supply-chain
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
@@ -180,7 +200,11 @@ jobs:
       run: python .hermes/pipeline/run_gate.py supply-chain
   decision-citation:
     name: decision-citation
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
@@ -213,7 +237,11 @@ jobs:
       run: python .hermes/pipeline/run_gate.py decision-citation
   unit:
     name: unit
-    runs-on: ubuntu-latest
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@v7
@@ -224,7 +252,5 @@ jobs:
     - uses: astral-sh/setup-uv@v10.2.0
       with:
         version: "0.12.19"
-    - name: Install uv
-      run: pipx install uv
     - name: Run unit
       run: uv run pytest -q
