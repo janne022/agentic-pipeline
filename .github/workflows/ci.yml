@@ -27,4 +27,4 @@ jobs:
         run: uv sync --frozen
       - name: Run tests
         timeout-minutes: 45
-        run: uv run pytest -q
+        run: PYTHONPATH=src uv run pytest -q
