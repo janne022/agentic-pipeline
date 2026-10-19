@@ -287,6 +287,7 @@ def _setup_steps(
     stacks: list[str],
     repo_root: Path | None = None,
     full_history: bool = False,
+    self_hosted: bool = False,
 ) -> list[dict[str, Any]]:
     """Checkout + interpreter setup, as data (card t_9e963c3f).
 
@@ -296,12 +297,11 @@ def _setup_steps(
     majors, uv_ref, uv_version = _repo_actions(repo_root)
     steps: list[dict[str, Any]] = [_checkout(full_history, majors)]
     if "python" in stacks:
-        steps += [
-            {"uses": _uses("python", majors), "with": {
+        if not self_hosted:
+            steps.append({"uses": _uses("python", majors), "with": {
                 "python-version": "3.12",
                 "cache": "pip",
-            }},
-        ]
+            }})
         steps += _uv_setup_steps(uv_ref, uv_version)
     if "node" in stacks:
         steps += _node_setup_steps(repo_root, majors)
@@ -432,6 +432,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     stacks = manifest.stacks or []
     default_branch = manifest.default_branch or "main"
     runs_on = (manifest.raw.get("ci") or {}).get("runs_on", "ubuntu-latest")
+    self_hosted = isinstance(runs_on, list) and "self-hosted" in runs_on
 
     jobs: dict[str, Any] = {}
     for gate in plan:
@@ -441,6 +442,8 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             "runs-on": runs_on,
             "timeout-minutes": gate.get("timeout_minutes", 15),
         }
+        if self_hosted and "python" in stacks:
+            job["env"] = {"UV_PYTHON": "3.12"}
         if name == "pr-checklist":
             # Push variant omits pr-checklist: run only on pull_request.
             job["if"] = "github.event_name == 'pull_request'"
@@ -454,18 +457,26 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             or name in ("doc-claims", "contract-orphans")
         )
         steps: list[dict[str, Any]] = _setup_steps(
-            stacks, repo_root, full_history=needs_history
+            stacks, repo_root, full_history=needs_history, self_hosted=self_hosted
         )
         if needs_history:
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
             steps += _diff_source_step()
-            steps += _pyyaml_install()
-            steps.append({
-                "name": "Run gate (vendored runner)",
-                "env": {"HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}"},
-                "run": f"python .hermes/pipeline/run_gate.py {name}",
-            })
+            if self_hosted:
+                # setup-python only ships distributions for GitHub-hosted OS images.
+                steps.append({
+                    "name": "Run gate (vendored runner)",
+                    "env": {"HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}"},
+                    "run": f"uv run --no-project --python 3.12 --with {PYYAML_PIN} python .hermes/pipeline/run_gate.py {name}",
+                })
+            else:
+                steps += _pyyaml_install()
+                steps.append({
+                    "name": "Run gate (vendored runner)",
+                    "env": {"HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}"},
+                    "run": f"python .hermes/pipeline/run_gate.py {name}",
+                })
         else:
             workdir = gate.get("workdir", ".")
             # _setup_steps already provides a pinned setup-uv action for Python.
