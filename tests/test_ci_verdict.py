@@ -8,7 +8,8 @@ from hermes_pipeline.mergeauth import SourceError
 
 @pytest.fixture(autouse=True)
 def no_app_bound_contexts(monkeypatch):
-    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: ["unit"])
+    monkeypatch.setattr(ci_verdict, "_pr_state", lambda *a: "open", raising=False)
 
 
 class Result:
@@ -104,3 +105,16 @@ def test_head_change_during_read_invalidates_prior_green(monkeypatch):
     result = ci_verdict.verdict("acme/project", 12)
     assert result["state"] == "pending"
     assert result["diagnostic"] == "PR head/base changed during CI read"
+
+
+@pytest.mark.parametrize("policy,pr_state", [([], "open"), (["unit"], "closed")])
+def test_review_cannot_pass_without_required_policy_or_open_pr(monkeypatch, policy, pr_state):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "a" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: policy)
+    monkeypatch.setattr(ci_verdict, "_pr_state", lambda *a: pr_state, raising=False)
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": True, "evidence": "green"})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a: [])
+    assert ci_verdict.verdict("acme/project", 7)["state"] != "passed"

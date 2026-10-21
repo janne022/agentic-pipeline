@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+
 import os
 from pathlib import Path
 import re
@@ -45,6 +46,10 @@ def _classify(message: str) -> str:
     return "pending"
 
 
+def _pr_state(repo: str, number: int) -> str:
+    return mergeauth.gh_api(f"repos/{repo}/pulls/{number}", attempts=1)["state"]
+
+
 def verdict(repo: str, number: int) -> dict:
     """Read policy + CI for a PR's exact stable head/base; never infer green."""
     head = ""
@@ -76,6 +81,8 @@ def verdict(repo: str, number: int) -> dict:
                 diagnostic = _profile_error(diagnostic)
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
                                 diagnostic, 60 if state == "transient_error" else None)
+        elif condition.met and not required:
+            receipt = CIVerdict("pending", head, base, diagnostic="Required-check policy is empty; review cannot be authorized")
         elif condition.met:
             receipt = CIVerdict("passed", head, base, references, run_refs, failed_jobs, condition.evidence)
         else:
@@ -89,6 +96,8 @@ def verdict(repo: str, number: int) -> dict:
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):
             return CIVerdict("pending", head, base, diagnostic="PR head/base changed during CI read", retry_after=30).to_dict()
+        if _pr_state(repo, number) != "open":
+            return CIVerdict("pending", head, base, diagnostic="PR is not open; review cannot be authorized").to_dict()
         return receipt.to_dict()
     except Exception as exc:
         message = _safe_error(exc)
