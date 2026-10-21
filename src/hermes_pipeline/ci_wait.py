@@ -109,7 +109,15 @@ def main(argv=None) -> int:
     run.add_argument("--limit", type=int, default=20)
     run.add_argument("--json", action="store_true")
     run.add_argument("--quiet", action="store_true")
+    observe = sub.add_parser("observe")
+    observe.add_argument("repo")
+    observe.add_argument("number", type=int)
     args = parser.parse_args(argv)
+    if args.operation == "observe":
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or args.number < 1:
+            parser.error("observe requires OWNER/REPO and a positive PR number")
+        print(json.dumps(verdict(args.repo, args.number), sort_keys=True))
+        return 0
     result = begin(args.task_id, args.pr_url, args.reviewer, delay=args.delay) if args.operation == "begin" else tick(limit=args.limit)
     if not (args.operation == "tick" and args.quiet and result["processed"] == 0):
         print(json.dumps(result, sort_keys=True))
