@@ -205,10 +205,14 @@ object with the C4 triple:
 {"pr": <n>, "head_sha": <sha>, "contract": "<OWNER>/<REPO>"}
 ```
 
-Include the PR URL, check names/conclusions, local exit code, and changed paths as
-additional metadata when available. The triple is an auditable claim checked against
-the contract; it is not permission to bypass CI. A `local-only` task may use the
-same PR fields when it has a PR, but it has no repository CI contract.
+A UI card's handoff also carries the harness delta it named (`{"harness":
+"<script>", "assertions_added": <n>, "evidence": "<path>"}`); no delta means
+unfinished — a pinned skill is not "read" because it was pinned, and
+`frontend-ux`'s ladder leaves the artifact that proves a screen was looked at.
+
+Include the PR URL, check outcomes, local exit code and changed paths when
+available; the triple never bypasses CI. A `local-only` task may carry the same
+fields but has no CI contract.
 
 ### Scope, contracts, and the merge trigger
 
@@ -290,20 +294,20 @@ own text, so trust these over it:
 ## Pitfalls
 
 - Never push to `main`, `master`, or another default branch, even for a one-line fix.
-- A red test that was not run is not TDD evidence; a skipped test is not a passing
-  test. Do not delete, weaken, or comment out a test to make a run green.
+- A red test that was not run is not TDD evidence. Do not delete, weaken, or
+  comment out a test to make a run green.
 - `hpipe check` exit `2` means configuration is wrong, not that the implementation
   is clean. Distinguish a violation from a malformed manifest.
 - Local checks are advisory. CI, branch protection, and the exact head are the
   authority; never copy a local result into completion evidence as if it were CI.
 - A branch can be green at an old SHA after a force-push. Preserve the reviewed
   SHA and wait for the new run.
-- Do not ask the planner to merge silently, use a merge commit, or treat a zero
-  exit from `gh` as proof that GitHub accepted the merge.
-- An unfinished-work marker, stub, skipped test, or empty body is incomplete, even
-  if the code imports. Fix it or report the blocker.
-- Keep local gate evidence attached to the PR, but do not put secrets, tokens, or
-  raw credentials in task metadata or a PR comment.
+- Do not ask the planner to merge silently or treat a zero `gh` exit as an accepted
+  merge.
+- An unfinished marker, stub, skipped test, or empty body is incomplete even if it
+  imports. Fix it or report the blocker.
+- Keep local gate evidence on the PR; never put secrets or raw credentials in task
+  metadata or a PR comment.
 
 ## Verification
 

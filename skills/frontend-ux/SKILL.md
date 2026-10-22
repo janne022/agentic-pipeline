@@ -265,7 +265,7 @@ contrast to a blocking CI gate is a v2 schema change and is explicitly deferred.
 - [ ] failed submit preserves typed input (R2)
 - [ ] destructive actions name the object in a confirm, or undo within 5 s (R3)
 - [ ] one primary action per view (R5)
-- [ ] axe: 0 critical, 0 serious (V3)
+- [ ] axe: 0 critical, 0 serious (V3), and every `incomplete` node resolved with a measured ratio — `incomplete` is not a pass
 - [ ] contrast: 0 failures, or waived with reason (V2)
 - [ ] vision findings, if any, each carry a DOM confirmation
 

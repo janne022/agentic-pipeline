@@ -179,6 +179,31 @@ def test_intake_and_delivery_policies_preserve_discussion_and_bounded_merge() ->
     assert "claim delivery only after verifying the merge" in gatekeeper
 
 
+def test_intake_requires_a_rendered_surface_differential_for_ui_cards() -> None:
+    """A UI card must name a design spec, a harness assertion and its evidence.
+
+    The chashack-bot cards that built the admin UI specified function only
+    (ID recycling, 400 on blank labels, dialog focus) and shipped a page with no
+    questions on it. Vocabulary in the body is not the check; the harness
+    assertion is.
+    """
+    _, body = _parts(INTAKE)
+    for phrase in (
+        "rendered-surface differential",
+        "harness journey (`*-browser.mjs`, `.hermes/journeys/`) it extends",
+        "its assertion — `assert signup",
+        "`incomplete` is unverified",
+        "Never waive the design pass in a card",
+    ):
+        assert phrase in body, phrase
+    _, worker = _parts(WORKER)
+    assert '{"harness":' in worker and "assertions_added" in worker
+    # The reviewer is the last line: a green typecheck/unit gate is not UI evidence.
+    _, reviewer = _parts(GATEKEEPER)
+    assert "a green typecheck/unit gate is not UI evidence" in reviewer
+    assert "`axe` `incomplete` is not a pass" in reviewer
+
+
 def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
     _, body = _parts(WORKER)
     for name in CANONICAL_DECLARED_CHECKS:
