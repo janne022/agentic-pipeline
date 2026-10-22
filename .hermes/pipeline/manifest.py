@@ -211,6 +211,11 @@ def load_validate(path: Path) -> Manifest:
     provider = ci.get("provider", "github-actions")
     if provider != "github-actions":
         _err(errors, f"ci.provider: unknown provider {provider!r} (v1: github-actions)")
+    runs_on = ci.get("runs_on", "ubuntu-latest")
+    if not ((isinstance(runs_on, str) and runs_on.strip()) or
+            (isinstance(runs_on, list) and runs_on and
+             all(isinstance(label, str) and label.strip() for label in runs_on))):
+        _err(errors, "ci.runs_on: must be a non-empty runner label or non-empty list of labels")
     required_checks = ci.get("required_checks") or _default_required_checks(raw, gates)
     canonical = set(CANONICAL_GENERIC) | {"doc-claims"} | {
         k.replace("_", "-") for k in GATE_KEYS
