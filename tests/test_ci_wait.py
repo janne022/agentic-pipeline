@@ -96,3 +96,11 @@ def test_observe_cli_is_read_only_and_emits_authoritative_receipt(monkeypatch, c
     monkeypatch.setattr(ci_wait, "_native", lambda: (_ for _ in ()).throw(AssertionError("must not import native writer")))
     assert ci_wait.main(["observe", "acme/app", "10"]) == 0
     assert json.loads(capsys.readouterr().out) == receipt
+
+
+def test_observe_is_reachable_from_the_real_hpipe_entrypoint(monkeypatch, capsys):
+    from hermes_pipeline import cli, ci_wait
+    receipt = {"state": "passed", "head": "a" * 40, "base": "main"}
+    monkeypatch.setattr(ci_wait, "verdict", lambda repo, number: receipt)
+    assert cli.main(["ci-wait", "observe", "acme/app", "10"]) == 0
+    assert json.loads(capsys.readouterr().out) == receipt
