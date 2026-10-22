@@ -1535,6 +1535,14 @@ def _contracts(
         if node.get("type") in {"function", "method"}
     )
     evidence_paths = sorted(evidence)
+    # Every row is judged against every file's evidence, and these two facts
+    # about a file do not change between rows: its module, and the lines each
+    # name is referenced on. Computed once here rather than inside the row
+    # loop, where recomputing them per row was the whole cost of the pass.
+    path_module = {path: _module_of(path) for path in evidence_paths}
+    reference_lines = {
+        path: _reference_lines(evidence[path].references) for path in evidence_paths
+    }
     for row in rows:
         row["classification"] = _classify(
             row, imported, interface_members, fixtures
@@ -1548,6 +1556,7 @@ def _contracts(
         kind = _apply_source_evidence(
             row, evidence, by_id, file_owner, repo, fixtures,
             classes=classes, functions=functions, evidence_paths=evidence_paths,
+            path_module=path_module, reference_lines=reference_lines,
         )
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
@@ -2135,6 +2144,8 @@ def _apply_source_evidence(
     classes: frozenset[str],
     functions: frozenset[str],
     evidence_paths: list[str],
+    path_module: dict[str, str] | None = None,
+    reference_lines: dict[str, dict[str, tuple[int, ...]]] | None = None,
 ) -> str | None:
     """Record consumer evidence the CALLS edges cannot express, and name it.
 
@@ -2212,7 +2223,7 @@ def _apply_source_evidence(
     member = "." in symbol_path
     for path in evidence_paths:
         if (
-            (path == own or (not member and _module_of(path) == module))
+            (path == own or (not member and _path_module(path_module, path) == module))
             and name in evidence[path].parameters
         ):
             _add_consumer(row, file_owner, path)
@@ -2244,7 +2255,12 @@ def _apply_source_evidence(
         path
         for path in evidence_paths
         if _reference_reaches(
-            evidence[path].references, path, name, own, module, owner_span
+            _reference_for(reference_lines, evidence[path].references, path, name),
+            path,
+            own,
+            module,
+            _path_module(path_module, path),
+            owner_span,
         )
     ]
     for path in used_in:
@@ -2301,11 +2317,11 @@ def _owner_span(
 
 
 def _reference_reaches(
-    references: frozenset[tuple[str, int]],
+    lines: tuple[int, ...],
     path: str,
-    name: str,
     own: str,
     module: str,
+    path_module: str,
     owner_span: tuple[int, int] | None,
 ) -> bool:
     """True when a value-position use of ``name`` in ``path`` is of this binding.
@@ -2318,8 +2334,11 @@ def _reference_reaches(
     module-level name is reachable, and only from its own module: the
     module-level fallback, in the direction a repository-wide name set cannot
     express.
+
+    ``lines`` are the lines ``name`` is referenced on in ``path``, indexed once
+    per file and passed in: a row is judged against every file, so scanning the
+    file's whole reference set here made each row pay for the file again.
     """
-    lines = [line for symbol, line in references if symbol == name]
     if not lines:
         return False
     if path == own:
@@ -2328,7 +2347,34 @@ def _reference_reaches(
         return any(owner_span[0] <= line <= owner_span[1] for line in lines)
     if owner_span is not None:
         return False
-    return _module_of(path) == module
+    return path_module == module
+
+
+def _reference_lines(
+    references: frozenset[tuple[str, int]],
+) -> dict[str, tuple[int, ...]]:
+    """The lines each name is referenced on in one file, indexed by name."""
+    index: dict[str, list[int]] = {}
+    for symbol, line in references:
+        index.setdefault(symbol, []).append(line)
+    return {symbol: tuple(lines) for symbol, lines in index.items()}
+
+
+def _reference_for(
+    index: dict[str, dict[str, tuple[int, ...]]] | None,
+    references: frozenset[tuple[str, int]],
+    path: str,
+    name: str,
+) -> tuple[int, ...]:
+    """The file's indexed lines for ``name``, indexing the file if it was not."""
+    if index is None:
+        return tuple(line for symbol, line in references if symbol == name)
+    return index[path].get(name, ())
+
+
+def _path_module(index: dict[str, str] | None, path: str) -> str:
+    """The file's module, from the per-projection index when one was supplied."""
+    return index[path] if index is not None else _module_of(path)
 
 
 #: The two shapes that name a local's type without a type checker: an annotated
