@@ -5,6 +5,7 @@ import copy
 from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import signal
@@ -291,7 +292,8 @@ def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_conte
     )
 
     # Concurrent multi-process lease acquisition on the same canonical worktree: exactly one wins
-    with ProcessPoolExecutor(max_workers=2) as pool:
+    # Forking a multithreaded pytest process can break inherited SQLite WAL state.
+    with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn")) as pool:
         outcomes = list(
             pool.map(
                 _attempt_acquire_in_worker,
