@@ -13,6 +13,11 @@ class ProvenanceError(Exception):
     """Review provenance is absent, malformed, or unreadable."""
 
 
+# Run outcomes that end a run without producing any verdict on the card.
+DEAD_RUN_OUTCOMES = frozenset({"rate_limited", "crashed", "timed_out", "spawn_failed",
+                               "gave_up", "reclaimed"})
+
+
 def _pr_matches(value: object, repo: str, number: int) -> bool:
     text = str(value or "")
     if text.isdigit():
@@ -68,8 +73,12 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             if payload.get("phase") != "planner_approval":
                 requests[event["task_id"]] = (event, payload)
     # Only non-lifecycle observations may intervene; unknown transitions fail closed.
+    # A run that dies without a verdict (quota, crash, timeout, spawn failure) is an
+    # observation, not a transition: it never says anything about the review itself.
     observations = {"commented", "attached", "attachment_removed", "claim_extended", "reprioritized",
-                    "heartbeat", "spawned", "pr_acceptance"}
+                    "heartbeat", "spawned", "pr_acceptance", "respawn_guarded", "crashed",
+                    "rate_limited", "timed_out", "spawn_failed", "terminal_worker_reaped",
+                    "delivery_refused"}
     for task_id, (request, payload) in requests.items():
         implementer, reviewer = payload.get("implementer"), payload.get("reviewer")
         if (not isinstance(implementer, str) or not implementer.strip()
@@ -85,6 +94,18 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             continue
         subsequent = [e for e in task_events[task_id]
                       if e["id"] > request["id"] and e["kind"] not in observations]
+
+        def _died_without_verdict(run_id):
+            # Dropping a dead run's events removes noise; it can never manufacture
+            # evidence, because the accepted run still needs its own completed row.
+            if run_id is None:
+                return False
+            candidate = run_index.get((task_id, run_id))
+            return candidate is not None and candidate[0]["outcome"] in DEAD_RUN_OUTCOMES
+
+        aborted = {e["run_id"] for e in subsequent
+                   if e["kind"] in {"reclaimed", "gave_up", "unblocked"} or _died_without_verdict(e["run_id"])}
+        subsequent = [e for e in subsequent if e["run_id"] not in aborted and e["kind"] not in {"reclaimed", "gave_up", "unblocked"}]
         edits = [e for e in subsequent if e["kind"] == "edited"]
         subsequent = [e for e in subsequent if e["kind"] != "edited"]
         planner_handoff = (
@@ -96,7 +117,7 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             if final.get("reviewer") != "planner" or final.get("implementer") != implementer:
                 continue
             # The QA receipt remains valid during its explicit planner-only successor.
-            if any(e["kind"] not in {"claimed", "completed", "delivery_refused"}
+            if any(e["kind"] not in {"claimed", "completed", "delivery_refused", "timed_out"}
                    or run_index.get((task_id, e["run_id"]), ({"profile": None}, {}))[0]["profile"] != "planner"
                    for e in subsequent[2:]):
                 continue

@@ -226,6 +226,27 @@ def test_later_transition_invalidates_review(board, kind):
     assert not trusted_review(REPO, 9, HEAD, COMMENT)
 
 
+@pytest.mark.parametrize("kind", ["crashed", "rate_limited", "timed_out", "spawn_failed",
+                                  "terminal_worker_reaped", "respawn_guarded", "delivery_refused"])
+def test_a_run_that_died_without_a_verdict_does_not_invalidate_review(board, kind):
+    conn, task, implementer, reviewer = board
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) "
+                 "SELECT task_id,run_id,?,'{}',created_at FROM task_events WHERE kind='completed'", (kind,))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+def test_dead_reviewer_run_does_not_poison_the_retry(board):
+    """A quota/crash wipe mid-review must not permanently burn the receipt."""
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_events SET id=id+2 WHERE id>=4")
+    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','rate_limited','rate_limited',11,11,'{}')", (task,))
+    conn.execute("INSERT INTO task_events VALUES (4,?,3,'claimed','{}',11)", (task,))
+    conn.execute("INSERT INTO task_events VALUES (5,?,3,'rate_limited','{}',11)", (task,))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
 def test_event_id_order_is_required_even_when_timestamps_tie(board):
     conn, task, implementer, reviewer = board
     conn.execute("UPDATE task_events SET id=-id WHERE kind='claimed' AND run_id=?", (reviewer,))
