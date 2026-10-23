@@ -291,3 +291,29 @@ def test_ladder_worktree_is_removed_after_every_call(monkeypatch, tmp_path):
     assert removed and not Path(removed[0]).exists(), (
         f"the ladder worktree leaked at {removed[0]}"
     )
+
+
+def test_ladder_worktree_is_removed_when_gate_launch_fails(monkeypatch, tmp_path):
+    removes: list[list[str]] = []
+
+    def fake_git(repo, *args, **kw):
+        return _Res(0)
+
+    def fake_run(argv, *a, **kw):
+        if "worktree" in argv and "add" in argv:
+            Path(argv[-2]).mkdir(parents=True, exist_ok=True)
+        if "worktree" in argv and "remove" in argv:
+            removes.append(list(argv))
+        return _Res(0)
+
+    def fail_gate(*args, **kwargs):
+        raise OSError("test gate could not start")
+
+    monkeypatch.setattr(mergerepo, "_run", fake_run)
+    monkeypatch.setattr(mergerepo, "_git", fake_git)
+    monkeypatch.setattr(mergerepo.subprocess, "run", fail_gate)
+    code, checks = mergerepo._run_ladder_in_worktree(tmp_path, "a" * 40)
+    assert code != 0
+    assert any("worktree" in call and "remove" in call for call in removes)
+    removed = next(str(call[-1]) for call in removes if "remove" in call)
+    assert not Path(removed).exists()
