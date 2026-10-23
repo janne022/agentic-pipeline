@@ -1535,6 +1535,12 @@ def _contracts(
         if node.get("type") in {"function", "method"}
     )
     evidence_paths = sorted(evidence)
+    reference_lines: dict[str, dict[str, list[int]]] = {}
+    for path, item in evidence.items():
+        by_symbol: dict[str, list[int]] = {}
+        for name, line in item.references:
+            by_symbol.setdefault(name, []).append(line)
+        reference_lines[path] = by_symbol
     for row in rows:
         row["classification"] = _classify(
             row, imported, interface_members, fixtures
@@ -1548,6 +1554,7 @@ def _contracts(
         kind = _apply_source_evidence(
             row, evidence, by_id, file_owner, repo, fixtures,
             classes=classes, functions=functions, evidence_paths=evidence_paths,
+            reference_lines=reference_lines,
         )
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
@@ -2135,6 +2142,7 @@ def _apply_source_evidence(
     classes: frozenset[str],
     functions: frozenset[str],
     evidence_paths: list[str],
+    reference_lines: dict[str, dict[str, list[int]]],
 ) -> str | None:
     """Record consumer evidence the CALLS edges cannot express, and name it.
 
@@ -2244,7 +2252,7 @@ def _apply_source_evidence(
         path
         for path in evidence_paths
         if _reference_reaches(
-            evidence[path].references, path, name, own, module, owner_span
+            reference_lines[path].get(name, ()), path, own, module, owner_span
         )
     ]
     for path in used_in:
@@ -2301,9 +2309,8 @@ def _owner_span(
 
 
 def _reference_reaches(
-    references: frozenset[tuple[str, int]],
+    lines: list[int] | tuple[()],
     path: str,
-    name: str,
     own: str,
     module: str,
     owner_span: tuple[int, int] | None,
@@ -2319,7 +2326,6 @@ def _reference_reaches(
     module-level fallback, in the direction a repository-wide name set cannot
     express.
     """
-    lines = [line for symbol, line in references if symbol == name]
     if not lines:
         return False
     if path == own:
