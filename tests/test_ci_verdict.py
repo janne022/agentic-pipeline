@@ -58,6 +58,38 @@ def test_ci_error_classes_distinguish_rate_limit_and_permission():
     assert "[redacted]" in ci_verdict._safe_error(Exception("authorization=x"))
 
 
+@pytest.mark.parametrize("sensitive", [
+    "Authorization: Bearer abc123",
+    "Authorization: Basic abc123",
+    "Authorization Basic abc123",
+    "Proxy-Authorization: Negotiate abc123",
+    "authorization=CustomScheme abc123",
+    'Authorization: Digest username="abc123", response="abc123"',
+    '"authorization": "Basic abc123"',
+    "authorization=Bearer abc123",
+    '"authorization": "Bearer abc123"',
+    "token=abc123",
+    "access_token: abc123",
+    "PASSWORD = 'abc123'",
+    'client_secret: "abc123"',
+    "Bearer abc123",
+])
+def test_error_redacts_credentials_but_retains_actionable_context(sensitive):
+    result = ci_verdict._safe_error(Exception(f"HTTP 403 permission denied; {sensitive}; retry later"))
+    assert "abc123" not in result
+    assert "[redacted]" in result
+    assert "HTTP 403 permission denied" in result
+    assert "retry later" in result
+
+
+@pytest.mark.parametrize("text", [r'"token": "before\"after"', 'password="before after'])  # g0:allow:secrets #132 synthetic redaction fixtures
+def test_error_redacts_escaped_or_unterminated_quoted_values(text):
+    result = ci_verdict._safe_error(Exception(text))
+    assert "before" not in result
+    assert "after" not in result
+    assert "[redacted]" in result
+
+
 def test_current_head_terminal_failure_includes_job_reference(monkeypatch):
     monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
     monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")

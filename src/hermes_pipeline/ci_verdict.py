@@ -26,7 +26,21 @@ class CIVerdict:
 
 
 def _safe_error(error: BaseException) -> str:
-    return re.sub(r"(?i)(token|authorization|password|secret)([=: ]+)\S+", r"\1\2[redacted]", str(error))[:1200]
+    # Authorization schemes can carry multiple space- or comma-separated values.
+    text = re.sub(
+        r"(?im)(\b(?:proxy-)?authorization\b[\"']?(?:[ \t]*[=:][ \t]*|[ \t]+))"
+        r"(?:\"(?:\\.|[^\"\\\r\n])*(?:\"|(?=\r?$))|"
+        r"'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?$))|[^\r\n;]+)",
+        r"\1[redacted]", str(error),
+    )
+    text = re.sub(
+        r"(?im)(\b[\w-]*(?:token|authorization|password|secret)[\w-]*\b[\"']?[ \t]*"
+        r"(?:[=:][ \t]*|[ \t]+))(?:\"(?:\\.|[^\"\\\r\n])*(?:\"|(?=\r?$))|"
+        r"'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?$))|"
+        r"bearer[ \t]+[^\s,;]+|[^\s,;]+)",
+        r"\1[redacted]", text,
+    )
+    return re.sub(r"(?i)\bbearer[ \t]+[^\s,;]+", "Bearer [redacted]", text)[:1200]
 
 
 def _profile_error(message: str) -> str:

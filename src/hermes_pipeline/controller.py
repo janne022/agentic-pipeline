@@ -401,6 +401,12 @@ CREATE TABLE IF NOT EXISTS features (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feature_card_metadata (
+    feature_id TEXT PRIMARY KEY REFERENCES features(feature_id),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS milestones (
     feature_id TEXT NOT NULL,
     milestone_id TEXT NOT NULL,
@@ -757,6 +763,9 @@ class Controller:
 
     def _serialize_feature(self, conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
         row = self._require_feature_row(conn, feature_id)
+        card = conn.execute(
+            "SELECT title, description FROM feature_card_metadata WHERE feature_id = ?", (feature_id,)
+        ).fetchone()
         m_rows = conn.execute(
             "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
             (feature_id,),
@@ -848,6 +857,7 @@ class Controller:
 
         return {
             "feature_id": row["feature_id"],
+            "card": dict(card) if card else {"title": feature_id, "description": ""},
             "repository": row["repository"],
             "worktree_path": row["worktree_path"],
             "canonical_worktree": row["canonical_worktree"],
@@ -898,6 +908,60 @@ class Controller:
         with self._connect() as conn:
             return self._serialize_feature(conn, feature_id)
 
+    def list_feature_cards(self) -> list[dict[str, Any]]:
+        """List existing controller features and their presentation metadata."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT f.feature_id, f.repository, f.feature_state, f.ci_state, f.qa_state, f.revision, "
+                "COALESCE(c.title, f.feature_id) AS title, COALESCE(c.description, '') AS description "
+                "FROM features f LEFT JOIN feature_card_metadata c ON c.feature_id = f.feature_id "
+                "ORDER BY f.feature_id"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_feature_card(
+        self, feature_id: str, *, title: str, description: str,
+        expected_revision: int, idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Update presentation metadata without changing lifecycle state."""
+        if not isinstance(title, str) or not title.strip():
+            raise ControllerError("invalid_title", "$.title", "nonempty string", title)
+        if not isinstance(description, str):
+            raise ControllerError("invalid_description", "$.description", "string", description)
+        payload = {"op": "update_feature_card", "feature_id": feature_id,
+                   "title": title.strip(), "description": description}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                row = self._require_feature_row(conn, feature_id)
+                self._require_revision(row, expected_revision)
+                conn.execute(
+                    "INSERT INTO feature_card_metadata (feature_id, title, description) VALUES (?, ?, ?) "
+                    "ON CONFLICT(feature_id) DO UPDATE SET title = excluded.title, description = excluded.description",
+                    (feature_id, payload["title"], description),
+                )
+                revision = expected_revision + 1
+                conn.execute("UPDATE features SET revision = ?, updated_at = ? WHERE feature_id = ?",
+                             (revision, _now_iso(), feature_id))
+                snapshot = self._serialize_feature(conn, feature_id)
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None, event_type="FEATURE_CARD_UPDATED",
+                    actor_role="controller", run_id=None, lease_id=None,
+                    expected_revision=expected_revision, new_revision=revision,
+                    source_head_sha=row["head_sha"], contract_hash=row["contract_sha256"],
+                    evidence_ids=[], idempotency_key=idempotency_key, payload_for_idempotency=payload,
+                    details={"title": payload["title"], "description": description}, result_snapshot=snapshot,
+                )
+                conn.execute("COMMIT")
+                return snapshot
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
     def list_events(self, feature_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -929,8 +993,12 @@ class Controller:
     def verify_journal_replay(self, feature_id: str) -> bool:
         """Verify materialized revision and state match the append-only journal tail."""
         with self._connect() as conn:
+            conn.execute("BEGIN")
             state = self._serialize_feature(conn, feature_id)
-            events = self.list_events(feature_id)
+            events = conn.execute(
+                "SELECT expected_revision, new_revision, event_type, details_json "
+                "FROM journal_events WHERE feature_id = ? ORDER BY seq ASC", (feature_id,)
+            ).fetchall()
             if not events:
                 return False
             for idx, ev in enumerate(events):
@@ -938,7 +1006,9 @@ class Controller:
                     return False
                 if idx > 0 and ev["expected_revision"] != events[idx - 1]["new_revision"]:
                     return False
-            return events[-1]["new_revision"] == state["revision"]
+            card_events = [ev for ev in events if ev["event_type"] == "FEATURE_CARD_UPDATED"]
+            expected_card = json.loads(card_events[-1]["details_json"]) if card_events else {"title": feature_id, "description": ""}
+            return events[-1]["new_revision"] == state["revision"] and state["card"] == expected_card
 
     def create_feature(
         self,

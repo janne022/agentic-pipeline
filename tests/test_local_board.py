@@ -1,0 +1,107 @@
+import http.client
+import json
+import sqlite3
+import sys
+import threading
+
+import pytest
+
+from hermes_pipeline.controller import Controller
+from hermes_pipeline.local_board import BoardServer, init_controller_database, is_controller_database, main
+
+
+@pytest.fixture
+def board(tmp_path):
+    controller = Controller(tmp_path / 'controller.db', root=tmp_path)
+    server = BoardServer(controller)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server, controller
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def call(server, method, path, data=None, **headers):
+    conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+    conn.request(method, path, body=json.dumps(data) if data is not None else None, headers=headers)
+    response = conn.getresponse()
+    raw = response.read()
+    code = response.status
+    conn.close()
+    return code, json.loads(raw) if response.getheader('Content-Type', '').startswith('application/json') else raw
+
+
+def headers(server):
+    return {'Origin': f'http://127.0.0.1:{server.server_port}', 'X-Board-Token': server.token,
+            'Content-Type': 'application/json'}
+
+
+def test_create_edit_and_reject_stale_revision(board, tmp_path):
+    server, controller = board
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    assert call(server, 'GET', '/api/cards')[1]['cards'][0]['feature_id'] == 'card-a'
+    edit = {'title': 'A title', 'description': 'Details', 'expected_revision': 1, 'idempotency_key': 'edit-a'}
+    assert call(server, 'POST', '/api/cards/card-a', edit, **headers(server))[0] == 200
+    edit.update(title='Old edit', idempotency_key='edit-b')
+    assert call(server, 'POST', '/api/cards/card-a', edit, **headers(server))[0] == 409
+    assert controller.get_feature('card-a')['card']['title'] == 'A title'
+    status, details = call(server, 'GET', '/api/cards/card-a')
+    assert status == 200 and len(details['events']) == 2
+
+
+def test_cross_origin_missing_token_and_rebinding_host_cannot_write(board, tmp_path):
+    server, controller = board
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    assert call(server, 'POST', '/api/cards', body, Origin='http://evil.example', **{'X-Board-Token': server.token, 'Content-Type': 'application/json'})[0] == 403
+    assert call(server, 'POST', '/api/cards', body, Origin=f'http://127.0.0.1:{server.server_port}', **{'Content-Type': 'application/json'})[0] == 403
+    assert call(server, 'GET', '/api/cards', Host=f'evil.example:{server.server_port}')[0] == 403
+    assert controller.list_feature_cards() == []
+
+
+def test_only_documented_fields_and_actions_are_accepted(board):
+    server, _ = board
+    assert call(server, 'POST', '/api/review', {}, **headers(server))[0] == 404
+    assert call(server, 'POST', '/api/cards', {'ci_state': 'SUCCESS'}, **headers(server))[0] == 400
+    assert call(server, 'GET', '/')[0] == 200
+
+
+def test_foreign_database_is_refused_without_modification(tmp_path, monkeypatch):
+    db = tmp_path / 'foreign.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE tasks (id TEXT PRIMARY KEY)')
+    before = db.read_bytes()
+    assert not is_controller_database(db)
+    monkeypatch.setattr(sys, 'argv', ['local_board', '--db', str(db)])
+    with pytest.raises(SystemExit):
+        main()
+    assert db.read_bytes() == before
+
+
+def test_existing_controller_database_is_detected(board):
+    _, controller = board
+    assert is_controller_database(controller.db_path)
+
+
+def test_create_database_never_overwrites_existing_path(tmp_path):
+    db = tmp_path / 'new.db'
+    controller = init_controller_database(db)
+    assert controller.list_feature_cards() == [] and is_controller_database(db)
+    before = db.read_bytes()
+    with pytest.raises(FileExistsError):
+        init_controller_database(db)
+    assert db.read_bytes() == before
+
+
+def test_foreign_wal_database_is_not_modified(tmp_path):
+    db = tmp_path / 'foreign-wal.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE tasks (id TEXT PRIMARY KEY)')
+        conn.commit()
+        files_before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+        assert not is_controller_database(db)
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == files_before

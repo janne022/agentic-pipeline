@@ -1,0 +1,148 @@
+# Portable lifecycle and adapter contract (provisional)
+
+**Status:** draft for issues #130 and #131. This is a target contract, not a
+description of an implemented or supported integration. Native delegation has
+not been verified end to end for Codex, OpenCode, or Claude Code. In particular,
+a local Claude Code 2.1.315 binary started successfully but the available
+profile was not authenticated, so no real Claude delegation was tested. A
+documented API, a matching role name, or a mock is not evidence that an adapter
+meets this contract.
+
+This contract preserves the existing exact-head CI, independent review, owner
+fencing, and delivery requirements. It does not authorize changing those
+requirements, migrating a live Hermes board, installing a runtime patch, or
+merging a PR. The accepted `deterministic-ci-waits` decision remains in force;
+any incompatible change requires its normal decision process.
+
+## Boundary and minimum interface
+
+For the future portable store, the pipeline controller owns task state and
+decisions. Existing Hermes boards retain their current native card/run authority;
+no mirrored controller state may silently become a second authority. A harness
+adapter reports capabilities, requests a bounded delegated run, observes its
+native identity and outcome, and requests cancellation or recovery where the
+harness supports it.
+The interface must provide these operations, whether implemented as methods,
+commands, or supported native events:
+
+- `capabilities()` reports harness and version, available operations, constraints,
+  and which capabilities were actually verified. Unknown is distinct from
+  unsupported and supported.
+- `start(task, role, context, ownership)` requests a run and returns the native
+  session/run identifier plus enough information to correlate later events.
+- `observe(run)` returns a structured state and evidence reference; `cancel(run)`
+  and `recover(run)` report their actual result or explicitly report unsupported.
+- `submit_result(receipt)` submits a result for controller validation. A receipt
+  identifies the task, run, role, source revision, attempt/generation, outcome,
+  and evidence. It is a claim until validated by the trusted controller boundary.
+
+The controller exposes state reads and validated transition requests to the CLI,
+board, and adapters. Caller-provided strings, agent text, process exit code,
+and successful tool calls alone do not establish identity, completion, review,
+or CI success. The implementation must identify an enforceable trust boundary
+for each harness and reject requests when caller identity or ownership cannot be
+verified. A role prompt or a shared local file is not an authentication boundary.
+If native tools cannot supply that boundary, the workflow remains unsupported;
+do not silently fall back to weaker approval.
+
+## Ownership, handoffs, and evidence
+
+Each task has a stable ID, contract version, source repository, current revision,
+and auditable transitions. Each attempt has a distinct run identity, intended
+role, parent task, source head, and ownership generation. A worker's authority
+is scoped to its owned task and current lease/generation. A stale, expired,
+revoked, or superseded owner cannot commit lifecycle transitions. Concurrent
+writers to the same canonical worktree require an exclusive fenced lease;
+parallel work requires explicitly isolated worktrees and an integration owner.
+
+Reviews require a distinct, authorized reviewer run whose identity is bound to
+its controller-issued assignment and native session, not a reviewer name supplied
+by the submitter. The reviewer cannot be an implementer for the candidate under
+review. Approval must identify the exact repository, PR, full head SHA, contract,
+review result, and verifiable provenance. A targeted verification is bound to the
+stored original reviewer and cited repair; two matching caller-provided names
+are insufficient. A role configuration that says “read only” is not proof of
+independence or permission enforcement. Release still requires the existing
+authoritative merge checks and final approval policy.
+
+CI evidence must come from an authorized GitHub policy/check reader, not a
+worker- or board-supplied `SUCCESS` flag. Bind the receipt to repository, PR,
+full current head and base, required-check policy and observed result. Recheck
+the PR snapshot at the handoff and before release; changed head/base, a closed
+PR, missing checks, stale or malformed evidence, or a superseded wait cannot
+authorize review. Authentication and transient retrieval failures are not source
+failures and remain safe retryable waits or actionable diagnostics. Required
+check failures return actual evidence to the implementation flow.
+
+## Durable waits and recovery
+
+When checks are pending, persist the owned task's versioned wait generation and
+the intended independent reviewer. A wait is an explicit opt-in from the active
+owned worker run after PR publication; legacy scheduled cards and free-text
+reasons are not implicitly converted into waits. A bounded non-agent tick may re-read CI;
+elapsed time or retry count never proves success. Pending CI consumes no
+substantive review or source-repair allowance. Apply a result only if the
+generation, task ownership, PR snapshot and reviewer assignment still match.
+An atomic compare-and-set and payload-bound idempotency key ensure duplicate,
+concurrent, restarted, or replayed ticks produce at most one handoff. Preserve
+the original reviewer and verification metadata across a repair. A pending tick
+does not schedule a worker, clear human/dependency/quota holds, complete a task,
+or merge a PR. On success it requests the recorded reviewer; on failed checks it
+returns evidence to the implementer through the existing flow.
+
+Recovery fences the old owner before a replacement can write. It preserves
+committed and dirty work, review history, and spent budgets; it cleans only
+resources whose ownership is established. Unknown process state, unsupported
+cancellation, or missing terminal evidence is an explicit hold, not a completed
+run. No automatic reset of review history or inferred successful cleanup.
+
+## Existing implementation and gaps
+
+- `controller.py` has a SQLite journal, payload-bound idempotency, milestone
+  leases, and owned-resource recovery. Its current candidate review and CI
+  entry points accept caller-provided identities and CI states; they are not yet
+  the authenticated boundary specified here. `submit_release` evaluates before
+  acquiring its write transaction. Do not use these paths as proof of release
+  authority until the evidence and concurrency gaps are closed.
+- `ci_verdict.py` reads required checks for a PR's head and base and rechecks the
+  snapshot. Its receipt is useful input to a trusted wait consumer; integrating
+  it with the portable controller still requires a protected admission path.
+- `ci_wait.py` uses Hermes scheduled-wait APIs and an expected event/generation
+  check. Its native dependency and first-party ownership boundary are not a
+  portable implementation. Preserve the existing Hermes route and tests.
+- `mergeprovenance.py` validates a completed independent native reviewer run
+  and binds it to the PR, full head and posted comment using a read-only Hermes
+  board snapshot. `mergedecide.py` separately checks live CI and provenance.
+  A portable provenance source must provide equivalent trusted evidence; it
+  must not bypass or weaken the existing merge decision.
+
+Cross-feature dependencies are not implemented. Milestone dependencies apply
+only within a feature contract. A future dependency edge must be journaled and
+enforced at direct lease acquisition as well as scheduling, review and release
+paths; an advisory edge on the board is not a gate. In particular, the current
+candidate's `LANDED_VERIFIED` state alone is not sufficient proof that a
+predecessor is complete: landing evidence and later reopening must be handled
+by an authoritative, fenced transition before that state can satisfy an edge.
+
+The candidate controller's merge path remains shadow/disabled until a separate
+owner-authorized cutover. The existing planner final approval and GitHub merge
+authority remain in force; a board action or adapter result cannot activate or
+replace them.
+
+## Required conformance evidence
+
+For each claimed harness and version, run both shared deterministic tests and a
+real disposable end-to-end lifecycle from intake through delegated implementation,
+pending/successful exact-head CI, independent review, and board-visible completion.
+Record commands, versions, permissions, account/environment requirements and
+observed results. Explicitly report untested or unsupported capabilities.
+
+Negative controls must reject forged or unassigned reviewer identities,
+self-review and a changed reviewer on targeted verification; caller-asserted
+CI success; stale head/base or policy; malformed, failed, pending or unreadable
+checks; duplicate and superseded waits; stale leases and concurrent claims;
+interrupted and missing runs; and denied permissions. Exercise the actual CLI,
+board and adapter boundaries, including restart and cancellation. Test release
+admission against a concurrent state change after evaluation. Verify that failed
+or administrative waits do not spend review/repair budget and that no external
+merge or live board mutation occurs in disposable tests.

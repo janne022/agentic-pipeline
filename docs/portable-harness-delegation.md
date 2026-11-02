@@ -1,0 +1,79 @@
+# Portable harness delegation: investigation checkpoint
+
+This is a preliminary investigation for [issue #130](https://github.com/janne022/hermes-pipeline/issues/130), not an assertion that any harness is supported. Record the harness version, environment, commands and evidence for each probe. Run probes in disposable workspaces and do not publish credentials or session content.
+
+## Decision boundary
+
+The pipeline needs to establish who owns a task and run, whether a separate reviewer actually completed an independent review, and whether required CI passed on the current PR head and base. A subagent being requested, a process exiting successfully, or a model returning a plausible answer does not establish those facts. Capabilities without observed evidence are unverified. The pipeline must refuse to advance a workflow when an essential guarantee cannot be established.
+
+## Current controller boundary
+
+The existing controller has a SQLite journal, revision checks, worktree leases, and CI/review states. The existing design still uses Hermes as its card/run store. `request_final_qa` accepts a caller-supplied `ci_state`, and `process_ci_notification` accepts and stores a supplied status even when its head is stale; the separate `ci_verdict.verdict` reads GitHub evidence and rechecks the PR head and base. The portable integration must establish a trusted connection between authoritative evidence and admission and test old-head and fabricated-green cases.
+
+`record_review_verdict` accepts reviewer identity and role as parameters and compares them with recorded worker identifiers; `record_targeted_verification` also relies on caller-supplied identities. These checks do not by themselves authenticate a distinct reviewer run. The existing `mergeprovenance.trusted_review` independently checks request, claim, completion, PR, head and comment against a read-only Hermes database snapshot, but depends on the Hermes schema. The portable boundary needs independently authenticated receipts, plus negative tests for forged identities, unclaimed runs, premature approval and changed-head reviews. These observations concern the candidate controller, not proof of a bypass in the live Hermes merge gate. They are tracked in [issue #132](https://github.com/janne022/hermes-pipeline/issues/132).
+
+## Preliminary harness findings
+
+| Harness | Local version | Observed | Not yet established |
+| --- | --- | --- | --- |
+| Codex | `codex-cli 0.166.0-alpha.5.1` | This desktop session spawned and communicated with independent subagents. A separate ephemeral CLI attempt returned exit 0 while its event log reported a failed spawn; final text and exit status alone were not proof of delegation. | Durable recovery, separately enforced reviewer authority, and CI binding. |
+| OpenCode | `1.18.10` | An isolated probe observed an allowed task and a completed child session tied to its parent, returning `PROBE_OK`. | Error handling, cancellation, durable recovery, independent review, and CI binding. |
+| Claude Code | `2.1.315` | A temporary isolated installation ran. Both an isolated configuration and a read-only check of the default profile reported no authenticated account, so this did not exercise a subagent. | Real delegation, recovery, independence, and CI binding in an authenticated environment. |
+
+### Codex CLI probe
+
+On Windows, using existing authentication and user configuration, the following read-only request was run with `codex-cli 0.166.0-alpha.5.1`:
+
+```powershell
+codex -s read-only -a never exec --ephemeral --json 'Delegate a bounded, read-only task to one subagent: ask it to calculate 17 plus 25 and return only the number. Wait for its result, then report it. Do not read or write any files or use network tools.'
+```
+
+The command exited 0 and returned `42`, but also logged `collab spawn failed` and `no rollout found for thread id`; the subsequent wait had no receivers. It therefore did **not** demonstrate a successful child run. This is one observation, not proof that ephemeral delegation always fails. A separate persistent attempt using a new isolated `CODEX_HOME` returned `Not logged in` and HTTP 401 before delegation. No credentials were copied to that home.
+
+A subsequent authenticated, non-ephemeral `codex exec --json` request in a disposable work directory also exited 0, but emitted no spawn event or child ID; its wait had no receivers despite the model claiming a child result. Resuming that root thread successfully recalled the prior calculation. This proves root-session resume for that run, not delegation or child recovery. The probe created an ordinary session in the existing Codex home; its disposable work directory was removed.
+
+### OpenCode CLI probe
+
+With OpenCode `1.18.10`, the probe used a disposable project, isolated XDG configuration/data/cache/state directories, and this project configuration:
+
+```json
+{"$schema":"https://opencode.ai/config.json","permission":{"edit":"deny","bash":"deny","external_directory":"deny","webfetch":"deny","websearch":"deny","task":{"*":"deny","explore":"allow"}}}
+```
+
+The command was `opencode.cmd run --pure --format json --dir <probe> 'Delegate to the explore subagent: return the single word PROBE_OK. Summarize its result. Do not modify files or run commands.'` using the `opencode/big-pickle` provider. JSON reported a completed `task` for the `explore` subagent, distinct parent and child session IDs, and a non-truncated `PROBE_OK` result. The parent reported that result and exited 0. A new process resumed the parent session and recalled the result; this does not prove recovery after a worker crash. The first process was slow to exit while probe state lived under the project tree; for another probe, keep XDG state outside the project tree and disable snapshots to avoid recursive snapshot tracking. Concurrency, cancellation, denial, crash recovery and reviewer independence were not tested by this observation.
+
+The reusable probe was subsequently hardened to require an exact child result and event ordering, deny additional tools, and use a scratch directory outside repositories and agent configuration trees. Its deterministic tests pass, but a live run of that hardened version was stopped after the provider reported a free-usage limit. The earlier live result does not establish that the hardened version passes.
+
+### Claude Code availability
+
+`npm install --prefix <disposable-dir> --no-save --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code` provided the temporary `2.1.315` executable. `claude auth status --json` returned `loggedIn=false` for both a fresh isolated configuration and the default profile; no login was attempted. The temporary installation was removed. An authenticated disposable run is still required.
+
+`scripts/probe_claude_delegation.py --run` is an opt-in diagnostic for a later authenticated run. It checks for a matching native Agent call, child message, tool return and root result; a mock stream or a root response alone is not a live receipt. Its requested restrictions do not prove permission enforcement, and managed hooks may still run.
+
+Codex documents that subagents inherit the parent sandbox and approval policy; a role instruction alone is not a separate read-only boundary. OpenCode has configurable agent and task permissions. Claude Code documents regular subagents and a separate experimental agent-teams feature. These documented capabilities are inputs to the investigation, not a substitute for running and observing the target workflows.
+
+Sources: [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [Codex app-server](https://learn.chatgpt.com/docs/app-server), [OpenCode agents](https://opencode.ai/docs/agents/), [Claude Code subagents](https://code.claude.com/docs/en/sub-agents), [Claude Code agent teams](https://code.claude.com/docs/en/agent-teams).
+
+## Remaining work
+
+- Capture reproducible commands and event-level evidence for each probe, including spawned identity, outcome, permission behavior, cancellation, and restart/recovery.
+- Establish the supported public interface, version and authentication requirements for each environment; exercise ordinary Claude subagents before considering experimental teams.
+- Test how a genuinely independent review and exact-head CI evidence can be bound to a pipeline run. Record a go/no-go and explicit limitations per workflow; do not count mock results as live evidence.
+- Preserve existing Hermes boards and runtime. Complete the investigation before finalizing the portable lifecycle contract or claiming support.
+
+## Existing PR reconciliation
+
+As of the review against `1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa`, PRs
+[#123](https://github.com/janne022/hermes-pipeline/pull/123) and
+[#126](https://github.com/janne022/hermes-pipeline/pull/126) have green reported
+checks but outstanding independent review findings. They also independently
+change the same graph reference-scan loop; integrate those changes together
+instead of assuming both can land without conflicts. The native regression
+tests requested for #123 are not in that PR, and #126 still needs the complete
+landed-base duration measurement.
+
+PR [#124](https://github.com/janne022/hermes-pipeline/pull/124) conflicts with
+newer, narrower review-provenance safeguards. PR
+[#125](https://github.com/janne022/hermes-pipeline/pull/125) has a corrected
+description but its historical checklist failure and cancelled unit checks have
+not been rerun. These findings do not close or supersede any existing work.
