@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   pytest-baseline:
-    if: github.event.pull_request.head.ref == 'codex/issue128-profile'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/issue128-profile' # g0:allow:secrets #128 public branch filter
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -43,7 +43,7 @@ jobs:
           if-no-files-found: warn
 
   gherkin-baseline:
-    if: github.event.pull_request.head.ref == 'codex/issue128-profile'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/issue128-profile' # g0:allow:secrets #128 public branch filter
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
