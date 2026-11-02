@@ -1,0 +1,88 @@
+name: issue-128-landed-baseline
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest-baseline:
+    if: github.event.pull_request.head.ref == 'codex/issue128-profile'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version: '0.12.19'
+      - name: Prepare and identify baseline
+        run: |
+          test "$(git rev-parse HEAD)" = 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+          uv sync --frozen
+          uv run python --version
+          uv --version
+      - name: Measure full pytest suite
+        shell: bash
+        run: |
+          set -o pipefail
+          PYTHONPATH=src /usr/bin/time -p -o "$RUNNER_TEMP/pytest-time.txt" uv run pytest -q --durations=30 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+      - name: Save pytest timing and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-128-pytest-baseline
+          path: |
+            ${{ runner.temp }}/pytest-time.txt
+            ${{ runner.temp }}/pytest.log
+          if-no-files-found: warn
+
+  gherkin-baseline:
+    if: github.event.pull_request.head.ref == 'codex/issue128-profile'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.20.0'
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '11.24.0'
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version: '0.12.19'
+      - name: Prepare and identify baseline
+        run: |
+          test "$(git rev-parse HEAD)" = 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+          uv sync --frozen
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm exec playwright install --with-deps chromium
+          docker info >/dev/null
+          docker pull postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+          node --version
+          pnpm --version
+      - name: Measure full Gherkin suite
+        shell: bash
+        run: |
+          set -o pipefail
+          /usr/bin/time -p -o "$RUNNER_TEMP/gherkin-time.txt" pnpm exec cucumber-js --config cucumber.mjs --format "json:$RUNNER_TEMP/gherkin.json" 2>&1 | tee "$RUNNER_TEMP/gherkin.log"
+      - name: Save Gherkin results and timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-128-gherkin-baseline
+          path: |
+            ${{ runner.temp }}/gherkin-time.txt
+            ${{ runner.temp }}/gherkin.log
+            ${{ runner.temp }}/gherkin.json
+          if-no-files-found: warn
