@@ -25,6 +25,23 @@ PAGE = Path(__file__).with_name("local_board.html")
 MAX_BODY = 65536
 
 
+def board_feature(state):
+    """Return only controller fields needed by the board, never lease IDs."""
+    feature = {key: state[key] for key in (
+        "feature_id", "repository", "feature_state", "ci_state", "qa_state", "revision"
+    )}
+    feature["card"] = {key: state["card"][key] for key in ("title", "description")}
+    feature["milestones"] = {
+        key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
+        for key, milestone in state["milestones"].items()
+    }
+    feature["active_leases"] = [
+        {field: lease[field] for field in ("milestone_id", "worker_id", "run_id")}
+        for lease in state["active_leases"]
+    ]
+    return feature
+
+
 def is_controller_database(path: Path) -> bool:
     """Inspect existing schema without initializing or altering another database."""
     try:
@@ -96,7 +113,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 events = self.server.controller.list_events(feature)
             except ControllerError:
                 return self._send(404, {"error": "not_found"})
-            return self._send(200, {"feature": state, "events": [
+            return self._send(200, {"feature": board_feature(state), "events": [
                 {"event_type": e["event_type"], "occurred_at": e["occurred_at"]} for e in events
             ]})
         self._send(404, {"error": "not_found"})
@@ -129,7 +146,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 state = self.server.controller.update_feature_card(unquote(path.removeprefix("/api/cards/")), **data)
             else:
                 return self._send(404, {"error": "not_found"})
-            self._send(200, {"feature": state})
+            self._send(200, {"feature": board_feature(state)})
         except ControllerError as exc:
             self._send(409 if exc.code in {"stale_revision", "idempotency_payload_conflict", "feature_already_exists"} else 400,
                        {"error": exc.code, "message": exc.required_action})

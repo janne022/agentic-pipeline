@@ -115,6 +115,7 @@ c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expec
     // An external lifecycle update refreshes recorded runs without touching edits
     // or silently advancing the edit revision.
     await other.getByLabel('Title').fill('Unsaved while the worker updates');
+    const revisionBeforeCheckpoint = Number(await other.locator('#facts dd').last().innerText());
     const checkpoint = `
 import sys
 from hermes_pipeline.controller import Controller
@@ -124,6 +125,8 @@ c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id
 `;
     execFileSync(python, ['-c', checkpoint, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
     await other.getByText('M1 · CHECKPOINTED', { exact: true }).waitFor({ timeout: 16000 });
+    assert.match(await other.locator('#history').textContent(), /checkpoint/i);
+    assert.equal(Number(await other.locator('#facts dd').last().innerText()), revisionBeforeCheckpoint + 1);
     assert.match(await milestones.nth(0).innerText(), /No active run recorded/);
     assert.equal(await other.getByLabel('Title').inputValue(), 'Unsaved while the worker updates');
     await other.getByRole('button', { name: 'Save details' }).click();
