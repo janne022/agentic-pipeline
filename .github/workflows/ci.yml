@@ -14,7 +14,7 @@ permissions:
 jobs:
   unit:
     name: unit
-    runs-on: [self-hosted, Linux, X64, hermes-pipeline]
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       UV_PYTHON: '3.12'
