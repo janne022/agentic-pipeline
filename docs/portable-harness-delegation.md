@@ -119,6 +119,17 @@ completed lifecycle events were ordered `started`, `started`, `completed`,
 This demonstrates overlapping child lifetimes in that run. The experiment
 did not independently retrieve both child results or establish capacity limits.
 
+A further read-only app-server experiment registered a no-op dynamic tool with
+the controlling client. A direct child called it with a deliberately forged
+thread ID in its arguments. The server's `item/tool/call` request contained the
+observed child's native thread ID and nonempty turn and call IDs, independently
+of that argument. The child completed and its persisted final result matched the
+marker. This suggests a way to correlate a receipt with an observed assignment;
+the model-provided argument must not be used as identity. It does not establish
+authentication or protection against another process running as the same OS
+user, nor does it authorize any pipeline transition. The dynamic-tool surface
+is experimental and this observation is limited to the tested version.
+
 ### OpenCode CLI probe
 
 With OpenCode `1.18.10`, the probe used a disposable project, isolated XDG configuration/data/cache/state directories, and this project configuration:

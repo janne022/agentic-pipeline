@@ -113,6 +113,17 @@ run. No automatic reset of review history or inferred successful cleanup.
   the authenticated boundary specified here. `submit_release` evaluates before
   acquiring its write transaction. Do not use these paths as proof of release
   authority until the evidence and concurrency gaps are closed.
+- The current active-lease check validates an ID and expiry, but does not
+  authenticate the calling process; feature state exposes active lease IDs,
+  and the CLI accepts worker and run identifiers from the caller. A portable
+  wait must first bind the native session and run to a trusted controller-owned
+  assignment and lease generation. A copied lease ID is not ownership proof.
+  A model-supplied session ID or token in a shared readable worktree is also not
+  sufficient; the launcher needs a protected credential or authenticated
+  process channel that the worker cannot forge.
+  The current portable controller also has no configured non-agent CI tick or
+  durable published-PR handoff, so a new standalone polling loop would not
+  establish that boundary.
 - `ci_verdict.py` reads required checks for a PR's head and base and rechecks the
   snapshot. Its receipt is useful input to a trusted wait consumer; integrating
   it with the portable controller still requires a protected admission path.
