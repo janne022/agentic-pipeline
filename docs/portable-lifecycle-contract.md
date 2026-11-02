@@ -114,6 +114,10 @@ run. No automatic reset of review history or inferred successful cleanup.
   eligibility under its write transaction, but the provider still needs its own
   exact-head precondition. Do not use these paths as proof of release authority
   until the evidence and concurrency gaps are closed.
+- `verify_landing` currently relies on a local worktree and a caller-supplied
+  SHA, which cannot prove that a merged PR's content is on the target branch.
+  Do not treat its result as landing proof. A trusted provider must verify the
+  merged PR, target branch, commit, and expected content and deletions.
 - The current active-lease check validates an ID and expiry, but does not
   authenticate the calling process; feature state exposes active lease IDs,
   and the CLI accepts worker and run identifiers from the caller. A portable
@@ -128,6 +132,12 @@ run. No automatic reset of review history or inferred successful cleanup.
 - `ci_verdict.py` reads required checks for a PR's head and base and rechecks the
   snapshot. Its receipt is useful input to a trusted wait consumer; integrating
   it with the portable controller still requires a protected admission path.
+  Legacy branch protection must also be readable: a ruleset alone cannot prove
+  that no additional legacy checks exist. On this repository's `main`, branch
+  metadata reports protection but the legacy endpoint currently returns 404;
+  the observer therefore refuses to conclude that the policy is complete.
+  Required commit statuses also need verification alongside check runs before
+  the observer can establish a complete successful CI verdict.
 - `ci_wait.py` uses Hermes scheduled-wait APIs and an expected event/generation
   check. Its native dependency and first-party ownership boundary are not a
   portable implementation. Preserve the existing Hermes route and tests.
