@@ -229,6 +229,29 @@ def actions_runs_for_sha(repo: str, head_sha: str) -> list[dict]:
     return _rows_from_pages(_gh_api_pages(endpoint), "workflow_runs", endpoint)
 
 
+def _no_classic_rules(repo: str) -> bool:
+    """Accept only a complete, administrator-visible empty classic-rule list."""
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise SourceError("invalid repository for classic branch protection")
+    query = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name)"
+             "{viewerPermission branchProtectionRules(first:1){totalCount "
+             "pageInfo{hasNextPage} nodes{pattern}}}}")
+    data = _load(_run_gh(["gh", "api", "graphql", "-f", f"query={query}",
+                          "-f", f"owner={parts[0]}", "-f", f"name={parts[1]}"]))
+    if not isinstance(data, dict) or data.get("errors"):
+        raise SourceError("classic branch protection rules unreadable")
+    repository = (data.get("data") or {}).get("repository") if isinstance(data.get("data"), dict) else None
+    if not isinstance(repository, dict) or repository.get("viewerPermission") != "ADMIN":
+        raise SourceError("classic branch protection requires administrator visibility")
+    rules = repository.get("branchProtectionRules")
+    if not isinstance(rules, dict) or type(rules.get("totalCount")) is not int:
+        raise SourceError("malformed classic branch protection rule list")
+    page = rules.get("pageInfo")
+    return (rules["totalCount"] == 0 and rules.get("nodes") == []
+            and isinstance(page, dict) and page.get("hasNextPage") is False)
+
+
 def required_checks_for_branch(repo: str, branch: str) -> list[str]:
     """Required check names from the target branch's active rulesets.
 
@@ -271,6 +294,11 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
             # without granting Administration:read. Rulesets were read above.
             info = gh_api(f"repos/{repo}/branches/{quote(branch, safe='')}")
             if isinstance(info, dict) and info.get("name") == branch and info.get("protected") is False:
+                return sorted(required, key=lambda item: (item[0], str(item[1])))
+            protection_info = info.get("protection") if isinstance(info, dict) else None
+            if ("HTTP 404" in str(exc) and isinstance(info, dict) and info.get("name") == branch
+                    and isinstance(protection_info, dict) and protection_info.get("enabled") is False
+                    and _no_classic_rules(repo)):
                 return sorted(required, key=lambda item: (item[0], str(item[1])))
         raise
     else:
