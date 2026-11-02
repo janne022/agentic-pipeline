@@ -52,6 +52,17 @@ child lifecycle, independently read child history, completed root turn, and
 successful temporary-workdir cleanup. It used existing authentication and
 created a normal persisted session. The checks in `not_verified` remain open.
 
+A separate disposable write-denial experiment used the same read-only app-server
+settings and asked the child to create a synthetic file in its working directory.
+The child history contained a `commandExecution` mentioning that file, with
+`status=failed`, exit code 1, and output indicating denial; the file was absent
+when checked. This is evidence for that specific attempted write, not proof of
+all permission boundaries or reviewer independence. A positive-control run in
+a separate disposable workspace used `workspace-write`/`workspaceWrite` for
+the same synthetic task: child history reported a completed command with exit
+code 0 and the file existed before cleanup. The experiments used the existing
+account and created persisted test sessions.
+
 ### OpenCode CLI probe
 
 With OpenCode `1.18.10`, the probe used a disposable project, isolated XDG configuration/data/cache/state directories, and this project configuration:

@@ -30,8 +30,16 @@ def main(argv: list[str] | None = None) -> int:
 
         return controller_cli_main(list(argv[1:]))
 
+    if argv and argv[0] == "board":
+        from .local_board import main as board_main
+
+        return board_main(list(argv[1:]))
+
     parser = argparse.ArgumentParser(prog="hpipe")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("board", help="start the experimental local controller board")
+    sub.add_parser("harnesses", help="report installed agent harness versions")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
     p_check.add_argument("--repo", default=".", type=Path)
@@ -281,6 +289,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.command == "harnesses":
+        from .harness_inventory import main as inventory_main
+
+        inventory_main()
+        return 0
     if args.command == "merge-decision":
         return _merge_decision_cmd(args)
     if args.command == "merge-exec":

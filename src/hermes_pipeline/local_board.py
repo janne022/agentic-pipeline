@@ -137,13 +137,13 @@ class BoardHandler(BaseHTTPRequestHandler):
             self._send(400, {"error": "invalid_request"})
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--db", type=Path, help="existing initialized controller database path")
     group.add_argument("--init-db", type=Path, help="create a new controller database; never overwrite")
     parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.init_db:
         try:
             controller = init_controller_database(args.init_db)
