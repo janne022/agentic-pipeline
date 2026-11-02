@@ -534,6 +534,40 @@ def test_stale_reviewed_head_refuses_merge_race(tmp_path: Path):
     assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in rel["reasons"]  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
 
 
+def test_release_checks_current_state_inside_submission_transaction(tmp_path: Path, monkeypatch):
+    repo_dir = tmp_path / "repo"
+    head_sha = _init_git_repo(repo_dir)
+    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT)
+    state = ctrl.create_feature(
+        "feat-release-race", repository=TEST_REPO, worktree_path=str(repo_dir),
+        branch="main", base_sha=head_sha, idempotency_key="create",
+    )
+    ctrl.approve_contract(
+        "feat-release-race", contract=_sample_contract(), expected_revision=state["revision"],
+        approver="planner", idempotency_key="contract",
+    )
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?", (head_sha, "feat-release-race"))
+        conn.execute("UPDATE features SET ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?", ("feat-release-race",))
+
+    check_idempotency = ctrl._check_idempotency
+    def change_state_before_submission(conn, key, payload):
+        result = check_idempotency(conn, key, payload)
+        conn.execute("UPDATE features SET ci_state = 'PENDING' WHERE feature_id = ?", ("feat-release-race",))
+        return result
+
+    monkeypatch.setattr(ctrl, "_check_idempotency", change_state_before_submission)
+    provider_calls = []
+    with pytest.raises(ControllerError) as error:
+        ctrl.submit_release(
+            "feat-release-race", expected_head_sha=head_sha,
+            provider_adapter_fn=lambda payload: provider_calls.append(payload),
+            idempotency_key="submit",
+        )
+    assert error.value.code == "release_not_eligible"
+    assert not provider_calls
+
+
 def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
@@ -579,6 +613,10 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
     )
     assert sub_res["submitted"] is True
     assert sub_res["provider_acknowledged"] is True
+    assert ctrl.submit_release(
+        "feat-landing", expected_head_sha=head_sha, provider_adapter_fn=fake_provider,
+        expected_revision=f["revision"], idempotency_key="sub-rel-1",
+    ) == sub_res
     # Feature remains unlanded!
     feat_merging = ctrl.get_feature("feat-landing")
     assert feat_merging["feature_state"] == "MERGING"
