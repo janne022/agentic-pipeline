@@ -90,6 +90,23 @@ def test_error_redacts_escaped_or_unterminated_quoted_values(text):
     assert "[redacted]" in result
 
 
+@pytest.mark.parametrize("met,evidence,state", [
+    (True, "unit success; token=abc123", "passed"),
+    (False, "unit pending; token=abc123", "pending"),
+    (False, "unit 'failure'; token=abc123", "failed"),
+])
+def test_normal_verdict_diagnostics_redact_credentials(monkeypatch, met, evidence, state):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": met, "evidence": evidence})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    result = ci_verdict.verdict("acme/project", 12)
+    assert result["state"] == state
+    assert "abc123" not in result["diagnostic"]
+    assert "[redacted]" in result["diagnostic"]
+
+
 def test_current_head_terminal_failure_includes_job_reference(monkeypatch):
     monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
     monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")

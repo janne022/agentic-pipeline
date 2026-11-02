@@ -91,14 +91,16 @@ def verdict(repo: str, number: int) -> dict:
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
                                 diagnostic, 60 if state == "transient_error" else None)
         elif condition.met:
-            receipt = CIVerdict("passed", head, base, references, run_refs, failed_jobs, condition.evidence)
+            receipt = CIVerdict("passed", head, base, references, run_refs, failed_jobs,
+                                _safe_error(Exception(condition.evidence)))
         else:
             terminal_failure = any(f"'{outcome}'" in condition.evidence for outcome in (
                 "failure", "error", "cancelled", "timed_out", "action_required", "startup_failure",
                 "stale", "neutral", "skipped",
             ))
             state = "failed" if terminal_failure else "pending"
-            receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs, condition.evidence,
+            receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
+                                _safe_error(Exception(condition.evidence)),
                                 60 if state == "pending" else None)
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):
