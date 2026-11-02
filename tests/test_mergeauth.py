@@ -362,3 +362,25 @@ def test_unreadable_legacy_policy_only_accepted_for_proven_unprotected_branch(mo
             mergeauth.required_checks_for_branch("o/r", "main")
     else:
         assert mergeauth.required_checks_for_branch("o/r", "main") == []
+
+
+def test_commit_statuses_use_sha_and_preserve_newest_first(monkeypatch):
+    seen = []
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", lambda endpoint: seen.append(endpoint) or [[
+        {"id": 2, "context": "unit", "state": "success"},
+        {"id": 1, "context": "unit", "state": "failure"},
+    ]])
+    rows = mergeauth.commit_statuses_for_sha("o/r", PR15_HEAD)
+    assert [row["id"] for row in rows] == [2, 1]
+    assert seen == [f"repos/o/r/commits/{PR15_HEAD}/statuses?per_page=100"]
+
+
+@pytest.mark.parametrize("row", [
+    {"id": 1, "context": "", "state": "success"},
+    {"id": 1, "context": "unit", "state": "unknown"},
+    {"id": None, "context": "unit", "state": "success"},
+])
+def test_malformed_commit_status_fails_closed(monkeypatch, row):
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", lambda endpoint: [[row]])
+    with pytest.raises(mergeauth.SourceError):
+        mergeauth.commit_statuses_for_sha("o/r", PR15_HEAD)
