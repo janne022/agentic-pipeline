@@ -328,17 +328,37 @@ def test_required_checks_include_branch_protection_contexts(monkeypatch):
                for c in calls)
 
 
-def test_rulesets_only_repo_does_not_read_legacy_branch_protection(monkeypatch):
+def test_repository_rulesets_and_legacy_protection_are_both_read(monkeypatch):
     calls = []
 
     def pages(endpoint, **kwargs):
         calls.append(endpoint)
-        return [[{"ruleset_id": 23960963, "type": "required_status_checks",
-                  "parameters": {"required_status_checks": [
-                      {"context": "unit", "integration_id": 15368}]}}]]
+        if "/rules/" in endpoint:
+            return [[{"ruleset_id": 23960963, "type": "required_status_checks",
+                      "parameters": {"required_status_checks": [
+                          {"context": "unit", "integration_id": 15368}]}}]]
+        return [{"contexts": ["security"], "checks": [{"context": "security", "app_id": 42}]}]
 
     monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
     assert mergeauth.required_checks_for_branch("janne022/hermes-pipeline", "main") == [  # g0:allow:secrets t_068b4c5f non-secret test repository identifier
-        ("unit", 15368)]
-    assert len(calls) == 1
+        ("security", 42), ("unit", 15368)]
+    assert len(calls) == 2
     assert "/rules/branches/main" in calls[0]  # g0:allow:secrets t_068b4c5f non-secret ruleset endpoint path
+    assert "/protection/required_status_checks" in calls[1]
+
+
+@pytest.mark.parametrize("status", ["HTTP 403", "HTTP 404"])
+@pytest.mark.parametrize("protected", [True, False])
+def test_unreadable_legacy_policy_only_accepted_for_proven_unprotected_branch(monkeypatch, status, protected):
+    def pages(endpoint, **kwargs):
+        if "/rules/" in endpoint:
+            return [[]]
+        raise mergeauth.SourceError(status)
+
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
+    monkeypatch.setattr(mergeauth, "gh_api", lambda *args, **kwargs: {"name": "main", "protected": protected})
+    if protected:
+        with pytest.raises(mergeauth.SourceError, match=status):
+            mergeauth.required_checks_for_branch("o/r", "main")
+    else:
+        assert mergeauth.required_checks_for_branch("o/r", "main") == []
