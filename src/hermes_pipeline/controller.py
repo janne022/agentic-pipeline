@@ -2660,7 +2660,7 @@ class Controller:
                     )
 
                 # Check substantive QA budget: max 1 comprehensive review before repair
-                if f_row["substantive_qa_reviews"] >= 1 and verdict != "APPROVED":
+                if f_row["substantive_qa_reviews"] >= 1:
                     raise ControllerError(
                         "qa_budget_exhausted",
                         "$.substantive_qa_reviews",

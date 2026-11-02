@@ -264,6 +264,16 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     assert f_after_rev["counters"]["substantive_qa_reviews"] == 1
     assert f_after_rev["counters"]["source_repair_rounds"] == 1
 
+    # A second comprehensive verdict cannot bypass the cited-repair path.
+    with pytest.raises(ControllerError) as duplicate:
+        ctrl.record_review_verdict(
+            "feat-defect-repair", head_sha=head_sha1, verdict="APPROVED",
+            reviewer="qa-judge", reviewer_role="independent_reviewer",
+            expected_revision=f_after_rev["revision"], idempotency_key="bypass-repair",
+        )
+    assert duplicate.value.code == "qa_budget_exhausted"
+    assert ctrl.get_feature("feat-defect-repair")["counters"]["substantive_qa_reviews"] == 1
+
     # Worker fixes cited defect on new head
     (repo_dir / "app.txt").write_text("fixed dm controls\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
@@ -315,6 +325,21 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     events = [e["event_type"] for e in ctrl.list_events("feat-defect-repair")]
     assert "SUBSTANTIVE_DEFECT_RECORDED" in events  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     assert "TARGETED_VERIFICATION_RECORDED" in events  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+
+
+def test_review_approval_cannot_spend_substantive_budget_twice(tmp_path: Path):
+    repo_dir = tmp_path / "repo"
+    head_sha = _init_git_repo(repo_dir)
+    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT)
+    ctrl.create_feature("feat-review-budget", repository=TEST_REPO, worktree_path=str(repo_dir),
+                        branch="main", base_sha=head_sha, idempotency_key="create")
+    args = dict(head_sha=head_sha, verdict="APPROVED", reviewer="qa-judge")
+    first = ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="review")
+    assert ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="review") == first
+    with pytest.raises(ControllerError) as duplicate:
+        ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="different-review")
+    assert duplicate.value.code == "qa_budget_exhausted"
+    assert ctrl.get_feature("feat-review-budget")["counters"]["substantive_qa_reviews"] == 1
 
 
 def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
