@@ -1,0 +1,210 @@
+{
+  "id": "pipeline-v2-P2",
+  "version": 1,
+  "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
+  "requirements": [
+    {
+      "id": "REQ-P2-LIFECYCLE",
+      "description": "Partial public-page milestone cannot request final QA and schedules unfinished milestone without spending QA budget",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-RECOVERY",
+      "description": "Interrupted workers (rc0 without protocol, crash after commit, runtime deadline) fence lease, preserve dirty work, and resume same milestone",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;33"
+        },
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;34"
+        },
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;35"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-LEASES",
+      "description": "Exclusive canonical worktree writer lease refuses concurrent writers and fences expired leases",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;a-stale-or-competing-writer-cannot-advance-work"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-ORACLE-FREEZE",
+      "description": "Implementation worker cannot weaken frozen oracle and source/contract mutation invalidates affected evidence",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;an-implementation-worker-cannot-weaken-its-frozen-oracle"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-BOUNDARY",
+      "description": "Controller refuses weaker testing boundaries across unit, mock DB, preview, and synthetic session",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;107"
+        },
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;108"
+        },
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;109"
+        },
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;110"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-ARTIFACT",
+      "description": "Corrupt or missing content-addressed artifact refuses evidence admission and QA eligibility",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;a-corrupt-artifact-cannot-satisfy-a-requirement"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-CLEANUP",
+      "description": "Interrupted run cleans only owned resources, preserves unrelated listener/sentinel, and refuses prod DB targets",
+      "assurance": [
+        {
+          "kind": "scenario",
+          "reference": "evidence-controlled-engineering-delivery;cleanup-preserves-unrelated-resources"
+        }
+      ]
+    },
+    {
+      "id": "REQ-P2-SUITE",
+      "description": "SQLite journal replay, optimistic revisions, idempotency payload conflicts, multiprocess leases, outbox reconciliation, and CLI gates",
+      "assurance": [
+        {
+          "kind": "gate",
+          "reference": "p2-controller-pytest-suite"
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-P2-LIFECYCLE",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P2-RECOVERY",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;33",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;34",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;35"
+      ],
+      "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-P2-LEASES",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;a-stale-or-competing-writer-cannot-advance-work"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P2-ORACLE-FREEZE",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;an-implementation-worker-cannot-weaken-its-frozen-oracle"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P2-BOUNDARY",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;107",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;108",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;109",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;110"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P2-ARTIFACT",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;a-corrupt-artifact-cannot-satisfy-a-requirement"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P2-CLEANUP",
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;cleanup-preserves-unrelated-resources"
+      ],
+      "layer": "security"
+    },
+    {
+      "requirement_id": "REQ-P2-SUITE",
+      "case_ids": [
+        "p2-controller-pytest-suite"
+      ],
+      "layer": "unit"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "P2",
+      "depends_on": [],
+      "requirements": [
+        "REQ-P2-LIFECYCLE",
+        "REQ-P2-RECOVERY",
+        "REQ-P2-LEASES",
+        "REQ-P2-ORACLE-FREEZE",
+        "REQ-P2-BOUNDARY",
+        "REQ-P2-ARTIFACT",
+        "REQ-P2-CLEANUP",
+        "REQ-P2-SUITE"
+      ],
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;33",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;34",
+        "evidence-controlled-engineering-delivery;interrupted-workers-resume-without-declaring-completion;35",
+        "evidence-controlled-engineering-delivery;a-stale-or-competing-writer-cannot-advance-work",
+        "evidence-controlled-engineering-delivery;an-implementation-worker-cannot-weaken-its-frozen-oracle",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;107",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;108",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;109",
+        "evidence-controlled-engineering-delivery;evidence-cannot-substitute-a-weaker-testing-boundary;110",
+        "evidence-controlled-engineering-delivery;a-corrupt-artifact-cannot-satisfy-a-requirement",
+        "evidence-controlled-engineering-delivery;cleanup-preserves-unrelated-resources",
+        "p2-controller-pytest-suite"
+      ],
+      "surfaces": [
+        "controller",
+        "db",
+        "auth",
+        "bdd"
+      ],
+      "risk": "high",
+      "architecture": "controller-sqlite",
+      "visible_behavior": false
+    }
+  ]
+}

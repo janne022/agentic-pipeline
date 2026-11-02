@@ -1,0 +1,162 @@
+"""Small strict schema vocabulary for planner-owned testing contracts.
+
+No schema inference or extra-field tolerance at this trust boundary. Validation
+checks declarations, never certifies that a command or assertion actually ran.
+"""
+from __future__ import annotations
+
+import re
+import hashlib
+from pathlib import Path
+
+
+class ContractError(ValueError):
+    def __init__(self, code, field_path, expected_schema, provided):
+        self.code = code
+        self.field_path = field_path
+        self.expected_schema = expected_schema
+        self.provided_type = type(provided).__name__
+        self.retryable = True
+        self.required_action = 'correct the indicated field and resubmit the same contract'
+        super().__init__(f'{code}: {field_path}: expected {expected_schema}; got {self.provided_type}')
+
+
+# Object fields are all required; no arbitrary keys. Lists are nonempty and unique.
+ID = r'[A-Za-z][A-Za-z0-9_.:-]{0,127}'
+CASE_ID = r'[A-Za-z][A-Za-z0-9_.:;-]{0,511}'
+HASH = r'[0-9a-f]{64}'
+SHA = r'[0-9a-f]{40}'
+LAYERS = ('unit', 'integration', 'browser-e2e', 'bdd-acceptance', 'accessibility', 'visual-regression', 'security')
+HARNESS_CASE = 'owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend'
+DB_CASE = 'evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised'
+SCHEMAS = {
+    'requirement': {'id': ID, 'description': str, 'assurance': [{'kind': ('scenario', 'gate', 'review'), 'reference': str}]},
+    'coverage': {'requirement_id': ID, 'case_ids': [CASE_ID], 'layer': LAYERS},
+    'milestone': {'id': ID, 'requirements': [ID], 'case_ids': [CASE_ID]},
+    'feature': {'id': ID, 'version': int, 'contract_sha256': HASH, 'requirements': ['requirement'], 'coverage': ['coverage'], 'milestones': ['milestone']},
+    'strategy': {'milestone_id': ID, 'surfaces': [str], 'risk': ('low', 'high'), 'architecture': str,
+                 'visible_behavior': bool, 'checks': [{'layer': LAYERS, 'skill_sha256': HASH, 'command_argv': [str],
+                 'environment': str, 'case_ids': [CASE_ID], 'negative_controls': [str]}]},
+    'evidence': {'feature_id': ID, 'milestone_id': ID, 'repository': str, 'head_sha': SHA, 'dirty': bool,
+                 'contract_sha256': HASH, 'harness_sha256': HASH, 'fixture_sha256': HASH,
+                 'runner_sha256': HASH, 'run_id': ID, 'layer': LAYERS, 'environment': str,
+                 'command_argv': [str], 'case_ids': [CASE_ID], 'exit_code': int,
+                 'artifacts': [{'path': str, 'sha256': HASH}], 'skill_sha256': HASH},
+}
+
+
+def _validate(schema, value, path):
+    if isinstance(schema, str) and schema in SCHEMAS:
+        return _validate(SCHEMAS[schema], value, path)
+    valid = True
+    if isinstance(schema, dict):
+        if type(value) is not dict:
+            valid = False
+        else:
+            for key in sorted(set(schema) - set(value)):
+                raise ContractError('MISSING_FIELD', f'{path}.{key}', repr(schema[key]), None)
+            for key in sorted(set(value) - set(schema)):
+                raise ContractError('UNKNOWN_FIELD', f'{path}.{key}', 'no additional fields', value[key])
+            for key, rule in schema.items():
+                _validate(rule, value[key], f'{path}.{key}')
+    elif isinstance(schema, list):
+        if type(value) is not list or not value:
+            valid = False
+        else:
+            if len({repr(item) for item in value}) != len(value):
+                raise ContractError('DUPLICATE', path, 'unique entries', value)
+            for index, item in enumerate(value):
+                _validate(schema[0], item, f'{path}[{index}]')
+    elif isinstance(schema, tuple):
+        valid = type(value) is str and value in schema
+    elif isinstance(schema, str):
+        valid = type(value) is str and re.fullmatch(schema, value) is not None
+    else:
+        valid = type(value) is schema
+        if schema is str:
+            valid = valid and bool(value.strip())
+        if schema is int:
+            valid = valid and value >= 0
+    if not valid:
+        raise ContractError('INVALID_FIELD', path, repr(schema), value)
+
+
+def validate_contract(kind: str, document: dict) -> dict:
+    if kind not in SCHEMAS:
+        raise ContractError('UNKNOWN_SCHEMA', '$', repr(tuple(SCHEMAS)), kind)
+    _validate(SCHEMAS[kind], document, '$')
+    if kind == 'feature':
+        if document['version'] < 1:
+            raise ContractError('INVALID_FIELD', '$.version', 'positive version', document['version'])
+        ids = {r['id'] for r in document['requirements']}
+        covered = {c['requirement_id'] for c in document['coverage']}
+        assigned = {r for m in document['milestones'] for r in m['requirements']}
+        if ids != covered or ids != assigned or len(ids) != len(document['requirements']):
+            raise ContractError('COVERAGE_GAP', '$.coverage', 'every unique requirement covered and assigned exactly by ID', document['coverage'])
+        cases = {c for row in document['coverage'] for c in row['case_ids']}
+        if cases != {c for m in document['milestones'] for c in m['case_ids']}:
+            raise ContractError('CASE_GAP', '$.milestones', 'assigned cases equal covered cases', document['milestones'])
+        for requirement in document['requirements']:
+            selected = {c for row in document['coverage'] if row['requirement_id'] == requirement['id'] for c in row['case_ids']}
+            if any(a['reference'] not in selected for a in requirement['assurance']):
+                raise ContractError('COVERAGE_GAP', '$.coverage', 'assurance references selected case or gate IDs', requirement['assurance'])
+    return document
+
+
+def require_boundary(required: str, observed: str) -> None:
+    if required != observed:
+        raise ContractError('BOUNDARY_MISMATCH', '$.environment', required, observed)
+
+
+def admit_check(check: dict, observed: dict) -> None:
+    """Compare independently observed results, not a worker's verified flag.
+
+    This check is necessary, not sufficient: the executor must own the observed
+    object and separately read report/artifact bytes and verify frozen provenance.
+    """
+    for field in ('layer', 'environment', 'skill_sha256'):
+        if observed.get(field) != check[field]:
+            raise ContractError('BOUNDARY_MISMATCH', f'$.{field}', check[field], observed.get(field))
+    if not set(check['case_ids']).issubset(set(observed.get('case_ids', []))):
+        raise ContractError('MISSING_REQUIRED', '$.case_ids', repr(check['case_ids']), observed.get('case_ids'))
+    if observed.get('measurement') != 'measured' or type(observed.get('exit_code')) is not int or observed['exit_code'] != 0:
+        raise ContractError('NOT_MEASURED_OR_FAILED', '$.measurement', 'measured successful execution', observed.get('measurement'))  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+
+
+def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
+                     architecture: str, visible_behavior: bool) -> tuple[dict, dict]:
+    """Resolve required layers and load candidate skill text, not installed copies."""
+    if not surfaces or set(surfaces) - {'domain', 'db', 'api', 'ui', 'bdd', 'auth', 'controller'}:
+        raise ContractError('UNKNOWN_SURFACE', '$.surfaces', 'known changed surfaces', surfaces)
+    layers = {'unit'}
+    if set(surfaces) & {'db', 'api', 'auth', 'controller'}:
+        layers.add('integration')
+    if 'bdd' in surfaces:
+        layers.add('bdd-acceptance')
+    if visible_behavior or 'ui' in surfaces:
+        layers.update({'browser-e2e', 'accessibility', 'visual-regression'})
+    if risk == 'high' or set(surfaces) & {'db', 'auth'}:
+        layers.add('security')
+    skills = {}
+    for layer in ['foundations', *sorted(layers)]:
+        path = root / 'skills' / f'testing-{layer}' / 'SKILL.md'
+        text = path.read_text()
+        for section in ('Applicability', 'Repository tooling and fixtures', 'Assertion strength and negative paths',
+                        'Isolation and cleanup', 'Required evidence', 'Forbidden shortcuts', 'Deterministic gate'):
+            if f'## {section}' not in text:
+                raise ContractError('INVALID_SKILL', str(path), section, text)
+        skills[layer] = text
+    environments = {'unit': 'python-unit', 'integration': 'postgresql-rls', 'browser-e2e': 'real-served-browser',
+                    'bdd-acceptance': 'cucumber', 'accessibility': 'served-ax-keyboard',
+                    'visual-regression': 'reviewed-visual-baseline', 'security': 'postgresql-rls'}
+    checks = [{'layer': layer, 'skill_sha256': hashlib.sha256(skills[layer].encode()).hexdigest(),
+               'command_argv': ['uv', 'run', 'pytest', 'tests/v2', '-q'] if layer == 'unit' else
+                               ['uv', 'run', 'python', '-m', 'hermes_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else []),
+               'environment': environments[layer],
+               'case_ids': ['tests.v2.test_testing_contracts::test_evidence_cannot_substitute_weaker_layers_or_environments'] if layer == 'unit' else [DB_CASE if layer in {'integration', 'security'} else HARNESS_CASE],
+               'negative_controls': ['missing-persistence', 'broken-authorization'] if layer in {'integration', 'security', 'bdd-acceptance'} else ['preview' if layer == 'browser-e2e' else 'missing-required-measurement']}
+              for layer in sorted(layers)]
+    strategy = {'milestone_id': milestone, 'surfaces': surfaces, 'risk': risk, 'architecture': architecture,
+                'visible_behavior': visible_behavior, 'checks': checks}
+    validate_contract('strategy', strategy)
+    return strategy, skills
