@@ -17,7 +17,7 @@ uv run pytest      # run the test suite
 
 ### Portable harness investigation
 
-`uv run python -m hermes_pipeline.harness_inventory` lists installed Codex,
+`uv run hpipe harnesses` lists installed Codex,
 OpenCode, and Claude Code executables and versions without starting a session.
 It does not establish delegation support. The opt-in probes
 `uv run python scripts/probe_codex_delegation.py --run` and
@@ -35,7 +35,7 @@ The experimental local board can create a new controller database and start at
 `http://127.0.0.1:8765/`:
 
 ```bash
-uv run python -m hermes_pipeline.local_board --init-db ./pipeline-board.db
+uv run hpipe board --init-db ./pipeline-board.db
 ```
 
 Use `--db ./pipeline-board.db` on later runs. The board currently creates draft
