@@ -268,12 +268,9 @@ Cover the normal path, a concrete failure, and an empty state where one can
 exist. Validity rules belong to `frontend-ux` — load and reference it.
 
 **A UI card without a rendered-surface differential is not ready to route.** It names: the
-`DESIGN.md` section it obeys (or `no render spec`); the harness journey (`*-browser.mjs`, `.hermes/journeys/`) it extends — adding
-one gated if the repo has none — with its assertion — `assert signup
-renders >= 1 question` — and its evidence path. Function-only acceptance ("ID recycling,
-blank label → 400, dialog focus") ships pages with no questions. Never waive the design pass in a card
-("axe absence is reportable, not a gate"); `incomplete` is unverified
-until measured.
+`DESIGN.md` section (or `no render spec`); the harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it — add or extend a gated journey as needed — with its assertion — `assert signup
+renders >= 1 question` — and evidence path. Never waive the design pass in a card;
+`incomplete` is unverified until reviewed with rule-appropriate evidence.
 
 ### 5. Route with the binding template
 

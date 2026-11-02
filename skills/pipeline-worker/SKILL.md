@@ -13,9 +13,8 @@ metadata:
 
 # Pipeline Worker Skill
 
-Implement bounded kanban cards in repositories, delivered through reviewable PRs. The
-repository defines the work; this skill defines safe implementation and evidence.
-`frontend-ux` extends it for UI work.
+Implement bounded kanban cards through reviewable PRs. The repository defines the
+work; `frontend-ux` extends this skill for UI work.
 
 ## When to Use
 
@@ -34,9 +33,8 @@ your own PR, or claim completion from a local run.
   are the execution contract.
 - Read repository instructions (`AGENTS.md`, contributing docs) and
   `.hermes/pipeline.yaml` if present. A missing manifest means default gates only.
-- Use `terminal` for Git, test, gate, GitHub, and package-manager commands; use
-  `read_file`, `search_files`, and `write_file` for repository work. Keep commands
-  explicit and record actual output.
+- Use `terminal` for Git, tests, gates, GitHub, and package managers; use
+  `read_file`, `search_files`, and `write_file` for repository work. Record actual output.
 - `test-driven-development` supplies the red-green-refactor discipline. Load it and
   follow its procedure; do not reproduce it here.
 - `kanban_request_review` delegates independent review to `qa-judge`; the task's
@@ -44,8 +42,8 @@ your own PR, or claim completion from a local run.
 
 ## How to Run
 
-1. Orient from the card and repository, then create one task branch, and run the
-   dependency pre-flight before the first code commit.
+1. Inspect the card and repository, create a task branch, and run dependency
+   pre-flight before the first code commit.
 2. Add a failing behavior test, implement the minimum, and refactor while green.
 3. Run the manifest ladder locally, open a PR with the required checklist and
    evidence, and wait for exact-head CI.
@@ -205,10 +203,10 @@ object with the C4 triple:
 {"pr": <n>, "head_sha": <sha>, "contract": "<OWNER>/<REPO>"}
 ```
 
-A UI card's handoff also carries the harness delta it named (`{"harness":
-"<script>", "assertions_added": <n>, "evidence": "<path>"}`); no delta means
-unfinished — a pinned skill is not "read" because it was pinned, and
-`frontend-ux`'s ladder leaves the artifact that proves a screen was looked at.
+A UI handoff names the harness, assertion (whether added or already present),
+execution result, and rendered-surface evidence path. An existing assertion must
+actually cover the changed behavior and pass; missing or unrun evidence is
+unfinished. Pinning `frontend-ux` does not mean it was read.
 
 Include the PR URL, check outcomes, local exit code and changed paths when
 available; the triple never bypasses CI. A `local-only` task may carry the same
@@ -294,16 +292,16 @@ own text, so trust these over it:
 ## Pitfalls
 
 - Never push to `main`, `master`, or another default branch, even for a one-line fix.
-- A red test that was not run is not TDD evidence. Do not delete, weaken, or
-  comment out a test to make a run green.
+- A red test that was not run is not TDD evidence; a skipped test is not a passing
+  test. Do not delete, weaken, or comment out a test to make a run green.
 - `hpipe check` exit `2` means configuration is wrong, not that the implementation
   is clean. Distinguish a violation from a malformed manifest.
 - Local checks are advisory. CI, branch protection, and the exact head are the
   authority; never copy a local result into completion evidence as if it were CI.
 - A branch can be green at an old SHA after a force-push. Preserve the reviewed
   SHA and wait for the new run.
-- Do not ask the planner to merge silently or treat a zero `gh` exit as an accepted
-  merge.
+- Do not ask the planner to merge silently, use a merge commit, or treat a zero
+  exit from `gh` as proof that GitHub accepted the merge.
 - An unfinished marker, stub, skipped test, or empty body is incomplete even if it
   imports. Fix it or report the blocker.
 - Keep local gate evidence on the PR; never put secrets or raw credentials in task

@@ -190,18 +190,31 @@ def test_intake_requires_a_rendered_surface_differential_for_ui_cards() -> None:
     _, body = _parts(INTAKE)
     for phrase in (
         "rendered-surface differential",
-        "harness journey (`*-browser.mjs`, `.hermes/journeys/`) it extends",
+        "harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it",
         "its assertion — `assert signup",
         "`incomplete` is unverified",
         "Never waive the design pass in a card",
     ):
         assert phrase in body, phrase
     _, worker = _parts(WORKER)
-    assert '{"harness":' in worker and "assertions_added" in worker
+    normalized_worker = " ".join(worker.split())
+    assert "whether added or already present" in normalized_worker
+    assert "actually cover the changed behavior and pass" in normalized_worker
+    assert "missing or unrun evidence is unfinished" in normalized_worker
+    assert "a skipped test is not a passing test" in normalized_worker
+    assert "use a merge commit" in normalized_worker
     # The reviewer is the last line: a green typecheck/unit gate is not UI evidence.
     _, reviewer = _parts(GATEKEEPER)
     assert "a green typecheck/unit gate is not UI evidence" in reviewer
     assert "`axe` `incomplete` is not a pass" in reviewer
+
+
+def test_accessibility_incomplete_review_is_specific_to_the_rule() -> None:
+    _, frontend = _parts(ROOT / "skills" / "frontend-ux" / "SKILL.md")
+    text = " ".join(frontend.split())
+    assert "review each `incomplete` finding using evidence appropriate to its rule" in text
+    assert "measuring contrast for contrast findings" in text
+    assert "every `incomplete` node resolved with a measured ratio" not in text
 
 
 def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
