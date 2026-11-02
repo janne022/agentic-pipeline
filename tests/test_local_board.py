@@ -69,6 +69,30 @@ def test_only_documented_fields_and_actions_are_accepted(board):
     assert call(server, 'GET', '/')[0] == 200
 
 
+def test_board_responses_omit_controller_lease_identifiers(board, tmp_path, monkeypatch):
+    server, controller = board
+
+    def with_lease(state):
+        state['milestones']['m1'] = {'id': 'm1', 'ordinal': 0, 'state': 'ACTIVE',
+                                     'depends_on': [], 'active_lease_id': 'private-lease'}
+        state['active_leases'] = [{'milestone_id': 'm1', 'worker_id': 'worker',
+                                   'run_id': 'run', 'lease_id': 'private-lease'}]
+        return state
+
+    for method in ('create_feature', 'get_feature', 'update_feature_card'):
+        original = getattr(controller, method)
+        monkeypatch.setattr(controller, method, lambda *a, _original=original, **kw: with_lease(_original(*a, **kw)))
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    edit = {'title': 'Title', 'description': 'Details', 'expected_revision': 1, 'idempotency_key': 'edit-a'}
+    for method, path, payload in [('POST', '/api/cards', body), ('GET', '/api/cards/card-a', None),
+                                  ('POST', '/api/cards/card-a', edit)]:
+        code, response = call(server, method, path, payload, **(headers(server) if method == 'POST' else {}))
+        assert code == 200 and 'private-lease' not in json.dumps(response)
+        assert response['feature']['active_leases'] == [{'milestone_id': 'm1', 'worker_id': 'worker', 'run_id': 'run'}]
+        assert response['feature']['milestones']['m1']['state'] == 'ACTIVE'
+
+
 def test_foreign_database_is_refused_without_modification(tmp_path, monkeypatch):
     db = tmp_path / 'foreign.db'
     with sqlite3.connect(db) as conn:
