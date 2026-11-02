@@ -244,7 +244,7 @@ def _no_classic_rules(repo: str) -> bool:
     repository = (data.get("data") or {}).get("repository") if isinstance(data.get("data"), dict) else None
     if not isinstance(repository, dict) or repository.get("viewerPermission") != "ADMIN":
         raise SourceError("classic branch protection requires administrator visibility")
-    rules = repository.get("branchProtectionRules")
+    rules = repository.get("branchProtectionRules")  # g0:allow:secrets #132 public GraphQL field
     if not isinstance(rules, dict) or type(rules.get("totalCount")) is not int:
         raise SourceError("malformed classic branch protection rule list")
     page = rules.get("pageInfo")

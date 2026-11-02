@@ -390,7 +390,7 @@ def test_ruleset_only_branch_requires_independent_empty_classic_rule_evidence(mo
 ])
 def test_classic_rule_absence_requires_complete_admin_response(monkeypatch, rules, permission, expected):
     monkeypatch.setattr(mergeauth, "_run_gh", lambda args: json.dumps({"data": {"repository": {
-        "viewerPermission": permission, "branchProtectionRules": rules}}}))
+        "viewerPermission": permission, "branchProtectionRules": rules}}}))  # g0:allow:secrets #132 public GraphQL fields
     if expected is None:
         with pytest.raises(mergeauth.SourceError):
             mergeauth._no_classic_rules("o/r")
