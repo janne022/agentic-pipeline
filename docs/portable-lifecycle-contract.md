@@ -65,6 +65,15 @@ are insufficient. A role configuration that says “read only” is not proof of
 independence or permission enforcement. Release still requires the existing
 authoritative merge checks and final approval policy.
 
+Codex subagents [inherit their parent session's sandbox](https://learn.chatgpt.com/docs/agent-configuration/subagents). A reviewer child of a
+workspace-write implementation session therefore cannot obtain an independently
+enforced read-only sandbox from its role instructions. A Codex implementation
+should evaluate a separately launched read-only review session, with its own
+controller assignment and native identity, and use native delegation inside
+that session only where useful. The controller must still authenticate and bind
+the review receipt; a second session alone does not establish that boundary.
+Do not silently weaken reviewer isolation to fit a single parent.
+
 CI evidence must come from an authorized GitHub policy/check reader, not a
 worker- or board-supplied `SUCCESS` flag. Bind the receipt to repository, PR,
 full current head and base, required-check policy and observed result. Recheck

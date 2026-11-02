@@ -20,6 +20,12 @@ The existing controller has a SQLite journal, revision checks, worktree leases, 
 | OpenCode | `1.18.10` | An isolated probe observed an allowed task and a completed child session tied to its parent, returning `PROBE_OK`. | Error handling, cancellation, durable recovery, independent review, and CI binding. |
 | Claude Code | `2.1.315` | A temporary isolated installation ran. Both an isolated configuration and a read-only check of the default profile reported no authenticated account, so this did not exercise a subagent. | Real delegation, recovery, independence, and CI binding in an authenticated environment. |
 
+For the tested versions, basic Codex and OpenCode delegation can be explored in
+disposable prototypes. Claude delegation is unverified. Trusted production
+dispatch and independent review remain no-go for all three until native run
+identity, ownership, reviewer provenance and current-head CI can be enforced
+at a protected controller boundary.
+
 ### Codex CLI probe
 
 On Windows, using existing authentication and user configuration, the following read-only request was run with `codex-cli 0.166.0-alpha.5.1`:
@@ -52,6 +58,33 @@ child lifecycle, independently read child history, completed root turn, and
 successful temporary-workdir cleanup. It used existing authentication and
 created a normal persisted session. The checks in `not_verified` remain open.
 
+A separate experiment stopped the app-server after a child and its parent turn
+completed, started a fresh app-server, and retrieved that same completed child's
+final synthetic result through `thread/turns/list`. This demonstrates result
+persistence across a normal server restart for that completed run; it does not
+establish recovery while an agent is running or interrupted.
+
+A further disposable experiment forcibly stopped its own app-server after a
+child turn and command were observed in progress. A fresh app-server then read
+both the child and root turns as `interrupted`; the temporary workspace was
+removed. This demonstrates persisted interruption state in that run, not
+automatic continuation or preservation of in-progress work.
+
+A repeat, then a second run with stricter child identity and path checks,
+resumed the same interrupted root thread explicitly and submitted a
+new turn requesting a fresh child. Native events showed that new child start and
+complete, and its persisted final result matched the synthetic marker. This is
+evidence for explicit recovery with a new child, not automatic replay or
+preservation of an interrupted child's work. The temporary directories initially
+remained locked on Windows and were removed after the test processes exited.
+
+Two separate read-only review sessions used disposable code fixtures: one
+function multiplied where division was required, and the control divided as
+specified. In each run the native child completed, recorded a successful
+command naming the fixture, and returned the expected `BUG` or `CLEAN` result.
+This is a small feasibility check, not proof of review quality or authenticated
+reviewer provenance. The test sessions were persisted in the existing account.
+
 A separate disposable write-denial experiment used the same read-only app-server
 settings and asked the child to create a synthetic file in its working directory.
 The child history contained a `commandExecution` mentioning that file, with
@@ -62,6 +95,29 @@ a separate disposable workspace used `workspace-write`/`workspaceWrite` for
 the same synthetic task: child history reported a completed command with exit
 code 0 and the file existed before cleanup. The experiments used the existing
 account and created persisted test sessions.
+
+The first bounded cancellation probe did not observe an active child command in
+time to submit an interrupt. A second disposable run observed a child turn in
+progress with a command, sent `turn/interrupt` for that child and turn, received
+an accepted response, and read the child turn back as `interrupted`. The probe
+stopped after that readback. A repeat observed the same interrupt result but
+the root had not reached a terminal state by the 75-second probe deadline.
+That outcome does not prove permanent failure; automatic parent continuation
+after interruption remains unverified. Temporary work directories were
+removed.
+
+In a separate synthetic context experiment, the parent was given a random value
+and instructed not to forward it. The directly delegated child returned
+`UNKNOWN`, and the visible child history did not contain the value. That child
+also spawned a nested agent. The available history did not establish the full
+context delivered to either agent, so this single observation is not proof of
+context isolation or reviewer independence.
+
+In a separate Codex app-server concurrency experiment, the root's native
+completed lifecycle events were ordered `started`, `started`, `completed`,
+`completed` for two distinct direct child IDs, and the root turn completed.
+This demonstrates overlapping child lifetimes in that run. The experiment
+did not independently retrieve both child results or establish capacity limits.
 
 ### OpenCode CLI probe
 
