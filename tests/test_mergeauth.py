@@ -364,6 +364,40 @@ def test_unreadable_legacy_policy_only_accepted_for_proven_unprotected_branch(mo
         assert mergeauth.required_checks_for_branch("o/r", "main") == []
 
 
+def test_ruleset_only_branch_requires_independent_empty_classic_rule_evidence(monkeypatch):
+    def pages(endpoint, **kwargs):
+        if "/rules/" in endpoint:
+            return [[{"ruleset_id": 1, "type": "required_status_checks",
+                      "parameters": {"required_status_checks": [{"context": "unit", "integration_id": 42}]}}]]
+        raise mergeauth.SourceError("HTTP 404")
+
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
+    monkeypatch.setattr(mergeauth, "gh_api", lambda *args: {
+        "name": "main", "protected": True, "protection": {"enabled": False}})
+    monkeypatch.setattr(mergeauth, "_no_classic_rules", lambda repo: True)
+    assert mergeauth.required_checks_for_branch("o/r", "main") == [("unit", 42)]
+    monkeypatch.setattr(mergeauth, "_no_classic_rules", lambda repo: False)
+    with pytest.raises(mergeauth.SourceError, match="HTTP 404"):
+        mergeauth.required_checks_for_branch("o/r", "main")
+
+
+@pytest.mark.parametrize("rules,permission,expected", [
+    ({"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}, "ADMIN", True),
+    ({"totalCount": 1, "nodes": [{"pattern": "main"}], "pageInfo": {"hasNextPage": False}}, "ADMIN", False),
+    ({"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": True}}, "ADMIN", False),
+    ({"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}, "READ", None),
+    ({"totalCount": False, "nodes": [], "pageInfo": {"hasNextPage": False}}, "ADMIN", None),
+])
+def test_classic_rule_absence_requires_complete_admin_response(monkeypatch, rules, permission, expected):
+    monkeypatch.setattr(mergeauth, "_run_gh", lambda args: json.dumps({"data": {"repository": {
+        "viewerPermission": permission, "branchProtectionRules": rules}}}))
+    if expected is None:
+        with pytest.raises(mergeauth.SourceError):
+            mergeauth._no_classic_rules("o/r")
+    else:
+        assert mergeauth._no_classic_rules("o/r") is expected
+
+
 def test_commit_statuses_use_sha_and_preserve_newest_first(monkeypatch):
     seen = []
     monkeypatch.setattr(mergeauth, "_gh_api_pages", lambda endpoint: seen.append(endpoint) or [[

@@ -119,6 +119,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   and deletions, and fences the result against a changed controller revision.
   Its readback is a point-in-time observation and only supports GitHub; it does
   not establish that the earlier CI or review evidence was authenticated.
+  The requested target branch must match the merged PR, but is not yet bound to
+  an independently configured target in controller state.
   Existing `LANDED_VERIFIED` records produced by older local-worktree checks
   are not automatically revalidated and must not be treated as this evidence.
 - The current active-lease check validates an ID and expiry, but does not
@@ -136,9 +138,10 @@ run. No automatic reset of review history or inferred successful cleanup.
   snapshot. Its receipt is useful input to a trusted wait consumer; integrating
   it with the portable controller still requires a protected admission path.
   Legacy branch protection must also be readable: a ruleset alone cannot prove
-  that no additional legacy checks exist. On this repository's `main`, branch
-  metadata reports protection but the legacy endpoint currently returns 404;
-  the observer therefore refuses to conclude that the policy is complete.
+  that no additional legacy checks exist. When the legacy endpoint returns 404,
+  a ruleset-only branch is accepted only if branch metadata says classic
+  protection is disabled and an administrator-visible GraphQL rule list is
+  completely empty. A missing, ambiguous or inaccessible list remains a hold.
   Required commit statuses are checked alongside check runs; app-bound contexts
   still require a matching check run from that app. This does not authenticate
   the observer as a controller handoff authority.
