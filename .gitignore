@@ -6,3 +6,4 @@ __pycache__/
 .hermes/graph/
 .hermes/red-obs/
 *.egg-info/
+node_modules/

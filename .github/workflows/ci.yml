@@ -14,8 +14,8 @@ permissions:
 jobs:
   unit:
     name: unit
-    runs-on: [self-hosted, Linux, X64, hermes-pipeline]
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       UV_PYTHON: '3.12'
     steps:
@@ -26,5 +26,5 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
       - name: Run tests
-        timeout-minutes: 30
-        run: uv run pytest -q
+        timeout-minutes: 45
+        run: PYTHONPATH=src uv run pytest -q

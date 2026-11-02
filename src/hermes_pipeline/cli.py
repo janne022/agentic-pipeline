@@ -25,6 +25,11 @@ def main(argv: list[str] | None = None) -> int:
         rest = list(argv[1:])
         return rename_main(rest[1:] if rest and rest[0] == "rename" else rest)
 
+    if argv and argv[0] == "controller":
+        from .controller import controller_cli_main
+
+        return controller_cli_main(list(argv[1:]))
+
     parser = argparse.ArgumentParser(prog="hpipe")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -272,6 +277,11 @@ def main(argv: list[str] | None = None) -> int:
     p_impact.add_argument("--repo", default=".", type=Path)
     p_impact.add_argument("targets", nargs="+",
                           help="changed file paths or symbol ids/names")
+
+    sub.add_parser(
+        "controller",
+        help="Pipeline 2.0 durable workflow controller, leases and recovery",
+    )
 
     args = parser.parse_args(argv)
 
