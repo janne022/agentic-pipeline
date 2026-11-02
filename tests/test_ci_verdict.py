@@ -108,6 +108,17 @@ def test_current_head_terminal_failure_includes_job_reference(monkeypatch):
     assert result["head"] == "b" * 40
 
 
+@pytest.mark.parametrize("status, expected", [("error", "failed"), ("failure", "failed"), ("pending", "pending")])
+def test_commit_status_outcome_classification(monkeypatch, status, expected):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": False,
+                                       "evidence": f"unit: commit status '{status}'"})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    assert ci_verdict.verdict("acme/project", 12)["state"] == expected
+
+
 def test_stable_green_current_head_is_passed(monkeypatch):
     monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "e" * 40)
     monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "release/3")

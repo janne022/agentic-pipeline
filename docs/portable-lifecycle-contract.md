@@ -136,8 +136,9 @@ run. No automatic reset of review history or inferred successful cleanup.
   that no additional legacy checks exist. On this repository's `main`, branch
   metadata reports protection but the legacy endpoint currently returns 404;
   the observer therefore refuses to conclude that the policy is complete.
-  Required commit statuses also need verification alongside check runs before
-  the observer can establish a complete successful CI verdict.
+  Required commit statuses are checked alongside check runs; app-bound contexts
+  still require a matching check run from that app. This does not authenticate
+  the observer as a controller handoff authority.
 - `ci_wait.py` uses Hermes scheduled-wait APIs and an expected event/generation
   check. Its native dependency and first-party ownership boundary are not a
   portable implementation. Preserve the existing Hermes route and tests.

@@ -225,13 +225,13 @@ def _check_contexts(
                              f"base {base!r} has no required contexts; all {len(runs)} runs green at {head[:12]}")
         return Condition("a-required-contexts", False,
                          f"base {base!r} has no required contexts; not all workflow runs green at {head[:12]}")
-    if not runs:
-        return Condition(
-            "a-required-contexts",
-            False,
-            f"no workflow runs at head {head[:12]}; required contexts "
-            f"{required!r} have never run there",
-        )
+    try:
+        statuses = mergeauth.commit_statuses_for_sha(repo, head)
+    except SourceError as exc:
+        return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
+    latest_status = {}
+    for status in statuses:
+        latest_status.setdefault(status["context"], status["state"])
     outcomes = {}
     try:
         for run in runs:
@@ -266,11 +266,14 @@ def _check_contexts(
                        if check.get("name") == context
                        and (check.get("app") or {}).get("id") == app_id
                        and check.get("head_sha") == head]
-        if not matches:
-            failures.append(f"{context}: missing")
+        status_state = latest_status.get(context)
+        if not matches and (status_state is None or app_id is not None):
+            failures.append(f"{context}: never run or missing required app")
         elif any(j.get("status") != "completed" or j.get("conclusion") != "success"
                  for j in matches):
             failures.append(f"{context}: {[(j.get('status'), j.get('conclusion')) for j in matches]}")
+        if status_state is not None and status_state != "success":
+            failures.append(f"{context}: commit status '{status_state}'")
     if not failures:
         return Condition("a-required-contexts", True,
                          f"{', '.join(item[0] if isinstance(item, tuple) else item for item in required)}: completed/success at head {head[:12]}")

@@ -306,6 +306,17 @@ def check_runs_for_sha(repo: str, sha: str) -> list[dict]:
     return _rows_from_pages(_gh_api_pages(endpoint), "check_runs", endpoint)
 
 
+def commit_statuses_for_sha(repo: str, sha: str) -> list[dict]:
+    """Read every commit status, newest first, at the immutable commit SHA."""
+    endpoint = f"repos/{repo}/commits/{sha}/statuses?per_page=100"
+    rows = _array_rows(_gh_api_pages(endpoint), endpoint,
+                       lambda row: row.get("id") if _positive_id(row.get("id")) else None)
+    if any(not isinstance(row.get("context"), str) or not row["context"]
+           or row.get("state") not in {"error", "failure", "pending", "success"} for row in rows):
+        raise SourceError(f"malformed commit status from {endpoint}")
+    return rows
+
+
 def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
                      sleep: Callable[[float], None] = _sleep) -> list[dict]:
     """All job rows for one workflow run: name/status/conclusion."""

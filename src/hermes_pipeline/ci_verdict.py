@@ -94,7 +94,7 @@ def verdict(repo: str, number: int) -> dict:
             receipt = CIVerdict("passed", head, base, references, run_refs, failed_jobs, condition.evidence)
         else:
             terminal_failure = any(f"'{outcome}'" in condition.evidence for outcome in (
-                "failure", "cancelled", "timed_out", "action_required", "startup_failure",
+                "failure", "error", "cancelled", "timed_out", "action_required", "startup_failure",
                 "stale", "neutral", "skipped",
             ))
             state = "failed" if terminal_failure else "pending"
