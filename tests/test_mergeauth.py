@@ -344,7 +344,7 @@ def test_repository_rulesets_and_legacy_protection_are_both_read(monkeypatch):
         ("security", 42), ("unit", 15368)]
     assert len(calls) == 2
     assert "/rules/branches/main" in calls[0]  # g0:allow:secrets t_068b4c5f non-secret ruleset endpoint path
-    assert "/protection/required_status_checks" in calls[1]
+    assert "/protection/required_status_checks" in calls[1]  # g0:allow:secrets #132 public GitHub API path
 
 
 @pytest.mark.parametrize("status", ["HTTP 403", "HTTP 404"])

@@ -338,7 +338,7 @@ def test_aborted_qa_and_timed_out_planner_do_not_erase_completed_review(board):
 @pytest.mark.parametrize("outcome", ["crashed", "rate_limited", "timed_out", "spawn_failed"])
 @pytest.mark.parametrize("transition", [None, "status", "review_reopened", "blocked", "completed", "edited"])
 def test_failed_review_retry_never_discards_other_events(board, outcome, transition):
-    if os.environ.get("HERMES_NATIVE_SOURCE"):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
         pytest.skip("portable historical event fixture; native lifecycle is covered separately")
     conn, task, _, _ = board
     conn.execute("UPDATE task_events SET id=id+10 WHERE id>=4")
@@ -353,7 +353,7 @@ def test_failed_review_retry_never_discards_other_events(board, outcome, transit
 
 
 def test_failed_claim_after_completed_review_is_not_treated_as_a_retry(board):
-    if os.environ.get("HERMES_NATIVE_SOURCE"):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
         pytest.skip("portable historical event fixture; native lifecycle is covered separately")
     conn, task, _, _ = board
     conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review','crashed',13,14,'{}')", (task,))
