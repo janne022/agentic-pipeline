@@ -85,6 +85,29 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             continue
         subsequent = [e for e in task_events[task_id]
                       if e["id"] > request["id"] and e["kind"] not in observations]
+        # Ignore only a complete, verdict-free failed reviewer attempt. Any
+        # other event from that run remains visible and fails closed.
+        failed_attempts = {"crashed", "rate_limited", "timed_out", "spawn_failed"}
+        failed_ignored = set()
+        for event in subsequent:
+            if event["kind"] not in failed_attempts:
+                continue
+            rid = event["run_id"]
+            prior = run_index.get((task_id, rid))
+            linked = [e for e in subsequent if e["run_id"] == rid]
+            if (prior is None or prior[0]["profile"] != reviewer or prior[0]["outcome"] != event["kind"]
+                    or len(linked) != 2 or linked[0]["kind"] != "claimed" or linked[1]["id"] != event["id"]
+                    or not any(e["id"] > event["id"] and e["kind"] == "claimed" and e["run_id"] != rid
+                               for e in subsequent)):
+                continue
+            try:
+                claim_payload = _object(linked[0]["payload"], "failed review claim")
+            except ProvenanceError:
+                continue
+            if (type(rid) is int and type(claim_payload.get("run_id")) is int
+                    and claim_payload["run_id"] == rid and claim_payload.get("source_status") == "review"):
+                failed_ignored.update((linked[0]["id"], event["id"]))
+        subsequent = [e for e in subsequent if e["id"] not in failed_ignored]
         # A reclaimed review attempt with no verdict is not a review. Discard only
         # its own claim and immediately following scheduler recovery events.
         ignored = set()
