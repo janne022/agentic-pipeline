@@ -26,4 +26,4 @@ gates:
 
 ci:
   contract: janne022/hermes-pipeline
-  runs_on: [self-hosted, Linux, X64, hermes-pipeline]
+  runs_on: ubuntu-latest
