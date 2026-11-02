@@ -110,9 +110,10 @@ run. No automatic reset of review history or inferred successful cleanup.
 - `controller.py` has a SQLite journal, payload-bound idempotency, milestone
   leases, and owned-resource recovery. Its current candidate review and CI
   entry points accept caller-provided identities and CI states; they are not yet
-  the authenticated boundary specified here. `submit_release` evaluates before
-  acquiring its write transaction. Do not use these paths as proof of release
-  authority until the evidence and concurrency gaps are closed.
+  the authenticated boundary specified here. `submit_release` checks recorded
+  eligibility under its write transaction, but the provider still needs its own
+  exact-head precondition. Do not use these paths as proof of release authority
+  until the evidence and concurrency gaps are closed.
 - The current active-lease check validates an ID and expiry, but does not
   authenticate the calling process; feature state exposes active lease IDs,
   and the CLI accepts worker and run identifiers from the caller. A portable

@@ -2972,11 +2972,17 @@ class Controller:
     ) -> dict[str, Any]:
         """Release governor evaluation: validates exact-head CI, independent QA approval, and PR snapshot."""
         with self._connect() as conn:
-            f_row = self._require_feature_row(conn, feature_id)
-            m_rows = conn.execute(
-                "SELECT * FROM milestones WHERE feature_id = ?",
-                (feature_id,),
-            ).fetchall()
+            return self._evaluate_release(conn, feature_id, expected_head_sha, pr_snapshot, shadow_mode)
+
+    def _evaluate_release(
+        self, conn: sqlite3.Connection, feature_id: str, expected_head_sha: str,
+        pr_snapshot: dict[str, Any] | None, shadow_mode: bool,
+    ) -> dict[str, Any]:
+        f_row = self._require_feature_row(conn, feature_id)
+        m_rows = conn.execute(
+            "SELECT * FROM milestones WHERE feature_id = ?",
+            (feature_id,),
+        ).fetchall()
 
         reasons: list[str] = []
         if f_row["head_sha"] != expected_head_sha:
@@ -3020,17 +3026,6 @@ class Controller:
         idempotency_key: str,
     ) -> dict[str, Any]:
         """Submit release to authorized provider adapter. Provider acknowledgement alone never completes landing."""
-        eval_res = self.evaluate_release(feature_id, expected_head_sha=expected_head_sha)
-        if not eval_res["eligible"]:
-            raise ControllerError(
-                "release_not_eligible",
-                "$.release_eligibility",
-                "all exact-head release conditions satisfied",
-                eval_res["reasons"],
-                category="ACCEPTANCE_GAP",
-                retryable=False,
-            )
-
         idem_payload = {
             "op": "submit_release",
             "feature_id": feature_id,
@@ -3046,6 +3041,16 @@ class Controller:
                 f_row = self._require_feature_row(conn, feature_id)
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
+                eval_res = self._evaluate_release(conn, feature_id, expected_head_sha, None, True)
+                if not eval_res["eligible"]:
+                    raise ControllerError(
+                        "release_not_eligible",
+                        "$.release_eligibility",
+                        "all exact-head release conditions satisfied",
+                        eval_res["reasons"],
+                        category="ACCEPTANCE_GAP",
+                        retryable=False,
+                    )
 
                 provider_receipt = provider_adapter_fn({
                     "feature_id": feature_id,
