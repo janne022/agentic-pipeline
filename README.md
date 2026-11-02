@@ -22,10 +22,11 @@ OpenCode, and Claude Code executables and versions without starting a session.
 It does not establish delegation support. The opt-in probes
 `uv run python scripts/probe_codex_delegation.py --run` and
 `uv run python scripts/probe_opencode_delegation.py --live --scratch <dir>`,
-and `uv run python scripts/probe_claude_delegation.py --run` contact a model
+`uv run python scripts/probe_claude_delegation.py --run`, and
+`uv run python scripts/probe_codex_app_server.py --run --scratch <dir>` contact a model
 provider and may consume usage. The OpenCode scratch directory
-must be outside repositories and agent configuration trees; see the scripts'
-help for isolation and limitations.
+and the Codex app-server scratch directory must be outside repositories and
+agent configuration trees; see the scripts' help for isolation and limitations.
 The current evidence and unfinished lifecycle contract are in
 [`docs/portable-harness-delegation.md`](docs/portable-harness-delegation.md)
 and [`docs/portable-lifecycle-contract.md`](docs/portable-lifecycle-contract.md).

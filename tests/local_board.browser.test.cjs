@@ -2,7 +2,7 @@
 // Requires the project's Playwright dependency and an installed Chromium browser.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { basename, dirname, join, resolve } = require('node:path');
@@ -47,6 +47,7 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await page.getByLabel('Base commit SHA').fill('a'.repeat(40));
     await page.getByRole('button', { name: 'Create draft' }).click();
     await page.getByRole('heading', { name: 'browser-test', exact: true }).waitFor();
+    await page.getByText('No milestones recorded.', { exact: true }).waitFor();
     await page.getByLabel('Title').fill('Browser test feature');
     await page.getByLabel('Description').fill('Initial description');
     await page.getByRole('button', { name: 'Save details' }).click();
@@ -80,6 +81,54 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await page.getByText(/changed elsewhere/i).waitFor();
     assert.equal(await page.getByLabel('Title').inputValue(), 'My unsaved edit');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+    // Populate the existing controller through its real API, not a mocked response.
+    const fixture = `
+import sys
+from hermes_pipeline.controller import Controller
+c = Controller(sys.argv[1])
+s = c.get_feature('browser-test')
+contract = {'id':'feature','version':1,'contract_sha256':'a'*64,
+ 'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'first'}]},
+                 {'id':'REQ-2','description':'Second','assurance':[{'kind':'scenario','reference':'second'}]}],
+ 'coverage':[{'requirement_id':'REQ-1','case_ids':['first'],'layer':'unit'},
+             {'requirement_id':'REQ-2','case_ids':['second'],'layer':'unit'}],
+ 'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['first']},
+               {'id':'M2','depends_on':['M1'],'requirements':['REQ-2'],'case_ids':['second']}]}
+s = c.approve_contract('browser-test', contract=contract, expected_revision=s['revision'], approver='planner', idempotency_key='fixture-contract')
+c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expected_revision=s['revision'],idempotency_key='fixture-lease')
+`;
+    execFileSync(python, ['-c', fixture, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
+    await other.reload();
+    await other.getByRole('button', { name: /Updated in second tab/ }).click();
+    const milestones = other.locator('#milestones > li');
+    await milestones.first().waitFor();
+    assert.equal(await milestones.count(), 2);
+    assert.match(await milestones.nth(0).innerText(), /M1 · RUNNING/);
+    assert.match(await milestones.nth(0).innerText(), /No milestone dependencies/);
+    assert.match(await milestones.nth(0).innerText(), /Worker: <img src=x> · Run: run-1/);
+    assert.equal(await milestones.nth(0).locator('img').count(), 0);
+    assert.match(await milestones.nth(1).innerText(), /M2 · QUEUED/);
+    assert.match(await milestones.nth(1).innerText(), /Depends on: M1/);
+    assert.match(await milestones.nth(1).innerText(), /No active run recorded/);
+
+    // An external lifecycle update refreshes recorded runs without touching edits
+    // or silently advancing the edit revision.
+    await other.getByLabel('Title').fill('Unsaved while the worker updates');
+    const checkpoint = `
+import sys
+from hermes_pipeline.controller import Controller
+c = Controller(sys.argv[1])
+s = c.get_feature('browser-test')
+c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id'],head_sha=s['head_sha'],changed_paths=[],tests_run=[],open_criteria=[],owned_resources=[],next_command=[],expected_revision=s['revision'],idempotency_key='fixture-checkpoint')
+`;
+    execFileSync(python, ['-c', checkpoint, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
+    await other.getByText('M1 · CHECKPOINTED', { exact: true }).waitFor({ timeout: 16000 });
+    assert.match(await milestones.nth(0).innerText(), /No active run recorded/);
+    assert.equal(await other.getByLabel('Title').inputValue(), 'Unsaved while the worker updates');
+    await other.getByRole('button', { name: 'Save details' }).click();
+    await other.getByText(/changed elsewhere/i).waitFor();
+    assert.equal(await other.getByLabel('Title').inputValue(), 'Unsaved while the worker updates');
     await context.close();
   } finally {
     if (browser) await browser.close();

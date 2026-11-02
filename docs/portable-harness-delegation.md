@@ -16,7 +16,7 @@ The existing controller has a SQLite journal, revision checks, worktree leases, 
 
 | Harness | Local version | Observed | Not yet established |
 | --- | --- | --- | --- |
-| Codex | `codex-cli 0.166.0-alpha.5.1` | This desktop session spawned and communicated with independent subagents. A separate ephemeral CLI attempt returned exit 0 while its event log reported a failed spawn; final text and exit status alone were not proof of delegation. | Durable recovery, separately enforced reviewer authority, and CI binding. |
+| Codex | `codex-cli 0.166.0-alpha.5.1` | This desktop session spawned and communicated with subagents. A separate authenticated app-server probe observed a child start and complete, then read its result by child thread ID. The ephemeral CLI attempt below did not establish delegation despite exit 0. | Durable child recovery, separately enforced reviewer authority, and CI binding. |
 | OpenCode | `1.18.10` | An isolated probe observed an allowed task and a completed child session tied to its parent, returning `PROBE_OK`. | Error handling, cancellation, durable recovery, independent review, and CI binding. |
 | Claude Code | `2.1.315` | A temporary isolated installation ran. Both an isolated configuration and a read-only check of the default profile reported no authenticated account, so this did not exercise a subagent. | Real delegation, recovery, independence, and CI binding in an authenticated environment. |
 
@@ -31,6 +31,26 @@ codex -s read-only -a never exec --ephemeral --json 'Delegate a bounded, read-on
 The command exited 0 and returned `42`, but also logged `collab spawn failed` and `no rollout found for thread id`; the subsequent wait had no receivers. It therefore did **not** demonstrate a successful child run. This is one observation, not proof that ephemeral delegation always fails. A separate persistent attempt using a new isolated `CODEX_HOME` returned `Not logged in` and HTTP 401 before delegation. No credentials were copied to that home.
 
 A subsequent authenticated, non-ephemeral `codex exec --json` request in a disposable work directory also exited 0, but emitted no spawn event or child ID; its wait had no receivers despite the model claiming a child result. Resuming that root thread successfully recalled the prior calculation. This proves root-session resume for that run, not delegation or child recovery. The probe created an ordinary session in the existing Codex home; its disposable work directory was removed.
+
+### Codex app-server probe
+
+An authenticated persistent app-server session on the same CLI version used a
+temporary working directory, `approvalPolicy=never`, and `sandbox=read-only`.
+The native `subAgentActivity` events reported the same non-root
+`agentThreadId` in `started` and `completed` events. A `thread/turns/list`
+request for that child returned a completed turn containing the random marker;
+the parent turn also completed. The probe created normal persisted Codex
+sessions. This establishes basic native child lifecycle and retrievable result
+for that run; it does not establish cancellation, crash recovery, independent
+reviewer authority, permission isolation, or CI binding. The CLI event format
+used in the earlier probe did not expose this evidence, so its failure should
+not be generalized to app-server.
+
+The reusable `scripts/probe_codex_app_server.py --run --scratch <dir>` was
+then run against the same CLI version. It returned `observed`, with a matching
+child lifecycle, independently read child history, completed root turn, and
+successful temporary-workdir cleanup. It used existing authentication and
+created a normal persisted session. The checks in `not_verified` remain open.
 
 ### OpenCode CLI probe
 
