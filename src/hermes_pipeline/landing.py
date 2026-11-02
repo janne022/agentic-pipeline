@@ -106,7 +106,9 @@ def verify_github_landing(repo: str, number: int, head: str, landing: str, branc
             raise mergeauth.SourceError("PR file status does not match source tree")
     if any(source.get(path) != target.get(path) for path in paths):
         raise mergeauth.SourceError("changed content or deletion differs on the target branch")
-    if any(path not in source or path not in target for path in present):
+    if any(source.get(path, (None, None))[0:2] not in {("100644", "blob"), ("100755", "blob")}
+           or target.get(path, (None, None))[0:2] not in {("100644", "blob"), ("100755", "blob")}
+           for path in present):
         raise mergeauth.SourceError("expected file is absent on target")
     if any(path in source or path in target for path in deleted):
         raise mergeauth.SourceError("expected deletion remains on target")

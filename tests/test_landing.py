@@ -36,6 +36,15 @@ def test_merged_content_and_deletion_are_verified(github):
     assert run() == {"target_tip": TIP, "changed_paths_checked": 2}
 
 
+@pytest.mark.parametrize(("mode", "kind"), [("040000", "tree"), ("120000", "blob")])
+def test_expected_file_must_be_a_regular_file(github, mode, kind):
+    entry = {"path": "not-a-file", "mode": mode, "type": kind, "sha": BLOB}
+    github["head_tree"]["tree"].append(entry)
+    github["target_tree"]["tree"].append(deepcopy(entry))
+    with pytest.raises(mergeauth.SourceError, match="expected file"):
+        landing.verify_github_landing(REPO, 1, HEAD, LAND, "main", ["not-a-file"], [])
+
+
 @pytest.mark.parametrize("mutate", [
     lambda d: d["pr"].update(merged=False),
     lambda d: d["pr"]["head"].update(sha=LAND),
