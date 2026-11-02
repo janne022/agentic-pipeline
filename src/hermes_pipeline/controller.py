@@ -21,6 +21,8 @@ from typing import Any, Callable
 import uuid
 
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
+from .landing import verify_github_landing
+from .mergeauth import SourceError
 from .testing_contracts import (
     CASE_ID,
     HASH,
@@ -3117,9 +3119,14 @@ class Controller:
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Verify landing by confirming repository readback content and intended deletions on the target branch."""
+        """Verify GitHub target-branch state independently of the local worktree."""
         if not re.fullmatch(SHA, landing_sha):
             raise ControllerError("invalid_landing_sha", "$.landing_sha", "40-char lowercase hex SHA", landing_sha)
+        if readback_content_checks is not None and readback_content_checks != {}:
+            raise ControllerError("unsupported_landing_checks", "$.readback_content_checks", "empty until content checks are supported", readback_content_checks)
+        if (any(value is not None and not isinstance(value, list) for value in (expected_files_present, expected_files_deleted))
+                or any(not isinstance(path, str) or not path for path in (expected_files_present or []) + (expected_files_deleted or []))):
+            raise ControllerError("invalid_landing_path", "$.expected_files", "nonempty repository-relative paths", None)
 
         idem_payload = {
             "op": "verify_landing",
@@ -3128,7 +3135,24 @@ class Controller:
             "target_branch": target_branch,
             "expected_files_present": expected_files_present or [],
             "expected_files_deleted": expected_files_deleted or [],
+            "readback_content_checks": readback_content_checks or {},
         }
+        with self._connect() as conn:
+            cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+            if cached is not None:
+                return cached
+            snapshot = self._require_feature_row(conn, feature_id)
+            if expected_revision is not None:
+                self._require_revision(snapshot, expected_revision)
+            if snapshot["feature_state"] != "MERGING":
+                raise ControllerError("landing_not_submitted", "$.feature_state", "MERGING", snapshot["feature_state"], category="ACCEPTANCE_GAP")
+            revision = snapshot["revision"]
+            repository, pr_number, head = snapshot["repository"], snapshot["pr_number"], snapshot["head_sha"]
+        try:
+            readback = verify_github_landing(repository, pr_number, head, landing_sha, target_branch,
+                                             expected_files_present or [], expected_files_deleted or [])
+        except SourceError as exc:
+            raise ControllerError("landing_readback_unverified", "$.landing", "verified merged PR and target-branch content", str(exc), category="ACCEPTANCE_GAP", retryable=True) from exc
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -3137,35 +3161,10 @@ class Controller:
                     conn.execute("COMMIT")
                     return cached
                 f_row = self._require_feature_row(conn, feature_id)
-                if expected_revision is not None:
-                    self._require_revision(f_row, expected_revision)
-
-                worktree = Path(f_row["canonical_worktree"])
-                # Perform content readback checks against worktree if git available
-                if expected_files_present:
-                    for path_str in expected_files_present:
-                        target_file = worktree / path_str
-                        if not target_file.exists():
-                            raise ControllerError(
-                                "landing_readback_missing_file",
-                                f"$.expected_files_present.{path_str}",
-                                "file present on target after landing",
-                                path_str,
-                                category="ACCEPTANCE_GAP",
-                                retryable=False,
-                            )
-                if expected_files_deleted:
-                    for path_str in expected_files_deleted:
-                        target_file = worktree / path_str
-                        if target_file.exists():
-                            raise ControllerError(
-                                "landing_readback_unintended_retention",
-                                f"$.expected_files_deleted.{path_str}",
-                                "intended deletion removed on target",
-                                path_str,
-                                category="ACCEPTANCE_GAP",
-                                retryable=False,
-                            )
+                self._require_revision(f_row, revision)
+                if (f_row["feature_state"] != "MERGING" or f_row["repository"] != repository
+                        or f_row["pr_number"] != pr_number or f_row["head_sha"] != head):
+                    raise ControllerError("stale_landing_evidence", "$.landing", "unchanged submitted feature", None, category="ACCEPTANCE_GAP")
 
                 new_rev = int(f_row["revision"]) + 1
                 conn.execute(
@@ -3188,6 +3187,7 @@ class Controller:
                     "landing_sha": landing_sha,
                     "target_branch": target_branch,
                     "verified_landing": True,
+                    "readback": readback,
                     "state": state,
                 }
                 self._append_journal(

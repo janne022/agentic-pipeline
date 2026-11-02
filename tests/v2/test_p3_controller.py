@@ -568,7 +568,7 @@ def test_release_checks_current_state_inside_submission_transaction(tmp_path: Pa
     assert not provider_calls
 
 
-def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies(tmp_path: Path):
+def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies(tmp_path: Path, monkeypatch):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
@@ -598,6 +598,10 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
             "UPDATE features SET ci_state = 'SUCCESS', pr_number = 40, feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
             ("feat-landing",),
         )
+
+    with pytest.raises(ControllerError) as early:
+        ctrl.verify_landing("feat-landing", landing_sha="f" * 40, idempotency_key="too-early")
+    assert early.value.code == "landing_not_submitted"
 
     # Submit release to provider adapter
     def fake_provider(payload: dict) -> dict:
@@ -629,6 +633,33 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
     if (repo_dir / "obsolete.txt").exists():
         (repo_dir / "obsolete.txt").unlink()
     landing_sha = "f" * 40
+
+    from hermes_pipeline import controller as controller_module
+    from hermes_pipeline.mergeauth import SourceError
+    def unavailable(*args):
+        raise SourceError("provider unavailable")
+    monkeypatch.setattr(controller_module, "verify_github_landing", unavailable)
+    with pytest.raises(ControllerError) as error:
+        ctrl.verify_landing("feat-landing", landing_sha=landing_sha, target_branch="main",
+                            expected_files_present=["landed_file.txt"], idempotency_key="land-unavailable")
+    assert error.value.code == "landing_readback_unverified"
+    assert ctrl.get_feature("feat-landing")["landing_verified"] is False
+
+    def changed_during_readback(*args):
+        with ctrl._connect() as conn:
+            conn.execute("UPDATE features SET revision = revision + 1 WHERE feature_id = ?", ("feat-landing",))
+        return {"target_tip": landing_sha, "changed_paths_checked": 2}
+    monkeypatch.setattr(controller_module, "verify_github_landing", changed_during_readback)
+    with pytest.raises(ControllerError) as stale:
+        ctrl.verify_landing("feat-landing", landing_sha=landing_sha, idempotency_key="land-stale")
+    assert stale.value.code == "stale_revision"
+    feat_merging = ctrl.get_feature("feat-landing")
+
+    def fixture_readback(repo, pr, head, landing, branch, present, deleted):
+        assert (repo, pr, head, landing, branch) == (TEST_REPO, 40, head_sha, landing_sha, "main")
+        assert present == ["landed_file.txt"] and deleted == ["obsolete.txt"]
+        return {"target_tip": landing, "changed_paths_checked": 2}
+    monkeypatch.setattr(controller_module, "verify_github_landing", fixture_readback)
 
     land_res = ctrl.verify_landing(
         "feat-landing",

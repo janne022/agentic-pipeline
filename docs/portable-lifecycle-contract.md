@@ -114,10 +114,13 @@ run. No automatic reset of review history or inferred successful cleanup.
   eligibility under its write transaction, but the provider still needs its own
   exact-head precondition. Do not use these paths as proof of release authority
   until the evidence and concurrency gaps are closed.
-- `verify_landing` currently relies on a local worktree and a caller-supplied
-  SHA, which cannot prove that a merged PR's content is on the target branch.
-  Do not treat its result as landing proof. A trusted provider must verify the
-  merged PR, target branch, commit, and expected content and deletions.
+- `verify_landing` reads the merged GitHub PR and target branch independently
+  of the local worktree, checks commit ancestry and the changed paths' content
+  and deletions, and fences the result against a changed controller revision.
+  Its readback is a point-in-time observation and only supports GitHub; it does
+  not establish that the earlier CI or review evidence was authenticated.
+  Existing `LANDED_VERIFIED` records produced by older local-worktree checks
+  are not automatically revalidated and must not be treated as this evidence.
 - The current active-lease check validates an ID and expiry, but does not
   authenticate the calling process; feature state exposes active lease IDs,
   and the CLI accepts worker and run identifiers from the caller. A portable
