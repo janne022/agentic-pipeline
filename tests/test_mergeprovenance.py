@@ -247,7 +247,7 @@ def test_completed_reviewer_reap_preserves_receipt(board, fingerprint):
     assert trusted_review(REPO, 9, HEAD, COMMENT)
 
 
-@pytest.mark.parametrize("damage", ["wrong_run", "before_end", "no_fingerprint", "not_local", "not_terminated", "invalidating_event"])
+@pytest.mark.parametrize("damage", ["wrong_run", "before_end", "before_completion", "no_fingerprint", "not_local", "not_terminated", "boolean_pid", "invalidating_event"])
 def test_ambiguous_reap_or_later_transition_invalidates_receipt(board, damage):
     conn, task, implementer, reviewer = board
     ended = conn.execute("SELECT ended_at FROM task_runs WHERE id=?", (reviewer,)).fetchone()[0]
@@ -256,8 +256,12 @@ def test_ambiguous_reap_or_later_transition_invalidates_receipt(board, damage):
     if damage == "no_fingerprint": evidence["worker_started_at"] = None
     if damage == "not_local": evidence["host_local"] = False
     if damage == "not_terminated": evidence["terminated"] = False
+    if damage == "boolean_pid": evidence.update(pid=1, prev_pid=True)
     run_id = implementer if damage == "wrong_run" else reviewer
     timestamp = ended - 1 if damage == "before_end" else ended + 1
+    if damage == "before_completion":
+        conn.execute("UPDATE task_events SET created_at=? WHERE task_id=? AND run_id=? AND kind='completed'",
+                     (ended + 2, task, reviewer))
     conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,?,?)",
                  (task, run_id, "terminal_worker_reaped", json.dumps(evidence), timestamp))
     if damage == "invalidating_event":
