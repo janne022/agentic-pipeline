@@ -1,4 +1,4 @@
-name: issue-128-landed-baseline
+name: issue-128-candidate-comparison
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  pytest-baseline:
+  pytest-candidate:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/issue128-profile' # g0:allow:secrets #128 public branch filter
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -17,13 +17,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+          ref: 4304f5fa030ba416b493eb41ae1b28882d4e0d42
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           version: '0.12.19'
-      - name: Prepare and identify baseline
+      - name: Prepare and identify candidate
         run: |
-          test "$(git rev-parse HEAD)" = 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+          test "$(git rev-parse HEAD)" = 4304f5fa030ba416b493eb41ae1b28882d4e0d42
           uv sync --frozen
           uv run python --version
           uv --version
@@ -36,13 +36,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: issue-128-pytest-baseline
+          name: issue-128-pytest-candidate
           path: |
             ${{ runner.temp }}/pytest-time.txt
             ${{ runner.temp }}/pytest.log
           if-no-files-found: warn
 
-  gherkin-baseline:
+  gherkin-candidate:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/issue128-profile' # g0:allow:secrets #128 public branch filter
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+          ref: 4304f5fa030ba416b493eb41ae1b28882d4e0d42
       - uses: actions/setup-node@v7
         with:
           node-version: '24.20.0'
@@ -61,9 +61,9 @@ jobs:
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           version: '0.12.19'
-      - name: Prepare and identify baseline
+      - name: Prepare and identify candidate
         run: |
-          test "$(git rev-parse HEAD)" = 1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa
+          test "$(git rev-parse HEAD)" = 4304f5fa030ba416b493eb41ae1b28882d4e0d42
           uv sync --frozen
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm exec playwright install --with-deps chromium
@@ -80,7 +80,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: issue-128-gherkin-baseline
+          name: issue-128-gherkin-candidate
           path: |
             ${{ runner.temp }}/gherkin-time.txt
             ${{ runner.temp }}/gherkin.log
