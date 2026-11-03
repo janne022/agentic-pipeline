@@ -1725,7 +1725,7 @@ def _call_shadowed_names(
             continue
         try:
             tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
-        except (OSError, UnicodeError, SyntaxError, ValueError):
+        except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
             continue
         scopes: list[dict[str, Any]] = []
         ambiguous: set[int] = set()
@@ -1794,7 +1794,10 @@ def _call_shadowed_names(
             visit_DictComp = _ambiguous
             visit_GeneratorExp = _ambiguous
 
-        Bindings().scope(tree, "module")
+        try:
+            Bindings().scope(tree, "module")
+        except RecursionError:
+            continue
         for site in sites:
             line = site[1]
             if line in ambiguous or any(s["kind"] != "module" and s["node"].lineno == line for s in scopes):
@@ -1832,7 +1835,7 @@ def _js_direct_block_bindings(
         root = parser_for(parser_language(language)).parse(source).root_node
         if root.has_error:
             return {}
-    except (OSError, ImportError, ValueError):
+    except (OSError, ImportError, ValueError, RecursionError):
         return {}
     calls: dict[int, list[Any]] = {}
     def walk(node: Any) -> None:
@@ -1840,7 +1843,10 @@ def _js_direct_block_bindings(
             calls.setdefault(node.start_point.row + 1, []).append(node)
         for child in node.named_children:
             walk(child)
-    walk(root)
+    try:
+        walk(root)
+    except RecursionError:
+        return {}
     def names(pattern: Any) -> set[str] | None:
         if pattern.type == "identifier":
             value = source[pattern.start_byte:pattern.end_byte].decode("utf-8", errors="replace")
