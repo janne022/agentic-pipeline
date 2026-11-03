@@ -35,6 +35,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return board_main(list(argv[1:]))
 
+    if argv and argv[0] == "opencode":
+        from .opencode_adapter import opencode_cli_main
+
+        return opencode_cli_main(list(argv[1:]))
+
     parser = argparse.ArgumentParser(prog="hpipe")
     sub = parser.add_subparsers(dest="command", required=True)
 

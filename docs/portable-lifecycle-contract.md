@@ -1,12 +1,14 @@
 # Portable lifecycle and adapter contract (provisional)
 
 **Status:** draft for issues #130 and #131. This is a target contract, not a
-description of an implemented or supported integration. Native delegation has
-not been verified end to end for Codex, OpenCode, or Claude Code. In particular,
-a local Claude Code 2.1.315 binary started successfully but the available
-profile was not authenticated, so no real Claude delegation was tested. A
-documented API, a matching role name, or a mock is not evidence that an adapter
-meets this contract.
+description of a production-supported integration. A launcher-observed OpenCode
+`1.18.10` adapter now has deterministic coverage and a passing disposable live
+probe; it refuses authenticated reviewer provenance and does not authenticate
+GitHub CI. Codex and Claude delegation have not been verified end to end. In
+particular, a local Claude Code 2.1.315 binary started successfully but the
+available profile was not authenticated, so no real Claude delegation was
+tested. A documented API, a matching role name, or a mock is not evidence that
+an adapter meets this contract.
 
 This contract preserves the existing exact-head CI, independent review, owner
 fencing, and delivery requirements. It does not authorize changing those
@@ -107,6 +109,12 @@ run. No automatic reset of review history or inferred successful cleanup.
 
 ## Existing implementation and gaps
 
+- `opencode_adapter.py` implements role-scoped server runs, observation,
+  cancellation, persisted-session inspection, launcher-observed receipts, and
+  controller verification requests for OpenCode `1.18.10`. It refuses review
+  receipts because a local role and session are not an authenticated owner; CI
+  evidence remains outside the adapter. A live disposable probe records the
+  supported and refused paths in `docs/opencode-integration.md`.
 - `controller.py` has a SQLite journal, payload-bound idempotency, milestone
   leases, and owned-resource recovery. Its current candidate review and CI
   entry points accept caller-provided identities and CI states; they are not yet
