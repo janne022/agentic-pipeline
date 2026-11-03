@@ -187,6 +187,8 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
                         lambda repo, base: ["unit"])
+    monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
+                        lambda repo, sha: [])
     monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree", ladder)
     monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD",
                         lambda p, repo, number: HEAD)
