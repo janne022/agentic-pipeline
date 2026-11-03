@@ -66,13 +66,13 @@ def test_pr_merge_checkout_fetches_only_named_base_with_complete_history(reposit
     git(source, "push", "-q", "origin", "HEAD:refs/pull/1/merge")
     git(checkout, "fetch", "--depth=1", "-q", "origin", "+refs/pull/1/merge:refs/remotes/pull/1/merge")
     git(checkout, "checkout", "-q", "--detach", "refs/remotes/pull/1/merge")
-    assert git(checkout, "rev-parse", "--is-shallow-repository") == "true"
+    assert git(checkout, "rev-parse", "--is-shallow-repository") == "true"  # g0:allow:secrets #128 public Git option
     proc, values = run_step(checkout, event="pull_request", base="main")
     assert proc.returncode == 0, proc.stderr
     assert values["source"] == "refs/remotes/origin/main...HEAD"
     assert git(checkout, "diff", "--name-only", values["source"]) == "feature.txt"
-    assert not git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/unrelated")
-    assert git(checkout, "rev-parse", "--is-shallow-repository") == "false"
+    assert not git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/unrelated")  # g0:allow:secrets #128 synthetic Git ref
+    assert git(checkout, "rev-parse", "--is-shallow-repository") == "false"  # g0:allow:secrets #128 public Git option
     repeated, _ = run_step(checkout, event="pull_request", base="main")
     assert repeated.returncode == 0, repeated.stderr
 
