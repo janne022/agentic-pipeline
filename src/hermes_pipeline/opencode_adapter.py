@@ -11,17 +11,21 @@ explicitly refuses to claim.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
+import secrets
 import shutil
-import socket
 import subprocess
+import threading
 import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TESTED_VERSION = "1.18.10"
@@ -109,7 +113,7 @@ def parse_version(raw: str | None) -> str | None:
     """Extract a dotted version from CLI output without accepting arbitrary text."""
     if not isinstance(raw, str):
         return None
-    match = re.search(r"\b(\d+\.\d+\.\d+)\b", raw)
+    match = re.fullmatch(r"\s*(\d+\.\d+\.\d+)\s*", raw)
     return match.group(1) if match else None
 
 
@@ -213,11 +217,25 @@ class OpenCodeClient:
         self,
         base_url: str,
         *,
+        password: str,
         opener: Callable[..., Any] | None = None,
         timeout: float = 30.0,
     ) -> None:
+        try:
+            parsed = urllib.parse.urlsplit(base_url)
+            valid = (parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
+                     and parsed.username is None and parsed.password is None and parsed.port is not None
+                     and 1 <= parsed.port <= 65535 and parsed.path in {"", "/"}
+                     and not parsed.query and not parsed.fragment)
+        except (ValueError, TypeError):
+            valid = False
+        if not valid or not isinstance(password, str) or not password:
+            raise OpenCodeAdapterError("invalid_server_address", "authenticated loopback server address required", category="CONFIG_ERROR")
         self.base_url = base_url.rstrip("/")
-        self._opener = opener or urllib.request.urlopen
+        self._authorization = "Basic " + base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
+        self._opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirect(),
+        ).open
         self.timeout = timeout
 
     def request(
@@ -231,7 +249,7 @@ class OpenCodeClient:
         if not path.startswith("/"):
             raise OpenCodeAdapterError("invalid_request_path", "path must start with '/'", category="CONFIG_ERROR")
         data = None
-        headers = {"accept": "application/json"}
+        headers = {"accept": "application/json", "authorization": self._authorization}
         if payload is not _UNSET:
             data = json.dumps(payload).encode("utf-8")
             headers["content-type"] = "application/json"
@@ -275,10 +293,9 @@ class OpenCodeClient:
         return self.request("POST", path, payload)
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class OpenCodeServer:
@@ -314,16 +331,24 @@ class OpenCodeServer:
             raise OpenCodeAdapterError("opencode_not_found", "opencode executable is not on PATH", category="CONFIG_ERROR")
         if not self.project_dir.is_dir():
             raise OpenCodeAdapterError("project_missing", f"project directory does not exist: {self.project_dir}", category="CONFIG_ERROR")
-        if self.port == 0:
-            self.port = _free_port()
+        if self.host != "127.0.0.1" or self.port != 0:
+            raise OpenCodeAdapterError("invalid_server_address", "server must use 127.0.0.1 and port 0", category="CONFIG_ERROR")
+        password = secrets.token_urlsafe(32)
+        child_env = dict(self.env)
+        child_env["OPENCODE_SERVER_USERNAME"] = "opencode"
+        child_env["OPENCODE_SERVER_PASSWORD"] = password
         try:
             self._process = subprocess.Popen(
-                [self.executable, "serve", "--hostname", self.host, "--port", str(self.port)],
+                [self.executable, "serve", "--hostname", self.host, "--port", "0", "--pure"],
                 cwd=self.project_dir,
-                env=self.env,
+                env=child_env,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
             )
         except OSError as exc:
             raise OpenCodeAdapterError(
@@ -332,20 +357,46 @@ class OpenCodeServer:
                 category="INFRA_WAIT",
                 retryable=True,
             ) from exc
-        self.client = OpenCodeClient(self.base_url)
+        lines: queue.Queue[str] = queue.Queue(maxsize=64)
+        found = threading.Event()
+        process = self._process
+        def drain() -> None:
+            assert process.stdout is not None
+            while line := process.stdout.readline(4096):
+                if not found.is_set():
+                    try:
+                        lines.put_nowait(line)
+                    except queue.Full:
+                        pass
+        threading.Thread(target=drain, daemon=True).start()
         deadline = time.monotonic() + max(1.0, self.startup_timeout)
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
+                self.stop()
                 raise OpenCodeAdapterError(
                     "server_exited",
-                    f"opencode serve exited with code {self._process.returncode}",
+                    f"opencode serve exited with code {process.returncode}",
                     category="INFRA_WAIT",
                     retryable=True,
                 )
+            if self.client is None:
+                try:
+                    line = lines.get(timeout=0.1).strip()
+                except queue.Empty:
+                    continue
+                match = re.fullmatch(r"opencode server listening on http://127\.0\.0\.1:(\d+)", line)
+                if not match:
+                    continue
+                selected_port = int(match.group(1))
+                if not 1 <= selected_port <= 65535:
+                    continue
+                self.port = selected_port
+                self.client = OpenCodeClient(self.base_url, password=password)
+                found.set()
             try:
                 health = self.client.get("/global/health")
-                if isinstance(health, dict) and health.get("healthy") is True:
+                if isinstance(health, dict) and health.get("healthy") is True and process.poll() is None:
                     return self
             except OpenCodeAdapterError as exc:
                 last_error = exc
@@ -361,6 +412,8 @@ class OpenCodeServer:
 
     def stop(self) -> dict[str, Any]:
         process, self._process = self._process, None
+        self.client = None
+        self.port = 0
         if process is None:
             return {"stopped": True, "already_stopped": True}
         if process.poll() is not None:
@@ -401,9 +454,7 @@ class OpenCodeServer:
 class OpenCodeAdapter:
     """Role-scoped OpenCode runs with launcher-observed receipts.
 
-    ``server`` is optional for deterministic tests; when absent the adapter
-    refuses ``start`` rather than silently launching a process. Use
-    :meth:`attach_server` or pass ``server=OpenCodeServer(...)``.
+    Runs require an owned :class:`OpenCodeServer` and its matching client.
     """
 
     def __init__(
@@ -422,7 +473,7 @@ class OpenCodeAdapter:
         self.server = server
         self.client = client or (server.client if server is not None else None)
         self.version = version
-        self._version_checked = version is not None
+        self._version_checked = False
         self._runs: dict[str, dict[str, Any]] = {}
         self._observed: dict[str, dict[str, Any]] = {}
 
@@ -432,43 +483,50 @@ class OpenCodeAdapter:
         return self
 
     def _require_client(self) -> OpenCodeClient:
+        if not isinstance(self.server, OpenCodeServer):
+            raise OpenCodeAdapterError("server_not_configured", "an adapter-owned server is required", category="CONFIG_ERROR")
         if self.client is None:
-            if self.server is not None:
-                self.server.start()
-                self.client = self.server.client
-            else:
-                raise OpenCodeAdapterError(
-                    "server_not_configured",
-                    "start requires an OpenCodeServer or injected OpenCodeClient",
-                    category="CONFIG_ERROR",
-                )
+            self.server.start()
+            self.client = self.server.client
+        process = self.server._process
+        if (process is None or process.poll() is not None or self.client is not self.server.client
+                or self.project_dir != self.server.project_dir):
+            raise OpenCodeAdapterError("server_not_owned", "server process or client is not the active owned launch", category="SECURITY_INCIDENT")
+        assert self.client is not None
         return self.client
 
     def _ensure_version(self) -> str | None:
         if not self._version_checked:
-            probed = probe_version(self.executable)
-            self.version = probed["version"]
-            self._version_checked = True
+            if self.version is not None and not version_supported(self.version):
+                raise OpenCodeAdapterError("unsupported_version", "requested OpenCode version is unsupported", category="CONFIG_ERROR")
+            if self.server is not None and self.executable is not None and self.server.executable != self.executable:
+                raise OpenCodeAdapterError("unsupported_version", "adapter executable differs from server executable", category="CONFIG_ERROR")
+            executable = self.server.executable if self.server is not None else self.executable
+            probed = probe_version(executable)
             if not probed["available"]:
                 raise OpenCodeAdapterError(
                     "opencode_unavailable",
                     str(probed["diagnostic"]),
                     category="CONFIG_ERROR",
                 )
+            if self.version is not None and self.version != probed["version"]:
+                raise OpenCodeAdapterError("unsupported_version", "requested version does not match executable", category="CONFIG_ERROR")
+            self.version = probed["version"]
+            self._version_checked = True
         return self.version
 
     def capabilities(self, *, verified: Iterable[str] | None = None) -> dict[str, Any]:
         """Report implemented operations separately from operations actually verified.
 
-        ``verified`` must come from a recorded live probe. Without it the adapter
-        reports no verified operations, so a caller cannot mistake documentation
-        for evidence.
+        Caller-supplied operation names are not proof of a recorded live probe.
         """
         version = self.version
         if not self._version_checked:
             probed = probe_version(self.executable)
             version = probed["version"]
-        verified_operations = sorted(set(verified or ()))
+        if verified:
+            raise OpenCodeAdapterError("unverified_capability_claim", "capability verification requires recorded evidence", category="CONFIG_ERROR")
+        verified_operations: list[str] = []
         return {
             "harness": "opencode",
             "version": version,
@@ -584,8 +642,12 @@ class OpenCodeAdapter:
             raise OpenCodeAdapterError("invalid_head_sha", "ownership.head_sha must be a full lowercase SHA", category="CONFIG_ERROR")
 
         client = self._require_client()
+        health = client.get("/global/health")
+        if (not isinstance(health, dict) or health.get("healthy") is not True
+                or health.get("version") != version):
+            raise OpenCodeAdapterError("unsupported_version", "server version is unavailable or differs from executable", category="CONFIG_ERROR")
         names = self._agent_names(client)
-        if names is not None and role not in names:
+        if names is None or role not in names:
             raise OpenCodeAdapterError(
                 "agent_not_configured",
                 f"agent {role!r} is not present in the project configuration",
@@ -711,29 +773,26 @@ class OpenCodeAdapter:
         record = self._run(run)
         session_id = record["session_id"]
         client = self._require_client()
-        try:
-            status_payload = client.get("/session/status")
-        except OpenCodeAdapterError as exc:
-            if exc.code == "server_http_error":
-                status_payload = {}
-            else:
-                raise
-        try:
-            messages = client.get(f"/session/{session_id}/message?limit=200")
-        except OpenCodeAdapterError as exc:
-            if exc.code == "server_http_error":
-                return self._observation(record, "missing", [], [], "session_not_found", 0)
-            raise
+        self._observed.pop(record["run_id"], None)
+        status_payload = client.get("/session/status")
+        if not isinstance(status_payload, dict) or (session_id in status_payload
+                and self._normalize_status(status_payload, session_id) not in {"idle", "busy", "running", "retry"}):
+            return self._observation(record, "unknown", [], [], "invalid_native_status", 0)
+        messages = client.get(f"/session/{session_id}/message?limit=200")
+        if not isinstance(messages, list) or any(not isinstance(message, dict) for message in messages):
+            return self._observation(record, "unknown", [], [], "invalid_native_messages", 0)
         status = self._normalize_status(status_payload, session_id)
         rows = self._message_parts(messages)
-        assistant = [info for info, _ in rows if info.get("role") == "assistant"]
-        errors = [info["error"] for info in assistant if isinstance(info.get("error"), dict)]
+        last_message = messages[-1] if messages else {}
+        latest = last_message.get("info") if isinstance(last_message.get("info"), dict) else {}
+        if latest.get("role") != "assistant":
+            latest = {}
+        errors = [latest["error"]] if isinstance(latest.get("error"), dict) else []
         aborted = any(error.get("name") == "MessageAbortedError" for error in errors)
         failed = bool(errors) and not aborted
-        completed = any(
-            isinstance(info.get("time"), dict) and info["time"].get("completed") is not None
-            for info in assistant
-        )
+        completed_at = latest.get("time", {}).get("completed") if isinstance(latest.get("time"), dict) else None
+        completed = (latest.get("sessionID") == session_id and latest.get("finish") == "stop"
+                     and type(completed_at) in (int, float) and completed_at > 0)
         if aborted:
             state = "aborted"
         elif failed:
@@ -804,20 +863,7 @@ class OpenCodeAdapter:
         """Request native abort and report what the server actually returned."""
         record = self._run(run)
         client = self._require_client()
-        try:
-            accepted = client.post(f"/session/{record['session_id']}/abort")
-        except OpenCodeAdapterError as exc:
-            if exc.code == "server_http_error":
-                return {
-                    "run_id": record["run_id"],
-                    "session_id": record["session_id"],
-                    "requested": False,
-                    "accepted": False,
-                    "state": "missing",
-                    "cancelled": False,
-                    "diagnostic": "native_session_missing",
-                }
-            raise
+        accepted = client.post(f"/session/{record['session_id']}/abort")
         observation = self.observe(record)
         state = observation["state"]
         # Only an abort/interruption is a cancellation. A run that finished or
@@ -1122,11 +1168,11 @@ def normalize_run_events(
     aborted = False
     failed = False
     for event in events:
+        if event.get("type") == "error":
+            failed = True
         part = event.get("part")
         if not isinstance(part, dict):
             continue
-        if event.get("type") == "error":
-            failed = True
         if part.get("type") != "tool" and event.get("type") != "tool_use":
             continue
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
@@ -1144,7 +1190,7 @@ def normalize_run_events(
             if "abort" in str(state.get("error", "")).lower():
                 aborted = True
     return {
-        "ok": True,
+        "ok": not failed,
         "session_ids": session_ids,
         "tool_calls": tools,
         "child_sessions": [
@@ -1214,8 +1260,6 @@ def opencode_cli_main(argv: list[str] | None = None) -> int:
 
     p_caps = sub.add_parser("capabilities", help="report version, operations, and unsupported claims")
     p_caps.add_argument("--project", default=".", type=Path)
-    p_caps.add_argument("--verified", action="append", default=None,
-                        help="operation observed by a recorded live probe; repeatable")
     p_caps.add_argument("--json", action="store_true", dest="as_json")
 
     p_config = sub.add_parser("config", help="print or write the role configuration")
@@ -1233,7 +1277,7 @@ def opencode_cli_main(argv: list[str] | None = None) -> int:
     if args.opencode_command == "capabilities":
         probed = probe_version()
         adapter = OpenCodeAdapter(project_dir=args.project, version=probed["version"])
-        payload = adapter.capabilities(verified=args.verified)
+        payload = adapter.capabilities()
         payload["installed"] = probed
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
