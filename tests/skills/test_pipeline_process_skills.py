@@ -196,13 +196,14 @@ def test_intake_requires_a_rendered_surface_differential_for_ui_cards() -> None:
         "Never waive the design pass in a card",
     ):
         assert phrase in body, phrase
+    assert "every scenario is reachable from a testable entry point and names a deterministic result" in " ".join(body.lower().split())
     _, worker_skill = _parts(WORKER)
     normalized_worker = " ".join(worker_skill.split())
     assert "whether added or already present" in normalized_worker
     assert "actually cover the changed behavior and pass" in normalized_worker
     assert "missing or unrun evidence is unfinished" in normalized_worker
     assert "a skipped test is not a passing test" in normalized_worker
-    assert "use a merge commit" in normalized_worker
+    assert "Do not ask the planner to merge silently, use a merge commit, or treat a zero exit from `gh` as proof" in normalized_worker
     # The reviewer is the last line: a green typecheck/unit gate is not UI evidence.
     _, reviewer = _parts(GATEKEEPER)
     assert "a green typecheck/unit gate is not UI evidence" in reviewer

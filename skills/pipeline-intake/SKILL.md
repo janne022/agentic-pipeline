@@ -265,7 +265,8 @@ Feature: <user capability>
 ```
 
 Cover the normal path, a concrete failure, and an empty state where one can
-exist. Validity rules belong to `frontend-ux` — load and reference it.
+exist. Every scenario is reachable from a testable entry point and names a
+deterministic result. Validity rules belong to `frontend-ux` — load and reference it.
 
 **A UI card without a rendered-surface differential is not ready to route.** It names: the
 `DESIGN.md` section (or `no render spec`); the harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it — add or extend a gated journey as needed — with its assertion — `assert signup
