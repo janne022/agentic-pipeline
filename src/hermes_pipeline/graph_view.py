@@ -1707,7 +1707,7 @@ def _call_shadowed_names(
     Edges identify a line, not a column. Ambiguous same-line scopes, malformed
     source and unsupported binding forms retain the candidate instead of hiding
     a possible consumer. JavaScript/TypeScript recognition is deliberately
-    limited to initialized array bindings in direct function blocks.
+    limited to initialized destructuring bindings in direct function blocks.
     """
     files = {alias: node["file"] for node in nodes if node["type"] == "file" and node.get("file")
              for alias in set(node.get("aliases") or []) | {node["id"]}}
@@ -1827,7 +1827,7 @@ def _call_shadowed_names(
 def _js_direct_block_bindings(
     path: Path, relative: str, sites: set[tuple[str, int]],
 ) -> dict[tuple[str, int], set[str]]:
-    """Recognize initialized array destructuring in a direct function block."""
+    """Recognize initialized destructuring in a direct function block."""
     try:
         from .repo_graph.extract import parser_for, parser_language
         source = path.read_bytes()
@@ -1848,10 +1848,13 @@ def _js_direct_block_bindings(
     except RecursionError:
         return {}
     def names(pattern: Any) -> set[str] | None:
-        if pattern.type == "identifier":
+        if pattern.type in {"identifier", "shorthand_property_identifier_pattern"}:
             value = source[pattern.start_byte:pattern.end_byte].decode("utf-8", errors="replace")
             return {value} if _is_identifier(value) else None
-        if pattern.type in {"array_pattern", "rest_pattern"}:
+        if pattern.type in {"pair_pattern", "assignment_pattern", "object_assignment_pattern"}:
+            target = pattern.child_by_field_name("value" if pattern.type == "pair_pattern" else "left")
+            return names(target) if target is not None else None
+        if pattern.type in {"array_pattern", "object_pattern", "rest_pattern"}:
             result: set[str] = set()
             for child in pattern.named_children:
                 found = names(child)
@@ -1880,7 +1883,7 @@ def _js_direct_block_bindings(
             for binding in declaration.named_children:
                 pattern = binding.child_by_field_name("name")
                 value = binding.child_by_field_name("value")
-                if pattern and pattern.type == "array_pattern" and value:
+                if pattern and pattern.type in {"array_pattern", "object_pattern"} and value:
                     local.update(names(pattern) or set())
         if local:
             result[site] = local

@@ -49,6 +49,18 @@ def test_js_ambiguous_or_nested_calls_remain_visible(tmp_path):
     assert not _sites(tmp_path, source, [3], "source.js")
 
 
+def test_ts_object_binding_records_values_not_property_keys(tmp_path):
+    source = "function first() {\n  const {worker: local, nested: {value: inner}, ...rest} = data;\n  worker.split();\n}\n"
+    sites = _sites(tmp_path, source, [3], "source.ts")
+    assert sites[("file", 3)] == {"local", "inner", "rest"}
+
+
+def test_ts_default_destructuring_binds_only_targets(tmp_path):
+    source = "function first() {\n  const [worker = fallback, ...rest] = data;\n  worker.split();\n}\n"
+    sites = _sites(tmp_path, source, [3], "source.ts")
+    assert sites[("file", 3)] == {"worker", "rest"}
+
+
 def test_deep_or_unreadable_parser_keeps_candidates_visible(tmp_path, monkeypatch):
     from hermes_pipeline import graph_view
     from hermes_pipeline.repo_graph import extract
