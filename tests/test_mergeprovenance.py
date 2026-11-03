@@ -260,7 +260,7 @@ def test_native_reaper_event_preserves_completed_review(board, monkeypatch):
     conn.commit()
     monkeypatch.setattr(dispatch.time, "time", lambda: ended + dispatch.TERMINAL_WORKER_REAP_GRACE_SECONDS + 1)
     monkeypatch.setattr(dispatch, "_worker_alive", lambda *args: True)
-    monkeypatch.setattr(dispatch, "_terminate_reclaimed_worker", lambda *args, **kwargs: {
+    monkeypatch.setattr(dispatch, "_terminate_reclaimed_worker", lambda *args, **kwargs: {  # g0:allow:secrets #138 public test hook
         "prev_pid": 123, "host_local": True, "termination_attempted": True,
         "terminated": True, "sigkill": False,
     })
