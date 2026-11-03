@@ -73,6 +73,26 @@ def test_foreign_root_or_ambiguous_child_cannot_supply_evidence():
     assert ev.child() is None
 
 
+def test_nested_child_cannot_be_mistaken_for_a_direct_delegation():
+    ev = probe.Evidence("root", "NONCE")
+    ev.turn_id = "turn"
+    nested_start, nested_end = activity("started"), activity("completed")
+    for event in (nested_start, nested_end):
+        event["params"]["item"]["agentPath"] = "/root/worker/nested"
+        ev.accept(event)
+    ev.accept(completion())
+    assert ev.child() is None
+
+
+def test_unreadable_version_cannot_start_a_probe(monkeypatch, tmp_path):
+    monkeypatch.setattr(probe.shutil, "which", lambda _: "codex")
+    monkeypatch.setattr(probe, "safe_scratch", lambda _: True)
+    monkeypatch.setattr(probe.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(
+        returncode=1, stdout=""))
+    monkeypatch.setattr(probe.subprocess, "Popen", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError()))
+    assert probe.run_probe(tmp_path)["reason"] == "codex_version_unavailable"
+
+
 def test_missing_executable_and_unsafe_scratch_never_start_a_session(monkeypatch, tmp_path):
     monkeypatch.setattr(probe.shutil, "which", lambda _: None)
     assert probe.run_probe(tmp_path)["status"] == "unavailable"
