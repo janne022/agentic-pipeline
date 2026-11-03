@@ -1869,8 +1869,16 @@ def _js_direct_block_bindings(
         if len(candidates) != 1:
             continue
         call = candidates[0]
-        statement = call.parent
-        block = statement.parent if statement and statement.type == "expression_statement" else None
+        node = call
+        block = None
+        while node.parent is not None:
+            parent = node.parent
+            if parent.type == "statement_block":
+                block = parent
+                break
+            if parent.type in {"function_declaration", "function_expression", "arrow_function", "method_definition", "class_declaration", "class"}:
+                break
+            node = parent
         if not block or block.type != "statement_block":
             continue
         local: set[str] = set()

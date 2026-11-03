@@ -56,6 +56,16 @@ def test_ts_binding_inside_nested_block_does_not_escape_that_block(tmp_path):
     assert ("file", 6) not in sites
 
 
+def test_ts_return_expression_uses_direct_block_binding(tmp_path):
+    source = "function first() {\n  const [worker] = rows;\n  return worker.split();\n}\n"
+    assert "worker" in _sites(tmp_path, source, [3], "source.ts")[("file", 3)]
+
+
+def test_ts_nested_arrow_does_not_inherit_unproven_outer_binding(tmp_path):
+    source = "function first() {\n  const [worker] = rows;\n  const f = () => worker.split();\n}\n"
+    assert not _sites(tmp_path, source, [3], "source.ts")
+
+
 def test_ts_object_binding_records_values_not_property_keys(tmp_path):
     source = "function first() {\n  const {worker: local, nested: {value: inner}, ...rest} = data;\n  worker.split();\n}\n"
     sites = _sites(tmp_path, source, [3], "source.ts")
