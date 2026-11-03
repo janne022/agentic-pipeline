@@ -132,6 +132,38 @@ c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id
     await other.getByRole('button', { name: 'Save details' }).click();
     await other.getByText(/changed elsewhere/i).waitFor();
     assert.equal(await other.getByLabel('Title').inputValue(), 'Unsaved while the worker updates');
+
+    // An older response must not replace newer cards or clear a newer failure.
+    const race = await other.evaluate(async () => {
+      const original = window.fetch;
+      const card = title => ({ cards: [{ feature_id: 'race', title, feature_state: 'DRAFT' }] });
+      const response = value => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      try {
+        let resolveOld;
+        let count = 0;
+        window.fetch = () => ++count === 1 ? new Promise(resolve => { resolveOld = resolve; }) : Promise.resolve(response(card('New state')));
+        const old = refresh();
+        await refresh();
+        resolveOld(response(card('Old state')));
+        await old;
+        const latest = document.querySelector('#board').textContent;
+
+        count = 0;
+        window.fetch = () => ++count === 1 ? new Promise(resolve => { resolveOld = resolve; }) : Promise.reject(new Error('connection failed'));
+        const staleSuccess = refresh();
+        await refresh();
+        resolveOld(response(card('Stale success')));
+        await staleSuccess;
+        return { latest, afterFailure: document.querySelector('#board').textContent,
+                 status: document.querySelector('#global-status').textContent,
+                 busy: document.querySelector('#board').getAttribute('aria-busy') };
+      } finally { window.fetch = original; }
+    });
+    assert.match(race.latest, /New state/);
+    assert.doesNotMatch(race.latest, /Old state/);
+    assert.match(race.afterFailure, /New state/);
+    assert.match(race.status, /Could not load features/);
+    assert.equal(race.busy, 'false');
     await context.close();
   } finally {
     if (browser) await browser.close();
