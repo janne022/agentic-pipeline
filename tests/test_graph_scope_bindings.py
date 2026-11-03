@@ -94,11 +94,12 @@ def test_projection_distinguishes_tuple_binding_from_other_scope(tmp_path, genui
 
 @pytest.mark.parametrize("extension", ["ts"])
 @pytest.mark.parametrize("genuine", [False, True])
-def test_js_projection_preserves_calls_from_other_functions(tmp_path, extension, genuine):
+@pytest.mark.parametrize("binding", ["const [worker] = values;", "const {item: worker} = values;"])
+def test_js_projection_preserves_calls_from_other_functions(tmp_path, extension, genuine, binding):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / f"library.{extension}").write_text("export function worker() {}\n", encoding="utf-8")
-    source = "function local() {\n  const [worker] = values;\n  worker.split();\n}\n"
+    source = f"function local() {{\n  {binding}\n  worker.split();\n}}\n"
     if genuine:
         source += "function external() {\n  worker();\n}\n"
     (repo / f"consumer.{extension}").write_text(source, encoding="utf-8")
