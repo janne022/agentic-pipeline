@@ -94,6 +94,8 @@ def test_actual_base_policy_wrong_app_green_cannot_mask_required_app(monkeypatch
         if "/protection/" in endpoint:
             return response([{"contexts": ["build / check"], "checks": [
                 {"context": "build / check", "app_id": 42}]}])
+        if "/statuses?" in endpoint:
+            return response([[]])
         if "/actions/runs?" in endpoint:
             return response([{"total_count": 1, "workflow_runs": [{"id": 1, "head_sha": HEAD}]}])
         if "/jobs?" in endpoint:
@@ -183,6 +185,8 @@ def test_required_job_in_later_workflow_page_is_not_lost(monkeypatch):
         if "/actions/runs?" in argv[2]:
             return response([{"total_count": 101, "workflow_runs": runs[:100]},
                              {"total_count": 101, "workflow_runs": runs[100:]}])
+        if "/statuses?" in argv[2]:
+            return response([[]])
         run_id = int(argv[2].split("/runs/")[1].split("/")[0])
         jobs = [{"id": run_id, "run_id": run_id, "head_sha": HEAD,
                  "name": "build / check" if run_id == 101 else "unrelated",
