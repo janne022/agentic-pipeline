@@ -247,6 +247,29 @@ def test_completed_reviewer_reap_preserves_receipt(board, fingerprint):
     assert trusted_review(REPO, 9, HEAD, COMMENT)
 
 
+def test_native_reaper_event_preserves_completed_review(board, monkeypatch):
+    if not os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
+        pytest.skip("native producer lifecycle requires HERMES_NATIVE_SOURCE")
+    from hermes_cli import kanban_db as native
+    from hermes_cli import kanban_db_dispatch as dispatch
+
+    conn, task, _, reviewer = board
+    ended = conn.execute("SELECT ended_at FROM task_runs WHERE id=?", (reviewer,)).fetchone()[0]
+    conn.execute("UPDATE task_runs SET worker_pid=123, worker_started_at=?, claim_lock=? WHERE id=?",
+                 ("host|fingerprint", native._host_prefix() + "test", reviewer))
+    conn.commit()
+    monkeypatch.setattr(dispatch.time, "time", lambda: ended + dispatch.TERMINAL_WORKER_REAP_GRACE_SECONDS + 1)
+    monkeypatch.setattr(dispatch, "_worker_alive", lambda *args: True)
+    monkeypatch.setattr(dispatch, "_terminate_reclaimed_worker", lambda *args, **kwargs: {
+        "prev_pid": 123, "host_local": True, "termination_attempted": True,
+        "terminated": True, "sigkill": False,
+    })
+    assert dispatch.reap_terminal_workers(conn) == [task]
+    assert conn.execute("SELECT COUNT(*) FROM task_events WHERE kind='terminal_worker_reaped' AND run_id=?",
+                        (reviewer,)).fetchone()[0] == 1
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+
+
 @pytest.mark.parametrize("damage", ["wrong_run", "before_end", "before_completion", "no_fingerprint", "not_local", "not_terminated", "boolean_pid", "invalidating_event"])
 def test_ambiguous_reap_or_later_transition_invalidates_receipt(board, damage):
     conn, task, implementer, reviewer = board
