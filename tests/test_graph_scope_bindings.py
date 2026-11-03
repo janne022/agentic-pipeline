@@ -49,6 +49,17 @@ def test_js_ambiguous_or_nested_calls_remain_visible(tmp_path):
     assert not _sites(tmp_path, source, [3], "source.js")
 
 
+def test_deep_or_unreadable_parser_keeps_candidates_visible(tmp_path, monkeypatch):
+    from hermes_pipeline import graph_view
+    from hermes_pipeline.repo_graph import extract
+    def fail(*args, **kwargs):
+        raise RecursionError("too deep")
+    monkeypatch.setattr(graph_view.ast, "parse", fail)
+    monkeypatch.setattr(extract, "parser_for", fail)
+    assert not _sites(tmp_path, "worker()\n", [1])
+    assert not _sites(tmp_path, "worker();\n", [1], "source.ts")
+
+
 @pytest.mark.parametrize("genuine", [False, True])
 def test_projection_distinguishes_tuple_binding_from_other_scope(tmp_path, genuine):
     repo = tmp_path / "repo"
