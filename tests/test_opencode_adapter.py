@@ -118,7 +118,7 @@ def test_role_configuration_makes_reviewer_read_only_and_disables_delegation():
                                   "https://127.0.0.1:1234", "http://127.0.0.1:0"])
 def test_client_rejects_non_loopback_or_ambiguous_addresses(url):
     with pytest.raises(oc.OpenCodeAdapterError, match="invalid_server_address"):
-        oc.OpenCodeClient(url, password="fixture-password")
+        oc.OpenCodeClient(url, password="fixture-password")  # g0:allow:secrets #135 synthetic test password
 
 
 def test_client_sends_basic_auth_only_to_its_loopback_server():
@@ -130,7 +130,7 @@ def test_client_sends_basic_auth_only_to_its_loopback_server():
     def opener(request, **kwargs):
         requests.append(request)
         return Response()
-    client = oc.OpenCodeClient("http://127.0.0.1:1234", password="fixture-password", opener=opener)
+    client = oc.OpenCodeClient("http://127.0.0.1:1234", password="fixture-password", opener=opener)  # g0:allow:secrets #135 synthetic test password
     assert client.get("/global/health") == {"healthy": True}
     assert requests[0].full_url == "http://127.0.0.1:1234/global/health"
     assert requests[0].get_header("Authorization") == "Basic " + base64.b64encode(b"opencode:fixture-password").decode()
