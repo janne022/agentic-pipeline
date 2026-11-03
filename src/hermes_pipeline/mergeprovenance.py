@@ -99,7 +99,8 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             if (run["profile"] != reviewer or run["outcome"] != "completed"
                     or run["status"] not in {"done", "review"}
                     or type(run["ended_at"]) is not int or type(event["created_at"]) is not int
-                    or event["created_at"] < run["ended_at"]):
+                    or type(completions[0]["created_at"]) is not int
+                    or event["created_at"] < max(run["ended_at"], completions[0]["created_at"])):
                 return False
             try:
                 evidence = _object(event["payload"], "terminal worker reap")
@@ -107,8 +108,9 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
                 return False
             fingerprint = evidence.get("worker_started_at")
             return (type(evidence.get("pid")) is int and evidence["pid"] > 0
+                    and type(evidence.get("prev_pid")) is int
                     and evidence.get("prev_pid") == evidence["pid"]
-                    and ((isinstance(fingerprint, str) and bool(fingerprint))
+                    and ((isinstance(fingerprint, str) and bool(fingerprint.strip()))
                          or (type(fingerprint) is int and fingerprint > 0))
                     and evidence.get("host_local") is True
                     and evidence.get("termination_attempted") is True
