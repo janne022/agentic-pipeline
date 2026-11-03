@@ -53,6 +53,9 @@ def test_pr_merge_checkout_fetches_only_named_base_with_complete_history(reposit
     (source / "feature.txt").write_text("feature\n")
     git(source, "add", ".")
     git(source, "commit", "-qm", "feature")
+    (source / "feature.txt").write_text("feature\nsecond commit\n")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "feature continuation")
     git(source, "push", "-q", "origin", "feature")
     git(source, "checkout", "-q", "main")
     (source / "advance.txt").write_text("advance\n")
@@ -94,6 +97,15 @@ def test_push_uses_exact_before_even_when_history_diverged(repositories):
     assert proc.returncode == 0, proc.stderr
     assert values["source"] == "refs/remotes/origin/push-base..HEAD"
     assert set(git(checkout, "diff", "--name-only", values["source"]).splitlines()) == {"base.txt", "new.txt"}
+
+
+def test_push_with_unavailable_before_fails_closed(repositories):
+    _, checkout = repositories
+    git(checkout, "fetch", "--depth=1", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    git(checkout, "checkout", "-q", "--detach", "refs/remotes/origin/main")
+    proc, _ = run_step(checkout, event="push", before="f" * 40)
+    assert proc.returncode != 0
+    assert not git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/push-base")
 
 
 def test_valid_metacharacter_branch_is_not_executed_as_shell(repositories):
