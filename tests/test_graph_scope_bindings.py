@@ -49,6 +49,13 @@ def test_js_ambiguous_or_nested_calls_remain_visible(tmp_path):
     assert not _sites(tmp_path, source, [3], "source.js")
 
 
+def test_ts_binding_inside_nested_block_does_not_escape_that_block(tmp_path):
+    source = "function first() {\n  if (flag) {\n    const [worker] = rows;\n    worker.split();\n  }\n  worker.split();\n}\n"
+    sites = _sites(tmp_path, source, [4, 6], "source.ts")
+    assert "worker" in sites[("file", 4)]
+    assert ("file", 6) not in sites
+
+
 def test_ts_object_binding_records_values_not_property_keys(tmp_path):
     source = "function first() {\n  const {worker: local, nested: {value: inner}, ...rest} = data;\n  worker.split();\n}\n"
     sites = _sites(tmp_path, source, [3], "source.ts")

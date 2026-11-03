@@ -1707,7 +1707,7 @@ def _call_shadowed_names(
     Edges identify a line, not a column. Ambiguous same-line scopes, malformed
     source and unsupported binding forms retain the candidate instead of hiding
     a possible consumer. JavaScript/TypeScript recognition is deliberately
-    limited to initialized destructuring bindings in direct function blocks.
+    limited to initialized destructuring bindings in the call's direct block.
     """
     files = {alias: node["file"] for node in nodes if node["type"] == "file" and node.get("file")
              for alias in set(node.get("aliases") or []) | {node["id"]}}
@@ -1827,7 +1827,7 @@ def _call_shadowed_names(
 def _js_direct_block_bindings(
     path: Path, relative: str, sites: set[tuple[str, int]],
 ) -> dict[tuple[str, int], set[str]]:
-    """Recognize initialized destructuring in a direct function block."""
+    """Recognize initialized destructuring in the call's direct block."""
     try:
         from .repo_graph.extract import parser_for, parser_language
         source = path.read_bytes()
@@ -1871,8 +1871,7 @@ def _js_direct_block_bindings(
         call = candidates[0]
         statement = call.parent
         block = statement.parent if statement and statement.type == "expression_statement" else None
-        owner = block.parent if block and block.type == "statement_block" else None
-        if not owner or owner.type not in {"function_declaration", "function_expression", "arrow_function", "method_definition"}:
+        if not block or block.type != "statement_block":
             continue
         local: set[str] = set()
         for declaration in block.named_children:
