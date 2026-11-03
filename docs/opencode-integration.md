@@ -1,8 +1,8 @@
 # OpenCode integration
 
-**Status:** implemented for the tested version only. The adapter passes its
-deterministic conformance tests, and the opt-in live probe exercises a
-disposable project, controller, and board projection. It does not authorize
+**Status:** experimental. Earlier disposable probes exercised the tested
+version; the hardened adapter still needs a complete new live lifecycle run.
+It does not authorize
 production dispatch, independent review, CI admission, or a live board
 migration.
 
@@ -34,14 +34,14 @@ unless `--overwrite` is passed. The generated file contains only two agents:
 | `hpipe-reviewer` | allow | deny | deny | deny |
 
 Role permissions are tool exposure, not an OS sandbox and not an authenticated
-identity. The reviewer configuration is enough to observe denied write attempts
-in the tested version; it is not enough to claim independent ownership.
+identity. A reviewer run with no observed write does not prove that an attempted
+write would be denied or establish independent ownership.
 
-Start the native server in the project:
-
-```powershell
-opencode serve --hostname 127.0.0.1 --port 4097
-```
+`OpenCodeServer` starts its own server on `127.0.0.1` with native port `0`
+and a freshly generated password. It reads the selected port from that
+process's startup output and disables proxy and redirect handling for its
+client. The password does not protect against a process running as the same OS
+user, and this transport is not reviewer identity proof.
 
 The adapter uses these native endpoints:
 
@@ -95,15 +95,15 @@ is explicitly marked `launcher_observed: true`, `authenticated: false`, and
 | Cancellation | implemented | `abort` response plus observed state |
 | Persisted-session inspection | partial | terminal or interrupted state is reported; in-progress work is not replayed |
 | Worker receipt to controller | implemented | receipt is a claim; controller re-checks lease and revision |
-| Reviewer write denial | observed in the live probe | tool exposure only, not identity or sandbox proof |
+| Reviewer write denial | **unverified** | no write was observed, but no denied attempt was established |
+| Native subagent delegation | **unverified** | current role configuration denies task delegation |
 | Independent reviewer provenance | **refused** | a local role and session do not authenticate a distinct owner |
 | Exact-head CI | **unsupported in the adapter** | use `portable_ci.observe_ci`; the adapter never accepts a worker-asserted CI state |
 | Automatic crash recovery | **unsupported** | a new run or manual resume is required; work preservation is not inferred |
 | Live board mutation | **not performed** | the probe writes only a disposable controller database |
 
-`capabilities()` keeps implemented operations separate from operations verified
-by a recorded live probe. Without a `verified=` list it reports no verified
-operations, so documentation cannot be mistaken for evidence.
+`capabilities()` reports no verified operations. Caller-supplied operation
+names are rejected; a name alone is not evidence of a live probe.
 
 `submit_review_receipt` always raises
 `unsupported_reviewer_provenance`. `submit_result` also refuses reviewer
@@ -117,7 +117,7 @@ The deterministic suite covers:
 - unsupported version before session creation;
 - duplicate run start and unconfigured role;
 - malformed event lines, foreign session identity, and missing terminal state;
-- missing native session during observe/cancel/recover;
+- failed or malformed status and message reads during observe/cancel/recover;
 - receipt binding mismatch, forged authentication claim, observation mismatch;
 - completed claim from an interrupted run;
 - reviewer receipt refusal and self-review/same-session refusal;
@@ -125,7 +125,7 @@ The deterministic suite covers:
 - malformed tool and child-session evidence.
 
 The live probe additionally attempts concurrent claims, lease recovery,
-duplicate CI events, stale-head CI, reviewer write denial, self-review, and
+duplicate CI events, stale-head CI, reviewer no-write observation, self-review, and
 release admission without an authenticated review. It prints only structural
 evidence, not prompts or model text.
 
@@ -153,27 +153,29 @@ Expected result shape:
     "reviewer_provenance_refused": {"ok": true},
     "release_not_eligible_without_authenticated_review": {"ok": true}
   },
-  "not_verified": ["authenticated_reviewer_provenance", "authenticated_exact_head_ci"]
+  "not_verified": ["authenticated_reviewer_provenance", "authenticated_worker_ownership", "authenticated_exact_head_ci", "native_subagent_delegation", "reviewer_write_denial", "automatic_crash_replay", "live_board_mutation"]
 }
 ```
 
 ## Recorded live evidence
 
-On 2026-11-03, the live probe ran against OpenCode `1.18.10` with the existing
-authenticated account and a disposable git project:
+On 2026-11-03, before the subsequent transport and completion hardening, the
+live probe ran against OpenCode `1.18.10` with the existing authenticated account
+and a disposable git project:
 
 ```powershell
 python scripts/probe_opencode_integration.py --live --scratch "$env:TEMP\ocprobe"
 ```
 
-The probe returned `result: passed`. Observed structural checks:
+That earlier probe returned `result: passed`; it does not verify the current
+adapter revision. Observed structural checks:
 
 | Check | Observation |
 | --- | --- |
 | Implementer completion | native state `completed`; `write` tool call; marker file matched |
 | Controller verification | independent command verified `M1` on the committed head |
 | Board visibility | board projection showed `feature_state: QA_READY`, `qa_state: ELIGIBLE` |
-| Reviewer write denial | reviewer session completed with only `glob`/`read`; `reviewed.txt` absent |
+| Reviewer no-write observation | reviewer session used only `glob`/`read`; `reviewed.txt` absent; an attempted denial was not established |
 | Reviewer provenance | receipt refused with `unsupported_reviewer_provenance` |
 | Self-review | adapter and controller both returned `self_review_rejected` |
 | Release admission | not eligible; reason `QA_NOT_APPROVED` without an authenticated review |
@@ -183,6 +185,15 @@ The probe returned `result: passed`. Observed structural checks:
 | Stale CI head | stale `SUCCESS` did not become `QA_READY` |
 | Failed CI | failed state did not admit QA and spent no review budget |
 | Cancellation | running session aborted; native state `aborted`; no replay claimed |
+
+After transport and completion hardening, the same disposable probe was run
+again on Windows with OpenCode `1.18.10` and returned `result: passed` for its
+partial lifecycle checks. The reviewer used `read` and created no file; this
+still does not establish a denied write attempt or native subagent delegation.
+Separate transport controls observed HTTP 401 without or with the wrong password
+and successful access with the generated per-launch password. These observations
+do not authenticate a worker or protect against another process under the same
+OS user.
 
 CI admission in this probe used a caller-supplied state and is explicitly marked
 `ci_authenticated: false`. The probe writes a disposable controller database and

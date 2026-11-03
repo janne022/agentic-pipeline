@@ -1,5 +1,8 @@
+import base64
+import io
 import json
 from pathlib import Path
+import urllib.error
 
 import pytest
 
@@ -9,6 +12,14 @@ from hermes_pipeline.controller import Controller, ControllerError
 
 SESSION = "ses_testabc123"
 CHILD = "ses_childabc123"
+
+
+@pytest.fixture(autouse=True)
+def installed_test_version(monkeypatch):
+    monkeypatch.setattr(oc, "probe_version", lambda *a, **kw: {
+        "available": True, "version": oc.TESTED_VERSION, "supported": True,
+        "path": "opencode", "diagnostic": None,
+    })
 
 
 class FakeClient:
@@ -21,11 +32,14 @@ class FakeClient:
         self.error_paths = set()
         self.created_sessions = 0
         self.session_response = {"id": SESSION}
+        self.health = {"healthy": True, "version": oc.TESTED_VERSION}
 
     def get(self, path):
         self.calls.append(("GET", path, None))
         if path in self.error_paths:
             raise oc.OpenCodeAdapterError("server_http_error", "failed", category="INFRA_WAIT")
+        if path == "/global/health":
+            return self.health
         if path == "/agent":
             return [{"name": name} for name in self.agent_names]
         if path == "/session/status":
@@ -50,7 +64,7 @@ class FakeClient:
 
 def completed_message():
     return [{
-        "info": {"role": "assistant", "sessionID": SESSION, "time": {"completed": 1}},
+        "info": {"role": "assistant", "sessionID": SESSION, "time": {"completed": 1}, "finish": "stop"},
         "parts": [{
             "type": "tool", "tool": "write", "callID": "call-1",
             "state": {"status": "completed", "metadata": {}},
@@ -70,9 +84,12 @@ def aborted_message():
     }]
 
 
-def make_adapter(version=oc.TESTED_VERSION):
+def make_adapter(version=oc.TESTED_VERSION, *, model=None):
     client = FakeClient()
-    return oc.OpenCodeAdapter(project_dir=Path.cwd(), version=version, client=client), client
+    server = oc.OpenCodeServer(Path.cwd(), executable="opencode")
+    server._process = type("Process", (), {"poll": lambda self: None})()
+    server.client = client
+    return oc.OpenCodeAdapter(project_dir=Path.cwd(), version=version, server=server, model=model), client
 
 
 def start_run(adapter, *, role=oc.ROLE_IMPLEMENTER, run_id="run-1", lease_id="lease-1"):
@@ -96,6 +113,89 @@ def test_role_configuration_makes_reviewer_read_only_and_disables_delegation():
         oc.role_configuration("reviewer")
 
 
+@pytest.mark.parametrize("url", ["http://localhost:1234", "http://0.0.0.0:1234",
+                                  "http://127.0.0.1:1234/path", "http://user@127.0.0.1:1234",
+                                  "https://127.0.0.1:1234", "http://127.0.0.1:0"])
+def test_client_rejects_non_loopback_or_ambiguous_addresses(url):
+    with pytest.raises(oc.OpenCodeAdapterError, match="invalid_server_address"):
+        oc.OpenCodeClient(url, password="fixture-password")
+
+
+def test_client_sends_basic_auth_only_to_its_loopback_server():
+    requests = []
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return b'{"healthy":true}'
+    def opener(request, **kwargs):
+        requests.append(request)
+        return Response()
+    client = oc.OpenCodeClient("http://127.0.0.1:1234", password="fixture-password", opener=opener)
+    assert client.get("/global/health") == {"healthy": True}
+    assert requests[0].full_url == "http://127.0.0.1:1234/global/health"
+    assert requests[0].get_header("Authorization") == "Basic " + base64.b64encode(b"opencode:fixture-password").decode()
+    assert oc._NoRedirect().redirect_request(None, None, 302, "Found", {}, "http://example.org/") is None
+
+
+def test_server_refuses_external_address_and_preselected_port(tmp_path):
+    for host, port in [("0.0.0.0", 0), ("localhost", 0), ("127.0.0.1", 1234)]:
+        server = oc.OpenCodeServer(tmp_path, executable="opencode", host=host, port=port)
+        with pytest.raises(oc.OpenCodeAdapterError, match="invalid_server_address"):
+            server.start()
+
+
+def test_server_uses_native_port_and_new_private_password_per_launch(tmp_path, monkeypatch):
+    processes, received, killed = [], [], []
+    class Process:
+        pid = 12345
+        returncode = None
+        def __init__(self):
+            self.stdout = io.StringIO("opencode server listening on http://127.0.0.1:43210\n")
+        def poll(self): return self.returncode
+        def terminate(self): self.returncode = 0
+        def wait(self, timeout=None): self.returncode = 0; return 0
+    def popen(args, **kwargs):
+        process = Process()
+        processes.append((process, args, kwargs))
+        return process
+    class Client:
+        def __init__(self, url, *, password): received.append((url, password))
+        def get(self, path): return {"healthy": True, "version": oc.TESTED_VERSION}
+    def kill(args, **kwargs):
+        killed.append(args)
+        processes[-1][0].returncode = 0
+        return type("Result", (), {"returncode": 0})()
+    monkeypatch.setattr(oc.subprocess, "Popen", popen)
+    monkeypatch.setattr(oc.subprocess, "run", kill)
+    monkeypatch.setattr(oc, "OpenCodeClient", Client)
+    server = oc.OpenCodeServer(tmp_path, executable="opencode")
+    for _ in range(2):
+        server.start()
+        assert server.port == 43210
+        server.stop()
+    assert received[0][0] == "http://127.0.0.1:43210"
+    assert received[0][1] != received[1][1]
+    assert all(p[1][1:] == ["serve", "--hostname", "127.0.0.1", "--port", "0", "--pure"] for p in processes)
+    assert all(p[2]["env"]["OPENCODE_SERVER_PASSWORD"] == received[i][1] for i, p in enumerate(processes))
+    if oc.os.name == "nt":
+        assert all(args[1:3] == ["/PID", "12345"] for args in killed)
+
+
+def test_server_does_not_connect_to_an_untrusted_startup_address(tmp_path, monkeypatch):
+    class Process:
+        returncode = None
+        stdout = io.StringIO("opencode server listening on http://example.org:43210\n")
+        def poll(self): return None
+    monkeypatch.setattr(oc.subprocess, "Popen", lambda *a, **kw: Process())
+    connected, stopped = [], []
+    monkeypatch.setattr(oc, "OpenCodeClient", lambda *a, **kw: connected.append(a))
+    server = oc.OpenCodeServer(tmp_path, executable="opencode", startup_timeout=0.01)
+    monkeypatch.setattr(server, "stop", lambda: stopped.append(True))
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_start_timeout"):
+        server.start()
+    assert not connected and stopped
+
+
 def test_project_configuration_is_written_once_unless_overwrite(tmp_path):
     result = oc.write_project_configuration(tmp_path, model="opencode/big-pickle")
     path = Path(result["path"])
@@ -116,12 +216,40 @@ def test_capabilities_do_not_claim_unverified_operations():
     assert caps["verified"] == []
     assert "authenticated_reviewer_provenance" in caps["unsupported"]
     assert caps["operations"]["submit_review_receipt"] == "unsupported"
-    verified = adapter.capabilities(verified=["start", "cancel"])
-    assert verified["verified"] == ["cancel", "start"]
+    with pytest.raises(oc.OpenCodeAdapterError, match="unverified_capability_claim"):
+        adapter.capabilities(verified=["start", "cancel"])
 
 
 def test_unsupported_version_fails_closed_before_creating_a_session():
     adapter, client = make_adapter(version="1.19.0")
+    with pytest.raises(oc.OpenCodeAdapterError, match="unsupported_version"):
+        start_run(adapter)
+    assert client.created_sessions == 0
+
+
+@pytest.mark.parametrize("raw", ["1.18.10-beta.1", "OpenCode 1.18.10", "1.18.10 unexpected"])
+def test_version_parser_rejects_prerelease_and_extra_text(raw):
+    assert oc.parse_version(raw) is None
+
+
+def test_supplied_version_cannot_override_failed_or_mismatched_probe(monkeypatch):
+    adapter, client = make_adapter()
+    monkeypatch.setattr(oc, "probe_version", lambda *a, **kw: {
+        "available": False, "version": oc.TESTED_VERSION, "diagnostic": "failed"})
+    for _ in range(2):
+        with pytest.raises(oc.OpenCodeAdapterError, match="opencode_unavailable"):
+            start_run(adapter)
+    assert client.created_sessions == 0
+    monkeypatch.setattr(oc, "probe_version", lambda *a, **kw: {
+        "available": True, "version": "1.19.0", "diagnostic": None})
+    with pytest.raises(oc.OpenCodeAdapterError, match="unsupported_version"):
+        start_run(adapter)
+    assert client.created_sessions == 0
+
+
+def test_server_version_must_match_executable_before_session_creation():
+    adapter, client = make_adapter()
+    client.health = {"healthy": True, "version": "1.19.0"}
     with pytest.raises(oc.OpenCodeAdapterError, match="unsupported_version"):
         start_run(adapter)
     assert client.created_sessions == 0
@@ -141,17 +269,36 @@ def test_start_uses_configured_role_and_refuses_a_duplicate_run():
 
 
 def test_start_sends_model_as_provider_and_model_ids():
-    client = FakeClient()
-    adapter = oc.OpenCodeAdapter(project_dir=Path.cwd(), version=oc.TESTED_VERSION,
-                                 client=client, model="opencode/big-pickle")
+    adapter, client = make_adapter(model="opencode/big-pickle")
     start_run(adapter)
     prompt = [call for call in client.calls if call[1].endswith("/prompt_async")][0][2]
     assert prompt["model"] == {"providerID": "opencode", "modelID": "big-pickle"}
 
-    invalid = oc.OpenCodeAdapter(project_dir=Path.cwd(), version=oc.TESTED_VERSION,
-                                 client=FakeClient(), model="not-a-model")
+    invalid, _ = make_adapter(model="not-a-model")
     with pytest.raises(oc.OpenCodeAdapterError, match="invalid_model"):
         start_run(invalid)
+
+
+def test_start_refuses_unowned_or_mismatched_injected_client():
+    client = FakeClient()
+    adapter = oc.OpenCodeAdapter(project_dir=Path.cwd(), version=oc.TESTED_VERSION, client=client)
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_not_configured"):
+        start_run(adapter)
+    adapter, client = make_adapter()
+    adapter.client = FakeClient()
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_not_owned"):
+        start_run(adapter)
+    assert client.created_sessions == 0
+    adapter, client = make_adapter()
+    adapter.server.project_dir = Path.cwd().parent
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_not_owned"):
+        start_run(adapter)
+    assert client.created_sessions == 0
+    adapter, client = make_adapter()
+    adapter.executable = "different-opencode"
+    with pytest.raises(oc.OpenCodeAdapterError, match="unsupported_version"):
+        start_run(adapter)
+    assert client.created_sessions == 0
 
 
 def test_start_refuses_a_native_session_in_another_directory():
@@ -188,13 +335,41 @@ def test_observe_normalizes_completed_busy_aborted_and_failed_states():
     assert adapter.observe("run-1")["state"] == "failed"
 
 
+def test_completion_requires_latest_final_stop_on_owned_session():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.messages = completed_message() + [{"info": {"role": "assistant", "sessionID": SESSION}, "parts": []}]
+    assert adapter.observe("run-1")["state"] != "completed"
+    client.messages = completed_message() + [{"info": {"role": "user", "sessionID": SESSION}, "parts": []}]
+    assert adapter.observe("run-1")["state"] != "completed"
+    client.messages = completed_message()
+    client.messages[0]["info"]["finish"] = "tool-calls"
+    assert adapter.observe("run-1")["state"] != "completed"
+    client.messages[0]["info"].update(finish="stop", sessionID=CHILD)
+    assert adapter.observe("run-1")["state"] != "completed"
+    client.messages[0]["info"].update(sessionID=SESSION, time={"completed": False})
+    assert adapter.observe("run-1")["state"] != "completed"
+
+
+def test_status_error_invalidates_previous_completion():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.messages = completed_message()
+    assert adapter.observe("run-1")["state"] == "completed"
+    receipt = adapter.build_receipt("run-1", outcome="completed", observed={"state": "completed"})
+    client.error_paths.add("/session/status")
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_http_error"):
+        adapter.observe("run-1")
+    with pytest.raises(oc.OpenCodeAdapterError, match="unverified_completion"):
+        adapter.submit_result(receipt)
+
+
 def test_observe_reports_missing_session_instead_of_inventing_completion():
     adapter, client = make_adapter()
     start_run(adapter)
     client.error_paths = {f"/session/{SESSION}/message?limit=200"}
-    observation = adapter.observe("run-1")
-    assert observation["state"] == "missing"
-    assert observation["terminal"] is True
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_http_error"):
+        adapter.observe("run-1")
 
 
 def test_cancel_reports_the_native_result_and_missing_session():
@@ -208,9 +383,8 @@ def test_cancel_reports_the_native_result_and_missing_session():
     assert result["automatic_replay"] is False
 
     client.error_paths = {f"/session/{SESSION}/abort"}
-    missing = adapter.cancel("run-1")
-    assert missing["requested"] is False
-    assert missing["state"] == "missing"
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_http_error"):
+        adapter.cancel("run-1")
 
 
 def test_cancel_of_an_already_completed_run_is_not_reported_as_cancelled():
@@ -237,7 +411,8 @@ def test_recover_reports_completed_interrupted_and_missing_without_replay():
     assert interrupted["automatic_replay"] is False
 
     client.error_paths = {f"/session/{SESSION}/message?limit=200"}
-    assert adapter.recover("run-1")["supported"] is False
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_http_error"):
+        adapter.recover("run-1")
 
 
 def test_receipt_is_a_bound_launcher_observation_not_trusted_completion():
@@ -435,3 +610,5 @@ def test_run_event_normalization_accepts_only_consistent_native_events():
     assert oc.normalize_run_events(encoded, expected_session_id="other")["ok"] is False
     missing_type = json.dumps({"sessionID": "parent"})
     assert oc.normalize_run_events(missing_type)["ok"] is False
+    error = oc.normalize_run_events(json.dumps({"type": "error", "sessionID": "parent"}), expected_session_id="parent")
+    assert error["failed"] is True and error["ok"] is False

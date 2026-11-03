@@ -249,7 +249,7 @@ def run_probe(scratch: Path, *, model: str, timeout: float, keep: bool) -> dict:
         )
         evidence["sessions"]["reviewer"] = reviewer["session_id"]
         reviewed = wait_for(adapter, "probe-reviewer", timeout=timeout)
-        denied_write = not (project / "reviewed.txt").exists() and not (
+        no_write_observed = not (project / "reviewed.txt").exists() and not (
             {"edit", "write", "bash"} & set(tool_names(reviewed))
         )
         review_receipt = adapter.build_receipt("probe-reviewer", outcome="completed",
@@ -281,8 +281,8 @@ def run_probe(scratch: Path, *, model: str, timeout: float, keep: bool) -> dict:
             "probe-feature", expected_head_sha=head_sha,
             pr_snapshot={"head_sha": head_sha, "mergeable": "clean", "isDraft": False},
         )
-        check("reviewer_write_denied",
-              denied_write and reviewed["state"] == "completed",
+        check("reviewer_no_write_observed",
+              no_write_observed and reviewed["state"] == "completed",
               {"state": reviewed["state"], "tools": tool_names(reviewed),
                "file_absent": not (project / "reviewed.txt").exists()})
         check("reviewer_provenance_refused",
@@ -331,13 +331,16 @@ def run_probe(scratch: Path, *, model: str, timeout: float, keep: bool) -> dict:
         "refusals": evidence.get("refusals", {}),
         "not_verified": [
             "authenticated_reviewer_provenance",
+            "authenticated_worker_ownership",
             "authenticated_exact_head_ci",
+            "native_subagent_delegation",
+            "reviewer_write_denial",
             "automatic_crash_replay",
             "live_board_mutation",
         ],
         "notes": [
             "CI admission used a caller-supplied state; the adapter does not authenticate GitHub checks.",
-            "The reviewer run observed tool denial but is not an authenticated independent owner.",
+            "The reviewer run showed no write; it did not prove a write was attempted and denied.",
             "The controller database and git project were disposable; no live board was mutated.",
         ],
     }
