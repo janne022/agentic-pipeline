@@ -26,6 +26,8 @@ not fabricate the doc-edge vocabulary to fill a gap.
 
 from __future__ import annotations
 
+import ast
+
 from dataclasses import dataclass
 import json
 from pathlib import Path, PurePosixPath
@@ -1430,7 +1432,7 @@ def _contracts(
     publishers: dict[str, list[str]] = {}
     consumers: dict[str, list[str]] = {}
     pairing: dict[str, dict[str, Any]] = {}
-    shadowed = _shadowed_names(repo, nodes)
+    shadowed = _call_shadowed_names(repo, nodes, edges)
 
     for edge in edges:
         if edge["type"] not in CONNECTIVITY_EDGES:
@@ -1449,7 +1451,7 @@ def _contracts(
             targets = [
                 i for i in by_name.get(edge["dst"], [])
                 if i != edge["src"] and (
-                    edge["dst"] not in shadowed.get(edge["src"], set())
+                    edge["dst"] not in shadowed.get(_call_site(edge), set())
                     or by_id[i].get("file") == by_id.get(edge["src"], {}).get("file")
                 )
             ]
@@ -1465,7 +1467,7 @@ def _contracts(
                 )
             if not targets:
                 # Locally bound callbacks are not unresolved cross-file contracts.
-                if edge["dst"] in shadowed.get(edge["src"], set()):
+                if edge["dst"] in shadowed.get(_call_site(edge), set()):
                     continue
                 key = f"name:{edge['dst']}"
                 verdict["unresolved_target"] = True
@@ -1488,7 +1490,7 @@ def _contracts(
                 )
             pairing.setdefault(target, verdict)
 
-    _attribute_consumers(nodes, edges, publishers, consumers, repo)
+    _attribute_consumers(nodes, edges, publishers, consumers, shadowed)
 
     rows: list[dict[str, Any]] = []
     for target in sorted(set(publishers) | set(consumers)):
@@ -1643,7 +1645,7 @@ def _attribute_consumers(
     edges: list[dict[str, Any]],
     publishers: dict[str, list[str]],
     consumers: dict[str, list[str]],
-    repo: Path,
+    shadowed: dict[tuple[str, int], set[str]],
 ) -> None:
     """Count ``receiver.method()`` as a consumer of that method.
 
@@ -1669,8 +1671,6 @@ def _attribute_consumers(
     for node in nodes:
         if node["kind"] == "symbol" and node["type"] in CONTRACT_TYPES:
             defined.setdefault(node["name"], []).append(node["id"])
-    shadowed = _shadowed_names(repo, nodes)
-
     for edge in edges:
         if edge["type"] != "CALLS":
             continue
@@ -1686,7 +1686,7 @@ def _attribute_consumers(
                 continue
             # A file that binds the name itself shadows the definition: the
             # receiver there is a local value with the same spelling.
-            local = shadowed.get(edge["src"], frozenset())
+            local = shadowed.get(_call_site(edge), frozenset())
             if member in local:
                 continue
             for target in defined.get(member, []):
@@ -1694,37 +1694,127 @@ def _attribute_consumers(
                     consumers.setdefault(target, []).append(edge["src"])
 
 
-def _shadowed_names(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """Names a file binds locally, shadowing a same-named definition elsewhere.
+def _call_site(edge: dict[str, Any]) -> tuple[str, int]:
+    span = edge.get("span") or []
+    return (edge["src"], span[0] if span and type(span[0]) is int else 0)
 
-    A qualified call names its receiver as a *leading* segment: in
-    ``lines.append(x)`` the receiver is ``lines``, and in ``lib.Widget()`` it is
-    ``lib`` with ``Widget`` the member being constructed. Counting the receiver
-    without asking what it refers to makes ``G0Result.lines`` look used because
-    some unrelated module appends to a local list called ``lines`` - the same
-    kind of claim the payload cannot support, one segment further up.
 
-    A file that assigns or defines the name locally is the discriminator: the
-    receiver there is that local value, not the definition this row is about.
-    ``_assigned_names`` supplies the set, so both passes read the file the same
-    way, and the result is keyed by node id because that is how a call edge
-    names its caller.
+def _call_shadowed_names(
+    repo: Path, nodes: list[dict[str, Any]], edges: list[dict[str, Any]],
+) -> dict[tuple[str, int], set[str]]:
+    """Only proven lexical bindings suppress syntactic call candidates.
+
+    Edges identify a line, not a column. Ambiguous same-line scopes, malformed
+    Python and other languages therefore retain the candidate instead of hiding
+    a possible consumer.
     """
-    shadowed: dict[str, set[str]] = {}
-    for node in nodes:
-        if node["type"] != "file" or not node.get("file"):
-            continue
-        relative = node["file"]
-        if not relative.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
-            continue
+    files = {alias: node["file"] for node in nodes if node["type"] == "file" and node.get("file")
+             for alias in set(node.get("aliases") or []) | {node["id"]}}
+    calls: dict[str, set[tuple[str, int]]] = {}
+    for edge in edges:
+        if edge["type"] == "CALLS":
+            site = _call_site(edge)
+            relative = files.get(site[0], "")
+            if relative.endswith(".py") and site[1] > 0:
+                calls.setdefault(relative, set()).add(site)
+    result: dict[tuple[str, int], set[str]] = {}
+    for relative, sites in calls.items():
         try:
-            source = (repo / relative).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
+        except (OSError, UnicodeError, SyntaxError, ValueError):
             continue
-        local = _assigned_names(source, relative)
-        for alias in node.get("aliases") or [node["id"]]:
-            shadowed[alias] = local
-    return shadowed
+        scopes: list[dict[str, Any]] = []
+        ambiguous: set[int] = set()
+
+        class Bindings(ast.NodeVisitor):
+            def __init__(self) -> None:
+                self.current = -1
+
+            def scope(self, node: ast.AST, kind: str) -> None:
+                parent = self.current
+                scope = {"node": node, "kind": kind, "parent": parent,
+                         "names": set(), "imports": set(), "uncertain": set()}
+                self.current = len(scopes)
+                scopes.append(scope)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    args = node.args
+                    scope["names"].update(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs))
+                    scope["names"].update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
+                for statement in node.body:
+                    self.visit(statement)
+                self.current = parent
+
+            def visit_Name(self, node: ast.Name) -> None:
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    scopes[self.current]["names"].add(node.id)
+
+            def visit_Import(self, node: ast.Import) -> None:
+                scopes[self.current]["imports"].update(a.asname or a.name.split(".")[0] for a in node.names)
+
+            def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+                scopes[self.current]["imports"].update(a.asname or a.name for a in node.names)
+
+            def visit_Global(self, node: ast.Global) -> None:
+                scopes[self.current]["uncertain"].update(node.names)
+
+            def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+                scopes[self.current]["uncertain"].update(node.names)
+
+            def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+                if node.name:
+                    scopes[self.current]["names"].add(node.name)
+                self.generic_visit(node)
+
+            def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+                scopes[self.current]["names"].add(node.name)
+                # Decorators and defaults execute outside the new scope.
+                for item in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
+                    if item is not None:
+                        self.visit(item)
+                self.scope(node, "function")
+
+            visit_AsyncFunctionDef = visit_FunctionDef
+
+            def visit_ClassDef(self, node: ast.ClassDef) -> None:
+                scopes[self.current]["names"].add(node.name)
+                for item in (*node.decorator_list, *node.bases, *node.keywords):
+                    self.visit(item)
+                self.scope(node, "class")
+
+            def _ambiguous(self, node: ast.AST) -> None:
+                ambiguous.update(range(node.lineno, node.end_lineno + 1))
+
+            visit_Lambda = _ambiguous
+            visit_ListComp = _ambiguous
+            visit_SetComp = _ambiguous
+            visit_DictComp = _ambiguous
+            visit_GeneratorExp = _ambiguous
+
+        Bindings().scope(tree, "module")
+        for site in sites:
+            line = site[1]
+            if line in ambiguous or any(s["kind"] != "module" and s["node"].lineno == line for s in scopes):
+                continue
+            containing = [i for i, s in enumerate(scopes) if s["kind"] == "module"
+                          or s["node"].lineno < line <= s["node"].end_lineno]
+            if not containing:
+                continue
+            current = containing[-1]
+            chain = []
+            while current >= 0:
+                scope = scopes[current]
+                # Class bodies are not enclosing lexical scopes of methods.
+                if scope["kind"] != "class" or not chain:
+                    chain.append(scope)
+                current = scope["parent"]
+            names: set[str] = set()
+            seen: set[str] = set()
+            for scope in chain:
+                all_names = scope["names"] | scope["imports"] | scope["uncertain"]
+                names.update((scope["names"] - scope["imports"] - scope["uncertain"]) - seen)
+                seen.update(all_names)
+            result[site] = names - {"self", "cls"}
+    return result
 
 
 def _prose_free(source: str, relative: str = "") -> str:
