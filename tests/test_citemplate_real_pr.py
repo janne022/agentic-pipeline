@@ -56,12 +56,14 @@ def _step(steps, needle):
 class TestGenericGateCheckoutHasFullHistory:
     """Defect 1: the job that reads the diff must be able to read it."""
 
-    def test_every_generic_job_fetches_the_full_history(self, tmp_path):
+    def test_every_generic_job_fetches_only_the_named_history(self, tmp_path):
         manifest = _skafferi_shaped(tmp_path)
         wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
         for job in GENERIC_JOBS:
             checkout = _step(wf["jobs"][job]["steps"], "actions/checkout")
-            assert checkout.get("with", {}).get("fetch-depth") == 0, job
+            assert checkout.get("with", {}).get("fetch-depth") == 1, job
+            run = next(s["run"] for s in wf["jobs"][job]["steps"] if s.get("id") == "diff")
+            assert "--unshallow" in run and 'origin "$refspec"' in run
 
     def test_declared_gate_checkout_is_left_unchanged(self, tmp_path):
         """Only the jobs that run the vendored diff reader need the history.
@@ -78,7 +80,7 @@ class TestGenericGateCheckoutHasFullHistory:
 
         The emitted PR path is a three-dot spec, which needs the merge base;
         `actions/checkout` at its default depth leaves none, so the command the
-        workflow runs fails. `fetch-depth: 0` is what the assertion above buys.
+        workflow runs fails. The targeted unshallow fetch restores the base.
         """
         origin = tmp_path / "origin"
         origin.mkdir()
@@ -102,7 +104,7 @@ class TestGenericGateCheckoutHasFullHistory:
             _manifest(tmp_path, "version: 1\n"), repo_root=tmp_path
         )
         assert (
-            "refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD"
+            "refs/remotes/origin/$HPIPE_BASE_REF...HEAD"
             in emitted
         )
         spec = "refs/remotes/origin/main...HEAD"
@@ -121,9 +123,9 @@ class TestGenericGateCheckoutHasFullHistory:
         assert failed.returncode != 0, failed.stdout
         assert "no merge base" in failed.stderr
 
-        # ... which is exactly what `fetch-depth: 0` prevents: the full clone
-        # answers the same command, and names the change the PR made.
-        run("git", "fetch", "--unshallow", "--quiet", "origin", cwd=shallow)
+        # Fetch only the named base and complete the shallow history.
+        run("git", "fetch", "--unshallow", "--quiet", "origin",
+            "+refs/heads/main:refs/remotes/origin/main", cwd=shallow)
         ok = subprocess.run(
             ["git", "diff", "--unified=0", spec],
             cwd=shallow, capture_output=True, text=True,
@@ -161,7 +163,8 @@ class TestPushEventNamesThePushedRange:
             assert '"source=refs/remotes/origin/push-base..HEAD"' in source["run"], job
             assert "origin/main...HEAD" not in source["run"], job
             checkout = _step(steps, "actions/checkout")
-            assert checkout.get("with", {}).get("fetch-depth") == 0, job
+            assert checkout.get("with", {}).get("fetch-depth") == 1, job
+            assert "--unshallow" in source["run"]
 
     def test_a_depth_one_clone_cannot_resolve_the_pushed_base(self, tmp_path):
         """The emitted depth is load-bearing: `before` is not in a shallow clone."""
@@ -195,8 +198,9 @@ class TestPushEventNamesThePushedRange:
         )
         assert failed.returncode != 0, failed.stdout
 
-        # ...which is what `fetch-depth: 0` buys: the pushed change is named.
-        run("git", "fetch", "--unshallow", "--quiet", "origin", cwd=shallow)
+        # Fetch the exact prior commit rather than every remote branch.
+        run("git", "fetch", "--unshallow", "--quiet", "origin",
+            f"+{before}:refs/remotes/origin/push-base", cwd=shallow)
         ok = subprocess.run(
             ["git", "diff", "--unified=0", spec],
             cwd=shallow, capture_output=True, text=True,
@@ -311,13 +315,13 @@ class TestOneCheckoutPerJob:
         for job, spec in wf["jobs"].items():
             assert len(self._checkouts(spec["steps"])) == 1, job
 
-    def test_the_generic_jobs_single_checkout_is_full_history(self, tmp_path):
-        """The one checkout the diff-reading jobs keep is still deep."""
+    def test_the_generic_jobs_single_checkout_is_shallow(self, tmp_path):
+        """The later explicit fetch supplies history only for the needed base."""
         manifest = _skafferi_shaped(tmp_path)
         wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
         for job in GENERIC_JOBS:
             (checkout,) = self._checkouts(wf["jobs"][job]["steps"])
-            assert checkout["with"]["fetch-depth"] == 0, job
+            assert checkout["with"]["fetch-depth"] == 1, job
 
     def test_the_declared_jobs_single_checkout_stays_bare(self, tmp_path):
         """The depth is per job, not per repo: a declared gate reads the tree."""

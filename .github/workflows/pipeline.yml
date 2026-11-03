@@ -19,7 +19,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        fetch-depth: 0
+        fetch-depth: 1
     - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
@@ -29,16 +29,31 @@ jobs:
         version: "0.12.19"
     - name: Resolve and fetch the diff source
       id: diff
+      env:
+        HPIPE_EVENT_NAME: ${{ github.event_name }}
+        HPIPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HPIPE_BEFORE: ${{ github.event.before }}
       run: |-
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
-        else
+        if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then
+          git check-ref-format "refs/heads/$HPIPE_BASE_REF"
+          echo "source=refs/remotes/origin/$HPIPE_BASE_REF...HEAD" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/$HPIPE_BASE_REF:refs/remotes/origin/$HPIPE_BASE_REF"
+        elif [ "$HPIPE_EVENT_NAME" = "push" ]; then
+          if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||
+             [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "invalid push base" >&2; exit 1
+          fi
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
+          refspec="+$HPIPE_BEFORE:refs/remotes/origin/push-base"
+        else
+          echo "unsupported event" >&2; exit 1
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
-        git fetch --no-tags --quiet origin "$refspec"
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --quiet --unshallow origin "$refspec"
+        else
+          git fetch --no-tags --quiet origin "$refspec"
+        fi
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -52,7 +67,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        fetch-depth: 0
+        fetch-depth: 1
     - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
@@ -62,16 +77,31 @@ jobs:
         version: "0.12.19"
     - name: Resolve and fetch the diff source
       id: diff
+      env:
+        HPIPE_EVENT_NAME: ${{ github.event_name }}
+        HPIPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HPIPE_BEFORE: ${{ github.event.before }}
       run: |-
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
-        else
+        if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then
+          git check-ref-format "refs/heads/$HPIPE_BASE_REF"
+          echo "source=refs/remotes/origin/$HPIPE_BASE_REF...HEAD" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/$HPIPE_BASE_REF:refs/remotes/origin/$HPIPE_BASE_REF"
+        elif [ "$HPIPE_EVENT_NAME" = "push" ]; then
+          if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||
+             [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "invalid push base" >&2; exit 1
+          fi
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
+          refspec="+$HPIPE_BEFORE:refs/remotes/origin/push-base"
+        else
+          echo "unsupported event" >&2; exit 1
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
-        git fetch --no-tags --quiet origin "$refspec"
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --quiet --unshallow origin "$refspec"
+        else
+          git fetch --no-tags --quiet origin "$refspec"
+        fi
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -85,7 +115,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        fetch-depth: 0
+        fetch-depth: 1
     - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
@@ -95,16 +125,31 @@ jobs:
         version: "0.12.19"
     - name: Resolve and fetch the diff source
       id: diff
+      env:
+        HPIPE_EVENT_NAME: ${{ github.event_name }}
+        HPIPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HPIPE_BEFORE: ${{ github.event.before }}
       run: |-
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
-        else
+        if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then
+          git check-ref-format "refs/heads/$HPIPE_BASE_REF"
+          echo "source=refs/remotes/origin/$HPIPE_BASE_REF...HEAD" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/$HPIPE_BASE_REF:refs/remotes/origin/$HPIPE_BASE_REF"
+        elif [ "$HPIPE_EVENT_NAME" = "push" ]; then
+          if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||
+             [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "invalid push base" >&2; exit 1
+          fi
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
+          refspec="+$HPIPE_BEFORE:refs/remotes/origin/push-base"
+        else
+          echo "unsupported event" >&2; exit 1
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
-        git fetch --no-tags --quiet origin "$refspec"
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --quiet --unshallow origin "$refspec"
+        else
+          git fetch --no-tags --quiet origin "$refspec"
+        fi
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -119,7 +164,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        fetch-depth: 0
+        fetch-depth: 1
     - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
@@ -129,16 +174,31 @@ jobs:
         version: "0.12.19"
     - name: Resolve and fetch the diff source
       id: diff
+      env:
+        HPIPE_EVENT_NAME: ${{ github.event_name }}
+        HPIPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HPIPE_BEFORE: ${{ github.event.before }}
       run: |-
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
-        else
+        if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then
+          git check-ref-format "refs/heads/$HPIPE_BASE_REF"
+          echo "source=refs/remotes/origin/$HPIPE_BASE_REF...HEAD" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/$HPIPE_BASE_REF:refs/remotes/origin/$HPIPE_BASE_REF"
+        elif [ "$HPIPE_EVENT_NAME" = "push" ]; then
+          if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||
+             [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "invalid push base" >&2; exit 1
+          fi
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
+          refspec="+$HPIPE_BEFORE:refs/remotes/origin/push-base"
+        else
+          echo "unsupported event" >&2; exit 1
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
-        git fetch --no-tags --quiet origin "$refspec"
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --quiet --unshallow origin "$refspec"
+        else
+          git fetch --no-tags --quiet origin "$refspec"
+        fi
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -152,7 +212,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        fetch-depth: 0
+        fetch-depth: 1
     - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
@@ -162,16 +222,31 @@ jobs:
         version: "0.12.19"
     - name: Resolve and fetch the diff source
       id: diff
+      env:
+        HPIPE_EVENT_NAME: ${{ github.event_name }}
+        HPIPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HPIPE_BEFORE: ${{ github.event.before }}
       run: |-
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
-        else
+        if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then
+          git check-ref-format "refs/heads/$HPIPE_BASE_REF"
+          echo "source=refs/remotes/origin/$HPIPE_BASE_REF...HEAD" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/$HPIPE_BASE_REF:refs/remotes/origin/$HPIPE_BASE_REF"
+        elif [ "$HPIPE_EVENT_NAME" = "push" ]; then
+          if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||
+             [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "invalid push base" >&2; exit 1
+          fi
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
+          refspec="+$HPIPE_BEFORE:refs/remotes/origin/push-base"
+        else
+          echo "unsupported event" >&2; exit 1
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
-        git fetch --no-tags --quiet origin "$refspec"
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --quiet --unshallow origin "$refspec"
+        else
+          git fetch --no-tags --quiet origin "$refspec"
+        fi
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
@@ -185,7 +260,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        fetch-depth: 0
+        fetch-depth: 1
     - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
@@ -195,16 +270,31 @@ jobs:
         version: "0.12.19"
     - name: Resolve and fetch the diff source
       id: diff
+      env:
+        HPIPE_EVENT_NAME: ${{ github.event_name }}
+        HPIPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HPIPE_BEFORE: ${{ github.event.before }}
       run: |-
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "source=refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
-        else
+        if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then
+          git check-ref-format "refs/heads/$HPIPE_BASE_REF"
+          echo "source=refs/remotes/origin/$HPIPE_BASE_REF...HEAD" >> "$GITHUB_OUTPUT"
+          refspec="+refs/heads/$HPIPE_BASE_REF:refs/remotes/origin/$HPIPE_BASE_REF"
+        elif [ "$HPIPE_EVENT_NAME" = "push" ]; then
+          if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||
+             [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "invalid push base" >&2; exit 1
+          fi
           echo "source=refs/remotes/origin/push-base..HEAD" >> "$GITHUB_OUTPUT"
-          refspec="+${{ github.event.before }}:refs/remotes/origin/push-base"
+          refspec="+$HPIPE_BEFORE:refs/remotes/origin/push-base"
+        else
+          echo "unsupported event" >&2; exit 1
         fi
         echo "spec=$refspec" >> "$GITHUB_OUTPUT"
-        git fetch --no-tags --quiet origin "$refspec"
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --quiet --unshallow origin "$refspec"
+        else
+          git fetch --no-tags --quiet origin "$refspec"
+        fi
     - name: Install pyyaml (pinned)
       run: python -m pip install pyyaml==6.0.3
     - name: Run gate (vendored runner)
