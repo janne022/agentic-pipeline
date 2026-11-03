@@ -58,6 +58,13 @@ child lifecycle, independently read child history, completed root turn, and
 successful temporary-workdir cleanup. It used existing authentication and
 created a normal persisted session. The checks in `not_verified` remain open.
 
+The reusable probe now rejects nested agent paths when proving a direct child
+and refuses to start if its CLI version cannot be recorded. A later disposable
+read-only run on `codex-cli 0.166.0-alpha.5.1` again observed a matching direct
+child lifecycle and persisted result, with successful workdir cleanup. This
+does not establish authenticated ownership, reviewer independence, CI binding,
+or recovery.
+
 A separate experiment stopped the app-server after a child and its parent turn
 completed, started a fresh app-server, and retrieved that same completed child's
 final synthetic result through `thread/turns/list`. This demonstrates result

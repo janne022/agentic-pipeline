@@ -86,7 +86,8 @@ class Evidence:
             return
         child, path, kind = item.get("agentThreadId"), item.get("agentPath"), item.get("kind")
         if (not isinstance(child, str) or not child or child == self.root_id
-                or not isinstance(path, str) or not path.startswith("/root/") or len(path) <= len("/root/")
+                or not isinstance(path, str) or not path.startswith("/root/")
+                or not path[len("/root/"):] or "/" in path[len("/root/"):]
                 or not isinstance(kind, str)
                 or kind not in {"started", "completed", "interacted", "interrupted"}
                 or (child in self.paths and self.paths[child] != path)):
@@ -133,6 +134,9 @@ def run_probe(scratch: Path, timeout: int = 120) -> dict:
             version = "unavailable"
     except (OSError, subprocess.TimeoutExpired):
         version = "unavailable"
+
+    if version == "unavailable":
+        return {"status": "unavailable", "reason": "codex_version_unavailable"}
 
     marker = "APP_SERVER_PROBE_" + secrets.token_hex(8)
     report = {"status": "unverified", "version": version, "persisted_session": False,
