@@ -36,6 +36,19 @@ def test_ambiguous_or_unparseable_sources_do_not_hide_calls(tmp_path):
     assert not _sites(tmp_path, "function f() { const [worker] = xs; worker.split(); }\n", [1], "source.js")
 
 
+@pytest.mark.parametrize("name", ["source.js", "source.jsx", "source.ts", "source.tsx"])
+def test_js_array_binding_only_suppresses_calls_in_its_direct_block(tmp_path, name):
+    source = "function first() {\n  const [x, [worker]] = rows;\n  worker.split();\n}\nfunction second() {\n  worker.split();\n}\n"
+    sites = _sites(tmp_path, source, [3, 6], name)
+    assert "worker" in sites[("file", 3)]
+    assert ("file", 6) not in sites
+
+
+def test_js_ambiguous_or_nested_calls_remain_visible(tmp_path):
+    source = "function first() {\n  const [worker] = rows;\n  if (flag) { worker.split(); }\n}\n"
+    assert not _sites(tmp_path, source, [3], "source.js")
+
+
 @pytest.mark.parametrize("genuine", [False, True])
 def test_projection_distinguishes_tuple_binding_from_other_scope(tmp_path, genuine):
     repo = tmp_path / "repo"
@@ -54,3 +67,23 @@ def test_projection_distinguishes_tuple_binding_from_other_scope(tmp_path, genui
     row = next(row for row in view["contracts"] if row["id"].endswith("/library.py#worker"))
     assert row["matched"] is genuine
     assert (row["verification"] == "call-edge") is genuine
+
+
+@pytest.mark.parametrize("extension", ["ts"])
+@pytest.mark.parametrize("genuine", [False, True])
+def test_js_projection_preserves_calls_from_other_functions(tmp_path, extension, genuine):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / f"library.{extension}").write_text("export function worker() {}\n", encoding="utf-8")
+    source = "function local() {\n  const [worker] = values;\n  worker.split();\n}\n"
+    if genuine:
+        source += "function external() {\n  worker();\n}\n"
+    (repo / f"consumer.{extension}").write_text(source, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    view = project_graph(repo, build=True)
+    row = next(row for row in view["contracts"] if row["id"].endswith(f"/library.{extension}#worker"))
+    assert row["matched"] is genuine
