@@ -1705,8 +1705,9 @@ def _call_shadowed_names(
     """Only proven lexical bindings suppress syntactic call candidates.
 
     Edges identify a line, not a column. Ambiguous same-line scopes, malformed
-    Python and other languages therefore retain the candidate instead of hiding
-    a possible consumer.
+    source and unsupported binding forms retain the candidate instead of hiding
+    a possible consumer. JavaScript/TypeScript recognition is deliberately
+    limited to initialized array bindings in direct function blocks.
     """
     files = {alias: node["file"] for node in nodes if node["type"] == "file" and node.get("file")
              for alias in set(node.get("aliases") or []) | {node["id"]}}
@@ -1715,10 +1716,13 @@ def _call_shadowed_names(
         if edge["type"] == "CALLS":
             site = _call_site(edge)
             relative = files.get(site[0], "")
-            if relative.endswith(".py") and site[1] > 0:
+            if relative.endswith((".py", ".js", ".jsx", ".ts", ".tsx")) and site[1] > 0:
                 calls.setdefault(relative, set()).add(site)
     result: dict[tuple[str, int], set[str]] = {}
     for relative, sites in calls.items():
+        if not relative.endswith(".py"):
+            result.update(_js_direct_block_bindings(repo / relative, relative, sites))
+            continue
         try:
             tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
         except (OSError, UnicodeError, SyntaxError, ValueError):
@@ -1814,6 +1818,66 @@ def _call_shadowed_names(
                 names.update((scope["names"] - scope["imports"] - scope["uncertain"]) - seen)
                 seen.update(all_names)
             result[site] = names - {"self", "cls"}
+    return result
+
+
+def _js_direct_block_bindings(
+    path: Path, relative: str, sites: set[tuple[str, int]],
+) -> dict[tuple[str, int], set[str]]:
+    """Recognize initialized array destructuring in a direct function block."""
+    try:
+        from .repo_graph.extract import parser_for, parser_language
+        source = path.read_bytes()
+        language = "typescript" if relative.endswith(".ts") else "javascript"
+        root = parser_for(parser_language(language)).parse(source).root_node
+        if root.has_error:
+            return {}
+    except (OSError, ImportError, ValueError):
+        return {}
+    calls: dict[int, list[Any]] = {}
+    def walk(node: Any) -> None:
+        if node.type == "call_expression":
+            calls.setdefault(node.start_point.row + 1, []).append(node)
+        for child in node.named_children:
+            walk(child)
+    walk(root)
+    def names(pattern: Any) -> set[str] | None:
+        if pattern.type == "identifier":
+            value = source[pattern.start_byte:pattern.end_byte].decode("utf-8", errors="replace")
+            return {value} if _is_identifier(value) else None
+        if pattern.type in {"array_pattern", "rest_pattern"}:
+            result: set[str] = set()
+            for child in pattern.named_children:
+                found = names(child)
+                if found is None:
+                    return None
+                result.update(found)
+            return result
+        return None
+    result = {}
+    for site in sites:
+        candidates = calls.get(site[1], [])
+        if len(candidates) != 1:
+            continue
+        call = candidates[0]
+        statement = call.parent
+        block = statement.parent if statement and statement.type == "expression_statement" else None
+        owner = block.parent if block and block.type == "statement_block" else None
+        if not owner or owner.type not in {"function_declaration", "function_expression", "arrow_function", "method_definition"}:
+            continue
+        local: set[str] = set()
+        for declaration in block.named_children:
+            if declaration.end_point.row >= call.start_point.row:
+                break
+            if declaration.type != "lexical_declaration":
+                continue
+            for binding in declaration.named_children:
+                pattern = binding.child_by_field_name("name")
+                value = binding.child_by_field_name("value")
+                if pattern and pattern.type == "array_pattern" and value:
+                    local.update(names(pattern) or set())
+        if local:
+            result[site] = local
     return result
 
 
