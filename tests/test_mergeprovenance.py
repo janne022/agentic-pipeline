@@ -226,25 +226,62 @@ def test_later_transition_invalidates_review(board, kind):
     assert not trusted_review(REPO, 9, HEAD, COMMENT)
 
 
-@pytest.mark.parametrize("kind", ["crashed", "rate_limited", "timed_out", "spawn_failed",
-                                  "terminal_worker_reaped", "respawn_guarded", "delivery_refused"])
-def test_a_run_that_died_without_a_verdict_does_not_invalidate_review(board, kind):
-    conn, task, implementer, reviewer = board
-    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) "
-                 "SELECT task_id,run_id,?,'{}',created_at FROM task_events WHERE kind='completed'", (kind,))
+@pytest.mark.parametrize("kind", ["crashed", "rate_limited", "timed_out", "spawn_failed", "respawn_guarded", "delivery_refused"])
+def test_post_review_failure_events_are_not_assumed_harmless(board, kind):
+    conn, task, _, reviewer = board
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,'{}',13)",
+                 (task, reviewer, kind))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("fingerprint", ["host|fingerprint", 123456])
+def test_completed_reviewer_reap_preserves_receipt(board, fingerprint):
+    conn, task, _, reviewer = board
+    ended = conn.execute("SELECT ended_at FROM task_runs WHERE id=?", (reviewer,)).fetchone()[0]
+    evidence = {"pid": 123, "prev_pid": 123, "worker_started_at": fingerprint,
+                "host_local": True, "termination_attempted": True, "terminated": True}
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,?,?)",
+                 (task, reviewer, "terminal_worker_reaped", json.dumps(evidence), ended + 1))
     conn.commit()
     assert trusted_review(REPO, 9, HEAD, COMMENT)
 
 
-def test_dead_reviewer_run_does_not_poison_the_retry(board):
-    """A quota/crash wipe mid-review must not permanently burn the receipt."""
+@pytest.mark.parametrize("damage", ["wrong_run", "before_end", "no_fingerprint", "not_local", "not_terminated", "invalidating_event"])
+def test_ambiguous_reap_or_later_transition_invalidates_receipt(board, damage):
     conn, task, implementer, reviewer = board
-    conn.execute("UPDATE task_events SET id=id+2 WHERE id>=4")
-    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','rate_limited','rate_limited',11,11,'{}')", (task,))
-    conn.execute("INSERT INTO task_events VALUES (4,?,3,'claimed','{}',11)", (task,))
-    conn.execute("INSERT INTO task_events VALUES (5,?,3,'rate_limited','{}',11)", (task,))
+    ended = conn.execute("SELECT ended_at FROM task_runs WHERE id=?", (reviewer,)).fetchone()[0]
+    evidence = {"pid": 123, "prev_pid": 123, "worker_started_at": "host|fingerprint",
+                "host_local": True, "termination_attempted": True, "terminated": True}
+    if damage == "no_fingerprint": evidence["worker_started_at"] = None
+    if damage == "not_local": evidence["host_local"] = False
+    if damage == "not_terminated": evidence["terminated"] = False
+    run_id = implementer if damage == "wrong_run" else reviewer
+    timestamp = ended - 1 if damage == "before_end" else ended + 1
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,?,?)",
+                 (task, run_id, "terminal_worker_reaped", json.dumps(evidence), timestamp))
+    if damage == "invalidating_event":
+        conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,?,?,'{}',?)",
+                     (task, reviewer, "review_reopened", ended + 2))
     conn.commit()
-    assert trusted_review(REPO, 9, HEAD, COMMENT)
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("outcome", ["crashed", "rate_limited", "timed_out", "spawn_failed"])
+@pytest.mark.parametrize("transition", [None, "status", "review_reopened", "blocked", "completed", "edited"])
+def test_failed_review_retry_never_discards_other_events(board, outcome, transition):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
+        pytest.skip("portable historical event fixture")
+    conn, task, _, _ = board
+    conn.execute("UPDATE task_events SET id=id+10 WHERE id>=4")
+    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review',?,11,11,'{}')", (task, outcome))
+    conn.execute("INSERT INTO task_events VALUES (4,?,3,'claimed',?,11)",
+                 (task, json.dumps({"run_id": 3, "source_status": "review"})))
+    if transition:
+        conn.execute("INSERT INTO task_events VALUES (5,?,3,?,'{}',11)", (task, transition))
+    conn.execute("INSERT INTO task_events VALUES (6,?,3,?,'{}',11)", (task, outcome))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT) is (transition is None)
 
 
 def test_event_id_order_is_required_even_when_timestamps_tie(board):
@@ -326,3 +363,31 @@ def test_post_completion_receipt_edit_preserves_only_valid_review(board, damage)
                  (task, implementer if damage == "wrong_run" else reviewer, "edited", payload, at))
     conn.commit()
     assert trusted_review(REPO, 9, HEAD, COMMENT) is (damage is None)
+
+
+def test_aborted_qa_and_timed_out_planner_do_not_erase_completed_review(board):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets t_ff4c1144 non-secret native-fixture selector
+        pytest.skip("portable historical event fixture; native lifecycle is covered separately")
+    conn, task, implementer, reviewer = board
+    conn.execute("UPDATE task_events SET id=id+10 WHERE id>=4")
+    conn.execute("UPDATE task_runs SET status='review' WHERE id=?", (reviewer,))
+    conn.execute("UPDATE task_events SET kind='review_requested',payload=? WHERE id=15",
+                 (json.dumps({'phase': 'planner_approval', 'implementer': 'backend-worker', 'reviewer': 'planner'}),))
+    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review','reclaimed',11,11,'{}')", (task,))
+    conn.execute("INSERT INTO task_runs VALUES (4,?,'planner','review','timed_out',12,13,'{}')", (task,))
+    for event_id, run, kind, payload, at in (
+        (4, 3, 'claimed', {'run_id': 3, 'source_status': 'review'}, 11),
+        (5, 3, 'reclaimed', {}, 11),
+        (6, None, 'gave_up', {}, 11),
+        (7, None, 'unblocked', {}, 11),
+        (17, 4, 'claimed', {'run_id': 4, 'source_status': 'review'}, 12),
+        (18, 4, 'timed_out', {}, 13),
+        (19, None, 'gave_up', {}, 13),
+    ):
+        conn.execute('INSERT INTO task_events VALUES (?,?,?,?,?,?)', (event_id, task, run, kind, json.dumps(payload), at))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT)
+    # A substantive earlier QA decision is not an aborted attempt.
+    conn.execute("UPDATE task_runs SET outcome='changes_requested' WHERE id=3")
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)

@@ -1,0 +1,440 @@
+{
+  "schema_version": 1,
+  "authority": [
+    "rfc.md#22",
+    "rfc.md#18",
+    "testing-extension.md"
+  ],
+  "delivery_stage": "candidate verified; awaiting exact-head CI and independent QA",
+  "requirements": [
+    {
+      "id": "DOD-01",
+      "source": "RFC section 18",
+      "requirement": "Written, reviewed transition model with enforceable invariants and an append-only event/evidence audit trail.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-02",
+      "source": "RFC section 18",
+      "requirement": "One feature card/branch supports multiple durable verified milestones and bounded fresh worker sessions.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "contracts/pipeline-v2-p2.yaml",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-03",
+      "source": "RFC section 18",
+      "requirement": "Worker timeout/crash/clean exit without protocol termination safely resumes same milestone and preserves candidate work.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-04",
+      "source": "RFC section 18",
+      "requirement": "No simultaneous same-worktree writers; stale leases and duplicate events are harmless.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-05",
+      "source": "RFC section 18",
+      "requirement": "Source, QA, CI, tool failures and external blocks have distinct representations and accounting.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_controller.py",
+        "tests/v2/test_p3_controller.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-06",
+      "source": "RFC section 18",
+      "requirement": "Real executable Gherkin suite with strict `undefined/pending/skipped/zero-selected` handling.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/acceptance_reports.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "features/support/steps.ts",
+        "tests/v2/test_acceptance_reports.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-07",
+      "source": "RFC section 18",
+      "requirement": "Independent, reviewable step definitions with reliable RED baseline or negative controls.",
+      "status": "VERIFIED",
+      "evidence": [
+        "features/support/steps.ts",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "tests/v2/test_acceptance_executor.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-08",
+      "source": "RFC section 18",
+      "requirement": "Real served browser and DB integration evidence, including tenancy, failures and persistence; synthetic sessions clearly labeled.",
+      "status": "VERIFIED",
+      "evidence": [
+        "features/support/fixture.ts",
+        "features/support/steps.ts",
+        "features/pipeline-v2/harness.feature",
+        "scripts/verify-p1.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-09",
+      "source": "RFC section 18",
+      "requirement": "Complete requirement coverage ledger accounting for BDD and non-BDD gates.",
+      "status": "VERIFIED",
+      "evidence": [
+        "contracts/pipeline-v2-p1.yaml",
+        "contracts/pipeline-v2-p6.yaml",
+        "src/hermes_pipeline/testing_contracts.py",
+        "tests/v2/test_testing_contracts.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-10",
+      "source": "RFC section 18",
+      "requirement": "Tests cannot be made green by silently weakening planner-owned acceptance without an approved contract change.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/acceptance_executor.py",
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_acceptance_executor.py",
+        "tests/v2/test_controller.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-11",
+      "source": "RFC section 18",
+      "requirement": "Exact-head PR/CI admission and merge checks; stale SHA rejected; landing verified.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-12",
+      "source": "RFC section 18",
+      "requirement": "Genuine independent QA and authenticated readback for required risk classes.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-13",
+      "source": "RFC section 18",
+      "requirement": "Pending CI, tool-schema error and infra wait do not consume source QA/repair budgets.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "tests/v2/test_p6_program_audit.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-14",
+      "source": "RFC section 18",
+      "requirement": "Visual/accessibility/code-quality/security obligations have explicit gates or accountable reviewers.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p3_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-15",
+      "source": "RFC section 18",
+      "requirement": "Protected files, test DB isolation, process cleanup and branch permissions enforced by code.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-16",
+      "source": "RFC section 18",
+      "requirement": "Planner-selected milestone model tiers with recorded rationale, allowed-model resolution and user overrides.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p4_controller.py",
+        "tests/v2/test_p6_program_audit.py",
+        "features/support/steps.ts",
+        "scripts/verify-p4.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-17",
+      "source": "RFC section 18",
+      "requirement": "Escalation based on substantive failure, not mere waiting or quota timing.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_p4_controller.py",
+        "features/support/steps.ts",
+        "scripts/verify-p4.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-18",
+      "source": "RFC section 18",
+      "requirement": "Per-feature and per-model measures of cost, calls, retries, human intervention and verified completion quality.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "src/hermes_pipeline/native_adapter.py",
+        "tests/v2/test_p4_controller.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p4.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-19",
+      "source": "RFC section 18",
+      "requirement": "Shadow-mode/pilot, rollback and disaster recovery tested.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/native_adapter.py",
+        "features/support/steps.ts",
+        "tests/v2/test_p5_native_adapter.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py",
+        "docs/pipeline-v2/operator-runbook.md"
+      ]
+    },
+    {
+      "id": "DOD-20",
+      "source": "RFC section 18",
+      "requirement": "Documentation and runbooks adequate for operator maintenance without oral lore.",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/pipeline-v2/operator-runbook.md",
+        "docs/pipeline-v2/decisions.md",
+        "docs/pipeline-v2/p5-testing.md",
+        "docs/pipeline-v2/p6-testing.md",
+        "contracts/pipeline-v2-p5.yaml",
+        "contracts/pipeline-v2-p6.yaml"
+      ]
+    },
+    {
+      "id": "DOD-21",
+      "source": "RFC section 18",
+      "requirement": "Participant-appearance partial/no-PR/theme-missing simulation is blocked before final QA and automatically continues correct milestones.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "src/hermes_pipeline/native_adapter.py",
+        "features/support/steps.ts",
+        "tests/v2/test_controller.py",
+        "tests/v2/test_p5_native_adapter.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-22",
+      "source": "RFC section 18",
+      "requirement": "PR #40 pending-CI simulation does not debit QA and eventually enables the real review.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "src/hermes_pipeline/native_adapter.py",
+        "tests/v2/test_p3_controller.py",
+        "tests/v2/test_p5_native_adapter.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-23",
+      "source": "RFC section 18",
+      "requirement": "Genuine source defects trigger one bounded repair and targeted re-verification without accounting deadlock.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "src/hermes_pipeline/native_adapter.py",
+        "tests/v2/test_p3_controller.py",
+        "tests/v2/test_p5_native_adapter.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "DOD-24",
+      "source": "RFC section 18",
+      "requirement": "Fake-green BDD test and stale-head merge are both detected.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/controller.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "src/hermes_pipeline/native_adapter.py",
+        "tests/v2/test_p3_controller.py",
+        "tests/v2/test_p5_native_adapter.py",
+        "features/support/steps.ts",
+        "scripts/verify-p3.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "QE-01",
+      "source": "testing-extension.md",
+      "requirement": "Seven separated testing layers share enforceable foundations and dedicated skills with repository-specific tooling/fixtures, assertions, isolation, cleanup, negative paths, evidence, shortcuts and deterministic gates.",
+      "status": "VERIFIED",
+      "evidence": [
+        "skills/testing-foundations/SKILL.md",
+        "skills/testing-unit/SKILL.md",
+        "skills/testing-integration/SKILL.md",
+        "skills/testing-browser-e2e/SKILL.md",
+        "skills/testing-bdd-acceptance/SKILL.md",
+        "skills/testing-accessibility/SKILL.md",
+        "skills/testing-visual-regression/SKILL.md",
+        "skills/testing-security/SKILL.md",
+        ".hermes/skills-to-profiles.tsv",
+        "tests/v2/test_testing_contracts.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "QE-02",
+      "source": "testing-extension.md",
+      "requirement": "Executable Gherkin binds acceptance to real appropriate layers; undefined, pending, skipped and nonasserting required scenarios are rejected.",
+      "status": "VERIFIED",
+      "evidence": [
+        "features/support/steps.ts",
+        "src/hermes_pipeline/acceptance_reports.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "QE-03",
+      "source": "testing-extension.md",
+      "requirement": "Planner emits milestone-specific surface/risk/architecture/behavior test strategy and loads appropriate skills; milestone workers implement and run tests.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/testing_contracts.py",
+        "tests/v2/test_testing_contracts.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "QE-04",
+      "source": "testing-extension.md",
+      "requirement": "Controller independently validates execution and evidence with no unit/integration/DB/browser/live-service substitution.",
+      "status": "VERIFIED",
+      "evidence": [
+        "src/hermes_pipeline/testing_contracts.py",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "src/hermes_pipeline/controller.py",
+        "tests/v2/test_testing_contracts.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p2.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "QE-05",
+      "source": "testing-extension.md",
+      "requirement": "Fault injections of weak tests, missing assertions, skipped scenarios, wrong fixtures, false-green browser, broken authorization and incomplete acceptance fail at correct gates.",
+      "status": "VERIFIED",
+      "evidence": [
+        "features/support/fixture.ts",
+        "features/support/steps.ts",
+        "src/hermes_pipeline/acceptance_executor.py",
+        "src/hermes_pipeline/native_adapter.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p5.py",
+        "scripts/verify-p6.py"
+      ]
+    },
+    {
+      "id": "QE-06",
+      "source": "testing-extension.md",
+      "requirement": "Pipeline automated integration and fault-injection tests demonstrate skill contracts are enforced, not optional prose.",
+      "status": "VERIFIED",
+      "evidence": [
+        "tests/v2/test_testing_contracts.py",
+        "tests/v2/test_acceptance_executor.py",
+        "tests/v2/test_p6_program_audit.py",
+        "scripts/verify-p1.py",
+        "scripts/verify-p6.py",
+        "docs/pipeline-v2/p1-testing.md",
+        "docs/pipeline-v2/p6-testing.md"
+      ]
+    }
+  ]
+}
