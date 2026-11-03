@@ -1,0 +1,56 @@
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from hermes_pipeline.graph_view import _call_shadowed_names, project_graph
+
+
+def _sites(tmp_path: Path, source: str, lines: list[int], name: str = "source.py"):
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    nodes = [{"id": "file", "type": "file", "file": name}]
+    edges = [{"src": "file", "dst": "worker.split", "type": "CALLS", "span": [line, line]} for line in lines]
+    return _call_shadowed_names(tmp_path, nodes, edges)
+
+
+def test_destructuring_is_local_to_the_function_containing_the_call(tmp_path):
+    sites = _sites(tmp_path, "def first():\n    _, (worker, *rest) = values\n    worker.split()\n\ndef second():\n    worker.split()\n", [3, 6])
+    assert "worker" in sites[("file", 3)]
+    assert "worker" not in sites[("file", 6)]
+
+
+def test_import_in_inner_scope_does_not_inherit_outer_shadow(tmp_path):
+    sites = _sites(tmp_path, "def outer():\n    worker = value\n    def inner():\n        import worker\n        worker.split()\n    worker.split()\n", [5, 6])
+    assert "worker" not in sites[("file", 5)]
+    assert "worker" in sites[("file", 6)]
+
+
+def test_method_does_not_inherit_class_body_binding(tmp_path):
+    sites = _sites(tmp_path, "class Example:\n    worker = value\n    def method(self):\n        worker.split()\n", [4])
+    assert "worker" not in sites[("file", 4)]
+
+
+def test_ambiguous_or_unparseable_sources_do_not_hide_calls(tmp_path):
+    assert not _sites(tmp_path, "def broken(:\n    worker.split()\n", [2])
+    assert not _sites(tmp_path, "def f(): return (lambda worker: worker.split())(value)\n", [1])
+    assert not _sites(tmp_path, "function f() { const [worker] = xs; worker.split(); }\n", [1], "source.js")
+
+
+@pytest.mark.parametrize("genuine", [False, True])
+def test_projection_distinguishes_tuple_binding_from_other_scope(tmp_path, genuine):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "library.py").write_text("def worker():\n    pass\n", encoding="utf-8")
+    source = "def local():\n    _, worker = (1, 'local')\n    worker.split()\n"
+    if genuine:
+        source += "\ndef external():\n    worker()\n"
+    (repo / "consumer.py").write_text(source, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    view = project_graph(repo, build=True)
+    row = next(row for row in view["contracts"] if row["id"].endswith("/library.py#worker"))
+    assert row["matched"] is genuine
+    assert (row["verification"] == "call-edge") is genuine
