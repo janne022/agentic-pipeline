@@ -41,7 +41,10 @@ class FakeClient:
         if path == "/global/health":
             return self.health
         if path == "/agent":
-            return [{"name": name} for name in self.agent_names]
+            return [{"name": name, "permission": [
+                {"permission": tool, "pattern": "*", "action": "deny"}
+                for tool in ("edit", "bash", "task", "webfetch", "websearch")
+            ]} for name in self.agent_names]
         if path == "/session/status":
             return self.status
         if path.startswith("/session/") and "/message" in path:
@@ -218,6 +221,34 @@ def test_capabilities_do_not_claim_unverified_operations():
     assert caps["operations"]["submit_review_receipt"] == "unsupported"
     with pytest.raises(oc.OpenCodeAdapterError, match="unverified_capability_claim"):
         adapter.capabilities(verified=["start", "cancel"])
+
+
+@pytest.mark.parametrize("extra", [
+    {"permission": "edit", "pattern": "*.py", "action": "allow"},
+    {"permission": "b*", "pattern": "*", "action": "ask"},
+    {"permission": "*", "pattern": "*", "action": "allow"},
+])
+def test_reviewer_rejects_later_permission_exceptions(extra):
+    adapter, client = make_adapter()
+    original = client.get
+    def get(path):
+        rows = original(path)
+        if path == "/agent":
+            next(row for row in rows if row["name"] == oc.ROLE_REVIEWER)["permission"].append(extra)
+        return rows
+    client.get = get
+    with pytest.raises(oc.OpenCodeAdapterError, match="unsafe_reviewer_permissions"):
+        start_run(adapter, role=oc.ROLE_REVIEWER)
+    assert client.created_sessions == 0
+
+
+def test_reviewer_rejects_missing_permission_evidence():
+    adapter, client = make_adapter()
+    original = client.get
+    client.get = lambda path: [{"name": oc.ROLE_REVIEWER}] if path == "/agent" else original(path)
+    with pytest.raises(oc.OpenCodeAdapterError, match="unsafe_reviewer_permissions"):
+        start_run(adapter, role=oc.ROLE_REVIEWER)
+    assert client.created_sessions == 0
 
 
 def test_unsupported_version_fails_closed_before_creating_a_session():
