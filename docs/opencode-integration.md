@@ -35,7 +35,12 @@ unless `--overwrite` is passed. The generated file contains only two agents:
 
 Role permissions are tool exposure, not an OS sandbox and not an authenticated
 identity. A reviewer run with no observed write does not prove that an attempted
-write would be denied or establish independent ownership.
+write would be denied or establish independent ownership. Before starting a
+reviewer session, the adapter reads the server's effective rules and requires
+blanket denials for edit, bash, task, webfetch and websearch, with no later
+possibly matching allow or ask rule. Missing or malformed rules cause refusal.
+This check does not prove external-directory isolation or protect against
+another process under the same OS user.
 
 `OpenCodeServer` starts its own server on `127.0.0.1` with native port `0`
 and a freshly generated password. It reads the selected port from that

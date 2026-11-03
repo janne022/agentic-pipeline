@@ -12,6 +12,7 @@ explicitly refuses to claim.
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -590,7 +591,7 @@ class OpenCodeAdapter:
                 category="CONFIG_ERROR",
             )
 
-    def _agent_names(self, client: OpenCodeClient) -> set[str] | None:
+    def _agents(self, client: OpenCodeClient) -> list[dict[str, Any]] | None:
         try:
             agents = client.get("/agent")
         except OpenCodeAdapterError:
@@ -600,11 +601,32 @@ class OpenCodeAdapter:
             rows = agents.get("agents", agents.get("data"))
         if not isinstance(rows, list):
             return None
-        names = set()
-        for row in rows:
-            if isinstance(row, dict) and isinstance(row.get("name"), str):
-                names.add(row["name"])
-        return names
+        if any(not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in rows):
+            return None
+        return rows
+
+    @staticmethod
+    def _reviewer_permissions_safe(agent: dict[str, Any]) -> bool:
+        """Require blanket denials with no later possibly matching exceptions."""
+        rules = agent.get("permission")
+        if not isinstance(rules, list) or any(
+            not isinstance(rule, dict)
+            or not all(isinstance(rule.get(key), str) for key in ("permission", "pattern", "action"))
+            or rule["action"] not in {"allow", "ask", "deny"}
+            for rule in rules
+        ):
+            return False
+        for tool in ("edit", "bash", "task", "webfetch", "websearch"):
+            blanket = -1
+            for index, rule in enumerate(rules):
+                if fnmatch.fnmatchcase(tool, rule["permission"]) and rule["pattern"] == "*" and rule["action"] == "deny":
+                    blanket = index
+            if blanket < 0 or any(
+                fnmatch.fnmatchcase(tool, rule["permission"]) and rule["action"] != "deny"
+                for rule in rules[blanket + 1:]
+            ):
+                return False
+        return True
 
     def start(
         self,
@@ -646,12 +668,18 @@ class OpenCodeAdapter:
         if (not isinstance(health, dict) or health.get("healthy") is not True
                 or health.get("version") != version):
             raise OpenCodeAdapterError("unsupported_version", "server version is unavailable or differs from executable", category="CONFIG_ERROR")
-        names = self._agent_names(client)
-        if names is None or role not in names:
+        agents = self._agents(client)
+        matches = [agent for agent in agents or [] if agent["name"] == role]
+        if len(matches) != 1:
             raise OpenCodeAdapterError(
                 "agent_not_configured",
                 f"agent {role!r} is not present in the project configuration",
                 category="CONFIG_ERROR",
+            )
+        if role == ROLE_REVIEWER and not self._reviewer_permissions_safe(matches[0]):
+            raise OpenCodeAdapterError(
+                "unsafe_reviewer_permissions", "reviewer tool restrictions are missing or overridden",
+                category="SECURITY_INCIDENT",
             )
         created = client.post("/session", {
             "title": f"hpipe:{feature_id}:{milestone_id}:{run_id}",
