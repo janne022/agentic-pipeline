@@ -137,11 +137,13 @@ def test_known_same_file_definition_does_not_consume_another_definition(tmp_path
     assert local["matched"] and local["verification"] == "call-edge"
 
 
-@pytest.mark.parametrize("binding, ambiguous", [("value", True), ("[]", False)])
+@pytest.mark.parametrize("binding, ambiguous", [("value", True), ("[]", False), (None, True)])
 def test_shadowed_module_receiver_does_not_resolve_through_import(tmp_path, binding, ambiguous):
     (tmp_path / "library.py").write_text("def worker():\n    return 1\n", encoding="utf-8")
+    body = ("def invoke(module):\n    module.worker()\n" if binding is None else
+            f"def invoke(value):\n    module = {binding}\n    module.worker()\n")
     (tmp_path / "consumer.py").write_text(
-        f"import library as module\ndef invoke(value):\n    module = {binding}\n    module.worker()\n", encoding="utf-8")
+        "import library as module\n" + body, encoding="utf-8")
     for args in [("init", "-q", "-b", "main"), ("config", "user.name", "test"),
                  ("config", "user.email", "test@example.com"), ("add", "."),
                  ("commit", "-qm", "fixture")]:
