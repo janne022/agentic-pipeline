@@ -184,7 +184,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CTL-10 | Duplicate receipts and matching caller-provided worker/reviewer names are rejected | `tests/v2/test_p3_controller.py::test_duplicate_and_unauthorized_review_receipts_rejected` | Matching names are refused; this does not authenticate the reviewer or session. |
 | TC-CTL-11 | Visual or accessibility refusal blocks merge eligibility | `tests/v2/test_p3_controller.py::test_visual_and_accessibility_rejection_blocks_merge_eligibility` | Behavioral green does not overrule visual refusal. |
 | TC-CTL-12 | A stale reviewed head cannot pass the merge race | `tests/v2/test_p3_controller.py::test_stale_reviewed_head_refuses_merge_race` | Head mismatch blocks. |
-| TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release. |
+| TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release; this does not enforce a shadow or cutover control on the Python provider callback. |
 | TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing requires readback; this does not establish an independently configured target branch. |
 | TC-CTL-15 | Risk routing, provider allowlist, quota and escalation follow the rubric | `tests/v2/test_p4_controller.py` (all cases) | High risk overrides tier; quota yields checkpoint; timing does not escalate. |
 | TC-CTL-16 | Status reports contract, milestones, CI, QA, counters, lease, gaps and next action | `tests/v2/test_p4_controller.py::test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_reqs_next_safe_action_cost` | All named fields present and truthful. |
@@ -380,12 +380,12 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- |
 | FR-CLI-001 to FR-CLI-012 | TC-CLI-01 to TC-CLI-09 | Implemented and deterministic |
 | FR-EVD-001 to FR-EVD-006 | TC-EVD-01 to TC-EVD-05, TC-GOV-01 to TC-GOV-02 | Implemented and deterministic |
-| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer and landing target remain partial. |
+| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer, release cutover control and landing target remain partial. |
 | FR-ACC-001 to FR-ACC-012 | TC-ACC-01 to TC-ACC-10 | Implemented; FR-ACC-006 partial approval identity; suite is opt-in |
 | FR-HAR-001 to FR-HAR-014 | TC-HAR-01 to TC-HAR-12 | Implemented for OpenCode `1.18.10`; live lifecycle probe evidence retained outside the repository |
 | FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 (planned) | Proposed; no passing evidence |
 | FR-BRD-001 to FR-BRD-006 | TC-BRD-01 to TC-BRD-06 | Implemented; browser case opt-in |
-| FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Readback and decision coverage exists; intended landing target and controller authorization remain partial. Live provider activation is opt-in. |
+| FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Readback and decision coverage exists; intended landing target and controller authorization remain partial. The controller's Python provider callback has no enforced cutover control. |
 | FR-GOV-001 to FR-GOV-006 | TC-GOV-01 to TC-GOV-05 | Implemented and deterministic |
 | FR-GEN-001 to FR-GEN-006 | TC-GEN-01 to TC-GEN-06 | Implemented and deterministic |
 | FR-ADV-001 to FR-ADV-005 | TC-ADV-01 to TC-ADV-06 | Implemented; FR-ADV-001 Partial on Windows path normalisation |
@@ -481,6 +481,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- |
 | Authenticated reviewer/spec-verifier provenance | OpenCode reviewer receipts are refused, but controller review entry points accept caller-supplied names; independent review cannot be machine-proven | Keep the adapter refusal and do not treat controller names as authenticated review. Tracked by #148 and related work. |
 | Authenticated exact-head CI in the candidate controller | Final-QA admission can still accept a caller-supplied CI state | Marked Partial in the SRS (FR-CTL-011, INV-003); tracked by #132. |
+| Controller release cutover | `submit_release` invokes a caller-supplied Python provider callback without an enforced shadow mode or owner-authorized cutover; the CLI supplies a simulated acknowledgement | Marked Partial in the SRS (FR-CTL-015, FR-CI-009). Do not treat the CLI simulation or transaction test as proof that Python callbacks cannot cause real side effects. |
 | Landing target authority | Readback verifies the caller-selected branch against the merged PR, but the controller does not bind it to an independently configured intended target | Marked Partial in the SRS (FR-CTL-016, FR-CI-008, INV-005); do not treat it as release authority. |
 | Revision and targeted reviewer enforcement | Some transitions accept no expected revision; targeted verification compares caller-supplied reviewer names | Marked Partial in the SRS (FR-CTL-002, FR-CTL-013); do not infer concurrency or reviewer identity guarantees from the narrower tests. |
 | Rebaseline approval identity | Approval is a caller-supplied string | Marked Partial (FR-ACC-006); independent approval is proposed. |

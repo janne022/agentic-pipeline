@@ -226,7 +226,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | FR-CTL-012 | Review recording MUST reject self-review and worker review and MUST enforce a bounded substantive review budget. | Partial: name comparisons and budget accounting exist, but reviewer and author identities are caller-supplied. |
 | FR-CTL-013 | Repair and targeted verification MUST preserve the original reviewer and cited defects. | Partial: targeted verification compares two caller-supplied reviewer names rather than authenticating the recorded reviewer. |
 | FR-CTL-014 | Release evaluation MUST require matching contract version, head, CI, QA approval and PR snapshot. | Implemented |
-| FR-CTL-015 | Release submission MUST re-evaluate eligibility inside the transaction and MUST remain shadow/disabled by default. | Implemented |
+| FR-CTL-015 | Release submission MUST re-evaluate eligibility inside the transaction and MUST remain shadow/disabled by default. | Partial: eligibility is re-evaluated, but the Python API invokes a caller-supplied provider without an enforced shadow or cutover control. The CLI supplies a simulated acknowledgement. |
 | FR-CTL-016 | Landing MUST be verified against the intended target tree; a provider merge acknowledgement alone MUST NOT mark landing verified. | Partial: readback checks the caller-selected branch, which is not bound to an independently configured target. |
 | FR-CTL-017 | Routing MUST apply the risk rubric, a locally authorized provider allowlist, quota ceilings and substantive-failure escalation. | Implemented |
 | FR-CTL-018 | Status MUST report state, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action and cost. | Implemented |
@@ -311,7 +311,7 @@ These requirements are not implemented. They are tracked by issues #145 through 
 | FR-CI-006 | Merge evidence reads MUST be live and MUST name blocked outcomes instead of guessing. | Implemented |
 | FR-CI-007 | A merge decision MUST require exact-head required checks, a non-author review naming the head, a clean PR snapshot, a green ladder and the required PR body sections. | Implemented |
 | FR-CI-008 | Landing verification MUST confirm expected content and deletions on the intended target branch. | Partial: readback checks the requested branch, but the controller has no independently configured target. |
-| FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Implemented |
+| FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Partial: controller `submit_release` can invoke a caller-supplied provider without a cutover control; the CLI uses a simulated acknowledgement. |
 | FR-CI-010 | No worker or board value may authorize review, merge or release. | Partial: controller review and CI inputs are caller-supplied and do not establish independent authority. |
 | FR-CI-011 | Merge execution MUST be idempotent, record provenance, and refuse a verdict whose reviewed head moved. | Implemented |
 | FR-CI-012 | Merge freshness and repair rules MUST refuse a stale or unrepaired candidate. | Implemented |
@@ -545,7 +545,7 @@ Identifiers MUST be stable and MUST NOT be reused after a rename. Evidence MUST 
 ## 10. Out of scope
 
 - Content or architecture of applications built with the pipeline, including .NET, PostgreSQL, Testcontainers or Playwright choices. The pipeline may verify those applications, but this SRS does not specify them.
-- Production dispatch, unattended merge authority or cutover without explicit owner approval.
+- Production dispatch, unattended merge authority or cutover without explicit owner approval. This is a policy boundary, not an enforced restriction on the controller's Python provider callback.
 - Authenticated reviewer or specification-verifier provenance where the harness cannot provide it.
 - Authenticated CI when the adapter has no read-only provider credential.
 - Automatic migration of Hermes boards or historical records.
