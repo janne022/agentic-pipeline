@@ -21,8 +21,9 @@ def run(monkeypatch, first, second, receipt=None):
     responses = iter([first, second])
     requested = []
     monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda endpoint: (requested.append(endpoint), next(responses))[1])
-    monkeypatch.setattr(ci_snapshot.ci_verdict, "verdict", lambda repo, number: receipt or {
-        "state": "passed", "head": HEAD, "base": "main", "checks": [], "runs": [], "failed_jobs": [],
+    result = receipt or {"state": "passed", "head": HEAD, "base": "main", "checks": [], "runs": [], "failed_jobs": []}
+    monkeypatch.setattr(ci_snapshot.portable_ci, "observe_ci", lambda repo, number, **kwargs: {
+        "state": result.get("state"), "ci": result, "required_checks": [{"context": "unit", "app_id": None}],
     })
     result = ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
     assert requested == ["repos/acme/project/pulls/7"] * 2  # g0:allow:secrets #132 synthetic public API path, no credential
@@ -56,13 +57,25 @@ def test_early_ci_failure_preserves_diagnostic_without_claiming_authority(monkey
 
 
 def test_real_ci_verdict_early_auth_error_keeps_its_classification(monkeypatch):
-    monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda _: pull())
+    monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda *args, **kwargs: pull())
+    monkeypatch.setattr(ci_snapshot.mergeauth, "required_checks_for_branch", lambda *args: ["unit"])
     monkeypatch.setattr(ci_snapshot.ci_verdict.mergerepo, "pr_oid", lambda *args: (_ for _ in ()).throw(
         SourceError("HTTP 403 permission denied")))
     result = ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
     assert result["authoritative"] is False
     assert result["ci"]["state"] == "auth_error"
     assert result["ci"]["head"] == result["ci"]["base"] == ""
+
+
+def test_diagnostic_refuses_policy_change_in_portable_observer(monkeypatch):
+    monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda *args, **kwargs: pull())
+    policies = iter([["unit"], ["unit", "build"]])
+    monkeypatch.setattr(ci_snapshot.mergeauth, "required_checks_for_branch", lambda *args: next(policies))
+    monkeypatch.setattr(ci_snapshot.ci_verdict, "verdict", lambda *args: {
+        "state": "passed", "head": HEAD, "base": "main",
+    })
+    with pytest.raises(SourceError, match="unavailable or stale"):
+        ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
 
 
 @pytest.mark.parametrize("change", [
