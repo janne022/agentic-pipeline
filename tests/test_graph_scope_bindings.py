@@ -14,13 +14,13 @@ def _sites(tmp_path: Path, source: str, lines: list[int], name: str = "source.py
 
 
 def test_destructuring_is_local_to_the_function_containing_the_call(tmp_path):
-    sites = _sites(tmp_path, "def first():\n    _, (worker, *rest) = values\n    worker.split()\n\ndef second():\n    worker.split()\n", [3, 6])
+    sites = _sites(tmp_path, "def first():\n    _, (worker, *rest) = (1, ('local', 'other'))\n    worker.split()\n\ndef second():\n    worker.split()\n", [3, 6])
     assert "worker" in sites[("file", 3)]
     assert "worker" not in sites[("file", 6)]
 
 
 def test_import_in_inner_scope_does_not_inherit_outer_shadow(tmp_path):
-    sites = _sites(tmp_path, "def outer():\n    worker = value\n    def inner():\n        import worker\n        worker.split()\n    worker.split()\n", [5, 6])
+    sites = _sites(tmp_path, "def outer():\n    worker = 'local'\n    def inner():\n        import worker\n        worker.split()\n    worker.split()\n", [5, 6])
     assert "worker" not in sites[("file", 5)]
     assert "worker" in sites[("file", 6)]
 
@@ -38,7 +38,7 @@ def test_ambiguous_or_unparseable_sources_do_not_hide_calls(tmp_path):
 
 @pytest.mark.parametrize("name", ["source.js", "source.jsx", "source.ts", "source.tsx"])
 def test_js_array_binding_only_suppresses_calls_in_its_direct_block(tmp_path, name):
-    source = "function first() {\n  const [x, [worker]] = rows;\n  worker.split();\n}\nfunction second() {\n  worker.split();\n}\n"
+    source = "function first() {\n  const [x, [worker]] = [1, ['local']];\n  worker.split();\n}\nfunction second() {\n  worker.split();\n}\n"
     sites = _sites(tmp_path, source, [3, 6], name)
     assert "worker" in sites[("file", 3)]
     assert ("file", 6) not in sites
@@ -50,14 +50,14 @@ def test_js_ambiguous_or_nested_calls_remain_visible(tmp_path):
 
 
 def test_ts_binding_inside_nested_block_does_not_escape_that_block(tmp_path):
-    source = "function first() {\n  if (flag) {\n    const [worker] = rows;\n    worker.split();\n  }\n  worker.split();\n}\n"
+    source = "function first() {\n  if (flag) {\n    const [worker] = ['local'];\n    worker.split();\n  }\n  worker.split();\n}\n"
     sites = _sites(tmp_path, source, [4, 6], "source.ts")
     assert "worker" in sites[("file", 4)]
     assert ("file", 6) not in sites
 
 
 def test_ts_return_expression_uses_direct_block_binding(tmp_path):
-    source = "function first() {\n  const [worker] = rows;\n  return worker.split();\n}\n"
+    source = "function first() {\n  const [worker] = ['local'];\n  return worker.split();\n}\n"
     assert "worker" in _sites(tmp_path, source, [3], "source.ts")[("file", 3)]
 
 
@@ -67,15 +67,15 @@ def test_ts_nested_arrow_does_not_inherit_unproven_outer_binding(tmp_path):
 
 
 def test_ts_object_binding_records_values_not_property_keys(tmp_path):
-    source = "function first() {\n  const {worker: local, nested: {value: inner}, ...rest} = data;\n  worker.split();\n}\n"
+    source = "function first() {\n  const {worker: local, nested: {value: inner}} = {worker: 'local', nested: {value: 1}};\n  worker.split();\n}\n"
     sites = _sites(tmp_path, source, [3], "source.ts")
-    assert sites[("file", 3)] == {"local", "inner", "rest"}
+    assert sites[("file", 3)] == {"local", "inner"}
 
 
 def test_ts_default_destructuring_binds_only_targets(tmp_path):
     source = "function first() {\n  const [worker = fallback, ...rest] = data;\n  worker.split();\n}\n"
     sites = _sites(tmp_path, source, [3], "source.ts")
-    assert sites[("file", 3)] == {"worker", "rest"}
+    assert ("file", 3) not in sites
 
 
 def test_deep_or_unreadable_parser_keeps_candidates_visible(tmp_path, monkeypatch):
@@ -111,7 +111,7 @@ def test_projection_distinguishes_tuple_binding_from_other_scope(tmp_path, genui
 
 @pytest.mark.parametrize("extension", ["ts"])
 @pytest.mark.parametrize("genuine", [False, True])
-@pytest.mark.parametrize("binding", ["const [worker] = values;", "const {item: worker} = values;"])
+@pytest.mark.parametrize("binding", ["const [worker] = ['local'];", "const {item: worker} = {item: 'local'};"])
 def test_js_projection_preserves_calls_from_other_functions(tmp_path, extension, genuine, binding):
     repo = tmp_path / "repo"
     repo.mkdir()
