@@ -181,6 +181,12 @@ candidate's `LANDED_VERIFIED` state alone is not sufficient proof that a
 predecessor is complete: landing evidence and later reopening must be handled
 by an authoritative, fenced transition before that state can satisfy an edge.
 
+Duplicate lease-acquisition receipts are refused once the lease is expired,
+replaced, or its feature revision changes. Lease expiration itself currently
+updates materialized lease and milestone state without appending a corresponding
+journal event or advancing the feature revision. The replay check does not fix
+that audit and concurrent-observer gap.
+
 The candidate controller's merge path remains shadow/disabled until a separate
 owner-authorized cutover. The existing planner final approval and GitHub merge
 authority remain in force; a board action or adapter result cannot activate or
