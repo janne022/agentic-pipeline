@@ -692,6 +692,38 @@ def test_release_checks_current_state_inside_submission_transaction(tmp_path: Pa
     assert not provider_calls
 
 
+def test_legacy_submitted_receipt_cannot_bypass_disabled_release(tmp_path: Path):
+    head_sha = "a" * 40
+    ctrl = Controller(tmp_path / "controller.db", root=PROJECT_ROOT)
+    state = ctrl.create_feature("feat-legacy-merge", repository=TEST_REPO, worktree_path=str(tmp_path),
+                                branch="main", base_sha=head_sha, idempotency_key="create")
+    payload = {"op": "submit_release", "feature_id": "feat-legacy-merge", "expected_head_sha": head_sha}
+    # Reproduce a receipt written by the previous controller after provider acknowledgement.
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'MERGING', revision = ? WHERE feature_id = ?",
+                     (state["revision"] + 1, "feat-legacy-merge"))
+        snapshot = ctrl._serialize_feature(conn, "feat-legacy-merge")
+        ctrl._append_journal(
+            conn, feature_id="feat-legacy-merge", milestone_id=None, event_type="MERGE_REQUESTED",
+            actor_role="controller", run_id=None, lease_id=None, expected_revision=state["revision"],
+            new_revision=snapshot["revision"], source_head_sha=head_sha, contract_hash="", evidence_ids=[],
+            idempotency_key="legacy-submit", payload_for_idempotency=payload, details={"submitted": True},
+            result_snapshot={"submitted": True, "provider_acknowledged": True, "state": snapshot},
+        )
+        assert ctrl._check_idempotency(conn, "legacy-submit", payload)["submitted"] is True
+    before = ctrl.get_feature("feat-legacy-merge")
+    events_before = ctrl.list_events("feat-legacy-merge")
+    provider_calls = []
+    with pytest.raises(ControllerError) as rejected:
+        ctrl.submit_release("feat-legacy-merge", expected_head_sha=head_sha,
+                            provider_adapter_fn=lambda payload: provider_calls.append(payload),
+                            idempotency_key="legacy-submit")
+    assert rejected.value.code == "release_not_eligible"
+    assert not provider_calls
+    assert ctrl.get_feature("feat-legacy-merge") == before
+    assert ctrl.list_events("feat-legacy-merge") == events_before
+
+
 def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies(tmp_path: Path, monkeypatch):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
@@ -736,7 +768,11 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
             "UPDATE features SET ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
             ("feat-landing",),
         )
-    assert ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)["eligible"]
+    shadow = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
+    assert shadow["eligible"] and shadow["shadow_mode"]
+    with pytest.raises(ControllerError) as nonshadow:
+        ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha, shadow_mode=False)
+    assert nonshadow.value.code == "release_disabled"
     with ctrl._connect() as conn:
         conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ?", ("feat-landing",))
     invalidated = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
