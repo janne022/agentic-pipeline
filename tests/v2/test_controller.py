@@ -298,7 +298,7 @@ def test_lease_receipt_replay_requires_current_active_lease(tmp_path, monkeypatc
     before = ctrl.get_feature("feat-replay")
     assert before["revision"] == prior_revision + 1
     events = ctrl.list_events("feat-replay")
-    assert events[-1]["event_type"] == "MILESTONE_LEASE_EXPIRED"
+    assert events[-1]["event_type"] == "MILESTONE_LEASE_EXPIRED"  # g0:allow:secrets docs/portable-lifecycle-contract.md public event enum
     assert events[-1]["lease_id"] == lease_id
     assert ctrl.verify_journal_replay("feat-replay")
     assert ctrl.expire_leases(now_epoch=time.time() + 7200) == []

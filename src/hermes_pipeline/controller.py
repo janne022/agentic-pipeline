@@ -1344,7 +1344,7 @@ class Controller:
                     state = self._serialize_feature(conn, fid)
                     details = {"lease_id": lid, "expired_at": now, "expires_at": l_row["expires_at"]}
                     self._append_journal(
-                        conn, feature_id=fid, milestone_id=mid, event_type="MILESTONE_LEASE_EXPIRED",
+                        conn, feature_id=fid, milestone_id=mid, event_type="MILESTONE_LEASE_EXPIRED",  # g0:allow:secrets docs/portable-lifecycle-contract.md public event enum
                         actor_role="controller", run_id=l_row["run_id"], lease_id=lid,
                         expected_revision=feature["revision"], new_revision=new_rev,
                         source_head_sha=feature["head_sha"], contract_hash=feature["contract_sha256"],

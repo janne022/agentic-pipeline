@@ -185,6 +185,7 @@ Duplicate lease-acquisition receipts are refused once the lease is expired,
 replaced, or its feature revision changes. Lease expiration updates the lease,
 milestone, feature revision, and journal in one transaction. This local ledger
 does not authenticate the worker or prove that an expired process has stopped.
+The journal event is `MILESTONE_LEASE_EXPIRED`.
 
 The candidate controller's merge path remains shadow/disabled until a separate
 owner-authorized cutover. The existing planner final approval and GitHub merge
