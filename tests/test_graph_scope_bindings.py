@@ -19,6 +19,21 @@ def test_destructuring_is_local_to_the_function_containing_the_call(tmp_path):
     assert "worker" not in sites[("file", 6)]
 
 
+def test_local_list_stays_a_list_after_adding_unknown_iterable(tmp_path):
+    source = "def f(values):\n    worker = [item for item in values]\n    worker += values\n    worker.split()\n"
+    assert "worker" in _sites(tmp_path, source, [4])[("file", 4)]
+
+
+def test_generator_on_call_line_does_not_hide_outer_list_binding(tmp_path):
+    source = "def f(values):\n    worker = []\n    worker.extend(item for item in values)\n"
+    assert "worker" in _sites(tmp_path, source, [3])[("file", 3)]
+
+
+def test_same_named_call_inside_lambda_is_not_assumed_to_use_outer_binding(tmp_path):
+    source = "def f(value):\n    worker = []\n    worker.append((lambda worker: worker())(value))\n"
+    assert "worker" not in _sites(tmp_path, source, [3]).get(("file", 3), set())
+
+
 def test_import_in_inner_scope_does_not_inherit_outer_shadow(tmp_path):
     sites = _sites(tmp_path, "def outer():\n    worker = 'local'\n    def inner():\n        import worker\n        worker.split()\n    worker.split()\n", [5, 6])
     assert "worker" not in sites[("file", 5)]

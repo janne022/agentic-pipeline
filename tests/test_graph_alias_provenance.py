@@ -11,6 +11,7 @@ from hermes_pipeline.graph_view import _call_shadowed_names, _enrich_edges, acti
     "def f(worker):\n    worker()\n",
     "def f(worker):\n    worker()\n    worker = 1\n",
     "def f(original):\n    worker = 1\n    worker = original\n    worker()\n",
+    "def f(original):\n    worker = []\n    worker = original\n    worker()\n",
     "def f(original):\n    worker = 1\n    worker += original\n    worker()\n",
     "def f(original):\n    worker = 1\n    [worker := original for _ in range(1)]\n    worker()\n",
     "worker()\nworker = 1\n",
@@ -24,6 +25,25 @@ def test_python_uncertain_bindings_remain_candidates(tmp_path, source):
     sites = _call_shadowed_names(tmp_path, [{"id": "consumer", "type": "file", "file": "consumer.py"}],
                                  [{"src": "consumer", "type": "CALLS", "span": [line, line]}])
     assert "worker" not in sites.get(("consumer", line), set())
+
+
+@pytest.mark.parametrize("source", [
+    "def worker():\n    pass\nworker = other\nworker()\n",
+    "@replace\ndef worker():\n    pass\nworker()\n",
+    "def worker():\n    pass\ndef worker():\n    pass\nworker()\n",
+    "def worker():\n    pass\ntry:\n    fail()\nexcept Exception as worker:\n    pass\nworker()\n",
+    "if enabled:\n    def worker():\n        pass\nworker()\n",
+    "worker()\ndef worker():\n    pass\nworker()\n",
+    "def outer(worker):\n    worker()\n    def worker():\n        pass\n",
+])
+def test_rebound_or_decorated_definition_is_not_resolved_as_local(tmp_path, source):
+    (tmp_path / "consumer.py").write_text(source, encoding="utf-8")
+    line = next(i for i, text in enumerate(source.splitlines(), 1) if text.strip() == "worker()")
+    known = {}
+    _call_shadowed_names(tmp_path, [{"id": "consumer", "type": "file", "file": "consumer.py"}],
+                         [{"src": "consumer", "type": "CALLS", "span": [line, line]}],
+                         local_definitions=known)
+    assert "worker" not in known.get(("consumer", line), {})
 
 
 @pytest.mark.parametrize("source", [
@@ -57,9 +77,12 @@ def test_projection_keeps_destructured_import_alias_candidate(tmp_path: Path, ex
         subprocess.run(["git", *args], cwd=tmp_path, check=True)
     view = project_graph(tmp_path, build=True)
     row = next(row for row in view["contracts"] if row["id"].endswith(f"/library.{extension}#worker"))
-    assert any(f"consumer.{extension}" in consumer_id for consumer_id in row["consumers"])
-    assert row["edge"]["resolved"] == "syntactic"
-    assert row["edge"]["verified"] is False
+    assert any(call["file"] == f"consumer.{extension}" and call["callee"] == "worker"
+               for call in row["ambiguous_calls"])
+    assert row["ambiguous_call_count"] >= 1
+    assert "unknown origin" in row["classification_reading"]
+    assert row["verification"] != "call-edge"
+    assert not row["actionable"]
 
 
 @pytest.mark.parametrize("local_first", [True, False])
@@ -86,3 +109,29 @@ def test_enrichment_keeps_spanless_call_alongside_bound_call():
     base = {"src": "consumer", "dst": "worker", "type": "CALLS", "resolved": "syntactic"}
     edges = _enrich_edges([{**base, "span": [3, 3]}, {**base, "span": None}], {}, preserve_call_sites=True)
     assert {tuple(edge["span"] or ()) for edge in edges} == {(3, 3), ()}
+
+
+def test_spanless_or_unsupported_calls_are_not_treated_as_resolved(tmp_path):
+    uncertain = {}
+    nodes = [{"id": "python", "type": "file", "file": "source.py"},
+             {"id": "other", "type": "file", "file": "source.rs"}]
+    edges = [{"src": "python", "type": "CALLS", "span": None},
+             {"src": "other", "type": "CALLS", "span": [4, 4]}]
+    _call_shadowed_names(tmp_path, nodes, edges, uncertain=uncertain)
+    assert uncertain[("python", 0)] == {"*"}
+    assert uncertain[("other", 4)] == {"*"}
+
+
+def test_known_same_file_definition_does_not_consume_another_definition(tmp_path):
+    (tmp_path / "library.py").write_text("def worker():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "consumer.py").write_text(
+        "def worker():\n    return 2\n\ndef invoke():\n    return worker()\n", encoding="utf-8")
+    for args in [("init", "-q", "-b", "main"), ("config", "user.name", "test"),
+                 ("config", "user.email", "test@example.com"), ("add", "."),
+                 ("commit", "-qm", "fixture")]:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    view = project_graph(tmp_path, build=True)
+    library = next(row for row in view["contracts"] if row["id"].endswith("/library.py#worker"))
+    local = next(row for row in view["contracts"] if row["id"].endswith("/consumer.py#worker"))
+    assert library["actionable"] and not library["consumers"]
+    assert local["matched"] and local["verification"] == "call-edge"

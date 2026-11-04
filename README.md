@@ -430,6 +430,13 @@ base of its own. The block takes no fields: `contract_orphans: {}` — the
 block's presence is the whole declaration, because building a graph is not
 free and an undeclared gate builds nothing.
 
+When a local binding might refer to a contract but its origin is unknown, the
+projection records bounded `ambiguous_calls` samples and their total count.
+It does not claim those calls are consumers or mark the contract as an orphan.
+The gate checks every affected file, including those beyond the sample, and
+holds a change touching the unresolved definition or a possible call site until
+the connection can be checked.
+
 `supply-chain` enforces the release cooldown for the JS ecosystems (pnpm, npm,
 yarn, bun). The lockfile and the cooldown config are discovered at **any
 depth** — a pnpm workspace in `web/` is checked where it lives, and a copy

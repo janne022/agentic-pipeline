@@ -33,7 +33,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path, PurePosixPath
 import re
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .repo_graph import GraphError, active_graph_store_path, build_graph
 from .repo_graph import store as storage
@@ -443,6 +443,7 @@ def actionable_unmatched_contracts(
     repo: Path | str,
     *,
     build: bool = False,
+    include_ambiguous: bool = False,
 ) -> list[dict[str, Any]]:
     """The graph's actionable unmatched contract rows, uncapped.
 
@@ -455,6 +456,8 @@ def actionable_unmatched_contracts(
 
     ``build`` is the caller's explicit ask, exactly as for
     ``project_graph``: reading never rebuilds behind an implicit flag.
+    Gates can request unresolved ambiguous rows too; they are not asserted to
+    be orphaned, but cannot safely be treated as verified connections.
     """
     raw = read_snapshot(repo, build=build)
     snapshot = Snapshot(
@@ -470,7 +473,11 @@ def actionable_unmatched_contracts(
     nodes, _alias_map = _enrich_nodes(snapshot)
     edges = _enrich_edges(snapshot.edges, _alias_map, preserve_call_sites=True)
     contracts = _contracts(snapshot.repo_path, nodes, edges)
-    return [row for row in contracts["rows"] if row["actionable"]]
+    return [row for row in contracts["rows"] if row["actionable"] or (
+        include_ambiguous and row.get("ambiguous_call_count")
+        and row["classification"] == "local-contract"
+        and not row["matched"] and not row["consumers"]
+    )]
 
 
 def project_graph(
@@ -621,6 +628,7 @@ def _build_projection(
     depth: int | None = None,
 ) -> dict[str, Any]:
     nodes, alias_map = _enrich_nodes(snapshot)
+    all_nodes = nodes
     edges = _enrich_edges(snapshot.edges, alias_map)
     contract_edges = _enrich_edges(snapshot.edges, alias_map, preserve_call_sites=True)
 
@@ -661,12 +669,15 @@ def _build_projection(
     # advertised contracts the payload had cut - a summary pointing at a row
     # the reader cannot find.
     contract_population = contracts["rows"]
-    contracts["rows"] = contracts_rows = _capped_by_class(
-        contract_population, NODE_CAPS["contracts"]
-    )
+    # The gate needs all possible source files, but the displayed projection
+    # only ships the bounded call samples and their total count.
+    contracts_rows = [{key: value for key, value in row.items() if key != "ambiguous_files"}
+                      for row in _capped_by_class(contract_population, NODE_CAPS["contracts"])]
+    contracts["rows"] = contracts_rows
 
     interior = _service_interior(
-        snapshot, nodes, edges, contracts, cap=NODE_CAPS["service_interior"]
+        snapshot, nodes, edges, contracts, cap=NODE_CAPS["service_interior"],
+        symbol_context=all_nodes,
     )
     contracts_rows = contracts["rows"]  # already capped, before the rim was built
     # The tree is a rendering of the node array: every id it names must be a row
@@ -1161,6 +1172,7 @@ def _service_interior(
     contracts: dict[str, Any],
     *,
     cap: int,
+    symbol_context: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Entry points, the call structure beneath them, and the contract rim."""
     by_id = {node["id"]: node for node in nodes}
@@ -1197,7 +1209,9 @@ def _service_interior(
     chosen.sort(key=lambda n: (n.get("file") or "", n["span"] or [0, 0], n["id"]))
 
     symbols_by_file: dict[str, list[dict[str, Any]]] = {}
-    for node in nodes:
+    # Out-of-scope sibling spans are needed to distinguish their calls from
+    # module-level calls; they are context only and are never emitted here.
+    for node in (symbol_context if symbol_context is not None else nodes):
         if node["kind"] == "symbol" and node.get("file"):
             symbols_by_file.setdefault(node["file"], []).append(node)
 
@@ -1442,7 +1456,15 @@ def _contracts(
     publishers: dict[str, list[str]] = {}
     consumers: dict[str, list[str]] = {}
     pairing: dict[str, dict[str, Any]] = {}
-    shadowed = _call_shadowed_names(repo, nodes, edges)
+    uncertain: dict[tuple[str, int], set[str]] = {}
+    local_definitions: dict[tuple[str, int], dict[str, int]] = {}
+    shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
+                                    local_definitions=local_definitions)
+    ambiguous: dict[str, set[tuple[str, int, str]]] = {}
+
+    def record_ambiguous(target: str, edge: dict[str, Any]) -> None:
+        source = by_id.get(edge["src"], {}).get("file") or edge["src"]
+        ambiguous.setdefault(target, set()).add((source, _call_site(edge)[1], edge["dst"]))
 
     for edge in edges:
         if edge["type"] not in CONNECTIVITY_EDGES:
@@ -1458,6 +1480,25 @@ def _contracts(
             # edge's own src for both sides would make every contract look
             # matched and hide exactly the findings this view exists to show.
             # ponytail: file-level binding guard; use lexical spans for same-file collisions.
+            uncertain_names = uncertain.get(_call_site(edge), set())
+            if edge["dst"] in uncertain_names or "*" in uncertain_names:
+                candidates = by_name.get(edge["dst"], [])
+                definition_line = local_definitions.get(_call_site(edge), {}).get(edge["dst"])
+                source_file = by_id.get(edge["src"], {}).get("file")
+                local = [target for target in candidates
+                         if definition_line is not None and "*" not in uncertain_names
+                         and by_id[target].get("file") == source_file
+                         and (by_id[target].get("span") or [None])[0] == definition_line]
+                if len(local) == 1:
+                    target = local[0]
+                    publishers.setdefault(target, []).append(file_owner.get(source_file, target))
+                    consumers.setdefault(target, []).append(edge["src"])
+                    pairing.setdefault(target, verdict)
+                    continue
+                for target in candidates:
+                    if target != edge["src"]:
+                        record_ambiguous(target, edge)
+                continue
             targets = [
                 i for i in by_name.get(edge["dst"], [])
                 if i != edge["src"] and (
@@ -1500,7 +1541,7 @@ def _contracts(
                 )
             pairing.setdefault(target, verdict)
 
-    _attribute_consumers(nodes, edges, publishers, consumers, shadowed)
+    _attribute_consumers(nodes, edges, publishers, consumers, shadowed, uncertain, record_ambiguous)
 
     rows: list[dict[str, Any]] = []
     for target in sorted(set(publishers) | set(consumers)):
@@ -1522,6 +1563,15 @@ def _contracts(
         )
 
     rows.extend(_orphan_contracts(nodes, rows))
+    for row in rows:
+        candidates = sorted(ambiguous.get(row["id"], set()))
+        if candidates:
+            row["ambiguous_calls"] = [
+                {"file": file, "line": line, "callee": callee}
+                for file, line, callee in candidates[:10]
+            ]
+            row["ambiguous_call_count"] = len(candidates)
+            row["ambiguous_files"] = sorted({file for file, _, _ in candidates})
     # A name the source *binds* is resolvable even though the graph holds no
     # definition node for it: an imported name arrives from another module, and
     # an assignment binds a local. Presenting either as a missing definition is
@@ -1575,7 +1625,8 @@ def _contracts(
             row["classification"] == "local-contract"
             and not row["matched"]
             and not row["consumers"]
-        ) or (row["classification"] == "local-unresolved")
+            and not row.get("ambiguous_call_count")
+        ) or (row["classification"] == "local-unresolved" and not row.get("ambiguous_call_count"))
         row["classification_reading"] = _row_reading(row)  # g0:allow:secrets t_7a617981 — vocabulary key
         row["verification"] = _verification_of(row, None if called else kind)
     # Actionable first, then unmatched, so the findings a reader can act on
@@ -1660,6 +1711,8 @@ def _attribute_consumers(
     publishers: dict[str, list[str]],
     consumers: dict[str, list[str]],
     shadowed: dict[tuple[str, int], set[str]],
+    uncertain: dict[tuple[str, int], set[str]],
+    record_ambiguous: Callable[[str, dict[str, Any]], None],
 ) -> None:
     """Count ``receiver.method()`` as a consumer of that method.
 
@@ -1705,7 +1758,11 @@ def _attribute_consumers(
                 continue
             for target in defined.get(member, []):
                 if target != edge["src"]:
-                    consumers.setdefault(target, []).append(edge["src"])
+                    unclear = uncertain.get(_call_site(edge), set())
+                    if index == 0 and (member in unclear or "*" in unclear):
+                        record_ambiguous(target, edge)
+                    else:
+                        consumers.setdefault(target, []).append(edge["src"])
 
 
 def _call_site(edge: dict[str, Any]) -> tuple[str, int]:
@@ -1715,6 +1772,8 @@ def _call_site(edge: dict[str, Any]) -> tuple[str, int]:
 
 def _call_shadowed_names(
     repo: Path, nodes: list[dict[str, Any]], edges: list[dict[str, Any]],
+    *, uncertain: dict[tuple[str, int], set[str]] | None = None,
+    local_definitions: dict[tuple[str, int], dict[str, int]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
@@ -1732,17 +1791,23 @@ def _call_shadowed_names(
             relative = files.get(site[0], "")
             if relative.endswith((".py", ".js", ".jsx", ".ts", ".tsx")) and site[1] > 0:
                 calls.setdefault(relative, set()).add(site)
+            elif uncertain is not None:
+                # A missing location or unsupported language cannot establish
+                # that a same-named call refers to this definition.
+                uncertain[site] = {"*"}
     result: dict[tuple[str, int], set[str]] = {}
     for relative, sites in calls.items():
         if not relative.endswith(".py"):
-            result.update(_js_direct_block_bindings(repo / relative, relative, sites))
+            result.update(_js_direct_block_bindings(repo / relative, relative, sites, uncertain=uncertain))
             continue
         try:
             tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
         except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
+            if uncertain is not None:
+                uncertain.update({site: {"*"} for site in sites})
             continue
         scopes: list[dict[str, Any]] = []
-        ambiguous: set[int] = set()
+        ambiguous: dict[int, set[str]] = {}
 
         def literal(node: ast.AST | None) -> bool:
             if isinstance(node, ast.Constant):
@@ -1760,7 +1825,10 @@ def _call_shadowed_names(
             def scope(self, node: ast.AST, kind: str) -> None:
                 parent = self.current
                 scope = {"node": node, "kind": kind, "parent": parent,
-                         "names": set(), "safe": set(), "imports": set(), "uncertain": set()}
+                         "names": set(), "safe": set(), "imports": set(), "uncertain": set(),
+                         "list_bindings": set(), "other_bindings": set(), "list_augments": set(),
+                         "definitions": {}, "changed": set(),
+                         "direct_statements": {id(statement) for statement in node.body}}
                 self.current = len(scopes)
                 scopes.append(scope)
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1769,6 +1837,7 @@ def _call_shadowed_names(
                     scope["names"].update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
                     # A call may occur before a later literal reassignment.
                     scope["uncertain"].update(scope["names"])
+                    scope["changed"].update(scope["names"])
                 for statement in node.body:
                     self.visit(statement)
                 self.current = parent
@@ -1777,12 +1846,14 @@ def _call_shadowed_names(
                 if isinstance(node.ctx, (ast.Store, ast.Del)):
                     scopes[self.current]["names"].add(node.id)
                     scopes[self.current]["uncertain"].add(node.id)
+                    scopes[self.current]["changed"].add(node.id)
 
             def bind(self, target: ast.AST, safe: bool) -> None:
                 if isinstance(target, ast.Name):
                     scope = scopes[self.current]
                     scope["names"].add(target.id)
                     scope["safe" if safe else "uncertain"].add(target.id)
+                    scope["changed"].add(target.id)
                 elif isinstance(target, (ast.Tuple, ast.List)):
                     for item in target.elts:
                         self.bind(item, safe)
@@ -1793,14 +1864,41 @@ def _call_shadowed_names(
 
             def visit_Assign(self, node: ast.Assign) -> None:
                 for target in node.targets:
-                    self.bind(target, literal(node.value))
+                    # A container expression constructs a new built-in object
+                    # even when its elements are unknown; unpacked elements do
+                    # not have that guarantee.
+                    container = isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict,
+                                                         ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+                                                         ast.Lambda))
+                    self.bind(target, literal(node.value) or (isinstance(target, ast.Name) and container))
+                    if isinstance(target, ast.Name):
+                        key = "list_bindings" if isinstance(node.value, (ast.List, ast.ListComp)) else "other_bindings"
+                        scopes[self.current][key].add(target.id)
                 self.visit(node.value)
 
             def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-                self.bind(node.target, literal(node.value))
+                container = isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict,
+                                                     ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+                                                     ast.Lambda))
+                self.bind(node.target, literal(node.value) or (isinstance(node.target, ast.Name) and container))
+                if isinstance(node.target, ast.Name):
+                    key = "list_bindings" if isinstance(node.value, (ast.List, ast.ListComp)) else "other_bindings"
+                    scopes[self.current][key].add(node.target.id)
                 if node.value:
                     self.visit(node.value)
                 self.visit(node.annotation)
+
+            def visit_AugAssign(self, node: ast.AugAssign) -> None:
+                # Built-in list += mutates the list without rebinding it, even
+                # when the iterable is unknown. Establish the list origin only
+                # after visiting every assignment in this scope.
+                if isinstance(node.target, ast.Name) and isinstance(node.op, ast.Add):
+                    scopes[self.current]["list_augments"].add(node.target.id)
+                    scopes[self.current]["names"].add(node.target.id)
+                    scopes[self.current]["changed"].add(node.target.id)
+                else:
+                    self.bind(node.target, False)
+                self.visit(node.value)
 
             def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
                 self.bind(node.target, literal(node.value))
@@ -1808,14 +1906,17 @@ def _call_shadowed_names(
 
             def visit_Import(self, node: ast.Import) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name.split(".")[0] for a in node.names)
+                scopes[self.current]["changed"].update(a.asname or a.name.split(".")[0] for a in node.names)
 
             def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name for a in node.names)
+                scopes[self.current]["changed"].update(a.asname or a.name for a in node.names)
                 if any(a.name == "*" for a in node.names):
                     scopes[self.current]["wildcard_import"] = True
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
+                scopes[0]["changed"].update(node.names)
 
             def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
@@ -1824,18 +1925,21 @@ def _call_shadowed_names(
                 parent = scopes[self.current]["parent"]
                 while parent >= 0:
                     scopes[parent]["uncertain"].update(node.names)
+                    scopes[parent]["changed"].update(node.names)
                     parent = scopes[parent]["parent"]
 
             def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
                 if node.name:
                     scopes[self.current]["names"].add(node.name)
                     scopes[self.current]["uncertain"].add(node.name)
+                    scopes[self.current]["changed"].add(node.name)
                 self.generic_visit(node)
 
             def visit_MatchAs(self, node: ast.MatchAs) -> None:
                 if node.name:
                     scopes[self.current]["names"].add(node.name)
                     scopes[self.current]["uncertain"].add(node.name)
+                    scopes[self.current]["changed"].add(node.name)
                 self.generic_visit(node)
 
             visit_MatchStar = visit_MatchAs
@@ -1844,10 +1948,14 @@ def _call_shadowed_names(
                 if node.rest:
                     scopes[self.current]["names"].add(node.rest)
                     scopes[self.current]["uncertain"].add(node.rest)
+                    scopes[self.current]["changed"].add(node.rest)
                 self.generic_visit(node)
 
             def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
                 scopes[self.current]["names"].add(node.name)
+                scopes[self.current]["definitions"].setdefault(node.name, []).append(node.lineno)
+                if node.decorator_list or id(node) not in scopes[self.current]["direct_statements"]:
+                    scopes[self.current]["changed"].add(node.name)
                 # A decorator can replace the function with an arbitrary alias.
                 scopes[self.current]["uncertain"].add(node.name)
                 # Decorators and defaults execute outside the new scope.
@@ -1861,12 +1969,23 @@ def _call_shadowed_names(
             def visit_ClassDef(self, node: ast.ClassDef) -> None:
                 scopes[self.current]["names"].add(node.name)
                 scopes[self.current]["uncertain"].add(node.name)
+                scopes[self.current]["changed"].add(node.name)
                 for item in (*node.decorator_list, *node.bases, *node.keywords):
                     self.visit(item)
                 self.scope(node, "class")
 
             def _ambiguous(self, node: ast.AST) -> None:
-                ambiguous.update(range(node.lineno, node.end_lineno + 1))
+                # Line-only edges cannot distinguish two calls with the same
+                # leading name inside and outside a nested expression scope.
+                # Do not mark unrelated outer calls on that line ambiguous.
+                for part in ast.walk(node):
+                    if not isinstance(part, ast.Call):
+                        continue
+                    callee = part.func
+                    while isinstance(callee, ast.Attribute):
+                        callee = callee.value
+                    name = callee.id if isinstance(callee, ast.Name) else "*"
+                    ambiguous.setdefault(part.lineno, set()).add(name)
                 # Assignment expressions in a comprehension can bind the
                 # containing scope; do not retain an earlier literal verdict.
                 for part in ast.walk(node):
@@ -1882,7 +2001,12 @@ def _call_shadowed_names(
         try:
             Bindings().scope(tree, "module")
         except RecursionError:
+            if uncertain is not None:
+                uncertain.update({site: {"*"} for site in sites})
             continue
+        for scope in scopes:
+            proven_lists = scope["list_bindings"] - scope["other_bindings"]
+            scope["uncertain"].update(scope["list_augments"] - proven_lists)
         # Walk call lines in order while keeping the deepest containing scope
         # at the top. Scanning every scope for every call grows quadratically in
         # large files; scope indices follow AST preorder, so the largest active
@@ -1899,7 +2023,9 @@ def _call_shadowed_names(
                 next_start += 1
             while active and scopes[-active[0]]["node"].end_lineno < line:
                 heapq.heappop(active)
-            if line in ambiguous or line in definitions:
+            if line in definitions:
+                if uncertain is not None:
+                    uncertain[site] = {"*"}
                 continue
             current = -active[0] if active else 0
             chain = []
@@ -1910,20 +2036,37 @@ def _call_shadowed_names(
                     chain.append(scope)
                 current = scope["parent"]
             names: set[str] = set()
+            unknown: set[str] = set()
+            defined: dict[str, int] = {}
             seen: set[str] = set()
             for scope in chain:
                 all_names = scope["names"] | scope["imports"] | scope["uncertain"]
+                if not scope.get("wildcard_import"):
+                    for name, lines in scope["definitions"].items():
+                        if (name not in seen and name not in scope["changed"] and len(lines) == 1
+                                and lines[0] < line):
+                            defined[name] = lines[0]
                 # Module and class names are looked up dynamically; a later or
                 # conditional assignment does not prove what an earlier call saw.
+                safe = set()
                 if scope["kind"] == "function" and not scope.get("wildcard_import"):
-                    names.update((scope["safe"] - scope["imports"] - scope["uncertain"]) - seen)
+                    safe = scope["safe"] - scope["imports"] - scope["uncertain"]
+                    names.update(safe - seen)
+                unknown.update((all_names - scope["imports"] - safe) - seen)
                 seen.update(all_names)
-            result[site] = names - {"self", "cls"}
+            nested = ambiguous.get(line, set())
+            result[site] = (names - nested if "*" not in nested else set()) - {"self", "cls"}
+            if uncertain is not None:
+                uncertain[site] = (unknown | nested) - {"self", "cls"}
+            if local_definitions is not None:
+                local_definitions[site] = {name: line for name, line in defined.items()
+                                           if name not in nested and "*" not in nested}
     return result
 
 
 def _js_direct_block_bindings(
     path: Path, relative: str, sites: set[tuple[str, int]],
+    *, uncertain: dict[tuple[str, int], set[str]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Recognize initialized destructuring in the call's direct block."""
     try:
@@ -1932,8 +2075,12 @@ def _js_direct_block_bindings(
         language = "typescript" if relative.endswith(".ts") else "javascript"
         root = parser_for(parser_language(language)).parse(source).root_node
         if root.has_error:
+            if uncertain is not None:
+                uncertain.update({site: {"*"} for site in sites})
             return {}
     except (OSError, ImportError, ValueError, RecursionError):
+        if uncertain is not None:
+            uncertain.update({site: {"*"} for site in sites})
         return {}
     calls: dict[int, list[Any]] = {}
     def walk(node: Any) -> None:
@@ -1944,6 +2091,8 @@ def _js_direct_block_bindings(
     try:
         walk(root)
     except RecursionError:
+        if uncertain is not None:
+            uncertain.update({site: {"*"} for site in sites})
         return {}
     def names(pattern: Any) -> set[str] | None:
         if pattern.type in {"identifier", "shorthand_property_identifier_pattern"}:
@@ -2018,6 +2167,8 @@ def _js_direct_block_bindings(
     for site in sites:
         candidates = calls.get(site[1], [])
         if len(candidates) != 1:
+            if uncertain is not None:
+                uncertain[site] = {"*"}
             continue
         call = candidates[0]
         node = call
@@ -2031,20 +2182,28 @@ def _js_direct_block_bindings(
                 break
             node = parent
         if not block or block.type != "statement_block":
+            if uncertain is not None:
+                uncertain[site] = {"*"}
             continue
         local: set[str] = set()
+        bound: set[str] = set()
         for declaration in block.named_children:
             if declaration.end_point.row >= call.start_point.row:
                 break
-            if declaration.type != "lexical_declaration" or not declaration.children or declaration.children[0].type != "const":
+            if declaration.type != "lexical_declaration" or not declaration.children:
                 continue
             for binding in declaration.named_children:
                 pattern = binding.child_by_field_name("name")
                 value = binding.child_by_field_name("value")
-                if pattern and pattern.type in {"array_pattern", "object_pattern"} and value:
+                if pattern:
+                    bound.update(names(pattern) or set())
+                if (declaration.children[0].type == "const" and pattern
+                        and pattern.type in {"array_pattern", "object_pattern"} and value):
                     local.update(known_binding(pattern, value) or set())
         if local:
             result[site] = local
+        if uncertain is not None and bound - local:
+            uncertain[site] = bound - local
     return result
 
 
@@ -3294,6 +3453,8 @@ def _row_reading(row: dict[str, Any]) -> str:
     reason = row.get("unmatched_reason")
     if state == "actionable" and reason in _ROW_STATES:
         parts.append(_ROW_STATES[reason])
+    if row.get("ambiguous_call_count"):
+        parts.append("Possible calls use local bindings of unknown origin; inspect them before acting.")
     return " ".join(parts)
 
 

@@ -359,8 +359,8 @@ class TestRealRepositoryFalsePositiveRate:
     def _without_consumer_evidence(self, monkeypatch: pytest.MonkeyPatch) -> dict:
         """The same projection with the source-evidence pass neutered.
 
-        The actionable rows of this view are the *candidate set*: the rows the
-        pass had a chance to judge, measured rather than assumed. The snapshot
+        The actionable rows remain the rate denominator; unresolved-ambiguity
+        rows are also checked as potential evidence candidates separately. The snapshot
         is reused (``build=False``), so this is a second classification of the
         same store rather than a second extraction, and the cap is lifted for
         the same reason as in the ``real`` fixture.
@@ -376,6 +376,19 @@ class TestRealRepositoryFalsePositiveRate:
     @staticmethod
     def _candidates(view: dict) -> list[dict]:
         return [r for r in view["contracts"] if r["actionable"]]
+
+    @staticmethod
+    def _potential_candidates(view: dict) -> list[dict]:
+        return [r for r in view["contracts"] if r["actionable"] or (
+            r.get("ambiguous_call_count") and r["classification"] == "local-contract"
+            and not r["matched"] and not r["consumers"]
+        )]
+
+    def test_ambiguity_cannot_remove_a_row_from_the_measured_population(self) -> None:
+        row = {"actionable": False, "ambiguous_call_count": 1,
+               "classification": "local-contract", "matched": False, "consumers": []}
+        assert self._potential_candidates({"contracts": [row]}) == [row]
+        assert self._candidates({"contracts": [row]}) == []
 
     def _measure(
         self, served: dict, candidates: list[dict]
@@ -461,7 +474,7 @@ class TestRealRepositoryFalsePositiveRate:
     ) -> None:
         candidates = {
             r["name"]
-            for r in self._candidates(self._without_consumer_evidence(monkeypatch))
+            for r in self._potential_candidates(self._without_consumer_evidence(monkeypatch))
         }
         # A row the call-edge pass already clears is not this pass's candidate;
         # every other corpus row has to be one, or the measurement is over a

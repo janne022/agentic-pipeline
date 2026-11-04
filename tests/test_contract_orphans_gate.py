@@ -132,6 +132,28 @@ class TestDeclaredGate:
 
 
 class TestVerdict:
+    def test_ambiguous_gate_checks_files_beyond_the_call_sample(self, tmp_path, monkeypatch):
+        from hermes_pipeline import contractorphans
+
+        row = {"name": "worker", "file": "src/definition.py", "actionable": False,
+               "ambiguous_call_count": 11, "ambiguous_calls": [{"file": f"src/{i}.py"} for i in range(10)],
+               "ambiguous_files": [f"src/{i}.py" for i in range(11)]}
+        monkeypatch.setattr(contractorphans, "_actionable_rows", lambda repo: ([row], []))
+        violations, _ = contractorphans.run(tmp_path, _diff("src/10.py"))
+        assert len(violations) == 1 and "unresolved possible calls" in violations[0]
+
+    def test_unresolved_possible_call_holds_touched_definition_and_call_site(self, tmp_path):
+        repo = _fixture(tmp_path)
+        _write(repo / "src" / "candidate.py", "def worker():\n    return 1\n")
+        _write(repo / "src" / "caller.py", "def invoke(value):\n    worker = value\n    return worker()\n")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "commit", "-qm", "candidate"], cwd=repo, check=True)
+        for path in ("src/candidate.py", "src/caller.py"):
+            assert run_checks(repo, diff=_diff(path), only=["contract-orphans"]) == 1
+            assert any("unresolved possible calls" in item for item in _gate(repo)["violations"])
+        assert run_checks(repo, diff=_diff("src/app.py"), only=["contract-orphans"]) == 0
+
     def test_orphan_in_diff_fails_and_names_contract_file_and_why(
         self, tmp_path
     ):
