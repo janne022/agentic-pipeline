@@ -189,9 +189,10 @@ replace them.
 For a read-only troubleshooting observation, run
 `python -m hermes_pipeline.ci_snapshot --repo OWNER/REPO --pr NUMBER --expected-head SHA --expected-base BRANCH`.
 The result always identifies itself as non-authoritative and does not change
-pipeline state. It checks PR identity around the CI read, but does not bind an
-immutable required-check policy or authenticate the observer. A passing result
-is not permission to advance review or release.
+pipeline state. It wraps the existing portable CI observer and checks PR
+identity and required-check policy around the CI read, but cannot prevent a
+change and reversal between reads or authenticate the observer. A passing
+result is not permission to advance review or release.
 
 ## Required conformance evidence
 

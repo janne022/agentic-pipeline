@@ -1,8 +1,8 @@
 """Read-only GitHub PR and CI snapshot diagnostic, never release authority.
 
 An observation can become stale immediately, and its caller and CI reader are
-not authenticated by this module. CI policy can change during observation and
-is not bound to one evaluated snapshot. Do not use it to advance pipeline state.
+not authenticated by this module. Policy or PR identity can change between or
+after reads. Do not use it to advance pipeline state.
 Run with ``python -m hermes_pipeline.ci_snapshot --help``.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import json
 import re
 import sys
 
-from . import ci_verdict, mergeauth
+from . import ci_verdict, mergeauth, portable_ci
 from .mergeauth import SourceError
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -79,22 +79,35 @@ def diagnose(repo: str, number: int, *, expected_head: str, expected_base: str) 
             or expected_base != expected_base.strip()):
         raise ValueError("expected repository, PR number, head SHA and base ref")
     before = _snapshot(repo, number, expected_head, expected_base)
-    result = ci_verdict.verdict(repo, number)
+    observation = portable_ci.observe_ci(repo, number, head=expected_head,
+                                         base_branch=expected_base, base_sha=before.base_sha)
     after = _snapshot(repo, number, expected_head, expected_base)
     if before != after:
         raise SourceError("PR snapshot changed during CI observation")
+    if not isinstance(observation, dict):
+        raise SourceError("invalid portable CI observation")
+    state = observation.get("state")
+    if state in {"invalid", "stale", "unavailable"}:
+        raise SourceError("portable CI observation unavailable or stale")
+    result = observation.get("ci")
+    no_receipt = result is None
+    if result is None and state in {"pending", "auth_error", "transient_error"}:
+        result = {"state": state, "head": "", "base": "", "diagnostic": observation.get("diagnostic", "")}
     if not isinstance(result, dict) or result.get("state") not in {"passed", "failed", "pending", "auth_error", "transient_error"}:
         raise SourceError("CI observation does not match PR snapshot")
+    if result["state"] != state:
+        raise SourceError("CI observation has inconsistent state")
     head, base, state = result.get("head"), result.get("base"), result["state"]
     # An early authentication or transient read failure has no PR identity in
     # the CI receipt. Preserve the diagnostic, but never accept conflicting IDs.
-    if state in {"auth_error", "transient_error"}:
+    if state in {"auth_error", "transient_error"} or (state == "pending" and no_receipt):
         matches = head in ("", before.head_sha) and base in ("", before.base_ref)
     else:
         matches = head == before.head_sha and base == before.base_ref
     if not matches:
         raise SourceError("CI observation does not match PR snapshot")
-    return {"authoritative": False, "snapshot": asdict(before), "ci": result}
+    return {"authoritative": False, "snapshot": asdict(before), "ci": result,
+            "required_checks": observation.get("required_checks", [])}
 
 
 def main(argv: list[str] | None = None) -> int:
