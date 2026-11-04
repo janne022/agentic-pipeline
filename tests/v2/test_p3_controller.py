@@ -323,6 +323,14 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     f_after_repair = ctrl.get_feature("feat-defect-repair")
     assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
 
+    # Supplying the same fabricated name twice must not replace the recorded reviewer.
+    with pytest.raises(ControllerError) as forged:
+        ctrl.record_targeted_verification(
+            "feat-defect-repair", head_sha=head_sha2, reviewer="impostor",
+            original_reviewer="impostor", passed=True, idempotency_key="forged-reviewer")
+    assert forged.value.code == "original_reviewer_mismatch"
+    assert ctrl.get_feature("feat-defect-repair") == f_after_repair
+
     # Original independent reviewer verifies repair on that head
     tar_res = ctrl.record_targeted_verification(
         "feat-defect-repair",

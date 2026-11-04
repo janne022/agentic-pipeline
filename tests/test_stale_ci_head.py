@@ -205,9 +205,16 @@ def test_review_requires_the_matching_qa_stage_even_when_ci_is_green(tmp_path, t
 def test_review_replay_is_refused_after_ci_regresses(tmp_path, targeted):
     ctrl = controller_with_feature(tmp_path)
     with ctrl._connect() as conn:
-        conn.execute("UPDATE features SET pr_number = 1 WHERE feature_id = 'feature'")
-        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = ?, ci_state = 'SUCCESS' WHERE feature_id = 'feature'",
-                     ("TARGETED_REVIEW" if targeted else "ELIGIBLE",))
+        conn.execute("UPDATE features SET pr_number = 1, head_sha = ? WHERE feature_id = 'feature'",
+                     (OLD if targeted else HEAD,))
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'ELIGIBLE', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    if targeted:
+        ctrl.record_review_verdict("feature", head_sha=OLD, verdict="DEFECTS_FOUND",
+                                   reviewer="reviewer", idempotency_key="defect")
+        ctrl.record_repair("feature", old_head_sha=OLD, new_head_sha=HEAD, repair_diff="repair",
+                           affected_paths=["file"], cited_defects=["defect"], idempotency_key="repair")
+        with ctrl._connect() as conn:
+            conn.execute("UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
     def review():
         if targeted:
             return ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
@@ -221,4 +228,16 @@ def test_review_replay_is_refused_after_ci_regresses(tmp_path, targeted):
     with pytest.raises(ControllerError) as exc:
         review()
     assert exc.value.code == "stale_review_receipt"
+    assert ctrl.get_feature("feature") == before
+
+
+def test_targeted_review_without_recorded_defect_and_repair_is_rejected(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'TARGETED_REVIEW', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
+                                           original_reviewer="reviewer", passed=True, idempotency_key="review")
+    assert exc.value.code == "original_reviewer_mismatch"
     assert ctrl.get_feature("feature") == before
