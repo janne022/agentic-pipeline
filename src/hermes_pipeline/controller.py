@@ -3190,7 +3190,7 @@ class Controller:
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Submit release to authorized provider adapter. Provider acknowledgement alone never completes landing."""
+        """Refuse provider submission until the authenticated release boundary exists."""
         idem_payload = {
             "op": "submit_release",
             "feature_id": feature_id,
@@ -3199,10 +3199,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
-                if cached is not None:
-                    conn.execute("COMMIT")
-                    return cached
+                self._check_idempotency(conn, idempotency_key, idem_payload)
                 f_row = self._require_feature_row(conn, feature_id)
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
@@ -3217,55 +3214,11 @@ class Controller:
                         retryable=False,
                     )
 
-                provider_receipt = provider_adapter_fn({
-                    "feature_id": feature_id,
-                    "head_sha": expected_head_sha,
-                    "repository": f_row["repository"],
-                    "pr_number": f_row["pr_number"],
-                })
-
-                new_rev = int(f_row["revision"]) + 1
-                # Transition to MERGING, NOT LANDED_VERIFIED
-                conn.execute(
-                    """
-                    UPDATE features
-                       SET feature_state = 'MERGING',
-                           revision = ?,
-                           updated_at = ?
-                     WHERE feature_id = ?
-                    """,
-                    (new_rev, _now_iso(), feature_id),
+                raise ControllerError(
+                    "release_disabled", "$.provider", "authenticated provider with durable reconciliation",
+                    None, category="ACCEPTANCE_GAP", retryable=False,
+                    required_action="use shadow evaluation until the release boundary is implemented",
                 )
-                state = self._serialize_feature(conn, feature_id)
-                res = {
-                    "feature_id": feature_id,
-                    "head_sha": expected_head_sha,
-                    "submitted": True,
-                    "provider_acknowledged": bool(provider_receipt.get("merge_acknowledged") or provider_receipt.get("acknowledged")),
-                    "landing_verified": False,
-                    "provider_receipt": provider_receipt,
-                    "state": state,
-                }
-                self._append_journal(
-                    conn,
-                    feature_id=feature_id,
-                    milestone_id=None,
-                    event_type="MERGE_REQUESTED",
-                    actor_role="controller",
-                    run_id=None,
-                    lease_id=None,
-                    expected_revision=f_row["revision"],
-                    new_revision=new_rev,
-                    source_head_sha=expected_head_sha,
-                    contract_hash=f_row["contract_sha256"],
-                    evidence_ids=[],
-                    idempotency_key=idempotency_key,
-                    payload_for_idempotency=idem_payload,
-                    details=res,
-                    result_snapshot=res,
-                )
-                conn.execute("COMMIT")
-                return res
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
