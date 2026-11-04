@@ -2989,7 +2989,7 @@ class Controller:
                 repair_details = json.loads(repair["details_json"]) if repair else {}
                 defect = conn.execute(
                     "SELECT details_json FROM journal_events WHERE feature_id = ? "
-                    "AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' AND source_head_sha = ? "
+                    "AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' AND source_head_sha = ? "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
                     "AND contract_hash = ? AND seq < ? ORDER BY seq DESC LIMIT 1",
                     (feature_id, repair_details.get("old_head_sha"), f_row["contract_sha256"],
                      repair["seq"] if repair else 0),
