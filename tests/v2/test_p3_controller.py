@@ -749,25 +749,24 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         ctrl.verify_landing("feat-landing", landing_sha="f" * 40, idempotency_key="too-early")
     assert early.value.code == "landing_not_submitted"
 
-    # Submit release to provider adapter
+    # Shadow release cannot invoke a provider, even for an eligible feature.
+    provider_calls = []
     def fake_provider(payload: dict) -> dict:
+        provider_calls.append(payload)
         return {"status": "acknowledged", "merge_acknowledged": True, "landed": False}
 
     f = ctrl.get_feature("feat-landing")
-    sub_res = ctrl.submit_release(
-        "feat-landing",
-        expected_head_sha=head_sha,
-        provider_adapter_fn=fake_provider,
-        expected_revision=f["revision"],
-        idempotency_key="sub-rel-1",
-    )
-    assert sub_res["submitted"] is True
-    assert sub_res["provider_acknowledged"] is True
-    assert ctrl.submit_release(
-        "feat-landing", expected_head_sha=head_sha, provider_adapter_fn=fake_provider,
-        expected_revision=f["revision"], idempotency_key="sub-rel-1",
-    ) == sub_res
-    # Feature remains unlanded!
+    for _ in range(2):
+        with pytest.raises(ControllerError) as disabled:
+            ctrl.submit_release("feat-landing", expected_head_sha=head_sha, provider_adapter_fn=fake_provider,
+                                expected_revision=f["revision"], idempotency_key="sub-rel-1")
+        assert disabled.value.code == "release_disabled"
+    assert not provider_calls
+    assert ctrl.get_feature("feat-landing") == f
+
+    # Exercise landing readback from a synthetic pre-existing MERGING state.
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'MERGING' WHERE feature_id = ?", ("feat-landing",))
     feat_merging = ctrl.get_feature("feat-landing")
     assert feat_merging["feature_state"] == "MERGING"
     assert feat_merging["feature_state"] != "LANDED_VERIFIED"

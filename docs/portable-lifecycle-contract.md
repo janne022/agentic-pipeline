@@ -116,9 +116,10 @@ run. No automatic reset of review history or inferred successful cleanup.
   eligible stage and current success. These local consistency
   checks do not prove who observed CI or performed review; pre-existing success
   records are not independently revalidated on database open. `submit_release`
-  can invoke a caller-supplied provider callback, which does not establish an
-  atomic exact-head and intended-base precondition. Do not use these paths as
-  proof of release authority until the evidence and concurrency gaps are closed.
+  is disabled and never invokes its caller-supplied provider callback. Enabling
+  release requires authenticated evidence, durable intent and reconciliation,
+  and an atomic exact-head and intended-base precondition. Do not use the local
+  state checks as proof of release authority.
   Local release evaluation also requires each milestone to point to a valid,
   clean, passing evidence record for the same feature, milestone, repository,
   head, and contract; this consistency check does not authenticate the record.
