@@ -724,7 +724,7 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
 
     unverified = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
     assert not unverified["eligible"]
-    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in unverified["reasons"]
+    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in unverified["reasons"]  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
     with ctrl._connect() as conn:
         conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ?", ("feat-landing",))
     ctrl.run_independent_milestone_verification(
@@ -741,7 +741,7 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ?", ("feat-landing",))
     invalidated = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
     assert not invalidated["eligible"]
-    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in invalidated["reasons"]
+    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in invalidated["reasons"]  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
     with ctrl._connect() as conn:
         conn.execute("UPDATE evidence_records SET valid = 1 WHERE feature_id = ?", ("feat-landing",))
 
