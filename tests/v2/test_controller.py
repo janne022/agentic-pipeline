@@ -266,7 +266,7 @@ def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp
     assert ctrl2.verify_journal_replay("feat-idem") is True
 
 
-def test_lease_receipt_replay_requires_current_active_lease(tmp_path):
+def test_lease_receipt_replay_requires_current_active_lease(tmp_path, monkeypatch):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     head = _init_git_repo(repo)
@@ -284,8 +284,31 @@ def test_lease_receipt_replay_requires_current_active_lease(tmp_path):
     with pytest.raises(ctrl_mod.ControllerError) as changed:
         ctrl.acquire_lease("feat-replay", "M1", **args)
     assert changed.value.code == "stale_lease_receipt"
-    ctrl.expire_leases(now_epoch=time.time() + 3600)
+    prior_revision = ctrl.get_feature("feat-replay")["revision"]
+    lease_id = first["lease"]["lease_id"]
+    before_failed_expiry = ctrl.get_feature("feat-replay")
+    with monkeypatch.context() as patcher:
+        def fail_journal(*args, **kwargs):
+            raise RuntimeError("simulated journal failure")
+        patcher.setattr(ctrl, "_append_journal", fail_journal)
+        with pytest.raises(RuntimeError, match="simulated journal failure"):
+            ctrl.expire_leases(now_epoch=time.time() + 3600)
+    assert ctrl.get_feature("feat-replay") == before_failed_expiry
+    assert ctrl.expire_leases(now_epoch=time.time() + 3600) == [lease_id]
     before = ctrl.get_feature("feat-replay")
+    assert before["revision"] == prior_revision + 1
+    events = ctrl.list_events("feat-replay")
+    assert events[-1]["event_type"] == "MILESTONE_LEASE_EXPIRED"
+    assert events[-1]["lease_id"] == lease_id
+    assert ctrl.verify_journal_replay("feat-replay")
+    assert ctrl.expire_leases(now_epoch=time.time() + 7200) == []
+    assert ctrl.get_feature("feat-replay") == before
+    assert ctrl.list_events("feat-replay") == events
+    with pytest.raises(ctrl_mod.ControllerError) as stale_revision:
+        ctrl.acquire_lease("feat-replay", "M1", worker_id="stale", run_id="stale-run",
+                           expected_revision=prior_revision, idempotency_key="stale-acquire")
+    assert stale_revision.value.code == "stale_revision"
+    assert ctrl.get_feature("feat-replay") == before
     with pytest.raises(ctrl_mod.ControllerError) as expired:
         ctrl.acquire_lease("feat-replay", "M1", **args)
     assert expired.value.code == "stale_or_fenced_lease"

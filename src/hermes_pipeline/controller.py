@@ -1324,6 +1324,7 @@ class Controller:
                     lid = l_row["lease_id"]
                     fid = l_row["feature_id"]
                     mid = l_row["milestone_id"]
+                    feature = self._require_feature_row(conn, fid)
                     conn.execute(
                         "UPDATE leases SET status = 'EXPIRED', fenced_reason = 'ttl_expired' WHERE lease_id = ?",
                         (lid,),
@@ -1336,6 +1337,20 @@ class Controller:
                          WHERE feature_id = ? AND milestone_id = ? AND active_lease_id = ?
                         """,
                         (fid, mid, lid),
+                    )
+                    new_rev = int(feature["revision"]) + 1
+                    conn.execute("UPDATE features SET revision = ?, updated_at = ? WHERE feature_id = ?",
+                                 (new_rev, _now_iso(), fid))
+                    state = self._serialize_feature(conn, fid)
+                    details = {"lease_id": lid, "expired_at": now, "expires_at": l_row["expires_at"]}
+                    self._append_journal(
+                        conn, feature_id=fid, milestone_id=mid, event_type="MILESTONE_LEASE_EXPIRED",
+                        actor_role="controller", run_id=l_row["run_id"], lease_id=lid,
+                        expected_revision=feature["revision"], new_revision=new_rev,
+                        source_head_sha=feature["head_sha"], contract_hash=feature["contract_sha256"],
+                        evidence_ids=[], idempotency_key="lease-expiry-" + str(uuid.uuid4()),
+                        payload_for_idempotency={"op": "expire_lease", "lease_id": lid},
+                        details=details, result_snapshot=state,
                     )
                     expired_ids.append(lid)
                 conn.execute("COMMIT")
