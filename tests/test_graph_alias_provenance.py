@@ -16,6 +16,7 @@ from hermes_pipeline.graph_view import _call_shadowed_names, _enrich_edges, acti
     "worker()\nworker = 1\n",
     "class Example:\n    worker()\n    worker = 1\n",
     "def outer(original):\n    worker = 1\n    def replace():\n        nonlocal worker\n        worker = original\n    replace()\n    worker()\n",
+    "def outer(original):\n    worker = 1\n    def replace():\n        nonlocal worker\n        worker = original\n    def invoke():\n        worker()\n    replace()\n    invoke()\n",
 ])
 def test_python_uncertain_bindings_remain_candidates(tmp_path, source):
     (tmp_path / "consumer.py").write_text(source, encoding="utf-8")
