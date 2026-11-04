@@ -6,6 +6,7 @@ name: pipeline
     - opened
     - synchronize
     - reopened
+    - edited
   push:
     branches:
     - main

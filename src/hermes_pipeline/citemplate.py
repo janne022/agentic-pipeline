@@ -1,7 +1,7 @@
 """citemplate — `hpipe ci-template`: generate .github/workflows/pipeline.yml.
 
 One job per gate; job names EXACTLY the canonical names (C1). Triggers:
-pull_request (opened/synchronize/reopened) + push to default_branch. The push
+pull_request (opened/synchronize/reopened/edited) + push to default_branch. The push
 variant omits pr-checklist (expressed as a job-level `if` condition).
 ONE checkout per job (fetch-depth 0 where a diff needs a merge base), then
 per-stack setup steps; timeout-minutes from the GateSpec.
@@ -502,7 +502,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     document = {
         "name": "pipeline",
         "on": {
-            "pull_request": {"types": ["opened", "synchronize", "reopened"]},
+            "pull_request": {"types": ["opened", "synchronize", "reopened", "edited"]},
             "push": {"branches": [default_branch]},
         },
         "permissions": {"contents": "read"},
