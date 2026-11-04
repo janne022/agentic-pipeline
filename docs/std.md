@@ -380,7 +380,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- |
 | FR-CLI-001 to FR-CLI-012 | TC-CLI-01 to TC-CLI-09 | Implemented and deterministic |
 | FR-EVD-001 to FR-EVD-006 | TC-EVD-01 to TC-EVD-05, TC-GOV-01 to TC-GOV-02 | Implemented and deterministic |
-| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer, release cutover control and landing target remain partial. |
+| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer, release cutover, landing target and routing authorization remain partial. |
 | FR-ACC-001 to FR-ACC-012 | TC-ACC-01 to TC-ACC-10 | Implemented; FR-ACC-006 partial approval identity; suite is opt-in |
 | FR-HAR-001 to FR-HAR-014 | TC-HAR-01 to TC-HAR-12 | Implemented for OpenCode `1.18.10`; live lifecycle probe evidence retained outside the repository |
 | FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 (planned) | Proposed; no passing evidence |
