@@ -119,6 +119,9 @@ run. No automatic reset of review history or inferred successful cleanup.
   can invoke a caller-supplied provider callback, which does not establish an
   atomic exact-head and intended-base precondition. Do not use these paths as
   proof of release authority until the evidence and concurrency gaps are closed.
+  Local release evaluation also requires each milestone to point to a valid,
+  clean, passing evidence record for the same feature, milestone, repository,
+  head, and contract; this consistency check does not authenticate the record.
 - The repair path invalidates old milestone evidence and queues milestones for
   verification on the repaired head before targeted review. The current
   verifier executes a caller-specified command and is not an authenticated
