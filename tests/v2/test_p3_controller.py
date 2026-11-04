@@ -56,6 +56,19 @@ def _init_git_repo(path: Path) -> str:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _seed_eligible_qa(ctrl: Controller, feature_id: str, head_sha: str) -> dict:
+    """Set up verified milestones for accounting tests, then admit through CI."""
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?",
+                     (head_sha, feature_id))
+        conn.execute("UPDATE features SET pr_number = 40, feature_state = 'INTEGRATION_READY' WHERE feature_id = ?",
+                     (feature_id,))
+    ctrl.process_ci_notification(feature_id, head_sha=head_sha, ci_state="SUCCESS", idempotency_key="seed-ci")
+    state = ctrl.get_feature(feature_id)
+    assert state["feature_state"] == "QA_READY" and state["qa_state"] == "ELIGIBLE"
+    return state
+
+
 def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
@@ -234,7 +247,11 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         )
     assert exc_meta.value.code in ("invalid_field", "missing_field")
 
-    # CI succeeds and feature reaches QA_READY
+    # Register the PR while CI is pending, then admit the exact head.
+    pending = ctrl.request_final_qa(
+        "feat-defect-repair", head_sha=head_sha1, pr_number=40, ci_state="PENDING",
+        expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="qa-pending")
+    assert not pending["admitted"]
     ctrl.process_ci_notification(
         "feat-defect-repair",
         head_sha=head_sha1,
@@ -293,6 +310,18 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     f_after_repair = ctrl.get_feature("feat-defect-repair")
     assert f_after_repair["head_sha"] == head_sha2
     assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
+    assert f_after_repair["ci_state"] == "STALE"
+
+    # A repaired head needs its own CI result before targeted review.
+    with pytest.raises(ControllerError) as pending_review:
+        ctrl.record_targeted_verification(
+            "feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
+            original_reviewer="qa-judge", passed=True, idempotency_key="targeted-before-ci")
+    assert pending_review.value.code == "review_ci_not_ready"
+    ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
+                                 ci_state="SUCCESS", idempotency_key="ci-success-repair")
+    f_after_repair = ctrl.get_feature("feat-defect-repair")
+    assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
 
     # Original independent reviewer verifies repair on that head
     tar_res = ctrl.record_targeted_verification(
@@ -331,8 +360,11 @@ def test_review_approval_cannot_spend_substantive_budget_twice(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT)
-    ctrl.create_feature("feat-review-budget", repository=TEST_REPO, worktree_path=str(repo_dir),
-                        branch="main", base_sha=head_sha, idempotency_key="create")
+    state = ctrl.create_feature("feat-review-budget", repository=TEST_REPO, worktree_path=str(repo_dir),
+                                branch="main", base_sha=head_sha, idempotency_key="create")
+    ctrl.approve_contract("feat-review-budget", contract=_sample_contract(), approver="planner",
+                          expected_revision=state["revision"], idempotency_key="approve")
+    _seed_eligible_qa(ctrl, "feat-review-budget", head_sha)
     args = dict(head_sha=head_sha, verdict="APPROVED", reviewer="qa-judge")
     first = ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="review")
     assert ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="review") == first
@@ -415,6 +447,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
     assert exc_stale.value.code == "stale_review_head"
 
     # 4. Genuine review: debits exactly once even with duplicate calls
+    eligible = _seed_eligible_qa(ctrl, "feat-receipts", head_sha)
     rev_ok = ctrl.record_review_verdict(
         "feat-receipts",
         head_sha=head_sha,
@@ -423,7 +456,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
         reviewer_role="independent_reviewer",
         author="someone-else",
         defects=[{"defect_id": "D1", "description": "broken"}],
-        expected_revision=leased["state"]["revision"],
+        expected_revision=eligible["revision"],
         idempotency_key="rev-dup-1",
     )
     # Duplicate call with same idempotency key
@@ -435,7 +468,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
         reviewer_role="independent_reviewer",
         author="someone-else",
         defects=[{"defect_id": "D1", "description": "broken"}],
-        expected_revision=leased["state"]["revision"],
+        expected_revision=eligible["revision"],
         idempotency_key="rev-dup-1",
     )
     assert ctrl.get_feature("feat-receipts")["counters"]["substantive_qa_reviews"] == 1
@@ -477,6 +510,7 @@ def test_visual_and_accessibility_rejection_blocks_merge_eligibility(tmp_path: P
     )
 
     # Independent review rejects visual or accessibility acceptance with concrete evidence
+    c_state = _seed_eligible_qa(ctrl, "feat-visual-block", head_sha)
     ctrl.record_review_verdict(
         "feat-visual-block",
         head_sha=head_sha,
@@ -532,12 +566,20 @@ def test_stale_reviewed_head_refuses_merge_race(tmp_path: Path):
             (head_a, "feat-merge-race"),
         )
         conn.execute(
-            "UPDATE features SET ci_state = 'SUCCESS', pr_number = 40 WHERE feature_id = ?",
+            "UPDATE features SET pr_number = 40 WHERE feature_id = ?",
+            ("feat-merge-race",),
+        )
+        conn.execute(
+            "UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = ?",
             ("feat-merge-race",),
         )
 
-    # QA approved on head_a
+    # QA approved on head_a after explicit admission.
     f = ctrl.get_feature("feat-merge-race")
+    admission = ctrl.request_final_qa("feat-merge-race", head_sha=head_a, pr_number=40,
+                                      expected_revision=f["revision"], idempotency_key="qa-admit")
+    assert admission["admitted"]
+    f = admission["state"]
     ctrl.record_review_verdict(
         "feat-merge-race",
         head_sha=head_a,
@@ -620,7 +662,11 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
             (head_sha, "feat-landing"),
         )
         conn.execute(
-            "UPDATE features SET ci_state = 'SUCCESS', pr_number = 40, feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
+            "UPDATE features SET pr_number = 40 WHERE feature_id = ?",
+            ("feat-landing",),
+        )
+        conn.execute(
+            "UPDATE features SET ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
             ("feat-landing",),
         )
 

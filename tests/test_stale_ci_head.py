@@ -1,0 +1,224 @@
+import sqlite3
+
+import pytest
+
+from hermes_pipeline.controller import Controller, ControllerError
+
+
+HEAD = "a" * 40
+OLD = "b" * 40
+
+
+def controller_with_feature(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    ctrl.create_feature("feature", repository="example/repo", worktree_path=str(tmp_path),
+                        branch="feature", base_sha=HEAD, idempotency_key="create")
+    return ctrl
+
+
+def test_controller_connection_closes_after_success_and_rollback(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    before = ctrl.get_feature("feature")
+    with ctrl._connect() as conn:
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+    with pytest.raises(RuntimeError):
+        with ctrl._connect() as failed:
+            failed.execute("BEGIN IMMEDIATE")
+            failed.execute("UPDATE features SET ci_state = 'FAILED' WHERE feature_id = 'feature'")
+            raise RuntimeError("interrupt transaction")
+    with pytest.raises(sqlite3.ProgrammingError):
+        failed.execute("SELECT 1")
+    assert ctrl.get_feature("feature") == before
+
+
+@pytest.mark.parametrize("state", ["SUCCESS", "FAILED", "PENDING"])
+def test_stale_ci_notification_does_not_change_feature_or_budget(tmp_path, state):
+    ctrl = controller_with_feature(tmp_path)
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.process_ci_notification("feature", head_sha=OLD, ci_state=state, idempotency_key="stale")
+    assert exc.value.code == "stale_ci_head"
+    assert ctrl.get_feature("feature") == before
+
+
+def test_replay_of_previously_current_notification_is_refused_after_head_changes(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="PENDING", idempotency_key="event")
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = ?", (OLD, "feature"))
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="PENDING", idempotency_key="event")
+    assert exc.value.code == "stale_ci_head"
+    assert ctrl.get_feature("feature") == before
+
+
+@pytest.mark.parametrize("first,second", [("PENDING", "SUCCESS"), ("SUCCESS", "FAILED")])
+def test_old_ci_notification_replay_does_not_return_an_outdated_state(tmp_path, first, second):
+    ctrl = controller_with_feature(tmp_path)
+    event = ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first")
+    assert ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first") == event
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=second, idempotency_key="second")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first")
+    assert exc.value.code == "stale_ci_receipt"
+    assert ctrl.get_feature("feature") == before
+
+
+def test_reopening_an_existing_database_does_not_rewrite_state(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("DROP TRIGGER invalidate_ci_on_identity_change")
+        conn.execute("UPDATE features SET pr_number = 1, ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    reopened = Controller(ctrl.db_path)
+    assert reopened.get_feature("feature") == before
+    with reopened._connect() as conn:
+        conn.execute("UPDATE features SET head_sha = head_sha, pr_number = pr_number WHERE feature_id = 'feature'")
+    assert reopened.get_feature("feature")["ci_state"] == "SUCCESS"
+    with reopened._connect() as conn:
+        conn.execute("UPDATE features SET pr_number = 2 WHERE feature_id = 'feature'")
+    assert reopened.get_feature("feature")["ci_state"] == "STALE"
+
+
+def test_head_change_invalidates_prior_success_even_before_a_new_notification(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    contract = {
+        "id": "f", "version": 1, "contract_sha256": "c" * 64,
+        "requirements": [{"id": "REQ-1", "description": "x",
+                          "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
+        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
+        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"],
+                        "case_ids": ["case;one"], "surfaces": [], "risk": "low",
+                        "architecture": "local", "visible_behavior": False}],
+    }
+    feature = ctrl.get_feature("feature")
+    ctrl.approve_contract("feature", contract=contract, approver="planner",
+                          expected_revision=feature["revision"], idempotency_key="approve")
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="SUCCESS", idempotency_key="success")
+    leased = ctrl.acquire_lease("feature", "M1", worker_id="worker", run_id="run",
+                                expected_revision=ctrl.get_feature("feature")["revision"], idempotency_key="lease")
+    updated = ctrl.request_milestone_verification(
+        "feature", "M1", lease_id=leased["lease"]["lease_id"], head_sha=OLD,
+        summary="new head", expected_revision=leased["state"]["revision"], idempotency_key="verify")
+    assert updated["head_sha"] == OLD
+    assert updated["ci_state"] == "STALE"
+
+
+@pytest.mark.parametrize("new_head,new_pr", [(OLD, 1), (HEAD, 2), (OLD, 2)])
+def test_final_qa_does_not_carry_success_to_a_new_head_or_pr(tmp_path, new_head, new_pr):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET contract_version = 1, pr_number = 1 WHERE feature_id = 'feature'")
+        conn.execute("UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    result = ctrl.request_final_qa("feature", head_sha=new_head, pr_number=new_pr, ci_state=None,
+                                   expected_revision=before["revision"], idempotency_key="qa")
+    assert not result["admitted"]
+    assert "CI_HEAD_OR_PR_CHANGED" in result["reasons"]
+    assert result["state"]["ci_state"] == "STALE"
+
+
+def test_final_qa_cannot_create_a_success_state_from_its_own_argument(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET contract_version = 1, pr_number = 1, ci_state = 'PENDING' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    result = ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state="SUCCESS",
+                                   expected_revision=before["revision"], idempotency_key="qa")
+    assert not result["admitted"]
+    assert "CI_SUCCESS_NOT_OBSERVED" in result["reasons"]
+    assert result["state"]["ci_state"] == "PENDING"
+
+
+@pytest.mark.parametrize("change", ["head", "pr", "ci_failure", "contract", "review_started"])
+def test_cached_qa_admission_is_not_replayed_after_evidence_changes(tmp_path, change):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET contract_version = 1, pr_number = 1 WHERE feature_id = 'feature'")
+        conn.execute("UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    revision = ctrl.get_feature("feature")["revision"]
+    first = ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state=None,
+                                  expected_revision=revision, idempotency_key="qa")
+    assert first["admitted"]
+    assert ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state=None,
+                                  expected_revision=revision, idempotency_key="qa") == first
+    with ctrl._connect() as conn:
+        if change == "head":
+            conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = 'feature'", (OLD,))
+        elif change == "pr":
+            conn.execute("UPDATE features SET pr_number = 2 WHERE feature_id = 'feature'")
+        elif change == "contract":
+            conn.execute("UPDATE features SET contract_version = contract_version + 1 WHERE feature_id = 'feature'")
+        elif change == "review_started":
+            conn.execute("UPDATE features SET qa_state = 'APPROVED' WHERE feature_id = 'feature'")
+        else:
+            conn.execute("UPDATE features SET ci_state = 'FAILED' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state=None,
+                              expected_revision=revision, idempotency_key="qa")
+    assert exc.value.code == "stale_qa_admission"
+    assert ctrl.get_feature("feature") == before
+
+
+@pytest.mark.parametrize("ci_state", ["PENDING", "FAILED", "STALE"])
+@pytest.mark.parametrize("targeted", [False, True])
+def test_review_cannot_advance_or_spend_budget_without_passing_ci(tmp_path, ci_state, targeted):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = ?, ci_state = ? WHERE feature_id = 'feature'",
+                     ("TARGETED_REVIEW" if targeted else "ELIGIBLE", ci_state))
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        if targeted:
+            ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
+                                               original_reviewer="reviewer", passed=True, idempotency_key="review")
+        else:
+            ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="APPROVED",
+                                       reviewer="reviewer", idempotency_key="review")
+    assert exc.value.code == "review_ci_not_ready"
+    assert ctrl.get_feature("feature") == before
+
+
+@pytest.mark.parametrize("targeted", [False, True])
+def test_review_requires_the_matching_qa_stage_even_when_ci_is_green(tmp_path, targeted):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        if targeted:
+            ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
+                                               original_reviewer="reviewer", passed=True, idempotency_key="review")
+        else:
+            ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="APPROVED",
+                                       reviewer="reviewer", idempotency_key="review")
+    assert exc.value.code == "review_not_eligible"
+    assert ctrl.get_feature("feature") == before
+
+
+@pytest.mark.parametrize("targeted", [False, True])
+def test_review_replay_is_refused_after_ci_regresses(tmp_path, targeted):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET pr_number = 1 WHERE feature_id = 'feature'")
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = ?, ci_state = 'SUCCESS' WHERE feature_id = 'feature'",
+                     ("TARGETED_REVIEW" if targeted else "ELIGIBLE",))
+    def review():
+        if targeted:
+            return ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
+                                                       original_reviewer="reviewer", passed=True, idempotency_key="review")
+        return ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="APPROVED",
+                                           reviewer="reviewer", idempotency_key="review")
+    first = review()
+    assert review() == first
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="FAILED", idempotency_key="failed-ci")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        review()
+    assert exc.value.code == "stale_review_receipt"
+    assert ctrl.get_feature("feature") == before

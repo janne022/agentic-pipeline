@@ -110,10 +110,19 @@ run. No automatic reset of review history or inferred successful cleanup.
 - `controller.py` has a SQLite journal, payload-bound idempotency, milestone
   leases, and owned-resource recovery. Its current candidate review and CI
   entry points accept caller-provided identities and CI states; they are not yet
-  the authenticated boundary specified here. `submit_release` checks recorded
-  eligibility under its write transaction, but the provider still needs its own
-  exact-head precondition. Do not use these paths as proof of release authority
-  until the evidence and concurrency gaps are closed.
+  the authenticated boundary specified here. Stale CI notifications are
+  refused, a changed head or PR invalidates a recorded success, QA requests
+  cannot create success from their own argument, and review claims require an
+  eligible stage and current success. These local consistency
+  checks do not prove who observed CI or performed review; pre-existing success
+  records are not independently revalidated on database open. `submit_release`
+  can invoke a caller-supplied provider callback, which does not establish an
+  atomic exact-head and intended-base precondition. Do not use these paths as
+  proof of release authority until the evidence and concurrency gaps are closed.
+- The current repair path moves milestone verification head fields to the new
+  head without independently rerunning their evidence, and targeted verification
+  compares caller-supplied reviewer names rather than authenticating the original
+  reviewer. The state checks above do not close either gap.
 - `verify_landing` reads the merged GitHub PR and target branch independently
   of the local worktree, checks commit ancestry and the changed paths' content
   and deletions, and fences the result against a changed controller revision.

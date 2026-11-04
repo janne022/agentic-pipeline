@@ -409,6 +409,14 @@ CREATE TABLE IF NOT EXISTS feature_card_metadata (
     description TEXT NOT NULL
 );
 
+CREATE TRIGGER IF NOT EXISTS invalidate_ci_on_identity_change
+AFTER UPDATE OF head_sha, pr_number ON features
+WHEN (OLD.head_sha IS NOT NEW.head_sha OR OLD.pr_number IS NOT NEW.pr_number)
+     AND NEW.ci_state = 'SUCCESS'
+BEGIN
+    UPDATE features SET ci_state = 'STALE' WHERE feature_id = NEW.feature_id;
+END;
+
 CREATE TABLE IF NOT EXISTS milestones (
     feature_id TEXT NOT NULL,
     milestone_id TEXT NOT NULL,
@@ -651,6 +659,24 @@ def _payload_digest(payload: Any) -> str:
     ).hexdigest()
 
 
+def _require_current_review_receipt(feature: sqlite3.Row, cached: dict[str, Any]) -> None:
+    previous = cached.get("state") or {}
+    fields = ("head_sha", "pr_number", "contract_sha256", "contract_version", "feature_state", "qa_state")
+    if feature["ci_state"] != "SUCCESS" or any(feature[field] != previous.get(field) for field in fields):
+        raise ControllerError("stale_review_receipt", "$.idempotency_key", "current reviewed state", None,
+                              category="ACCEPTANCE_GAP", retryable=False)
+
+
+class _ClosingConnection(sqlite3.Connection):
+    """Close after the transaction context commits or rolls back."""
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc, traceback)
+        finally:
+            self.close()
+
+
 class Controller:
     """Transactional SQLite workflow controller for Pipeline 2.0."""
 
@@ -662,7 +688,8 @@ class Controller:
             conn.executescript(SCHEMA_SQL)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None,
+                               factory=_ClosingConnection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
@@ -2319,6 +2346,8 @@ class Controller:
         idempotency_key: str,
     ) -> dict[str, Any]:
         """Pre-QA admission gate: refuses incomplete milestones, missing PR, non-passing CI, or corrupt artifacts without spending substantive QA allowance."""
+        if ci_state is not None and ci_state not in CI_STATES:
+            raise ControllerError("invalid_ci_state", "$.ci_state", f"one of {CI_STATES}", ci_state)
         idem_payload = {
             "op": "request_final_qa",
             "feature_id": feature_id,
@@ -2330,11 +2359,26 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    previous = cached.get("state") or {}
+                    if cached.get("admitted") and (
+                        f_row["head_sha"] != previous.get("head_sha")
+                        or f_row["pr_number"] != previous.get("pr_number")
+                        or f_row["contract_version"] != previous.get("contract_version")
+                        or f_row["contract_sha256"] != previous.get("contract_sha256")
+                        or f_row["ci_state"] != "SUCCESS"
+                        or f_row["feature_state"] != "QA_READY"
+                        or f_row["qa_state"] != "ELIGIBLE"
+                    ):
+                        raise ControllerError(
+                            "stale_qa_admission", "$.idempotency_key",
+                            "current eligible QA admission", idempotency_key,
+                            category="ACCEPTANCE_GAP", retryable=False,
+                        )
                     conn.execute("COMMIT")
                     return cached
-                f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 m_rows = conn.execute(
                     "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
@@ -2347,7 +2391,8 @@ class Controller:
                 ]
                 eff_pr = pr_number if pr_number is not None else f_row["pr_number"]
                 missing_pr = eff_pr is None or int(eff_pr) <= 0
-                eff_ci = ci_state if ci_state is not None else f_row["ci_state"]
+                unobserved_success = ci_state == "SUCCESS" and f_row["ci_state"] != "SUCCESS"
+                eff_ci = f_row["ci_state"] if unobserved_success or ci_state is None else ci_state
                 worktree = Path(f_row["canonical_worktree"])
                 artifact_error = None
                 if artifacts is not None:
@@ -2365,6 +2410,10 @@ class Controller:
                     reasons.append("NO_PR")
                 if artifact_error:
                     reasons.append(f"ARTIFACT_INVALID:{artifact_error}")
+                if unobserved_success:
+                    reasons.append("CI_SUCCESS_NOT_OBSERVED")
+                if eff_ci == "SUCCESS" and (head_sha != f_row["head_sha"] or eff_pr != f_row["pr_number"]):
+                    reasons.append("CI_HEAD_OR_PR_CHANGED")
                 if eff_ci != "SUCCESS" and not reasons:
                     reasons.append("CI_NOT_SUCCESS")
 
@@ -2490,11 +2539,22 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                f_row = self._require_feature_row(conn, feature_id)
+                if head_sha != f_row["head_sha"]:
+                    raise ControllerError(
+                        "stale_ci_head", "$.head_sha", f"current feature head {f_row['head_sha']}",
+                        head_sha, category="ACCEPTANCE_GAP", retryable=False,
+                    )
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    previous = cached.get("state") or {}
+                    if f_row["revision"] != previous.get("revision"):
+                        raise ControllerError(
+                            "stale_ci_receipt", "$.idempotency_key", "current CI notification",
+                            idempotency_key, category="ACCEPTANCE_GAP", retryable=False,
+                        )
                     conn.execute("COMMIT")
                     return cached
-                f_row = self._require_feature_row(conn, feature_id)
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
 
@@ -2519,9 +2579,10 @@ class Controller:
                     if curr_f_state in {"ACTIVE", "INTEGRATION_READY", "CI_WAIT"}:
                         new_f_state = "CI_WAIT"
                 elif ci_state == "SUCCESS":
-                    if head_sha == f_row["head_sha"] and all_milestones_verified and has_pr:
+                    if (head_sha == f_row["head_sha"] and all_milestones_verified and has_pr
+                            and curr_f_state in {"ACTIVE", "INTEGRATION_READY", "CI_WAIT", "QA_READY"}):
                         new_f_state = "QA_READY"
-                        new_qa_state = "ELIGIBLE"
+                        new_qa_state = "TARGETED_REVIEW" if curr_qa_state == "TARGETED_REVIEW" else "ELIGIBLE"
                 elif ci_state in {"FAILED", "CANCELLED", "STALE"}:
                     if curr_f_state == "CI_WAIT":
                         new_f_state = "ACTIVE"
@@ -2589,7 +2650,7 @@ class Controller:
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Record an authenticated independent review verdict. Substantive verdicts debit substantive review & repair budget."""
+        """Record a review claim after QA admission; reviewer identity is not authenticated here."""
         valid_verdicts = {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
         if verdict not in valid_verdicts:
             raise ControllerError("invalid_verdict", "$.verdict", f"one of {valid_verdicts}", verdict)
@@ -2626,11 +2687,12 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    _require_current_review_receipt(f_row, cached)
                     conn.execute("COMMIT")
                     return cached
-                f_row = self._require_feature_row(conn, feature_id)
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
 
@@ -2659,6 +2721,9 @@ class Controller:
                         retryable=False,
                     )
 
+                if f_row["ci_state"] != "SUCCESS":
+                    raise ControllerError("review_ci_not_ready", "$.ci_state", "SUCCESS", f_row["ci_state"],
+                                          category="ACCEPTANCE_GAP", retryable=True)
                 # Check substantive QA budget: max 1 comprehensive review before repair
                 if f_row["substantive_qa_reviews"] >= 1:
                     raise ControllerError(
@@ -2669,6 +2734,10 @@ class Controller:
                         category="ACCEPTANCE_GAP",
                         retryable=False,
                     )
+
+                if f_row["feature_state"] != "QA_READY" or f_row["qa_state"] != "ELIGIBLE":
+                    raise ControllerError("review_not_eligible", "$.qa_state", "eligible final QA", f_row["qa_state"],
+                                          category="ACCEPTANCE_GAP", retryable=False)
 
                 sub_debit = 0
                 repair_debit = 0
@@ -2885,11 +2954,12 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    _require_current_review_receipt(f_row, cached)
                     conn.execute("COMMIT")
                     return cached
-                f_row = self._require_feature_row(conn, feature_id)
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
 
@@ -2902,6 +2972,13 @@ class Controller:
                         category="RUN_PROTOCOL_ERROR",
                         retryable=False,
                     )
+
+                if f_row["ci_state"] != "SUCCESS":
+                    raise ControllerError("review_ci_not_ready", "$.ci_state", "SUCCESS", f_row["ci_state"],
+                                          category="ACCEPTANCE_GAP", retryable=True)
+                if f_row["feature_state"] != "QA_READY" or f_row["qa_state"] != "TARGETED_REVIEW":
+                    raise ControllerError("review_not_eligible", "$.qa_state", "targeted review after repair", f_row["qa_state"],
+                                          category="ACCEPTANCE_GAP", retryable=False)
 
                 new_rev = int(f_row["revision"]) + 1
                 if passed:

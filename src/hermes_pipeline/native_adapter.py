@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -156,7 +157,7 @@ print(json.dumps({'initialized': True}))
             self._run_native_code(script)
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.executescript(
                 """
                 PRAGMA journal_mode=WAL;
@@ -203,7 +204,7 @@ print(json.dumps(res))
             return self._run_native_code(script)
         tid = "t_" + hashlib.sha256(f"{title}-{time.time_ns()}".encode()).hexdigest()[:8]
         st = "ready" if initial_status == "running" else initial_status
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute(
                 "INSERT INTO tasks (id, title, body, status, assignee, priority, claim_lock, current_run_id) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
                 (tid, title, body, st, assignee, priority),
@@ -224,7 +225,7 @@ with kbc.connect() as conn:
 """
             res = self._run_native_code(script)
             return res.get("tasks", [])
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             if status:
                 rows = conn.execute("SELECT * FROM tasks WHERE status = ?", (status,)).fetchall()
@@ -247,7 +248,7 @@ with kbc.connect() as conn:
 """
             res = self._run_native_code(script)
             return res.get("task")
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             r = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if r is None:
@@ -268,7 +269,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             cur = conn.execute(
                 "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at, metadata) VALUES (?, ?, 'running', NULL, ?, NULL, '{}')",
@@ -295,7 +296,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'commented', ?, ?)",
                 (task_id, json.dumps({"summary": summary, "metadata": metadata}), int(time.time())),
@@ -316,7 +317,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("UPDATE tasks SET status = 'scheduled' WHERE id = ?", (task_id,))
             cur = conn.execute(
@@ -336,7 +337,7 @@ print(json.dumps(res))
 """
             return self._run_native_code(script)
         new_st = "review" if verdict == "passed" else "ready"
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("UPDATE tasks SET status = ?, assignee = ? WHERE id = ?", (new_st, reviewer if verdict == "passed" else caller, task_id))
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'scheduled_wait_result', ?, ?)",
@@ -354,7 +355,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("UPDATE tasks SET status = 'review', assignee = ? WHERE id = ?", (reviewer, task_id))
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'review_requested', ?, ?)",
@@ -372,7 +373,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("UPDATE tasks SET status = 'done', claim_lock = NULL WHERE id = ?", (task_id,))
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'completed', ?, ?)",
@@ -382,7 +383,7 @@ print(json.dumps(res))
 
     def snapshot_board(self) -> dict[str, Any]:
         """Capture complete raw snapshot of tasks, events, and runs."""
-        with sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True) as conn:
+        with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)) as conn, conn:
             conn.row_factory = sqlite3.Row
             tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks").fetchall()]
             events = [dict(r) for r in conn.execute("SELECT * FROM task_events").fetchall()]
@@ -481,9 +482,9 @@ def rehearse_rollout(board: NativeBoardAdapter, rollback_dir: Path) -> dict[str,
     if snapshot_file.exists():
         snapshot_file.unlink()
 
-    with sqlite3.connect(str(board.db_path)) as src_conn:
+    with closing(sqlite3.connect(str(board.db_path))) as src_conn, src_conn:
         src_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        with sqlite3.connect(str(snapshot_file)) as dst_conn:
+        with closing(sqlite3.connect(str(snapshot_file))) as dst_conn, dst_conn:
             src_conn.backup(dst_conn)
 
     snapshot_sha256 = hashlib.sha256(snapshot_file.read_bytes()).hexdigest()
@@ -509,7 +510,7 @@ def execute_rollback(rollback_dir: Path, board: NativeBoardAdapter) -> dict[str,
         board.db_path.unlink()
 
     shutil.copy2(snapshot_file, board.db_path)
-    with sqlite3.connect(str(board.db_path)) as conn:
+    with closing(sqlite3.connect(str(board.db_path))) as conn, conn:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         ok = bool(integrity and integrity[0] == "ok")
 
@@ -673,6 +674,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         cited_defects=["stale DM button"],
         idempotency_key="sim-rep-1",
     )
+    repaired_ci = ctrl.process_ci_notification(fid, head_sha=repaired_sha, ci_state="SUCCESS",
+                                               idempotency_key="sim-ci-repair")
     tar_ver = ctrl.record_targeted_verification(
         fid,
         head_sha=repaired_sha,
@@ -683,7 +686,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     )
     tar_counters = tar_ver["state"]["counters"]
     scenarios["genuine_defect_bounded_repair"] = {
-        "ok": rev_def["state"]["qa_state"] == "DEFECTS_FOUND" and tar_ver["state"]["qa_state"] == "APPROVED" and tar_counters["substantive_qa_reviews"] == 1 and tar_counters["source_repair_rounds"] == 1 and tar_counters["targeted_qa_verifications"] == 1,
+        "ok": rev_def["state"]["qa_state"] == "DEFECTS_FOUND" and repaired_ci["qa_state"] == "TARGETED_REVIEW" and tar_ver["state"]["qa_state"] == "APPROVED" and tar_counters["substantive_qa_reviews"] == 1 and tar_counters["source_repair_rounds"] == 1 and tar_counters["targeted_qa_verifications"] == 1,
         "executed": True,
         "verdict": "TARGETED_VERIFIED_ONE_REPAIR",
         "evidence": dict(tar_counters),
@@ -785,26 +788,55 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
 
     # 10. visual_false_positive_rejection
     fid_vis = "sim-feature-vis"
+    # The recovery scenario deliberately preserves dirty work in repo_dir.
+    # Use a separate clean repository for independent visual verification.
+    vis_repo = sim_dir / "visual-repo"
+    vis_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=vis_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "simulation"], cwd=vis_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "simulation@example.invalid"], cwd=vis_repo, check=True)
+    (vis_repo / ".gitignore").write_text(".hermes/\n__pycache__/\n*.pyc\n")
+    (vis_repo / "test_sim.py").write_text("def test_sim():\n    assert 1 == 1\n")
+    subprocess.run(["git", "add", "."], cwd=vis_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "visual simulation"], cwd=vis_repo, check=True)
+    vis_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=vis_repo, text=True).strip()
     st_v = ctrl.create_feature(
         fid_vis,
         repository="janne022/hermes-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
-        worktree_path=str(repo_dir),
+        worktree_path=str(vis_repo),
         branch="main",
-        base_sha=repaired_sha,
+        base_sha=vis_sha,
         idempotency_key="sim-create-vis",
     )
+    st_v = ctrl.approve_contract(fid_vis, contract=contract, expected_revision=st_v["revision"],
+                                 approver="planner", idempotency_key="sim-app-vis")
+    for milestone, cases in (("M1", ["public-page;renders"]), ("M2", ["themes;tenant-isolated"])):
+        lease = ctrl.acquire_lease(fid_vis, milestone, worker_id=f"vis-{milestone}", run_id=f"vis-{milestone}",
+                                   expected_revision=st_v["revision"], idempotency_key=f"sim-lease-vis-{milestone}")
+        requested = ctrl.request_milestone_verification(
+            fid_vis, milestone, lease_id=lease["lease"]["lease_id"], head_sha=vis_sha,
+            summary="visual scenario prerequisite", expected_revision=lease["state"]["revision"],
+            idempotency_key=f"sim-request-vis-{milestone}")
+        st_v = ctrl.run_independent_milestone_verification(
+            fid_vis, milestone, command_argv=[sys.executable, "-m", "pytest", "test_sim.py", "-q"],
+            case_ids=cases, layer="unit", environment="python-unit", expected_revision=requested["revision"],
+            idempotency_key=f"sim-verify-vis-{milestone}")
+    pending_vis = ctrl.request_final_qa(fid_vis, head_sha=vis_sha, pr_number=41, ci_state="PENDING",
+                                        expected_revision=st_v["revision"], idempotency_key="sim-pending-vis")
+    ctrl.process_ci_notification(fid_vis, head_sha=vis_sha, ci_state="SUCCESS", idempotency_key="sim-ci-vis")
+    st_v = ctrl.get_feature(fid_vis)
     vis_rev = ctrl.record_review_verdict(
         fid_vis,
-        head_sha=repaired_sha,
+        head_sha=vis_sha,
         verdict="REJECTED_VISUAL",
         reviewer="qa-judge",
         visual_evidence={"viewport": "mobile-375x667", "defect": "button clipped"},
         expected_revision=st_v["revision"],
         idempotency_key="sim-vis-rej",
     )
-    vis_rel = ctrl.evaluate_release(fid_vis, expected_head_sha=repaired_sha)
+    vis_rel = ctrl.evaluate_release(fid_vis, expected_head_sha=vis_sha)
     scenarios["visual_false_positive_rejection"] = {
-        "ok": vis_rev["state"]["qa_state"] == "DEFECTS_FOUND" and vis_rel["eligible"] is False and "QA_NOT_APPROVED" in vis_rel["reasons"],
+        "ok": not pending_vis["admitted"] and vis_rev["state"]["qa_state"] == "DEFECTS_FOUND" and vis_rel["eligible"] is False and "QA_NOT_APPROVED" in vis_rel["reasons"],
         "executed": True,
         "verdict": "BLOCKED_DEFECTS_FOUND",  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
         "evidence": {"qa_state": vis_rev["state"]["qa_state"], "eligible": vis_rel["eligible"]},
