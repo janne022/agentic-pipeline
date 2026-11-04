@@ -31,6 +31,9 @@ def board_feature(state):
         "feature_id", "repository", "feature_state", "ci_state", "qa_state", "revision"
     )}
     feature["card"] = {key: state["card"][key] for key in ("title", "description")}
+    feature["feature_dependencies"] = state["feature_dependencies"]
+    feature["next_safe_action"] = state["next_safe_action"]
+    feature["dependency_editable"] = state["feature_state"] in {"DRAFT", "READY"} and state["counters"]["worker_attempts"] == 0
     feature["milestones"] = {
         key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
         for key, milestone in state["milestones"].items()
@@ -140,6 +143,11 @@ class BoardHandler(BaseHTTPRequestHandler):
                 if not all(isinstance(v, str) and v.strip() for v in data.values()):
                     raise ValueError
                 state = self.server.controller.create_feature(**data)
+            elif path.startswith("/api/cards/") and path.endswith("/dependencies"):
+                if set(data) != {"dependencies", "expected_revision", "idempotency_key"}:
+                    raise ValueError
+                feature_id = unquote(path.removeprefix("/api/cards/").removesuffix("/dependencies"))
+                state = self.server.controller.set_feature_dependencies(feature_id, **data)
             elif path.startswith("/api/cards/"):
                 if set(data) != {"title", "description", "expected_revision", "idempotency_key"}:
                     raise ValueError

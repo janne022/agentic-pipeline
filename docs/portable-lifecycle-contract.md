@@ -173,19 +173,25 @@ run. No automatic reset of review history or inferred successful cleanup.
   A portable provenance source must provide equivalent trusted evidence; it
   must not bypass or weaken the existing merge decision.
 
-Cross-feature dependencies are not implemented. Milestone dependencies apply
-only within a feature contract. A future dependency edge must be journaled and
-enforced at direct lease acquisition as well as scheduling, review and release
-paths; an advisory edge on the board is not a gate. In particular, the current
-candidate's `LANDED_VERIFIED` state alone is not sufficient proof that a
-predecessor is complete: landing evidence and later reopening must be handled
-by an authoritative, fenced transition before that state can satisfy an edge.
+Cross-feature dependencies are journaled and shown on the local board. They
+currently hold scheduling, acquisition, verification, successful CI admission,
+review and release, including when a predecessor has a local `LANDED_VERIFIED`
+flag. Trusted predecessor completion and reopening are not yet implemented, so
+the hold cannot automatically clear; dependencies can be edited only before the
+dependent feature's first worker starts. Milestone dependencies remain scoped
+to their feature contract. This is a fail-closed interim behavior, not complete
+dependency support.
 
 Duplicate lease-acquisition receipts are refused once the lease is expired,
 replaced, or its feature revision changes. Lease expiration updates the lease,
 milestone, feature revision, and journal in one transaction. This local ledger
 does not authenticate the worker or prove that an expired process has stopped.
 The journal event is `MILESTONE_LEASE_EXPIRED`.
+Expiry frees the local lease, but does not terminate a prior process. A new
+claim can therefore overlap physically with an old writer on the same worktree.
+Do not dispatch replacement workers into that worktree until an enforceable
+process fence or per-attempt worktree isolation and integration ownership are
+implemented and verified.
 Milestone verification requires verified prerequisites and a released worker
 lease, and binds supplied artifacts to its idempotency payload. Receipts created
 before that binding fail closed on replay and need explicit recovery. These
