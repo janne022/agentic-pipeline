@@ -1372,6 +1372,12 @@ class Controller:
             try:
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    lease_id = (cached.get("lease") or {}).get("lease_id")
+                    self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                    current = self._require_feature_row(conn, feature_id)
+                    if current["revision"] != (cached.get("state") or {}).get("revision"):
+                        raise ControllerError("stale_lease_receipt", "$.idempotency_key", "current lease receipt",
+                                              idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
                     conn.execute("COMMIT")
                     return cached
                 f_row = self._require_feature_row(conn, feature_id)

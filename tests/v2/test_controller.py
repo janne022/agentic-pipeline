@@ -266,6 +266,38 @@ def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp
     assert ctrl2.verify_journal_replay("feat-idem") is True
 
 
+def test_lease_receipt_replay_requires_current_active_lease(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("feat-replay", repository=TEST_REPO, worktree_path=str(repo),
+                                branch="main", base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("feat-replay", contract=_sample_contract(), approver="planner",
+                                  expected_revision=state["revision"], idempotency_key="approve")
+    args = dict(worker_id="worker", run_id="run", expected_revision=state["revision"],
+                ttl_seconds=60, idempotency_key="acquire")
+    first = ctrl.acquire_lease("feat-replay", "M1", **args)
+    assert ctrl.acquire_lease("feat-replay", "M1", **args) == first
+    ctrl.update_feature_card("feat-replay", title="Updated", description="",
+                             expected_revision=first["state"]["revision"], idempotency_key="edit")
+    with pytest.raises(ctrl_mod.ControllerError) as changed:
+        ctrl.acquire_lease("feat-replay", "M1", **args)
+    assert changed.value.code == "stale_lease_receipt"
+    ctrl.expire_leases(now_epoch=time.time() + 3600)
+    before = ctrl.get_feature("feat-replay")
+    with pytest.raises(ctrl_mod.ControllerError) as expired:
+        ctrl.acquire_lease("feat-replay", "M1", **args)
+    assert expired.value.code == "stale_or_fenced_lease"
+    assert ctrl.get_feature("feat-replay") == before
+    replacement = ctrl.acquire_lease("feat-replay", "M1", worker_id="replacement", run_id="new-run",
+                                     expected_revision=before["revision"], idempotency_key="new-acquire")
+    with pytest.raises(ctrl_mod.ControllerError) as replaced:
+        ctrl.acquire_lease("feat-replay", "M1", **args)
+    assert replaced.value.code == "stale_or_fenced_lease"
+    assert ctrl.get_feature("feat-replay") == replacement["state"]
+
+
 def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_contention(tmp_path):
     ctrl_mod = _controller()
     db_path = tmp_path / "controller.db"
