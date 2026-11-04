@@ -186,6 +186,10 @@ replaced, or its feature revision changes. Lease expiration updates the lease,
 milestone, feature revision, and journal in one transaction. This local ledger
 does not authenticate the worker or prove that an expired process has stopped.
 The journal event is `MILESTONE_LEASE_EXPIRED`.
+Milestone verification requires verified prerequisites and a released worker
+lease, and binds supplied artifacts to its idempotency payload. Receipts created
+before that binding fail closed on replay and need explicit recovery. These
+local checks do not authenticate the executor or its selected command.
 
 The candidate controller's merge path remains shadow/disabled until a separate
 owner-authorized cutover. The existing planner final approval and GitHub merge

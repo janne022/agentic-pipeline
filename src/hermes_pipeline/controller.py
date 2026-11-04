@@ -755,6 +755,15 @@ class Controller:
                 required_action="re-read feature state and retry with current expected_revision",
             )
 
+    def _require_verified_dependencies(self, conn: sqlite3.Connection, feature_id: str, milestone: sqlite3.Row) -> None:
+        for dep in json.loads(milestone["depends_on_json"]):
+            dep_row = conn.execute(
+                "SELECT state FROM milestones WHERE feature_id = ? AND milestone_id = ?", (feature_id, dep)
+            ).fetchone()
+            if dep_row is None or dep_row["state"] != "VERIFIED":
+                raise ControllerError("milestone_dependency_unsatisfied", "$.depends_on",
+                                      f"dependency {dep} in state VERIFIED", dep_row["state"] if dep_row else None)
+
     def _append_journal(
         self,
         conn: sqlite3.Connection,
@@ -1443,19 +1452,7 @@ class Controller:
                         "QUEUED, CHECKPOINTED, or FAILED_RETRYABLE",
                         m_row["state"],
                     )
-                deps = json.loads(m_row["depends_on_json"])
-                for dep in deps:
-                    dep_row = conn.execute(
-                        "SELECT state FROM milestones WHERE feature_id = ? AND milestone_id = ?",
-                        (feature_id, dep),
-                    ).fetchone()
-                    if dep_row is None or dep_row["state"] != "VERIFIED":
-                        raise ControllerError(
-                            "milestone_dependency_unsatisfied",
-                            "$.depends_on",
-                            f"dependency {dep} in state VERIFIED",
-                            dep_row["state"] if dep_row else None,
-                        )
+                self._require_verified_dependencies(conn, feature_id, m_row)
                 now = time.time()
                 lease_id = "lease-" + str(uuid.uuid4())
                 try:
@@ -2076,10 +2073,15 @@ class Controller:
             "case_ids": case_ids,
             "layer": layer,
             "environment": environment,
+            "artifacts": artifacts,
         }
         with self._connect() as conn:
             cached = self._check_idempotency(conn, idempotency_key, idem_payload)
             if cached is not None:
+                current = self._require_feature_row(conn, feature_id)
+                if current["revision"] != cached.get("revision"):
+                    raise ControllerError("stale_verification_receipt", "$.idempotency_key", "current verification receipt",
+                                          idempotency_key, category="ACCEPTANCE_GAP", retryable=False)
                 return cached
             f_row = self._require_feature_row(conn, feature_id)
             self._require_revision(f_row, expected_revision)
@@ -2096,6 +2098,10 @@ class Controller:
                     "VERIFYING",
                     m_row["state"],
                 )
+            if m_row["active_lease_id"] is not None:
+                raise ControllerError("verification_lease_active", "$.milestone.active_lease_id", "released worker lease",
+                                      m_row["active_lease_id"], category="ACCEPTANCE_GAP", retryable=True)
+            self._require_verified_dependencies(conn, feature_id, m_row)
 
             worktree = Path(f_row["canonical_worktree"])
             baseline = json.loads(f_row["harness_baseline_json"]) if f_row["harness_baseline_json"] else {}
@@ -2180,14 +2186,13 @@ class Controller:
                     category="ACCEPTANCE_GAP",
                 )
 
-            if f_row["qa_state"] == "TARGETED_REVIEW":
-                final_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
-                tracked_changed = any(subprocess.run(
-                    ["git", "diff", *options, "--quiet"], cwd=worktree, check=False
-                ).returncode != 0 for options in ([], ["--cached"]))
-                if final_head != head_sha or tracked_changed:
-                    raise ControllerError("verification_source_changed", "$.head_sha", "unchanged repaired source",
-                                          final_head, category="ACCEPTANCE_GAP", retryable=False)
+            final_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+            tracked_changed = any(subprocess.run(
+                ["git", "diff", *options, "--quiet"], cwd=worktree, check=False
+            ).returncode != 0 for options in ([], ["--cached"]))
+            if final_head != head_sha or tracked_changed:
+                raise ControllerError("verification_source_changed", "$.head_sha", "unchanged verified source",
+                                      final_head, category="ACCEPTANCE_GAP", retryable=False)
 
             skill_path = self.root / "skills" / f"testing-{layer}" / "SKILL.md"
             skill_sha = digest(skill_path.read_bytes())
@@ -2225,6 +2230,16 @@ class Controller:
             try:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
+                current_milestone = conn.execute(
+                    "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?", (feature_id, milestone_id)
+                ).fetchone()
+                if current_milestone is None or current_milestone["state"] not in {"VERIFYING", "RUNNING", "QUEUED"}:
+                    raise ControllerError("illegal_milestone_transition", "$.milestone.state", "verifiable milestone",
+                                          current_milestone["state"] if current_milestone else None)
+                if current_milestone["active_lease_id"] is not None:
+                    raise ControllerError("verification_lease_active", "$.milestone.active_lease_id", "released worker lease",
+                                          current_milestone["active_lease_id"], category="ACCEPTANCE_GAP", retryable=True)
+                self._require_verified_dependencies(conn, feature_id, current_milestone)
                 evidence_id = "ev-" + str(uuid.uuid4())
                 conn.execute(
                     """
@@ -2268,11 +2283,7 @@ class Controller:
                     """,
                     (head_sha, f_row["contract_sha256"], evidence_id, feature_id, milestone_id),
                 )
-                all_m = conn.execute(
-                    "SELECT state FROM milestones WHERE feature_id = ?",
-                    (feature_id,),
-                ).fetchall()
-                all_verified = bool(all_m) and all(r["state"] == "VERIFIED" for r in all_m)
+                all_verified = _milestone_evidence_current(conn, f_row, head_sha)
                 new_f_state = "INTEGRATION_READY" if all_verified else "ACTIVE"
                 new_rev = int(f_row["revision"]) + 1
                 conn.execute(

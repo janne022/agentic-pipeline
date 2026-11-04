@@ -266,6 +266,63 @@ def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp
     assert ctrl2.verify_journal_replay("feat-idem") is True
 
 
+def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("feat-verify-deps", repository=TEST_REPO, worktree_path=str(repo),
+                                branch="main", base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("feat-verify-deps", contract=_sample_contract(), approver="planner",
+                                  expected_revision=state["revision"], idempotency_key="approve")
+    artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
+    with pytest.raises(ctrl_mod.ControllerError) as blocked:
+        ctrl.run_independent_milestone_verification(
+            "feat-verify-deps", "M2", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('executed').write_text('bad')"],
+            case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit",
+            artifacts=artifact, expected_revision=state["revision"], idempotency_key="blocked")
+    assert blocked.value.code == "milestone_dependency_unsatisfied"
+    assert not (repo / "executed").exists()
+    assert ctrl.get_feature("feat-verify-deps") == state
+    leased = ctrl.acquire_lease("feat-verify-deps", "M1", worker_id="worker", run_id="run",
+                                expected_revision=state["revision"], idempotency_key="lease")
+    with pytest.raises(ctrl_mod.ControllerError) as active:
+        ctrl.run_independent_milestone_verification(
+            "feat-verify-deps", "M1", command_argv=[sys.executable, "-c", "pass"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            artifacts=artifact, expected_revision=leased["state"]["revision"], idempotency_key="active-verify")
+    assert active.value.code == "verification_lease_active"
+    released = ctrl.request_milestone_verification(
+        "feat-verify-deps", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head,
+        summary="ready", expected_revision=leased["state"]["revision"], idempotency_key="request")
+    with pytest.raises(ctrl_mod.ControllerError) as changed_source:
+        ctrl.run_independent_milestone_verification(
+            "feat-verify-deps", "M1", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('app.txt').write_text('changed')"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            artifacts=artifact, expected_revision=released["revision"], idempotency_key="mutating")
+    assert changed_source.value.code == "verification_source_changed"
+    assert ctrl.get_feature("feat-verify-deps") == released
+    subprocess.run(["git", "restore", "app.txt"], cwd=repo, check=True)
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
+                layer="unit", environment="python-unit", artifacts=artifact,
+                expected_revision=released["revision"], idempotency_key="verify-m1")
+    first = ctrl.run_independent_milestone_verification("feat-verify-deps", "M1", **args)
+    assert ctrl.run_independent_milestone_verification("feat-verify-deps", "M1", **args) == first
+    with pytest.raises(ctrl_mod.ControllerError) as changed_artifact:
+        ctrl.run_independent_milestone_verification("feat-verify-deps", "M1", **(args | {"artifacts": None}))
+    assert changed_artifact.value.code == "idempotency_payload_conflict"
+    ctrl.update_feature_card("feat-verify-deps", title="Updated", description="",
+                             expected_revision=first["revision"], idempotency_key="edit")
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("feat-verify-deps", "M1", **args)
+    assert stale.value.code == "stale_verification_receipt"
+    result = ctrl.run_independent_milestone_verification(
+        "feat-verify-deps", "M2", command_argv=[sys.executable, "-c", "pass"],
+        case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit", artifacts=artifact,
+        expected_revision=ctrl.get_feature("feat-verify-deps")["revision"], idempotency_key="verify-m2")
+    assert result["feature_state"] == "INTEGRATION_READY"
+
+
 def test_scheduler_does_not_claim_readiness_for_running_or_blocked_work(tmp_path, monkeypatch):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
@@ -884,6 +941,14 @@ def test_hpipe_controller_cli_end_to_end(tmp_path):
         )
         == 0
     )
+    ctrl = _controller().Controller(db_path, root=Path(root_dir))
+    lease_id = ctrl.get_feature("cli-feat")["milestones"]["M1"]["active_lease_id"]
+    assert hpipe_main([
+        "controller", "--db", str(db_path), "--repo", root_dir, "request-verification",
+        "--feature", "cli-feat", "--milestone", "M1", "--lease-id", lease_id,
+        "--head-sha", head, "--summary", "worker completed", "--expected-revision", "3",
+        "--idempotency-key", "cli-request",
+    ]) == 0
     assert (
         hpipe_main(
             [
@@ -904,7 +969,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path):
                 "--case-id",
                 "public-page;renders",
                 "--expected-revision",
-                "3",
+                "4",
                 "--idempotency-key",
                 "cli-4",
                 "--",
