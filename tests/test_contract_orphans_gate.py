@@ -142,10 +142,14 @@ class TestVerdict:
         violations, _ = contractorphans.run(tmp_path, _diff("src/10.py"))
         assert len(violations) == 1 and "unresolved possible calls" in violations[0]
 
-    def test_unresolved_possible_call_holds_touched_definition_and_call_site(self, tmp_path):
+    @pytest.mark.parametrize("caller", [
+        "def invoke(value):\n    worker = value\n    return worker()\n",
+        "import src.candidate as module\ndef invoke(value):\n    module = value\n    return module.worker()\n",
+    ])
+    def test_unresolved_possible_call_holds_touched_definition_and_call_site(self, tmp_path, caller):
         repo = _fixture(tmp_path)
         _write(repo / "src" / "candidate.py", "def worker():\n    return 1\n")
-        _write(repo / "src" / "caller.py", "def invoke(value):\n    worker = value\n    return worker()\n")
+        _write(repo / "src" / "caller.py", caller)
         subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
                         "commit", "-qm", "candidate"], cwd=repo, check=True)

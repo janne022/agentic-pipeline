@@ -431,7 +431,8 @@ block's presence is the whole declaration, because building a graph is not
 free and an undeclared gate builds nothing.
 
 When a local binding might refer to a contract but its origin is unknown, the
-projection records bounded `ambiguous_calls` samples and their total count.
+projection records bounded `ambiguous_calls` samples and the total number of
+distinct recorded file, line and callee locations (not individual calls).
 It does not claim those calls are consumers or mark the contract as an orphan.
 The gate checks every affected file, including those beyond the sample, and
 holds a change touching the unresolved definition or a possible call site until

@@ -1481,6 +1481,18 @@ def _contracts(
             # matched and hide exactly the findings this view exists to show.
             # ponytail: file-level binding guard; use lexical spans for same-file collisions.
             uncertain_names = uncertain.get(_call_site(edge), set())
+            if "." in edge["dst"]:
+                head, member = edge["dst"].split(".", 1)[0], edge["dst"].rsplit(".", 1)[-1]
+                if head in shadowed.get(_call_site(edge), set()):
+                    continue
+                if head in uncertain_names or "*" in uncertain_names:
+                    candidates = set(by_name.get(member, []))
+                    if _is_identifier(edge["dst"].replace(".", "_")):
+                        candidates.update(_qualified_targets(edge, evidence, by_name, by_id, file_owner))
+                    for target in candidates:
+                        if target != edge["src"]:
+                            record_ambiguous(target, edge)
+                    continue
             if edge["dst"] in uncertain_names or "*" in uncertain_names:
                 candidates = by_name.get(edge["dst"], [])
                 definition_line = local_definitions.get(_call_site(edge), {}).get(edge["dst"])
@@ -3449,7 +3461,10 @@ def _row_reading(row: dict[str, Any]) -> str:
     dropping it is what made the gloss contradict the row.
     """
     state = _contract_state(row)
-    parts = [CLASSIFICATIONS[row["classification"]], _ROW_STATES[state]]
+    if row.get("ambiguous_call_count") and not row.get("consumers"):
+        parts = [CLASSIFICATIONS[row["classification"]], "No consumer has been established."]
+    else:
+        parts = [CLASSIFICATIONS[row["classification"]], _ROW_STATES[state]]
     reason = row.get("unmatched_reason")
     if state == "actionable" and reason in _ROW_STATES:
         parts.append(_ROW_STATES[reason])
