@@ -2065,6 +2065,9 @@ class Controller:
                     ) from exc
 
             head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+            if f_row["qa_state"] == "TARGETED_REVIEW" and head_sha != f_row["head_sha"]:
+                raise ControllerError("stale_verification_head", "$.head_sha", "current repaired head", head_sha,
+                                      category="ACCEPTANCE_GAP", retryable=False)
             dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip())
             if dirty:
                 raise ControllerError(
@@ -2127,6 +2130,15 @@ class Controller:
                     proc.returncode,
                     category="ACCEPTANCE_GAP",
                 )
+
+            if f_row["qa_state"] == "TARGETED_REVIEW":
+                final_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+                tracked_changed = any(subprocess.run(
+                    ["git", "diff", *options, "--quiet"], cwd=worktree, check=False
+                ).returncode != 0 for options in ([], ["--cached"]))
+                if final_head != head_sha or tracked_changed:
+                    raise ControllerError("verification_source_changed", "$.head_sha", "unchanged repaired source",
+                                          final_head, category="ACCEPTANCE_GAP", retryable=False)
 
             skill_path = self.root / "skills" / f"testing-{layer}" / "SKILL.md"
             skill_sha = digest(skill_path.read_bytes())
@@ -2906,7 +2918,7 @@ class Controller:
                     """
                     UPDATE features
                        SET head_sha = ?,
-                           feature_state = 'QA_READY',
+                           feature_state = 'ACTIVE',
                            qa_state = 'TARGETED_REVIEW',
                            revision = ?,
                            updated_at = ?
@@ -2914,9 +2926,12 @@ class Controller:
                     """,
                     (new_head_sha, new_rev, _now_iso(), feature_id),
                 )
+                conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ? AND head_sha != ?",
+                             (feature_id, new_head_sha))
                 conn.execute(
-                    "UPDATE milestones SET verified_head_sha = ? WHERE feature_id = ?",
-                    (new_head_sha, feature_id),
+                    "UPDATE milestones SET state = 'QUEUED', verified_head_sha = NULL, "
+                    "verified_contract_sha256 = NULL, verified_evidence_id = NULL WHERE feature_id = ?",
+                    (feature_id,),
                 )
                 state = self._serialize_feature(conn, feature_id)
                 res = {
@@ -3012,6 +3027,22 @@ class Controller:
                 if f_row["feature_state"] != "QA_READY" or f_row["qa_state"] != "TARGETED_REVIEW":
                     raise ControllerError("review_not_eligible", "$.qa_state", "targeted review after repair", f_row["qa_state"],
                                           category="ACCEPTANCE_GAP", retryable=False)
+
+                milestones = conn.execute(
+                    "SELECT m.state, m.verified_head_sha, m.verified_contract_sha256, "
+                    "e.head_sha AS evidence_head, e.contract_sha256 AS evidence_contract, e.valid "
+                    "FROM milestones m LEFT JOIN evidence_records e ON e.evidence_id = m.verified_evidence_id "
+                    "AND e.feature_id = m.feature_id AND e.milestone_id = m.milestone_id WHERE m.feature_id = ?",
+                    (feature_id,),
+                ).fetchall()
+                if not milestones or any(
+                    m["state"] != "VERIFIED" or m["verified_head_sha"] != head_sha
+                    or m["verified_contract_sha256"] != f_row["contract_sha256"]
+                    or m["evidence_head"] != head_sha or m["evidence_contract"] != f_row["contract_sha256"]
+                    or m["valid"] != 1 for m in milestones
+                ):
+                    raise ControllerError("repair_evidence_not_current", "$.milestones", "verified evidence on repaired head",
+                                          None, category="ACCEPTANCE_GAP", retryable=True)
 
                 repair = conn.execute(
                     "SELECT seq, details_json FROM journal_events WHERE feature_id = ? "

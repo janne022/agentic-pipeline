@@ -674,6 +674,11 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         cited_defects=["stale DM button"],
         idempotency_key="sim-rep-1",
     )
+    for mid, cases in (("M1", ["public-page;renders"]), ("M2", ["themes;tenant-isolated"])):
+        ctrl.run_independent_milestone_verification(
+            fid, mid, command_argv=[sys.executable, "-m", "pytest", "test_sim.py", "-q"],
+            case_ids=cases, layer="unit", environment="python-unit",
+            expected_revision=ctrl.get_feature(fid)["revision"], idempotency_key=f"sim-reverify-{mid}")
     repaired_ci = ctrl.process_ci_notification(fid, head_sha=repaired_sha, ci_state="SUCCESS",
                                                idempotency_key="sim-ci-repair")
     tar_ver = ctrl.record_targeted_verification(

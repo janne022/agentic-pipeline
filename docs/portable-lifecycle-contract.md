@@ -119,10 +119,12 @@ run. No automatic reset of review history or inferred successful cleanup.
   can invoke a caller-supplied provider callback, which does not establish an
   atomic exact-head and intended-base precondition. Do not use these paths as
   proof of release authority until the evidence and concurrency gaps are closed.
-- The current repair path moves milestone verification head fields to the new
-  head without independently rerunning their evidence. Targeted verification
-  checks the reviewer against the recorded defect receipt, but does not
-  authenticate that identity. The state checks above do not close either gap.
+- The repair path invalidates old milestone evidence and queues milestones for
+  verification on the repaired head before targeted review. The current
+  verifier executes a caller-specified command and is not an authenticated
+  harness receipt, so this does not establish independent review or release
+  authority. Targeted verification checks the reviewer against the recorded
+  defect receipt, but does not authenticate that identity.
   Repair admission checks the recorded defect references and current head, but
   does not independently verify the claimed diff or changed paths. Adding the
   diff to the idempotency payload makes retries of older repair receipts fail
