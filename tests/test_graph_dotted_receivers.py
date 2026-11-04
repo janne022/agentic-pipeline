@@ -14,6 +14,6 @@ def test_local_name_shadows_only_the_leading_dotted_receiver():
     _attribute_consumers(nodes, edges, {}, consumers, {
         ("consumer", 1): {"worker"},
         ("consumer", 2): {"worker"},
-    })
+    }, {}, lambda target, edge: None)
     assert consumers["worker-definition"] == ["consumer"]
     assert consumers["library-definition"] == ["consumer"]
