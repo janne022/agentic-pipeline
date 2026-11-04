@@ -105,7 +105,7 @@ def test_push_with_unavailable_before_fails_closed(repositories):
     git(checkout, "checkout", "-q", "--detach", "refs/remotes/origin/main")
     proc, _ = run_step(checkout, event="push", before="f" * 40)
     assert proc.returncode != 0
-    assert not git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/push-base")
+    assert not git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/push-base")  # g0:allow:secrets #138 public Git reference
 
 
 def test_valid_metacharacter_branch_is_not_executed_as_shell(repositories):
