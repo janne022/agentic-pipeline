@@ -1819,6 +1819,12 @@ def _call_shadowed_names(
 
             def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
+                # An inner function can replace an enclosing binding before a
+                # later call, so an enclosing literal is not sufficient proof.
+                parent = scopes[self.current]["parent"]
+                while parent >= 0:
+                    scopes[parent]["uncertain"].update(node.names)
+                    parent = scopes[parent]["parent"]
 
             def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
                 if node.name:
@@ -1907,7 +1913,9 @@ def _call_shadowed_names(
             seen: set[str] = set()
             for scope in chain:
                 all_names = scope["names"] | scope["imports"] | scope["uncertain"]
-                if not scope.get("wildcard_import"):
+                # Module and class names are looked up dynamically; a later or
+                # conditional assignment does not prove what an earlier call saw.
+                if scope["kind"] == "function" and not scope.get("wildcard_import"):
                     names.update((scope["safe"] - scope["imports"] - scope["uncertain"]) - seen)
                 seen.update(all_names)
             result[site] = names - {"self", "cls"}
