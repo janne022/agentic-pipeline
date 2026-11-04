@@ -2980,6 +2980,27 @@ class Controller:
                     raise ControllerError("review_not_eligible", "$.qa_state", "targeted review after repair", f_row["qa_state"],
                                           category="ACCEPTANCE_GAP", retryable=False)
 
+                repair = conn.execute(
+                    "SELECT seq, details_json FROM journal_events WHERE feature_id = ? "
+                    "AND event_type = 'REPAIR_RECORDED' AND source_head_sha = ? "
+                    "AND contract_hash = ? ORDER BY seq DESC LIMIT 1",
+                    (feature_id, head_sha, f_row["contract_sha256"]),
+                ).fetchone()
+                repair_details = json.loads(repair["details_json"]) if repair else {}
+                defect = conn.execute(
+                    "SELECT details_json FROM journal_events WHERE feature_id = ? "
+                    "AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' AND source_head_sha = ? "
+                    "AND contract_hash = ? AND seq < ? ORDER BY seq DESC LIMIT 1",
+                    (feature_id, repair_details.get("old_head_sha"), f_row["contract_sha256"],
+                     repair["seq"] if repair else 0),
+                ).fetchone()
+                recorded = json.loads(defect["details_json"]).get("reviewer") if defect else None
+                if not isinstance(recorded, str) or recorded.strip().lower() != reviewer.strip().lower():
+                    raise ControllerError(
+                        "original_reviewer_mismatch", "$.reviewer", "reviewer recorded for repaired defects",
+                        reviewer, category="SECURITY_INCIDENT", retryable=False,
+                    )
+
                 new_rev = int(f_row["revision"]) + 1
                 if passed:
                     new_f_state = "QA_APPROVED"

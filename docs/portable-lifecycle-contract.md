@@ -120,9 +120,9 @@ run. No automatic reset of review history or inferred successful cleanup.
   atomic exact-head and intended-base precondition. Do not use these paths as
   proof of release authority until the evidence and concurrency gaps are closed.
 - The current repair path moves milestone verification head fields to the new
-  head without independently rerunning their evidence, and targeted verification
-  compares caller-supplied reviewer names rather than authenticating the original
-  reviewer. The state checks above do not close either gap.
+  head without independently rerunning their evidence. Targeted verification
+  checks the reviewer against the recorded defect receipt, but does not
+  authenticate that identity. The state checks above do not close either gap.
 - `verify_landing` reads the merged GitHub PR and target branch independently
   of the local worktree, checks commit ancestry and the changed paths' content
   and deletions, and fences the result against a changed controller revision.
