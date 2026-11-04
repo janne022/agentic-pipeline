@@ -172,7 +172,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 
 | ID | Test case | Test reference | Expected result |
 | --- | --- | --- | --- |
-| TC-CTL-01 | Feature creation and transitions are revision-fenced and idempotent across restart | `tests/v2/test_controller.py::test_optimistic_revisions_and_idempotency_payload_binding_across_restart` | Replay causes no second transition or spend. |
+| TC-CTL-01 | Core feature transitions check revisions and payload-bound idempotency across restart | `tests/v2/test_controller.py::test_optimistic_revisions_and_idempotency_payload_binding_across_restart` | Replay causes no second transition or spend; this does not prove all entry points require an expected revision. |
 | TC-CTL-02 | Feature, milestone, QA and CI state machines reject every undeclared transition | `tests/v2/test_controller.py::test_separate_state_machines_and_exhaustive_transition_guards` | Undeclared transition raises; state unchanged. |
 | TC-CTL-03 | Milestone DAG rejects cycles, unknown dependencies and uncovered requirements | `tests/v2/test_controller.py::test_milestone_dag_rejects_cycles_and_unknown_dependencies` | Contract approval fails. |
 | TC-CTL-04 | Lease is exclusive, path-alias aware and contended across processes | `tests/v2/test_controller.py::test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_contention` | Second writer refused; only one canonical lease. |
@@ -181,11 +181,11 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CTL-07 | Durable outbox reconciles after a crash without duplicate handoff | `tests/v2/test_controller.py::test_durable_outbox_crash_reconciliation_and_native_shadow_bridge` | One reconciliation; no duplicate event. |
 | TC-CTL-08 | Pending exact-head CI is a nonconsuming wait | `tests/v2/test_p3_controller.py::test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa` | No review or repair budget spent while pending. |
 | TC-CTL-09 | A substantive defect gets one bounded repair and targeted approval | `tests/v2/test_p3_controller.py::test_substantive_defect_accounting_bounded_repair_and_targeted_approval` | Original reviewer and cited defects retained. |
-| TC-CTL-10 | Duplicate and unauthorized review receipts are rejected | `tests/v2/test_p3_controller.py::test_duplicate_and_unauthorized_review_receipts_rejected` | Self-review and worker review refused. |
+| TC-CTL-10 | Duplicate receipts and matching caller-provided worker/reviewer names are rejected | `tests/v2/test_p3_controller.py::test_duplicate_and_unauthorized_review_receipts_rejected` | Matching names are refused; this does not authenticate the reviewer or session. |
 | TC-CTL-11 | Visual or accessibility refusal blocks merge eligibility | `tests/v2/test_p3_controller.py::test_visual_and_accessibility_rejection_blocks_merge_eligibility` | Behavioral green does not overrule visual refusal. |
 | TC-CTL-12 | A stale reviewed head cannot pass the merge race | `tests/v2/test_p3_controller.py::test_stale_reviewed_head_refuses_merge_race` | Head mismatch blocks. |
 | TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release. |
-| TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing verified only from target content. |
+| TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing requires readback; this does not establish an independently configured target branch. |
 | TC-CTL-15 | Risk routing, provider allowlist, quota and escalation follow the rubric | `tests/v2/test_p4_controller.py` (all cases) | High risk overrides tier; quota yields checkpoint; timing does not escalate. |
 | TC-CTL-16 | Status reports contract, milestones, CI, QA, counters, lease, gaps and next action | `tests/v2/test_p4_controller.py::test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_reqs_next_safe_action_cost` | All named fields present and truthful. |
 | TC-CTL-17 | Native adapter pilot, shadow mode and rehearsed rollback work on a disposable board | `tests/v2/test_p5_native_adapter.py` | Shadow/replay comparison passes; rollback rehearsed. |
@@ -245,7 +245,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CI-05 | Merge reads are live and name blocked outcomes | `tests/test_mergeauth.py`, `tests/test_mergedecide.py` | Unreadable evidence is blocked, not silently skipped. |
 | TC-CI-06 | Five merge conditions require exact-head checks, non-author review, clean snapshot, green ladder and PR sections | `tests/test_mergedecide.py` (all cases) | Any unmet condition names the reason. |
 | TC-CI-07 | Review markers and short SHAs cannot impersonate an exact-head approval | `tests/test_mergedecide.py` exact-head cases | Short or wrong SHA is stale. |
-| TC-CI-08 | Landing verifies content and deletions on the target branch | `tests/test_landing.py` | Mismatch or moving branch refuses. |
+| TC-CI-08 | Landing verifies content and deletions on the requested branch | `tests/test_landing.py` | Mismatch or moving branch refuses; intended target authority is not tested. |
 | TC-CI-09 | Merge execution is idempotent and preserves provenance | `tests/test_mergeexec.py`, `tests/test_mergeprovenance.py`, `tests/test_mergerepo.py` | One merge; provenance recorded. |
 | TC-CI-10 | Merge repair and freshness rules are enforced | `tests/test_merge_repair.py`, `tests/test_merge_freshness.py`, `tests/test_mergerule.py` | Stale or unrepaired candidate refused. |
 
@@ -349,8 +349,8 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | NC-04 | Frontend preview shadows the served route | BDD `A frontend preview does not prove a real served public route` | Served-browser requirement fails. |
 | NC-05 | Tenant B reads or mutates tenant A data | BDD PostgreSQL scenario | Isolation assertion fails. |
 | NC-06 | Mocked DB substitutes for PostgreSQL RLS | BDD `Evidence cannot substitute a weaker testing boundary` | Gate refuses. |
-| NC-07 | Self-review or worker review | `test_p3_controller.py`, OpenCode adapter cases | Receipt refused. |
-| NC-08 | Pending, failed, cancelled or stale-head CI | `test_p3_controller.py`, `test_ci_wait.py`, `test_portable_ci.py` | No QA admission. |
+| NC-07 | Matching caller-provided reviewer/worker names or an OpenCode reviewer receipt | `test_p3_controller.py`, OpenCode adapter cases | Matching names and unsupported adapter receipts are refused; forged distinct names are not authenticated by the controller. |
+| NC-08 | Pending, failed, cancelled or stale-head CI observations | `test_p3_controller.py`, `test_ci_wait.py`, `test_portable_ci.py` | These non-success states do not admit QA. A forged caller-supplied SUCCESS is not covered and can reach controller admission. |
 | NC-09 | Duplicate or replayed event/tick | `test_controller.py`, `test_ci_wait.py` | No duplicate transition or spend. |
 | NC-10 | Stale or competing lease | `test_controller.py` lease cases | Old lease cannot advance work. |
 | NC-11 | Wrong or short SHA cited as reviewed head | `test_mergedecide.py` exact-head cases | Not exact-head evidence. |
@@ -380,12 +380,12 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- |
 | FR-CLI-001 to FR-CLI-012 | TC-CLI-01 to TC-CLI-09 | Implemented and deterministic |
 | FR-EVD-001 to FR-EVD-006 | TC-EVD-01 to TC-EVD-05, TC-GOV-01 to TC-GOV-02 | Implemented and deterministic |
-| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Implemented and deterministic; FR-CTL-011 partial by design |
+| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer and landing target remain partial. |
 | FR-ACC-001 to FR-ACC-012 | TC-ACC-01 to TC-ACC-10 | Implemented; FR-ACC-006 partial approval identity; suite is opt-in |
 | FR-HAR-001 to FR-HAR-014 | TC-HAR-01 to TC-HAR-12 | Implemented for OpenCode `1.18.10`; live lifecycle probe evidence retained outside the repository |
 | FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 (planned) | Proposed; no passing evidence |
 | FR-BRD-001 to FR-BRD-006 | TC-BRD-01 to TC-BRD-06 | Implemented; browser case opt-in |
-| FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Implemented; live provider activation remains opt-in |
+| FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Readback and decision coverage exists; intended landing target and controller authorization remain partial. Live provider activation is opt-in. |
 | FR-GOV-001 to FR-GOV-006 | TC-GOV-01 to TC-GOV-05 | Implemented and deterministic |
 | FR-GEN-001 to FR-GEN-006 | TC-GEN-01 to TC-GEN-06 | Implemented and deterministic |
 | FR-ADV-001 to FR-ADV-005 | TC-ADV-01 to TC-ADV-06 | Implemented; FR-ADV-001 Partial on Windows path normalisation |
@@ -394,7 +394,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | FR-NAT-001 to FR-NAT-009 | TC-NAT-01 to TC-NAT-10 | Implemented pilot; production activation disabled |
 | FR-GRD-001 to FR-GRD-004 | TC-GRD-01 to TC-GRD-06 | Implemented; FR-GRD-002 Partial on Windows drive-letter paths |
 | FR-MNT-001 to FR-MNT-003 | TC-MNT-01 to TC-MNT-03 | Implemented except FR-MNT-001 Partial |
-| NFR-SEC-001 to NFR-SEC-008 | NC-02 to NC-15, NC-22, TC-BRD-02, TC-CI-02, TC-GRD-06 | Implemented except NFR-SEC-006 proposed |
+| NFR-SEC-001 to NFR-SEC-008 | NC-02 to NC-15, NC-22, TC-BRD-02, TC-CI-02, TC-GRD-06 | NFR-SEC-001 and NFR-SEC-002 are partial; NFR-SEC-006 is proposed. |
 | NFR-REL-001 to NFR-REL-005 | NC-09, NC-10, NC-24, TC-CTL-06, TC-CTL-07, TC-NAT-04 | Implemented for controller; harness recovery partial |
 | NFR-AUD-001 to NFR-AUD-004 | TC-CTL-01, TC-CTL-16, TC-CI-09, TC-NAT-09 | Implemented except NFR-AUD-003 proposed |
 | NFR-PORT-001 to NFR-PORT-002 | CI full suite on Linux; targeted Windows suites; TC-ADV-04 | Partial: Linux authoritative; see host-sensitive gaps below |
@@ -411,9 +411,9 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- |
 | INV-001 | Controller transition API; board cannot transition | TC-BRD-03 |
 | INV-002 | Independent executor + evidence binding | NC-02, NC-06 |
-| INV-003 | Admission requires complete milestones, PR and CI | NC-08 |
-| INV-004 | Self/worker review refused | NC-07 |
-| INV-005 | Release/landing re-check head and target | NC-12 |
+| INV-003 | Admission requires complete milestones, PR and authenticated CI | NC-08 covers non-success states; forged SUCCESS remains a gap. |
+| INV-004 | Self/worker review refused | NC-07 covers name matches and adapter refusal; controller identity remains unauthenticated. |
+| INV-005 | Release/landing re-check head and intended target | NC-12 covers missing readback; independently authorized target and authenticated prior evidence remain gaps. |
 | INV-006 | Fenced, expiring lease | NC-10 |
 | INV-007 | Payload-bound idempotency | NC-09 |
 | INV-008 | Frozen hashes + protected-test gate | NC-01, NC-02 |
@@ -479,8 +479,10 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 
 | Gap | Effect | Handling |
 | --- | --- | --- |
-| Authenticated reviewer/spec-verifier provenance | Reviewer receipts are refused; independent review cannot be machine-proven through the current local harness roles | Keep the refusal; do not claim authenticated review. Tracked by #148 and related work. |
+| Authenticated reviewer/spec-verifier provenance | OpenCode reviewer receipts are refused, but controller review entry points accept caller-supplied names; independent review cannot be machine-proven | Keep the adapter refusal and do not treat controller names as authenticated review. Tracked by #148 and related work. |
 | Authenticated exact-head CI in the candidate controller | Final-QA admission can still accept a caller-supplied CI state | Marked Partial in the SRS (FR-CTL-011, INV-003); tracked by #132. |
+| Landing target authority | Readback verifies the caller-selected branch against the merged PR, but the controller does not bind it to an independently configured intended target | Marked Partial in the SRS (FR-CTL-016, FR-CI-008, INV-005); do not treat it as release authority. |
+| Revision and targeted reviewer enforcement | Some transitions accept no expected revision; targeted verification compares caller-supplied reviewer names | Marked Partial in the SRS (FR-CTL-002, FR-CTL-013); do not infer concurrency or reviewer identity guarantees from the narrower tests. |
 | Rebaseline approval identity | Approval is a caller-supplied string | Marked Partial (FR-ACC-006); independent approval is proposed. |
 | Semantic test/security weakening | Hash freeze catches edits, not equivalent-but-weaker assertions | Marked Partial (INV-008); tracked by #149. |
 | Stage/role model routing | Only milestone-risk routing exists | Marked Partial (FR-PLAN-003); tracked by #145. |

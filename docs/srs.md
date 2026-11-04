@@ -95,7 +95,7 @@ A requirement whose evidence cannot be read is a hold, never a pass.
 
 - Agent text, process exit codes and successful tool calls are claims, not proof.
 - A role configuration is tool exposure, not authentication or an OS sandbox.
-- A reviewer or specification verifier must be a distinct owner bound to a controller assignment and native session; where that cannot be established, the workflow is refused.
+- A reviewer or specification verifier must be a distinct owner bound to a controller assignment and native session. The OpenCode adapter refuses reviewer receipts when it cannot establish provenance; the controller's review entry points still accept caller-supplied identities and are not an authenticated boundary.
 - CI evidence must come from a read-only provider read bound to the exact repository, PR, head and base. A caller-supplied `SUCCESS` is not evidence.
 - The local board is a loopback-only editing surface over controller state; it is not a lifecycle authority.
 
@@ -152,8 +152,8 @@ Every user-visible capability in this repository is listed here so that no featu
 | Graph projections | `hpipe graph view` | Implemented | FR-INT-001 |
 | Scope-aware rename | `hpipe refactor rename` | Implemented | FR-INT-002 |
 | Read-only MCP tools | `hpipe-mcp` | Implemented | FR-INT-003 |
-| Durable feature/milestone controller | `hpipe controller` | Implemented | FR-CTL-001 to FR-CTL-020 |
-| QA, CI, release and landing governance | `hpipe controller` | Implemented; admission Partial | FR-CTL-010 to FR-CTL-016 |
+| Durable feature/milestone controller | `hpipe controller` | Partial: several authority and revision guarantees remain open | FR-CTL-001 to FR-CTL-020 |
+| QA, CI, release and landing governance | `hpipe controller` | Partial: admission, review identity and landing target lack independent authority | FR-CTL-010 to FR-CTL-016 |
 | Risk routing, quotas and telemetry | `hpipe controller` | Implemented | FR-CTL-017 to FR-CTL-019 |
 | Acceptance contracts and executor | `hpipe controller verify-milestone` | Implemented | FR-ACC-001 to FR-ACC-010 |
 | Cucumber/Playwright/PostgreSQL acceptance suite | `pnpm acceptance` | Implemented | FR-ACC-011, FR-ACC-012 |
@@ -166,7 +166,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | Local board | `hpipe board` | Implemented | FR-BRD-001 to FR-BRD-006 |
 | Exact-head CI verdict and wait | `hpipe ci-verdict`, `hpipe ci-wait` | Implemented | FR-CI-001 to FR-CI-005 |
 | Merge decision and execution | `hpipe merge-decision`, `hpipe merge-exec` | Implemented | FR-CI-006, FR-CI-007 |
-| Landing verification | `hpipe controller verify-landing` | Implemented | FR-CI-008 |
+| Landing verification | `hpipe controller verify-landing` | Partial: target is caller-selected | FR-CI-008 |
 | Pipeline guard plugin | Hermes plugin hooks | Partial: Windows drive-letter escape | FR-GRD-001 to FR-GRD-004 |
 | Process and testing skills | `skills/` | Implemented | FR-SKL-001 to FR-SKL-004 |
 | Skill profile sync and drift detection | `scripts/sync-skills.sh` | Partial: POSIX shell | FR-SKL-003 |
@@ -213,7 +213,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | ID | Requirement | Status |
 | --- | --- | --- |
 | FR-CTL-001 | The controller MUST persist feature, milestone, lease, evidence, event, wait and telemetry state in SQLite. | Implemented |
-| FR-CTL-002 | Feature creation and every transition MUST use optimistic revisions and payload-bound idempotency keys. | Implemented |
+| FR-CTL-002 | Feature creation and every transition MUST use optimistic revisions and payload-bound idempotency keys. | Partial: several review, CI, release and landing entry points allow the caller to omit the expected revision. |
 | FR-CTL-003 | Contract approval MUST validate requirement coverage, case assignment and an acyclic milestone DAG. | Implemented |
 | FR-CTL-004 | Feature, milestone, QA and CI states MUST be separate machines with exhaustive transition guards. | Implemented |
 | FR-CTL-005 | A canonical worktree MUST require an exclusive, fenced, expiring lease; path aliases and concurrent processes MUST contend on the same lease. | Implemented |
@@ -223,11 +223,11 @@ Every user-visible capability in this repository is listed here so that no featu
 | FR-CTL-009 | Interrupted-worker recovery MUST preserve committed and dirty work, review history and spent budgets, and clean only owned resources. | Implemented |
 | FR-CTL-010 | CI notifications MUST be nonconsuming; pending, failed, cancelled and stale-head results MUST NOT admit QA. | Implemented |
 | FR-CTL-011 | Final-QA admission MUST require complete milestones, a PR identity, exact-head CI and valid artifacts. | Partial: admission still accepts a caller-supplied CI state; trusted wiring is tracked by issue #132. |
-| FR-CTL-012 | Review recording MUST reject self-review and worker review and MUST enforce a bounded substantive review budget. | Implemented |
-| FR-CTL-013 | Repair and targeted verification MUST preserve the original reviewer and cited defects. | Implemented |
+| FR-CTL-012 | Review recording MUST reject self-review and worker review and MUST enforce a bounded substantive review budget. | Partial: name comparisons and budget accounting exist, but reviewer and author identities are caller-supplied. |
+| FR-CTL-013 | Repair and targeted verification MUST preserve the original reviewer and cited defects. | Partial: targeted verification compares two caller-supplied reviewer names rather than authenticating the recorded reviewer. |
 | FR-CTL-014 | Release evaluation MUST require matching contract version, head, CI, QA approval and PR snapshot. | Implemented |
 | FR-CTL-015 | Release submission MUST re-evaluate eligibility inside the transaction and MUST remain shadow/disabled by default. | Implemented |
-| FR-CTL-016 | Landing MUST be verified against the target tree; a provider merge acknowledgement alone MUST NOT mark landing verified. | Implemented |
+| FR-CTL-016 | Landing MUST be verified against the intended target tree; a provider merge acknowledgement alone MUST NOT mark landing verified. | Partial: readback checks the caller-selected branch, which is not bound to an independently configured target. |
 | FR-CTL-017 | Routing MUST apply the risk rubric, a locally authorized provider allowlist, quota ceilings and substantive-failure escalation. | Implemented |
 | FR-CTL-018 | Status MUST report state, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action and cost. | Implemented |
 | FR-CTL-019 | Errors MUST carry a category, retryability and a recovery action. | Implemented |
@@ -310,9 +310,9 @@ These requirements are not implemented. They are tracked by issues #145 through 
 | FR-CI-005 | Duplicate or replayed wait ticks MUST produce at most one handoff. | Implemented |
 | FR-CI-006 | Merge evidence reads MUST be live and MUST name blocked outcomes instead of guessing. | Implemented |
 | FR-CI-007 | A merge decision MUST require exact-head required checks, a non-author review naming the head, a clean PR snapshot, a green ladder and the required PR body sections. | Implemented |
-| FR-CI-008 | Landing verification MUST confirm expected content and deletions on the target branch. | Implemented |
+| FR-CI-008 | Landing verification MUST confirm expected content and deletions on the intended target branch. | Partial: readback checks the requested branch, but the controller has no independently configured target. |
 | FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Implemented |
-| FR-CI-010 | No worker or board value may authorize review, merge or release. | Implemented |
+| FR-CI-010 | No worker or board value may authorize review, merge or release. | Partial: controller review and CI inputs are caller-supplied and do not establish independent authority. |
 | FR-CI-011 | Merge execution MUST be idempotent, record provenance, and refuse a verdict whose reviewed head moved. | Implemented |
 | FR-CI-012 | Merge freshness and repair rules MUST refuse a stale or unrepaired candidate. | Implemented |
 
@@ -459,7 +459,7 @@ The primary interface is `hpipe` with `check`, `init`, `ci-template`, `board`, `
 
 | Entity | Key fields | Rule |
 | --- | --- | --- |
-| Feature | feature_id, state, revision, contract version/hash, head, CI/QA state | Revision fencing on every write. |
+| Feature | feature_id, state, revision, contract version/hash, head, CI/QA state | Revision fencing is required on core transitions; some entry points permit an omitted expected revision. |
 | Contract | version, requirements, coverage, milestones, hash | Approved before scheduling. |
 | Requirement | id, description, assurance references | Unique; covered and assigned. |
 | Milestone | id, dependencies, requirements, case IDs, surfaces, risk, architecture | Acyclic; evidence-bound. |
@@ -468,8 +468,8 @@ The primary interface is `hpipe` with `check`, `init`, `ci-template`, `board`, `
 | Evidence | evidence_id, layer, environment, command, cases, exit code, artifacts, hashes | Independent, measured, immutable. |
 | Event | event_id, type, actor, revision, head, contract hash, details | Append-only journal. |
 | Wait | task, PR, reviewer, generation, due time | Duplicate-safe handoff. |
-| Review | reviewer, role, head, verdict, defects | Distinct from author/worker. |
-| Release/landing | head, target, merge result, content/deletion readback | Exact-head and target-verified. |
+| Review | reviewer, role, head, verdict, defects | Caller-provided names are compared; identity is not authenticated. |
+| Release/landing | head, target, merge result, content/deletion readback | Readback checks the requested target; intended target and prior review/CI authority remain unproven. |
 | Telemetry | feature, milestone, tier, model, tokens, dedup key, cost | No fabricated cost. |
 | Graph snapshot | snapshot id, revision, nodes, edges, provenance | Built from committed history; staleness explicit. |
 | Decision record | key, status, scope, evidence | Validated and indexed; citations resolve. |
@@ -484,7 +484,7 @@ Identifiers MUST be stable and MUST NOT be reused after a rename. Evidence MUST 
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| NFR-SEC-001 | The system MUST fail closed when identity, ownership, CI or evidence cannot be read or verified. | Implemented |
+| NFR-SEC-001 | The system MUST fail closed when identity, ownership, CI or evidence cannot be read or verified. | Partial: controller review identities and CI admission remain caller-supplied; adapter reviewer receipts are refused. |
 | NFR-SEC-002 | Agent roles MUST receive the least tool exposure needed for their responsibility. | Partial: OpenCode implementer/reviewer; canonical roles are proposed. |
 | NFR-SEC-003 | Diagnostics and logs MUST NOT expose credentials or session content. | Implemented |
 | NFR-SEC-004 | The board MUST resist DNS rebinding, cross-site writes and oversized bodies. | Implemented |
@@ -524,12 +524,12 @@ Identifiers MUST be stable and MUST NOT be reused after a rename. Evidence MUST 
 | INV-001 | Only the controller records lifecycle transitions; harnesses and boards submit requests. | Implemented |
 | INV-002 | No milestone is verified without independent, measured evidence bound to contract and head. | Implemented |
 | INV-003 | No QA admission without complete milestones, a PR and exact-head CI evidence. | Partial: caller-supplied CI can still reach admission in the candidate controller. |
-| INV-004 | No approval from the author, implementer or same session as the implementer. | Implemented for review identities; spec-verifier is proposed. |
-| INV-005 | No release or landing claim across a mismatched head, contract or target state. | Implemented |
+| INV-004 | No approval from the author, implementer or same session as the implementer. | Partial: caller-provided names are compared, but controller review identity and session are not authenticated. |
+| INV-005 | No release or landing claim across a mismatched head, contract or intended target state. | Partial: landing readback checks a caller-selected target and release relies on recorded CI and review claims. |
 | INV-006 | A stale, expired or superseded lease cannot authorize a transition. | Implemented |
 | INV-007 | Idempotency keys are payload-bound; replayed events cause no additional spend or transition. | Implemented |
 | INV-008 | Protected tests, invariants and security policies cannot be weakened by the implementer. | Partial: hash freeze exists; semantic checks are proposed (#149). |
-| INV-009 | Harness receipts remain untrusted claims until controller validation; unauthenticated provenance is refused. | Implemented |
+| INV-009 | Harness receipts remain untrusted claims until controller validation; unauthenticated provenance is refused. | Partial: the OpenCode adapter refuses reviewer receipts, but controller review entry points accept unauthenticated names. |
 | INV-010 | Prose, exit code alone or tool success alone never constitute evidence. | Implemented |
 | INV-011 | No automatic migration and no live-board mutation. | Implemented |
 | INV-012 | Product requirements and visual direction require explicit human approval before dispatch. | Proposed (#152) |
