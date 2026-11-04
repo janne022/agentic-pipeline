@@ -62,6 +62,25 @@ def test_cross_origin_missing_token_and_rebinding_host_cannot_write(board, tmp_p
     assert controller.list_feature_cards() == []
 
 
+def test_dependency_edit_is_revision_checked_and_visible(board, tmp_path):
+    server, controller = board
+    for name in ('card-a', 'card-b'):
+        body = {'feature_id': name, 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+                'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-' + name}
+        assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    body = {'dependencies': ['card-b'], 'expected_revision': 1, 'idempotency_key': 'set-deps'}
+    assert call(server, 'POST', '/api/cards/card-a/dependencies', body, Origin='http://evil.example',
+                **{'X-Board-Token': server.token, 'Content-Type': 'application/json'})[0] == 403
+    code, result = call(server, 'POST', '/api/cards/card-a/dependencies', body, **headers(server))
+    assert code == 200 and result['feature']['feature_dependencies'] == ['card-b']
+    assert result['feature']['next_safe_action'] == 'WAIT_FOR_DEPENDENCIES'
+    stale = {'dependencies': [], 'expected_revision': 1, 'idempotency_key': 'stale'}
+    assert call(server, 'POST', '/api/cards/card-a/dependencies', stale, **headers(server))[0] == 409
+    code, detail = call(server, 'GET', '/api/cards/card-a')
+    assert code == 200 and detail['feature']['feature_dependencies'] == ['card-b']
+    assert controller.verify_journal_replay('card-a')
+
+
 def test_only_documented_fields_and_actions_are_accepted(board):
     server, _ = board
     assert call(server, 'POST', '/api/review', {}, **headers(server))[0] == 404

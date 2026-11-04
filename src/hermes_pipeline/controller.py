@@ -409,6 +409,13 @@ CREATE TABLE IF NOT EXISTS feature_card_metadata (
     description TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feature_dependencies (
+    feature_id TEXT NOT NULL REFERENCES features(feature_id),
+    depends_on_id TEXT NOT NULL REFERENCES features(feature_id),
+    PRIMARY KEY (feature_id, depends_on_id),
+    CHECK (feature_id != depends_on_id)
+);
+
 CREATE TRIGGER IF NOT EXISTS invalidate_ci_on_identity_change
 AFTER UPDATE OF head_sha, pr_number ON features
 WHEN (OLD.head_sha IS NOT NEW.head_sha OR OLD.pr_number IS NOT NEW.pr_number)
@@ -755,6 +762,16 @@ class Controller:
                 required_action="re-read feature state and retry with current expected_revision",
             )
 
+    def _require_feature_dependencies(self, conn: sqlite3.Connection, feature_id: str) -> None:
+        dependencies = [r[0] for r in conn.execute(
+            "SELECT depends_on_id FROM feature_dependencies WHERE feature_id = ? ORDER BY depends_on_id", (feature_id,)
+        )]
+        if dependencies:
+            raise ControllerError("feature_dependencies_unverified", "$.feature_dependencies",
+                                  "authenticated predecessor completion", dependencies,
+                                  category="ACCEPTANCE_GAP", retryable=False,
+                                  required_action="wait for a trusted predecessor completion boundary")
+
     def _require_verified_dependencies(self, conn: sqlite3.Connection, feature_id: str, milestone: sqlite3.Row) -> None:
         for dep in json.loads(milestone["depends_on_json"]):
             dep_row = conn.execute(
@@ -821,6 +838,9 @@ class Controller:
         card = conn.execute(
             "SELECT title, description FROM feature_card_metadata WHERE feature_id = ?", (feature_id,)
         ).fetchone()
+        feature_dependencies = [r[0] for r in conn.execute(
+            "SELECT depends_on_id FROM feature_dependencies WHERE feature_id = ? ORDER BY depends_on_id", (feature_id,)
+        )]
         m_rows = conn.execute(
             "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
             (feature_id,),
@@ -901,6 +921,9 @@ class Controller:
         else:
             next_action = "CHECK_DECISION"
 
+        if feature_dependencies:
+            next_action = "WAIT_FOR_DEPENDENCIES"
+
         t_rows = conn.execute(
             "SELECT cost FROM telemetry_events WHERE feature_id = ?",
             (feature_id,),
@@ -912,6 +935,7 @@ class Controller:
 
         return {
             "feature_id": row["feature_id"],
+            "feature_dependencies": feature_dependencies,
             "card": dict(card) if card else {"title": feature_id, "description": ""},
             "repository": row["repository"],
             "worktree_path": row["worktree_path"],
@@ -1017,6 +1041,66 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def set_feature_dependencies(self, feature_id: str, *, dependencies: list[str],
+                                 expected_revision: int, idempotency_key: str) -> dict[str, Any]:
+        """Set acyclic predecessors before work starts; completion trust is not yet available."""
+        if (not isinstance(dependencies, list) or any(not isinstance(x, str) or not re.fullmatch(ID, x) for x in dependencies)
+                or len(set(dependencies)) != len(dependencies)):
+            raise ControllerError("invalid_feature_dependencies", "$.dependencies", "unique feature IDs", dependencies)
+        wanted = sorted(dependencies)
+        payload = {"op": "set_feature_dependencies", "feature_id": feature_id, "dependencies": wanted}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._require_feature_row(conn, feature_id)
+                cached = self._check_idempotency(conn, idempotency_key, payload)
+                if cached is not None:
+                    if row["revision"] != cached.get("revision"):
+                        raise ControllerError("stale_dependency_receipt", "$.idempotency_key", "current dependency receipt",
+                                              idempotency_key, category="ACCEPTANCE_GAP", retryable=False)
+                    conn.execute("COMMIT")
+                    return cached
+                self._require_revision(row, expected_revision)
+                if row["feature_state"] not in {"DRAFT", "READY"} or row["worker_attempts"] != 0:
+                    raise ControllerError("dependency_edit_not_allowed", "$.feature_state", "feature before first worker",
+                                          row["feature_state"], category="ACCEPTANCE_GAP", retryable=False)
+                for dep in wanted:
+                    self._require_feature_row(conn, dep)
+                adjacency: dict[str, set[str]] = {}
+                for edge in conn.execute("SELECT feature_id, depends_on_id FROM feature_dependencies"):
+                    if edge["feature_id"] != feature_id:
+                        adjacency.setdefault(edge["feature_id"], set()).add(edge["depends_on_id"])
+                adjacency[feature_id] = set(wanted)
+                pending = list(wanted)
+                visited: set[str] = set()
+                while pending:
+                    candidate = pending.pop()
+                    if candidate == feature_id:
+                        raise ControllerError("feature_dependency_cycle", "$.dependencies", "acyclic dependencies",
+                                              wanted, category="ACCEPTANCE_GAP", retryable=False)
+                    if candidate not in visited:
+                        visited.add(candidate)
+                        pending.extend(adjacency.get(candidate, ()))
+                conn.execute("DELETE FROM feature_dependencies WHERE feature_id = ?", (feature_id,))
+                conn.executemany("INSERT INTO feature_dependencies (feature_id, depends_on_id) VALUES (?, ?)",
+                                 [(feature_id, dep) for dep in wanted])
+                revision = int(row["revision"]) + 1
+                conn.execute("UPDATE features SET revision = ?, updated_at = ? WHERE feature_id = ?",
+                             (revision, _now_iso(), feature_id))
+                state = self._serialize_feature(conn, feature_id)
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None, event_type="FEATURE_DEPENDENCIES_UPDATED",
+                    actor_role="controller", run_id=None, lease_id=None, expected_revision=row["revision"],
+                    new_revision=revision, source_head_sha=row["head_sha"], contract_hash=row["contract_sha256"],
+                    evidence_ids=[], idempotency_key=idempotency_key, payload_for_idempotency=payload,
+                    details={"dependencies": wanted}, result_snapshot=state,
+                )
+                conn.execute("COMMIT")
+                return state
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
     def list_events(self, feature_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -1063,7 +1147,10 @@ class Controller:
                     return False
             card_events = [ev for ev in events if ev["event_type"] == "FEATURE_CARD_UPDATED"]
             expected_card = json.loads(card_events[-1]["details_json"]) if card_events else {"title": feature_id, "description": ""}
-            return events[-1]["new_revision"] == state["revision"] and state["card"] == expected_card
+            dep_events = [ev for ev in events if ev["event_type"] == "FEATURE_DEPENDENCIES_UPDATED"]
+            expected_deps = json.loads(dep_events[-1]["details_json"])["dependencies"] if dep_events else []
+            return (events[-1]["new_revision"] == state["revision"] and state["card"] == expected_card
+                    and state["feature_dependencies"] == expected_deps)
 
     def create_feature(
         self,
@@ -1273,6 +1360,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._require_feature_dependencies(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     row = self._require_feature_row(conn, feature_id)
@@ -1405,6 +1493,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._require_feature_dependencies(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     lease_id = (cached.get("lease") or {}).get("lease_id")
@@ -2076,6 +2165,7 @@ class Controller:
             "artifacts": artifacts,
         }
         with self._connect() as conn:
+            self._require_feature_dependencies(conn, feature_id)
             cached = self._check_idempotency(conn, idempotency_key, idem_payload)
             if cached is not None:
                 current = self._require_feature_row(conn, feature_id)
@@ -2431,6 +2521,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
@@ -2611,6 +2702,8 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if ci_state == "SUCCESS":
+                    self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
                 if head_sha != f_row["head_sha"]:
                     raise ControllerError(
@@ -2759,6 +2852,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
@@ -2927,6 +3021,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
@@ -3062,6 +3157,7 @@ class Controller:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
@@ -3196,6 +3292,8 @@ class Controller:
         f_row = self._require_feature_row(conn, feature_id)
 
         reasons: list[str] = []
+        if conn.execute("SELECT 1 FROM feature_dependencies WHERE feature_id = ? LIMIT 1", (feature_id,)).fetchone():
+            reasons.append("FEATURE_DEPENDENCIES_UNVERIFIED")
         if f_row["head_sha"] != expected_head_sha:
             reasons.append("STALE_HEAD_EVIDENCE")
         if f_row["ci_state"] != "SUCCESS":
