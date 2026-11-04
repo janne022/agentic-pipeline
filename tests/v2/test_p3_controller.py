@@ -713,19 +713,37 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         approver="planner",
         idempotency_key="app-contract",
     )
+    # A claimed milestone head without a matching evidence record cannot release.
     with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?",
+                     (head_sha, "feat-landing"))
         conn.execute(
-            "UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?",
-            (head_sha, "feat-landing"),
-        )
-        conn.execute(
-            "UPDATE features SET pr_number = 40 WHERE feature_id = ?",
+            "UPDATE features SET pr_number = 40, ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
             ("feat-landing",),
         )
+
+    unverified = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
+    assert not unverified["eligible"]
+    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in unverified["reasons"]
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ?", ("feat-landing",))
+    ctrl.run_independent_milestone_verification(
+        "feat-landing", "M1", command_argv=[sys.executable, "-c", "pass"],
+        case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+        expected_revision=ctrl.get_feature("feat-landing")["revision"], idempotency_key="verify-landing-m1")
+    with ctrl._connect() as conn:
         conn.execute(
             "UPDATE features SET ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
             ("feat-landing",),
         )
+    assert ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)["eligible"]
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ?", ("feat-landing",))
+    invalidated = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
+    assert not invalidated["eligible"]
+    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in invalidated["reasons"]
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE evidence_records SET valid = 1 WHERE feature_id = ?", ("feat-landing",))
 
     with pytest.raises(ControllerError) as early:
         ctrl.verify_landing("feat-landing", landing_sha="f" * 40, idempotency_key="too-early")

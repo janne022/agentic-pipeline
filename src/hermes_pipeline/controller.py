@@ -667,6 +667,23 @@ def _require_current_review_receipt(feature: sqlite3.Row, cached: dict[str, Any]
                               category="ACCEPTANCE_GAP", retryable=False)
 
 
+def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, head_sha: str) -> bool:
+    rows = conn.execute(
+        "SELECT m.state, m.verified_head_sha, m.verified_contract_sha256, "
+        "e.head_sha AS evidence_head, e.contract_sha256 AS evidence_contract, e.repository, "
+        "e.valid, e.dirty, e.exit_code FROM milestones m LEFT JOIN evidence_records e "
+        "ON e.evidence_id = m.verified_evidence_id AND e.feature_id = m.feature_id "
+        "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ?", (feature["feature_id"],),
+    ).fetchall()
+    return bool(rows) and all(
+        m["state"] == "VERIFIED" and m["verified_head_sha"] == head_sha
+        and m["verified_contract_sha256"] == feature["contract_sha256"]
+        and m["evidence_head"] == head_sha and m["evidence_contract"] == feature["contract_sha256"]
+        and m["repository"] == feature["repository"] and m["valid"] == 1
+        and m["dirty"] == 0 and m["exit_code"] == 0 for m in rows
+    )
+
+
 class _ClosingConnection(sqlite3.Connection):
     """Close after the transaction context commits or rolls back."""
 
@@ -3028,19 +3045,7 @@ class Controller:
                     raise ControllerError("review_not_eligible", "$.qa_state", "targeted review after repair", f_row["qa_state"],
                                           category="ACCEPTANCE_GAP", retryable=False)
 
-                milestones = conn.execute(
-                    "SELECT m.state, m.verified_head_sha, m.verified_contract_sha256, "
-                    "e.head_sha AS evidence_head, e.contract_sha256 AS evidence_contract, e.valid "
-                    "FROM milestones m LEFT JOIN evidence_records e ON e.evidence_id = m.verified_evidence_id "
-                    "AND e.feature_id = m.feature_id AND e.milestone_id = m.milestone_id WHERE m.feature_id = ?",
-                    (feature_id,),
-                ).fetchall()
-                if not milestones or any(
-                    m["state"] != "VERIFIED" or m["verified_head_sha"] != head_sha
-                    or m["verified_contract_sha256"] != f_row["contract_sha256"]
-                    or m["evidence_head"] != head_sha or m["evidence_contract"] != f_row["contract_sha256"]
-                    or m["valid"] != 1 for m in milestones
-                ):
+                if not _milestone_evidence_current(conn, f_row, head_sha):
                     raise ControllerError("repair_evidence_not_current", "$.milestones", "verified evidence on repaired head",
                                           None, category="ACCEPTANCE_GAP", retryable=True)
 
@@ -3143,10 +3148,6 @@ class Controller:
         pr_snapshot: dict[str, Any] | None, shadow_mode: bool,
     ) -> dict[str, Any]:
         f_row = self._require_feature_row(conn, feature_id)
-        m_rows = conn.execute(
-            "SELECT * FROM milestones WHERE feature_id = ?",
-            (feature_id,),
-        ).fetchall()
 
         reasons: list[str] = []
         if f_row["head_sha"] != expected_head_sha:
@@ -3155,7 +3156,7 @@ class Controller:
             reasons.append("CI_NOT_SUCCESS")
         if f_row["qa_state"] != "APPROVED":
             reasons.append("QA_NOT_APPROVED")
-        if any(r["state"] != "VERIFIED" or r["verified_head_sha"] != expected_head_sha for r in m_rows):
+        if not _milestone_evidence_current(conn, f_row, expected_head_sha):
             reasons.append("MILESTONES_NOT_VERIFIED_ON_HEAD")  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
 
         if pr_snapshot is not None:
