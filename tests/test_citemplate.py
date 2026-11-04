@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+from pathlib import Path
 
 import yaml
 import pytest
@@ -34,6 +35,12 @@ def manifest_with_all_gates(tmp_path):
 
 
 class TestCITemplate:
+    def test_checked_in_workflow_rechecks_edited_pull_requests(self):
+        workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pipeline.yml"
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        triggers = workflow.get("on") or workflow.get(True)
+        assert "edited" in triggers["pull_request"]["types"]
+
     def test_job_names_exactly_canonical_list(self, tmp_path):
         m = manifest_with_all_gates(tmp_path)
         wf = yaml.safe_load(generate_workflow(m))
@@ -51,6 +58,7 @@ class TestCITemplate:
         # triggers parsed under on: (yaml 1.1 key mangling guard)
         trig = wf.get("on") or wf.get(True) or {}
         assert set(trig) == {"pull_request", "push"}
+        assert set(trig["pull_request"]["types"]) == {"opened", "synchronize", "reopened", "edited"}
         push = trig.get("push") or {}
         assert "branches" in push
 
