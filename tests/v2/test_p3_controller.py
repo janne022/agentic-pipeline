@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -311,6 +312,8 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     assert f_after_repair["head_sha"] == head_sha2
     assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
     assert f_after_repair["ci_state"] == "STALE"
+    assert f_after_repair["milestones"]["M1"]["state"] == "QUEUED"
+    assert f_after_repair["milestones"]["M1"]["verified_head_sha"] is None
 
     # A repaired head needs its own CI result before targeted review.
     with pytest.raises(ControllerError) as pending_review:
@@ -319,9 +322,45 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
             original_reviewer="qa-judge", passed=True, idempotency_key="targeted-before-ci")
     assert pending_review.value.code == "review_ci_not_ready"
     ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
+                                 ci_state="SUCCESS", idempotency_key="ci-before-reverification")
+    with pytest.raises(ControllerError) as unverified:
+        ctrl.record_targeted_verification(
+            "feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
+            original_reviewer="qa-judge", passed=True, idempotency_key="targeted-before-reverification")
+    assert unverified.value.code == "review_not_eligible"
+    with pytest.raises(ControllerError) as mutated:
+        ctrl.run_independent_milestone_verification(
+            "feat-defect-repair", "M1", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('app.txt').write_text('changed')"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
+            expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="mutating-verifier")
+    assert mutated.value.code == "verification_source_changed"
+    subprocess.run(["git", "restore", "app.txt"], cwd=repo_dir, check=True)
+    ctrl.run_independent_milestone_verification(
+        "feat-defect-repair", "M1", command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+        artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
+        expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="verify-repaired-m1")
+    ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
                                  ci_state="SUCCESS", idempotency_key="ci-success-repair")
     f_after_repair = ctrl.get_feature("feat-defect-repair")
     assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
+
+    # A forged milestone head cannot make old evidence valid for the repaired commit.
+    with ctrl._connect() as conn:
+        current_evidence = conn.execute("SELECT verified_evidence_id FROM milestones WHERE feature_id = ? AND milestone_id = 'M1'",
+                                        ("feat-defect-repair",)).fetchone()[0]
+        old_evidence = conn.execute("SELECT evidence_id FROM evidence_records WHERE feature_id = ? AND head_sha = ?",
+                                    ("feat-defect-repair", head_sha1)).fetchone()[0]
+        conn.execute("UPDATE milestones SET verified_evidence_id = ? WHERE feature_id = ? AND milestone_id = 'M1'",
+                     (old_evidence, "feat-defect-repair"))
+    with pytest.raises(ControllerError) as stale_evidence:
+        ctrl.record_targeted_verification("feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
+                                          original_reviewer="qa-judge", passed=True, idempotency_key="old-evidence")
+    assert stale_evidence.value.code == "repair_evidence_not_current"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET verified_evidence_id = ? WHERE feature_id = ? AND milestone_id = 'M1'",
+                     (current_evidence, "feat-defect-repair"))
 
     # Supplying the same fabricated name twice must not replace the recorded reviewer.
     with pytest.raises(ControllerError) as forged:
@@ -362,6 +401,16 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     events = [e["event_type"] for e in ctrl.list_events("feat-defect-repair")]
     assert "SUBSTANTIVE_DEFECT_RECORDED" in events  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     assert "TARGETED_VERIFICATION_RECORDED" in events  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    replay = dict(head_sha=head_sha2, reviewer="qa-judge", original_reviewer="qa-judge", passed=True,
+                  idempotency_key="targeted-ver-1")
+    assert ctrl.record_targeted_verification("feat-defect-repair", **replay) == tar_res
+    ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2, ci_state="FAILED",
+                                 idempotency_key="ci-regression-after-review")
+    before_replay = ctrl.get_feature("feat-defect-repair")
+    with pytest.raises(ControllerError) as stale:
+        ctrl.record_targeted_verification("feat-defect-repair", **replay)
+    assert stale.value.code == "stale_review_receipt"
+    assert ctrl.get_feature("feat-defect-repair") == before_replay
 
 
 def test_review_approval_cannot_spend_substantive_budget_twice(tmp_path: Path):
