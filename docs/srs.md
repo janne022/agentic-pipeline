@@ -154,7 +154,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | Read-only MCP tools | `hpipe-mcp` | Implemented | FR-INT-003 |
 | Durable feature/milestone controller | `hpipe controller` | Partial: several authority and revision guarantees remain open | FR-CTL-001 to FR-CTL-020 |
 | QA, CI, release and landing governance | `hpipe controller` | Partial: admission, review identity and landing target lack independent authority | FR-CTL-010 to FR-CTL-016 |
-| Risk routing, quotas and telemetry | `hpipe controller` | Implemented | FR-CTL-017 to FR-CTL-019 |
+| Risk routing, quotas and telemetry | `hpipe controller` | Partial: routing authorization depends on the caller | FR-CTL-017 to FR-CTL-019 |
 | Acceptance contracts and executor | `hpipe controller verify-milestone` | Implemented | FR-ACC-001 to FR-ACC-010 |
 | Cucumber/Playwright/PostgreSQL acceptance suite | `pnpm acceptance` | Implemented | FR-ACC-011, FR-ACC-012 |
 | Harness version inventory | `hpipe harnesses` | Implemented | FR-HAR-001 |
