@@ -2838,25 +2838,58 @@ class Controller:
             raise ControllerError("invalid_repair_diff", "$.repair_diff", "nonempty string", repair_diff)
         if not isinstance(affected_paths, list) or not affected_paths:
             raise ControllerError("invalid_affected_paths", "$.affected_paths", "nonempty list", affected_paths)
+        if not isinstance(cited_defects, list) or not cited_defects or any(
+            not isinstance(item, str) or not item.strip() for item in cited_defects
+        ):
+            raise ControllerError("invalid_cited_defects", "$.cited_defects", "nonempty list of defect references", cited_defects)
 
         idem_payload = {
             "op": "record_repair",
             "feature_id": feature_id,
             "old_head_sha": old_head_sha,
             "new_head_sha": new_head_sha,
+            "repair_diff": repair_diff,
             "affected_paths": affected_paths,
             "cited_defects": cited_defects,
         }
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                f_row = self._require_feature_row(conn, feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    previous = cached.get("state") or {}
+                    if any(f_row[field] != previous.get(field) for field in
+                           ("head_sha", "pr_number", "contract_sha256", "contract_version", "feature_state", "qa_state", "ci_state")):
+                        raise ControllerError("stale_repair_receipt", "$.idempotency_key", "current repair state",
+                                              idempotency_key, category="ACCEPTANCE_GAP", retryable=False)
                     conn.execute("COMMIT")
                     return cached
-                f_row = self._require_feature_row(conn, feature_id)
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
+
+                if f_row["feature_state"] != "QA_DEFECTS" or f_row["qa_state"] != "DEFECTS_FOUND":
+                    raise ControllerError("repair_not_eligible", "$.qa_state", "recorded substantive defects",
+                                          f_row["qa_state"], category="ACCEPTANCE_GAP", retryable=False)
+                if old_head_sha != f_row["head_sha"] or new_head_sha == old_head_sha:
+                    raise ControllerError("invalid_repair_heads", "$.old_head_sha", "current head and a different new head",
+                                          old_head_sha, category="ACCEPTANCE_GAP", retryable=False)
+                defect_row = conn.execute(
+                    "SELECT details_json FROM journal_events WHERE feature_id = ? AND source_head_sha = ? "
+                    "AND contract_hash = ? AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                    "ORDER BY seq DESC LIMIT 1", (feature_id, old_head_sha, f_row["contract_sha256"]),
+                ).fetchone()
+                defects = json.loads(defect_row["details_json"]).get("defects", []) if defect_row else []
+                references = set()
+                for defect in defects:
+                    if isinstance(defect, str):
+                        references.add(defect.strip())
+                    elif isinstance(defect, dict):
+                        references.update(value.strip() for key in ("defect_id", "description")
+                                          if isinstance((value := defect.get(key)), str) and value.strip())
+                if not set(item.strip() for item in cited_defects).issubset(references):
+                    raise ControllerError("unknown_repair_defect", "$.cited_defects", "recorded defect references",
+                                          cited_defects, category="ACCEPTANCE_GAP", retryable=False)
 
                 if f_row["source_repair_rounds"] > 1:
                     raise ControllerError(

@@ -123,6 +123,10 @@ run. No automatic reset of review history or inferred successful cleanup.
   head without independently rerunning their evidence. Targeted verification
   checks the reviewer against the recorded defect receipt, but does not
   authenticate that identity. The state checks above do not close either gap.
+  Repair admission checks the recorded defect references and current head, but
+  does not independently verify the claimed diff or changed paths. Adding the
+  diff to the idempotency payload makes retries of older repair receipts fail
+  closed with a payload conflict; they need explicit recovery, not silent replay.
 - `verify_landing` reads the merged GitHub PR and target branch independently
   of the local worktree, checks commit ancestry and the changed paths' content
   and deletions, and fences the result against a changed controller revision.
