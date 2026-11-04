@@ -295,7 +295,7 @@ def test_scheduler_does_not_claim_readiness_for_running_or_blocked_work(tmp_path
     assert blocked["state"]["feature_state"] == "ACTIVE"
     with ctrl._connect() as conn:
         conn.execute("UPDATE features SET feature_state = 'QA_DEFECTS' WHERE feature_id = ?", ("feat-schedule",))
-    monkeypatch.setattr(ctrl_mod, "_milestone_evidence_current", lambda *args: True)
+    monkeypatch.setattr(ctrl_mod, "_milestone_evidence_current", lambda *args: True)  # g0:allow:secrets docs/portable-lifecycle-contract.md public helper name
     defects = ctrl.schedule_next_milestone("feat-schedule", expected_revision=blocked["state"]["revision"], idempotency_key="defects")
     assert defects["scheduled_milestone_id"] is None
     assert defects["state"]["feature_state"] == "QA_DEFECTS"
