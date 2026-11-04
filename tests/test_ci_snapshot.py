@@ -23,7 +23,7 @@ def run(monkeypatch, first, second, receipt=None):
         "state": "passed", "head": HEAD, "base": "main", "checks": [], "runs": [], "failed_jobs": [],
     })
     result = ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
-    assert requested == ["repos/acme/project/pulls/7"] * 2
+    assert requested == ["repos/acme/project/pulls/7"] * 2  # g0:allow:secrets #132 synthetic public API path, no credential
     return result
 
 
