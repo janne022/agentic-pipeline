@@ -186,6 +186,13 @@ owner-authorized cutover. The existing planner final approval and GitHub merge
 authority remain in force; a board action or adapter result cannot activate or
 replace them.
 
+For a read-only troubleshooting observation, run
+`python -m hermes_pipeline.ci_snapshot --repo OWNER/REPO --pr NUMBER --expected-head SHA --expected-base BRANCH`.
+The result always identifies itself as non-authoritative and does not change
+pipeline state. It checks PR identity around the CI read, but does not bind an
+immutable required-check policy or authenticate the observer. A passing result
+is not permission to advance review or release.
+
 ## Required conformance evidence
 
 For each claimed harness and version, run both shared deterministic tests and a
