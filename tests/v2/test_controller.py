@@ -266,6 +266,41 @@ def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp
     assert ctrl2.verify_journal_replay("feat-idem") is True
 
 
+def test_scheduler_does_not_claim_readiness_for_running_or_blocked_work(tmp_path, monkeypatch):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("feat-schedule", repository=TEST_REPO, worktree_path=str(repo),
+                                branch="main", base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("feat-schedule", contract=_sample_contract(), approver="planner",
+                                  expected_revision=state["revision"], idempotency_key="approve")
+    scheduled = ctrl.schedule_next_milestone("feat-schedule", expected_revision=state["revision"], idempotency_key="schedule")
+    assert scheduled["scheduled_milestone_id"] == "M1"
+    assert ctrl.schedule_next_milestone("feat-schedule", expected_revision=state["revision"], idempotency_key="schedule") == scheduled
+    leased = ctrl.acquire_lease("feat-schedule", "M1", worker_id="worker", run_id="run",
+                                expected_revision=scheduled["state"]["revision"], idempotency_key="lease")
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.schedule_next_milestone("feat-schedule", expected_revision=state["revision"], idempotency_key="schedule")
+    assert stale.value.code == "stale_schedule_receipt"
+    waiting = ctrl.schedule_next_milestone("feat-schedule", expected_revision=leased["state"]["revision"], idempotency_key="running")
+    assert waiting["scheduled_milestone_id"] is None
+    assert waiting["state"]["feature_state"] == "ACTIVE"
+    # Simulate a corrupt or incompatible stored dependency; a missing target must not be silently ignored.
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED', active_lease_id = NULL WHERE feature_id = ? AND milestone_id = 'M1'", ("feat-schedule",))
+        conn.execute("UPDATE milestones SET depends_on_json = ? WHERE feature_id = ? AND milestone_id = 'M2'", ('["missing"]', "feat-schedule"))
+    blocked = ctrl.schedule_next_milestone("feat-schedule", expected_revision=waiting["state"]["revision"], idempotency_key="blocked")
+    assert blocked["scheduled_milestone_id"] is None
+    assert blocked["state"]["feature_state"] == "ACTIVE"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_DEFECTS' WHERE feature_id = ?", ("feat-schedule",))
+    monkeypatch.setattr(ctrl_mod, "_milestone_evidence_current", lambda *args: True)
+    defects = ctrl.schedule_next_milestone("feat-schedule", expected_revision=blocked["state"]["revision"], idempotency_key="defects")
+    assert defects["scheduled_milestone_id"] is None
+    assert defects["state"]["feature_state"] == "QA_DEFECTS"
+
+
 def test_lease_receipt_replay_requires_current_active_lease(tmp_path, monkeypatch):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"

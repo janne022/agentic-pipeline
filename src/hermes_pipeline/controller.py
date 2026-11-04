@@ -1249,7 +1249,7 @@ class Controller:
         for r in rows:
             if r["state"] in {"QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE"}:
                 deps = json.loads(r["depends_on_json"])
-                if all(by_id[d]["state"] == "VERIFIED" for d in deps if d in by_id):
+                if all(d in by_id and by_id[d]["state"] == "VERIFIED" for d in deps):
                     return r["milestone_id"]
         return None
 
@@ -1266,6 +1266,10 @@ class Controller:
             try:
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    row = self._require_feature_row(conn, feature_id)
+                    if row["revision"] != (cached.get("state") or {}).get("revision"):
+                        raise ControllerError("stale_schedule_receipt", "$.idempotency_key", "current schedule receipt",
+                                              idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
                     conn.execute("COMMIT")
                     return cached
                 row = self._require_feature_row(conn, feature_id)
@@ -1279,7 +1283,14 @@ class Controller:
                     )
                 next_mid = self._earliest_ready_milestone(conn, feature_id)
                 new_rev = int(row["revision"]) + 1
-                new_f_state = "ACTIVE" if next_mid is not None else "INTEGRATION_READY"
+                if next_mid is not None:
+                    new_f_state = "ACTIVE"
+                elif row["feature_state"] != "QA_DEFECTS" and _milestone_evidence_current(conn, row, row["head_sha"]):
+                    new_f_state = "INTEGRATION_READY"
+                else:
+                    # No available work can mean an active lease or blocked
+                    # dependency; it does not establish integration readiness.
+                    new_f_state = row["feature_state"]
                 conn.execute(
                     "UPDATE features SET feature_state = ?, revision = ?, updated_at = ? WHERE feature_id = ?",
                     (new_f_state, new_rev, _now_iso(), feature_id),
