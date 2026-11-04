@@ -27,6 +27,7 @@ not fabricate the doc-edge vocabulary to fill a gap.
 from __future__ import annotations
 
 import ast
+import heapq
 
 from dataclasses import dataclass
 import json
@@ -1529,7 +1530,6 @@ def _contracts(
     imported = frozenset(
         {edge["dst"] for edge in edges if edge["type"] == "DEPENDS_ON"} | bound
     )
-    evidence = _source_evidence(repo, nodes)
     # A framework interface invokes its hooks on the object, so the graph sees
     # no caller. That set is about inheritance, not about consumer evidence, so
     # it is computed once and passed to the classifier rather than folded into
@@ -1546,6 +1546,10 @@ def _contracts(
         if node.get("type") in {"function", "method"}
     )
     evidence_paths = sorted(evidence)
+    reference_paths: dict[str, list[str]] = {}
+    for path in evidence_paths:
+        for name in {symbol for symbol, _ in evidence[path].references}:
+            reference_paths.setdefault(name, []).append(path)
     for row in rows:
         row["classification"] = _classify(
             row, imported, interface_members, fixtures
@@ -1559,6 +1563,7 @@ def _contracts(
         kind = _apply_source_evidence(
             row, evidence, by_id, file_owner, repo, fixtures,
             classes=classes, functions=functions, evidence_paths=evidence_paths,
+            reference_paths=reference_paths,
         )
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
@@ -1872,15 +1877,25 @@ def _call_shadowed_names(
             Bindings().scope(tree, "module")
         except RecursionError:
             continue
-        for site in sites:
+        # Walk call lines in order while keeping the deepest containing scope
+        # at the top. Scanning every scope for every call grows quadratically in
+        # large files; scope indices follow AST preorder, so the largest active
+        # index is exactly the last containing scope used by the original scan.
+        definitions = {s["node"].lineno for s in scopes if s["kind"] != "module"}
+        starts = sorted((s["node"].lineno + 1, i) for i, s in enumerate(scopes)
+                        if s["kind"] != "module")
+        active: list[int] = []
+        next_start = 0
+        for site in sorted(sites, key=lambda item: item[1]):
             line = site[1]
-            if line in ambiguous or any(s["kind"] != "module" and s["node"].lineno == line for s in scopes):
+            while next_start < len(starts) and starts[next_start][0] <= line:
+                heapq.heappush(active, -starts[next_start][1])
+                next_start += 1
+            while active and scopes[-active[0]]["node"].end_lineno < line:
+                heapq.heappop(active)
+            if line in ambiguous or line in definitions:
                 continue
-            containing = [i for i, s in enumerate(scopes) if s["kind"] == "module"
-                          or s["node"].lineno < line <= s["node"].end_lineno]
-            if not containing:
-                continue
-            current = containing[-1]
+            current = -active[0] if active else 0
             chain = []
             while current >= 0:
                 scope = scopes[current]
@@ -2433,6 +2448,7 @@ def _apply_source_evidence(
     classes: frozenset[str],
     functions: frozenset[str],
     evidence_paths: list[str],
+    reference_paths: dict[str, list[str]] | None = None,
 ) -> str | None:
     """Record consumer evidence the CALLS edges cannot express, and name it.
 
@@ -2540,7 +2556,7 @@ def _apply_source_evidence(
     owner_span = _owner_span(defining, own, by_id)
     used_in = [
         path
-        for path in evidence_paths
+        for path in (reference_paths.get(name, []) if reference_paths is not None else evidence_paths)
         if _reference_reaches(
             evidence[path].references, path, name, own, module, owner_span
         )
