@@ -1,12 +1,17 @@
 """Read-only GitHub PR and CI snapshot diagnostic, never release authority.
 
 An observation can become stale immediately, and its caller and CI reader are
-not authenticated by this module. Do not use it to advance pipeline state.
+not authenticated by this module. CI policy can change during observation and
+is not bound to one evaluated snapshot. Do not use it to advance pipeline state.
+Run with ``python -m hermes_pipeline.ci_snapshot --help``.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import argparse
+import json
 import re
+import sys
 
 from . import ci_verdict, mergeauth
 from .mergeauth import SourceError
@@ -78,8 +83,35 @@ def diagnose(repo: str, number: int, *, expected_head: str, expected_base: str) 
     after = _snapshot(repo, number, expected_head, expected_base)
     if before != after:
         raise SourceError("PR snapshot changed during CI observation")
-    if (not isinstance(result, dict) or result.get("head") != before.head_sha
-            or result.get("base") != before.base_ref
-            or result.get("state") not in {"passed", "failed", "pending", "auth_error", "transient_error"}):
+    if not isinstance(result, dict) or result.get("state") not in {"passed", "failed", "pending", "auth_error", "transient_error"}:
+        raise SourceError("CI observation does not match PR snapshot")
+    head, base, state = result.get("head"), result.get("base"), result["state"]
+    # An early authentication or transient read failure has no PR identity in
+    # the CI receipt. Preserve the diagnostic, but never accept conflicting IDs.
+    if state in {"auth_error", "transient_error"}:
+        matches = head in ("", before.head_sha) and base in ("", before.base_ref)
+    else:
+        matches = head == before.head_sha and base == before.base_ref
+    if not matches:
         raise SourceError("CI observation does not match PR snapshot")
     return {"authoritative": False, "snapshot": asdict(before), "ci": result}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Read-only GitHub PR/CI diagnostic; never authorizes review or merge")
+    parser.add_argument("--repo", required=True, help="GitHub OWNER/REPO")
+    parser.add_argument("--pr", required=True, type=int, help="pull request number")
+    parser.add_argument("--expected-head", required=True, help="full expected PR head SHA")
+    parser.add_argument("--expected-base", required=True, help="expected target branch name")
+    args = parser.parse_args(argv)
+    try:
+        result = diagnose(args.repo, args.pr, expected_head=args.expected_head, expected_base=args.expected_base)
+    except (SourceError, ValueError) as exc:
+        print(json.dumps({"authoritative": False, "error": ci_verdict._safe_error(exc)}, sort_keys=True), file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

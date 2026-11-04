@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from hermes_pipeline import ci_snapshot
@@ -43,6 +45,26 @@ def test_non_success_observations_remain_nonauthoritative(monkeypatch, state):
     assert result["ci"]["state"] == state
 
 
+@pytest.mark.parametrize("state", ["auth_error", "transient_error"])
+def test_early_ci_failure_preserves_diagnostic_without_claiming_authority(monkeypatch, state):
+    result = run(monkeypatch, pull(), pull(), {
+        "state": state, "head": "", "base": "", "diagnostic": "provider unavailable",
+    })
+    assert result["authoritative"] is False
+    assert result["ci"]["state"] == state
+    assert result["ci"]["diagnostic"] == "provider unavailable"
+
+
+def test_real_ci_verdict_early_auth_error_keeps_its_classification(monkeypatch):
+    monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda _: pull())
+    monkeypatch.setattr(ci_snapshot.ci_verdict.mergerepo, "pr_oid", lambda *args: (_ for _ in ()).throw(
+        SourceError("HTTP 403 permission denied")))
+    result = ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
+    assert result["authoritative"] is False
+    assert result["ci"]["state"] == "auth_error"
+    assert result["ci"]["head"] == result["ci"]["base"] == ""
+
+
 @pytest.mark.parametrize("change", [
     lambda p: p.update(state="closed"),
     lambda p: p.update(merged_at="2026-01-01T00:00:00Z"),
@@ -80,6 +102,9 @@ def test_identity_or_base_tip_change_during_ci_is_refused(monkeypatch, change):
     {"state": "passed", "head": HEAD, "base": "other"},
     {"state": "unknown", "head": HEAD, "base": "main"},
     {"state": "passed", "base": "main"},
+    {"state": "auth_error", "head": "c" * 40, "base": ""},
+    {"state": "transient_error", "head": "", "base": "other"},
+    {"state": "pending", "head": "", "base": ""},
 ])
 def test_ci_receipt_must_match_snapshot(monkeypatch, receipt):
     with pytest.raises(SourceError, match="does not match"):
@@ -102,3 +127,25 @@ def test_provider_errors_propagate_and_do_not_produce_green(monkeypatch):
     monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda _: (_ for _ in ()).throw(SourceError("unavailable")))
     with pytest.raises(SourceError, match="unavailable"):
         ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
+
+
+def test_cli_prints_diagnostic_json(monkeypatch, capsys):
+    monkeypatch.setattr(ci_snapshot, "diagnose", lambda repo, number, **kwargs: {
+        "authoritative": False, "ci": {"state": "pending"}, "snapshot": {"number": number},
+    })
+    rc = ci_snapshot.main(["--repo", "acme/project", "--pr", "7", "--expected-head", HEAD, "--expected-base", "main"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "authoritative": False, "ci": {"state": "pending"}, "snapshot": {"number": 7},
+    }
+
+
+def test_cli_reports_provider_error_without_leaking_credentials(monkeypatch, capsys):
+    monkeypatch.setattr(ci_snapshot, "diagnose", lambda *args, **kwargs: (_ for _ in ()).throw(
+        SourceError("HTTP 403 permission denied; token=abc123")))
+    rc = ci_snapshot.main(["--repo", "acme/project", "--pr", "7", "--expected-head", HEAD, "--expected-base", "main"])
+    captured = capsys.readouterr()
+    error = json.loads(captured.err)
+    assert rc == 1 and captured.out == ""
+    assert error["authoritative"] is False
+    assert "abc123" not in error["error"] and "[redacted]" in error["error"]
