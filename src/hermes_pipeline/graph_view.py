@@ -467,7 +467,7 @@ def actionable_unmatched_contracts(
         edges=tuple(raw["edges"]),
     )
     nodes, _alias_map = _enrich_nodes(snapshot)
-    edges = _enrich_edges(snapshot.edges, _alias_map)
+    edges = _enrich_edges(snapshot.edges, _alias_map, preserve_call_sites=True)
     contracts = _contracts(snapshot.repo_path, nodes, edges)
     return [row for row in contracts["rows"] if row["actionable"]]
 
@@ -621,6 +621,7 @@ def _build_projection(
 ) -> dict[str, Any]:
     nodes, alias_map = _enrich_nodes(snapshot)
     edges = _enrich_edges(snapshot.edges, alias_map)
+    contract_edges = _enrich_edges(snapshot.edges, alias_map, preserve_call_sites=True)
 
     # Scope is applied to the graph before any view is derived, so every view
     # describes the same neighbourhood. Filtering afterwards would let a view
@@ -629,6 +630,11 @@ def _build_projection(
     scope = _resolve_scope(nodes, edges, service=service, file=file, symbol=symbol, depth=depth)
     if scope is not None:
         nodes, edges = scope
+        # Occurrences follow exactly the same scoped edge identities as the
+        # displayed graph; only their call-site spans differ.
+        included = {(e["src"], e["dst"], e["type"], e["resolved"]) for e in edges}
+        contract_edges = [e for e in contract_edges
+                          if (e["src"], e["dst"], e["type"], e["resolved"]) in included]
     # The ids a citation would have resolved to if the scope had not excluded
     # them, kept so a citation that left the scope can be told apart from one
     # the node cap dropped. Scoping reassigns ``nodes``, so this has to be
@@ -648,7 +654,7 @@ def _build_projection(
 
     files = [n for n in nodes if n["type"] == "file"]
     degraded = _degraded_coverage(snapshot, files, nodes)
-    contracts = _contracts(snapshot.repo_path, nodes, edges)
+    contracts = _contracts(snapshot.repo_path, nodes, contract_edges)
     # The cap is applied before the interior is built, so the contract rim can
     # only name rows that actually ship. Derived the other way round, the rim
     # advertised contracts the payload had cut - a summary pointing at a row
@@ -894,7 +900,8 @@ def _node_kind(node: dict[str, Any]) -> str:
 
 
 def _enrich_edges(
-    raw_edges: Iterable[dict[str, Any]], alias_map: dict[str, list[str]]
+    raw_edges: Iterable[dict[str, Any]], alias_map: dict[str, list[str]],
+    *, preserve_call_sites: bool = False,
 ) -> list[dict[str, Any]]:
     """Attach the provenance verdict to every edge, and de-duplicate rows.
 
@@ -905,7 +912,7 @@ def _enrich_edges(
     against the generic one.
     """
     canonical_of = {alias: key for key, group in alias_map.items() for alias in group}
-    unique: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    unique: dict[tuple[Any, ...], dict[str, Any]] = {}
     for raw in raw_edges:
         edge = dict(raw)
         resolved = edge.get("resolved") or "syntactic"
@@ -916,6 +923,8 @@ def _enrich_edges(
         edge["verified"] = _is_verified(resolved, edge["confidence"])
         edge["props"] = edge.get("props") or {}
         key = (edge["src"], edge["dst"], edge["type"], resolved)
+        if preserve_call_sites and edge["type"] == "CALLS":
+            key += (tuple(edge.get("span") or ()),)
         unique.setdefault(key, edge)
     return sorted(
         unique.values(), key=lambda e: (e["type"], e["src"], e["dst"], e["resolved"])
@@ -1680,14 +1689,14 @@ def _attribute_consumers(
         # The last segment is the member being called; the ones before it are
         # receivers. ``lib.Widget()`` consumes Widget; ``lines.append()``
         # consumes nothing but append.
-        for part in callee.split(".")[:-1]:
+        for index, part in enumerate(callee.split(".")[:-1]):
             member = part.rsplit(".", 1)[-1]
             if not _is_identifier(member):
                 continue
-            # A file that binds the name itself shadows the definition: the
-            # receiver there is a local value with the same spelling.
+            # Only a leading receiver is a lexical name. A local named
+            # ``worker`` cannot shadow the attribute in ``library.worker``.
             local = shadowed.get(_call_site(edge), frozenset())
-            if member in local:
+            if index == 0 and member in local:
                 continue
             for target in defined.get(member, []):
                 if target != edge["src"]:
@@ -1730,6 +1739,15 @@ def _call_shadowed_names(
         scopes: list[dict[str, Any]] = []
         ambiguous: set[int] = set()
 
+        def literal(node: ast.AST | None) -> bool:
+            if isinstance(node, ast.Constant):
+                return True
+            if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+                return all(literal(item) for item in node.elts)
+            if isinstance(node, ast.Dict):
+                return all(literal(item) for item in (*node.keys, *node.values))
+            return False
+
         class Bindings(ast.NodeVisitor):
             def __init__(self) -> None:
                 self.current = -1
@@ -1737,13 +1755,15 @@ def _call_shadowed_names(
             def scope(self, node: ast.AST, kind: str) -> None:
                 parent = self.current
                 scope = {"node": node, "kind": kind, "parent": parent,
-                         "names": set(), "imports": set(), "uncertain": set()}
+                         "names": set(), "safe": set(), "imports": set(), "uncertain": set()}
                 self.current = len(scopes)
                 scopes.append(scope)
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     args = node.args
                     scope["names"].update(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs))
                     scope["names"].update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
+                    # A call may occur before a later literal reassignment.
+                    scope["uncertain"].update(scope["names"])
                 for statement in node.body:
                     self.visit(statement)
                 self.current = parent
@@ -1751,12 +1771,43 @@ def _call_shadowed_names(
             def visit_Name(self, node: ast.Name) -> None:
                 if isinstance(node.ctx, (ast.Store, ast.Del)):
                     scopes[self.current]["names"].add(node.id)
+                    scopes[self.current]["uncertain"].add(node.id)
+
+            def bind(self, target: ast.AST, safe: bool) -> None:
+                if isinstance(target, ast.Name):
+                    scope = scopes[self.current]
+                    scope["names"].add(target.id)
+                    scope["safe" if safe else "uncertain"].add(target.id)
+                elif isinstance(target, (ast.Tuple, ast.List)):
+                    for item in target.elts:
+                        self.bind(item, safe)
+                elif isinstance(target, ast.Starred):
+                    self.bind(target.value, safe)
+                else:
+                    self.visit(target)
+
+            def visit_Assign(self, node: ast.Assign) -> None:
+                for target in node.targets:
+                    self.bind(target, literal(node.value))
+                self.visit(node.value)
+
+            def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+                self.bind(node.target, literal(node.value))
+                if node.value:
+                    self.visit(node.value)
+                self.visit(node.annotation)
+
+            def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+                self.bind(node.target, literal(node.value))
+                self.visit(node.value)
 
             def visit_Import(self, node: ast.Import) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name.split(".")[0] for a in node.names)
 
             def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name for a in node.names)
+                if any(a.name == "*" for a in node.names):
+                    scopes[self.current]["wildcard_import"] = True
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
@@ -1767,10 +1818,27 @@ def _call_shadowed_names(
             def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
                 if node.name:
                     scopes[self.current]["names"].add(node.name)
+                    scopes[self.current]["uncertain"].add(node.name)
+                self.generic_visit(node)
+
+            def visit_MatchAs(self, node: ast.MatchAs) -> None:
+                if node.name:
+                    scopes[self.current]["names"].add(node.name)
+                    scopes[self.current]["uncertain"].add(node.name)
+                self.generic_visit(node)
+
+            visit_MatchStar = visit_MatchAs
+
+            def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+                if node.rest:
+                    scopes[self.current]["names"].add(node.rest)
+                    scopes[self.current]["uncertain"].add(node.rest)
                 self.generic_visit(node)
 
             def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
                 scopes[self.current]["names"].add(node.name)
+                # A decorator can replace the function with an arbitrary alias.
+                scopes[self.current]["uncertain"].add(node.name)
                 # Decorators and defaults execute outside the new scope.
                 for item in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
                     if item is not None:
@@ -1781,12 +1849,18 @@ def _call_shadowed_names(
 
             def visit_ClassDef(self, node: ast.ClassDef) -> None:
                 scopes[self.current]["names"].add(node.name)
+                scopes[self.current]["uncertain"].add(node.name)
                 for item in (*node.decorator_list, *node.bases, *node.keywords):
                     self.visit(item)
                 self.scope(node, "class")
 
             def _ambiguous(self, node: ast.AST) -> None:
                 ambiguous.update(range(node.lineno, node.end_lineno + 1))
+                # Assignment expressions in a comprehension can bind the
+                # containing scope; do not retain an earlier literal verdict.
+                for part in ast.walk(node):
+                    if isinstance(part, ast.NamedExpr):
+                        self.bind(part.target, False)
 
             visit_Lambda = _ambiguous
             visit_ListComp = _ambiguous
@@ -1818,7 +1892,8 @@ def _call_shadowed_names(
             seen: set[str] = set()
             for scope in chain:
                 all_names = scope["names"] | scope["imports"] | scope["uncertain"]
-                names.update((scope["names"] - scope["imports"] - scope["uncertain"]) - seen)
+                if not scope.get("wildcard_import"):
+                    names.update((scope["safe"] - scope["imports"] - scope["uncertain"]) - seen)
                 seen.update(all_names)
             result[site] = names - {"self", "cls"}
     return result
@@ -1863,6 +1938,59 @@ def _js_direct_block_bindings(
                 result.update(found)
             return result
         return None
+    def literal(node: Any) -> bool:
+        if node.type in {"number", "string", "true", "false", "null"}:
+            return True
+        if node.type == "array":
+            return all(literal(child) for child in node.named_children)
+        if node.type == "object":
+            return all(child.type == "pair" and child.child_by_field_name("key").type == "property_identifier"
+                       and child.child_by_field_name("key").text != b"__proto__"
+                       and literal(child.child_by_field_name("value")) for child in node.named_children)
+        return False
+
+    def known_binding(pattern: Any, value: Any) -> set[str] | None:
+        # Restrict destructuring to explicit elements/properties. Missing
+        # entries, defaults, spreads and computed keys can consult unknown
+        # values, so they must leave the call candidate visible.
+        if pattern.type in {"identifier", "shorthand_property_identifier_pattern"}:
+            return names(pattern) if literal(value) else None
+        if pattern.type == "array_pattern" and value.type == "array":
+            lhs, rhs = pattern.named_children, value.named_children
+            if (len(lhs) != len(rhs) or
+                sum(c.type == "," for c in pattern.children) != max(0, len(lhs) - 1) or
+                sum(c.type == "," for c in value.children) != max(0, len(rhs) - 1)):
+                return None
+            result: set[str] = set()
+            for part, item in zip(lhs, rhs):
+                found = known_binding(part, item)
+                if found is None:
+                    return None
+                result.update(found)
+            return result
+        if pattern.type == "object_pattern" and value.type == "object":
+            values = {}
+            for pair in value.named_children:
+                if pair.type != "pair":
+                    return None
+                key, item = pair.child_by_field_name("key"), pair.child_by_field_name("value")
+                if key is None or item is None or key.type != "property_identifier" or key.text == b"__proto__" or key.text in values:
+                    return None
+                values[key.text] = item
+            result = set()
+            for part in pattern.named_children:
+                if part.type == "pair_pattern":
+                    key, target = part.child_by_field_name("key"), part.child_by_field_name("value")
+                else:
+                    key, target = part, part
+                if key is None or target is None or key.text not in values:
+                    return None
+                found = known_binding(target, values[key.text])
+                if found is None:
+                    return None
+                result.update(found)
+            return result
+        return None
     result = {}
     for site in sites:
         candidates = calls.get(site[1], [])
@@ -1885,13 +2013,13 @@ def _js_direct_block_bindings(
         for declaration in block.named_children:
             if declaration.end_point.row >= call.start_point.row:
                 break
-            if declaration.type != "lexical_declaration":
+            if declaration.type != "lexical_declaration" or not declaration.children or declaration.children[0].type != "const":
                 continue
             for binding in declaration.named_children:
                 pattern = binding.child_by_field_name("name")
                 value = binding.child_by_field_name("value")
                 if pattern and pattern.type in {"array_pattern", "object_pattern"} and value:
-                    local.update(names(pattern) or set())
+                    local.update(known_binding(pattern, value) or set())
         if local:
             result[site] = local
     return result
