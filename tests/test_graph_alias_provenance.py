@@ -13,6 +13,9 @@ from hermes_pipeline.graph_view import _call_shadowed_names, _enrich_edges, acti
     "def f(original):\n    worker = 1\n    worker = original\n    worker()\n",
     "def f(original):\n    worker = 1\n    worker += original\n    worker()\n",
     "def f(original):\n    worker = 1\n    [worker := original for _ in range(1)]\n    worker()\n",
+    "worker()\nworker = 1\n",
+    "class Example:\n    worker()\n    worker = 1\n",
+    "def outer(original):\n    worker = 1\n    def replace():\n        nonlocal worker\n        worker = original\n    replace()\n    worker()\n",
 ])
 def test_python_uncertain_bindings_remain_candidates(tmp_path, source):
     (tmp_path / "consumer.py").write_text(source, encoding="utf-8")
@@ -39,6 +42,8 @@ def test_typescript_uncertain_bindings_remain_candidates(tmp_path, source):
 @pytest.mark.parametrize("extension,library,consumer", [
     ("py", "def worker():\n    pass\n",
      "from library import worker as original\ndef f():\n    _, worker = (None, original)\n    worker()\n"),
+    ("py", "def worker():\n    pass\n",
+     "from library import worker as original\ndef f():\n    worker = 1\n    def replace():\n        nonlocal worker\n        worker = original\n    replace()\n    worker()\n"),
     ("ts", "export function worker() {}\n",
      "import { worker as original } from './library';\nfunction f() {\n  const [worker] = [original];\n  worker();\n}\n"),
 ])
