@@ -1443,7 +1443,7 @@ def _contracts(
     is resolved through the file's own import table and the suffix matched
     against the imported module's files. An alias the imports of
     ``_file_evidence`` do not explain (an importlib-loaded plugin attribute) is
-    left to the unique-definition fallback below. When the name does not
+    recorded as ambiguous rather than attributed by name alone. When the name does not
     resolve, that is the ``consumed-without-publisher`` finding - the call
     exists in source, the target is not in the graph, and saying so is more
     useful than dropping it.
@@ -1488,7 +1488,7 @@ def _contracts(
                 if head in uncertain_names or "*" in uncertain_names:
                     candidates = set(by_name.get(member, []))
                     if _is_identifier(edge["dst"].replace(".", "_")):
-                        candidates.update(_qualified_targets(edge, evidence, by_name, by_id, file_owner))
+                        candidates.update(_qualified_targets(edge, evidence, by_name, by_id))
                     for target in candidates:
                         if target != edge["src"]:
                             record_ambiguous(target, edge)
@@ -1526,8 +1526,17 @@ def _contracts(
                 edge["dst"].replace(".", "_")
             ):
                 targets = _qualified_targets(
-                    edge, evidence, by_name, by_id, file_owner
+                    edge, evidence, by_name, by_id
                 )
+                if not targets:
+                    # A unique member name alone does not establish the
+                    # receiver's origin, including for injected globals.
+                    candidates = [target for target in by_name.get(edge["dst"].rsplit(".", 1)[-1], [])
+                                  if target != edge["src"]]
+                    if candidates:
+                        for target in candidates:
+                            record_ambiguous(target, edge)
+                        continue
             if not targets:
                 # Locally bound callbacks are not unresolved cross-file contracts.
                 if edge["dst"] in shadowed.get(_call_site(edge), set()):
@@ -1659,7 +1668,6 @@ def _qualified_targets(
     evidence: dict[str, FileEvidence],
     by_name: dict[str, list[str]],
     by_id: dict[str, dict[str, Any]],
-    file_owner: dict[str, str],
 ) -> list[str]:
     """Resolve a dotted CALLS dst - ``storage.load_state`` - to its definition.
 
@@ -1675,14 +1683,8 @@ def _qualified_targets(
        suffix match the import-evidence guard already runs. Scoped to the
        calling file, so an alias reused for a different module elsewhere cannot
        clear this call.
-    2. ponytail: when no import explains the alias head, an importlib-loaded
-       plugin object binds no import at all (``plugin =
-       _load_plugin()``), so the tail is matched against the repository's
-       definitions and only resolves when exactly one file defines the bare
-       name - ambiguous tails stay unresolved rather than guessed. Falls back
-       to covering the whole dst only when the head names a class-receiver
-       read; a bare unique tail with several receivers is not evidence.
-       Tighten to receiver-typing when a false positive shows up.
+    2. When no import explains the receiver, a unique member name is not
+       enough to determine its origin; callers retain those as ambiguous.
 
     A member reached through a receiver (``self.load_state``, ``store.open``)
     is deliberately *not* resolved here: the receiver is a value whose type
@@ -1692,14 +1694,14 @@ def _qualified_targets(
     dst = edge["dst"]
     head, _, tail = dst.partition(".")
     member = tail.rsplit(".", 1)[-1]
-    src_file = next(
-        (f for f, i in file_owner.items() if i == edge["src"]),
-        "",
-    )
+    # Multiple indexed file nodes can refer to the same path. Resolve the
+    # actual edge source instead of reversing the lossy file_owner mapping.
+    src_file = by_id.get(edge["src"], {}).get("file") or ""
     if src_file:
-        for alias, module_of in evidence.get(src_file, FileEvidence()).imports:
-            if alias != head:
-                continue
+        bindings = {module for alias, module in evidence.get(src_file, FileEvidence()).module_bindings
+                    if alias == head}
+        if len(bindings) == 1:
+            module_of = next(iter(bindings))
             hits = [
                 node_id
                 for node_id in by_name.get(member, [])
@@ -1708,12 +1710,7 @@ def _qualified_targets(
             ]
             if hits:
                 return hits
-    # No import names the head. Resolve only on a repository-wide unique
-    # tail: one definition of that bare name is the callee a qualified call
-    # names; several are not evidence about any of them.
-    defs = [i for i in by_name.get(member, []) if i != edge["src"]]
-    if len(defs) == 1:
-        return defs
+    # No import establishes the receiver's module.
     return []
 
 
@@ -2405,6 +2402,7 @@ class FileEvidence:
     parameters: frozenset[str] = frozenset()
     references: frozenset[tuple[str, int]] = frozenset()
     imports: frozenset[tuple[str, str]] = frozenset()
+    module_bindings: frozenset[tuple[str, str]] = frozenset()
 
 
 def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, FileEvidence]:
@@ -2541,11 +2539,29 @@ def _file_evidence(
                 imported.add((record.symbol, module))
         else:  # a value, a ``with`` target or a decorator
             references.add((record.symbol, record.line))
+    module_bindings: set[tuple[str, str]] = set()
+    try:
+        tree = ast.parse(source.decode("utf-8", "replace"))
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                raw_module = "." * node.level + (node.module or "")
+                module = _absolute_module(raw_module, relative, root_is_package) if node.level else raw_module
+                for item in node.names:
+                    if item.name != "*" and module:
+                        module_bindings.add((item.asname or item.name, f"{module}.{item.name}"))
+            elif isinstance(node, ast.Import):
+                for item in node.names:
+                    module_bindings.add((item.asname or item.name.split(".")[0],
+                                         item.name if item.asname else item.name.split(".")[0]))
     return FileEvidence(
         frozenset(reads),
         frozenset(parameters),
         frozenset(references),
         frozenset(imported),
+        frozenset(module_bindings),
     )
 
 

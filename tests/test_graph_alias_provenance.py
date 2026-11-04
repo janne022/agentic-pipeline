@@ -156,3 +156,44 @@ def test_shadowed_module_receiver_does_not_resolve_through_import(tmp_path, bind
     if ambiguous and not row["consumers"]:
         assert "No consumer has been established" in row["classification_reading"]
         assert "nothing consumes it" not in row["classification_reading"]
+
+
+@pytest.mark.parametrize("consumer", [
+    "def invoke():\n    external.publish()\n",
+    "import other as external\ndef invoke():\n    external.publish()\n",
+])
+def test_unknown_qualified_receiver_does_not_resolve_unique_member_by_name(tmp_path, consumer):
+    (tmp_path / "library.py").write_text("def publish():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "other.py").write_text("value = 1\n", encoding="utf-8")
+    (tmp_path / "consumer.py").write_text(consumer, encoding="utf-8")
+    for args in [("init", "-q", "-b", "main"), ("config", "user.name", "test"),
+                 ("config", "user.email", "test@example.com"), ("add", "."),
+                 ("commit", "-qm", "fixture")]:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    view = project_graph(tmp_path, build=True)
+    row = next(row for row in view["contracts"] if row["id"].endswith("/library.py#publish"))
+    assert not row["matched"] and not row["consumers"]
+    assert row["verification"] != "call-edge"
+    assert any(call["file"] == "consumer.py" and call["callee"] == "external.publish"
+               for call in row["ambiguous_calls"])
+    gate_rows = actionable_unmatched_contracts(tmp_path, include_ambiguous=True)
+    assert any(candidate["id"] == row["id"] and "consumer.py" in candidate["ambiguous_files"]
+               for candidate in gate_rows)
+
+
+def test_relative_module_alias_resolves_original_name_not_alias_named_module(tmp_path):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "real.py").write_text("def publish():\n    return 1\n", encoding="utf-8")
+    (package / "external.py").write_text("def publish():\n    return 2\n", encoding="utf-8")
+    (package / "consumer.py").write_text("from . import real as external\ndef invoke():\n    external.publish()\n", encoding="utf-8")
+    for args in [("init", "-q", "-b", "main"), ("config", "user.name", "test"),
+                 ("config", "user.email", "test@example.com"), ("add", "."),
+                 ("commit", "-qm", "fixture")]:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    rows = project_graph(tmp_path, build=True)["contracts"]
+    real = next(row for row in rows if row["id"].endswith("/pkg/real.py#publish"))
+    wrong = next(row for row in rows if row["id"].endswith("/pkg/external.py#publish"))
+    assert real["matched"] and any("consumer.py" in item for item in real["consumers"])
+    assert not wrong["matched"] and not wrong["consumers"]
