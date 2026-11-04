@@ -3139,7 +3139,10 @@ class Controller:
         pr_snapshot: dict[str, Any] | None = None,
         shadow_mode: bool = True,
     ) -> dict[str, Any]:
-        """Release governor evaluation: validates exact-head CI, independent QA approval, and PR snapshot."""
+        """Evaluate local release claims in shadow mode; this does not authorize release."""
+        if shadow_mode is not True:
+            raise ControllerError("release_disabled", "$.shadow_mode", "shadow evaluation only", shadow_mode,
+                                  category="ACCEPTANCE_GAP", retryable=False)
         with self._connect() as conn:
             return self._evaluate_release(conn, feature_id, expected_head_sha, pr_snapshot, shadow_mode)
 
