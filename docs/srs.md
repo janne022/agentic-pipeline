@@ -228,7 +228,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | FR-CTL-014 | Release evaluation MUST require matching contract version, head, CI, QA approval and PR snapshot. | Implemented |
 | FR-CTL-015 | Release submission MUST re-evaluate eligibility inside the transaction and MUST remain shadow/disabled by default. | Partial: eligibility is re-evaluated, but the Python API invokes a caller-supplied provider without an enforced shadow or cutover control. The CLI supplies a simulated acknowledgement. |
 | FR-CTL-016 | Landing MUST be verified against the intended target tree; a provider merge acknowledgement alone MUST NOT mark landing verified. | Partial: readback checks the caller-selected branch, which is not bound to an independently configured target. |
-| FR-CTL-017 | Routing MUST apply the risk rubric, a locally authorized provider allowlist, quota ceilings and substantive-failure escalation. | Implemented |
+| FR-CTL-017 | Routing MUST apply the risk rubric, a locally authorized provider allowlist, quota ceilings and substantive-failure escalation. | Partial: the routing API accepts its allowlist from the caller, so it does not independently authorize provider or model choices. |
 | FR-CTL-018 | Status MUST report state, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action and cost. | Implemented |
 | FR-CTL-019 | Errors MUST carry a category, retryability and a recovery action. | Implemented |
 | FR-CTL-020 | The controller MUST NOT automatically migrate or mutate a live Hermes board. | Implemented |
