@@ -55,6 +55,14 @@ revoked, or superseded owner cannot commit lifecycle transitions. Concurrent
 writers to the same canonical worktree require an exclusive fenced lease;
 parallel work requires explicitly isolated worktrees and an integration owner.
 
+The candidate controller currently rejects active leases for overlapping paths
+recorded in the same database, including Windows case variants. This is only an
+admission check: it does not prove a worker or its descendants stopped after a
+lease ended, protect against separate databases or unmanaged writers, reserve a
+worktree for verification, or establish filesystem identity against path changes.
+Until those boundaries are enforced, it cannot provide safe worker handoffs or
+substantiate portable harness support. See #168.
+
 Reviews require a distinct, authorized reviewer run whose identity is bound to
 its controller-issued assignment and native session, not a reviewer name supplied
 by the submitter. The reviewer cannot be an implementer for the candidate under
