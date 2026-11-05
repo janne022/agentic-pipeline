@@ -33,7 +33,7 @@ def board_feature(state):
     feature["card"] = {key: state["card"][key] for key in ("title", "description")}
     feature["feature_dependencies"] = state["feature_dependencies"]
     feature["next_safe_action"] = state["next_safe_action"]
-    feature["dependency_editable"] = state["feature_state"] in {"DRAFT", "READY"} and state["counters"]["worker_attempts"] == 0
+    feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
     feature["milestones"] = {
         key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
         for key, milestone in state["milestones"].items()

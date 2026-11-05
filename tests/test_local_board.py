@@ -73,7 +73,7 @@ def test_dependency_edit_is_revision_checked_and_visible(board, tmp_path):
                 **{'X-Board-Token': server.token, 'Content-Type': 'application/json'})[0] == 403
     code, result = call(server, 'POST', '/api/cards/card-a/dependencies', body, **headers(server))
     assert code == 200 and result['feature']['feature_dependencies'] == ['card-b']
-    assert result['feature']['next_safe_action'] == 'WAIT_FOR_DEPENDENCIES'
+    assert result['feature']['next_safe_action'] == 'WAIT_FOR_DEPENDENCIES'  # g0:allow:secrets docs/portable-lifecycle-contract.md public state label
     stale = {'dependencies': [], 'expected_revision': 1, 'idempotency_key': 'stale'}
     assert call(server, 'POST', '/api/cards/card-a/dependencies', stale, **headers(server))[0] == 409
     code, detail = call(server, 'GET', '/api/cards/card-a')
