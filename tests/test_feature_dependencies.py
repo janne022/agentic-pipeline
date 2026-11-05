@@ -72,6 +72,29 @@ def test_dependency_edits_are_refused_after_work_starts(tmp_path):
     assert exc.value.code == "dependency_edit_not_allowed"
 
 
+def test_held_draft_can_refresh_and_correct_dependencies_before_approval(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    state = create(ctrl, tmp_path, "a")
+    create(ctrl, tmp_path, "b")
+    state = ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=state["revision"], idempotency_key="set")
+    contract = {
+        "id": "f", "version": 1, "contract_sha256": "c" * 64,
+        "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
+        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
+        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"]}],
+    }
+    with pytest.raises(ControllerError) as held:
+        ctrl.approve_contract("a", contract=contract, approver="planner", expected_revision=state["revision"], idempotency_key="approve")
+    assert held.value.code == "feature_dependencies_unverified"
+    assert ctrl.get_feature("a") == state
+    state = ctrl.detect_source_or_contract_mutation("a", current_head_sha="b" * 40,
+                                                    expected_revision=state["revision"], idempotency_key="refresh")
+    assert state["feature_state"] == "DRAFT"
+    state = ctrl.set_feature_dependencies("a", dependencies=[], expected_revision=state["revision"], idempotency_key="clear")
+    state = ctrl.approve_contract("a", contract=contract, approver="planner", expected_revision=state["revision"], idempotency_key="approve")
+    assert state["feature_state"] == "READY"
+
+
 def test_dependencies_block_outbox_and_prior_actions_block_new_hold(tmp_path):
     ctrl = Controller(tmp_path / "controller.db")
     a = create(ctrl, tmp_path, "a")

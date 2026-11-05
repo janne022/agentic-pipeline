@@ -81,6 +81,21 @@ def test_dependency_edit_is_revision_checked_and_visible(board, tmp_path):
     assert controller.verify_journal_replay('card-a')
 
 
+def test_existing_outbox_is_reported_but_clearing_dependencies_is_allowed(board, tmp_path):
+    server, controller = board
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    assert not call(server, 'GET', '/api/cards/card-a')[1]['feature']['dependency_add_blocked']
+    controller.enqueue_outbox('card-a', action_type='native_review_handoff', target_id='task',
+                              payload={}, idempotency_key='outbox')
+    feature = call(server, 'GET', '/api/cards/card-a')[1]['feature']
+    assert feature['dependency_editable'] and feature['dependency_add_blocked']
+    clear = {'dependencies': [], 'expected_revision': feature['revision'], 'idempotency_key': 'clear'}
+    code, result = call(server, 'POST', '/api/cards/card-a/dependencies', clear, **headers(server))
+    assert code == 200 and result['feature']['dependency_add_blocked']
+
+
 def test_only_documented_fields_and_actions_are_accepted(board):
     server, _ = board
     assert call(server, 'POST', '/api/review', {}, **headers(server))[0] == 404

@@ -56,6 +56,15 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await page.getByLabel('Base commit SHA').fill('a'.repeat(40));
     await page.getByRole('button', { name: 'Create draft' }).click();
     await page.getByRole('heading', { name: 'browser-parent', exact: true }).waitFor();
+    execFileSync(python, ['-c', `import sys
+from hermes_pipeline.controller import Controller
+Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_review_handoff', target_id='task', payload={}, idempotency_key='fixture-outbox')`, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
+    await page.evaluate(() => refreshRecordedState());
+    await page.getByText(/Existing actions prevent adding dependencies/).waitFor();
+    await page.getByLabel('Feature dependencies').fill('browser-test');
+    assert.equal(await page.getByRole('button', { name: 'Save dependencies' }).isDisabled(), true);
+    await page.getByLabel('Feature dependencies').fill('');
+    assert.equal(await page.getByRole('button', { name: 'Save dependencies' }).isDisabled(), false);
     await page.getByRole('button', { name: /browser-test/ }).click();
     await page.getByRole('heading', { name: 'browser-test', exact: true }).waitFor();
     await page.getByLabel('Feature dependencies').fill('browser-parent');
