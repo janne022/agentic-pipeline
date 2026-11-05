@@ -63,6 +63,14 @@ worktree for verification, or establish filesystem identity against path changes
 Until those boundaries are enforced, it cannot provide safe worker handoffs or
 substantiate portable harness support. See #168.
 
+Candidate worker recovery records a logical lease fence and historical
+observations, not proof of worker termination or preserved, quiescent files.
+Caller-registered resource identifiers are not trusted authority to signal a
+process or delete a resource; historical cleanup records are unverified too.
+Recovery does not yet quarantine the worktree or make a replacement worker
+safe. The required fault matrix must continue to fail until process-tree
+termination and resource cleanup can be verified by a trusted boundary.
+
 Reviews require a distinct, authorized reviewer run whose identity is bound to
 its controller-issued assignment and native session, not a reviewer name supplied
 by the submitter. The reviewer cannot be an implementer for the candidate under

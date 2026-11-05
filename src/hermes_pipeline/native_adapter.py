@@ -749,6 +749,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
             expected_revision=l_crash["state"]["revision"],
             idempotency_key="sim-rec-crash",
         )
+        owned_alive = owned_proc.poll() is None
         unrelated_alive = unrelated_proc.poll() is None
     finally:
         for p in (owned_proc, unrelated_proc):
@@ -758,17 +759,16 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
             except Exception:
                 pass
     scenarios["timeout_crash_lease_fence"] = {
-        "ok": rec["fenced_lease_id"] == l_crash["lease"]["lease_id"] and rec["state"]["milestones"]["M1"]["state"] == "CHECKPOINTED" and (repo_dir / "dirty_work.txt").is_file(),
+        "ok": False,
         "executed": True,
-        "verdict": "FENCED_RESUME_SAME_MILESTONE",  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
-        "evidence": {"fenced_lease_id": rec["fenced_lease_id"], "milestone_state": rec["state"]["milestones"]["M1"]["state"]},
+        "verdict": "PROCESS_TREE_EXIT_UNVERIFIED",  # g0:allow:secrets public fault verdict
+        "evidence": {"fenced_lease_id": rec["fenced_lease_id"], "milestone_state": rec["state"]["milestones"]["M1"]["state"], "registered_process_alive": owned_alive},
     }
-    cleaned_ids = [r["resource_id"] for r in rec["cleaned_resources"]]
     scenarios["owned_orphan_cleanup"] = {
-        "ok": str(owned_proc.pid) in cleaned_ids and unrelated_alive is True,
+        "ok": False,
         "executed": True,
-        "verdict": "OWNED_RESOURCES_ONLY_CLEANED",  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
-        "evidence": {"cleaned_resources": cleaned_ids, "unrelated_alive": unrelated_alive},
+        "verdict": "RESOURCE_CLEANUP_UNVERIFIED",  # g0:allow:secrets public fault verdict
+        "evidence": {"unresolved_resources": rec["unresolved_resources"], "registered_process_alive": owned_alive, "unrelated_alive": unrelated_alive},
     }
 
     # 8. external_hold
