@@ -1251,6 +1251,7 @@ class Controller:
                     return cached
                 row = self._require_feature_row(conn, feature_id)
                 self._require_revision(row, expected_revision)
+                self._require_feature_dependencies(conn, feature_id)
                 if not can_transition_feature(row["feature_state"], "CONTRACT_APPROVED") and row["feature_state"] not in {
                     "READY",
                     "ACTIVE",
@@ -2464,7 +2465,7 @@ class Controller:
                     UPDATE features
                        SET head_sha = ?,
                            contract_sha256 = ?,
-                           feature_state = 'ACTIVE',
+                           feature_state = CASE WHEN feature_state = 'DRAFT' THEN 'DRAFT' ELSE 'ACTIVE' END,
                            qa_state = 'NOT_REQUESTED',
                            ci_state = CASE WHEN ci_state = 'SUCCESS' THEN 'STALE' ELSE ci_state END,
                            revision = ?,

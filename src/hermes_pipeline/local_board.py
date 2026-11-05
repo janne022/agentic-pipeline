@@ -25,7 +25,7 @@ PAGE = Path(__file__).with_name("local_board.html")
 MAX_BODY = 65536
 
 
-def board_feature(state):
+def board_feature(state, controller):
     """Return only controller fields needed by the board, never lease IDs."""
     feature = {key: state[key] for key in (
         "feature_id", "repository", "feature_state", "ci_state", "qa_state", "revision"
@@ -34,6 +34,10 @@ def board_feature(state):
     feature["feature_dependencies"] = state["feature_dependencies"]
     feature["next_safe_action"] = state["next_safe_action"]
     feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
+    with controller._connect() as conn:
+        feature["dependency_add_blocked"] = bool(conn.execute(
+            "SELECT 1 FROM outbox WHERE feature_id = ? LIMIT 1", (state["feature_id"],)
+        ).fetchone())
     feature["milestones"] = {
         key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
         for key, milestone in state["milestones"].items()
@@ -116,7 +120,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 events = self.server.controller.list_events(feature)
             except ControllerError:
                 return self._send(404, {"error": "not_found"})
-            return self._send(200, {"feature": board_feature(state), "events": [
+            return self._send(200, {"feature": board_feature(state, self.server.controller), "events": [
                 {"event_type": e["event_type"], "occurred_at": e["occurred_at"]} for e in events
             ]})
         self._send(404, {"error": "not_found"})
@@ -154,7 +158,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 state = self.server.controller.update_feature_card(unquote(path.removeprefix("/api/cards/")), **data)
             else:
                 return self._send(404, {"error": "not_found"})
-            self._send(200, {"feature": board_feature(state)})
+            self._send(200, {"feature": board_feature(state, self.server.controller)})
         except ControllerError as exc:
             self._send(409 if exc.code in {"stale_revision", "idempotency_payload_conflict", "feature_already_exists"} else 400,
                        {"error": exc.code, "message": exc.required_action})
