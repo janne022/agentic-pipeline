@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import sqlite3
 import subprocess
 import time
@@ -1668,68 +1667,71 @@ class Controller:
     def build_session_package(self, feature_id: str, milestone_id: str) -> dict[str, Any]:
         """Assemble a compact, source-pinned fresh-session package without chat history."""
         with self._connect() as conn:
-            f_row = self._require_feature_row(conn, feature_id)
-            m_row = conn.execute(
-                "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
-                (feature_id, milestone_id),
-            ).fetchone()
-            if m_row is None:
-                raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
-            all_m = conn.execute(
-                "SELECT milestone_id, state, verified_head_sha, verified_evidence_id FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
-                (feature_id,),
-            ).fetchall()
-            verified_m = [
-                {
-                    "milestone_id": r["milestone_id"],
-                    "head_sha": r["verified_head_sha"],
-                    "evidence_id": r["verified_evidence_id"],
-                }
-                for r in all_m
-                if r["state"] == "VERIFIED"
-            ]
-            surfaces = json.loads(m_row["surfaces_json"])
-            strategy, skills = resolve_strategy(
-                self.root,
-                milestone_id,
-                surfaces,
-                m_row["risk"],
-                m_row["architecture"],
-                bool(m_row["visible_behavior"]),
-            )
-            worktree = Path(f_row["canonical_worktree"])
-            current_head = f_row["head_sha"]
-            dirty = False
-            if (worktree / ".git").exists():
-                try:
-                    current_head = subprocess.check_output(
-                        ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
-                    ).strip()
-                    dirty = bool(
-                        subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip()
-                    )
-                except Exception:
-                    dirty = False
-            return {
-                "feature_id": feature_id,
-                "contract_version": f_row["contract_version"],
-                "contract_sha256": f_row["contract_sha256"],
-                "milestone_id": milestone_id,
-                "milestone_status": m_row["state"],
-                "canonical_worktree": f_row["canonical_worktree"],
-                "branch": f_row["branch"],
-                "base_sha": f_row["base_sha"],
-                "head_sha": current_head,
-                "dirty": dirty,
-                "required_requirements": json.loads(m_row["requirements_json"]),
-                "required_scenarios": json.loads(m_row["case_ids_json"]),
-                "previously_verified_milestones": verified_m,
-                "open_substantive_defects": json.loads(m_row["open_defects_json"]),
-                "checkpoint": json.loads(m_row["checkpoint_json"]) if m_row["checkpoint_json"] else None,
-                "strategy": strategy,
-                "loaded_skills": {k: digest(v.encode("utf-8")) for k, v in skills.items()},
-                "completion_rule": "checkpoint, milestone_done, genuinely_blocked; NEVER feature_done from worker text",
+            return self._build_session_package(conn, feature_id, milestone_id)
+
+    def _build_session_package(self, conn: sqlite3.Connection, feature_id: str, milestone_id: str) -> dict[str, Any]:
+        f_row = self._require_feature_row(conn, feature_id)
+        m_row = conn.execute(
+            "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+            (feature_id, milestone_id),
+        ).fetchone()
+        if m_row is None:
+            raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
+        all_m = conn.execute(
+            "SELECT milestone_id, state, verified_head_sha, verified_evidence_id FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
+            (feature_id,),
+        ).fetchall()
+        verified_m = [
+            {
+                "milestone_id": r["milestone_id"],
+                "head_sha": r["verified_head_sha"],
+                "evidence_id": r["verified_evidence_id"],
             }
+            for r in all_m
+            if r["state"] == "VERIFIED"
+        ]
+        surfaces = json.loads(m_row["surfaces_json"])
+        strategy, skills = resolve_strategy(
+            self.root,
+            milestone_id,
+            surfaces,
+            m_row["risk"],
+            m_row["architecture"],
+            bool(m_row["visible_behavior"]),
+        )
+        worktree = Path(f_row["canonical_worktree"])
+        current_head = f_row["head_sha"]
+        dirty = None
+        if (worktree / ".git").exists():
+            try:
+                current_head = subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+                ).strip()
+                dirty = bool(
+                    subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip()
+                )
+            except Exception:
+                dirty = None
+        return {
+            "feature_id": feature_id,
+            "contract_version": f_row["contract_version"],
+            "contract_sha256": f_row["contract_sha256"],
+            "milestone_id": milestone_id,
+            "milestone_status": m_row["state"],
+            "canonical_worktree": f_row["canonical_worktree"],
+            "branch": f_row["branch"],
+            "base_sha": f_row["base_sha"],
+            "head_sha": current_head,
+            "dirty": dirty,
+            "required_requirements": json.loads(m_row["requirements_json"]),
+            "required_scenarios": json.loads(m_row["case_ids_json"]),
+            "previously_verified_milestones": verified_m,
+            "open_substantive_defects": json.loads(m_row["open_defects_json"]),
+            "checkpoint": json.loads(m_row["checkpoint_json"]) if m_row["checkpoint_json"] else None,
+            "strategy": strategy,
+            "loaded_skills": {k: digest(v.encode("utf-8")) for k, v in skills.items()},
+            "completion_rule": "checkpoint, milestone_done, genuinely_blocked; NEVER feature_done from worker text",
+        }
 
     def record_checkpoint(
         self,
@@ -1875,37 +1877,20 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
-    def _cleanup_owned_resources_for_lease(self, conn: sqlite3.Connection, lease_id: str) -> list[dict[str, Any]]:
+    def _unresolved_resources_for_lease(self, conn: sqlite3.Connection, lease_id: str) -> list[dict[str, Any]]:
         rows = conn.execute(
-            "SELECT * FROM owned_resources WHERE lease_id = ? AND status = 'ACTIVE'",
+            "SELECT * FROM owned_resources WHERE lease_id = ?",
             (lease_id,),
         ).fetchall()
-        cleaned: list[dict[str, Any]] = []
-        for r in rows:
-            rtype = r["resource_type"]
-            rid = r["resource_id"]
-            meta = json.loads(r["metadata_json"])
-            if rtype == "process":
-                pid = int(meta.get("pid") or rid)
-                if pid > 0 and pid != os.getpid():
-                    try:
-                        os.kill(pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        cleaned.append({"resource_type": rtype, "resource_id": rid, "outcome": "already_gone"})
-                    except OSError:
-                        cleaned.append({"resource_type": rtype, "resource_id": rid, "outcome": "signal_error"})
-                    else:
-                        cleaned.append({"resource_type": rtype, "resource_id": rid, "outcome": "terminated"})
-            elif rtype == "database_namespace":
-                validate_safe_db_target(rid)
-                cleaned.append({"resource_type": rtype, "resource_id": rid, "outcome": "namespace_dropped"})
-            else:
-                cleaned.append({"resource_type": rtype, "resource_id": rid, "outcome": "cleaned"})
-            conn.execute(
-                "UPDATE owned_resources SET status = 'CLEANED', cleaned_at = ? WHERE resource_key = ?",
-                (time.time(), r["resource_key"]),
-            )
-        return cleaned
+        # A worker-supplied identifier does not prove ownership of an OS resource.
+        return [{"resource_type": row["resource_type"], "resource_id": row["resource_id"],
+                 "recorded_status": row["status"], "outcome": "unverified_no_supervisor"} for row in rows]
+
+    def _has_newer_worktree_lease(self, conn: sqlite3.Connection, lease: sqlite3.Row) -> bool:
+        return any(_worktree_paths_overlap(lease["canonical_worktree"], later["canonical_worktree"])
+                   for later in conn.execute(
+                       "SELECT canonical_worktree FROM leases WHERE rowid > (SELECT rowid FROM leases WHERE lease_id = ?)",
+                       (lease["lease_id"],)))
 
     def recover_interrupted_worker(
         self,
@@ -1942,6 +1927,16 @@ class Controller:
             try:
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
+                    current = self._require_feature_row(conn, feature_id)
+                    cached_lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+                    if (current["revision"] != (cached.get("state") or {}).get("revision") or cached_lease is None
+                            or cached_lease["status"] != "FENCED" or self._has_newer_worktree_lease(conn, cached_lease)
+                            or cached.get("worker_termination_verified") is not False
+                            or cached.get("candidate_quiescence_verified") is not False
+                            or cached.get("cleaned_resources") != []
+                            or not isinstance(cached.get("unresolved_resources"), list)):
+                        raise ControllerError("stale_recovery_receipt", "$.idempotency_key", "current recovery receipt",
+                                              idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
                     conn.execute("COMMIT")
                     return cached
                 f_row = self._require_feature_row(conn, feature_id)
@@ -1949,10 +1944,20 @@ class Controller:
                 l_row = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
                 if l_row is None or l_row["feature_id"] != feature_id or l_row["milestone_id"] != milestone_id:
                     raise ControllerError("lease_not_found", "$.lease_id", "known lease_id", lease_id)
+                m_row = conn.execute("SELECT state, active_lease_id FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                     (feature_id, milestone_id)).fetchone()
+                later_lease = self._has_newer_worktree_lease(conn, l_row)
+                recoverable = m_row is not None and not later_lease and (
+                    (l_row["status"] == "ACTIVE" and m_row["active_lease_id"] == lease_id and m_row["state"] in {"LEASED", "RUNNING"})
+                    or (l_row["status"] == "EXPIRED" and m_row["active_lease_id"] is None and m_row["state"] == "CHECKPOINTED")
+                )
+                if not recoverable:
+                    raise ControllerError("stale_or_fenced_lease", "$.lease_id", "latest recoverable worker lease", lease_id,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
 
                 worktree = Path(f_row["canonical_worktree"])
                 head_sha = f_row["head_sha"]
-                dirty_paths: list[str] = []
+                dirty_paths: list[str] | None = None
                 if (worktree / ".git").exists():
                     try:
                         head_sha = subprocess.check_output(
@@ -1963,19 +1968,22 @@ class Controller:
                         ).splitlines()
                         dirty_paths = [line[3:].strip() for line in porcelain if len(line) > 3]
                     except Exception:
-                        dirty_paths = []
+                        dirty_paths = None
 
-                cleaned_resources = self._cleanup_owned_resources_for_lease(conn, lease_id)
+                unresolved_resources = self._unresolved_resources_for_lease(conn, lease_id)
                 conn.execute(
                     "UPDATE leases SET status = 'FENCED', fenced_reason = ? WHERE lease_id = ?",
                     (normalized, lease_id),
                 )
                 ckpt = {
                     "head_sha": head_sha,
-                    "dirty_preserved": True,
+                    "dirty_preserved": None,
                     "dirty_paths": dirty_paths,
                     "interruption_outcome": normalized,
-                    "cleaned_resources": cleaned_resources,
+                    "cleaned_resources": [],
+                    "unresolved_resources": unresolved_resources,
+                    "worker_termination_verified": False,
+                    "candidate_quiescence_verified": False,
                     "recovered_at": _now_iso(),
                 }
                 conn.execute(
@@ -2001,25 +2009,21 @@ class Controller:
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
                 state = self._serialize_feature(conn, feature_id)
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-
-        resumed_pkg = self.build_session_package(feature_id, milestone_id)
-        result = {
-            "fenced_lease_id": lease_id,
-            "outcome": normalized,
-            "category": "RUN_PROTOCOL_ERROR" if normalized == "zero_exit_without_protocol" else "INFRA_WAIT",
-            "candidate_preserved": True,
-            "dirty_paths": dirty_paths,
-            "cleaned_resources": cleaned_resources,
-            "resumed_session_package": resumed_pkg,
-            "state": state,
-        }
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
+                resumed_pkg = self._build_session_package(conn, feature_id, milestone_id)
+                resumed_pkg["observation"] = "historical_unverified"
+                result = {
+                    "fenced_lease_id": lease_id,
+                    "outcome": normalized,
+                    "category": "RUN_PROTOCOL_ERROR" if normalized == "zero_exit_without_protocol" else "INFRA_WAIT",
+                    "candidate_preserved": None,
+                    "dirty_paths": dirty_paths,
+                    "cleaned_resources": [],
+                    "unresolved_resources": unresolved_resources,
+                    "worker_termination_verified": False,
+                    "candidate_quiescence_verified": False,
+                    "resumed_session_package": resumed_pkg,
+                    "state": state,
+                }
                 self._append_journal(
                     conn,
                     feature_id=feature_id,
@@ -2038,7 +2042,8 @@ class Controller:
                     details={
                         "outcome": normalized,
                         "dirty_paths": dirty_paths,
-                        "cleaned_resources": cleaned_resources,
+                        "cleaned_resources": [],
+                        "unresolved_resources": unresolved_resources,
                     },
                     result_snapshot=result,
                 )

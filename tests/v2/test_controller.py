@@ -631,7 +631,173 @@ def test_worker_completion_requests_independent_verification_and_rejects_forged_
     assert invalidated["evidence_invalidated"] is True
 
 
-def test_worker_interruption_recovery_preserves_dirty_work_and_cleans_only_owned_resources(tmp_path):
+def test_recovery_is_atomic_and_stale_replays_do_not_touch_a_new_lease(tmp_path, monkeypatch):
+    ctrl_mod = _controller()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("recovery", repository=TEST_REPO, worktree_path=str(tmp_path),
+                                branch="main", base_sha="a" * 40, idempotency_key="create")
+    state = ctrl.approve_contract("recovery", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    first = ctrl.acquire_lease("recovery", "M1", worker_id="w1", run_id="r1",
+                               expected_revision=state["revision"], idempotency_key="lease1")
+    lease_id = first["lease"]["lease_id"]
+    args = dict(lease_id=lease_id, outcome="runtime_deadline", expected_revision=first["state"]["revision"], idempotency_key="recover")
+    before = ctrl.get_feature("recovery")
+    events = ctrl.list_events("recovery")
+    with monkeypatch.context() as patch:
+        patch.setattr(ctrl, "_append_journal", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("journal failure")))
+        with pytest.raises(RuntimeError, match="journal failure"):
+            ctrl.recover_interrupted_worker("recovery", "M1", **args)
+    assert ctrl.get_feature("recovery") == before
+    assert ctrl.list_events("recovery") == events
+    recovered = ctrl.recover_interrupted_worker("recovery", "M1", **args)
+    assert recovered["resumed_session_package"]["milestone_status"] == "CHECKPOINTED"
+    assert recovered["resumed_session_package"]["checkpoint"] == recovered["state"]["milestones"]["M1"]["checkpoint"]
+    assert recovered["resumed_session_package"]["observation"] == "historical_unverified"
+    assert recovered["resumed_session_package"]["dirty"] is None
+    assert recovered["dirty_paths"] is None
+    assert ctrl.recover_interrupted_worker("recovery", "M1", **args) == recovered
+    assert ctrl.verify_journal_replay("recovery")
+    second = ctrl.acquire_lease("recovery", "M1", worker_id="w2", run_id="r2",
+                                expected_revision=recovered["state"]["revision"], idempotency_key="lease2")
+    with pytest.raises(ctrl_mod.ControllerError) as replay:
+        ctrl.recover_interrupted_worker("recovery", "M1", **args)
+    assert replay.value.code == "stale_recovery_receipt"
+    args.update(expected_revision=second["state"]["revision"], idempotency_key="old-lease-again")
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.recover_interrupted_worker("recovery", "M1", **args)
+    assert stale.value.code == "stale_or_fenced_lease"
+    assert ctrl.get_feature("recovery") == second["state"]
+    assert ctrl.verify_journal_replay("recovery")
+
+
+@pytest.mark.parametrize("worktree_variant", ["same", "nested", pytest.param("case", marks=pytest.mark.skipif(os.name != "nt", reason="Windows case alias"))])
+def test_expired_lease_recovery_refuses_any_newer_worktree_lease(tmp_path, worktree_variant):
+    ctrl_mod = _controller()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    def ready(fid, path):
+        state = ctrl.create_feature(fid, repository=TEST_REPO, worktree_path=str(path), branch="main",
+                                    base_sha="a" * 40, idempotency_key="create-" + fid)
+        return ctrl.approve_contract(fid, contract=_sample_contract(), expected_revision=state["revision"],
+                                     approver="planner", idempotency_key="approve-" + fid)
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    other_path = {"same": str(tmp_path), "nested": str(nested), "case": str(tmp_path).swapcase()}[worktree_variant]
+    first_state = ready("first", tmp_path)
+    second_state = ready("second", other_path)
+    first = ctrl.acquire_lease("first", "M1", worker_id="w1", run_id="r1",
+                               expected_revision=first_state["revision"], idempotency_key="lease1")
+    assert ctrl.expire_leases(now_epoch=time.time() + 7200) == [first["lease"]["lease_id"]]
+    first_after_expiry = ctrl.get_feature("first")
+    second = ctrl.acquire_lease("second", "M1", worker_id="w2", run_id="r2",
+                                expected_revision=second_state["revision"], idempotency_key="lease2")
+    ctrl.expire_leases(now_epoch=time.time() + 7200)
+    second_after_expiry = ctrl.get_feature("second")
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.recover_interrupted_worker("first", "M1", lease_id=first["lease"]["lease_id"], outcome="no_receipt",
+                                        expected_revision=first_after_expiry["revision"], idempotency_key="recover-old")
+    assert stale.value.code == "stale_or_fenced_lease"
+    assert ctrl.get_feature("first") == first_after_expiry
+    assert ctrl.get_feature("second") == second_after_expiry
+
+
+def test_expired_lease_can_be_recorded_when_no_newer_lease_exists(tmp_path):
+    ctrl = _controller().Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("expired", repository=TEST_REPO, worktree_path=str(tmp_path), branch="main",
+                                base_sha="a" * 40, idempotency_key="create")
+    state = ctrl.approve_contract("expired", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    lease = ctrl.acquire_lease("expired", "M1", worker_id="w", run_id="r",
+                               expected_revision=state["revision"], idempotency_key="lease")
+    ctrl.expire_leases(now_epoch=time.time() + 7200)
+    expired = ctrl.get_feature("expired")
+    result = ctrl.recover_interrupted_worker("expired", "M1", lease_id=lease["lease"]["lease_id"], outcome="no_receipt",
+                                             expected_revision=expired["revision"], idempotency_key="recover")
+    assert result["state"]["milestones"]["M1"]["state"] == "CHECKPOINTED"
+    assert ctrl.verify_journal_replay("expired")
+
+
+def test_recovery_rejects_legacy_cached_cleanup_claims(tmp_path):
+    ctrl_mod = _controller()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("legacy", repository=TEST_REPO, worktree_path=str(tmp_path), branch="main",
+                                base_sha="a" * 40, idempotency_key="create")
+    state = ctrl.approve_contract("legacy", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    lease = ctrl.acquire_lease("legacy", "M1", worker_id="w", run_id="r",
+                               expected_revision=state["revision"], idempotency_key="lease")
+    args = dict(lease_id=lease["lease"]["lease_id"], outcome="no_receipt",
+                expected_revision=lease["state"]["revision"], idempotency_key="recover")
+    result = ctrl.recover_interrupted_worker("legacy", "M1", **args)
+    result.pop("worker_termination_verified")
+    result.pop("candidate_quiescence_verified")
+    result["candidate_preserved"] = True
+    result["cleaned_resources"] = [{"resource_type": "process", "outcome": "terminated"}]
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE journal_events SET result_snapshot_json = ? WHERE idempotency_key = 'recover'",
+                     (json.dumps(result),))
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.recover_interrupted_worker("legacy", "M1", **args)
+    assert stale.value.code == "stale_recovery_receipt"
+
+
+@pytest.mark.parametrize("variant", ["same", "nested", pytest.param("case", marks=pytest.mark.skipif(os.name != "nt", reason="Windows case alias"))])
+def test_recovery_receipt_refuses_newer_overlapping_lease_even_on_another_feature(tmp_path, variant):
+    ctrl_mod = _controller()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    other_path = {"same": str(tmp_path), "nested": str(nested), "case": str(tmp_path).swapcase()}[variant]
+    def ready(fid, path):
+        state = ctrl.create_feature(fid, repository=TEST_REPO, worktree_path=path, branch="main", base_sha="a" * 40,
+                                    idempotency_key="create-" + fid)
+        return ctrl.approve_contract(fid, contract=_sample_contract(), expected_revision=state["revision"],
+                                     approver="planner", idempotency_key="approve-" + fid)
+    first_state = ready("first", str(tmp_path))
+    other_state = ready("other", other_path)
+    first = ctrl.acquire_lease("first", "M1", worker_id="w1", run_id="r1",
+                               expected_revision=first_state["revision"], idempotency_key="lease1")
+    args = dict(lease_id=first["lease"]["lease_id"], outcome="runtime_deadline",
+                expected_revision=first["state"]["revision"], idempotency_key="recover")
+    recovered = ctrl.recover_interrupted_worker("first", "M1", **args)
+    assert ctrl.recover_interrupted_worker("first", "M1", **args) == recovered
+    ctrl.acquire_lease("other", "M1", worker_id="w2", run_id="r2", expected_revision=other_state["revision"], idempotency_key="lease2")
+    for expire in (False, True):
+        if expire:
+            ctrl.expire_leases(now_epoch=time.time() + 7200)
+        with pytest.raises(ctrl_mod.ControllerError) as stale:
+            ctrl.recover_interrupted_worker("first", "M1", **args)
+        assert stale.value.code == "stale_recovery_receipt"
+
+
+def test_recovery_does_not_signal_caller_supplied_resources_or_claim_cleanup(tmp_path, monkeypatch):
+    ctrl = _controller().Controller(tmp_path / "controller.db")
+    state = ctrl.create_feature("unresolved", repository=TEST_REPO, worktree_path=str(tmp_path),
+                                branch="main", base_sha="a" * 40, idempotency_key="create")
+    state = ctrl.approve_contract("unresolved", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    lease = ctrl.acquire_lease("unresolved", "M1", worker_id="worker", run_id="run",
+                               expected_revision=state["revision"], idempotency_key="lease")
+    lease_id = lease["lease"]["lease_id"]
+    for resource_type, resource_id in (("process", "123456"), ("container", "container-1"), ("database_namespace", "scratch_test")):
+        ctrl.register_owned_resource("unresolved", "M1", lease_id=lease_id, resource_type=resource_type, resource_id=resource_id)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE owned_resources SET status = 'CLEANED', cleaned_at = 1 WHERE resource_type = 'container'")
+    monkeypatch.setattr(os, "kill", lambda *args: pytest.fail("caller-supplied PID must not be signaled"))
+    result = ctrl.recover_interrupted_worker("unresolved", "M1", lease_id=lease_id, outcome="runtime_deadline",
+                                             expected_revision=lease["state"]["revision"], idempotency_key="recover")
+    assert result["cleaned_resources"] == []
+    assert result["worker_termination_verified"] is False and result["candidate_quiescence_verified"] is False
+    assert {(r["resource_type"], r["resource_id"], r["outcome"]) for r in result["unresolved_resources"]} == {
+        ("process", "123456", "unverified_no_supervisor"), ("container", "container-1", "unverified_no_supervisor"),
+        ("database_namespace", "scratch_test", "unverified_no_supervisor")}
+    with ctrl._connect() as conn:
+        rows = conn.execute("SELECT resource_type, status, cleaned_at FROM owned_resources WHERE lease_id = ?", (lease_id,)).fetchall()
+    assert {tuple(row) for row in rows} == {("process", "ACTIVE", None), ("container", "CLEANED", 1), ("database_namespace", "ACTIVE", None)}
+    assert next(r for r in result["unresolved_resources"] if r["resource_type"] == "container")["recorded_status"] == "CLEANED"
+
+
+def test_worker_interruption_recovery_preserves_dirty_work_and_reports_unresolved_resources(tmp_path):
     ctrl_mod = _controller()
     db_path = tmp_path / "controller.db"
     repo_dir = tmp_path / "repo"
@@ -697,10 +863,14 @@ def test_worker_interruption_recovery_preserves_dirty_work_and_cleans_only_owned
             assert recovered["state"]["counters"]["substantive_qa_reviews"] == 0
             assert recovered["resumed_session_package"]["milestone_id"] == "M1"
 
-            # Owned process was terminated; unrelated process is still alive
-            owned_proc.wait(timeout=5)
-            assert owned_proc.poll() is not None
+            # A registered PID is not proof of ownership or process-tree exit.
+            assert recovered["cleaned_resources"] == []
+            assert recovered["unresolved_resources"] == [{"resource_type": "process", "resource_id": str(owned_proc.pid), "recorded_status": "ACTIVE", "outcome": "unverified_no_supervisor"}]
+            assert owned_proc.poll() is None
             assert unrelated_proc.poll() is None
+            with ctrl._connect() as conn:
+                status = conn.execute("SELECT status, cleaned_at FROM owned_resources WHERE lease_id = ?", (lease_id,)).fetchone()
+            assert tuple(status) == ("ACTIVE", None)
         finally:
             for p in (owned_proc, unrelated_proc):
                 if p.poll() is None:
