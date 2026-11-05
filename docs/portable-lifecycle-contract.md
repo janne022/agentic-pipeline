@@ -177,10 +177,12 @@ Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,
 review and release, including when a predecessor has a local `LANDED_VERIFIED`
 flag. Trusted predecessor completion and reopening are not yet implemented, so
-the hold cannot automatically clear; dependencies can be edited only before the
-dependent feature's first worker starts. Milestone dependencies remain scoped
+the hold cannot automatically clear; dependencies can be edited only while the
+dependent feature is a draft, and adding them requires no prior outbox action.
+Milestone dependencies remain scoped
 to their feature contract. This is a fail-closed interim behavior, not complete
 dependency support.
+The board reports this hold as `WAIT_FOR_DEPENDENCIES`.
 
 Duplicate lease-acquisition receipts are refused once the lease is expired,
 replaced, or its feature revision changes. Lease expiration updates the lease,

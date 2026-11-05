@@ -922,7 +922,7 @@ class Controller:
             next_action = "CHECK_DECISION"
 
         if feature_dependencies:
-            next_action = "WAIT_FOR_DEPENDENCIES"
+            next_action = "WAIT_FOR_DEPENDENCIES"  # g0:allow:secrets docs/portable-lifecycle-contract.md public state label
 
         t_rows = conn.execute(
             "SELECT cost FROM telemetry_events WHERE feature_id = ?",
@@ -1061,9 +1061,12 @@ class Controller:
                     conn.execute("COMMIT")
                     return cached
                 self._require_revision(row, expected_revision)
-                if row["feature_state"] not in {"DRAFT", "READY"} or row["worker_attempts"] != 0:
-                    raise ControllerError("dependency_edit_not_allowed", "$.feature_state", "feature before first worker",
+                if row["feature_state"] != "DRAFT" or row["worker_attempts"] != 0:
+                    raise ControllerError("dependency_edit_not_allowed", "$.feature_state", "draft before contract approval",
                                           row["feature_state"], category="ACCEPTANCE_GAP", retryable=False)
+                if wanted and conn.execute("SELECT 1 FROM outbox WHERE feature_id = ? LIMIT 1", (feature_id,)).fetchone():
+                    raise ControllerError("dependency_outbox_exists", "$.dependencies", "no prior outbox actions",
+                                          wanted, category="ACCEPTANCE_GAP", retryable=False)
                 for dep in wanted:
                     self._require_feature_row(conn, dep)
                 adjacency: dict[str, set[str]] = {}
@@ -3490,6 +3493,7 @@ class Controller:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 self._require_feature_row(conn, feature_id)
+                self._require_feature_dependencies(conn, feature_id)
                 existing = conn.execute(
                     "SELECT * FROM outbox WHERE idempotency_key = ?",
                     (idempotency_key,),
@@ -3558,6 +3562,8 @@ class Controller:
     ) -> list[dict[str, Any]]:
         """Reconcile pending outbox intents by reading back remote state before executing."""
         with self._connect() as conn:
+            self._require_feature_row(conn, feature_id)
+            self._require_feature_dependencies(conn, feature_id)
             rows = conn.execute(
                 "SELECT * FROM outbox WHERE feature_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
                 (feature_id,),
@@ -4240,6 +4246,12 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--base-sha", required=True)
     p_init.add_argument("--idempotency-key", required=True)
 
+    p_deps = sub.add_parser("set-dependencies", help="set draft feature dependencies (omit --depends-on to clear)")
+    p_deps.add_argument("--feature", required=True)
+    p_deps.add_argument("--depends-on", action="append", default=[])
+    p_deps.add_argument("--expected-revision", type=int, required=True)
+    p_deps.add_argument("--idempotency-key", required=True)
+
     p_app = sub.add_parser("approve-contract", help="validate and approve a feature contract")
     p_app.add_argument("--feature", required=True)
     p_app.add_argument("--contract-file", type=Path, required=True)
@@ -4446,6 +4458,10 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 base_sha=args.base_sha,
                 idempotency_key=args.idempotency_key,
             )
+        elif args.subcommand == "set-dependencies":
+            out = ctrl.set_feature_dependencies(args.feature, dependencies=args.depends_on,
+                                                expected_revision=args.expected_revision,
+                                                idempotency_key=args.idempotency_key)
         elif args.subcommand == "approve-contract":
             contract_data = yaml.safe_load(args.contract_file.read_text(encoding="utf-8"))
             out = ctrl.approve_contract(

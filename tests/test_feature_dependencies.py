@@ -1,4 +1,6 @@
 import pytest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from hermes_pipeline.controller import Controller, ControllerError
 
@@ -16,7 +18,7 @@ def test_dependencies_are_durable_acyclic_and_hold_untrusted_completion(tmp_path
     c = create(ctrl, tmp_path, "c")
     a = ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=a["revision"], idempotency_key="deps-a")
     assert a["feature_dependencies"] == ["b"]
-    assert a["next_safe_action"] == "WAIT_FOR_DEPENDENCIES"
+    assert a["next_safe_action"] == "WAIT_FOR_DEPENDENCIES"  # g0:allow:secrets docs/portable-lifecycle-contract.md public state label
     assert ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=1, idempotency_key="deps-a") == a
     b = ctrl.set_feature_dependencies("b", dependencies=["c"], expected_revision=b["revision"], idempotency_key="deps-b")
     with pytest.raises(ControllerError) as cycle:
@@ -68,3 +70,67 @@ def test_dependency_edits_are_refused_after_work_starts(tmp_path):
     with pytest.raises(ControllerError) as exc:
         ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=a["revision"], idempotency_key="late")
     assert exc.value.code == "dependency_edit_not_allowed"
+
+
+def test_dependencies_block_outbox_and_prior_actions_block_new_hold(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    a = create(ctrl, tmp_path, "a")
+    create(ctrl, tmp_path, "b")
+    queued = ctrl.enqueue_outbox("a", action_type="native_review_handoff", target_id="task",
+                                 payload={}, idempotency_key="outbox")
+    with pytest.raises(ControllerError) as conflict:
+        ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=a["revision"], idempotency_key="deps")
+    assert conflict.value.code == "dependency_outbox_exists"
+    # A legacy or externally altered database may already contain both a hold and a pending action.
+    with ctrl._connect() as conn:
+        conn.execute("INSERT INTO feature_dependencies (feature_id, depends_on_id) VALUES ('a', 'b')")
+    called = []
+    with pytest.raises(ControllerError) as held:
+        ctrl.reconcile_outbox("a", executor_fn=lambda entry: called.append(entry))
+    assert held.value.code == "feature_dependencies_unverified"
+    assert called == []
+    with pytest.raises(ControllerError) as denied:
+        ctrl.enqueue_outbox("a", action_type="native_review_handoff", target_id="task",
+                            payload={}, idempotency_key="outbox-new")
+    assert denied.value.code == "feature_dependencies_unverified"
+    with ctrl._connect() as conn:
+        assert conn.execute("SELECT status FROM outbox WHERE outbox_id = ?", (queued["outbox_id"],)).fetchone()[0] == "PENDING"
+
+
+def test_cli_can_set_and_clear_draft_dependencies(tmp_path, capsys):
+    from hermes_pipeline.cli import main
+    db = tmp_path / "controller.db"
+    ctrl = Controller(db)
+    create(ctrl, tmp_path, "a")
+    create(ctrl, tmp_path, "b")
+    common = ["controller", "--db", str(db), "set-dependencies", "--feature", "a"]
+    assert main(common + ["--depends-on", "b", "--expected-revision", "1", "--idempotency-key", "set"]) == 0
+    assert ctrl.get_feature("a")["feature_dependencies"] == ["b"]
+    assert main(common + ["--expected-revision", "2", "--idempotency-key", "clear"]) == 0
+    assert ctrl.get_feature("a")["feature_dependencies"] == []
+    assert capsys.readouterr().out
+
+
+def test_dependency_and_outbox_race_cannot_create_both(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    state = create(ctrl, tmp_path, "a")
+    create(ctrl, tmp_path, "b")
+    barrier = Barrier(2)
+    def attempt(kind):
+        barrier.wait(timeout=5)
+        try:
+            if kind == "dependency":
+                ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=state["revision"], idempotency_key="deps-race")
+            else:
+                ctrl.enqueue_outbox("a", action_type="native_review_handoff", target_id="task", payload={}, idempotency_key="outbox-race")
+            return "accepted"
+        except ControllerError as exc:
+            return exc.code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(attempt, ("dependency", "outbox")))
+    assert outcomes.count("accepted") == 1
+    assert set(outcomes) & {"dependency_outbox_exists", "feature_dependencies_unverified"}
+    with ctrl._connect() as conn:
+        deps = conn.execute("SELECT COUNT(*) FROM feature_dependencies WHERE feature_id = 'a'").fetchone()[0]
+        pending = conn.execute("SELECT COUNT(*) FROM outbox WHERE feature_id = 'a'").fetchone()[0]
+    assert (deps, pending) in {(1, 0), (0, 1)}

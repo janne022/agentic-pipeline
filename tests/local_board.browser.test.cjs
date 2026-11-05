@@ -123,6 +123,8 @@ c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expec
     await other.getByRole('button', { name: /Updated in second tab/ }).click();
     const milestones = other.locator('#milestones > li');
     await milestones.first().waitFor();
+    assert.equal(await other.getByLabel('Feature dependencies').isDisabled(), true);
+    assert.equal(await other.getByRole('button', { name: 'Save dependencies' }).isDisabled(), true);
     assert.equal(await milestones.count(), 2);
     assert.match(await milestones.nth(0).innerText(), /M1 · RUNNING/);
     assert.match(await milestones.nth(0).innerText(), /No milestone dependencies/);
