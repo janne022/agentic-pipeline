@@ -209,6 +209,16 @@ def canonical_worktree_path(path: str | Path) -> str:
     return resolved
 
 
+def _worktree_paths_overlap(left: str, right: str) -> bool:
+    left = os.path.normcase(os.path.realpath(left))
+    right = os.path.normcase(os.path.realpath(right))
+    try:
+        common = os.path.commonpath((left, right))
+    except ValueError:
+        return False  # Different Windows drives do not share a lexical root.
+    return common in (left, right)
+
+
 def validate_safe_db_target(name_or_url: str) -> str:
     """Enforce runtime database target isolation before any fixture write."""
     raw = str(name_or_url or "").strip()
@@ -1517,16 +1527,15 @@ class Controller:
                         "READY, ACTIVE, or QA_DEFECTS",
                         f_row["feature_state"],
                     )
-                # Exclusive writer check on canonical_worktree BEFORE milestone checks
-                busy = conn.execute(
-                    "SELECT * FROM leases WHERE canonical_worktree = ? AND status = 'ACTIVE'",
-                    (f_row["canonical_worktree"],),
-                ).fetchone()
+                # Check ancestors, descendants and legacy case variants under the same write transaction.
+                busy = next((lease for lease in conn.execute(
+                    "SELECT * FROM leases WHERE status = 'ACTIVE'"
+                ) if _worktree_paths_overlap(lease["canonical_worktree"], f_row["canonical_worktree"])), None)
                 if busy is not None:
                     raise ControllerError(
                         "worktree_lease_busy",
                         "$.canonical_worktree",
-                        "no active writer lease on canonical worktree",
+                        "no active writer lease on overlapping worktree",
                         f_row["canonical_worktree"],
                         category="INFRA_WAIT",
                         retryable=True,
