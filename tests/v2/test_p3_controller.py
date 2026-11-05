@@ -102,20 +102,19 @@ def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path
         expected_revision=c_state["revision"],
         idempotency_key="lease-m1",
     )
-    ctrl.request_milestone_verification(
-        "feat-ci-wait",
-        "M1",
-        lease_id=leased["lease"]["lease_id"],
-        head_sha=head_sha,
-        summary="m1 verified",
-        expected_revision=leased["state"]["revision"],
-        idempotency_key="req-m1",
-    )
     (repo_dir / "test_m1.py").write_text("def test_ok(): pass\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add test"], cwd=repo_dir, check=True)
     head_sha2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
-
+    ctrl.request_milestone_verification(
+        "feat-ci-wait",
+        "M1",
+        lease_id=leased["lease"]["lease_id"],
+        head_sha=head_sha2,
+        summary="m1 verified",
+        expected_revision=leased["state"]["revision"],
+        idempotency_key="req-m1",
+    )
     ctrl.run_independent_milestone_verification(
         "feat-ci-wait",
         "M1",
@@ -207,20 +206,19 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         expected_revision=c_state["revision"],
         idempotency_key="lease-m1",
     )
-    ctrl.request_milestone_verification(
-        "feat-defect-repair",
-        "M1",
-        lease_id=leased["lease"]["lease_id"],
-        head_sha=head_sha,
-        summary="m1 verified",
-        expected_revision=leased["state"]["revision"],
-        idempotency_key="req-m1",
-    )
     (repo_dir / "test_m1.py").write_text("def test_ok(): pass\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add test"], cwd=repo_dir, check=True)
     head_sha1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
-
+    ctrl.request_milestone_verification(
+        "feat-defect-repair",
+        "M1",
+        lease_id=leased["lease"]["lease_id"],
+        head_sha=head_sha1,
+        summary="m1 verified",
+        expected_revision=leased["state"]["revision"],
+        idempotency_key="req-m1",
+    )
     ctrl.run_independent_milestone_verification(
         "feat-defect-repair",
         "M1",

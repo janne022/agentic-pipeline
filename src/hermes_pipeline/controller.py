@@ -683,13 +683,15 @@ def _require_current_review_receipt(feature: sqlite3.Row, cached: dict[str, Any]
                               category="ACCEPTANCE_GAP", retryable=False)
 
 
-def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, head_sha: str) -> bool:
+def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, head_sha: str,
+                                milestone_id: str | None = None) -> bool:
     rows = conn.execute(
         "SELECT m.state, m.verified_head_sha, m.verified_contract_sha256, "
         "e.head_sha AS evidence_head, e.contract_sha256 AS evidence_contract, e.repository, "
         "e.valid, e.dirty, e.exit_code FROM milestones m LEFT JOIN evidence_records e "
         "ON e.evidence_id = m.verified_evidence_id AND e.feature_id = m.feature_id "
-        "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ?", (feature["feature_id"],),
+        "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ? AND (? IS NULL OR m.milestone_id = ?)",
+        (feature["feature_id"], milestone_id, milestone_id),
     ).fetchall()
     return bool(rows) and all(
         m["state"] == "VERIFIED" and m["verified_head_sha"] == head_sha
@@ -697,6 +699,20 @@ def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, 
         and m["evidence_head"] == head_sha and m["evidence_contract"] == feature["contract_sha256"]
         and m["repository"] == feature["repository"] and m["valid"] == 1
         and m["dirty"] == 0 and m["exit_code"] == 0 for m in rows
+    )
+
+
+def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head_sha: str,
+                                 contract_sha256: str | None) -> None:
+    conn.execute(
+        "UPDATE evidence_records SET valid = 0 WHERE feature_id = ? AND (head_sha IS NOT ? OR contract_sha256 IS NOT ?)",
+        (feature_id, head_sha, contract_sha256),
+    )
+    conn.execute(
+        "UPDATE milestones SET state = 'QUEUED', verified_head_sha = NULL, verified_contract_sha256 = NULL, "
+        "verified_evidence_id = NULL WHERE feature_id = ? AND state = 'VERIFIED' "
+        "AND (verified_head_sha IS NOT ? OR verified_contract_sha256 IS NOT ?)",
+        (feature_id, head_sha, contract_sha256),
     )
 
 
@@ -782,13 +798,11 @@ class Controller:
                                   required_action="wait for a trusted predecessor completion boundary")
 
     def _require_verified_dependencies(self, conn: sqlite3.Connection, feature_id: str, milestone: sqlite3.Row) -> None:
+        feature = self._require_feature_row(conn, feature_id)
         for dep in json.loads(milestone["depends_on_json"]):
-            dep_row = conn.execute(
-                "SELECT state FROM milestones WHERE feature_id = ? AND milestone_id = ?", (feature_id, dep)
-            ).fetchone()
-            if dep_row is None or dep_row["state"] != "VERIFIED":
+            if not _milestone_evidence_current(conn, feature, feature["head_sha"], dep):
                 raise ControllerError("milestone_dependency_unsatisfied", "$.depends_on",
-                                      f"dependency {dep} in state VERIFIED", dep_row["state"] if dep_row else None)
+                                      f"dependency {dep} verified on current head and contract", dep)
 
     def _append_journal(
         self,
@@ -1350,6 +1364,7 @@ class Controller:
                 raise
 
     def _earliest_ready_milestone(self, conn: sqlite3.Connection, feature_id: str) -> str | None:
+        feature = self._require_feature_row(conn, feature_id)
         rows = conn.execute(
             "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
             (feature_id,),
@@ -1358,7 +1373,7 @@ class Controller:
         for r in rows:
             if r["state"] in {"QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE"}:
                 deps = json.loads(r["depends_on_json"])
-                if all(d in by_id and by_id[d]["state"] == "VERIFIED" for d in deps):
+                if all(d in by_id and _milestone_evidence_current(conn, feature, feature["head_sha"], d) for d in deps):
                     return r["milestone_id"]
         return None
 
@@ -1802,6 +1817,7 @@ class Controller:
                     """,
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 self._append_journal(
                     conn,
@@ -2008,6 +2024,7 @@ class Controller:
                     """,
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 resumed_pkg = self._build_session_package(conn, feature_id, milestone_id)
                 resumed_pkg["observation"] = "historical_unverified"
@@ -2101,6 +2118,7 @@ class Controller:
                     "UPDATE features SET head_sha = ?, revision = ?, updated_at = ? WHERE feature_id = ?",
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 self._append_journal(
                     conn,
@@ -2187,7 +2205,14 @@ class Controller:
             cached = self._check_idempotency(conn, idempotency_key, idem_payload)
             if cached is not None:
                 current = self._require_feature_row(conn, feature_id)
-                if current["revision"] != cached.get("revision"):
+                try:
+                    worktree = Path(current["canonical_worktree"])
+                    current_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+                    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip())
+                except (OSError, subprocess.SubprocessError):
+                    current_head, dirty = None, True
+                if (current["revision"] != cached.get("revision") or current_head != current["head_sha"] or dirty
+                        or not _milestone_evidence_current(conn, current, current["head_sha"], milestone_id)):
                     raise ControllerError("stale_verification_receipt", "$.idempotency_key", "current verification receipt",
                                           idempotency_key, category="ACCEPTANCE_GAP", retryable=False)
                 return cached
@@ -2228,8 +2253,8 @@ class Controller:
                     ) from exc
 
             head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
-            if f_row["qa_state"] == "TARGETED_REVIEW" and head_sha != f_row["head_sha"]:
-                raise ControllerError("stale_verification_head", "$.head_sha", "current repaired head", head_sha,
+            if head_sha != f_row["head_sha"]:
+                raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
             dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip())
             if dirty:
@@ -2451,28 +2476,7 @@ class Controller:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 target_contract = current_contract_sha256 or f_row["contract_sha256"]
-                conn.execute(
-                    """
-                    UPDATE evidence_records
-                       SET valid = 0
-                     WHERE feature_id = ?
-                       AND (head_sha != ? OR contract_sha256 != ?)
-                    """,
-                    (feature_id, current_head_sha, target_contract),
-                )
-                conn.execute(
-                    """
-                    UPDATE milestones
-                       SET state = 'QUEUED',
-                           verified_head_sha = NULL,
-                           verified_contract_sha256 = NULL,
-                           verified_evidence_id = NULL
-                     WHERE feature_id = ?
-                       AND state = 'VERIFIED'
-                       AND (verified_head_sha != ? OR verified_contract_sha256 != ?)
-                    """,
-                    (feature_id, current_head_sha, target_contract),
-                )
+                _invalidate_stale_milestones(conn, feature_id, current_head_sha, target_contract)
                 new_rev = int(f_row["revision"]) + 1
                 conn.execute(
                     """
