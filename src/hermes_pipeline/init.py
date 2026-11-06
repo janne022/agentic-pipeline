@@ -250,16 +250,28 @@ def _resolve_base():
 
 
 def _pr_body():
+    is_pr = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
     path = os.environ.get("GITHUB_EVENT_PATH")
     if not path:
+        if is_pr:
+            raise ValueError("pull request event payload is unavailable")
         return None
     try:
         with open(path, encoding="utf-8") as fh:
             event = json.load(fh)
-        body = (event.get("pull_request") or {}).get("body")
-        return None if body is None else str(body)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if is_pr:
+            raise ValueError("pull request event payload is unreadable") from exc
         return None
+    pr = event.get("pull_request") if isinstance(event, dict) else None
+    if not isinstance(pr, dict):
+        if is_pr:
+            raise ValueError("pull request event payload is missing pull_request")
+        return None
+    body = pr.get("body")
+    if body is not None and not isinstance(body, str):
+        raise ValueError("pull request body must be text or null")
+    return body or ""
 
 
 def _write_empty_artifact(receipt):
@@ -275,14 +287,20 @@ def _write_empty_artifact(receipt):
 
 def main() -> int:
     gates = sys.argv[1:]
+    body_gate = not gates or bool(set(gates) & {"pr-checklist", "decision-citation"})
+    try:
+        pr_body = _pr_body() if body_gate else None
+    except ValueError as exc:
+        print(f"vendored runner: {exc}", file=sys.stderr)
+        return 2
     diff, receipt = _read_diff()
-    if receipt.get("state") == "EMPTY":
+    if receipt.get("state") == "EMPTY" and not (body_gate and pr_body is not None):
         _write_empty_artifact(receipt)
         print("no gate ran: there is nothing to scan (EMPTY is not a pass).",
               file=sys.stderr)
         return 0
     code = run_checks(
-        ROOT, diff=diff, pr_body=_pr_body(),
+        ROOT, diff=diff, pr_body=pr_body,
         all_gates=bool(gates), only=gates or None, diff_receipt=receipt,
     )
     # Print the report from the artifact this run actually wrote, using the
