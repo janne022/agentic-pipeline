@@ -328,17 +328,93 @@ def test_required_checks_include_branch_protection_contexts(monkeypatch):
                for c in calls)
 
 
-def test_rulesets_only_repo_does_not_read_legacy_branch_protection(monkeypatch):
+def test_repository_rulesets_and_legacy_protection_are_both_read(monkeypatch):
     calls = []
 
     def pages(endpoint, **kwargs):
         calls.append(endpoint)
-        return [[{"ruleset_id": 23960963, "type": "required_status_checks",
-                  "parameters": {"required_status_checks": [
-                      {"context": "unit", "integration_id": 15368}]}}]]
+        if "/rules/" in endpoint:
+            return [[{"ruleset_id": 23960963, "type": "required_status_checks",
+                      "parameters": {"required_status_checks": [
+                          {"context": "unit", "integration_id": 15368}]}}]]
+        return [{"contexts": ["security"], "checks": [{"context": "security", "app_id": 42}]}]
 
     monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
     assert mergeauth.required_checks_for_branch("janne022/hermes-pipeline", "main") == [  # g0:allow:secrets t_068b4c5f non-secret test repository identifier
-        ("unit", 15368)]
-    assert len(calls) == 1
+        ("security", 42), ("unit", 15368)]
+    assert len(calls) == 2
     assert "/rules/branches/main" in calls[0]  # g0:allow:secrets t_068b4c5f non-secret ruleset endpoint path
+    assert "/protection/required_status_checks" in calls[1]  # g0:allow:secrets #132 public GitHub API path
+
+
+@pytest.mark.parametrize("status", ["HTTP 403", "HTTP 404"])
+@pytest.mark.parametrize("protected", [True, False])
+def test_unreadable_legacy_policy_only_accepted_for_proven_unprotected_branch(monkeypatch, status, protected):
+    def pages(endpoint, **kwargs):
+        if "/rules/" in endpoint:
+            return [[]]
+        raise mergeauth.SourceError(status)
+
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
+    monkeypatch.setattr(mergeauth, "gh_api", lambda *args, **kwargs: {"name": "main", "protected": protected})
+    if protected:
+        with pytest.raises(mergeauth.SourceError, match=status):
+            mergeauth.required_checks_for_branch("o/r", "main")
+    else:
+        assert mergeauth.required_checks_for_branch("o/r", "main") == []
+
+
+def test_ruleset_only_branch_requires_independent_empty_classic_rule_evidence(monkeypatch):
+    def pages(endpoint, **kwargs):
+        if "/rules/" in endpoint:
+            return [[{"ruleset_id": 1, "type": "required_status_checks",
+                      "parameters": {"required_status_checks": [{"context": "unit", "integration_id": 42}]}}]]
+        raise mergeauth.SourceError("HTTP 404")
+
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
+    monkeypatch.setattr(mergeauth, "gh_api", lambda *args: {
+        "name": "main", "protected": True, "protection": {"enabled": False}})
+    monkeypatch.setattr(mergeauth, "_no_classic_rules", lambda repo: True)
+    assert mergeauth.required_checks_for_branch("o/r", "main") == [("unit", 42)]
+    monkeypatch.setattr(mergeauth, "_no_classic_rules", lambda repo: False)
+    with pytest.raises(mergeauth.SourceError, match="HTTP 404"):
+        mergeauth.required_checks_for_branch("o/r", "main")
+
+
+@pytest.mark.parametrize("rules,permission,expected", [
+    ({"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}, "ADMIN", True),
+    ({"totalCount": 1, "nodes": [{"pattern": "main"}], "pageInfo": {"hasNextPage": False}}, "ADMIN", False),
+    ({"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": True}}, "ADMIN", False),
+    ({"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}, "READ", None),
+    ({"totalCount": False, "nodes": [], "pageInfo": {"hasNextPage": False}}, "ADMIN", None),
+])
+def test_classic_rule_absence_requires_complete_admin_response(monkeypatch, rules, permission, expected):
+    monkeypatch.setattr(mergeauth, "_run_gh", lambda args: json.dumps({"data": {"repository": {
+        "viewerPermission": permission, "branchProtectionRules": rules}}}))  # g0:allow:secrets #132 public GraphQL fields
+    if expected is None:
+        with pytest.raises(mergeauth.SourceError):
+            mergeauth._no_classic_rules("o/r")
+    else:
+        assert mergeauth._no_classic_rules("o/r") is expected
+
+
+def test_commit_statuses_use_sha_and_preserve_newest_first(monkeypatch):
+    seen = []
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", lambda endpoint: seen.append(endpoint) or [[
+        {"id": 2, "context": "unit", "state": "success"},
+        {"id": 1, "context": "unit", "state": "failure"},
+    ]])
+    rows = mergeauth.commit_statuses_for_sha("o/r", PR15_HEAD)
+    assert [row["id"] for row in rows] == [2, 1]
+    assert seen == [f"repos/o/r/commits/{PR15_HEAD}/statuses?per_page=100"]
+
+
+@pytest.mark.parametrize("row", [
+    {"id": 1, "context": "", "state": "success"},
+    {"id": 1, "context": "unit", "state": "unknown"},
+    {"id": None, "context": "unit", "state": "success"},
+])
+def test_malformed_commit_status_fails_closed(monkeypatch, row):
+    monkeypatch.setattr(mergeauth, "_gh_api_pages", lambda endpoint: [[row]])
+    with pytest.raises(mergeauth.SourceError):
+        mergeauth.commit_statuses_for_sha("o/r", PR15_HEAD)

@@ -53,7 +53,10 @@ uv run hpipe ci-verdict --repo OWNER/REPO --pr NUMBER
 importing any native board writer. This is the supported read-only subprocess
 boundary for the local native review-gate candidate. Required policy must be
 nonempty and the PR must still be open; old-head or absent-policy green is not
-authorization. The subprocess must be bounded and run with the normal scrubbed
+authorization. The observer evaluates one captured required-check policy and
+returns pending if a later read differs. This is point-in-time evidence, not an
+atomic GitHub snapshot or an authenticated review handoff. The subprocess must
+be bounded and run with the normal scrubbed
 profile environment, never copied worker claim pins.
 
 The separately delivered native patch parks PR-bearing request_review calls on

@@ -73,21 +73,34 @@ def verdict(repo: str, number: int) -> dict:
         base = mergeauth.pr_base_branch(repo, number)
         if not re.fullmatch(r"[0-9a-fA-F]{40}", head):
             raise SourceError("malformed current PR head SHA")
-        condition = mergedecide._check_contexts(repo, head, base=base, sleep=lambda _: None)
-        runs = mergeauth.actions_runs_for_sha(repo, head)
         required = mergeauth.required_checks_for_branch(repo, base)
-        needs_check_api = any(isinstance(item, tuple) and item[1] is not None for item in required)
-        checks = mergeauth.check_runs_for_sha(repo, head) if needs_check_api else []
+        condition = mergedecide._check_contexts(repo, head, base=base, sleep=lambda _: None,
+                                                required_checks=required)
+        runs = mergeauth.actions_runs_for_sha(repo, head)
+        checks = mergeauth.check_runs_for_sha(repo, head)
+        statuses = mergeauth.commit_statuses_for_sha(repo, head)
         references = tuple({k: row.get(k) for k in ("id", "name", "status", "conclusion", "html_url") if row.get(k) is not None}
                            for row in checks)
         run_refs = tuple({k: row.get(k) for k in ("id", "name", "status", "conclusion", "html_url") if row.get(k) is not None}
                          for row in runs)
         failed_jobs = []
+        jobs_by_run = {}
         for run in runs:
-            for job in mergeauth.run_job_outcomes(repo, int(run["id"])):
+            jobs_by_run[run["id"]] = mergeauth.run_job_outcomes(repo, int(run["id"]))
+            for job in jobs_by_run[run["id"]]:
                 if job.get("conclusion") not in (None, "success"):
                     failed_jobs.append({k: job.get(k) for k in ("id", "run_id", "name", "status", "conclusion", "html_url") if job.get(k) is not None})
         failed_jobs = tuple(failed_jobs[:50])
+        latest = mergedecide._check_contexts(repo, head, base=base, sleep=lambda _: None,
+                                             required_checks=required, workflow_runs=runs,
+                                             jobs_by_run=jobs_by_run, check_runs=checks,
+                                             commit_statuses=statuses)
+        if condition.met and not condition.blocked:
+            condition = latest
+            # A new workflow can be pending before its required job exists.
+            if condition.met and any(run.get("status") != "completed" for run in runs):
+                condition = mergedecide.Condition("a-required-contexts", False,
+                                                 "workflow run still pending at current head")
         if condition.blocked:
             state = _classify(condition.evidence)
             diagnostic = _safe_error(Exception(condition.evidence))
@@ -112,6 +125,8 @@ def verdict(repo: str, number: int) -> dict:
             return CIVerdict("pending", head, base, diagnostic="PR head/base changed during CI read", retry_after=30).to_dict()
         if _pr_state(repo, number) != "open":
             return CIVerdict("pending", head, base, diagnostic="PR is not open; review cannot be authorized").to_dict()
+        if mergeauth.required_checks_for_branch(repo, base) != required:
+            return CIVerdict("pending", head, base, diagnostic="Required-check policy changed during CI read", retry_after=30).to_dict()
         return receipt.to_dict()
     except Exception as exc:
         message = _safe_error(exc)
