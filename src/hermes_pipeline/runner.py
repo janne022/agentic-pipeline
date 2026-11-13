@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -373,23 +374,40 @@ def _run_e2e(
         else:
             notes.append("journeys pre-check: all feature stems covered")
 
+    project = f"hpipe-e2e-{uuid.uuid4().hex}" if services else None
+    compose = ["docker", "compose", "--project-name", project, "-f", str(compose_file)] if project else []
+    command_env = dict(env)
+    if project:
+        command_env["COMPOSE_PROJECT_NAME"] = project
+
+    def cleanup() -> str | None:
+        try:
+            result = subprocess.run([*compose, "down"], cwd=repo_root, env=command_env,
+                                    capture_output=True, text=True, timeout=60, check=False)
+        except (subprocess.SubprocessError, OSError) as exc:
+            return f"compose cleanup failed: {exc}"
+        if result.returncode != 0:
+            return f"compose cleanup failed: {(result.stderr or result.stdout).strip()[-2000:]}"
+        return None
+
     if services:
         try:
             subprocess.run(
-                f"docker compose -f {compose_file} up -d {' '.join(services)}",
-                shell=True, cwd=repo_root, capture_output=True, text=True,
+                [*compose, "up", "-d", *services],
+                cwd=repo_root, env=command_env, capture_output=True, text=True,
                 timeout=timeout, check=True,
             )
         except (subprocess.SubprocessError, OSError) as e:
-            subprocess.run(
-                f"docker compose -f {compose_file} down", shell=True, cwd=repo_root,
-                capture_output=True, text=True, timeout=60, check=False,
-            )
+            cleanup_error = cleanup()
+            errors = [f"compose up failed: {e}"]
+            if cleanup_error:
+                errors.append(cleanup_error)
             return _gate_entry("e2e", "declared", "FAIL",
-                               [f"compose up failed: {e}"], [], notes)
+                               errors, [], notes)
 
+    cleanup_error = None
     try:
-        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=env,
+        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=command_env,
                               capture_output=True, text=True, timeout=timeout)
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
@@ -398,11 +416,11 @@ def _run_e2e(
         detail = str(e)
     finally:
         if services:
-            subprocess.run(
-                f"docker compose -f {compose_file} down", shell=True, cwd=repo_root,
-                capture_output=True, text=True, timeout=60, check=False,
-            )
+            cleanup_error = cleanup()
 
+    if cleanup_error:
+        errors = [] if ok else [f"{gate['cmd']}: {detail}"]
+        return _gate_entry("e2e", "declared", "FAIL", [*errors, cleanup_error], [], notes)
     if ok:
         return _gate_entry("e2e", "declared", "PASS", [], [], notes)
     return _gate_entry("e2e", "declared", "FAIL", [f"{gate['cmd']}: {detail}"], [], notes)
