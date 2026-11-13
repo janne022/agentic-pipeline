@@ -179,6 +179,45 @@ def test_intake_and_delivery_policies_preserve_discussion_and_bounded_merge() ->
     assert "claim delivery only after verifying the merge" in gatekeeper
 
 
+def test_intake_requires_a_rendered_surface_differential_for_ui_cards() -> None:
+    """A UI card must name a design spec, a harness assertion and its evidence.
+
+    The chashack-bot cards that built the admin UI specified function only
+    (ID recycling, 400 on blank labels, dialog focus) and shipped a page with no
+    questions on it. Vocabulary in the body is not the check; the harness
+    assertion is.
+    """
+    _, body = _parts(INTAKE)
+    for phrase in (
+        "rendered-surface differential",
+        "harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it",
+        "its assertion — `assert signup",
+        "`incomplete` is unverified",
+        "Never waive the design pass in a card",
+    ):
+        assert phrase in body, phrase
+    assert "every scenario is reachable from a testable entry point and names a deterministic result" in " ".join(body.lower().split())
+    _, worker_skill = _parts(WORKER)
+    normalized_worker = " ".join(worker_skill.split())
+    assert "whether added or already present" in normalized_worker
+    assert "actually cover the changed behavior and pass" in normalized_worker
+    assert "missing or unrun evidence is unfinished" in normalized_worker
+    assert "a skipped test is not a passing test" in normalized_worker
+    assert "Do not ask the planner to merge silently, use a merge commit, or treat a zero exit from `gh` as proof" in normalized_worker
+    # The reviewer is the last line: a green typecheck/unit gate is not UI evidence.
+    _, reviewer = _parts(GATEKEEPER)
+    assert "a green typecheck/unit gate is not UI evidence" in reviewer
+    assert "`axe` `incomplete` is not a pass" in reviewer
+
+
+def test_accessibility_incomplete_review_is_specific_to_the_rule() -> None:
+    _, frontend = _parts(ROOT / "skills" / "frontend-ux" / "SKILL.md")
+    text = " ".join(frontend.split())
+    assert "review each `incomplete` finding using evidence appropriate to its rule" in text
+    assert "measuring contrast for contrast findings" in text
+    assert "every `incomplete` node resolved with a measured ratio" not in text
+
+
 def test_worker_contains_binding_gates_authority_and_completion_contracts() -> None:
     _, body = _parts(WORKER)
     for name in CANONICAL_DECLARED_CHECKS:
