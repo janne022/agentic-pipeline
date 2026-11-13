@@ -63,6 +63,12 @@ worktree for verification, or establish filesystem identity against path changes
 Until those boundaries are enforced, it cannot provide safe worker handoffs or
 substantiate portable harness support. See #168.
 
+Git HEAD and clean-status checks, and rehashing recorded artifacts, are
+point-in-time observations. They do not exclude later writes, prove control of
+ignored executable or configuration files, or provide an atomic filesystem and
+database boundary. A trusted supervisor and worktree isolation remain necessary
+before these observations can authorize independent verification or handoff.
+
 Candidate worker recovery records a logical lease fence and historical
 observations, not proof of worker termination or preserved, quiescent files.
 Caller-registered resource identifiers are not trusted authority to signal a

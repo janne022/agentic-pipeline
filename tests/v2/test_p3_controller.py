@@ -118,7 +118,7 @@ def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path
     ctrl.run_independent_milestone_verification(
         "feat-ci-wait",
         "M1",
-        command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
         case_ids=["public-page;renders"],
         layer="unit",
         environment="python-unit",
@@ -222,7 +222,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     ctrl.run_independent_milestone_verification(
         "feat-defect-repair",
         "M1",
-        command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
         case_ids=["public-page;renders"],
         layer="unit",
         environment="python-unit",
@@ -335,7 +335,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     assert mutated.value.code == "verification_source_changed"
     subprocess.run(["git", "restore", "app.txt"], cwd=repo_dir, check=True)
     ctrl.run_independent_milestone_verification(
-        "feat-defect-repair", "M1", command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        "feat-defect-repair", "M1", command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
         case_ids=["public-page;renders"], layer="unit", environment="python-unit",
         artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
         expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="verify-repaired-m1")
