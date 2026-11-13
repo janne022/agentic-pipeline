@@ -26,19 +26,19 @@ from test_graph_projection_real_repo import real  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
 
-#: Dotted calls with a statically located receiver retain call-edge evidence.
-#: Dynamic receivers remain possible calls until their origin is resolved.
+#: A receiver imported with ``from package import name`` can be a package
+#: attribute rather than the same-named module, so retain it as a possible call.
 DOTTED_DST_ROWS: dict[str, str] = {
-    "load_state": VERIFICATION["call_edge"],
-    "read_history": VERIFICATION["call_edge"],
-    "extract_repository": VERIFICATION["call_edge"],
-    "consumer_evidence": VERIFICATION["call_edge"],
-    "violations_for": VERIFICATION["call_edge"],
-    "filter_records": VERIFICATION["call_edge"],
+    "load_state": VERIFICATION["none"],
+    "read_history": VERIFICATION["none"],
+    "extract_repository": VERIFICATION["none"],
+    "consumer_evidence": VERIFICATION["none"],
+    "violations_for": VERIFICATION["none"],
+    "filter_records": VERIFICATION["none"],
     "index_text": VERIFICATION["none"],
-    "pr_oid": VERIFICATION["call_edge"],
-    "pull_fetch_head": VERIFICATION["call_edge"],
-    "scan_repo": VERIFICATION["call_edge"],
+    "pr_oid": VERIFICATION["none"],
+    "pull_fetch_head": VERIFICATION["none"],
+    "scan_repo": VERIFICATION["none"],
     "checklist_with_fallback": VERIFICATION["none"],
     "route_with_fallback": VERIFICATION["none"],
 }

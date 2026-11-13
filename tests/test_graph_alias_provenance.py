@@ -181,7 +181,7 @@ def test_unknown_qualified_receiver_does_not_resolve_unique_member_by_name(tmp_p
                for candidate in gate_rows)
 
 
-def test_relative_module_alias_resolves_original_name_not_alias_named_module(tmp_path):
+def test_relative_from_import_leaves_module_identity_ambiguous(tmp_path):
     package = tmp_path / "pkg"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
@@ -195,5 +195,7 @@ def test_relative_module_alias_resolves_original_name_not_alias_named_module(tmp
     rows = project_graph(tmp_path, build=True)["contracts"]
     real = next(row for row in rows if row["id"].endswith("/pkg/real.py#publish"))
     wrong = next(row for row in rows if row["id"].endswith("/pkg/external.py#publish"))
-    assert real["matched"] and any("consumer.py" in item for item in real["consumers"])
-    assert not wrong["matched"] and not wrong["consumers"]
+    for row in (real, wrong):
+        assert not row["matched"] and not row["consumers"]
+        assert any(call["file"] == "pkg/consumer.py" and call["callee"] == "external.publish"
+                   for call in row["ambiguous_calls"])

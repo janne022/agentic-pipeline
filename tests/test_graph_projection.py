@@ -296,16 +296,27 @@ class TestContractMatching:
             assert contract["matched"] is bool(
                 contract["publishers"] and contract["consumers"]
             )
+            if contract["matched"]:
+                assert contract["unmatched_reason"] is None
 
-    def test_matched_contract_names_publisher_consumer_and_edge(self, seeded: Path) -> None:
+        imported = next(c for c in contracts if c["name"] == "make_greeting")
+        assert imported["matched"]
+        assert imported["verification"] == VERIFICATION["import"]
+        assert "no connecting graph edge has been established" in imported["classification_reading"]
+
+    def test_matched_contract_names_publisher_consumer_and_evidence(self, seeded: Path) -> None:
         view = project_graph(seeded, build=True)
         matched = [c for c in view["contracts"] if c["matched"]]
 
         assert matched, "greet is defined and called"
         for contract in matched:
             assert contract["publishers"] and contract["consumers"]
-            assert contract["edge"]["resolved"] == "syntactic"
-            assert contract["edge"]["confidence"] < 1.0
+            if contract["edge"] is not None:
+                assert contract["edge"]["resolved"] == "syntactic"
+                assert contract["edge"]["confidence"] < 1.0
+            else:
+                assert contract["verification"] == VERIFICATION["import"]
+                assert "no connecting graph edge" in contract["classification_reading"]
 
     def test_unmatched_contract_states_which_side_is_missing(self, seeded: Path) -> None:
         from hermes_pipeline import graph_view

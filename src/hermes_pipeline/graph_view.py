@@ -1439,10 +1439,10 @@ def _contracts(
     ``CALLS`` edges name their callee by bare symbol name, not by node id, so a
     publisher is found by resolving that name against the symbols of the calling
     file's own service. A module-qualified callee - ``storage.load_state`` -
-    names the member through an alias the calling file binds, so the alias head
-    is resolved through the file's own import table and the suffix matched
-    against the imported module's files. An alias the imports of
-    ``_file_evidence`` do not explain (an importlib-loaded plugin attribute) is
+    names the member through an alias the calling scope binds, so the alias head
+    is resolved only through a visible, unchanged lexical import and matched
+    against the imported module's files. An alias whose origin is not established
+    (such as an importlib-loaded plugin attribute) is
     recorded as ambiguous rather than attributed by name alone. When the name does not
     resolve, that is the ``consumed-without-publisher`` finding - the call
     exists in source, the target is not in the graph, and saying so is more
@@ -1458,8 +1458,9 @@ def _contracts(
     pairing: dict[str, dict[str, Any]] = {}
     uncertain: dict[tuple[str, int], set[str]] = {}
     local_definitions: dict[tuple[str, int], dict[str, int]] = {}
+    module_bindings: dict[tuple[str, int], dict[str, str]] = {}
     shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
-                                    local_definitions=local_definitions)
+                                    local_definitions=local_definitions, module_bindings=module_bindings)
     ambiguous: dict[str, set[tuple[str, int, str]]] = {}
 
     def record_ambiguous(target: str, edge: dict[str, Any]) -> None:
@@ -1487,8 +1488,6 @@ def _contracts(
                     continue
                 if head in uncertain_names or "*" in uncertain_names:
                     candidates = set(by_name.get(member, []))
-                    if _is_identifier(edge["dst"].replace(".", "_")):
-                        candidates.update(_qualified_targets(edge, evidence, by_name, by_id))
                     for target in candidates:
                         if target != edge["src"]:
                             record_ambiguous(target, edge)
@@ -1526,7 +1525,7 @@ def _contracts(
                 edge["dst"].replace(".", "_")
             ):
                 targets = _qualified_targets(
-                    edge, evidence, by_name, by_id
+                    edge, module_bindings.get(_call_site(edge), {}), by_name, by_id
                 )
                 if not targets:
                     # A unique member name alone does not establish the
@@ -1636,6 +1635,14 @@ def _contracts(
             classes=classes, functions=functions, evidence_paths=evidence_paths,
             reference_paths=reference_paths,
         )
+        # Source evidence may add a consumer after the initial edge pairing.
+        # Only an import binding establishes which definition that consumer
+        # reaches; other source evidence (a bare reference, a parameter) keeps
+        # the row unmatched, because a same-named local can produce it.
+        if not called and kind == VERIFICATION["import"]:
+            row["matched"] = bool(row["publishers"] and row["consumers"])
+        if row["matched"] or kind == VERIFICATION["import"]:
+            row["unmatched_reason"] = _unmatched_reason(row["publishers"], row["consumers"])
         # Actionable means a reader could act on it. A local definition with no
         # caller is actionable only when nothing in the repository names it at
         # all: a method reached through a receiver has candidate consumers, and
@@ -1665,7 +1672,7 @@ def _contracts(
 
 def _qualified_targets(
     edge: dict[str, Any],
-    evidence: dict[str, FileEvidence],
+    module_bindings: dict[str, str],
     by_name: dict[str, list[str]],
     by_id: dict[str, dict[str, Any]],
 ) -> list[str]:
@@ -1676,13 +1683,9 @@ def _qualified_targets(
     published ``no-consumer-found`` with the caller sitting in the edge store.
     Two resolution steps, in strictness order:
 
-    1. The alias head (``storage``) through the calling file's own import
-       table: the imports ``_file_evidence`` recorded say which module each
-       alias names, and the member is the definition whose file is that module
-       and whose bare name is the dotted tail - the same ``_module_resolves``
-       suffix match the import-evidence guard already runs. Scoped to the
-       calling file, so an alias reused for a different module elsewhere cannot
-       clear this call.
+    1. The alias head (``storage``) through the call site's visible,
+       unchanged lexical import. The member is the definition whose file is
+       that module and whose bare name is the dotted tail.
     2. When no import explains the receiver, a unique member name is not
        enough to determine its origin; callers retain those as ambiguous.
 
@@ -1693,23 +1696,16 @@ def _qualified_targets(
     """
     dst = edge["dst"]
     head, _, tail = dst.partition(".")
+    if "." in tail:
+        # An intermediate attribute may be an object, not a submodule. Its
+        # provenance is not established by an import of the leading name.
+        return []
     member = tail.rsplit(".", 1)[-1]
-    # Multiple indexed file nodes can refer to the same path. Resolve the
-    # actual edge source instead of reversing the lossy file_owner mapping.
-    src_file = by_id.get(edge["src"], {}).get("file") or ""
-    if src_file:
-        bindings = {module for alias, module in evidence.get(src_file, FileEvidence()).module_bindings
-                    if alias == head}
-        if len(bindings) == 1:
-            module_of = next(iter(bindings))
-            hits = [
-                node_id
-                for node_id in by_name.get(member, [])
+    module_of = module_bindings.get(head)
+    if module_of:
+        return [node_id for node_id in by_name.get(member, [])
                 if node_id != edge["src"]
-                and _module_resolves(module_of, by_id[node_id].get("file") or "")
-            ]
-            if hits:
-                return hits
+                and _module_resolves(module_of, by_id[node_id].get("file") or "")]
     # No import establishes the receiver's module.
     return []
 
@@ -1783,6 +1779,7 @@ def _call_shadowed_names(
     repo: Path, nodes: list[dict[str, Any]], edges: list[dict[str, Any]],
     *, uncertain: dict[tuple[str, int], set[str]] | None = None,
     local_definitions: dict[tuple[str, int], dict[str, int]] | None = None,
+    module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
@@ -1836,7 +1833,7 @@ def _call_shadowed_names(
                 scope = {"node": node, "kind": kind, "parent": parent,
                          "names": set(), "safe": set(), "imports": set(), "uncertain": set(),
                          "list_bindings": set(), "other_bindings": set(), "list_augments": set(),
-                         "definitions": {}, "changed": set(),
+                         "definitions": {}, "changed": set(), "import_entries": {},
                          "direct_statements": {id(statement) for statement in node.body}}
                 self.current = len(scopes)
                 scopes.append(scope)
@@ -1916,16 +1913,25 @@ def _call_shadowed_names(
             def visit_Import(self, node: ast.Import) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name.split(".")[0] for a in node.names)
                 scopes[self.current]["changed"].update(a.asname or a.name.split(".")[0] for a in node.names)
+                for item in node.names:
+                    name = item.asname or item.name.split(".")[0]
+                    module = item.name if item.asname else item.name.split(".")[0]
+                    scopes[self.current]["import_entries"].setdefault(name, []).append(
+                        (module, node.lineno, id(node) in scopes[self.current]["direct_statements"]))
 
             def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name for a in node.names)
                 scopes[self.current]["changed"].update(a.asname or a.name for a in node.names)
+                # A package attribute can take precedence over a same-named
+                # submodule, including through dynamic package hooks. An
+                # ImportFrom statement alone does not prove a module binding.
                 if any(a.name == "*" for a in node.names):
                     scopes[self.current]["wildcard_import"] = True
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
                 scopes[0]["changed"].update(node.names)
+                scopes[0]["uncertain"].update(node.names)
 
             def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
@@ -2047,6 +2053,7 @@ def _call_shadowed_names(
             names: set[str] = set()
             unknown: set[str] = set()
             defined: dict[str, int] = {}
+            bindings: dict[str, str] = {}
             seen: set[str] = set()
             for scope in chain:
                 all_names = scope["names"] | scope["imports"] | scope["uncertain"]
@@ -2055,13 +2062,18 @@ def _call_shadowed_names(
                         if (name not in seen and name not in scope["changed"] and len(lines) == 1
                                 and lines[0] < line):
                             defined[name] = lines[0]
+                    for name, entries in scope["import_entries"].items():
+                        if (name not in seen and name not in scope["names"]
+                                and name not in scope["uncertain"] and len(entries) == 1
+                                and entries[0][1] < line and entries[0][2]):
+                            bindings[name] = entries[0][0]
                 # Module and class names are looked up dynamically; a later or
                 # conditional assignment does not prove what an earlier call saw.
                 safe = set()
                 if scope["kind"] == "function" and not scope.get("wildcard_import"):
                     safe = scope["safe"] - scope["imports"] - scope["uncertain"]
                     names.update(safe - seen)
-                unknown.update((all_names - scope["imports"] - safe) - seen)
+                unknown.update((all_names - set(bindings) - safe) - seen)
                 seen.update(all_names)
             nested = ambiguous.get(line, set())
             result[site] = (names - nested if "*" not in nested else set()) - {"self", "cls"}
@@ -2070,6 +2082,9 @@ def _call_shadowed_names(
             if local_definitions is not None:
                 local_definitions[site] = {name: line for name, line in defined.items()
                                            if name not in nested and "*" not in nested}
+            if module_bindings is not None:
+                module_bindings[site] = {name: module for name, module in bindings.items()
+                                         if name not in nested and "*" not in nested}
     return result
 
 
@@ -2172,6 +2187,67 @@ def _js_direct_block_bindings(
                 result.update(found)
             return result
         return None
+    function_types = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function", "generator_function_declaration"}
+    var_cache: dict[int, set[str]] = {}
+
+    def function_bindings(function: Any) -> set[str]:
+        """Collect function-scoped bindings without entering nested functions."""
+        if function.id in var_cache:
+            return var_cache[function.id]
+        found: set[str] = set()
+        parameters = function.child_by_field_name("parameters")
+        parameter = function.child_by_field_name("parameter")
+        if parameter is not None:
+            found.update(names(parameter) or {"*"})
+        if parameters is not None:
+            for item in parameters.named_children:
+                pattern = item.child_by_field_name("pattern") if item.type in {"required_parameter", "optional_parameter"} else item
+                found.update(names(pattern) or {"*"})
+        def scan(node: Any) -> None:
+            if node.id != function.id and node.type in function_types:
+                return
+            if node.type == "variable_declaration":
+                for item in node.named_children:
+                    pattern = item.child_by_field_name("name")
+                    if pattern is not None:
+                        found.update(names(pattern) or {"*"})
+            elif node.type == "for_in_statement":
+                pattern = node.child_by_field_name("left")
+                if pattern is not None:
+                    found.update(names(pattern) or {"*"})
+            for child in node.named_children:
+                scan(child)
+        scan(function)
+        var_cache[function.id] = found
+        return found
+
+    def enclosing_bindings(call: Any) -> set[str]:
+        found: set[str] = set()
+        node = call.parent
+        while node is not None:
+            if node.type in function_types:
+                found.update(function_bindings(node))
+            if node.type in {"statement_block", "program"}:
+                for statement in node.named_children:
+                    if statement.type in {"lexical_declaration", "variable_declaration"}:
+                        for item in statement.named_children:
+                            pattern = item.child_by_field_name("name")
+                            if pattern is not None:
+                                found.update(names(pattern) or {"*"})
+                    elif statement.type in function_types | {"class_declaration"}:
+                        pattern = statement.child_by_field_name("name")
+                        if pattern is not None:
+                            found.update(names(pattern) or {"*"})
+                    elif statement.type == "import_statement":
+                        # Import resolution is not implemented for JS/TS;
+                        # keep candidate target attribution conservative.
+                        found.add("*")
+            if node.type == "catch_clause":
+                pattern = node.child_by_field_name("parameter")
+                if pattern is not None:
+                    found.update(names(pattern) or {"*"})
+            node = node.parent
+        return found
     result = {}
     for site in sites:
         candidates = calls.get(site[1], [])
@@ -2211,8 +2287,10 @@ def _js_direct_block_bindings(
                     local.update(known_binding(pattern, value) or set())
         if local:
             result[site] = local
-        if uncertain is not None and bound - local:
-            uncertain[site] = bound - local
+        if uncertain is not None:
+            unknown = (enclosing_bindings(call) | bound) - local
+            if unknown:
+                uncertain[site] = unknown
     return result
 
 
@@ -2402,7 +2480,6 @@ class FileEvidence:
     parameters: frozenset[str] = frozenset()
     references: frozenset[tuple[str, int]] = frozenset()
     imports: frozenset[tuple[str, str]] = frozenset()
-    module_bindings: frozenset[tuple[str, str]] = frozenset()
 
 
 def _source_evidence(repo: Path, nodes: list[dict[str, Any]]) -> dict[str, FileEvidence]:
@@ -2539,29 +2616,11 @@ def _file_evidence(
                 imported.add((record.symbol, module))
         else:  # a value, a ``with`` target or a decorator
             references.add((record.symbol, record.line))
-    module_bindings: set[tuple[str, str]] = set()
-    try:
-        tree = ast.parse(source.decode("utf-8", "replace"))
-    except SyntaxError:
-        tree = None
-    if tree is not None:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                raw_module = "." * node.level + (node.module or "")
-                module = _absolute_module(raw_module, relative, root_is_package) if node.level else raw_module
-                for item in node.names:
-                    if item.name != "*" and module:
-                        module_bindings.add((item.asname or item.name, f"{module}.{item.name}"))
-            elif isinstance(node, ast.Import):
-                for item in node.names:
-                    module_bindings.add((item.asname or item.name.split(".")[0],
-                                         item.name if item.asname else item.name.split(".")[0]))
     return FileEvidence(
         frozenset(reads),
         frozenset(parameters),
         frozenset(references),
         frozenset(imported),
-        frozenset(module_bindings),
     )
 
 
@@ -3479,6 +3538,9 @@ def _row_reading(row: dict[str, Any]) -> str:
     state = _contract_state(row)
     if row.get("ambiguous_call_count") and not row.get("consumers"):
         parts = [CLASSIFICATIONS[row["classification"]], "No consumer has been established."]
+    elif state == "matched" and not row.get("edge"):
+        parts = [CLASSIFICATIONS[row["classification"]],
+                 "This one has a publisher and source evidence of a consumer; no connecting graph edge has been established."]
     else:
         parts = [CLASSIFICATIONS[row["classification"]], _ROW_STATES[state]]
     reason = row.get("unmatched_reason")
