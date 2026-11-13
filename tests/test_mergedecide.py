@@ -61,6 +61,8 @@ def _view(payload):
 def make_script(monkeypatch, mapping):
     """subprocess.run seam: dispatch on the first mapping key found in argv."""
     mapping.setdefault("baseRefName", lambda a: _view({"baseRefName": "main"}))
+    mapping.setdefault("/statuses?", lambda a: _view([]))
+    mapping.setdefault("/check-runs?", lambda a: _Res(stdout=json.dumps([{"total_count": 0, "check_runs": []}])))
     def run(argv, **kw):
         text = " ".join(str(a) for a in argv)
         for key, responder in mapping.items():
@@ -172,6 +174,47 @@ class TestVerdictShape:
 
 class TestContextRule:
     """D-M1(a): required context green on the EXACT head SHA."""
+
+    @pytest.mark.parametrize("state", ["failure", "error", "pending"])
+    def test_required_failing_commit_status_blocks_green_check(self, monkeypatch, state):
+        _seams(monkeypatch)
+        monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
+                            lambda repo, sha: [{"id": 10, "context": "unit", "state": state}])
+        cond = mergedecide._check_contexts(REPO, HEAD, sleep=lambda _: None)
+        assert not cond.met
+        assert state in cond.evidence
+
+    def test_latest_commit_status_for_context_wins(self, monkeypatch):
+        _seams(monkeypatch)
+        monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha", lambda repo, sha: [
+            {"id": 11, "context": "unit", "state": "success"},
+            {"id": 10, "context": "unit", "state": "failure"},
+        ])
+        assert mergedecide._check_contexts(REPO, HEAD, sleep=lambda _: None).met
+
+    def test_commit_status_can_satisfy_unbound_required_context(self, monkeypatch):
+        _seams(monkeypatch, runs=[])
+        monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
+                            lambda repo, sha: [{"id": 10, "context": "unit", "state": "success"}])
+        assert mergedecide._check_contexts(REPO, HEAD, sleep=lambda _: None).met
+
+    def test_unreadable_commit_statuses_block_even_if_check_is_green(self, monkeypatch):
+        _seams(monkeypatch)
+        def fail(*args):
+            raise SourceError("HTTP 403 commit statuses unreadable")
+        monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha", fail)
+        result = mergedecide._check_contexts(REPO, HEAD, sleep=lambda _: None)
+        assert result.blocked and not result.met
+
+    def test_status_alone_does_not_prove_an_app_bound_context(self, monkeypatch):
+        _seams(monkeypatch, runs=[])
+        monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch", lambda *args: [("unit", 42)])
+        monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
+                            lambda repo, sha: [{"id": 10, "context": "unit", "state": "success"}])
+        monkeypatch.setattr(mergedecide.mergeauth, "check_runs_for_sha", lambda *args: [])
+        result = mergedecide._check_contexts(REPO, HEAD, sleep=lambda _: None)
+        assert not result.met
+        assert "missing required app" in result.evidence
 
     def test_green_context_returns_met(self, monkeypatch):
         _seams(monkeypatch, body="")
