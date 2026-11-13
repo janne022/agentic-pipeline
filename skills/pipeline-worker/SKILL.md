@@ -13,9 +13,8 @@ metadata:
 
 # Pipeline Worker Skill
 
-Implement bounded kanban cards in repositories, delivered through reviewable PRs. The
-repository defines the work; this skill defines safe implementation and evidence.
-`frontend-ux` extends it for UI work.
+Implement bounded kanban cards through reviewable PRs. The repository defines the
+work; `frontend-ux` extends this skill for UI work.
 
 ## When to Use
 
@@ -34,9 +33,8 @@ your own PR, or claim completion from a local run.
   are the execution contract.
 - Read repository instructions (`AGENTS.md`, contributing docs) and
   `.hermes/pipeline.yaml` if present. A missing manifest means default gates only.
-- Use `terminal` for Git, test, gate, GitHub, and package-manager commands; use
-  `read_file`, `search_files`, and `write_file` for repository work. Keep commands
-  explicit and record actual output.
+- Use `terminal` for Git, tests, gates, GitHub, and package managers; use
+  `read_file`, `search_files`, and `write_file` for repository work. Record actual output.
 - `test-driven-development` supplies the red-green-refactor discipline. Load it and
   follow its procedure; do not reproduce it here.
 - `kanban_request_review` delegates independent review to `qa-judge`; the task's
@@ -44,8 +42,8 @@ your own PR, or claim completion from a local run.
 
 ## How to Run
 
-1. Orient from the card and repository, then create one task branch, and run the
-   dependency pre-flight before the first code commit.
+1. Inspect the card and repository, create a task branch, and run dependency
+   pre-flight before the first code commit.
 2. Add a failing behavior test, implement the minimum, and refactor while green.
 3. Run the manifest ladder locally, open a PR with the required checklist and
    evidence, and wait for exact-head CI.
@@ -205,10 +203,14 @@ object with the C4 triple:
 {"pr": <n>, "head_sha": <sha>, "contract": "<OWNER>/<REPO>"}
 ```
 
-Include the PR URL, check names/conclusions, local exit code, and changed paths as
-additional metadata when available. The triple is an auditable claim checked against
-the contract; it is not permission to bypass CI. A `local-only` task may use the
-same PR fields when it has a PR, but it has no repository CI contract.
+A UI handoff names the harness, assertion (whether added or already present),
+execution result, and rendered-surface evidence path. An existing assertion must
+actually cover the changed behavior and pass; missing or unrun evidence is
+unfinished. Pinning `frontend-ux` does not mean it was read.
+
+Include the PR URL, check outcomes, local exit code and changed paths when
+available; the triple never bypasses CI. A `local-only` task may carry the same
+fields but has no CI contract.
 
 ### Scope, contracts, and the merge trigger
 
@@ -300,10 +302,10 @@ own text, so trust these over it:
   SHA and wait for the new run.
 - Do not ask the planner to merge silently, use a merge commit, or treat a zero
   exit from `gh` as proof that GitHub accepted the merge.
-- An unfinished-work marker, stub, skipped test, or empty body is incomplete, even
-  if the code imports. Fix it or report the blocker.
-- Keep local gate evidence attached to the PR, but do not put secrets, tokens, or
-  raw credentials in task metadata or a PR comment.
+- An unfinished marker, stub, skipped test, or empty body is incomplete even if it
+  imports. Fix it or report the blocker.
+- Keep local gate evidence on the PR; never put secrets or raw credentials in task
+  metadata or a PR comment.
 
 ## Verification
 
