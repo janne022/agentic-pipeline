@@ -66,9 +66,10 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 3. For each criterion, write a positive or negative result and the command or DOM
    observation that settles it. Criteria that are not independently checkable are
    findings; do not tick them merely because the author listed them.
-4. Run the repository's declared gates and the relevant behavioral probes. For UI,
-   use the journey and DOM/accessibility-tree checks in `frontend-ux`; a screenshot or
-   visual impression is not proof. Compare failures on the base when attribution is
+4. Run the repository's declared gates and the relevant behavioral probes. For UI, use
+   the journey and DOM/accessibility-tree checks in `frontend-ux`; a screenshot or
+   visual impression is not proof, a green typecheck/unit gate is not UI evidence,
+   and `axe` `incomplete` is not a pass. Require the harness assertion the card named. Compare failures on the base when attribution is
    uncertain.
 5. Verify CI on the exact head SHA. Confirm required names and conclusions, not a
    green aggregate from an earlier commit. Check mergeability and branch state at

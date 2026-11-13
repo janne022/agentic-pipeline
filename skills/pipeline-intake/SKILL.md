@@ -36,8 +36,7 @@ child without its parent's settled decisions in its body.
   present (inspect with `read_file` and `search_files`).
 - `kanban_create` for each dependency edge and task. The dispatcher and card body
   remain the durable state; chat context is not.
-- `frontend-ux` when a task touches user-visible behavior (Gherkin contract and
-  validity rules; do not restate those rules here).
+- `frontend-ux` when a task touches user-visible behavior (do not restate its rules here).
 
 ## How to Run
 
@@ -193,9 +192,9 @@ sequential dependencies explicit with `parents`; parallel slices never exceed
 the runtime's concurrency limit.
 
 Settle design decisions before creating children (API shapes, schemas, naming,
-compatibility, rollout order, deliberate scope). Put every decision the worker
-needs into every child body — a worker cannot see sibling context, and “follow
-the sibling task” is not a substitute.
+compatibility, rollout order, deliberate scope), and put every decision the worker
+needs into each child body — a worker cannot see sibling context, and “follow the
+sibling task” is not a substitute.
 
 ### 3. Write machine-checkable cards
 
@@ -266,15 +265,18 @@ Feature: <user capability>
 ```
 
 Cover the normal path, a concrete failure, and an empty state where one can
-exist. Validity and conversion rules belong to `frontend-ux` — load it and
-reference them; every scenario is reachable from a testable entry point and
-names a deterministic result.
+exist. Every scenario is reachable from a testable entry point and names a
+deterministic result. Validity rules belong to `frontend-ux` — load and reference it.
+
+**A UI card without a rendered-surface differential is not ready to route.** It names: the
+`DESIGN.md` section (or `no render spec`); the harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it — add or extend a gated journey as needed — with its assertion — `assert signup
+renders >= 1 question` — and evidence path. Never waive the design pass in a card;
+`incomplete` is unverified until reviewed with rule-appropriate evidence.
 
 ### 5. Route with the binding template
 
-Skills are first-attempt injection, not authority; a skill must exist before it
-is pinned. Copy the block verbatim, replacing only bracketed values and the
-decision text that belongs in the child body:
+Skills are first-attempt injection, not authority: a pinned skill must exist.
+Copy the block verbatim, substituting `<...>` and the child's decision text:
 
 Routing templates (planner copies verbatim; `<...>` substituted per task):
 
@@ -300,8 +302,6 @@ capped at two, dependencies as real `parents` links.
 - A missing `.hermes/pipeline.yaml` means honest defaults and G0-only coverage, not
   invented commands. `contract_drift` is only valid when a committed spec and a real
   generator exist.
-- A UI page description is not a journey. Include the failure and empty-state paths
-  and keep the `frontend-ux` validity rules in their owning skill.
 - Pinning a skill that is not installed silently provides no protection. Verify the
   target profile before creating the card.
 - Do not route review as a sibling that can finish before its implementation. Link
@@ -313,8 +313,8 @@ capped at two, dependencies as real `parents` links.
 Before declaring intake complete, read every created card with `kanban_show` and
 record: each requirement maps to one card or an explicit out-of-scope note; every
 child has machine-checkable acceptance bullets, explicit exclusions, and all
-settled decisions in its body; UI cards have journeys covering success, failure,
-and empty state with `frontend-ux` referenced for validity;
+settled decisions in its body; UI cards name a design spec, a harness
+assertion, and its evidence;
 `.hermes/pipeline.yaml`/`ci.contract` is recorded or G0-only noted; the routing
 block matches the role, two pins max, real parent links, and the repository
 contract on every code card; a reclaim-safe retry still has enough information
