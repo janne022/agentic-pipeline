@@ -54,7 +54,11 @@ def test_active_writer_blocks_overlapping_paths_but_not_siblings(tmp_path, owner
             ctrl.acquire_lease(feature, "M1", worker_id="worker", run_id="run-" + feature,
                                expected_revision=states[feature]["revision"], idempotency_key="lease-" + feature)
         assert exc.value.code == "worktree_lease_busy"
-        assert ctrl.get_feature(feature) == states[feature]
+        assert ctrl.get_feature(feature) == {
+            **states[feature],
+            "next_safe_action": "WAIT_FOR_WORKTREE_SUPERVISION",  # g0:allow:secrets public state label
+            "worktree_hold": "An overlapping worktree has an active lease.",
+        }
     ctrl.acquire_lease("sibling", "M1", worker_id="worker", run_id="run-sibling",
                        expected_revision=states["sibling"]["revision"], idempotency_key="lease-sibling")
 
