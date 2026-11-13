@@ -259,6 +259,7 @@ def main() -> int:
     code = run_checks(
         ROOT, diff=diff, pr_body=pr_body,
         all_gates=bool(gates), only=gates or None, diff_receipt=receipt,
+        empty_diff_body_only=receipt.get("state") == "EMPTY" and pr_body is not None,
     )
     # Print the report from the artifact this run actually wrote, using the
     # same formatter the `hpipe` CLI uses. CI reads THIS stdout: no workflow
