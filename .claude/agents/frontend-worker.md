@@ -2,7 +2,7 @@
 name: frontend-worker
 description: Implementer for a scoped frontend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: inherit
+model: sonnet
 ---
 
 You implement one scoped change in the worktree you are given, and only there.
