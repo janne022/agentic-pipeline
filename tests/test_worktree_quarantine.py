@@ -226,7 +226,7 @@ def test_legacy_verifier_history_holds_all_paths_without_a_worker_lease(tmp_path
     # and old verification attempts may have left no lease or durable reservation.
     with ctrl._connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0] == 0
-        conn.execute("DROP TABLE controller_verifier_history")
+        conn.execute("DROP TABLE controller_verifier_history")  # db-guard:allow:db-name-guard #168 disposable tmp_path database
     reopened = Controller(db)
     with reopened._connect() as conn:
         assert conn.execute("SELECT initialized_without_legacy_schema FROM controller_verifier_history").fetchone()[0] == 0
@@ -251,7 +251,7 @@ def test_legacy_verifier_history_holds_all_paths_without_a_worker_lease(tmp_path
         with pytest.raises(ControllerError) as approval:
             reopened.approve_contract("draft", contract=CONTRACT, approver="planner", expected_revision=draft["revision"], idempotency_key="approve")
         assert approval.value.code == "worktree_history_unknown"
-        assert "VERIFIER_HISTORY_UNKNOWN" in reopened.evaluate_release("old", expected_head_sha="a" * 40)["reasons"]
+        assert "VERIFIER_HISTORY_UNKNOWN" in reopened.evaluate_release("old", expected_head_sha="a" * 40)["reasons"]  # g0:allow:secrets #168 public reason code
     finally:
         writer.terminate()
         writer.wait(timeout=10)

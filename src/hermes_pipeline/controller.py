@@ -728,7 +728,7 @@ class Controller:
                 );
                 INSERT OR IGNORE INTO controller_verifier_history
                     SELECT 1, CASE WHEN present THEN 0 ELSE 1 END FROM _hpipe_preexisting_schema;
-                DROP TABLE _hpipe_preexisting_schema;
+                DROP TABLE _hpipe_preexisting_schema;  -- db-guard:allow:db-name-guard #168 temp table created in this transaction
             """ + SCHEMA_SQL + "\nCOMMIT;")
 
     def _connect(self) -> sqlite3.Connection:
@@ -3403,7 +3403,7 @@ class Controller:
 
         reasons: list[str] = []
         if self._legacy_verifier_history_unknown(conn):
-            reasons.append("VERIFIER_HISTORY_UNKNOWN")
+            reasons.append("VERIFIER_HISTORY_UNKNOWN")  # g0:allow:secrets #168 public reason code
         elif self._worktree_conflict(conn, f_row["canonical_worktree"]) is not None:
             reasons.append("WORKTREE_WRITER_UNVERIFIED")
         if conn.execute("SELECT 1 FROM feature_dependencies WHERE feature_id = ? LIMIT 1", (feature_id,)).fetchone():
