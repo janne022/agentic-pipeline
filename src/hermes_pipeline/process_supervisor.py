@@ -71,7 +71,7 @@ import uuid
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
-TOKEN_ENV = "HERMES_SUPERVISION_TOKEN"
+TOKEN_ENV = "HERMES_SUPERVISION_TOKEN"  # g0:allow:secrets #168 environment variable name, not a credential
 
 _SUBREAPER_LOCK = threading.Lock()
 _SUBREAPER_USERS = 0
