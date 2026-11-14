@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "hpipe": {
+      "command": "uv",
+      "args": ["run", "--quiet", "hpipe-mcp"]
+    }
+  }
+}
