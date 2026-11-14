@@ -123,11 +123,11 @@ class TestTheDiffResolvesInACIClone:
     """
 
     def test_checkout_fetches_enough_history_for_a_three_dot_diff(self, tmp_path):
-        """Every DIFF-READING job gets the full history.
+        """Every diff-reading job unshallows its explicit base ref.
 
         `git diff <base>...HEAD` needs the merge base; at checkout's default
         depth it exits 128 ("no merge base") and the gate has no diff to scan.
-        Measured: shallow -> git diff exits 128; fetch-depth 0 -> rc 0.
+        Measured: shallow -> git diff exits 128; targeted unshallow -> rc 0.
         The declared gates read the working tree only, so they stay shallow.
         """
         wf = yaml.safe_load(generate_workflow(_manifest(tmp_path)))
@@ -138,13 +138,8 @@ class TestTheDiffResolvesInACIClone:
             )
             assert checkout is not None, f"job '{gate}' does not check out"
             if gate in CANONICAL_GENERIC:
-                assert str(checkout.get("with", {}).get("fetch-depth")) == "0", (
-                    f"job '{gate}' checks out a shallow clone, so "
-                    "`git diff <base>...HEAD` cannot compute a merge base and "
-                    "the gate has no diff to scan. Measured: shallow -> git "
-                    "diff exits 128 'no merge base'; fetch-depth 0 -> rc 0 "
-                    "with the real diff"
-                )
+                assert checkout.get("with", {}).get("fetch-depth") == 1
+                assert "--unshallow" in _run_of(wf, gate, "Resolve and fetch the diff source")
             else:
                 # a declared gate runs the repo's own command in the tree;
                 # history would be dead weight, so the generator omits it
@@ -173,12 +168,13 @@ class TestTheDiffResolvesInACIClone:
         as green having scanned nothing. The event's own `before` SHA is the
         base that was actually pushed over.
         """
-        run = _run_of(yaml.safe_load(generate_workflow(_manifest(tmp_path))),
-                      "secrets", "Resolve and fetch the diff source")
-        assert "github.event.before" in run, (
+        wf = yaml.safe_load(generate_workflow(_manifest(tmp_path)))
+        step = next(s for s in wf["jobs"]["secrets"]["steps"]
+                    if s.get("name") == "Resolve and fetch the diff source")
+        assert step["env"]["HPIPE_BEFORE"] == "${{ github.event.before }}", (
             "the push variant diffs the default branch against itself, which "
             "is empty by construction; the push event carries the base SHA it "
-            "really moved over as `before`:\n" + run
+            "really moved over as `before`"
         )
 
 

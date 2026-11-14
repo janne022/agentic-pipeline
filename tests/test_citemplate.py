@@ -1,6 +1,8 @@
 """citemplate: generated workflow job names == C1 canonical list, exactly."""
 
 import os
+from pathlib import Path
+import shutil
 import subprocess
 
 import yaml
@@ -118,16 +120,17 @@ class TestDiffSourceIsNamed:
         # the push branch fetches its own before-SHA onto a named push-base ref
         assert ("refs/remotes/origin/" + "push-base") in generated
         push_ref = "refs/remotes/" + "origin/" + "push-base"
-        assert ('refspec="+${{ github.event.before }}:'
+        assert ('refspec="+$HPIPE_BEFORE:'
                 + push_ref + '"') in generated
         assert 'echo "spec=$refspec"' in generated
         assert 'git fetch --no-tags --quiet origin "$refspec"' in generated
+        assert 'git fetch --no-tags --quiet --unshallow origin "$refspec"' in generated
         # the diff source names that ref, two dots (rebase-merge rewrites history)
         assert push_ref + "..HEAD" in generated
         # the empty-by-construction spec is gone
         assert "origin/trunk...HEAD" not in generated
         # ...and the PR path still names the PR's own base ref
-        assert ("refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
+        assert ("refs/remotes/origin/$HPIPE_BASE_REF"
                 "...HEAD") in generated
 
     @pytest.mark.parametrize(
@@ -136,9 +139,9 @@ class TestDiffSourceIsNamed:
             ("pull_request", "main", "ignored",
              "refs/remotes/" + "origin/" + "main...HEAD",
              "+refs/heads/main:refs/remotes/" + "origin/main"),
-            ("push", "ignored", "abc123",
+            ("push", "ignored", "a" * 40,
              "refs/remotes/" + "origin/" + "push-base..HEAD",
-             "+abc123:refs/remotes/" + "origin/push-base"),
+             "+" + "a" * 40 + ":refs/remotes/" + "origin/push-base"),
         ],
     )
     def test_diff_step_executes_fetch_for_pr_and_push(
@@ -150,29 +153,35 @@ class TestDiffSourceIsNamed:
             step for step in workflow["jobs"]["g0-laziness"]["steps"]
             if step.get("name") == "Resolve and fetch the diff source"
         )
-        run = step["run"].replace("${{ github.event_name }}", event)
-        run = run.replace("${{ github.event.pull_request.base.ref }}", base_ref)
-        run = run.replace("${{ github.event.before }}", before)
-
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        git = bin_dir / "git"
-        git.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GIT_CALLS"\n')
-        git.chmod(0o755)
+        assert step["env"] == {
+            "HPIPE_EVENT_NAME": "${{ github.event_name }}",
+            "HPIPE_BASE_REF": "${{ github.event.pull_request.base.ref }}",
+            "HPIPE_BEFORE": "${{ github.event.before }}",
+        }
+        assert "${{" not in step["run"]
+        run = ('git() { printf \'%s\\n\' "$*" >> "$GIT_CALLS"; '
+               'if [ "$1" = rev-parse ]; then echo true; fi; }\n' + step["run"])
         output = tmp_path / "github-output"
         calls = tmp_path / "git-calls"
         env = os.environ | {
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "GITHUB_OUTPUT": str(output),
-            "GIT_CALLS": str(calls),
+            "GITHUB_OUTPUT": output.as_posix(),
+            "GIT_CALLS": calls.as_posix(),
+            "HPIPE_EVENT_NAME": event,
+            "HPIPE_BASE_REF": base_ref,
+            "HPIPE_BEFORE": before,
         }
-
-        subprocess.run(["bash", "-e", "-c", run], env=env, check=True)
+        bash = "bash"
+        if os.name == "nt":
+            git_exe = Path(shutil.which("git"))
+            bash = str(git_exe.parent.parent / "bin" / "bash.exe")
+        subprocess.run([bash, "-e", "-c", run], env=env, check=True)
 
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         assert values == {"source": expected_source, "spec": expected_refspec}
-        assert calls.read_text().splitlines() == [
-            f"fetch --no-tags --quiet origin {expected_refspec}"
+        expected_calls = ([f"check-ref-format refs/heads/{base_ref}"] if event == "pull_request" else [])
+        assert calls.read_text().splitlines() == expected_calls + [
+            "rev-parse --is-shallow-repository",
+            f"fetch --no-tags --quiet --unshallow origin {expected_refspec}",
         ]
 
     def test_declared_jobs_do_not_get_a_diff_step(self, tmp_path):
