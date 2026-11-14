@@ -609,6 +609,28 @@ def _wait_for_pid_file(path: Path, timeout_s: float = 10.0) -> int | None:
     return None
 
 
+def _wait_past_start_tick(pid: int, timeout_s: float = 2.0) -> bool:
+    """Wait (bounded, on a condition) until the kernel clock has passed ``pid``'s start tick.
+
+    Process start times have clock-tick resolution. A process started in the same tick
+    as a supervised root cannot be proven to predate it, so the supervisor counts it as a
+    possible descendant and fails closed. A negative control must provably start earlier.
+    """
+    from .process_supervisor import read_proc
+
+    info = read_proc(pid)
+    if info is None:
+        return False
+    hz = os.sysconf("SC_CLK_TCK")
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with open("/proc/uptime") as fh:
+            if float(fh.read().split()[0]) * hz > info.start_time + 1:
+                return True
+        time.sleep(0.005)
+    return False
+
+
 def _same_process_alive(identity: tuple[int, int] | None) -> bool:
     from .process_supervisor import read_proc
 
@@ -652,6 +674,8 @@ def _supervised_recovery_probe(
     # supervisor's candidate universe and exercises the attribution rule. It must stay untouched.
     unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     caller_registered = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    if sys.platform.startswith("linux"):
+        _wait_past_start_tick(unrelated.pid)
     facts: dict[str, Any] = {"supervision_error": None}
     root_identity: tuple[int, int] | None = None
     grandchild_identity: tuple[int, int] | None = None

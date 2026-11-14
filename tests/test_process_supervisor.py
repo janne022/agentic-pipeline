@@ -17,7 +17,7 @@ import pytest
 
 from hermes_pipeline import process_supervisor as ps
 from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.native_adapter import _DETACHING_WORKER, _wait_for_pid_file
+from hermes_pipeline.native_adapter import _DETACHING_WORKER, _wait_for_pid_file, _wait_past_start_tick
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="process supervision is Linux-only")
 TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
@@ -649,7 +649,7 @@ def test_reused_session_id_of_dead_member_is_never_signalled_or_reaped(superviso
 def test_own_session_process_started_before_spawn_is_untouched_and_does_not_block(supervisor, tmp_path):
     unrelated = subprocess.Popen(SLEEPER, start_new_session=True)
     try:
-        time.sleep(0.02)  # clock-tick resolution: the root must start strictly later
+        assert _wait_past_start_tick(unrelated.pid)  # tick resolution: the root must start strictly later
         supervisor.spawn("lease-a", SLEEPER, cwd=str(tmp_path))
         (result,) = supervisor.terminate_lease("lease-a", grace_s=0.5)
         assert result["outcome"] == "terminated_verified", result
