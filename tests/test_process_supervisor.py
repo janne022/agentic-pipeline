@@ -701,7 +701,7 @@ def test_release_fails_closed_when_no_termination_outcome_is_stored(supervisor, 
     ctrl = Controller(tmp_path / "c.db", process_supervisor=supervisor)
     lease = _leased(ctrl, tmp_path)
     owned = ctrl.spawn_supervised_process("sup", "M1", lease_id=lease["lease"]["lease_id"], argv=SLEEPER)
-    monkeypatch.setattr(ctrl, "_terminate_supervised_before_txn", lambda *a, **k: None)
+    monkeypatch.setattr(ctrl, "_terminate_supervised_before_txn", lambda *a, **k: None)  # g0:allow:secrets #168 private method name, not a credential
     with pytest.raises(ControllerError) as refused:
         _release(ctrl, "verification", lease)
     assert refused.value.code == "worker_termination_unverified"
