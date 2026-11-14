@@ -24,7 +24,7 @@ enforced or expected, not optional.
   `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
   Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
   are not rendered.
-- **MCP**: `hpipe` (`uv run hpipe-mcp`) provides read-only graph and decision
+- **MCP**: `hpipe` (`uv run hpipe-mcp`, approved on first use) provides read-only graph and decision
   queries.
 
 ## How work moves
