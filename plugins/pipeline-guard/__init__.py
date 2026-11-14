@@ -515,11 +515,18 @@ def _strip_heredoc_bodies(command: str) -> str:
 # shlex builds each token by repeated string concatenation, so its cost grows
 # with the square of one word's length (a 1 MB word took ~20 s). A run of plain
 # word characters this long is shortened to its first _LONG_WORD_KEEP
-# characters before tokenizing. Only characters with no shell meaning are in
-# the run, so every separator, quote and command word survives unchanged, and
-# a long path keeps a prefix long enough to say where it points.
-_LONG_WORD_RE = re.compile(r"""[^\s;&|<>()'"`\\$#]{512,}""")
+# characters before tokenizing. The run excludes every character with shell
+# meaning AND the path characters `/` and `.`, so a path is never cut: cutting
+# `./`*300 + `../outside` or `<pad>/profiles/x/skills/` changes where it
+# points (#177 round 8). Only path-free runs (base64, tokens, padding) shrink.
+# A path built from tiny segments still reaches shlex whole; its cost is
+# bounded by _MAX_COMMAND_CHARS.
+_LONG_WORD_RE = re.compile(r"""[^\s;&|<>()'"`\\$#/.]{512,}""")
 _LONG_WORD_KEEP = 256
+# A command larger than this is refused rather than checked: the checks are
+# super-linear on some shapes, and a hook that times out does not block.
+_MAX_COMMAND_CHARS = 256 * 1024
+_RULE_SIZE = "G-Z"
 
 
 # shlex also merges a run of punctuation into one token, with the same
@@ -1095,6 +1102,13 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 return _block(
                     _RULE_DEFAULT_BRANCH,
                     "refused a terminal call without a readable command string.",
+                )
+            if len(command) > _MAX_COMMAND_CHARS:
+                return _block(
+                    _RULE_SIZE,
+                    f"refused a {len(command)}-character command: over the "
+                    f"{_MAX_COMMAND_CHARS}-character limit the guard can check in time. "
+                    "Write large content to a file and pass the file instead.",
                 )
             return (
                 _check_default_branch_push(command)

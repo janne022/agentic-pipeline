@@ -14,7 +14,9 @@ enforced or expected, not optional.
     push in a message, write the message to a file and pass `-F <file>`;
   - no git command aimed outside the session's workspace;
   - no destructive database command against a name that is not test/CI-only;
-  - no hand writes to an installed profile's skill copies.
+  - no hand writes to an installed profile's skill copies;
+  - no shell command over 256 KiB (it is refused rather than checked; write
+    large content with the Write tool or to a file first).
 
   On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
   gates against `origin/<PR base or main>...HEAD` (override the base with

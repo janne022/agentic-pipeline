@@ -240,6 +240,18 @@ class TestDefaultBranchPush:
             guard._on_pre_tool_call(tool_name="terminal", args={"command": hostile})
             assert time.monotonic() - start < 10, len(hostile)
 
+    def test_an_oversized_command_is_refused_not_checked(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "echo " + "a" * (256 * 1024)})
+        assert result is not None and result["message"].startswith("[G-Z]")
+
+    def test_profile_skill_path_padding_is_not_cut(self, guard):
+        """Round 8: a padded path keeps its profiles/<x>/skills/ part."""
+        command = ("cp SKILL.md ~/.hermes/" + "./" * 300
+                   + "profiles/planner/skills/doc-index/SKILL.md")
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-D]")
+
     def test_a_push_beside_a_very_long_word_is_still_refused(self, guard):
         # The long-word fallback skips shlex, not the rule.
         result = guard._on_pre_tool_call(
@@ -492,6 +504,19 @@ class TestWorkspaceEscape:
         )
         assert result["action"] == "block"
         assert result["message"].startswith("[G-B3]")
+
+    @pytest.mark.parametrize("template", [
+        # Round 8: a path is never shortened, so padding cannot push the
+        # escaping part past a cut.
+        "git -C {inside}/{pad}../elsewhere log",
+        "cd {inside}/{pad}../elsewhere && git log",
+        "git -C {inside}{slashes}../elsewhere log",
+    ])
+    def test_path_padding_does_not_hide_an_escape(self, guard, workspace_repos, template):
+        inside, _outside = workspace_repos  # the fixture's sibling is `elsewhere`
+        command = template.format(inside=inside.as_posix(), pad="./" * 300, slashes="/" * 600)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command[:80]
 
     @pytest.mark.parametrize("template", [
         "echo {long} && cd {outside} && git status",
