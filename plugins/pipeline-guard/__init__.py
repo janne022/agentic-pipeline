@@ -249,20 +249,29 @@ def _push_arguments(segment: list[str]) -> list[str] | None:
     spaces in it, so it never matches here.
     """
     for start, word in enumerate(segment):
+        if not word.lower().endswith(("git", "git.exe", "git\"", "git'", "git.exe\"", "git.exe'")):
+            continue  # cheap pre-filter before the path check
         if Path(word.strip("\"'")).name.lower() not in _GIT_NAMES:
             continue
-        index = start + 1
-        while index < len(segment):
-            token = segment[index]
-            if token in _GIT_OPTIONS_WITH_VALUE:
-                index += 2
-                continue
-            if token.startswith("-"):
-                index += 1
-                continue
-            break
-        if index < len(segment) and segment[index] == "push":
-            return segment[index + 1 :]
+        arguments = _arguments_after_push(segment, start + 1)
+        if arguments is not None:
+            return arguments
+    return None
+
+
+def _arguments_after_push(words: list[str], index: int) -> list[str] | None:
+    """Skip git's global options from ``index``; the words after ``push``, if it follows."""
+    while index < len(words):
+        token = words[index]
+        if token in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if index < len(words) and words[index] == "push":
+        return words[index + 1 :]
     return None
 
 
@@ -296,20 +305,27 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
 # a message that names a push to the default branch is refused, exactly as
 # the original `\bgit\s+push\b` rule refused it.
 _RAW_SEPARATORS_RE = re.compile(r"[\n;&|]")
-_RAW_WORD_BREAKS_RE = re.compile(r"""["'`()$]""")
+# Substitution syntax separates words (`"$(git push ...)"`, backticks).
+_RAW_WORD_BREAKS_RE = re.compile(r"[`()$]")
+# Quotes and backslashes join: the shell reads `m""ain`, `m'a'in`, `ma\in`
+# and `o"rig"in` as `main` and `origin`, so they are deleted, not split on.
+_RAW_JOINERS_RE = re.compile(r"""["'\\]""")
 _RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
 
 
 def _raw_push_arguments(command: str) -> list[list[str]]:
     """Argument lists of every ``git ... push`` in the raw text."""
     found: list[list[str]] = []
-    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
+    text = _join_continuations(command)
+    text = _RAW_JOINERS_RE.sub("", _RAW_WORD_BREAKS_RE.sub(" ", text))
     for piece in _RAW_SEPARATORS_RE.split(text):
         words = piece.split()
         for index, word in enumerate(words):
-            if Path(word).name.lower() not in _GIT_NAMES:
+            # A path to git (`/usr/bin/git`, `...\cmd\git.exe` with its
+            # backslashes already joined) ends in the executable name.
+            if not word.lower().endswith(("git", "git.exe")):
                 continue
-            arguments = _push_arguments(words[index : index + _RAW_WINDOW])
+            arguments = _arguments_after_push(words[index + 1 : index + _RAW_WINDOW], 0)
             if arguments is not None:
                 found.append(arguments)
     return found

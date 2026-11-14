@@ -173,6 +173,18 @@ class TestDefaultBranchPush:
         "git commit --allow-empty -F - <<E'OF'\nmsg\nEOF\ngit push origin main\nE",
         "echo ' -m \"'; echo 'git push origin main' | bash; echo '\"'",
         "x=' -m \"'; eval 'git push origin main'; y='\"'",
+        # Round 5: quotes and backslashes join words in the shell; a script
+        # piped to an interpreter is seen only by the raw scan.
+        "bash <<'EOF'\ngit push origin m\"\"ain\nEOF",
+        "bash <<'EOF'\ngit push origin m'a'in\nEOF",
+        "bash <<'EOF'\ngit push origin ma''in\nEOF",
+        "bash <<'EOF'\ngit push origin ma\\in\nEOF",
+        "bash <<'EOF'\ngit push origin HEAD:ma\\in\nEOF",
+        "bash <<'EOF'\ngit push origin \\main\nEOF",
+        "bash <<'EOF'\ngit push or\\igin main\nEOF",
+        "bash <<'EOF'\ngit push o\"rig\"in main\nEOF",
+        "cat <<'EOF' | bash\ng\"it\" push origin main\nEOF",
+        "C:\\Program Files\\Git\\cmd\\git.exe push origin main",
     ])
     def test_blocks_every_form_that_updates_the_default_branch(self, guard, command):
         result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
