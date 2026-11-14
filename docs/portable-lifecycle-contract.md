@@ -112,6 +112,21 @@ Explicit limits:
   subreaper's tree by other means (a privileged helper, ptrace, another
   supervisor or a container runtime) is outside it. A fork rate that outruns
   the bounded termination deadline is reported unverified.
+- Liveness is judged per thread group. A zombie leader with a live thread is
+  alive, is signalled, and blocks verification. A session id counts as proof
+  of membership only while its leader's exact identity (pid and start time)
+  still exists.
+- Without pidfd support (Linux before 5.3), a signal is sent with `os.kill`
+  after re-reading the process identity. A pid reused in that window is a
+  residual race. `capabilities()["pidfd_signals"]` reports which path is used.
+- While the controller is a subreaper, unrelated orphans of its other children
+  are reparented to it. The supervisor reaps only processes it attributed and
+  recorded, so such orphans can accumulate as zombies until the controller
+  exits. `close()` clears the subreaper flag after the last supervisor in the
+  process closes, but only if the flag was not already set before.
+- Termination runs before the SQLite write transaction. The transaction then
+  re-checks the lease and classifies only the stored outcomes. If the state
+  changed in between, it fails closed, and a stopped worker's lease stays held.
 - Caller-registered identifiers from `register_owned_resource` are still never
   signalled and remain `unverified_no_supervisor`. The same applies to
   container resources and database namespaces, which are out of scope.

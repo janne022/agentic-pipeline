@@ -35,23 +35,39 @@ lease L when, walking up its ``ppid`` chain inside the universe, it reaches:
    matches the spawn record; or
 2. a process identity (pid and start time) recorded as a member of L at an
    earlier scan; or
-3. a top-level reparented process whose session id equals the session id of a
-   root of L, or the pid of a recorded member of L that led a session, and
-   whose start time is not earlier than the root's spawn; or
+3. a top-level reparented process whose session id is led by a session
+   leader whose exact identity still exists: an unreaped root of L, or a
+   recorded member of L that led a session and whose pid and start time are
+   still present in ``/proc``. Its start time must not be earlier than the
+   leader's. A session id alone is never proof once its leader is gone: the
+   pid, and so the sid value, can then be reused by an unrelated process that
+   starts its own session; or
 4. a top-level reparented process whose initial environment carries L's
    supervision token (inherited, so it survives double forks and ``setsid``).
 
-Any other live, non-zombie process in the universe that started at or after
-the earliest spawn of L's roots is *unattributed*. It is never signalled, and
-its presence makes L's termination ``termination_unverified``: the supervisor
+Any other live process in the universe that started at or after the earliest
+spawn of L's roots is *unattributed*. It is never signalled or reaped, and its
+presence makes L's termination ``termination_unverified``: the supervisor
 cannot prove it is not one of L's writers.
+
+Liveness is per thread group. A process is dead only when its ``/proc`` entry
+is gone (reaped) or its leader is a zombie and every entry under
+``/proc/<pid>/task`` is a zombie or gone. A leader whose main thread exited
+reads ``Z`` while other threads keep running; it is alive, is signalled
+(signals reach the thread group), and blocks verification. ``waitpid`` targets
+only fully dead children of the controller whose exact identity was recorded
+for the lease.
 
 Identity and signalling
 -----------------------
 A process identity is ``(pid, start_time)``, where start time is field 22 of
 ``/proc/<pid>/stat``. Before every signal the identity is re-read; where the
 kernel supports pidfds the signal is sent through a pidfd opened before the
-identity check, so a reused pid can never receive it. A supervised root's pid
+identity check, so a reused pid can never receive it. Without pidfd support
+(kernels older than 5.3) the fallback re-reads the identity and then calls
+``os.kill``; a reuse in that window is a residual race (TOCTOU). Exposure is
+limited to processes the scan saw in the controller's own reparented tree,
+and ``capabilities()`` reports ``pidfd_signals``. A supervised root's pid
 cannot be reused while the supervisor holds its unreaped ``Popen`` handle, so
 the root's process group is signalled only while the root is unreaped and its
 identity matches.
@@ -86,6 +102,9 @@ class ProcInfo:
     sid: int
     state: str
     start_time: int
+    # True only when the leader is a zombie AND no thread of the group is live.
+    # A leader whose main thread exited reads "Z" while other threads still run.
+    defunct: bool = False
 
     @property
     def identity(self) -> tuple[int, int]:
@@ -166,10 +185,37 @@ def read_proc(pid: int) -> ProcInfo | None:
     if len(rest) < 20:
         return None
     try:
-        return ProcInfo(pid=int(pid), state=rest[0], ppid=int(rest[1]), pgid=int(rest[2]),
-                        sid=int(rest[3]), start_time=int(rest[19]))
+        state = rest[0]
+        return ProcInfo(pid=int(pid), state=state, ppid=int(rest[1]), pgid=int(rest[2]),
+                        sid=int(rest[3]), start_time=int(rest[19]),
+                        defunct=state in ("Z", "X") and _all_threads_dead(int(pid)))
     except ValueError:
         return None
+
+
+def _all_threads_dead(pid: int) -> bool:
+    """True when every thread of the group is a zombie or gone.
+
+    Unknown counts as alive: an unreadable task list never makes a process dead.
+    """
+    try:
+        tids = os.listdir(f"/proc/{int(pid)}/task")
+    except FileNotFoundError:
+        return True  # whole group gone between the stat read and this one
+    except OSError:
+        return False
+    for tid in tids:
+        try:
+            with open(f"/proc/{int(pid)}/task/{tid}/stat", "rb") as fh:
+                raw = fh.read().decode("utf-8", "replace")
+        except FileNotFoundError:
+            continue  # this thread exited
+        except OSError:
+            return False
+        rest = raw[raw.rfind(")") + 2:].split()
+        if not rest or rest[0] not in ("Z", "X"):
+            return False
+    return True
 
 
 def _snapshot() -> dict[int, ProcInfo]:
@@ -385,9 +431,12 @@ class ProcessSupervisor:
             for lease_id, members in self._members.items():
                 for ident in members:
                     member_owner[ident] = lease_id
-                    # A recorded member that led a session (sid == pid) may have
-                    # left session-mates behind after it exited.
-                    if members[ident] == ident[0]:
+                    # A recorded session leader (sid == pid) vouches for its session only
+                    # while that exact leader identity still exists (alive or unreaped).
+                    # Once it is gone its pid, and so the sid value, can be reused by an
+                    # unrelated process with its own session.
+                    leader = procs.get(ident[0])
+                    if members[ident] == ident[0] and leader is not None and leader.start_time == ident[1]:
                         sid_owner.setdefault(ident[0], (lease_id, ident[1]))
             found: dict[str, list[ProcInfo]] = {}
             unattributed: list[ProcInfo] = []
@@ -397,7 +446,7 @@ class ProcessSupervisor:
                 owner = root_by_identity.get(ident) or member_owner.get(ident) or owner
                 if owner is not None:
                     found.setdefault(owner, []).append(info)
-                elif info.state != "Z":
+                elif not info.defunct:
                     unattributed.append(info)
                 for child in children.get(info.pid, []):
                     walk(child, owner)
@@ -459,9 +508,11 @@ class ProcessSupervisor:
             except OSError:
                 pass  # group already empty; per-identity signals follow
 
-    def _reap(self, infos: Iterable[ProcInfo]) -> None:
+    def _reap(self, lease_id: str, infos: Iterable[ProcInfo]) -> None:
+        """waitpid only fully dead children of the controller whose exact identity was recorded for the lease."""
+        recorded = self._members.get(lease_id, {})
         for info in infos:
-            if info.state == "Z" and info.ppid == self._pid:
+            if info.defunct and info.ppid == self._pid and info.identity in recorded:
                 try:
                     os.waitpid(info.pid, os.WNOHANG)
                 except ChildProcessError:
@@ -496,7 +547,7 @@ class ProcessSupervisor:
                     root_status[r.handle_id] = "reaped_earlier"
                 elif info is None or info.start_time != r.start_time:
                     root_status[r.handle_id] = "identity_mismatch"
-                elif info.state == "Z":
+                elif info.defunct:
                     root_status[r.handle_id] = "exited_before_recovery"
                 else:
                     root_status[r.handle_id] = "running"
@@ -511,14 +562,15 @@ class ProcessSupervisor:
                 for r in pending:
                     self._signal_group(r, sig)
                 for info in found.get(lease_id, []):
-                    if info.state != "Z" and self._signal_identity(info.identity, sig):
+                    # A zombie leader with live threads is alive; signalling it reaches the thread group.
+                    if not info.defunct and self._signal_identity(info.identity, sig):
                         signalled.add(info.pid)
 
             def settle(until: float) -> list[ProcInfo]:
                 while True:
                     found, _, _ = self._scan()
                     members = non_root(found)
-                    self._reap(members)
+                    self._reap(lease_id, members)
                     if not members:
                         # Reap roots last: an unreaped root keeps its pid, pgid and sid reserved.
                         for r in pending:
@@ -559,6 +611,24 @@ class ProcessSupervisor:
                              surviving_pids=survivors, unattributed_pids=blocking,
                              descendants_signalled=sorted(signalled - {r.pid}))
             return [dict(r.outcome or {}) for r in roots]
+
+    def outcomes(self, lease_id: str) -> list[dict[str, Any]]:
+        """Stored termination outcomes for the lease's roots, without sending any signal.
+
+        A root that was never terminated is reported unverified (``termination_not_attempted``).
+        """
+        out = []
+        for r in self.roots(lease_id):
+            if r.outcome is not None:
+                out.append(dict(r.outcome))
+            else:
+                out.append({"handle_id": r.handle_id, "lease_id": r.lease_id, "pid": r.pid,
+                            "start_time": r.start_time, "supervisor_instance": r.supervisor_instance,
+                            "termination_requested": False, "signals_sent": False, "root_status": "not_terminated",
+                            "outcome": "termination_unverified", "reason": "termination_not_attempted",
+                            "exit_code": r.popen.returncode, "surviving_pids": [], "unattributed_pids": [],
+                            "descendants_signalled": []})
+        return out
 
     def _record(self, root: SupervisedProcess, outcome: str, *, root_status: str, signalled: bool,
                 reason: str | None, surviving_pids: list[int] | None = None,

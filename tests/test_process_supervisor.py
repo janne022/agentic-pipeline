@@ -489,3 +489,220 @@ def test_expiry_holds_lease_until_supervised_writer_is_verified_stopped(supervis
                                           expected_revision=expired["revision"], idempotency_key="recover")
     assert rec["worker_termination_verified"] is True
     assert [r["outcome"] for r in rec["cleaned_resources"]] == ["terminated_verified"]
+
+
+# -- review regressions ------------------------------------------------------------
+
+# Reviewer probe (BLOCKING 1): the root double-forks; the grandchild calls setsid, then execve.
+# The grandchild starts a non-daemon writer thread; its main thread then calls the raw exit
+# syscall. The leader reads "Z" in /proc/<pid>/stat while the writer keeps appending.
+THREAD_ZOMBIE = r'''
+import os, sys, time
+pid_file, out_file, go_file, keep_env = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+GRAND = """
+import ctypes, os, platform, sys, threading, time
+path, go = sys.argv[1], sys.argv[2]
+def writer():
+    while True:
+        with open(path, "a") as fh:
+            fh.write("x")
+        time.sleep(0.01)
+threading.Thread(target=writer).start()
+while not os.path.exists(go):
+    time.sleep(0.01)
+ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)
+"""
+child = os.fork()
+if child == 0:
+    os.setsid()
+    g = os.fork()
+    if g == 0:
+        os.execve(sys.executable, [sys.executable, "-c", GRAND, out_file, go_file],
+                  dict(os.environ) if keep_env else {})
+    with open(pid_file + ".tmp", "w") as fh:
+        fh.write(str(g))
+    os.replace(pid_file + ".tmp", pid_file)
+    os._exit(0)
+os.waitpid(child, 0)
+open(pid_file + ".middle-gone", "w").close()
+time.sleep(60)
+'''
+thread_probe = pytest.mark.skipif(
+    sys.platform != "linux" or os.uname().machine not in ("x86_64", "aarch64"),
+    reason="raw SYS_exit probe needs Linux on x86_64 or aarch64")
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def _grows(path: Path, window_s: float = 0.3) -> bool:
+    before = _size(path)
+    deadline = time.monotonic() + window_s
+    while time.monotonic() < deadline:
+        if _size(path) > before:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _start_thread_zombie(supervisor, tmp_path: Path, *, keep_env: bool, refresh: bool):
+    pid_file, out, go = tmp_path / "g.pid", tmp_path / "out.txt", tmp_path / "go"
+    supervisor.spawn("lease-a", [sys.executable, "-c", THREAD_ZOMBIE, str(pid_file), str(out), str(go),
+                                 "1" if keep_env else "0"], cwd=str(tmp_path))
+    grandchild = _identity(_wait_for_pid_file(pid_file))
+    assert grandchild is not None and _wait_file(Path(str(pid_file) + ".middle-gone"))
+    assert _wait_file(out)
+    if refresh:
+        supervisor.refresh()  # token readable while the leader thread is still live
+    go.write_text("go")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and ps.read_proc(grandchild[0]).state != "Z":
+        time.sleep(0.01)
+    info = ps.read_proc(grandchild[0])
+    assert info.state == "Z" and info.defunct is False, "leader is a zombie but its writer thread lives"
+    assert _grows(out), "writer thread must still be appending"
+    return grandchild, out
+
+
+@thread_probe
+def test_zombie_leader_with_live_thread_is_never_verified(supervisor, tmp_path, monkeypatch):
+    grandchild, out = _start_thread_zombie(supervisor, tmp_path, keep_env=False, refresh=False)
+    try:
+        real_signal_identity = supervisor._signal_identity
+        signalled = []
+        monkeypatch.setattr(supervisor, "_signal_identity",
+                            lambda ident, sig: signalled.append(ident) or real_signal_identity(ident, sig))
+        (result,) = supervisor.terminate_lease("lease-a", grace_s=0.2)
+        assert result["outcome"] == "termination_unverified", result
+        assert result["reason"] == "unattributed_reparented_processes"
+        assert grandchild[0] in result["unattributed_pids"]
+        assert grandchild not in signalled
+        assert supervisor.attests_writers_terminated("lease-a") is False
+        assert _grows(out), "the probe's writer is still running, so verification would have been false"
+    finally:
+        _kill(grandchild)
+
+
+@thread_probe
+def test_attributed_zombie_leader_with_live_thread_is_signalled_until_every_thread_is_gone(supervisor, tmp_path):
+    grandchild, out = _start_thread_zombie(supervisor, tmp_path, keep_env=True, refresh=True)
+    try:
+        (result,) = supervisor.terminate_lease("lease-a", grace_s=0.5)
+        assert result["outcome"] == "terminated_verified", result
+        assert grandchild[0] in result["descendants_signalled"]
+        assert ps.read_proc(grandchild[0]) is None  # every thread gone and the group reaped
+        assert not _grows(out)
+        assert supervisor.attests_writers_terminated("lease-a") is True
+    finally:
+        _kill(grandchild)
+
+
+@linux_only
+def test_reused_session_id_of_dead_member_is_never_signalled_or_reaped(supervisor, tmp_path, monkeypatch):
+    """BLOCKING 2: a session id is not proof once its recorded leader is gone.
+
+    Recreates the reuse deterministically: an unrelated process in its own session
+    (pid X, sid X) runs, and the supervisor holds a record of an earlier session-leading
+    member with the same pid X but an older start time. That is exactly the state after
+    the member died and X was reused.
+    """
+    proc = supervisor.spawn("lease-a", SLEEPER, cwd=str(tmp_path))
+    unrelated = subprocess.Popen(SLEEPER, start_new_session=True)  # started after the root's spawn
+    try:
+        info = ps.read_proc(unrelated.pid)
+        assert info.sid == unrelated.pid and info.ppid == os.getpid()
+        dead_member = (unrelated.pid, info.start_time - 1)
+        supervisor._members["lease-a"][dead_member] = unrelated.pid  # the old member led session X
+        assert info.start_time >= dead_member[1]
+
+        real_signal_identity, real_waitpid, real_kill, real_killpg = (
+            supervisor._signal_identity, os.waitpid, os.kill, os.killpg)
+        touched = []
+
+        def guard(pid):
+            if pid == unrelated.pid:
+                touched.append(pid)
+
+        monkeypatch.setattr(supervisor, "_signal_identity",
+                            lambda ident, sig: guard(ident[0]) or real_signal_identity(ident, sig))
+        monkeypatch.setattr(os, "waitpid", lambda pid, opts: guard(pid) or real_waitpid(pid, opts))
+        monkeypatch.setattr(os, "kill", lambda pid, sig: guard(pid) or real_kill(pid, sig))
+        monkeypatch.setattr(os, "killpg", lambda pgid, sig: guard(pgid) or real_killpg(pgid, sig))
+        (result,) = supervisor.terminate_lease("lease-a", grace_s=0.2)
+        monkeypatch.undo()
+        assert touched == [], "unrelated own-session process was signalled or reaped"
+        assert unrelated.poll() is None
+        assert result["outcome"] == "termination_unverified"
+        assert result["reason"] == "unattributed_reparented_processes"
+        assert unrelated.pid in result["unattributed_pids"]
+        assert proc.popen.returncode is not None  # the real root was still terminated
+    finally:
+        unrelated.kill()
+        unrelated.wait()
+
+
+@linux_only
+def test_own_session_process_started_before_spawn_is_untouched_and_does_not_block(supervisor, tmp_path):
+    unrelated = subprocess.Popen(SLEEPER, start_new_session=True)
+    try:
+        time.sleep(0.02)  # clock-tick resolution: the root must start strictly later
+        supervisor.spawn("lease-a", SLEEPER, cwd=str(tmp_path))
+        (result,) = supervisor.terminate_lease("lease-a", grace_s=0.5)
+        assert result["outcome"] == "terminated_verified", result
+        assert unrelated.poll() is None
+    finally:
+        unrelated.kill()
+        unrelated.wait()
+
+
+@linux_only
+@pytest.mark.parametrize("path", ["recovery", "checkpoint", "expiry"])
+def test_termination_runs_without_holding_the_write_lock(supervisor, tmp_path, monkeypatch, path):
+    import sqlite3
+
+    ctrl = Controller(tmp_path / "c.db", process_supervisor=supervisor)
+    lease = _leased(ctrl, tmp_path)
+    lid = lease["lease"]["lease_id"]
+    ready = tmp_path / "ready"
+    ctrl.spawn_supervised_process("sup", "M1", lease_id=lid, argv=[sys.executable, "-c", IGNORE_TERM, str(ready)])
+    assert _wait_file(ready)
+    real_terminate = supervisor.terminate_lease
+    probes = []
+
+    def terminate(lease_id, **kw):
+        other = sqlite3.connect(str(tmp_path / "c.db"), timeout=0, isolation_level=None)
+        try:
+            other.execute("BEGIN IMMEDIATE")  # fails with "database is locked" if the lock is held
+            other.execute("ROLLBACK")
+            probes.append(True)
+        finally:
+            other.close()
+        return real_terminate(lease_id, grace_s=0.2)
+
+    monkeypatch.setattr(supervisor, "terminate_lease", terminate)
+    if path == "recovery":
+        rec = ctrl.recover_interrupted_worker("sup", "M1", lease_id=lid, outcome="no_receipt",
+                                              expected_revision=lease["state"]["revision"], idempotency_key="rec")
+        assert rec["worker_termination_verified"] is True
+    elif path == "checkpoint":
+        _release(ctrl, "checkpoint", lease)
+    else:
+        assert ctrl.expire_leases(now_epoch=time.time() + 7200) == [lid]
+    assert probes == [True]
+
+
+@linux_only
+def test_release_fails_closed_when_no_termination_outcome_is_stored(supervisor, tmp_path, monkeypatch):
+    """A supervised root without a stored outcome (e.g. spawned after the pre-step) blocks release."""
+    ctrl = Controller(tmp_path / "c.db", process_supervisor=supervisor)
+    lease = _leased(ctrl, tmp_path)
+    owned = ctrl.spawn_supervised_process("sup", "M1", lease_id=lease["lease"]["lease_id"], argv=SLEEPER)
+    monkeypatch.setattr(ctrl, "_terminate_supervised_before_txn", lambda *a, **k: None)
+    with pytest.raises(ControllerError) as refused:
+        _release(ctrl, "verification", lease)
+    assert refused.value.code == "worker_termination_unverified"
+    assert _alive((owned["metadata"]["pid"], owned["metadata"]["start_time"]))

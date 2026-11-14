@@ -648,7 +648,9 @@ def _supervised_recovery_probe(
 
     scratch.mkdir(parents=True, exist_ok=True)
     pid_file = scratch / f"{idempotency_key}-grandchild.pid"
-    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    # The unrelated control runs in its own session, as a reparented daemon would, so it is part of the
+    # supervisor's candidate universe and exercises the attribution rule. It must stay untouched.
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     caller_registered = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     facts: dict[str, Any] = {"supervision_error": None}
     root_identity: tuple[int, int] | None = None

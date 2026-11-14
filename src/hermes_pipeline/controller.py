@@ -1445,6 +1445,13 @@ class Controller:
     def expire_leases(self, *, now_epoch: float | None = None) -> list[str]:
         now = float(now_epoch if now_epoch is not None else time.time())
         expired_ids: list[str] = []
+        if self.process_supervisor is not None:
+            with self._connect() as conn:
+                due = conn.execute("SELECT feature_id, milestone_id, lease_id FROM leases "
+                                   "WHERE status = 'ACTIVE' AND expires_at <= ?", (now,)).fetchall()
+            for d in due:
+                self._terminate_supervised_before_txn(d["feature_id"], d["milestone_id"], d["lease_id"],
+                                                      idempotency_key=None, expected_revision=None)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1783,6 +1790,8 @@ class Controller:
             "lease_id": lease_id,
             "checkpoint": ckpt,
         }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1964,8 +1973,11 @@ class Controller:
         return meta.get("supervisor_instance") == sup.instance_id and sup.owns(row["lease_id"], row["resource_id"])
 
     def _resolve_resources_for_lease(self, conn: sqlite3.Connection, lease_id: str) -> dict[str, Any]:
-        """Terminate supervised trees (if any) and classify every recorded resource.
+        """Classify every recorded resource from the supervisor's stored termination outcomes.
 
+        No signal is sent here: termination runs before the write transaction opens
+        (``_terminate_supervised_before_txn``). A supervised root without a stored outcome, for
+        example one spawned after that step, is unverified, so the caller fails closed.
         Only processes this controller's supervisor instance spawned can be cleaned. Caller-registered
         identifiers, containers, database namespaces and records from another supervisor instance stay
         unresolved; they are never signalled or deleted.
@@ -1978,7 +1990,7 @@ class Controller:
         owned_keys = {r["resource_key"] for r in rows if r["resource_key"] in supervised_keys and self._supervised_row_owned(r)}
         outcomes: dict[str, dict[str, Any]] = {}
         if owned_keys and sup is not None:
-            outcomes = {o["handle_id"]: o for o in sup.terminate_lease(lease_id)}
+            outcomes = {o["handle_id"]: o for o in sup.outcomes(lease_id)}
         cleaned: list[dict[str, Any]] = []
         unresolved: list[dict[str, Any]] = []
         now = time.time()
@@ -1987,7 +1999,8 @@ class Controller:
                     "recorded_status": row["status"]}
             if row["resource_key"] in owned_keys and row["resource_id"] in outcomes:
                 termination = outcomes[row["resource_id"]]
-                entry = {**base, "supervised": True, "termination_requested": True,
+                entry = {**base, "supervised": True,
+                         "termination_requested": termination.get("termination_requested") is True,
                          "outcome": termination["outcome"], "termination": termination}
                 if termination["outcome"] == "terminated_verified":
                     meta = json.loads(row["metadata_json"])
@@ -2007,8 +2020,50 @@ class Controller:
                 unresolved.append({**base, "outcome": "unverified_no_supervisor"})
         verified = (bool(supervised_keys) and owned_keys == supervised_keys and sup is not None
                     and sup.attests_writers_terminated(lease_id))
-        return {"cleaned": cleaned, "unresolved": unresolved, "termination_requested": bool(owned_keys),
+        requested = any(o.get("termination_requested") is True for o in outcomes.values())
+        return {"cleaned": cleaned, "unresolved": unresolved, "termination_requested": requested,
                 "worker_termination_verified": verified}
+
+    def _terminate_supervised_before_txn(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        lease_id: str,
+        *,
+        idempotency_key: str | None,
+        expected_revision: int | None,
+        recovery: bool = False,
+    ) -> None:
+        """Terminate this supervisor's processes for a lease before any write lock is taken.
+
+        The checks mirror the transaction that follows, so a duplicate, stale or fenced request
+        signals nothing. The transaction re-checks everything and classifies only stored outcomes.
+        If state changed in between, it fails closed; at worst a worker has already been stopped
+        while its lease stays held.
+        """
+        sup = self.process_supervisor
+        if sup is None:
+            return
+        with self._connect() as conn:
+            if idempotency_key is not None and conn.execute(
+                    "SELECT 1 FROM journal_events WHERE idempotency_key = ?", (idempotency_key,)).fetchone():
+                return
+            f_row = conn.execute("SELECT revision FROM features WHERE feature_id = ?", (feature_id,)).fetchone()
+            if f_row is None or (expected_revision is not None and f_row["revision"] != expected_revision):
+                return
+            l_row = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+            if l_row is None or l_row["feature_id"] != feature_id or l_row["milestone_id"] != milestone_id:
+                return
+            if recovery:
+                if l_row["status"] not in {"ACTIVE", "EXPIRED"} or self._has_newer_worktree_lease(conn, l_row):
+                    return
+            elif l_row["status"] != "ACTIVE":
+                return
+            rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' "
+                                "AND status = 'ACTIVE'", (lease_id,)).fetchall()
+            owned = [r for r in rows if self._supervised_row_owned(r)]
+        if owned:
+            sup.terminate_lease(lease_id)
 
     def _stop_supervised_writers_for_release(self, conn: sqlite3.Connection, lease_id: str) -> None:
         """Before any ownership release, stop and verify supervised writers, or refuse (#168).
@@ -2091,6 +2146,8 @@ class Controller:
             "lease_id": lease_id,
             "outcome": normalized,
         }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision, recovery=True)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -2252,6 +2309,8 @@ class Controller:
             "head_sha": head_sha,
             "summary": summary.strip(),
         }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -3839,6 +3898,9 @@ class Controller:
             }
         if native_action == "kanban_block":
             if external_prerequisite and str(external_prerequisite).strip():
+                self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id,
+                                                      idempotency_key=idempotency_key,
+                                                      expected_revision=expected_revision)
                 with self._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     try:
