@@ -218,7 +218,7 @@ jobs:
     - Linux
     - X64
     - hermes-pipeline
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       UV_PYTHON: "3.12"
     steps:
