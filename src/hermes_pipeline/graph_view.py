@@ -743,6 +743,12 @@ def _build_projection(
     ]
     matched_edges_total = len(matched_edges)
     matched_edges_verified = sum(1 for e in matched_edges if e["verified"])
+    # A row matched through an import binding has both sides recorded but no
+    # connecting graph edge, so it is counted apart rather than folded into the
+    # edge split it has no edge for.
+    matched_import_only = sum(
+        1 for row in contracts_rows if row["matched"] and not row.get("edge")
+    )
     edge_by_type = _count_by(edges, "type")
     edge_truncation = _truncation(
         len(edge_rows), len(edges), NODE_CAPS["edges"], by_type=edge_by_type
@@ -818,8 +824,9 @@ def _build_projection(
             # split lets the sentence be built from it instead.
             MATCHED_EDGES_TOTAL: matched_edges_total,
             MATCHED_EDGES_VERIFIED: matched_edges_verified,
+            "matched_import_only": matched_import_only,
             "reading": _contract_summary_reading(
-                matched_edges_total, matched_edges_verified
+                matched_edges_total, matched_edges_verified, matched_import_only
             ),
         },
         "nodes": node_rows,
@@ -3860,7 +3867,7 @@ def _citation_clause(cap_cut: int, outside_scope: int, *, scoped: bool) -> str:
     return text
 
 
-def _contract_summary_reading(total: int, verified: int) -> str:
+def _contract_summary_reading(total: int, verified: int, import_only: int = 0) -> str:
     """Explain the contract summary, and derive the provenance claim from rows.
 
     The name-match caveat was a fixed sentence asserting a property of the
@@ -3883,11 +3890,20 @@ def _contract_summary_reading(total: int, verified: int) -> str:
             "0.6). Read each row's own edge provenance before treating a "
             "connection as a fact."
         )
-    else:
+    elif not import_only:
         provenance = (
             "This payload ships no matched contract, so it makes no claim about "
             "connection provenance."
         )
+    else:
+        provenance = ""
+    if import_only:
+        provenance = (
+            f"{provenance} {import_only} matched "
+            f"{'row rests' if import_only == 1 else 'rows rest'} on an import "
+            "binding alone (matched_import_only) and carry no connecting graph "
+            "edge, so the edge counts above do not cover them."
+        ).strip()
     return (
         "Actionable means a local definition with no caller, or a local "
         "name with no definition. Builtins, attribute calls and imported "
