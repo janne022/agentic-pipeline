@@ -314,14 +314,20 @@ _RAW_JOINERS_RE = re.compile(r"""["'\\]""")
 _RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
 
 
+_GLUED_GIT_RE = re.compile(r"(?:^|[^a-z0-9])git(?:\.exe)?$")
+
+
 def _is_git_word(raw: str) -> bool:
     """True when a raw word names git: ``git``, ``g"it"``, ``\\git``, or a path
     ending in ``git``/``git.exe`` (``/usr/bin/git``, ``...\\cmd\\git.exe``).
-    ``legit`` is not git."""
+    ``legit`` is not git, but a word with a non-alphanumeric prefix glued on
+    is: ``x='git`` (an assignment later ``eval``-ed), ``'!git`` (an alias),
+    ``--exec='git``."""
     unquoted = re.sub(r"""["']""", "", raw)
     basename = re.split(r"[\\/]", unquoted)[-1].lower()
     joined = _RAW_JOINERS_RE.sub("", unquoted).lower()
-    return basename in _GIT_NAMES or joined in _GIT_NAMES
+    return (basename in _GIT_NAMES or joined in _GIT_NAMES
+            or bool(_GLUED_GIT_RE.search(joined)))
 
 
 def _raw_push_arguments(command: str) -> list[list[str]]:
@@ -423,8 +429,7 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
 
 
 def _shell_tokens(value: str) -> list[str]:
-    if _LONG_WORD_RE.search(value):
-        return value.split()  # shlex is quadratic in one word's length
+    value = _shorten_long_words(value)
     try:
         import shlex
 
@@ -507,9 +512,24 @@ def _strip_heredoc_bodies(command: str) -> str:
     return "\n".join(kept)
 
 
-# shlex's cost grows with the square of one word's length; no typed command
-# word is this long, so such input is split on whitespace instead.
-_LONG_WORD_RE = re.compile(r"\S{512}")
+# shlex builds each token by repeated string concatenation, so its cost grows
+# with the square of one word's length (a 1 MB word took ~20 s). A run of plain
+# word characters this long is shortened to its first _LONG_WORD_KEEP
+# characters before tokenizing. Only characters with no shell meaning are in
+# the run, so every separator, quote and command word survives unchanged, and
+# a long path keeps a prefix long enough to say where it points.
+_LONG_WORD_RE = re.compile(r"""[^\s;&|<>()'"`\\$#]{512,}""")
+_LONG_WORD_KEEP = 256
+
+
+# shlex also merges a run of punctuation into one token, with the same
+# quadratic cost; no shell operator is longer than a few characters.
+_LONG_PUNCTUATION_RE = re.compile(r"([;&|<>()])\1{8,}")
+
+
+def _shorten_long_words(command: str) -> str:
+    command = _LONG_PUNCTUATION_RE.sub(lambda m: m.group(0)[:8], command)
+    return _LONG_WORD_RE.sub(lambda m: m.group(0)[:_LONG_WORD_KEEP], command)
 
 
 def _command_segments(command: str) -> list[list[str]]:
@@ -519,12 +539,7 @@ def _command_segments(command: str) -> list[list[str]]:
     ``git`` or ``cd`` inside a commit message is data, and this repo's own
     commits talk about both.
     """
-    if _LONG_WORD_RE.search(command):
-        # shlex builds each token by repeated string concatenation, which is
-        # quadratic in a single word's length (1 MB took ~20 s). A word this
-        # long is not a command a person types; fall back to whitespace words
-        # as one opaque segment. G-A's raw scan still reads the whole text.
-        return [command.split()]
+    command = _shorten_long_words(command)
     try:
         import shlex
 

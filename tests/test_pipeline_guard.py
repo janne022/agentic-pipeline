@@ -192,6 +192,13 @@ class TestDefaultBranchPush:
         "eval 'git push origin #c'",
         'eval "git push --force #x"',
         "printf 'git push #x' | bash",
+        # Round 7: a prefix glued to `git` (an assignment later eval'd, an
+        # alias, an option value) does not hide it.
+        "x='git push #c'; eval \"$x\"",
+        "x='git push #c'; bash -c \"$x\"",
+        "git config alias.p '!git push #c' && git p",
+        "git config alias.p '!git push origin #c' && git p",
+        "x" * 5000 + " ; git push origin main",
         # bash deletes backslash-newline inside a word: `ma\<NL>in` is main.
         "bash <<'EOF'\ngit push origin ma\\\nin\nEOF",
     ])
@@ -227,7 +234,8 @@ class TestDefaultBranchPush:
 
     def test_raw_scan_stays_fast_on_hostile_input(self, guard):
         import time
-        for hostile in ("git " * 20000, "a" * 1_000_000, ("x" * 3000 + " ") * 300):
+        for hostile in ("git " * 20000, "a" * 1_000_000, ("x" * 3000 + " ") * 300,
+                        ";" * 1_000_000):
             start = time.monotonic()
             guard._on_pre_tool_call(tool_name="terminal", args={"command": hostile})
             assert time.monotonic() - start < 10, len(hostile)
@@ -484,6 +492,20 @@ class TestWorkspaceEscape:
         )
         assert result["action"] == "block"
         assert result["message"].startswith("[G-B3]")
+
+    @pytest.mark.parametrize("template", [
+        "echo {long} && cd {outside} && git status",
+        "cd {outside} && git status # {long}",
+        "echo {long} ; git -C {outside} status",
+        "echo {long}\ngit -C {outside} status",
+        "true {long} | git -C {outside} log",
+    ])
+    def test_a_very_long_word_does_not_hide_an_escape(self, guard, workspace_repos, template):
+        """The long-word shortening (#177) keeps every separator and target."""
+        _inside, outside = workspace_repos
+        command = template.format(long="x" * 600, outside=outside)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
 
 
 class TestCompletionEvidenceShape:
