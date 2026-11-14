@@ -181,7 +181,9 @@ def test_unknown_qualified_receiver_does_not_resolve_unique_member_by_name(tmp_p
                for candidate in gate_rows)
 
 
-def test_relative_from_import_leaves_module_identity_ambiguous(tmp_path):
+def test_relative_from_import_resolves_the_submodule_not_the_alias_name(tmp_path):
+    # An empty package __init__ binds no ``real``, so the import binds the
+    # submodule; the alias spelling ``external`` names a different file.
     package = tmp_path / "pkg"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
@@ -195,7 +197,5 @@ def test_relative_from_import_leaves_module_identity_ambiguous(tmp_path):
     rows = project_graph(tmp_path, build=True)["contracts"]
     real = next(row for row in rows if row["id"].endswith("/pkg/real.py#publish"))
     wrong = next(row for row in rows if row["id"].endswith("/pkg/external.py#publish"))
-    for row in (real, wrong):
-        assert not row["matched"] and not row["consumers"]
-        assert any(call["file"] == "pkg/consumer.py" and call["callee"] == "external.publish"
-                   for call in row["ambiguous_calls"])
+    assert real["matched"] and real["verification"] == "call-edge"
+    assert not wrong["matched"] and not wrong["consumers"]

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import heapq
+import posixpath
 
 from dataclasses import dataclass
 import json
@@ -1466,8 +1467,10 @@ def _contracts(
     uncertain: dict[tuple[str, int], set[str]] = {}
     local_definitions: dict[tuple[str, int], dict[str, int]] = {}
     module_bindings: dict[tuple[str, int], dict[str, str]] = {}
+    import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] = {}
     shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
-                                    local_definitions=local_definitions, module_bindings=module_bindings)
+                                    local_definitions=local_definitions, module_bindings=module_bindings,
+                                    import_targets=import_targets)
     ambiguous: dict[str, set[tuple[str, int, str]]] = {}
 
     def record_ambiguous(target: str, edge: dict[str, Any]) -> None:
@@ -1517,6 +1520,27 @@ def _contracts(
                     if target != edge["src"]:
                         record_ambiguous(target, edge)
                 continue
+            imported = import_targets.get(_call_site(edge), {}).get(edge["dst"])
+            if imported is not None:
+                # An ES import binds the name to one export of one resolved
+                # file. Same-named definitions elsewhere are not that export.
+                imported_file, exported = imported
+                targets = [target for target in by_name.get(exported, [])
+                           if target != edge["src"] and by_id[target].get("file") == imported_file]
+                if not targets:
+                    # A re-export (or an export the graph did not index)
+                    # leaves the definition the call reaches undetermined.
+                    candidates = [target for target in by_name.get(exported, []) if target != edge["src"]]
+                    for target in candidates:
+                        record_ambiguous(target, edge)
+                    if candidates:
+                        continue
+                for target in targets:
+                    publishers.setdefault(target, []).append(file_owner.get(imported_file, target))
+                    consumers.setdefault(target, []).append(edge["src"])
+                    pairing.setdefault(target, verdict)
+                if targets:
+                    continue
             targets = [
                 i for i in by_name.get(edge["dst"], [])
                 if i != edge["src"] and (
@@ -1709,6 +1733,11 @@ def _qualified_targets(
         return []
     member = tail.rsplit(".", 1)[-1]
     module_of = module_bindings.get(head)
+    if module_of and module_of.startswith("file:"):
+        # An ES namespace import or a proven Python submodule import names
+        # exactly one resolved file.
+        return [node_id for node_id in by_name.get(member, [])
+                if node_id != edge["src"] and by_id[node_id].get("file") == module_of[len("file:"):]]
     if module_of:
         return [node_id for node_id in by_name.get(member, [])
                 if node_id != edge["src"]
@@ -1787,13 +1816,17 @@ def _call_shadowed_names(
     *, uncertain: dict[tuple[str, int], set[str]] | None = None,
     local_definitions: dict[tuple[str, int], dict[str, int]] | None = None,
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
+    import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
     Edges identify a line, not a column. Ambiguous same-line scopes, malformed
     source and unsupported binding forms retain the candidate instead of hiding
     a possible consumer. JavaScript/TypeScript recognition is deliberately
-    limited to initialized destructuring bindings in the call's direct block.
+    limited to initialized destructuring bindings in the call's direct block,
+    plus top-level ES imports whose relative specifier resolves to exactly one
+    indexed file (``import_targets`` for named/default imports,
+    ``module_bindings`` for namespace imports).
     """
     files = {alias: node["file"] for node in nodes if node["type"] == "file" and node.get("file")
              for alias in set(node.get("aliases") or []) | {node["id"]}}
@@ -1809,9 +1842,14 @@ def _call_shadowed_names(
                 # that a same-named call refers to this definition.
                 uncertain[site] = {"*"}
     result: dict[tuple[str, int], set[str]] = {}
+    known_files = set(files.values())
+    package_inits: dict[str, frozenset[str] | None] = {}
     for relative, sites in calls.items():
         if not relative.endswith(".py"):
-            result.update(_js_direct_block_bindings(repo / relative, relative, sites, uncertain=uncertain))
+            result.update(_js_direct_block_bindings(
+                repo / relative, relative, sites, uncertain=uncertain, repo=repo,
+                known_files=known_files, module_bindings=module_bindings,
+                import_targets=import_targets))
             continue
         try:
             tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
@@ -1929,11 +1967,19 @@ def _call_shadowed_names(
             def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
                 scopes[self.current]["imports"].update(a.asname or a.name for a in node.names)
                 scopes[self.current]["changed"].update(a.asname or a.name for a in node.names)
-                # A package attribute can take precedence over a same-named
-                # submodule, including through dynamic package hooks. An
-                # ImportFrom statement alone does not prove a module binding.
+                # A package attribute takes precedence over a same-named
+                # submodule, including through dynamic package hooks, so the
+                # name is a module binding only when the package's
+                # ``__init__`` provably binds nothing under it.
                 if any(a.name == "*" for a in node.names):
                     scopes[self.current]["wildcard_import"] = True
+                    return
+                for item in node.names:
+                    module = _from_import_submodule(
+                        repo, relative, known_files, package_inits, node.module, node.level, item.name)
+                    if module is not None:
+                        scopes[self.current]["import_entries"].setdefault(item.asname or item.name, []).append(
+                            (module, node.lineno, id(node) in scopes[self.current]["direct_statements"]))
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
@@ -2095,11 +2141,103 @@ def _call_shadowed_names(
     return result
 
 
+#: Package ``__init__`` source that can produce attributes the AST does not
+#: show as bindings. Any of them keeps a same-named submodule ambiguous.
+_DYNAMIC_PACKAGE_HOOKS = re.compile(r"__getattr__|globals\s*\(|vars\s*\(|setattr\s*\(|sys\.modules|exec\s*\(|__dict__")
+
+
+def _from_import_submodule(
+    repo: Path, relative: str, known_files: set[str],
+    package_inits: dict[str, frozenset[str] | None],
+    module: str | None, level: int, name: str,
+) -> str | None:
+    """The submodule file ``from <module> import <name>`` binds, if proven.
+
+    ``from package import name`` yields ``package.name`` the attribute when the
+    package defines one and only otherwise the submodule. The submodule is the
+    binding only when it is an indexed ``<package>/<name>.py`` and the package's
+    ``__init__.py`` - when present - binds no ``name`` and holds no dynamic hook
+    (``__getattr__``, ``globals()``, a star import, ...). Anything else returns
+    None, which keeps the name an unproven import.
+    """
+    if level:
+        base = PurePosixPath(relative).parent
+        for _ in range(level - 1):
+            if base == PurePosixPath("."):
+                return None
+            base = base.parent
+        package = base.joinpath(*module.split(".")) if module else base
+        submodule = package / f"{name}.py"
+        if submodule.as_posix() not in known_files:
+            return None
+    else:
+        if not module:
+            return None
+        suffix = f"{module.replace('.', '/')}/{name}.py"
+        matches = [file for file in known_files if file == suffix or file.endswith(f"/{suffix}")]
+        if len(matches) != 1:
+            return None
+        submodule = PurePosixPath(matches[0])
+        package = submodule.parent
+    init = (package / "__init__.py").as_posix()
+    if init not in package_inits:
+        bound: frozenset[str] | None
+        try:
+            text = (repo / init).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            bound = frozenset()
+        except (OSError, UnicodeError):
+            bound = None
+        else:
+            try:
+                tree = ast.parse(text, filename=init)
+            except (SyntaxError, ValueError, RecursionError):
+                bound = None
+            else:
+                names: set[str] = set()
+                dynamic = bool(_DYNAMIC_PACKAGE_HOOKS.search(text))
+                for part in ast.walk(tree):
+                    if isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
+                        names.add(part.id)
+                    elif isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        names.add(part.name)
+                    elif isinstance(part, (ast.Import, ast.ImportFrom)):
+                        for alias in part.names:
+                            dynamic = dynamic or alias.name == "*"
+                            names.add(alias.asname or alias.name.split(".")[0])
+                    elif isinstance(part, (ast.Global, ast.Nonlocal)):
+                        names.update(part.names)
+                    elif isinstance(part, ast.ExceptHandler) and part.name:
+                        names.add(part.name)
+                    elif isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+                        names.add(part.name)
+                    elif isinstance(part, ast.MatchMapping) and part.rest:
+                        names.add(part.rest)
+                bound = None if dynamic else frozenset(names)
+        package_inits[init] = bound
+    bound = package_inits[init]
+    if bound is None or name in bound:
+        return None
+    # Exact file, not a dotted suffix: ``_qualified_targets`` compares it as is.
+    return f"file:{submodule.as_posix()}"
+
+
 def _js_direct_block_bindings(
     path: Path, relative: str, sites: set[tuple[str, int]],
     *, uncertain: dict[tuple[str, int], set[str]] | None = None,
+    repo: Path | None = None,
+    known_files: set[str] | None = None,
+    module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
+    import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
-    """Recognize initialized destructuring in the call's direct block."""
+    """Recognize initialized destructuring in the call's direct block.
+
+    Top-level ES imports bind the names they import. A relative specifier that
+    resolves to exactly one indexed file attributes the imported name to that
+    file's export; any other import (a package, an unresolvable or ambiguous
+    specifier, ``import x = require()``, a type-only import) leaves only the
+    names it binds uncertain, never every call in the file.
+    """
     try:
         from .repo_graph.extract import parser_for, parser_language
         source = path.read_bytes()
@@ -2196,6 +2334,120 @@ def _js_direct_block_bindings(
         return None
     function_types = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function", "generator_function_declaration"}
     var_cache: dict[int, set[str]] = {}
+    known = known_files or set()
+
+    def text(node: Any) -> str:
+        return source[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+
+    def resolve_specifier(specifier: str) -> str | None:
+        """The one indexed file a relative specifier names, else None."""
+        if not specifier.startswith(("./", "../")):
+            return None
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(relative), specifier))
+        if joined == ".." or joined.startswith("../"):
+            return None
+        extensions = (".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+        options = [joined, *(joined + ext for ext in extensions),
+                   *(f"{joined}/index{ext}" for ext in extensions)]
+        stem, dot, ext = joined.rpartition(".")
+        if dot and ext in {"js", "jsx", "mjs", "cjs"}:
+            # TypeScript resolves an emitted-extension specifier to its source.
+            options.extend(f"{stem}.{alt}" for alt in ("ts", "tsx", "mts", "cts"))
+        found = {option for option in options if option in known}
+        return found.pop() if len(found) == 1 else None
+
+    default_cache: dict[str, str | None] = {}
+
+    def default_export(target: str) -> str | None:
+        """The declared name of ``target``'s default export, when it has one."""
+        if target in default_cache:
+            return default_cache[target]
+        name = None
+        try:
+            if repo is not None:
+                target_source = (repo / target).read_bytes()
+                tree = parser_for(parser_language(
+                    "typescript" if target.endswith((".ts", ".mts", ".cts")) else "javascript"
+                )).parse(target_source).root_node
+                exports: list[str | None] = []
+                for statement in tree.named_children:
+                    if statement.type != "export_statement" or not any(
+                            child.type == "default" for child in statement.children):
+                        continue
+                    declaration = statement.child_by_field_name("declaration")
+                    value = statement.child_by_field_name("value")
+                    named = declaration.child_by_field_name("name") if declaration is not None else value
+                    exports.append(
+                        target_source[named.start_byte:named.end_byte].decode("utf-8", errors="replace")
+                        if named is not None and named.type == "identifier" else None)
+                if not tree.has_error and len(exports) == 1:
+                    name = exports[0]
+        except (OSError, ValueError, RecursionError):
+            name = None
+        default_cache[target] = name
+        return name
+
+    def import_bindings(statement: Any) -> dict[str, tuple[str, str, str] | None] | None:
+        """local name -> (kind, file, exported name), or None when unresolved.
+
+        Returns None for an import shape whose bound names cannot be read.
+        """
+        bound: dict[str, tuple[str, str, str] | None] = {}
+        clause = next((child for child in statement.named_children
+                       if child.type in {"import_clause", "import_require_clause"}), None)
+        if clause is None:
+            # ``import "./side-effect"`` binds nothing.
+            if all(child.type in {"string", "comment"} for child in statement.named_children):
+                return bound
+            return None
+        if clause.type == "import_require_clause":
+            local = clause.named_children[0] if clause.named_children else None
+            if local is None or local.type != "identifier":
+                return None
+            return {text(local): None}
+        source_node = statement.child_by_field_name("source")
+        specifier = text(source_node)[1:-1] if source_node is not None and source_node.type == "string" else ""
+        type_only = any(child.type == "type" for child in statement.children)
+        target = None if type_only else resolve_specifier(specifier)
+        for part in clause.named_children:
+            if part.type == "identifier":
+                exported = default_export(target) if target else None
+                bound[text(part)] = ("named", target, exported) if target and exported else None
+            elif part.type == "namespace_import":
+                local = next((c for c in part.named_children if c.type == "identifier"), None)
+                if local is None:
+                    return None
+                bound[text(local)] = ("namespace", target, "") if target else None
+            elif part.type == "named_imports":
+                for item in part.named_children:
+                    if item.type != "import_specifier":
+                        continue
+                    name = item.child_by_field_name("name")
+                    alias = item.child_by_field_name("alias") or name
+                    if alias is None or alias.type != "identifier":
+                        return None
+                    exported = text(name) if name is not None and name.type == "identifier" else ""
+                    if exported == "default" and target:
+                        exported = default_export(target) or ""
+                    resolved = (target and _is_identifier(exported)
+                                and not any(c.type == "type" for c in item.children))
+                    bound[text(alias)] = ("named", target, exported) if resolved else None
+            else:
+                return None
+        return bound
+
+    program_imports: dict[str, tuple[str, str, str] | None] = {}
+    program_import_unknown = False
+    for statement in root.named_children:
+        if statement.type != "import_statement":
+            continue
+        bound_names = import_bindings(statement)
+        if bound_names is None:
+            program_import_unknown = True
+            continue
+        for local, target in bound_names.items():
+            # A name imported twice is not one proven binding.
+            program_imports[local] = None if local in program_imports else target
 
     def function_bindings(function: Any) -> set[str]:
         """Collect function-scoped bindings without entering nested functions."""
@@ -2246,9 +2498,16 @@ def _js_direct_block_bindings(
                         if pattern is not None:
                             found.update(names(pattern) or {"*"})
                     elif statement.type == "import_statement":
-                        # Import resolution is not implemented for JS/TS;
-                        # keep candidate target attribution conservative.
-                        found.add("*")
+                        if node.type != "program":
+                            # Only module-level imports are resolved.
+                            found.update(import_bindings(statement) or {"*"})
+                        else:
+                            # A resolved import is attributed once inner
+                            # bindings are known; an unresolved one is unknown.
+                            if program_import_unknown:
+                                found.add("*")
+                            found.update(name for name, target in program_imports.items()
+                                         if target is None)
             if node.type == "catch_clause":
                 pattern = node.child_by_field_name("parameter")
                 if pattern is not None:
@@ -2294,10 +2553,27 @@ def _js_direct_block_bindings(
                     local.update(known_binding(pattern, value) or set())
         if local:
             result[site] = local
+        enclosing = enclosing_bindings(call)
         if uncertain is not None:
-            unknown = (enclosing_bindings(call) | bound) - local
+            unknown = (enclosing | bound) - local
             if unknown:
                 uncertain[site] = unknown
+        # A resolved import is the call's binding only when no inner scope,
+        # declaration or destructuring rebinds that name; such a rebinding is
+        # in ``enclosing`` or ``bound`` and leaves the call uncertain above.
+        if "*" in enclosing:
+            continue
+        visible = {name: target for name, target in program_imports.items()
+                   if target is not None and name not in enclosing and name not in bound
+                   and name not in local}
+        modules = {name: f"file:{target[1]}" for name, target in visible.items()
+                   if target[0] == "namespace"}
+        if module_bindings is not None and modules:
+            module_bindings[site] = modules
+        named = {name: (target[1], target[2]) for name, target in visible.items()
+                 if target[0] == "named"}
+        if import_targets is not None and named:
+            import_targets[site] = named
     return result
 
 
