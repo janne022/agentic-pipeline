@@ -68,8 +68,61 @@ observations, not proof of worker termination or preserved, quiescent files.
 Caller-registered resource identifiers are not trusted authority to signal a
 process or delete a resource; historical cleanup records are unverified too.
 Recovery does not yet quarantine the worktree or make a replacement worker
-safe. The required fault matrix must continue to fail until process-tree
-termination and resource cleanup can be verified by a trusted boundary.
+safe.
+
+### Trusted process supervision (Linux)
+
+A controller constructed with a `ProcessSupervisor`
+(`src/hermes_pipeline/process_supervisor.py`) can launch worker processes with
+`spawn_supervised_process`. The controller process becomes a child subreaper
+(`prctl(PR_SET_CHILD_SUBREAPER)`) and starts each worker in a new session. It
+records the worker's pid, process group, session, and kernel start time
+itself; the caller does not supply them. Detached descendants, including
+double-forked or `setsid` daemons, are reparented to the controller. They are
+attributed to a lease through parent links, previously observed members, the
+root's session, or an inherited supervision token. Any reparented process that
+the supervisor cannot attribute makes the lease unverified and is never
+signalled. The module docstring defines this rule.
+
+Before signalling, the supervisor checks each process identity (pid plus start
+time), using a pidfd where the kernel supports one. On a mismatch it sends no
+signal. Termination sends SIGTERM, then SIGKILL, and reaps the processes. A root
+is `terminated_verified` only when it is reaped and no attributed descendant
+remains at the final scan. Elapsed time alone never counts as proof. Recovery
+records supervised roots with that outcome in `cleaned_resources`. It sets
+`worker_termination_verified` only when the same supervisor instance spawned
+every supervised root of the lease and verified each one. Receipts show both
+`termination_requested` and the outcome for each resource.
+Checkpoint, verification request, external block and TTL expiry also stop and
+verify supervised writers before releasing ownership. If they cannot, the
+release is refused and the lease stays `ACTIVE`, holding the worktree, until
+recovery reports it. Leases without supervised processes keep the previous
+behaviour. A release therefore has to run in the controller process that owns
+the supervisor. A separate CLI process cannot release a supervised lease.
+
+Explicit limits:
+
+- Linux only. Other platforms, or a failed `prctl`, report the supervisor
+  unavailable. Spawning then fails with `process_supervision_unavailable`, and
+  every attestation is false.
+- Attestation lasts only as long as one supervisor instance in one controller
+  process. After a restart, the earlier instance's records are reported as
+  `unverified_foreign_supervisor_instance` and are not signalled.
+- This boundary does not contain a hostile process. A process that leaves the
+  subreaper's tree by other means (a privileged helper, ptrace, another
+  supervisor or a container runtime) is outside it. A fork rate that outruns
+  the bounded termination deadline is reported unverified.
+- Caller-registered identifiers from `register_owned_resource` are still never
+  signalled and remain `unverified_no_supervisor`. The same applies to
+  container resources and database namespaces, which are out of scope.
+  `worker_termination_verified` covers only the supervised process trees.
+  `candidate_quiescence_verified` remains false.
+
+The required fault matrix and chaos suite run with a supervisor and derive
+their results from observed facts. The supervised root and its detached
+grandchild must be reaped. An unrelated process and a caller-registered
+process must stay alive, with the caller-registered process reported
+unverified.
 
 Reviews require a distinct, authorized reviewer run whose identity is bound to
 its controller-issued assignment and native session, not a reviewer name supplied
