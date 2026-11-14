@@ -16,7 +16,7 @@ import re
 import sqlite3
 import subprocess
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 import uuid
 
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
@@ -161,6 +161,24 @@ def can_transition_qa(current: str, target: str) -> bool:
 
 def can_transition_ci(current: str, target: str) -> bool:
     return current in CI_TRANSITIONS and target in CI_TRANSITIONS[current]
+
+
+class TrustedSupervisor(Protocol):
+    """Attests the isolation the controller cannot establish by itself (#168).
+
+    The controller only records cooperative leases, so it cannot know that a
+    prior worker has stopped writing, that a verifier runs isolated with a
+    durable worktree reservation, or that an outbox dispatch is supervised.
+    Production constructs ``Controller`` without a supervisor, and every one of
+    those operations is refused. A supervisor is the seam a future trusted
+    runtime fills; until one exists, only tests pass an implementation.
+    """
+
+    def attests_writers_terminated(self, worktree: str, lease_id: str) -> bool: ...
+
+    def attests_verifier_isolation(self, feature_id: str, milestone_id: str) -> bool: ...
+
+    def attests_supervised_dispatch(self, feature_id: str) -> bool: ...
 
 
 class ControllerError(ValueError):
@@ -713,7 +731,9 @@ class _ClosingConnection(sqlite3.Connection):
 class Controller:
     """Transactional SQLite workflow controller for Pipeline 2.0."""
 
-    def __init__(self, db_path: str | Path, *, root: Path | None = None):
+    def __init__(self, db_path: str | Path, *, root: Path | None = None,
+                 supervisor: TrustedSupervisor | None = None):
+        self.supervisor = supervisor
         self.db_path = Path(db_path).expanduser().resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.root = (root or Path(__file__).resolve().parents[2]).resolve()
@@ -805,9 +825,15 @@ class Controller:
                                   required_action="wait for a trusted predecessor completion boundary")
 
     def _worktree_conflict(self, conn: sqlite3.Connection, worktree: str,
-                           *, excluding_lease: str | None = None) -> sqlite3.Row | None:
-        for lease in conn.execute("SELECT lease_id, canonical_worktree, status FROM leases ORDER BY status = 'ACTIVE' DESC"):
-            if lease["lease_id"] != excluding_lease and _worktree_paths_overlap(lease["canonical_worktree"], worktree):
+                           *, excluding_lease: str | None = None, owner: str | None = None) -> sqlite3.Row | None:
+        # ``owner``'s own ACTIVE lease is its tracked writer, fenced by lease
+        # identity elsewhere; only other leases, or its own ended ones whose
+        # writer may linger, hold the worktree.
+        for lease in conn.execute("SELECT lease_id, feature_id, canonical_worktree, status FROM leases ORDER BY status = 'ACTIVE' DESC"):
+            if lease["status"] == "ACTIVE" and owner is not None and lease["feature_id"] == owner:
+                continue
+            if (lease["lease_id"] != excluding_lease and _worktree_paths_overlap(lease["canonical_worktree"], worktree)
+                    and not self._writers_terminated(lease)):
                 return lease
         return None
 
@@ -822,9 +848,9 @@ class Controller:
                                   required_action="legacy verifier history is unknown; trusted supervision is not yet supported")
 
     def _require_worktree_available(self, conn: sqlite3.Connection, worktree: str,
-                                    *, excluding_lease: str | None = None) -> None:
+                                    *, excluding_lease: str | None = None, owner: str | None = None) -> None:
         self._require_known_verifier_history(conn)
-        lease = self._worktree_conflict(conn, worktree, excluding_lease=excluding_lease)
+        lease = self._worktree_conflict(conn, worktree, excluding_lease=excluding_lease, owner=owner)
         if lease is None:
             return
         if lease["status"] == "ACTIVE":
@@ -835,15 +861,21 @@ class Controller:
                               worktree, category="ACCEPTANCE_GAP", retryable=False,
                               required_action="trusted worker supervision is not yet supported; do not reuse this worktree")
 
-    def _require_verifier_supervision(self) -> None:
-        # shortcut: replace this denial only after trusted supervision and durable reservations exist.
+    def _writers_terminated(self, lease: dict[str, Any] | sqlite3.Row) -> bool:
+        return (self.supervisor is not None and lease["status"] != "ACTIVE"
+                and self.supervisor.attests_writers_terminated(lease["canonical_worktree"], lease["lease_id"]))
+
+    def _require_verifier_supervision(self, feature_id: str, milestone_id: str) -> None:
+        if self.supervisor is not None and self.supervisor.attests_verifier_isolation(feature_id, milestone_id):
+            return
         raise ControllerError("verification_supervision_unsupported", "$.command_argv",
                               "trusted isolated verifier with durable worktree reservation", None,
                               category="ACCEPTANCE_GAP", retryable=False,
                               required_action="verification requires a trusted supervisor; do not execute this command")
 
-    def _require_outbox_supervision(self) -> None:
-        # shortcut: replace this denial after supervised dispatch and durable reconciliation exist.
+    def _require_outbox_supervision(self, feature_id: str) -> None:
+        if self.supervisor is not None and self.supervisor.attests_supervised_dispatch(feature_id):
+            return
         raise ControllerError("outbox_supervision_unsupported", "$.executor_fn",
                               "supervised dispatch with durable reconciliation", None,
                               category="ACCEPTANCE_GAP", retryable=False,
@@ -950,7 +982,8 @@ class Controller:
             ).fetchall()
         ]
         own_lease = active_leases[0]["lease_id"] if len(active_leases) == 1 else None
-        worktree_conflict = self._worktree_conflict(conn, row["canonical_worktree"], excluding_lease=own_lease)
+        worktree_conflict = self._worktree_conflict(conn, row["canonical_worktree"], excluding_lease=own_lease,
+                                                    owner=row["feature_id"])
         worktree_hold = None
         if self._legacy_verifier_history_unknown(conn):
             worktree_hold = "This database has unknown legacy verifier history; trusted supervision is not yet supported."
@@ -1058,7 +1091,9 @@ class Controller:
             "missing_requirements": missing_requirements,
             "next_safe_action": next_action,
             "worktree_hold": worktree_hold,
-            "verification_unavailable_reason": "Independent verification requires trusted worktree supervision, which is not yet supported.",
+            "verification_unavailable_reason": (
+                "Independent verification requires trusted worktree supervision, which is not yet supported."
+                if self.supervisor is None else "Available only where the attached supervisor attests isolation."),
             "cost": cost_val,
             "counters": {
                 "substantive_qa_reviews": row["substantive_qa_reviews"],
@@ -1336,7 +1371,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 row = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, row["canonical_worktree"])
+                self._require_worktree_available(conn, row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     conn.execute("COMMIT")
@@ -1456,7 +1491,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 row = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, row["canonical_worktree"])
+                self._require_worktree_available(conn, row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     if row["revision"] != (cached.get("state") or {}).get("revision"):
@@ -1608,7 +1643,7 @@ class Controller:
                         "READY, ACTIVE, or QA_DEFECTS",
                         f_row["feature_state"],
                     )
-                self._require_worktree_available(conn, f_row["canonical_worktree"])
+                self._require_worktree_available(conn, f_row["canonical_worktree"])  # no owner exemption: a second lease is a second writer
                 m_row = conn.execute(
                     "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
                     (feature_id, milestone_id),
@@ -1732,7 +1767,7 @@ class Controller:
                 required_action="stop writing from stale worker; only the active lease owner may record transitions",
             )
         feature = self._require_feature_row(conn, feature_id)
-        self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id)
+        self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id, owner=feature_id)
         return l_row
 
     def _historical_worker_receipt(self, conn: sqlite3.Connection, feature_id: str, milestone_id: str,
@@ -1744,7 +1779,7 @@ class Controller:
                 or cached.get("revision") != feature["revision"]):
             raise ControllerError("stale_worker_receipt", "$.idempotency_key", "current historical worker receipt", None,
                                   category="RUN_PROTOCOL_ERROR", retryable=False)
-        self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id)
+        self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id, owner=feature_id)
         return {**cached, "receipt_observation": "historical_unverified", "worktree_reuse_authorized": False}
 
     def build_session_package(self, feature_id: str, milestone_id: str) -> dict[str, Any]:
@@ -2269,7 +2304,7 @@ class Controller:
         }
         with self._connect() as conn:
             self._require_feature_dependencies(conn, feature_id)
-            self._require_verifier_supervision()
+            self._require_verifier_supervision(feature_id, milestone_id)
             cached = self._check_idempotency(conn, idempotency_key, idem_payload)
             if cached is not None:
                 current = self._require_feature_row(conn, feature_id)
@@ -2627,7 +2662,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, f_row["canonical_worktree"])
+                self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     previous = cached.get("state") or {}
@@ -2811,7 +2846,7 @@ class Controller:
                     self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
                 if ci_state == "SUCCESS":
-                    self._require_worktree_available(conn, f_row["canonical_worktree"])
+                    self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 if head_sha != f_row["head_sha"]:
                     raise ControllerError(
                         "stale_ci_head", "$.head_sha", f"current feature head {f_row['head_sha']}",
@@ -2961,7 +2996,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, f_row["canonical_worktree"])
+                self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     _require_current_review_receipt(f_row, cached)
@@ -3131,7 +3166,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, f_row["canonical_worktree"])
+                self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     previous = cached.get("state") or {}
@@ -3268,7 +3303,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, f_row["canonical_worktree"])
+                self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     _require_current_review_receipt(f_row, cached)
@@ -3404,7 +3439,7 @@ class Controller:
         reasons: list[str] = []
         if self._legacy_verifier_history_unknown(conn):
             reasons.append("VERIFIER_HISTORY_UNKNOWN")  # g0:allow:secrets #168 public reason code
-        elif self._worktree_conflict(conn, f_row["canonical_worktree"]) is not None:
+        elif self._worktree_conflict(conn, f_row["canonical_worktree"], owner=feature_id) is not None:
             reasons.append("WORKTREE_WRITER_UNVERIFIED")
         if conn.execute("SELECT 1 FROM feature_dependencies WHERE feature_id = ? LIMIT 1", (feature_id,)).fetchone():
             reasons.append("FEATURE_DEPENDENCIES_UNVERIFIED")
@@ -3605,7 +3640,7 @@ class Controller:
             try:
                 self._require_feature_dependencies(conn, feature_id)
                 feature = self._require_feature_row(conn, feature_id)
-                self._require_worktree_available(conn, feature["canonical_worktree"])
+                self._require_worktree_available(conn, feature["canonical_worktree"], owner=feature_id)
                 existing = conn.execute(
                     "SELECT * FROM outbox WHERE idempotency_key = ?",
                     (idempotency_key,),
@@ -3676,13 +3711,13 @@ class Controller:
         with self._connect() as conn:
             self._require_feature_dependencies(conn, feature_id)
             feature = self._require_feature_row(conn, feature_id)
-            self._require_worktree_available(conn, feature["canonical_worktree"])
+            self._require_worktree_available(conn, feature["canonical_worktree"], owner=feature_id)
             rows = conn.execute(
                 "SELECT * FROM outbox WHERE feature_id = ? AND status = 'PENDING' ORDER BY created_at ASC",
                 (feature_id,),
             ).fetchall()
             if rows:
-                self._require_outbox_supervision()
+                self._require_outbox_supervision(feature_id)
         results: list[dict[str, Any]] = []
         for r in rows:
             entry = {

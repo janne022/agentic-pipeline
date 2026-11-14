@@ -16,6 +16,27 @@ import time
 import pytest
 
 
+class AttestingSupervisor:
+    """Test stand-in for the trusted runtime #168 still lacks.
+
+    Production constructs ``Controller`` without a supervisor and is refused
+    verification, outbox dispatch and worktree reuse. These lifecycle tests
+    exercise what runs once a supervisor attests isolation.
+    """
+
+    def attests_writers_terminated(self, worktree: str, lease_id: str) -> bool:
+        return True
+
+    def attests_verifier_isolation(self, feature_id: str, milestone_id: str) -> bool:
+        return True
+
+    def attests_supervised_dispatch(self, feature_id: str) -> bool:
+        return True
+
+
+ATTESTING = AttestingSupervisor()
+
+
 def _controller():
     import importlib.util
     assert importlib.util.find_spec("hermes_pipeline.controller"), "P2 controller module is missing"
@@ -88,7 +109,7 @@ def _init_git_repo(path: Path) -> str:
 def _attempt_acquire_in_worker(args: tuple[str, str, str, str, int]) -> dict:
     db_path, feature_id, milestone_id, worker_id, revision = args
     from hermes_pipeline import controller
-    ctrl = controller.Controller(Path(db_path))
+    ctrl = controller.Controller(Path(db_path), supervisor=ATTESTING)
     try:
         res = ctrl.acquire_lease(
             feature_id,
@@ -109,7 +130,7 @@ def test_separate_state_machines_and_exhaustive_transition_guards(tmp_path):
     db_path = tmp_path / "controller.db"
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
-    ctrl = ctrl_mod.Controller(db_path)
+    ctrl = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
 
     state = ctrl.create_feature(
         "participant-appearance",
@@ -172,7 +193,7 @@ def test_separate_state_machines_and_exhaustive_transition_guards(tmp_path):
 
 def test_milestone_dag_rejects_cycles_and_unknown_dependencies(tmp_path):
     ctrl_mod = _controller()
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
     state = ctrl.create_feature(
@@ -215,7 +236,7 @@ def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
 
-    ctrl1 = ctrl_mod.Controller(db_path)
+    ctrl1 = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
     s1 = ctrl1.create_feature(
         "feat-idem",
         repository=TEST_REPO,
@@ -260,7 +281,7 @@ def test_optimistic_revisions_and_idempotency_payload_binding_across_restart(tmp
     assert exc.value.code == "stale_revision"
 
     # Re-open controller from SQLite file (simulated restart) and verify state + replay parity
-    ctrl2 = ctrl_mod.Controller(db_path)
+    ctrl2 = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
     loaded = ctrl2.get_feature("feat-idem")
     assert loaded["revision"] == 1
     assert ctrl2.verify_journal_replay("feat-idem") is True
@@ -270,7 +291,7 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     head = _init_git_repo(repo)
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("feat-verify-deps", repository=TEST_REPO, worktree_path=str(repo),
                                 branch="main", base_sha=head, idempotency_key="create")
     state = ctrl.approve_contract("feat-verify-deps", contract=_sample_contract(), approver="planner",
@@ -327,7 +348,7 @@ def test_scheduler_does_not_claim_readiness_for_running_or_blocked_work(tmp_path
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     head = _init_git_repo(repo)
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("feat-schedule", repository=TEST_REPO, worktree_path=str(repo),
                                 branch="main", base_sha=head, idempotency_key="create")
     state = ctrl.approve_contract("feat-schedule", contract=_sample_contract(), approver="planner",
@@ -362,7 +383,7 @@ def test_lease_receipt_replay_requires_current_active_lease(tmp_path, monkeypatc
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     head = _init_git_repo(repo)
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("feat-replay", repository=TEST_REPO, worktree_path=str(repo),
                                 branch="main", base_sha=head, idempotency_key="create")
     state = ctrl.approve_contract("feat-replay", contract=_sample_contract(), approver="planner",
@@ -421,7 +442,7 @@ def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_conte
     alias_link = tmp_path / "alias_repo"
     alias_link.symlink_to(repo_dir)
 
-    ctrl = ctrl_mod.Controller(db_path)
+    ctrl = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
     state = ctrl.create_feature(
         "feat-lease",
         repository=TEST_REPO,
@@ -468,21 +489,15 @@ def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_conte
         base_sha=head,
         idempotency_key="create-alias",
     )
-    s2 = ctrl.approve_contract(
-        "feat-alias",
-        contract=_sample_contract(),
-        expected_revision=s2["revision"],
-        approver="planner",
-        idempotency_key="approve-alias",
-    )
+    # Since #168's quarantine the alias feature is held before it can even
+    # approve a contract: another feature's active lease covers the worktree.
     with pytest.raises(ctrl_mod.ControllerError) as exc:
-        ctrl.acquire_lease(
+        ctrl.approve_contract(
             "feat-alias",
-            "M1",
-            worker_id="worker-C",
-            run_id="run-C",
+            contract=_sample_contract(),
             expected_revision=s2["revision"],
-            idempotency_key="acq-alias",
+            approver="planner",
+            idempotency_key="approve-alias",
         )
     assert exc.value.code == "worktree_lease_busy"
 
@@ -522,7 +537,7 @@ def test_worker_completion_requests_independent_verification_and_rejects_forged_
     db_path = tmp_path / "controller.db"
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
-    ctrl = ctrl_mod.Controller(db_path, root=Path(__file__).resolve().parents[2])
+    ctrl = ctrl_mod.Controller(db_path, root=Path(__file__).resolve().parents[2], supervisor=ATTESTING)
 
     state = ctrl.create_feature(
         "participant-appearance",
@@ -633,7 +648,7 @@ def test_worker_completion_requests_independent_verification_and_rejects_forged_
 
 def test_recovery_is_atomic_and_stale_replays_do_not_touch_a_new_lease(tmp_path, monkeypatch):
     ctrl_mod = _controller()
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("recovery", repository=TEST_REPO, worktree_path=str(tmp_path),
                                 branch="main", base_sha="a" * 40, idempotency_key="create")
     state = ctrl.approve_contract("recovery", contract=_sample_contract(), expected_revision=state["revision"],
@@ -674,7 +689,7 @@ def test_recovery_is_atomic_and_stale_replays_do_not_touch_a_new_lease(tmp_path,
 @pytest.mark.parametrize("worktree_variant", ["same", "nested", pytest.param("case", marks=pytest.mark.skipif(os.name != "nt", reason="Windows case alias"))])
 def test_expired_lease_recovery_refuses_any_newer_worktree_lease(tmp_path, worktree_variant):
     ctrl_mod = _controller()
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     def ready(fid, path):
         state = ctrl.create_feature(fid, repository=TEST_REPO, worktree_path=str(path), branch="main",
                                     base_sha="a" * 40, idempotency_key="create-" + fid)
@@ -702,7 +717,7 @@ def test_expired_lease_recovery_refuses_any_newer_worktree_lease(tmp_path, workt
 
 
 def test_expired_lease_can_be_recorded_when_no_newer_lease_exists(tmp_path):
-    ctrl = _controller().Controller(tmp_path / "controller.db")
+    ctrl = _controller().Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("expired", repository=TEST_REPO, worktree_path=str(tmp_path), branch="main",
                                 base_sha="a" * 40, idempotency_key="create")
     state = ctrl.approve_contract("expired", contract=_sample_contract(), expected_revision=state["revision"],
@@ -719,7 +734,7 @@ def test_expired_lease_can_be_recorded_when_no_newer_lease_exists(tmp_path):
 
 def test_recovery_rejects_legacy_cached_cleanup_claims(tmp_path):
     ctrl_mod = _controller()
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("legacy", repository=TEST_REPO, worktree_path=str(tmp_path), branch="main",
                                 base_sha="a" * 40, idempotency_key="create")
     state = ctrl.approve_contract("legacy", contract=_sample_contract(), expected_revision=state["revision"],
@@ -744,7 +759,7 @@ def test_recovery_rejects_legacy_cached_cleanup_claims(tmp_path):
 @pytest.mark.parametrize("variant", ["same", "nested", pytest.param("case", marks=pytest.mark.skipif(os.name != "nt", reason="Windows case alias"))])
 def test_recovery_receipt_refuses_newer_overlapping_lease_even_on_another_feature(tmp_path, variant):
     ctrl_mod = _controller()
-    ctrl = ctrl_mod.Controller(tmp_path / "controller.db")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     nested = tmp_path / "nested"
     nested.mkdir()
     other_path = {"same": str(tmp_path), "nested": str(nested), "case": str(tmp_path).swapcase()}[variant]
@@ -771,7 +786,7 @@ def test_recovery_receipt_refuses_newer_overlapping_lease_even_on_another_featur
 
 
 def test_recovery_does_not_signal_caller_supplied_resources_or_claim_cleanup(tmp_path, monkeypatch):
-    ctrl = _controller().Controller(tmp_path / "controller.db")
+    ctrl = _controller().Controller(tmp_path / "controller.db", supervisor=ATTESTING)
     state = ctrl.create_feature("unresolved", repository=TEST_REPO, worktree_path=str(tmp_path),
                                 branch="main", base_sha="a" * 40, idempotency_key="create")
     state = ctrl.approve_contract("unresolved", contract=_sample_contract(), expected_revision=state["revision"],
@@ -802,7 +817,7 @@ def test_worker_interruption_recovery_preserves_dirty_work_and_reports_unresolve
     db_path = tmp_path / "controller.db"
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
-    ctrl = ctrl_mod.Controller(db_path)
+    ctrl = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
 
     state = ctrl.create_feature(
         "feat-recover",
@@ -883,7 +898,7 @@ def test_durable_outbox_crash_reconciliation_and_native_shadow_bridge(tmp_path):
     db_path = tmp_path / "controller.db"
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
-    ctrl = ctrl_mod.Controller(db_path)
+    ctrl = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
 
     state = ctrl.create_feature(
         "feat-outbox",
@@ -933,7 +948,7 @@ def test_native_compatibility_bridge_and_safe_db_guard(tmp_path):
     db_path = tmp_path / "controller.db"
     repo_dir = tmp_path / "repo"
     head = _init_git_repo(repo_dir)
-    ctrl = ctrl_mod.Controller(db_path)
+    ctrl = ctrl_mod.Controller(db_path, supervisor=ATTESTING)
 
     state = ctrl.create_feature(
         "feat-native",
@@ -1020,7 +1035,7 @@ def test_native_compatibility_bridge_and_safe_db_guard(tmp_path):
     assert exc_meta.value.field_path == "$.metadata.verification.cited_defects"
 
 
-def test_hpipe_controller_cli_end_to_end(tmp_path):
+def test_hpipe_controller_cli_end_to_end(tmp_path, capsys):
     from hermes_pipeline.cli import main as hpipe_main
     import yaml
 
@@ -1111,7 +1126,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path):
         )
         == 0
     )
-    ctrl = _controller().Controller(db_path, root=Path(root_dir))
+    ctrl = _controller().Controller(db_path, root=Path(root_dir), supervisor=ATTESTING)
     lease_id = ctrl.get_feature("cli-feat")["milestones"]["M1"]["active_lease_id"]
     assert hpipe_main([
         "controller", "--db", str(db_path), "--repo", root_dir, "request-verification",
@@ -1150,10 +1165,13 @@ def test_hpipe_controller_cli_end_to_end(tmp_path):
                 "-q",
             ]
         )
-        == 0
+        == 1
     )
-    ctrl = _controller().Controller(db_path, root=Path(root_dir))
+    # The CLI constructs its controller without a supervisor, so verification
+    # is refused before the command runs (#168) and the milestone stays open.
+    assert "verification_supervision_unsupported" in capsys.readouterr().err
+    ctrl = _controller().Controller(db_path, root=Path(root_dir), supervisor=ATTESTING)
     st = ctrl.get_feature("cli-feat")
-    assert st["milestones"]["M1"]["state"] == "VERIFIED"
+    assert st["milestones"]["M1"]["state"] != "VERIFIED"
     assert ctrl.verify_journal_replay("cli-feat") is True
 
