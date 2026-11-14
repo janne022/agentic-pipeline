@@ -102,6 +102,62 @@ def test_named_import_selects_the_imported_file_over_a_same_named_definition(tmp
     assert not rows["other.ts#worker"]["consumers"]
 
 
+INVOKE_WORKER = "import { worker } from './candidate';\nexport function invoke() {\n  return worker();\n}\n"
+REAL_TS = "export function worker() {}\n"
+
+
+@pytest.mark.parametrize("candidate,attributed,unattributed", [
+    # (a) A re-export is not followed, and a same-named method is not the export.
+    ("export { worker } from './real';\nexport class Svc { worker() {} }\n",
+     None, ["candidate.ts#Svc.worker", "real.ts#worker"]),
+    # (b) A nested function is not the file's top-level export.
+    ("export { worker } from './real';\nexport function setup() {\n  function worker() {}\n}\n",
+     None, ["candidate.ts#worker", "real.ts#worker"]),
+    # (c) ``export { other as worker }`` exports ``other``, not the local worker.
+    ("function worker() {}\nfunction other() { return 1; }\nexport { other as worker };\n",
+     "candidate.ts#other", ["candidate.ts#worker", "real.ts#worker"]),
+    # An exported local declared before the export clause.
+    ("function local() {}\nexport { local as worker };\n", "candidate.ts#local", ["real.ts#worker"]),
+    # A name the file declares but does not export is not reachable by import.
+    ("function worker() {}\n", None, ["candidate.ts#worker", "real.ts#worker"]),
+])
+def test_named_import_reaches_only_the_top_level_export(tmp_path, candidate, attributed, unattributed):
+    (tmp_path / "candidate.ts").write_text(candidate, encoding="utf-8")
+    (tmp_path / "real.ts").write_text(REAL_TS, encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(INVOKE_WORKER, encoding="utf-8")
+    _commit(tmp_path)
+    rows = {row["id"].rsplit("/", 1)[-1]: row for row in project_graph(tmp_path, build=True)["contracts"]}
+
+    def called_from_caller(row):
+        return any(consumer.endswith("/caller.ts") for consumer in row["consumers"])
+
+    if attributed is not None:
+        assert rows[attributed]["matched"] and called_from_caller(rows[attributed])
+    for key in unattributed:
+        assert not called_from_caller(rows[key]), key
+    if attributed is None:
+        # The call is retained as an unresolved possible call, not dropped.
+        assert any(call["file"] == "caller.ts" for call in rows["real.ts#worker"]["ambiguous_calls"])
+
+
+@pytest.mark.parametrize("candidate", [
+    "export class Svc { worker() {} }\n",
+    "export * from './real';\nexport class Svc { worker() {} }\n",
+])
+def test_namespace_member_is_not_a_same_named_method(tmp_path, candidate):
+    (tmp_path / "candidate.ts").write_text(candidate, encoding="utf-8")
+    (tmp_path / "real.ts").write_text(REAL_TS, encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import * as ns from './candidate';\nexport function invoke() {\n  return ns.worker();\n}\n",
+        encoding="utf-8")
+    _commit(tmp_path)
+    rows = {row["id"].rsplit("/", 1)[-1]: row for row in project_graph(tmp_path, build=True)["contracts"]}
+    for key in ("candidate.ts#Svc.worker", "real.ts#worker"):
+        assert not any(consumer.endswith("/caller.ts") for consumer in rows[key]["consumers"]), key
+    assert any(call["file"] == "caller.ts" and call["callee"] == "ns.worker"
+               for call in rows["candidate.ts#Svc.worker"]["ambiguous_calls"])
+
+
 def _diff(path: str) -> str:
     return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
             "@@ -1 +1,2 @@\n+export function touched() {}\n+\n")
