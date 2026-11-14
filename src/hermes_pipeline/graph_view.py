@@ -1468,9 +1468,10 @@ def _contracts(
     local_definitions: dict[tuple[str, int], dict[str, int]] = {}
     module_bindings: dict[tuple[str, int], dict[str, str]] = {}
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] = {}
+    js_exports: dict[str, dict[str, tuple[str, int] | None]] = {}
     shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
                                     local_definitions=local_definitions, module_bindings=module_bindings,
-                                    import_targets=import_targets)
+                                    import_targets=import_targets, js_exports=js_exports)
     ambiguous: dict[str, set[tuple[str, int, str]]] = {}
 
     def record_ambiguous(target: str, edge: dict[str, Any]) -> None:
@@ -1523,14 +1524,16 @@ def _contracts(
             imported = import_targets.get(_call_site(edge), {}).get(edge["dst"])
             if imported is not None:
                 # An ES import binds the name to one export of one resolved
-                # file. Same-named definitions elsewhere are not that export.
+                # file: only the top-level declaration that file exports under
+                # that name, never a same-named method, nested function or
+                # unexported local, and never a definition in another file.
                 imported_file, exported = imported
-                targets = [target for target in by_name.get(exported, [])
-                           if target != edge["src"] and by_id[target].get("file") == imported_file]
+                targets, names = _js_export_targets(edge, imported_file, exported, js_exports, by_name, by_id)
                 if not targets:
-                    # A re-export (or an export the graph did not index)
-                    # leaves the definition the call reaches undetermined.
-                    candidates = [target for target in by_name.get(exported, []) if target != edge["src"]]
+                    # A re-export (not followed), or an export the graph did
+                    # not index, leaves the reached definition undetermined.
+                    candidates = sorted({target for name in names for target in by_name.get(name, [])
+                                         if target != edge["src"]})
                     for target in candidates:
                         record_ambiguous(target, edge)
                     if candidates:
@@ -1556,7 +1559,7 @@ def _contracts(
                 edge["dst"].replace(".", "_")
             ):
                 targets = _qualified_targets(
-                    edge, module_bindings.get(_call_site(edge), {}), by_name, by_id
+                    edge, module_bindings.get(_call_site(edge), {}), by_name, by_id, js_exports
                 )
                 if not targets:
                     # A unique member name alone does not establish the
@@ -1706,6 +1709,7 @@ def _qualified_targets(
     module_bindings: dict[str, str],
     by_name: dict[str, list[str]],
     by_id: dict[str, dict[str, Any]],
+    js_exports: dict[str, dict[str, tuple[str, int] | None]] | None = None,
 ) -> list[str]:
     """Resolve a dotted CALLS dst - ``storage.load_state`` - to its definition.
 
@@ -1736,14 +1740,43 @@ def _qualified_targets(
     if module_of and module_of.startswith("file:"):
         # An ES namespace import or a proven Python submodule import names
         # exactly one resolved file.
+        file = module_of[len("file:"):]
+        if js_exports is not None and file in js_exports:
+            # A namespace member is a top-level export of that file, not a
+            # same-named method of a class it declares.
+            return _js_export_targets(edge, file, member, js_exports, by_name, by_id)[0]
         return [node_id for node_id in by_name.get(member, [])
-                if node_id != edge["src"] and by_id[node_id].get("file") == module_of[len("file:"):]]
+                if node_id != edge["src"] and by_id[node_id].get("file") == file]
     if module_of:
         return [node_id for node_id in by_name.get(member, [])
                 if node_id != edge["src"]
                 and _module_resolves(module_of, by_id[node_id].get("file") or "")]
     # No import establishes the receiver's module.
     return []
+
+
+def _js_export_targets(
+    edge: dict[str, Any], file: str, exported: str,
+    js_exports: dict[str, dict[str, tuple[str, int] | None]],
+    by_name: dict[str, list[str]], by_id: dict[str, dict[str, Any]],
+) -> tuple[list[str], set[str]]:
+    """The one node ``file`` exports as ``exported``, and the names involved.
+
+    The export map gives the local top-level declaration (name and line) an
+    export reaches. The node must be that declaration: in ``file``, a
+    top-level id (``...#local``, not ``...#Class.local``) and starting on the
+    declaration's line. Anything else - a re-export, a name the file does not
+    export, a declaration the graph did not index - attributes nothing.
+    """
+    entry = js_exports.get(file, {}).get(exported)
+    if entry is None:
+        return [], {exported}
+    local, line = entry
+    targets = [node_id for node_id in by_name.get(local, [])
+               if node_id != edge["src"] and by_id[node_id].get("file") == file
+               and str(node_id).endswith(f"#{local}")
+               and (by_id[node_id].get("span") or [None])[0] == line]
+    return (targets if len(targets) == 1 else []), {exported, local}
 
 
 def _attribute_consumers(
@@ -1817,6 +1850,7 @@ def _call_shadowed_names(
     local_definitions: dict[tuple[str, int], dict[str, int]] | None = None,
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
+    js_exports: dict[str, dict[str, tuple[str, int] | None]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
@@ -1849,7 +1883,7 @@ def _call_shadowed_names(
             result.update(_js_direct_block_bindings(
                 repo / relative, relative, sites, uncertain=uncertain, repo=repo,
                 known_files=known_files, module_bindings=module_bindings,
-                import_targets=import_targets))
+                import_targets=import_targets, js_exports=js_exports))
             continue
         try:
             tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
@@ -2174,7 +2208,11 @@ def _from_import_submodule(
         if not module:
             return None
         suffix = f"{module.replace('.', '/')}/{name}.py"
-        matches = [file for file in known_files if file == suffix or file.endswith(f"/{suffix}")]
+        # Only a first-party top-level package (at the repository root or
+        # under ``src/``) is what an absolute import names; a same-suffixed
+        # file deeper in the tree (a fixture ``email/utils.py``) may be
+        # shadowed by an installed or standard-library package.
+        matches = [file for file in known_files if file in {suffix, f"src/{suffix}"}]
         if len(matches) != 1:
             return None
         submodule = PurePosixPath(matches[0])
@@ -2229,6 +2267,7 @@ def _js_direct_block_bindings(
     known_files: set[str] | None = None,
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
+    js_exports: dict[str, dict[str, tuple[str, int] | None]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Recognize initialized destructuring in the call's direct block.
 
@@ -2356,36 +2395,119 @@ def _js_direct_block_bindings(
         found = {option for option in options if option in known}
         return found.pop() if len(found) == 1 else None
 
-    default_cache: dict[str, str | None] = {}
+    exports_cache = js_exports if js_exports is not None else {}
 
-    def default_export(target: str) -> str | None:
-        """The declared name of ``target``'s default export, when it has one."""
-        if target in default_cache:
-            return default_cache[target]
-        name = None
+    def module_exports(target: str) -> dict[str, tuple[str, int] | None]:
+        """exported name -> (local top-level declaration, its line), or None.
+
+        ``export function f``, ``export const f = ...``, ``export { local as f }``
+        and ``export default`` map to the declaration they name. Re-exports
+        (``export { f } from``, ``export * from``), imported locals, duplicate
+        or unreadable exports map to None: they are not followed.
+        """
+        if target in exports_cache:
+            return exports_cache[target]
+        exports: dict[str, tuple[str, int] | None] = {}
         try:
-            if repo is not None:
-                target_source = (repo / target).read_bytes()
-                tree = parser_for(parser_language(
-                    "typescript" if target.endswith((".ts", ".mts", ".cts")) else "javascript"
-                )).parse(target_source).root_node
-                exports: list[str | None] = []
-                for statement in tree.named_children:
-                    if statement.type != "export_statement" or not any(
-                            child.type == "default" for child in statement.children):
-                        continue
-                    declaration = statement.child_by_field_name("declaration")
-                    value = statement.child_by_field_name("value")
-                    named = declaration.child_by_field_name("name") if declaration is not None else value
-                    exports.append(
-                        target_source[named.start_byte:named.end_byte].decode("utf-8", errors="replace")
-                        if named is not None and named.type == "identifier" else None)
-                if not tree.has_error and len(exports) == 1:
-                    name = exports[0]
+            if repo is None:
+                raise ValueError("no repository")
+            target_source = (repo / target).read_bytes()
+            tree = parser_for(parser_language(
+                "typescript" if target.endswith((".ts", ".mts", ".cts")) else "javascript"
+            )).parse(target_source).root_node
+            if tree.has_error:
+                raise ValueError("parse error")
         except (OSError, ValueError, RecursionError):
-            name = None
-        default_cache[target] = name
-        return name
+            exports_cache[target] = exports
+            return exports
+
+        def name_of(node: Any) -> str:
+            return target_source[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+
+        declaration_types = {"function_declaration", "generator_function_declaration", "class_declaration", "abstract_class_declaration"}
+
+        def declared(declaration: Any) -> list[tuple[str, int]]:
+            """Top-level names a declaration binds, with the line of each."""
+            if declaration.type in declaration_types:
+                named = declaration.child_by_field_name("name")
+                return ([(name_of(named), declaration.start_point.row + 1)]
+                        if named is not None and named.type in {"identifier", "type_identifier"} else [])
+            if declaration.type in {"lexical_declaration", "variable_declaration"}:
+                found = []
+                for item in declaration.named_children:
+                    named = item.child_by_field_name("name")
+                    if named is not None and named.type == "identifier":
+                        found.append((name_of(named), item.start_point.row + 1))
+                return found
+            return []
+
+        locals_: dict[str, tuple[str, int] | None] = {}
+
+        def declare(name: str, line: int | None) -> None:
+            locals_[name] = None if name in locals_ or line is None else (name, line)
+
+        for statement in tree.named_children:
+            if statement.type == "export_statement":
+                declaration = statement.child_by_field_name("declaration")
+                if declaration is not None:
+                    for name, line in declared(declaration):
+                        declare(name, line)
+            elif statement.type == "import_statement":
+                # An imported local re-exported is a re-export: not followed.
+                for part in statement.named_children:
+                    for node in [part, *part.named_children,
+                                 *(grand for child in part.named_children for grand in child.named_children)]:
+                        if node.type == "identifier":
+                            declare(name_of(node), None)
+            else:
+                for name, line in declared(statement):
+                    declare(name, line)
+
+        def export(name: str, entry: tuple[str, int] | None) -> None:
+            exports[name] = None if name in exports else entry
+
+        for statement in tree.named_children:
+            if statement.type != "export_statement":
+                continue
+            default = any(child.type == "default" for child in statement.children)
+            source_node = statement.child_by_field_name("source")
+            declaration = statement.child_by_field_name("declaration")
+            value = statement.child_by_field_name("value")
+            if source_node is not None:
+                # ``export { a } from`` / ``export * as ns from``: not followed.
+                for part in statement.named_children:
+                    for item in part.named_children if part.type == "export_clause" else [part]:
+                        named = item.child_by_field_name("alias") or item.child_by_field_name("name") \
+                            if item.type == "export_specifier" else (item if item.type == "identifier" else None)
+                        if named is not None:
+                            export(name_of(named), None)
+                continue
+            if default:
+                if declaration is not None:
+                    names = declared(declaration)
+                    export("default", locals_.get(names[0][0]) if len(names) == 1 else None)
+                elif value is not None and value.type == "identifier":
+                    export("default", locals_.get(name_of(value)))
+                else:
+                    export("default", None)
+                continue
+            if declaration is not None:
+                for name, _ in declared(declaration):
+                    export(name, locals_.get(name))
+                continue
+            clause = next((child for child in statement.named_children if child.type == "export_clause"), None)
+            if clause is None:
+                continue
+            for item in clause.named_children:
+                if item.type != "export_specifier":
+                    continue
+                local = item.child_by_field_name("name")
+                alias = item.child_by_field_name("alias") or local
+                if local is None or alias is None:
+                    continue
+                export(name_of(alias), locals_.get(name_of(local)) if local.type == "identifier" else None)
+        exports_cache[target] = exports
+        return exports
 
     def import_bindings(statement: Any) -> dict[str, tuple[str, str, str] | None] | None:
         """local name -> (kind, file, exported name), or None when unresolved.
@@ -2411,12 +2533,15 @@ def _js_direct_block_bindings(
         target = None if type_only else resolve_specifier(specifier)
         for part in clause.named_children:
             if part.type == "identifier":
-                exported = default_export(target) if target else None
-                bound[text(part)] = ("named", target, exported) if target and exported else None
+                if target:
+                    module_exports(target)
+                bound[text(part)] = ("named", target, "default") if target else None
             elif part.type == "namespace_import":
                 local = next((c for c in part.named_children if c.type == "identifier"), None)
                 if local is None:
                     return None
+                if target:
+                    module_exports(target)
                 bound[text(local)] = ("namespace", target, "") if target else None
             elif part.type == "named_imports":
                 for item in part.named_children:
@@ -2427,10 +2552,10 @@ def _js_direct_block_bindings(
                     if alias is None or alias.type != "identifier":
                         return None
                     exported = text(name) if name is not None and name.type == "identifier" else ""
-                    if exported == "default" and target:
-                        exported = default_export(target) or ""
-                    resolved = (target and _is_identifier(exported)
+                    resolved = (target and (exported == "default" or _is_identifier(exported))
                                 and not any(c.type == "type" for c in item.children))
+                    if resolved:
+                        module_exports(target)
                     bound[text(alias)] = ("named", target, exported) if resolved else None
             else:
                 return None

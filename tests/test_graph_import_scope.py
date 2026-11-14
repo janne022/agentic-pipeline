@@ -98,3 +98,19 @@ def test_relative_from_import_binds_sibling_submodule(tmp_path):
                if row["id"].endswith("/package/store.py#load_state"))
     assert row["matched"]
     assert row["verification"] == "call-edge"
+
+
+def test_absolute_from_import_ignores_a_nested_same_suffixed_package(tmp_path):
+    package = tmp_path / "tests" / "fixtures" / "email"
+    package.mkdir(parents=True)
+    (package / "utils.py").write_text("def worker():\n    pass\n", encoding="utf-8")
+    (tmp_path / "consumer.py").write_text(
+        "from email import utils\ndef caller():\n    utils.worker()\n", encoding="utf-8")
+    for args in [("init", "-q", "-b", "main"), ("config", "user.name", "test"),
+                 ("config", "user.email", "test@example.com"), ("add", "."),
+                 ("commit", "-qm", "fixture")]:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    row = next(row for row in project_graph(tmp_path, build=True)["contracts"]
+               if row["id"].endswith("/fixtures/email/utils.py#worker"))
+    assert not row["matched"]
+    assert row["ambiguous_call_count"] >= 1
