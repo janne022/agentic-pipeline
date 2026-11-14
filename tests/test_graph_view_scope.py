@@ -20,13 +20,26 @@ endpoints are node ids therefore keeps none of them, on every scope.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.graph_view import GraphViewError, project_graph
+from hermes_pipeline.graph_view import GraphViewError, _prose_free, project_graph
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def _names_in_code(name: str, relative: str) -> bool:
+    """True when ``relative`` names ``name`` outside comments and strings.
+
+    A file that mentions the seed only in prose is not part of its call
+    neighbourhood, so it must not excuse a stray node.
+    """
+    source = _prose_free((REPO / relative).read_text(encoding="utf-8"), relative)
+    return re.search(rf"\b{re.escape(name)}\b", source) is not None
+
+
 A_FILE = "src/hermes_pipeline/graph_view.py"
 
 
@@ -102,7 +115,7 @@ class TestScopeNarrows:
             if n["id"] != seeds[0]["id"] and n["id"] not in declaring
             and not (
                 n.get("type") == "file"
-                and "project_graph" in (REPO / n["file"]).read_text(encoding="utf-8")
+                and _names_in_code("project_graph", n["file"])
             )
         ]
         assert not strays, (
