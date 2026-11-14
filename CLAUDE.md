@@ -8,7 +8,10 @@ enforced or expected, not optional.
 
 - **Guard hook** (`.claude/hooks/pipeline_guard.py`, `PreToolUse` on shell and
   write tools) runs the rules from `plugins/pipeline-guard`:
-  - no push to `main`/`master`, and no push without an explicit refspec;
+  - no push to `main`/`master`, and no push without an explicit refspec. Any
+    `git ... push` anywhere in the command text counts, including inside a
+    script passed to an interpreter or a commit/PR message. To mention such a
+    push in a message, write the message to a file and pass `-F <file>`;
   - no git command aimed outside the session's workspace;
   - no destructive database command against a name that is not test/CI-only;
   - no hand writes to an installed profile's skill copies.

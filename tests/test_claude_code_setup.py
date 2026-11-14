@@ -83,7 +83,8 @@ def test_push_gates_diff_the_ref_being_pushed() -> None:
     assert pipeline_guard.pushed_source("git push origin +feat/x") == "feat/x"
     assert pipeline_guard.pushed_source("git push origin HEAD:refs/heads/x") == "HEAD"
     assert pipeline_guard.is_push("git -c core.x=1 push origin feat/x")
-    assert not pipeline_guard.is_push('git commit -m "then git push"')
+    assert not pipeline_guard.is_push("git commit -m 'push docs'")
+    assert not pipeline_guard.is_push("git stash push -m wip")
 
 
 def test_hook_timeout_exceeds_the_worst_case_push_gate_time() -> None:

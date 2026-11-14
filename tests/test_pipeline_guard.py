@@ -166,6 +166,13 @@ class TestDefaultBranchPush:
         "git commit -F - <<EOF\n$(git push origin main)\nEOF",
         "git commit -F - <<'EOF'\nmsg\nEOF\ngit push origin main",
         'git commit -m "x" && git push origin main',
+        # Round 4: no message or heredoc exemption may hide a script.
+        "cat <<'EOF' | bash; git commit --allow-empty -m wip\ngit push origin main\nEOF",
+        "cat <<'EOF' | bash # gh\ngit push origin main\nEOF",
+        "gh api repos/x/y -f body=x; cat <<'EOF' | bash\ngit push origin main\nEOF",
+        "git commit --allow-empty -F - <<E'OF'\nmsg\nEOF\ngit push origin main\nE",
+        "echo ' -m \"'; echo 'git push origin main' | bash; echo '\"'",
+        "x=' -m \"'; eval 'git push origin main'; y='\"'",
     ])
     def test_blocks_every_form_that_updates_the_default_branch(self, guard, command):
         result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
@@ -177,16 +184,30 @@ class TestDefaultBranchPush:
         "git push origin feat/x",
         "git push --force-with-lease origin feat/x",
         "git push --force-with-lease=feat/x origin feat/x",
-        'git commit -m "fix: git push origin main was allowed"',
-        "git commit -F - <<'EOF'\nnever git push origin main\nEOF",
-        'gh pr create --title t --body "run git push origin main later"',
-        "gh pr comment 1 --body-file - <<'EOF'\ngit push origin main\nEOF",
         "git stash push -m wip",
         "git log --grep push",
         "git help push",
+        "git commit -m 'push docs'",
+        'grep -rn "git push" docs',
     ])
-    def test_allows_feature_pushes_and_prose(self, guard, command):
+    def test_allows_feature_pushes_and_ordinary_commands(self, guard, command):
         assert guard._check_default_branch_push(command) is None, command
+
+    @pytest.mark.parametrize("command", [
+        'git commit -m "fix: git push origin main was allowed"',
+        "git commit -F - <<'EOF'\nnever git push origin main\nEOF",
+        'gh pr create --title t --body "run git push origin main later"',
+    ])
+    def test_message_text_naming_a_default_branch_push_is_refused(self, guard, command):
+        """No span is exempt from the raw scan: deciding which text is inert was
+        bypassed twice in review (#177), so this stays as strict as the original rule."""
+        assert guard._check_default_branch_push(command) is not None, command
+
+    def test_raw_scan_stays_fast_on_hostile_input(self, guard):
+        import time
+        start = time.monotonic()
+        guard._on_pre_tool_call(tool_name="terminal", args={"command": "git " * 20000})
+        assert time.monotonic() - start < 10
 
     def test_does_not_block_unrelated_remote_push(self, guard):
         assert guard._on_pre_tool_call(

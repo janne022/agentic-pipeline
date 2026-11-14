@@ -291,58 +291,27 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
 # (a heredoc piped to `bash`, `eval "..."`, `echo ... | bash`, `bash -ec`,
 # PowerShell `iex`) is a command to the shell but data to a tokenizer, and
 # enumerating interpreters fails open on the next one. So every `git ... push`
-# in the raw text is evaluated, except in spans that are inert data: a quoted
-# message/body argument or a heredoc feeding `git commit` / `gh`, and only
-# when it contains no command substitution.
-_RAW_GIT_PUSH_RE = re.compile(r"\bgit(?:\.exe)?\b(?P<tail>[^\n;&|]*?\bpush\b[^\n;&|]*)")
-_MESSAGE_ARG_RE = re.compile(
-    r"""(?:^|\s)(?:-m|--message|--body|--title|--notes)(?:\s+|=)("(?:[^"\\]|\\.)*"|'[^']*')"""
-)
-_HEREDOC_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
-_SUBSTITUTION_RE = re.compile(r"\$\(|`|\$\{")
-_DATA_COMMAND_RE = re.compile(r"\b(?:git\s+(?:commit|tag|notes)|gh)\b")
-
-
-def _scrub_inert_data(command: str) -> str:
-    """Blank out spans that are message text rather than commands."""
-
-    def quoted(match: re.Match[str]) -> str:
-        value = match.group(1)
-        if value.startswith('"') and _SUBSTITUTION_RE.search(value):
-            return match.group(0)  # "$(...)" inside double quotes still runs
-        return match.group(0).replace(value, '""')
-
-    lines = command.split("\n")
-    kept: list[str] = []
-    index = 0
-    while index < len(lines):
-        line = _MESSAGE_ARG_RE.sub(quoted, lines[index])
-        kept.append(line)
-        heredoc = _HEREDOC_RE.search(lines[index])
-        index += 1
-        if not heredoc or not _DATA_COMMAND_RE.search(lines[index - 1]):
-            continue
-        quoted_delimiter, delimiter = heredoc.group(1), heredoc.group(2)
-        body: list[str] = []
-        while index < len(lines) and lines[index].strip() != delimiter:
-            body.append(lines[index])
-            index += 1
-        if not quoted_delimiter and any(_SUBSTITUTION_RE.search(b) for b in body):
-            kept.extend(body)  # an unquoted heredoc expands substitutions
-    return "\n".join(kept)
+# anywhere in the raw text is evaluated, with no exemptions: deciding which
+# spans are inert message text was itself bypassed twice in review (#177), so
+# a message that names a push to the default branch is refused, exactly as
+# the original `\bgit\s+push\b` rule refused it.
+_RAW_SEPARATORS_RE = re.compile(r"[\n;&|]")
+_RAW_WORD_BREAKS_RE = re.compile(r"""["'`()$]""")
+_RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
 
 
 def _raw_push_arguments(command: str) -> list[list[str]]:
-    """Argument lists of every ``git ... push`` in the raw (scrubbed) text."""
+    """Argument lists of every ``git ... push`` in the raw text."""
     found: list[list[str]] = []
-    text = _scrub_inert_data(_join_continuations(command))
-    for match in _RAW_GIT_PUSH_RE.finditer(text):
-        # Quotes, backticks and `$(`...`)` are word breaks here, so a `git`
-        # inside a substitution or a quoted script is seen as a command word.
-        words = re.sub(r"""["'`()$]""", " ", "git " + match.group("tail")).split()
-        arguments = _push_arguments(words)
-        if arguments is not None:
-            found.append(arguments)
+    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
+    for piece in _RAW_SEPARATORS_RE.split(text):
+        words = piece.split()
+        for index, word in enumerate(words):
+            if Path(word).name.lower() not in _GIT_NAMES:
+                continue
+            arguments = _push_arguments(words[index : index + _RAW_WINDOW])
+            if arguments is not None:
+                found.append(arguments)
     return found
 
 
