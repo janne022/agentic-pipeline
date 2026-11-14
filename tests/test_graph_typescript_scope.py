@@ -6,6 +6,7 @@ import pytest
 
 from hermes_pipeline.graph_view import project_graph
 from hermes_pipeline.runner import run_checks
+from test_graph_projection_real_repo import real  # noqa: F401
 
 
 def _commit(repo: Path) -> None:
@@ -156,6 +157,122 @@ def test_namespace_member_is_not_a_same_named_method(tmp_path, candidate):
         assert not any(consumer.endswith("/caller.ts") for consumer in rows[key]["consumers"]), key
     assert any(call["file"] == "caller.ts" and call["callee"] == "ns.worker"
                for call in rows["candidate.ts#Svc.worker"]["ambiguous_calls"])
+
+
+def _rows(repo: Path) -> dict:
+    return {row["id"].rsplit("/", 1)[-1]: row for row in project_graph(repo, build=True)["contracts"]}
+
+
+def _called_from(row: dict, filename: str) -> bool:
+    return any(consumer.endswith(f"/{filename}") for consumer in row["consumers"])
+
+
+def test_export_matches_a_disambiguated_top_level_id(tmp_path):
+    # Two same-named functions get ``@L..C..`` ids; the top-level export is
+    # still the one an import reaches, and the nested one is not.
+    (tmp_path / "candidate.ts").write_text(
+        "export function worker() {}\nfunction setup() {\n  function worker() {}\n}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(INVOKE_WORKER, encoding="utf-8")
+    _commit(tmp_path)
+    rows = _rows(tmp_path)
+    top = next(key for key in rows if key.startswith("candidate.ts#worker@L1"))
+    nested = next(key for key in rows if key.startswith("candidate.ts#worker@L3"))
+    assert rows[top]["matched"] and _called_from(rows[top], "caller.ts")
+    assert not _called_from(rows[nested], "caller.ts")
+
+
+@pytest.mark.parametrize("steps", [
+    # Module-level call.
+    "import { startFixture } from './fixture.ts';\nstartFixture('a');\n",
+    # Inside a callback with a TypeScript ``this`` parameter, next to a class.
+    "import { startFixture } from './fixture.ts';\nclass FixtureWorld {}\n"
+    "export const run = async function (this: FixtureWorld) {\n  await startFixture('a');\n};\n",
+])
+def test_imported_call_outside_a_plain_function_is_attributed(tmp_path, steps):
+    (tmp_path / "fixture.ts").write_text(
+        "export async function startFixture(mutation = '') {\n  return mutation;\n}\n", encoding="utf-8")
+    (tmp_path / "steps.ts").write_text(steps, encoding="utf-8")
+    _commit(tmp_path)
+    row = _rows(tmp_path)["fixture.ts#startFixture"]
+    assert row["matched"] and _called_from(row, "steps.ts")
+
+
+@pytest.mark.parametrize("declaration", [
+    "export class Svc {\n  static make() {}\n}\n",
+    "export abstract class Svc {\n  static make() {}\n}\n",
+    "@dec\nexport class Svc {\n  static make() {}\n}\n",
+    "export @dec class Svc {\n  static make() {}\n}\n",
+])
+def test_static_member_of_an_imported_class_is_that_class_member(tmp_path, declaration):
+    (tmp_path / "candidate.ts").write_text(
+        "function dec(value: any) { return value; }\n" + declaration
+        + "export class Other {\n  static make() {}\n}\n", encoding="utf-8")
+    (tmp_path / "elsewhere.ts").write_text("export class Svc {\n  static make() {}\n}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import { Svc } from './candidate';\nexport function invoke() {\n  return Svc.make();\n}\n",
+        encoding="utf-8")
+    _commit(tmp_path)
+    rows = _rows(tmp_path)
+    member = next(key for key, row in rows.items() if key.startswith("candidate.ts#")
+                  and key.endswith("make") and "Other" not in key)
+    assert rows[member]["matched"] and _called_from(rows[member], "caller.ts")
+    for key in ("candidate.ts#Other.make", "elsewhere.ts#Svc.make"):
+        assert not _called_from(rows[key], "caller.ts"), key
+
+
+def test_static_member_requires_the_export_to_be_a_class(tmp_path):
+    (tmp_path / "candidate.ts").write_text(
+        "export function Svc() {\n  function make() {}\n}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import { Svc } from './candidate';\nexport function invoke() {\n  return Svc.make();\n}\n",
+        encoding="utf-8")
+    _commit(tmp_path)
+    row = _rows(tmp_path)["candidate.ts#make"]
+    assert not _called_from(row, "caller.ts")
+
+
+def test_export_keyword_on_its_own_line_still_exports(tmp_path):
+    (tmp_path / "candidate.ts").write_text("export\nfunction worker() {}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(INVOKE_WORKER, encoding="utf-8")
+    _commit(tmp_path)
+    row = _rows(tmp_path)["candidate.ts#worker"]
+    assert row["matched"] and _called_from(row, "caller.ts")
+
+
+def test_real_repository_step_calls_reach_the_fixture_export(real):  # noqa: F811
+    row = next(row for row in real["contracts"]
+               if row["id"].endswith("features/support/fixture.ts#startFixture"))
+    assert row["matched"]
+    assert any(consumer.endswith("features/support/steps.ts") for consumer in row["consumers"])
+    assert not any(call["file"] == "features/support/steps.ts" for call in row.get("ambiguous_calls") or [])
+
+
+@pytest.mark.parametrize("probe", [
+    {"candidate.ts": "export function worker(){}\nfunction setup(){\n  function worker(){}\n}\n",
+     "caller.ts": "import { worker } from './candidate';\nexport function invoke(){ return worker(); }\n"},
+    {"fixture.ts": "export async function startFixture(m = '') { return m; }\n",
+     "steps.ts": "import { startFixture } from './fixture.ts';\nstartFixture('a');\n"},
+    {"candidate.ts": "export class Svc { static make(){} }\n",
+     "caller.ts": "import { Svc } from './candidate';\nexport function invoke(){ return Svc.make(); }\n"},
+])
+def test_contract_orphans_gate_holds_no_resolved_import_call(tmp_path, probe):
+    repo = tmp_path / "repo"
+    (repo / ".hermes").mkdir(parents=True)
+    (repo / ".hermes" / "pipeline.yaml").write_text(
+        "version: 1\ngates:\n  contract_orphans: {}\n", encoding="utf-8")
+    for name, text in probe.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    _commit(repo)
+    definition = next(iter(probe))
+    for name in probe:
+        code = run_checks(repo, diff=_diff(name), only=["contract-orphans"])
+        gates = json.loads((repo / ".hermes" / "artifacts" / "last-check.json").read_text())["gates"]
+        violations = next(g for g in gates if g["name"] == "contract-orphans")["violations"]
+        assert not any("unresolved possible calls" in item for item in violations), (name, violations)
+        # The first probe's nested helper is deliberately uncalled, so only the
+        # probes whose every definition is consumed can expect a clean exit.
+        if name == definition and "function setup" not in probe[name]:
+            assert code == 0, violations
 
 
 def _diff(path: str) -> str:
