@@ -514,17 +514,23 @@ def _strip_heredoc_bodies(command: str) -> str:
 
 # shlex builds each token by repeated string concatenation, so its cost grows
 # with the square of one word's length (a 1 MB word took ~20 s). A run of plain
-# word characters this long is shortened to its first _LONG_WORD_KEEP
-# characters before tokenizing. The run excludes every character with shell
-# meaning AND the path characters `/` and `.`, so a path is never cut: cutting
-# `./`*300 + `../outside` or `<pad>/profiles/x/skills/` changes where it
-# points (#177 round 8). Only path-free runs (base64, tokens, padding) shrink.
+# word characters this long is shortened before tokenizing. The run excludes
+# every character with shell meaning AND the path characters `/` and `.`, so
+# a path is never cut: cutting `./`*300 + `../outside` or
+# `<pad>/profiles/x/skills/` changes where it points (#177 round 8). Only
+# path-free runs (base64, tokens, padding, flag clusters) shrink, and they keep
+# their first _LONG_WORD_KEEP characters, every distinct character of the rest
+# (a flag cluster's meaning is its set of letters: `-<a*600>t` keeps its `t`,
+# #177 round 9) and their last _LONG_WORD_TAIL characters.
 # A path built from tiny segments still reaches shlex whole; its cost is
 # bounded by _MAX_COMMAND_CHARS.
 _LONG_WORD_RE = re.compile(r"""[^\s;&|<>()'"`\\$#/.]{512,}""")
 _LONG_WORD_KEEP = 256
+_LONG_WORD_TAIL = 64
 # A command larger than this is refused rather than checked: the checks are
-# super-linear on some shapes, and a hook that times out does not block.
+# super-linear on some shapes, and a hook that times out does not block. Most
+# shapes take a few seconds at the cap; deep `a/a/a/...` paths can take longer
+# in path resolution (as on origin/main), still far inside the hook timeout.
 _MAX_COMMAND_CHARS = 256 * 1024
 _RULE_SIZE = "G-Z"
 
@@ -534,9 +540,15 @@ _RULE_SIZE = "G-Z"
 _LONG_PUNCTUATION_RE = re.compile(r"([;&|<>()])\1{8,}")
 
 
+def _shorten_run(run: str) -> str:
+    middle = run[_LONG_WORD_KEEP:-_LONG_WORD_TAIL]
+    return (run[:_LONG_WORD_KEEP] + "".join(sorted(set(middle)))
+            + run[-_LONG_WORD_TAIL:])
+
+
 def _shorten_long_words(command: str) -> str:
     command = _LONG_PUNCTUATION_RE.sub(lambda m: m.group(0)[:8], command)
-    return _LONG_WORD_RE.sub(lambda m: m.group(0)[:_LONG_WORD_KEEP], command)
+    return _LONG_WORD_RE.sub(lambda m: _shorten_run(m.group(0)), command)
 
 
 def _command_segments(command: str) -> list[list[str]]:

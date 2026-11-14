@@ -252,6 +252,15 @@ class TestDefaultBranchPush:
         result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
         assert result is not None and result["message"].startswith("[G-D]")
 
+    @pytest.mark.parametrize("cluster", ["-" + "a" * 600 + "t ", "-" + "v" * 600 + "t ",
+                                         "-" + "a" * 600 + "t"])
+    def test_a_long_flag_cluster_keeps_its_target_flag(self, guard, cluster):
+        """Round 9: shortening a flag cluster must not drop cp's `-t`."""
+        command = ("cp " + cluster + "/home/u/.hermes/profiles/planner/skills/doc-index"
+                   + " skills/a/SKILL.md")
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-D]")
+
     def test_a_push_beside_a_very_long_word_is_still_refused(self, guard):
         # The long-word fallback skips shlex, not the rule.
         result = guard._on_pre_tool_call(
