@@ -122,6 +122,53 @@ class TestDefaultBranchPush:
         assert result["action"] == "block"
         assert "G-A" in result["message"]
 
+    @pytest.mark.parametrize("command", [
+        # Forms the #177 reviews found passing, each verified to update main.
+        "git push -u origin main",
+        "git push --force origin main",
+        "git push -f origin main",
+        "git push --force-with-lease origin main",
+        "git push --force-with-lease origin HEAD:main",
+        "git push --signed origin main",
+        "git push --recurse-submodules check origin main",
+        "git push origin +main",
+        "git push origin refs/heads/main",
+        "git push origin HEAD:heads/main",
+        "git push origin x:main",
+        "git push origin :main",
+        "git push --all origin",
+        "git -C . push origin main",
+        "git push origin main; echo hi",
+        "git push origin `\nmain",
+        "git push origin \\\nmain",
+        # Launchers in front of git.
+        "cmd /c git push origin main",
+        "timeout 60 git push origin main",
+        "nice git push origin main",
+        "xargs git push origin main",
+        "wsl git push origin main",
+        "! git push origin main",
+        "if true; then git push origin main; fi",
+        "{ git push origin main; }",
+        # A shell's script argument is a command too.
+        'bash -c "git push origin main"',
+        'pwsh -Command "git push origin main"',
+    ])
+    def test_blocks_every_form_that_updates_the_default_branch(self, guard, command):
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["action"] == "block", command
+        assert "G-A" in result["message"]
+
+    @pytest.mark.parametrize("command", [
+        "git push -u origin HEAD:refs/heads/feat/x",
+        "git push origin feat/x",
+        "git push --force-with-lease origin feat/x",
+        "git push --force-with-lease=feat/x origin feat/x",
+        'git commit -m "fix: git push origin main was allowed"',
+    ])
+    def test_allows_feature_pushes_and_prose(self, guard, command):
+        assert guard._check_default_branch_push(command) is None, command
+
     def test_does_not_block_unrelated_remote_push(self, guard):
         assert guard._on_pre_tool_call(
             tool_name="terminal",

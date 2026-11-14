@@ -221,9 +221,17 @@ def _db_name_allowed(name: str, pattern: str) -> bool:
 
 _GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
                            "--exec-path", "--config-env"}
+# Push options whose value may be a separate word. `--force-with-lease`,
+# `--signed` and the like take a value only as `--opt=value`, so they are
+# plain flags here; treating them as value-taking swallowed `origin`.
 _PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
-                            "--signed", "--force-with-lease"}
+                            "--recurse-submodules"}
 _PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
+_GIT_NAMES = {"git", "git.exe"}
+_MAX_NESTING = 3
+# The flag after which a shell takes its script as one word. Only that word is
+# parsed again: other quoted text (a commit message) is data, not a command.
+_SCRIPT_FLAGS = {"-c", "-lc", "-ic", "-Command", "-command", "/c", "/C", "/k", "/K"}
 
 
 def _join_continuations(command: str) -> str:
@@ -232,64 +240,102 @@ def _join_continuations(command: str) -> str:
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
-    """The arguments after ``push`` when this segment runs ``git ... push``."""
-    index = _command_index(segment)
-    if index >= len(segment) or Path(segment[index]).name.lower() not in {"git", "git.exe"}:
-        return None
-    index += 1
-    while index < len(segment):
-        token = segment[index]
-        if token in _GIT_OPTIONS_WITH_VALUE:
-            index += 2
+    """The arguments after ``push`` when this segment runs ``git ... push``.
+
+    ``git`` may appear anywhere in the segment, not only as its first word:
+    any launcher (``cmd /c``, ``timeout 60``, ``nice``, ``xargs``, ``wsl``,
+    ``!``, ``then``, ``{``) can run it, and enumerating launchers fails open
+    on the next one. A quoted ``git`` (commit-message text) is one token with
+    spaces in it, so it never matches here.
+    """
+    for start, word in enumerate(segment):
+        if Path(word.strip("\"'")).name.lower() not in _GIT_NAMES:
             continue
-        if token.startswith("-"):
-            index += 1
-            continue
-        break
-    if index >= len(segment) or segment[index] != "push":
-        return None
-    return segment[index + 1 :]
+        index = start + 1
+        while index < len(segment):
+            token = segment[index]
+            if token in _GIT_OPTIONS_WITH_VALUE:
+                index += 2
+                continue
+            if token.startswith("-"):
+                index += 1
+                continue
+            break
+        if index < len(segment) and segment[index] == "push":
+            return segment[index + 1 :]
+    return None
+
+
+def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
+    """Argument lists of every ``git push`` in a command line.
+
+    The script word a shell is handed (``bash -c "..."``, ``pwsh -Command
+    "..."``, ``cmd /c "..."``) is parsed again as a command, a few levels deep.
+    Other quoted text, such as a commit message, is data and is not parsed.
+    """
+    found: list[list[str]] = []
+    for segment in _command_segments(_join_continuations(command)):
+        arguments = _push_arguments(segment)
+        if arguments is not None:
+            found.append(arguments)
+        if depth < _MAX_NESTING:
+            for previous, token in zip(segment, segment[1:]):
+                if previous in _SCRIPT_FLAGS and "git" in token and "push" in token:
+                    found.extend(_push_invocations(token, depth + 1))
+    return found
 
 
 def _refspec_destination(refspec: str) -> str:
-    """The branch a refspec updates on the remote (``+src:dst``, ``:dst``, ``name``)."""
+    """The branch a refspec updates on the remote (``+src:dst``, ``:dst``, ``name``).
+
+    git expands a destination of ``heads/x`` to ``refs/heads/x``, so both
+    prefixes name the same branch.
+    """
     spec = refspec.removeprefix("+")
     destination = spec.split(":", 1)[1] if ":" in spec else spec
-    return destination.removeprefix("refs/heads/")
+    for prefix in ("refs/heads/", "heads/"):
+        if destination.startswith(prefix):
+            return destination[len(prefix):]
+    return destination
+
+
+def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
+    """Positional words of a push (remote, refspecs) and whether all refs go."""
+    positional: list[str] = []
+    all_refs = False
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token in _PUSH_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if token in _PUSH_ALL_REFS:
+            all_refs = True
+        if not token.startswith("-"):
+            positional.append(token)
+        index += 1
+    return positional, all_refs
 
 
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
     """Refuse a push that can update ``origin``'s default branch.
 
-    Each command in the line is parsed the way git reads it: git's own global
-    options (``-C dir``, ``-c k=v``) come before ``push``, push options may come
-    before or after the remote, and a refspec's destination is what lands on
-    the remote (``+main``, ``HEAD:main``, ``x:refs/heads/main`` and ``:main``
-    all update main).
+    Each ``git push`` in the line is parsed the way git reads it: git's own
+    global options (``-C dir``, ``-c k=v``) come before ``push``, push options
+    may come before or after the remote, and a refspec's destination is what
+    lands on the remote (``+main``, ``HEAD:main``, ``x:refs/heads/main``,
+    ``x:heads/main`` and ``:main`` all update main). If an option's value is
+    miscounted, ``origin`` is still found among the positional words, so the
+    rule errs toward blocking.
     """
-    for segment in _command_segments(_join_continuations(command)):
-        arguments = _push_arguments(segment)
-        if arguments is None:
-            continue
-        positional: list[str] = []
-        all_refs = False
-        index = 0
-        while index < len(arguments):
-            token = arguments[index]
-            if token in _PUSH_OPTIONS_WITH_VALUE:
-                index += 2
-                continue
-            if token in _PUSH_ALL_REFS:
-                all_refs = True
-            if token.startswith("-"):
-                index += 1
-                continue
-            positional.append(token)
-            index += 1
-        remote = positional[0] if positional else "origin"
-        if remote != "origin":
-            continue
-        refspecs = positional[1:]
+    for arguments in _push_invocations(command):
+        positional, all_refs = _push_positionals(arguments)
+        if "origin" in positional:
+            refspecs = positional[positional.index("origin") + 1 :]
+        elif not positional:
+            refspecs = []
+        else:
+            continue  # an explicit other remote
         if all_refs:
             return _block(
                 _RULE_DEFAULT_BRANCH,

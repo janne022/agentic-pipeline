@@ -97,12 +97,8 @@ def workspace_root(cwd: str) -> str:
 
 
 def is_push(command: str) -> bool:
-    """True when some command in the line runs ``git ... push`` (the plugin's parser)."""
-    plugin = _load_plugin()
-    return any(
-        plugin._push_arguments(segment) is not None
-        for segment in plugin._command_segments(plugin._join_continuations(command))
-    )
+    """True when the line runs ``git ... push`` anywhere (the plugin's parser)."""
+    return bool(_load_plugin()._push_invocations(command))
 
 
 def pushed_source(command: str) -> str:
@@ -113,20 +109,10 @@ def pushed_source(command: str) -> str:
     (``:dst``) falls back to ``HEAD``.
     """
     plugin = _load_plugin()
-    for segment in plugin._command_segments(plugin._join_continuations(command)):
-        arguments = plugin._push_arguments(segment)
-        if arguments is None:
-            continue
-        positional, index = [], 0
-        while index < len(arguments):
-            token = arguments[index]
-            if token in plugin._PUSH_OPTIONS_WITH_VALUE:
-                index += 2
-                continue
-            if not token.startswith("-"):
-                positional.append(token)
-            index += 1
-        for refspec in positional[1:2]:
+    for arguments in plugin._push_invocations(command):
+        positional, _all = plugin._push_positionals(arguments)
+        refspecs = positional[1:2]
+        for refspec in refspecs:
             source = refspec.removeprefix("+").split(":", 1)[0]
             if source and source != "HEAD":
                 return source
