@@ -282,6 +282,67 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
             for previous, token in zip(segment, segment[1:]):
                 if previous in _SCRIPT_FLAGS and "git" in token and "push" in token:
                     found.extend(_push_invocations(token, depth + 1))
+    if depth == 0:
+        found.extend(_raw_push_arguments(command))
+    return found
+
+
+# A raw-text pass backs the structural one. Text handed to an interpreter
+# (a heredoc piped to `bash`, `eval "..."`, `echo ... | bash`, `bash -ec`,
+# PowerShell `iex`) is a command to the shell but data to a tokenizer, and
+# enumerating interpreters fails open on the next one. So every `git ... push`
+# in the raw text is evaluated, except in spans that are inert data: a quoted
+# message/body argument or a heredoc feeding `git commit` / `gh`, and only
+# when it contains no command substitution.
+_RAW_GIT_PUSH_RE = re.compile(r"\bgit(?:\.exe)?\b(?P<tail>[^\n;&|]*?\bpush\b[^\n;&|]*)")
+_MESSAGE_ARG_RE = re.compile(
+    r"""(?:^|\s)(?:-m|--message|--body|--title|--notes)(?:\s+|=)("(?:[^"\\]|\\.)*"|'[^']*')"""
+)
+_HEREDOC_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
+_SUBSTITUTION_RE = re.compile(r"\$\(|`|\$\{")
+_DATA_COMMAND_RE = re.compile(r"\b(?:git\s+(?:commit|tag|notes)|gh)\b")
+
+
+def _scrub_inert_data(command: str) -> str:
+    """Blank out spans that are message text rather than commands."""
+
+    def quoted(match: re.Match[str]) -> str:
+        value = match.group(1)
+        if value.startswith('"') and _SUBSTITUTION_RE.search(value):
+            return match.group(0)  # "$(...)" inside double quotes still runs
+        return match.group(0).replace(value, '""')
+
+    lines = command.split("\n")
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = _MESSAGE_ARG_RE.sub(quoted, lines[index])
+        kept.append(line)
+        heredoc = _HEREDOC_RE.search(lines[index])
+        index += 1
+        if not heredoc or not _DATA_COMMAND_RE.search(lines[index - 1]):
+            continue
+        quoted_delimiter, delimiter = heredoc.group(1), heredoc.group(2)
+        body: list[str] = []
+        while index < len(lines) and lines[index].strip() != delimiter:
+            body.append(lines[index])
+            index += 1
+        if not quoted_delimiter and any(_SUBSTITUTION_RE.search(b) for b in body):
+            kept.extend(body)  # an unquoted heredoc expands substitutions
+    return "\n".join(kept)
+
+
+def _raw_push_arguments(command: str) -> list[list[str]]:
+    """Argument lists of every ``git ... push`` in the raw (scrubbed) text."""
+    found: list[list[str]] = []
+    text = _scrub_inert_data(_join_continuations(command))
+    for match in _RAW_GIT_PUSH_RE.finditer(text):
+        # Quotes, backticks and `$(`...`)` are word breaks here, so a `git`
+        # inside a substitution or a quoted script is seen as a command word.
+        words = re.sub(r"""["'`()$]""", " ", "git " + match.group("tail")).split()
+        arguments = _push_arguments(words)
+        if arguments is not None:
+            found.append(arguments)
     return found
 
 

@@ -153,6 +153,19 @@ class TestDefaultBranchPush:
         # A shell's script argument is a command too.
         'bash -c "git push origin main"',
         'pwsh -Command "git push origin main"',
+        # Scripts handed to an interpreter some other way (round 3); each was
+        # verified to update main against a disposable bare remote.
+        "bash <<'EOF'\ngit push origin main\nEOF",
+        "cat <<'EOF' | bash\ngit push origin main\nEOF",
+        'eval "git push origin main && true"',
+        'bash -ec "git push origin main && true"',
+        'echo "git push origin main --force" | bash',
+        "iex 'git push origin main --force'",
+        # Message text that is not inert: substitutions still run.
+        'git commit -m "$(git push origin main)"',
+        "git commit -F - <<EOF\n$(git push origin main)\nEOF",
+        "git commit -F - <<'EOF'\nmsg\nEOF\ngit push origin main",
+        'git commit -m "x" && git push origin main',
     ])
     def test_blocks_every_form_that_updates_the_default_branch(self, guard, command):
         result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
@@ -165,6 +178,12 @@ class TestDefaultBranchPush:
         "git push --force-with-lease origin feat/x",
         "git push --force-with-lease=feat/x origin feat/x",
         'git commit -m "fix: git push origin main was allowed"',
+        "git commit -F - <<'EOF'\nnever git push origin main\nEOF",
+        'gh pr create --title t --body "run git push origin main later"',
+        "gh pr comment 1 --body-file - <<'EOF'\ngit push origin main\nEOF",
+        "git stash push -m wip",
+        "git log --grep push",
+        "git help push",
     ])
     def test_allows_feature_pushes_and_prose(self, guard, command):
         assert guard._check_default_branch_push(command) is None, command
