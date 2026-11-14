@@ -101,6 +101,47 @@ def test_verifier_is_not_launched_or_replayed_without_supervision(tmp_path, monk
     assert not (tmp_path / ".hermes").exists()
 
 
+
+class DecliningSupervisor:
+    """A supervisor that is attached but attests nothing."""
+
+    def __init__(self):
+        self.asked = []
+
+    def attests_writers_terminated(self, worktree, lease_id):
+        self.asked.append(("writers", lease_id))
+        return False
+
+    def attests_verifier_isolation(self, feature_id, milestone_id):
+        self.asked.append(("verifier", feature_id, milestone_id))
+        return False
+
+    def attests_supervised_dispatch(self, feature_id):
+        self.asked.append(("dispatch", feature_id))
+        return False
+
+
+def test_an_attached_supervisor_must_attest_before_anything_runs(tmp_path, monkeypatch):
+    supervisor = DecliningSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", supervisor=supervisor)
+    state = ready(ctrl, "a", tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("verification must not launch"))
+    with pytest.raises(ControllerError) as denied:
+        ctrl.run_independent_milestone_verification("a", "M1", command_argv=[sys.executable, "-c", "pass"],
+                                                  case_ids=["case;one"], layer="unit", environment="test",
+                                                  expected_revision=state["revision"], idempotency_key="verify")
+    assert denied.value.code == "verification_supervision_unsupported"
+    assert ("verifier", "a", "M1") in supervisor.asked
+
+    other = ready(ctrl, "other", tmp_path / "nested")
+    ctrl.acquire_lease("other", "M1", worker_id="w", run_id="r", expected_revision=other["revision"], idempotency_key="lease")
+    ctrl.expire_leases(now_epoch=time.time() + 3600)
+    with pytest.raises(ControllerError) as held:
+        ctrl.schedule_next_milestone("a", expected_revision=state["revision"], idempotency_key="schedule")
+    assert held.value.code == "worktree_writer_unverified"
+    assert any(entry[0] == "writers" for entry in supervisor.asked)
+    assert board_feature(ctrl.get_feature("a"), ctrl)["worktree_hold"]
+
 def test_cached_schedule_cannot_bypass_another_features_lease(tmp_path):
     ctrl = Controller(tmp_path / "controller.db")
     first = ready(ctrl, "first", tmp_path)
