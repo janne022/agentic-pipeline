@@ -1468,7 +1468,7 @@ def _contracts(
     local_definitions: dict[tuple[str, int], dict[str, int]] = {}
     module_bindings: dict[tuple[str, int], dict[str, str]] = {}
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] = {}
-    js_exports: dict[str, dict[str, tuple[str, int] | None]] = {}
+    js_exports: dict[str, dict[str, tuple[str, int, int] | None]] = {}
     shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
                                     local_definitions=local_definitions, module_bindings=module_bindings,
                                     import_targets=import_targets, js_exports=js_exports)
@@ -1561,6 +1561,11 @@ def _contracts(
                 targets = _qualified_targets(
                     edge, module_bindings.get(_call_site(edge), {}), by_name, by_id, js_exports
                 )
+                head, _, tail = edge["dst"].partition(".")
+                imported_class = import_targets.get(_call_site(edge), {}).get(head)
+                if not targets and imported_class is not None and "." not in tail:
+                    targets = _js_static_member_targets(
+                        edge, imported_class, tail, js_exports, by_name, by_id)
                 if not targets:
                     # A unique member name alone does not establish the
                     # receiver's origin, including for injected globals.
@@ -1709,7 +1714,7 @@ def _qualified_targets(
     module_bindings: dict[str, str],
     by_name: dict[str, list[str]],
     by_id: dict[str, dict[str, Any]],
-    js_exports: dict[str, dict[str, tuple[str, int] | None]] | None = None,
+    js_exports: dict[str, dict[str, tuple[str, int, int] | None]] | None = None,
 ) -> list[str]:
     """Resolve a dotted CALLS dst - ``storage.load_state`` - to its definition.
 
@@ -1757,7 +1762,7 @@ def _qualified_targets(
 
 def _js_export_targets(
     edge: dict[str, Any], file: str, exported: str,
-    js_exports: dict[str, dict[str, tuple[str, int] | None]],
+    js_exports: dict[str, dict[str, tuple[str, int, int] | None]],
     by_name: dict[str, list[str]], by_id: dict[str, dict[str, Any]],
 ) -> tuple[list[str], set[str]]:
     """The one node ``file`` exports as ``exported``, and the names involved.
@@ -1771,12 +1776,63 @@ def _js_export_targets(
     entry = js_exports.get(file, {}).get(exported)
     if entry is None:
         return [], {exported}
-    local, line = entry
+    local, line, _ = entry
     targets = [node_id for node_id in by_name.get(local, [])
                if node_id != edge["src"] and by_id[node_id].get("file") == file
-               and str(node_id).endswith(f"#{local}")
+               and _symbol_path(node_id) == local
                and (by_id[node_id].get("span") or [None])[0] == line]
     return (targets if len(targets) == 1 else []), {exported, local}
+
+
+_DISAMBIGUATOR = re.compile(r"@L\d+C\d+$")
+
+
+def _symbol_path(node_id: str) -> str:
+    """A symbol id's dotted path inside its file, without the ``@L..C..``
+    disambiguator the extractor adds to same-named symbols:
+    ``ts:svc/a.ts#worker@L1C7`` is ``worker``, ``...#Svc.make`` is ``Svc.make``.
+    """
+    return _DISAMBIGUATOR.sub("", str(node_id).rpartition("#")[2])
+
+
+def _js_static_member_targets(
+    edge: dict[str, Any], imported: tuple[str, str], member: str,
+    js_exports: dict[str, dict[str, tuple[str, int, int] | None]],
+    by_name: dict[str, list[str]], by_id: dict[str, dict[str, Any]],
+) -> list[str]:
+    """``Svc.make()`` through ``import { Svc }``: the member of that exported class.
+
+    The receiver must resolve, through the export map, to one top-level class
+    of the imported file; the member is that class's own direct member in the
+    same file. A same-named member anywhere else is not it.
+    """
+    file, exported = imported
+    entry = js_exports.get(file, {}).get(exported)
+    if entry is None:
+        return []
+    classes, _ = _js_export_targets(edge, file, exported, js_exports, by_name, by_id)
+    if classes:
+        if len(classes) != 1 or by_id[classes[0]].get("type") != "class":
+            return []
+        owner = _symbol_path(classes[0])
+        targets = [node_id for node_id in by_name.get(member, [])
+                   if node_id != edge["src"] and by_id[node_id].get("file") == file
+                   and _symbol_path(node_id) == f"{owner}.{member}"]
+        return targets if len(targets) == 1 else []
+    if any(by_id[node_id].get("file") == file and _symbol_path(node_id) == entry[0]
+           for node_id in by_name.get(entry[0], [])):
+        # The exported name is indexed but is not one class: not a receiver.
+        return []
+    # The extractor indexes no node for some class forms (``abstract class``)
+    # and files their methods without an owner. The exported declaration's
+    # line range still bounds them: exactly one same-named member inside it.
+    # A non-class export carries no range (0), so nothing falls inside it.
+    _, line, end = entry
+    targets = [node_id for node_id in by_name.get(member, [])
+               if node_id != edge["src"] and by_id[node_id].get("file") == file
+               and _symbol_path(node_id) in {member, f"{entry[0]}.{member}"}
+               and line <= ((by_id[node_id].get("span") or [0])[0] or 0) <= end]
+    return targets if len(targets) == 1 else []
 
 
 def _attribute_consumers(
@@ -1850,7 +1906,7 @@ def _call_shadowed_names(
     local_definitions: dict[tuple[str, int], dict[str, int]] | None = None,
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
-    js_exports: dict[str, dict[str, tuple[str, int] | None]] | None = None,
+    js_exports: dict[str, dict[str, tuple[str, int, int] | None]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
@@ -2267,7 +2323,7 @@ def _js_direct_block_bindings(
     known_files: set[str] | None = None,
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
-    js_exports: dict[str, dict[str, tuple[str, int] | None]] | None = None,
+    js_exports: dict[str, dict[str, tuple[str, int, int] | None]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Recognize initialized destructuring in the call's direct block.
 
@@ -2303,7 +2359,7 @@ def _js_direct_block_bindings(
             uncertain.update({site: {"*"} for site in sites})
         return {}
     def names(pattern: Any) -> set[str] | None:
-        if pattern.type in {"identifier", "shorthand_property_identifier_pattern"}:
+        if pattern.type in {"identifier", "type_identifier", "shorthand_property_identifier_pattern"}:
             value = source[pattern.start_byte:pattern.end_byte].decode("utf-8", errors="replace")
             return {value} if _is_identifier(value) else None
         if pattern.type in {"pair_pattern", "assignment_pattern", "object_assignment_pattern"}:
@@ -2397,7 +2453,7 @@ def _js_direct_block_bindings(
 
     exports_cache = js_exports if js_exports is not None else {}
 
-    def module_exports(target: str) -> dict[str, tuple[str, int] | None]:
+    def module_exports(target: str) -> dict[str, tuple[str, int, int] | None]:
         """exported name -> (local top-level declaration, its line), or None.
 
         ``export function f``, ``export const f = ...``, ``export { local as f }``
@@ -2407,7 +2463,7 @@ def _js_direct_block_bindings(
         """
         if target in exports_cache:
             return exports_cache[target]
-        exports: dict[str, tuple[str, int] | None] = {}
+        exports: dict[str, tuple[str, int, int] | None] = {}
         try:
             if repo is None:
                 raise ValueError("no repository")
@@ -2426,32 +2482,35 @@ def _js_direct_block_bindings(
 
         declaration_types = {"function_declaration", "generator_function_declaration", "class_declaration", "abstract_class_declaration"}
 
-        def declared(declaration: Any) -> list[tuple[str, int]]:
-            """Top-level names a declaration binds, with the line of each."""
+        def declared(declaration: Any) -> list[tuple[str, int, int]]:
+            """Top-level names a declaration binds, with the lines of each."""
             if declaration.type in declaration_types:
                 named = declaration.child_by_field_name("name")
-                return ([(name_of(named), declaration.start_point.row + 1)]
+                # The last line is kept only for a class: it bounds the
+                # members a class export owns. Other declarations carry 0.
+                last = declaration.end_point.row + 1 if "class" in declaration.type else 0
+                return ([(name_of(named), declaration.start_point.row + 1, last)]
                         if named is not None and named.type in {"identifier", "type_identifier"} else [])
             if declaration.type in {"lexical_declaration", "variable_declaration"}:
                 found = []
                 for item in declaration.named_children:
                     named = item.child_by_field_name("name")
                     if named is not None and named.type == "identifier":
-                        found.append((name_of(named), item.start_point.row + 1))
+                        found.append((name_of(named), item.start_point.row + 1, 0))
                 return found
             return []
 
-        locals_: dict[str, tuple[str, int] | None] = {}
+        locals_: dict[str, tuple[str, int, int] | None] = {}
 
-        def declare(name: str, line: int | None) -> None:
-            locals_[name] = None if name in locals_ or line is None else (name, line)
+        def declare(name: str, line: int | None, end: int = 0) -> None:
+            locals_[name] = None if name in locals_ or line is None else (name, line, end)
 
         for statement in tree.named_children:
             if statement.type == "export_statement":
                 declaration = statement.child_by_field_name("declaration")
                 if declaration is not None:
-                    for name, line in declared(declaration):
-                        declare(name, line)
+                    for name, line, end in declared(declaration):
+                        declare(name, line, end)
             elif statement.type == "import_statement":
                 # An imported local re-exported is a re-export: not followed.
                 for part in statement.named_children:
@@ -2460,13 +2519,21 @@ def _js_direct_block_bindings(
                         if node.type == "identifier":
                             declare(name_of(node), None)
             else:
-                for name, line in declared(statement):
-                    declare(name, line)
+                for name, line, end in declared(statement):
+                    declare(name, line, end)
 
-        def export(name: str, entry: tuple[str, int] | None) -> None:
+        def export(name: str, entry: tuple[str, int, int] | None) -> None:
             exports[name] = None if name in exports else entry
 
-        for statement in tree.named_children:
+        children = tree.named_children
+        for index, statement in enumerate(children):
+            if (statement.type == "expression_statement" and name_of(statement) == "export"
+                    and index + 1 < len(children) and children[index + 1].type in declaration_types):
+                # ``export`` alone on its line before a declaration parses as
+                # a bare ``export`` expression followed by the declaration.
+                for name, _, _ in declared(children[index + 1]):
+                    export(name, locals_.get(name))
+                continue
             if statement.type != "export_statement":
                 continue
             default = any(child.type == "default" for child in statement.children)
@@ -2492,7 +2559,7 @@ def _js_direct_block_bindings(
                     export("default", None)
                 continue
             if declaration is not None:
-                for name, _ in declared(declaration):
+                for name, _, _ in declared(declaration):
                     export(name, locals_.get(name))
                 continue
             clause = next((child for child in statement.named_children if child.type == "export_clause"), None)
@@ -2585,7 +2652,12 @@ def _js_direct_block_bindings(
             found.update(names(parameter) or {"*"})
         if parameters is not None:
             for item in parameters.named_children:
+                if item.type == "comment":
+                    continue
                 pattern = item.child_by_field_name("pattern") if item.type in {"required_parameter", "optional_parameter"} else item
+                if pattern is not None and pattern.type == "this":
+                    # A TypeScript ``this: T`` annotation binds no name.
+                    continue
                 found.update(names(pattern) or {"*"})
         def scan(node: Any) -> None:
             if node.id != function.id and node.type in function_types:
@@ -2618,7 +2690,7 @@ def _js_direct_block_bindings(
                             pattern = item.child_by_field_name("name")
                             if pattern is not None:
                                 found.update(names(pattern) or {"*"})
-                    elif statement.type in function_types | {"class_declaration"}:
+                    elif statement.type in function_types | {"class_declaration", "abstract_class_declaration"}:
                         pattern = statement.child_by_field_name("name")
                         if pattern is not None:
                             found.update(names(pattern) or {"*"})
@@ -2651,13 +2723,14 @@ def _js_direct_block_bindings(
         block = None
         while node.parent is not None:
             parent = node.parent
-            if parent.type == "statement_block":
+            # A module-level call's direct block is the program itself.
+            if parent.type in {"statement_block", "program"}:
                 block = parent
                 break
             if parent.type in {"function_declaration", "function_expression", "arrow_function", "method_definition", "class_declaration", "class"}:
                 break
             node = parent
-        if not block or block.type != "statement_block":
+        if not block or block.type not in {"statement_block", "program"}:
             if uncertain is not None:
                 uncertain[site] = {"*"}
             continue
