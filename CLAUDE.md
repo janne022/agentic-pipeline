@@ -1,0 +1,70 @@
+# Working in hermes-pipeline with Claude Code
+
+This repository is the Hermes pipeline. Claude Code sessions here work under
+the same pipeline: the guard hook, the gates and the role split below are
+enforced or expected, not optional.
+
+## What is wired in (`.claude/`, `.mcp.json`)
+
+- **Guard hook** (`.claude/hooks/pipeline_guard.py`, `PreToolUse` on shell and
+  write tools) runs the rules from `plugins/pipeline-guard`:
+  - no push to `main`/`master`, and no push without an explicit refspec. Any
+    `git ... push` anywhere in the command text counts, including inside a
+    script passed to an interpreter or a commit/PR message. To mention such a
+    push in a message, write the message to a file and pass `-F <file>`;
+  - no git command aimed outside the session's workspace;
+  - no destructive database command against a name that is not test/CI-only;
+  - no hand writes to an installed profile's skill copies;
+  - no shell command over 256 KiB (it is refused rather than checked; write
+    large content with the Write tool or to a file first).
+
+  On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
+  gates against `origin/<PR base or main>...HEAD` (override the base with
+  `HPIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
+  hook needs `uv` on `PATH`; without it, the hook errors and does not block.
+- **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
+  `backend-worker`, `frontend-worker`, `qa-judge`. The canonical roles are
+  defined in #146.
+- **Skills** (`.claude/skills/`) are generated from `skills/` by
+  `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
+  Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
+  are not rendered.
+- **MCP**: `hpipe` (`uv run hpipe-mcp`, approved on first use) provides read-only graph and decision
+  queries.
+
+## How work moves
+
+1. **One change, one branch.** Work in a worktree under `.worktrees/`. Push
+   with `git push origin HEAD:refs/heads/<branch>` and open a PR. Never commit
+   to `main` directly.
+2. **PR body.** It needs `## Requirements` and `## Acceptance` (the
+   `pr-checklist` gate). It also needs `## Decisions`, citing each accepted
+   decision in `.hermes/decisions.json` whose scope the diff touches, or `none`
+   (the `decision-citation` gate).
+3. **Gates.** To run any gate locally:
+
+   ```bash
+   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py <gate>
+   ```
+
+   An intentional finding gets a reviewed inline marker, for example
+   `# g0:allow:secrets <ref>`. Do not weaken the gate.
+4. **Generated CI.** Edit `.hermes/pipeline.yaml`, then run
+   `PYTHONUTF8=1 uv run hpipe ci-template --repo .` to regenerate
+   `.github/workflows/pipeline.yml`. Never hand-edit the generated file.
+5. **Independent review.** The agent that wrote a change does not approve it.
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA.
+   `qa-judge` never writes to GitHub; the session that requested the review
+   posts the verdict on the PR. A PR whose acceptance asks for independent
+   review is not finished without one. `qa-judge` is instructed to stay read-only, but
+   it has Bash, so that is not enforced by a sandbox.
+6. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
+   machine). Only `unit` is a required check on `main`, but every pipeline job
+   must pass. A green run counts only for the head SHA it ran on.
+
+## Tests
+
+- Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux. The first
+  graph index build alone takes about 9 minutes.
+- Linux CI is authoritative. Some tests depend on bash/WSL and fail on a plain
+  Windows host.
