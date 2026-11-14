@@ -37,9 +37,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "pipeline-guard" / "__init__.py"
 RUN_GATE = Path(".hermes") / "pipeline" / "run_gate.py"  # relative to the pushed repo
 PUSH_GATES = ("secrets", "g0-laziness", "db-guard")
+# Worst case 30 + 20 + 120 + 3 * 240 = 890 s, inside the 1200 s hook timeout in
+# .claude/settings.json: a hook that times out does not block the call.
+GATE_TIMEOUT_S = 240
 SHELL_TOOLS = {"Bash", "PowerShell"}
 WRITE_TOOLS = {"Write", "Edit", "NotebookEdit"}
-_PUSH_RE = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?push\b", re.IGNORECASE)
 _GIT_C_PUSH_RE = re.compile(r"""\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)\s+push\b""")
 _LEADING_CD_RE = re.compile(r"""^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)""")
 
@@ -63,9 +65,11 @@ def _block(message: str) -> int:
 def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str | None:
     """Return the plugin's block message for this call, or ``None`` to allow."""
     plugin = _load_plugin()
-    # The plugin reads its manifest and workspace from this variable; a Claude
-    # Code session's workspace is the project (or worktree) it runs in.
-    os.environ.setdefault("HERMES_KANBAN_WORKSPACE", cwd or str(ROOT))  # g0:allow:secrets #146 env var name, not a credential
+    # The plugin reads its manifest and workspace from this variable. A Claude
+    # Code session's workspace is the work tree its cwd belongs to -- not the
+    # cwd itself, which may be a subdirectory the plugin would not recognise as
+    # a clone (and would then skip the escape rule).
+    os.environ.setdefault("HERMES_KANBAN_WORKSPACE", workspace_root(cwd))  # g0:allow:secrets #146 env var name, not a credential
     if tool_name in SHELL_TOOLS:
         directive = plugin._on_pre_tool_call(
             "terminal", {"command": tool_input.get("command")}
@@ -78,6 +82,56 @@ def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str
     if directive and directive.get("action") == "block":
         return str(directive.get("message") or "pipeline-guard blocked this call")
     return None
+
+
+def workspace_root(cwd: str) -> str:
+    """The work tree containing ``cwd``; else ``CLAUDE_PROJECT_DIR``; else ``cwd``."""
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd or None,
+                             capture_output=True, text=True, timeout=30)
+        if top.returncode == 0 and top.stdout.strip():
+            return str(Path(top.stdout.strip()))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.environ.get("CLAUDE_PROJECT_DIR") or cwd or str(ROOT)
+
+
+def is_push(command: str) -> bool:
+    """True when some command in the line runs ``git ... push`` (the plugin's parser)."""
+    plugin = _load_plugin()
+    return any(
+        plugin._push_arguments(segment) is not None
+        for segment in plugin._command_segments(plugin._join_continuations(command))
+    )
+
+
+def pushed_source(command: str) -> str:
+    """The local ref a push sends: the first refspec's source, else ``HEAD``.
+
+    ``git push origin other:refs/heads/other`` sends ``other``, so that is what
+    the gates must diff; a bare name pushes itself; ``HEAD`` or a deletion
+    (``:dst``) falls back to ``HEAD``.
+    """
+    plugin = _load_plugin()
+    for segment in plugin._command_segments(plugin._join_continuations(command)):
+        arguments = plugin._push_arguments(segment)
+        if arguments is None:
+            continue
+        positional, index = [], 0
+        while index < len(arguments):
+            token = arguments[index]
+            if token in plugin._PUSH_OPTIONS_WITH_VALUE:
+                index += 2
+                continue
+            if not token.startswith("-"):
+                positional.append(token)
+            index += 1
+        for refspec in positional[1:2]:
+            source = refspec.removeprefix("+").split(":", 1)[0]
+            if source and source != "HEAD":
+                return source
+        return "HEAD"
+    return "HEAD"
 
 
 def _push_base(cwd: str) -> str:
@@ -113,7 +167,7 @@ def push_directory(command: str, cwd: str) -> str:
     return cwd
 
 
-def push_gate_failures(cwd: str) -> list[str]:
+def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
     """Run the cheap diff gates as CI would; return one report per failing gate.
 
     The pushed repository's own vendored runner is used, exactly as its CI
@@ -134,18 +188,18 @@ def push_gate_failures(cwd: str) -> list[str]:
          f"+refs/heads/{base}:refs/remotes/origin/{base}"],
         cwd=cwd, capture_output=True, timeout=120,
     )
-    env = dict(os.environ, HPIPE_DIFF_SOURCE=f"refs/remotes/origin/{base}...HEAD",
-               PYTHONUTF8="1")
+    diff = f"refs/remotes/origin/{base}...{source}"
+    env = dict(os.environ, HPIPE_DIFF_SOURCE=diff, PYTHONUTF8="1")
     failures = []
     for gate in PUSH_GATES:
         proc = subprocess.run(
             ["uv", "run", "--quiet", "--no-project", "--python", "3.12",
              "--with", "pyyaml==6.0.3", "python", str(runner), gate],
-            cwd=cwd, env=env, capture_output=True, text=True, timeout=300,
+            cwd=cwd, env=env, capture_output=True, text=True, timeout=GATE_TIMEOUT_S,
         )
         if proc.returncode != 0:
             report = (proc.stdout + proc.stderr).strip()[-3000:]
-            failures.append(f"[{gate}] against origin/{base}...HEAD failed:\n{report}")
+            failures.append(f"[{gate}] against {diff} failed:\n{report}")
     return failures
 
 
@@ -163,8 +217,9 @@ def main() -> int:
         if message:
             return _block(message)
         command = tool_input.get("command") if tool_name in SHELL_TOOLS else None
-        if isinstance(command, str) and _PUSH_RE.search(command):
-            failures = push_gate_failures(push_directory(command, cwd))
+        if isinstance(command, str) and is_push(command):
+            failures = push_gate_failures(push_directory(command, cwd),
+                                          pushed_source(command))
             if failures:
                 return _block(
                     "pipeline-guard: the diff gates CI runs would refuse this push. "

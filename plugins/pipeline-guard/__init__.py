@@ -219,45 +219,97 @@ def _db_name_allowed(name: str, pattern: str) -> bool:
         return False
 
 
+_GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                           "--exec-path", "--config-env"}
+_PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
+                            "--signed", "--force-with-lease"}
+_PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
+
+
+def _join_continuations(command: str) -> str:
+    """Fold bash (backslash) and PowerShell (backtick) line continuations."""
+    return re.sub(r"(?:\\|`)\r?\n", " ", command)
+
+
+def _push_arguments(segment: list[str]) -> list[str] | None:
+    """The arguments after ``push`` when this segment runs ``git ... push``."""
+    index = _command_index(segment)
+    if index >= len(segment) or Path(segment[index]).name.lower() not in {"git", "git.exe"}:
+        return None
+    index += 1
+    while index < len(segment):
+        token = segment[index]
+        if token in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if index >= len(segment) or segment[index] != "push":
+        return None
+    return segment[index + 1 :]
+
+
+def _refspec_destination(refspec: str) -> str:
+    """The branch a refspec updates on the remote (``+src:dst``, ``:dst``, ``name``)."""
+    spec = refspec.removeprefix("+")
+    destination = spec.split(":", 1)[1] if ":" in spec else spec
+    return destination.removeprefix("refs/heads/")
+
+
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
-    for match in re.finditer(r"\bgit\s+push\b", command, re.IGNORECASE):
-        tail = command[match.end() :].strip()
-        tokens = _shell_tokens(tail)
-        remote = "origin"
-        refspecs: list[str] = []
-        options_with_values = {"--repo", "--push-option", "-o", "--receive-pack", "--exec"}
+    """Refuse a push that can update ``origin``'s default branch.
+
+    Each command in the line is parsed the way git reads it: git's own global
+    options (``-C dir``, ``-c k=v``) come before ``push``, push options may come
+    before or after the remote, and a refspec's destination is what lands on
+    the remote (``+main``, ``HEAD:main``, ``x:refs/heads/main`` and ``:main``
+    all update main).
+    """
+    for segment in _command_segments(_join_continuations(command)):
+        arguments = _push_arguments(segment)
+        if arguments is None:
+            continue
+        positional: list[str] = []
+        all_refs = False
         index = 0
-        while index < len(tokens):
-            token = tokens[index]
-            if token in {"--repo", "--push-option", "-o", "--receive-pack", "--exec"}:
+        while index < len(arguments):
+            token = arguments[index]
+            if token in _PUSH_OPTIONS_WITH_VALUE:
                 index += 2
                 continue
-            if token.startswith("--") and "=" in token:
-                index += 1
-                continue
+            if token in _PUSH_ALL_REFS:
+                all_refs = True
             if token.startswith("-"):
                 index += 1
                 continue
-            remote = token
-            refspecs = tokens[index + 1 :]
-            break
+            positional.append(token)
+            index += 1
+        remote = positional[0] if positional else "origin"
         if remote != "origin":
             continue
+        refspecs = positional[1:]
+        if all_refs:
+            return _block(
+                _RULE_DEFAULT_BRANCH,
+                "refused a git push of every branch to origin, which includes the default "
+                "branch; push your feature branch and open a PR.",
+            )
         if not refspecs:
             return _block(
                 _RULE_DEFAULT_BRANCH,
                 "refused an ambiguous git push to origin without an explicit non-default "
                 "refspec; use `git push origin HEAD:refs/heads/<feature>` and open a PR.",
             )
-        branch, explicit_refspec = _origin_refspecs(tokens)
-        if branch in _DEFAULT_BRANCHES or (
-            branch == "HEAD" and not explicit_refspec
-        ):
-            return _block(
-                _RULE_DEFAULT_BRANCH,
-                f"refused a git push targeting origin/{branch}; push your feature branch and "
-                "open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
-            )
+        for refspec in refspecs:
+            branch = _refspec_destination(refspec)
+            if branch in _DEFAULT_BRANCHES or (branch == "HEAD" and ":" not in refspec):
+                return _block(
+                    _RULE_DEFAULT_BRANCH,
+                    f"refused a git push targeting origin/{branch}; push your feature branch "
+                    "and open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
+                )
     return None
 
 
@@ -268,21 +320,6 @@ def _shell_tokens(value: str) -> list[str]:
         return shlex.split(value, comments=True, posix=True)
     except ValueError:
         return value.split()
-
-
-def _origin_refspecs(tokens: list[str]) -> tuple[str, bool]:
-    if not tokens or tokens[0] != "origin":
-        return "", False
-    for token in tokens[1:]:
-        if token.startswith("-"):
-            continue
-        if ":" in token:
-            _source, destination = token.split(":", 1)
-            if destination.startswith("refs/heads/"):
-                destination = destination.removeprefix("refs/heads/")
-            return destination, True
-        return token, True
-    return "HEAD", False
 
 
 def _check_database(command: str) -> dict[str, str] | None:
@@ -374,6 +411,9 @@ def _command_segments(command: str) -> list[list[str]]:
         # tokenize line by line so `cd /out\n git status` is two commands.
         for line in _strip_heredoc_bodies(command).splitlines():
             lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+            # Split on whitespace and shell punctuation only: a word such as
+            # `C:/Windows` or `HEAD:main` must stay one token.
+            lexer.whitespace_split = True
             lexer.commenters = "#"
             line_tokens = list(lexer)
             if line_tokens:

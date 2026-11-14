@@ -48,9 +48,10 @@ enforced or expected, not optional.
    `PYTHONUTF8=1 uv run hpipe ci-template --repo .` to regenerate
    `.github/workflows/pipeline.yml`. Never hand-edit the generated file.
 5. **Independent review.** The agent that wrote a change does not approve it.
-   Before merge, run the `qa-judge` subagent on the PR's exact head SHA. Post
-   its verdict on the PR; a PR whose acceptance asks for independent review is
-   not finished without one. `qa-judge` is instructed to stay read-only, but
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA.
+   `qa-judge` never writes to GitHub; the session that requested the review
+   posts the verdict on the PR. A PR whose acceptance asks for independent
+   review is not finished without one. `qa-judge` is instructed to stay read-only, but
    it has Bash, so that is not enforced by a sandbox.
 6. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
    machine). Only `unit` is a required check on `main`, but every pipeline job

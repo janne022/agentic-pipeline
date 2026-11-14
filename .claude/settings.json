@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "uv run --quiet --no-project --python 3.12 python \"$CLAUDE_PROJECT_DIR/.claude/hooks/pipeline_guard.py\"",
-            "timeout": 900
+            "timeout": 1200
           }
         ]
       }

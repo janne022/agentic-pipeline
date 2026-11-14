@@ -41,11 +41,61 @@ def _shell(command: str, tool: str = "Bash") -> dict[str, object]:
     "git push origin main",
     "git push origin HEAD:main",
     "git push",
+    # Forms the first review found passing (options before the remote, a
+    # forced or fully qualified refspec, git's own -C, a trailing separator,
+    # line continuations).
+    "git push -u origin main",
+    "git push --force origin main",
+    "git push origin +main",
+    "git push origin refs/heads/main",
+    "git -C . push origin main",
+    "git push origin main; echo hi",
+    "git push origin `\nmain",
+    "git push origin \\\nmain",
+    "git push --all origin",
 ])
 def test_hook_blocks_default_branch_and_ambiguous_pushes(tool: str, command: str) -> None:
     proc = _run_hook(_shell(command, tool))
     assert proc.returncode == 2, proc.stderr
     assert "[G-A]" in proc.stderr
+
+
+def test_hook_resolves_the_workspace_from_a_subdirectory_cwd(tmp_path: Path) -> None:
+    """A session that `cd`-ed into src/ is still fenced to the whole work tree."""
+    for command in (f'git -C "{tmp_path}" status', f"cd {tmp_path.as_posix()} && git status",
+                    "git -C C:/Windows status" if sys.platform == "win32"
+                    else "git -C /etc status"):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command},
+                   "cwd": str(ROOT / "src")}
+        proc = _run_hook(payload, cwd=ROOT / "src")
+        assert proc.returncode == 2, (command, proc.stderr)
+        assert "[G-B3]" in proc.stderr
+
+
+def test_push_gates_diff_the_ref_being_pushed() -> None:
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    assert pipeline_guard.pushed_source("git push origin other:refs/heads/other") == "other"
+    assert pipeline_guard.pushed_source("git push -u origin feat/x") == "feat/x"
+    assert pipeline_guard.pushed_source("git push origin +feat/x") == "feat/x"
+    assert pipeline_guard.pushed_source("git push origin HEAD:refs/heads/x") == "HEAD"
+    assert pipeline_guard.is_push("git -c core.x=1 push origin feat/x")
+    assert not pipeline_guard.is_push('git commit -m "then git push"')
+
+
+def test_hook_timeout_exceeds_the_worst_case_push_gate_time() -> None:
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    timeout = settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    worst = 30 + 20 + 120 + len(pipeline_guard.PUSH_GATES) * pipeline_guard.GATE_TIMEOUT_S
+    assert timeout > worst
 
 
 def test_hook_blocks_destructive_sql_on_a_non_test_database() -> None:
@@ -185,3 +235,11 @@ def test_rendered_skills_match_their_sources() -> None:
     rendered = {p.parent.name for p in (ROOT / ".claude" / "skills").glob("*/SKILL.md")}
     assert "repo-graph" in rendered
     assert not rendered & {"gatekeeper", "pipeline-intake", "pipeline-worker"}
+
+
+def test_rendered_skills_carry_the_reference_files_they_cite() -> None:
+    rendered = ROOT / ".claude" / "skills"
+    for skill in rendered.glob("*/SKILL.md"):
+        body = skill.read_text(encoding="utf-8")
+        for rel in re.findall(r"\breferences/[\w./-]+\.md\b", body):
+            assert (skill.parent / rel).is_file(), f"{skill.parent.name} cites missing {rel}"

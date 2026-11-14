@@ -3,7 +3,9 @@
 `skills/<name>/SKILL.md` is the source of truth (Hermes format). Claude Code
 loads project skills from `.claude/skills/<name>/SKILL.md` and reads only the
 `name` and `description` frontmatter keys, so each rendered copy keeps those two
-keys plus the unchanged body, under a generated-file banner.
+keys plus the unchanged body, under a generated-file banner. A skill's other
+files (`references/*.md` and the like, which its body cites by relative path)
+are copied unchanged apart from line endings.
 
 Skills whose procedure is driven by Hermes Kanban tools are not rendered: a
 Claude Code session has no `kanban_*` tools, so their steps cannot be followed
@@ -32,6 +34,7 @@ BANNER = (
     "edit the source and re-run. -->\n"
 )
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+CRLF, LF = b"\r\n", b"\n"
 
 
 def _field(frontmatter: str, key: str) -> str:
@@ -58,9 +61,24 @@ def render(name: str) -> str:
     )
 
 
-def expected() -> dict[str, str]:
+def _tree(root: Path) -> dict[str, bytes]:
     return {
-        path.parent.name: render(path.parent.name)
+        path.relative_to(root).as_posix(): path.read_bytes().replace(CRLF, LF)
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
+def _files(name: str) -> dict[str, bytes]:
+    """Every file of one rendered skill, by path relative to the skill directory."""
+    files = _tree(SOURCE / name)
+    files["SKILL.md"] = render(name).encode("utf-8")
+    return files
+
+
+def expected() -> dict[str, dict[str, bytes]]:
+    return {
+        path.parent.name: _files(path.parent.name)
         for path in sorted(SOURCE.glob("*/SKILL.md"))
         if path.parent.name not in KANBAN_ONLY
     }
@@ -69,10 +87,15 @@ def expected() -> dict[str, str]:
 def stale() -> list[str]:
     want = expected()
     problems = []
-    for name, content in want.items():
-        target = TARGET / name / "SKILL.md"
-        if not target.is_file() or target.read_text(encoding="utf-8") != content:
-            problems.append(f"{name}: out of date")
+    for name, files in want.items():
+        have = _tree(TARGET / name) if (TARGET / name).is_dir() else {}
+        for rel in sorted(files.keys() | have.keys()):
+            if rel not in have:
+                problems.append(f"{name}/{rel}: missing")
+            elif rel not in files:
+                problems.append(f"{name}/{rel}: no source file")
+            elif have[rel] != files[rel]:
+                problems.append(f"{name}/{rel}: out of date")
     if TARGET.is_dir():
         for extra in sorted(p.name for p in TARGET.iterdir() if p.is_dir()):
             if extra not in want:
@@ -83,13 +106,12 @@ def stale() -> list[str]:
 def write() -> None:
     want = expected()
     if TARGET.is_dir():
-        for extra in TARGET.iterdir():
-            if extra.is_dir() and extra.name not in want:
-                shutil.rmtree(extra)
-    for name, content in want.items():
-        target = TARGET / name / "SKILL.md"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="\n")
+        shutil.rmtree(TARGET)
+    for name, files in want.items():
+        for rel, content in files.items():
+            target = TARGET / name / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
 
 
 def main(argv: list[str] | None = None) -> int:
