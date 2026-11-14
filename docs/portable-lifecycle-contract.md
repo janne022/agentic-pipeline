@@ -82,6 +82,14 @@ Generic pending outbox actions cannot be dispatched until a supervised,
 durably reconciled execution boundary exists; no callback is invoked and pending
 intents remain pending. Worker checkpoint and completion receipt replays are
 labeled historical and never authorize worktree reuse.
+The controller accepts an optional `TrustedSupervisor` as the seam for that
+future runtime. Production and the CLI construct it without one, so every hold
+above stands. With a supervisor, a held operation proceeds only when the
+supervisor attests that prior writers terminated, that the verifier is isolated,
+or that dispatch is supervised; the attestation is the supervisor's claim, not
+something the controller checks. Only tests supply a supervisor today. A
+feature's own active lease does not hold its worktree, except against acquiring
+a second lease.
 
 Candidate worker recovery records a logical lease fence and historical
 observations, not proof of worker termination or preserved, quiescent files.
