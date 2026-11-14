@@ -235,8 +235,9 @@ _SCRIPT_FLAGS = {"-c", "-lc", "-ic", "-Command", "-command", "/c", "/C", "/k", "
 
 
 def _join_continuations(command: str) -> str:
-    """Fold bash (backslash) and PowerShell (backtick) line continuations."""
-    return re.sub(r"(?:\\|`)\r?\n", " ", command)
+    """Fold line continuations: bash deletes backslash-newline (so ``ma\\<NL>in``
+    is ``main``); a PowerShell backtick-newline continues the line."""
+    return re.sub(r"`\r?\n", " ", re.sub(r"\\\r?\n", "", command))
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -313,17 +314,33 @@ _RAW_JOINERS_RE = re.compile(r"""["'\\]""")
 _RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
 
 
+def _is_git_word(raw: str) -> bool:
+    """True when a raw word names git: ``git``, ``g"it"``, ``\\git``, or a path
+    ending in ``git``/``git.exe`` (``/usr/bin/git``, ``...\\cmd\\git.exe``).
+    ``legit`` is not git."""
+    unquoted = re.sub(r"""["']""", "", raw)
+    basename = re.split(r"[\\/]", unquoted)[-1].lower()
+    joined = _RAW_JOINERS_RE.sub("", unquoted).lower()
+    return basename in _GIT_NAMES or joined in _GIT_NAMES
+
+
 def _raw_push_arguments(command: str) -> list[list[str]]:
     """Argument lists of every ``git ... push`` in the raw text."""
     found: list[list[str]] = []
-    text = _join_continuations(command)
-    text = _RAW_JOINERS_RE.sub("", _RAW_WORD_BREAKS_RE.sub(" ", text))
+    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
     for piece in _RAW_SEPARATORS_RE.split(text):
-        words = piece.split()
-        for index, word in enumerate(words):
-            # A path to git (`/usr/bin/git`, `...\cmd\git.exe` with its
-            # backslashes already joined) ends in the executable name.
-            if not word.lower().endswith(("git", "git.exe")):
+        raw_words = piece.split()
+        # A word that starts with `#` starts a shell comment: the rest of the
+        # piece is not part of the command (`git push #c` is a bare push).
+        # A quoted `#` is cut too, which only leaves fewer refspecs and so
+        # errs toward refusing.
+        for cut, word in enumerate(raw_words):
+            if _RAW_JOINERS_RE.sub("", word).startswith("#"):
+                raw_words = raw_words[:cut]
+                break
+        words = [_RAW_JOINERS_RE.sub("", word) for word in raw_words]
+        for index, raw in enumerate(raw_words):
+            if not _is_git_word(raw):
                 continue
             arguments = _arguments_after_push(words[index + 1 : index + _RAW_WINDOW], 0)
             if arguments is not None:
@@ -406,6 +423,8 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
 
 
 def _shell_tokens(value: str) -> list[str]:
+    if _LONG_WORD_RE.search(value):
+        return value.split()  # shlex is quadratic in one word's length
     try:
         import shlex
 
@@ -488,6 +507,11 @@ def _strip_heredoc_bodies(command: str) -> str:
     return "\n".join(kept)
 
 
+# shlex's cost grows with the square of one word's length; no typed command
+# word is this long, so such input is split on whitespace instead.
+_LONG_WORD_RE = re.compile(r"\S{512}")
+
+
 def _command_segments(command: str) -> list[list[str]]:
     """Split a command line into one token list per command.
 
@@ -495,6 +519,12 @@ def _command_segments(command: str) -> list[list[str]]:
     ``git`` or ``cd`` inside a commit message is data, and this repo's own
     commits talk about both.
     """
+    if _LONG_WORD_RE.search(command):
+        # shlex builds each token by repeated string concatenation, which is
+        # quadratic in a single word's length (1 MB took ~20 s). A word this
+        # long is not a command a person types; fall back to whitespace words
+        # as one opaque segment. G-A's raw scan still reads the whole text.
+        return [command.split()]
     try:
         import shlex
 

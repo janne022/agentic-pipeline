@@ -185,6 +185,15 @@ class TestDefaultBranchPush:
         "bash <<'EOF'\ngit push o\"rig\"in main\nEOF",
         "cat <<'EOF' | bash\ng\"it\" push origin main\nEOF",
         "C:\\Program Files\\Git\\cmd\\git.exe push origin main",
+        # Round 6: a shell comment ends the command, so these are bare pushes
+        # (to the upstream, which is main after a clone).
+        "echo 'git push #c' | bash",
+        "echo 'git push origin #c' | bash",
+        "eval 'git push origin #c'",
+        'eval "git push --force #x"',
+        "printf 'git push #x' | bash",
+        # bash deletes backslash-newline inside a word: `ma\<NL>in` is main.
+        "bash <<'EOF'\ngit push origin ma\\\nin\nEOF",
     ])
     def test_blocks_every_form_that_updates_the_default_branch(self, guard, command):
         result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
@@ -201,6 +210,7 @@ class TestDefaultBranchPush:
         "git help push",
         "git commit -m 'push docs'",
         'grep -rn "git push" docs',
+        "echo legit push origin main",
     ])
     def test_allows_feature_pushes_and_ordinary_commands(self, guard, command):
         assert guard._check_default_branch_push(command) is None, command
@@ -217,9 +227,16 @@ class TestDefaultBranchPush:
 
     def test_raw_scan_stays_fast_on_hostile_input(self, guard):
         import time
-        start = time.monotonic()
-        guard._on_pre_tool_call(tool_name="terminal", args={"command": "git " * 20000})
-        assert time.monotonic() - start < 10
+        for hostile in ("git " * 20000, "a" * 1_000_000, ("x" * 3000 + " ") * 300):
+            start = time.monotonic()
+            guard._on_pre_tool_call(tool_name="terminal", args={"command": hostile})
+            assert time.monotonic() - start < 10, len(hostile)
+
+    def test_a_push_beside_a_very_long_word_is_still_refused(self, guard):
+        # The long-word fallback skips shlex, not the rule.
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "x" * 5000 + " ; git push origin main"})
+        assert result is not None and "G-A" in result["message"]
 
     def test_does_not_block_unrelated_remote_push(self, guard):
         assert guard._on_pre_tool_call(
