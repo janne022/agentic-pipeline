@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 EXTENSION_LANG = {
     ".py": "python",
@@ -122,6 +123,90 @@ class Violation:
 
     def format(self) -> str:
         return f"GATE:{self.gate}:{self.rule}:{self.path}:{self.line}: {self.evidence}"
+
+
+VENDORED_FILE = "VENDORED.md"
+_PROV_SOURCE_RE = re.compile(r"^\s*source:\s*(https://\S+)\s*$", re.I | re.M)
+_PROV_COMMIT_RE = re.compile(r"^\s*commit:\s*([0-9a-f]{40})\s*$", re.I | re.M)
+
+
+def _vendored_dir_of(path: str, vendored: list[str]) -> str | None:
+    """The listed directory containing `path` (path-component match), if any.
+
+    `skills/impeccable-other/x` is NOT inside `skills/impeccable`; the
+    directory's own VENDORED.md is never inside (it is always scanned).
+    """
+    for d in vendored:
+        if path.startswith(d + "/") and path != f"{d}/{VENDORED_FILE}":
+            return d
+    return None
+
+
+def _provenance_problem(repo_root: Path | None, d: str) -> str | None:
+    if repo_root is None:
+        return f"cannot read {d}/{VENDORED_FILE} (no repository root)"
+    f = Path(repo_root) / d / VENDORED_FILE
+    try:
+        text = f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"{d}/{VENDORED_FILE} is missing at HEAD"
+    missing = []
+    if not _PROV_SOURCE_RE.search(text):
+        missing.append("`source: <https URL>`")
+    if not _PROV_COMMIT_RE.search(text):
+        missing.append("`commit: <40-hex sha>`")
+    if missing:
+        return f"{d}/{VENDORED_FILE} lacks " + " and ".join(missing)
+    return None
+
+
+def strip_vendored(
+    diff_text: str,
+    vendored: list[str] | None,
+    gate: str,
+    repo_root: Path | None = None,
+) -> tuple[str, list[str], list[Violation]]:
+    """Drop files under manifest `vendored:` directories from a unified diff.
+
+    Returns (filtered diff, notes, violations). One note per skipped directory;
+    one violation per directory that has non-deletion changes but no valid
+    VENDORED.md provenance (`source:` https URL + `commit:` 40-hex sha).
+    """
+    if not vendored:
+        return diff_text, [], []
+    chunks = re.split(r"(?m)^(?=diff --git )", diff_text)
+    kept: list[str] = []
+    counts: dict[str, int] = {}
+    live: set[str] = set()
+    for chunk in chunks:
+        if not chunk.startswith("diff --git "):
+            kept.append(chunk)
+            continue
+        head = chunk.split("\n", 1)[0]
+        path = head.split(" b/", 1)[-1].rstrip("\r")
+        d = _vendored_dir_of(path, vendored)
+        if d is None:
+            kept.append(chunk)
+            continue
+        counts[d] = counts.get(d, 0) + 1
+        if not re.search(r"(?m)^deleted file", chunk):
+            live.add(d)
+    notes: list[str] = []
+    violations: list[Violation] = []
+    for d in vendored:
+        if d not in counts:
+            continue
+        notes.append(f"note: {gate}: skipped {counts[d]} vendored file(s) under {d}")
+        if d in live:
+            problem = _provenance_problem(repo_root, d)
+            if problem:
+                violations.append(Violation(
+                    "vendored-provenance", f"{d}/{VENDORED_FILE}", 0,
+                    f"{problem}; a vendored directory is skipped by the diff "
+                    "gates only with `source:` and `commit:` lines",
+                    gate=gate,
+                ))
+    return "".join(kept), notes, violations
 
 
 @dataclass

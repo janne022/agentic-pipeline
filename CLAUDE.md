@@ -60,6 +60,16 @@ vendored; do not edit them.
 
    An intentional finding gets a reviewed inline marker, for example
    `# g0:allow:secrets <ref>`. Do not weaken the gate.
+
+   Third-party code that is vendored byte-for-byte is excluded from the
+   `secrets`, `g0-laziness` and `db-guard` diff gates only by listing its
+   directory under a top-level `vendored:` list in `.hermes/pipeline.yaml`
+   (repo-relative POSIX directories; no globs, `..` or duplicates; matched by
+   path component). Each listed directory must carry a `VENDORED.md` with
+   `source: <https URL>` and `commit: <40-hex sha>` lines; a directory with
+   changes and no valid `VENDORED.md` fails the gate. `VENDORED.md` itself is
+   always scanned, and each gate prints a `note: <gate>: skipped <n> vendored
+   file(s) under <dir>` line. Never edit vendored files to add allow markers.
 4. **Generated CI.** Edit `.hermes/pipeline.yaml`, then run
    `PYTHONUTF8=1 uv run hpipe ci-template --repo .` to regenerate
    `.github/workflows/pipeline.yml`. Never hand-edit the generated file.
