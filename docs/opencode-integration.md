@@ -1,0 +1,227 @@
+# OpenCode integration
+
+**Status:** experimental. Earlier disposable probes exercised the tested
+version; the hardened adapter still needs a complete new live lifecycle run.
+It does not authorize
+production dispatch, independent review, CI admission, or a live board
+migration.
+
+- Tested harness: OpenCode `1.18.10`.
+- Adapter: `src/hermes_pipeline/opencode_adapter.py`.
+- Deterministic tests: `tests/test_opencode_adapter.py`.
+- Live probe: `scripts/probe_opencode_integration.py`.
+
+Any other OpenCode version is refused by `start` and by the live probe until it
+is tested and added to `SUPPORTED_VERSIONS`.
+
+## Setup
+
+Use an existing authenticated OpenCode account. Do not copy credentials into a
+disposable tree.
+
+```powershell
+hpipe opencode version
+hpipe opencode capabilities
+hpipe opencode config --project . --model opencode/big-pickle --write
+```
+
+`hpipe opencode config --write` refuses to replace an existing `opencode.json`
+unless `--overwrite` is passed. The generated file contains only two agents:
+
+| Agent | Read/glob/grep/list | Edit/bash | Task delegation | External/web |
+| --- | --- | --- | --- | --- |
+| `hpipe-implementer` | allow | allow | deny | deny |
+| `hpipe-reviewer` | allow | deny | deny | deny |
+
+Role permissions are tool exposure, not an OS sandbox and not an authenticated
+identity. A reviewer run with no observed write does not prove that an attempted
+write would be denied or establish independent ownership. Before starting a
+reviewer session, the adapter reads the server's effective rules and requires
+blanket denials for edit, bash, task, webfetch and websearch, with no later
+possibly matching allow or ask rule. Missing or malformed rules cause refusal.
+This check does not prove external-directory isolation or protect against
+another process under the same OS user.
+
+`OpenCodeServer` starts its own server on `127.0.0.1` with native port `0`
+and a freshly generated password. It reads the selected port from that
+process's startup output and disables proxy and redirect handling for its
+client. The password does not protect against a process running as the same OS
+user, and this transport is not reviewer identity proof.
+
+The adapter uses these native endpoints:
+
+| Operation | Native surface |
+| --- | --- |
+| start | `POST /session`, `POST /session/:id/prompt_async` |
+| observe | `GET /session/status`, `GET /session/:id/message?limit=N` |
+| cancel | `POST /session/:id/abort`, then observe |
+| recover | observe a persisted session; no automatic replay |
+| events | `opencode run --pure --format json` |
+
+## Lifecycle mapping
+
+```python
+from hermes_pipeline.opencode_adapter import OpenCodeAdapter, OpenCodeServer
+
+server = OpenCodeServer(project_dir).start()
+adapter = OpenCodeAdapter(project_dir=project_dir, version="1.18.10", server=server)
+run = adapter.start(task, "hpipe-implementer", prompt, {
+    "run_id": "run-1",
+    "lease_id": lease_id,
+    "head_sha": base_sha,
+})
+observation = adapter.observe("run-1")
+adapter.bind_head("run-1", final_head_sha)
+receipt = adapter.build_receipt("run-1", outcome="completed", summary="milestone done")
+adapter.submit_worker_receipt(
+    controller, receipt,
+    expected_revision=current_revision,
+    idempotency_key="opencode-verify-request",
+)
+server.stop()
+```
+
+`submit_worker_receipt` only calls
+`controller.request_milestone_verification`. It never marks a milestone
+verified, never records a review verdict, and never marks CI green. The
+controller response records `worker_claim_trusted: False`.
+
+The receipt contains the native session ID, tool names/statuses, parent/child
+task session IDs, source head, lease and run identity, and a receipt digest. It
+is explicitly marked `launcher_observed: true`, `authenticated: false`, and
+`controller_validation_required: true`.
+
+## Supported, unverified, and refused
+
+| Capability | State | Evidence boundary |
+| --- | --- | --- |
+| Role-scoped session start | implemented | native session returned by `POST /session` |
+| Observation | implemented | status, messages, tool parts |
+| Cancellation | implemented | `abort` response plus observed state |
+| Persisted-session inspection | partial | terminal or interrupted state is reported; in-progress work is not replayed |
+| Worker receipt to controller | implemented | receipt is a claim; controller re-checks lease and revision |
+| Reviewer write denial | **unverified** | no write was observed, but no denied attempt was established |
+| Native subagent delegation | **unverified** | current role configuration denies task delegation |
+| Independent reviewer provenance | **refused** | a local role and session do not authenticate a distinct owner |
+| Exact-head CI | **unsupported in the adapter** | use `portable_ci.observe_ci`; the adapter never accepts a worker-asserted CI state |
+| Automatic crash recovery | **unsupported** | a new run or manual resume is required; work preservation is not inferred |
+| Live board mutation | **not performed** | the probe writes only a disposable controller database |
+
+`capabilities()` reports no verified operations. Caller-supplied operation
+names are rejected; a name alone is not evidence of a live probe.
+
+`submit_review_receipt` always raises
+`unsupported_reviewer_provenance`. `submit_result` also refuses reviewer
+receipts. `assert_distinct_reviewer` rejects the implementer as reviewer and
+rejects sharing the implementer's native session.
+
+## Negative controls
+
+The deterministic suite covers:
+
+- unsupported version before session creation;
+- duplicate run start and unconfigured role;
+- malformed event lines, foreign session identity, and missing terminal state;
+- failed or malformed status and message reads during observe/cancel/recover;
+- receipt binding mismatch, forged authentication claim, observation mismatch;
+- completed claim from an interrupted run;
+- reviewer receipt refusal and self-review/same-session refusal;
+- controller stale revision and worker-claim trust;
+- malformed tool and child-session evidence.
+
+The live probe additionally attempts concurrent claims, lease recovery,
+duplicate CI events, stale-head CI, reviewer no-write observation, self-review, and
+release admission without an authenticated review. It prints only structural
+evidence, not prompts or model text.
+
+## Live probe
+
+```powershell
+python scripts/probe_opencode_integration.py --live --scratch "$env:TEMP\ocprobe"
+```
+
+The scratch directory must be outside any repository or agent configuration
+tree. The probe uses the invoking account's existing OpenCode authentication,
+creates a temporary git project and controller database, and removes them unless
+`--keep` is passed. It may persist normal OpenCode sessions in that account.
+
+Expected result shape:
+
+```json
+{
+  "result": "passed",
+  "version": "1.18.10",
+  "checks": {
+    "concurrent_claim_refused": {"ok": true},
+    "implementer_completed": {"ok": true},
+    "independent_verification": {"ok": true},
+    "reviewer_provenance_refused": {"ok": true},
+    "release_not_eligible_without_authenticated_review": {"ok": true}
+  },
+  "not_verified": ["authenticated_reviewer_provenance", "authenticated_worker_ownership", "authenticated_exact_head_ci", "native_subagent_delegation", "reviewer_write_denial", "automatic_crash_replay", "live_board_mutation"]
+}
+```
+
+## Recorded live evidence
+
+On 2026-11-03, before the subsequent transport and completion hardening, the
+live probe ran against OpenCode `1.18.10` with the existing authenticated account
+and a disposable git project:
+
+```powershell
+python scripts/probe_opencode_integration.py --live --scratch "$env:TEMP\ocprobe"
+```
+
+That earlier probe returned `result: passed`; it does not verify the current
+adapter revision. Observed structural checks:
+
+| Check | Observation |
+| --- | --- |
+| Implementer completion | native state `completed`; `write` tool call; marker file matched |
+| Controller verification | independent command verified `M1` on the committed head |
+| Board visibility | board projection showed `feature_state: QA_READY`, `qa_state: ELIGIBLE` |
+| Reviewer no-write observation | reviewer session used only `glob`/`read`; `reviewed.txt` absent; an attempted denial was not established |
+| Reviewer provenance | receipt refused with `unsupported_reviewer_provenance` |
+| Self-review | adapter and controller both returned `self_review_rejected` |
+| Release admission | not eligible; reason `QA_NOT_APPROVED` without an authenticated review |
+| Concurrent claim | second lease refused with `worktree_lease_busy` |
+| Lease recovery | interrupted lease recovered to `CHECKPOINTED`, then reacquired |
+| Duplicate CI event | repeated idempotency key changed no budget or attempt counters |
+| Stale CI head | stale `SUCCESS` did not become `QA_READY` |
+| Failed CI | failed state did not admit QA and spent no review budget |
+| Cancellation | running session aborted; native state `aborted`; no replay claimed |
+
+After transport and completion hardening, the same disposable probe was run
+again on Windows with OpenCode `1.18.10` and returned `result: passed` for its
+partial lifecycle checks. The reviewer used `read` and created no file; this
+still does not establish a denied write attempt or native subagent delegation.
+Separate transport controls observed HTTP 401 without or with the wrong password
+and successful access with the generated per-launch password. These observations
+do not authenticate a worker or protect against another process under the same
+OS user.
+
+CI admission in this probe used a caller-supplied state and is explicitly marked
+`ci_authenticated: false`. The probe writes a disposable controller database and
+does not mutate a live board.
+
+## Version-specific limits
+
+- The JSON event shape used by `normalize_run_events` was observed on
+  `1.18.10`; task evidence is the `task` tool with
+  `state.metadata.parentSessionId/sessionId`.
+- The server status map returned by `/session/status` is empty after an abort;
+  aborted state is read from the assistant `MessageAbortedError`.
+- An isolated XDG configuration without provider authentication cannot run a
+  live delegation. The probe uses existing authentication instead.
+- Server cancellation stops the observed native run. It does not prove that all
+  child processes, persisted children, or uncommitted work are cleaned up. Use
+  controller-owned resource registration and recovery for those claims.
+
+## Boundaries preserved
+
+- No automatic migration and no live board mutation.
+- No change to existing CI gates or Hermes history.
+- Merge/landing authority remains with the existing policy; this adapter does
+  not submit or authorize a release.
+- A failed, missing, or unreadable native observation is a hold, never a
+  successful completion.

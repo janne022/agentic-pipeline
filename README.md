@@ -30,6 +30,10 @@ agent configuration trees; see the scripts' help for isolation and limitations.
 The current evidence and unfinished lifecycle contract are in
 [`docs/portable-harness-delegation.md`](docs/portable-harness-delegation.md)
 and [`docs/portable-lifecycle-contract.md`](docs/portable-lifecycle-contract.md).
+The OpenCode adapter, supported version, commands, and refused capabilities are
+documented in [`docs/opencode-integration.md`](docs/opencode-integration.md);
+`uv run python scripts/probe_opencode_integration.py --live --scratch <dir>`
+runs the disposable server/controller probe.
 
 The experimental local board can create a new controller database and start at
 `http://127.0.0.1:8765/`:
