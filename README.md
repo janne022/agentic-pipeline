@@ -12,6 +12,42 @@ C1-C10 and D1-D9). Specs are in [`docs/srs.md`](docs/srs.md) and
 [`docs/std.md`](docs/std.md). The Pipeline 2.0 design is in
 [`docs/pipeline-v2/`](docs/pipeline-v2/).
 
+## How it fits together
+
+```mermaid
+flowchart LR
+  I[Issue] --> P[planner]
+  P --> V[spec-verifier]
+  V -->|plan and acceptance| W["worker: backend-worker or frontend-worker"]
+  D[designer, UI only] -.->|approved design| W
+  W -->|push, gates run first| PR[PR on GitHub]
+  PR --> CI["CI: gate jobs + unit"]
+  CI --> Q["qa-judge, up to 3 rounds"]
+  Q -->|approve| M["merge-decision, then merge-exec"]
+  Q -->|round 3 still failing| O{{Owner}}
+  O -.->|scopes work, approves design| I
+  O -.->|rules on remaining findings| Q
+```
+
+*The path of one change. Dashed lines are the owner (or designer) steering. The writer never approves its own work.*
+
+```mermaid
+flowchart TD
+  A[Plan and edit in a worktree] --> B["Run tools: hpipe-dev / hpipe MCP, Grep, tests"]
+  B --> G{"PreToolUse guard hook"}
+  G -->|refused| A
+  G -->|allowed| R[Observe results]
+  R --> A
+  R -->|done| PU["git push origin HEAD:refs/heads/branch"]
+  PU --> H{"Hook runs secrets, g0-laziness, db-guard"}
+  H -->|finding| A
+  H -->|clean| PR[PR opened]
+  PR --> CI[CI: all gate jobs and unit]
+  CI --> J[qa-judge reviews the exact head]
+```
+
+*One worker session. The hook checks every shell and write call and pre-checks a push; CI is authoritative; the reviewer is a different agent.*
+
 ## Install
 
 Do Prerequisites and Core first. Then add only the harnesses you use.
@@ -234,6 +270,21 @@ are not established. The lifecycle contract is unfinished; see
 is unverified: the one probe found no authenticated account. To retry, run
 `uv run python scripts/probe_claude_delegation.py --run`.
 
+```mermaid
+flowchart TD
+  CC["Claude Code (no adapter yet)"] -.-> AD
+  HE["Hermes profiles via native_adapter"] --> AD
+  OC["OpenCode 1.18.10 (experimental)"] --> AD
+  CX["Codex (investigation only)"] -.-> AD
+  AD["Adapter contract: capabilities, start, observe, cancel, recover, submit_result"] --> CT
+  CT["Controller: leases, revision checks, receipts, journal"] --> DB[(SQLite state store)]
+  SU["process_supervisor (Linux only)"] --> CT
+  CIO["portable_ci / landing: read GitHub evidence"] --> CT
+  DB --> BD["Local board (experimental)"]
+```
+
+*Target architecture from the portable-harness work. Only the OpenCode adapter is implemented; the contract is provisional and Codex has probes, not an adapter. A worker receipt is a claim the controller re-checks.*
+
 ### Design toolchain
 
 For UI work. The five-phase process is in
@@ -260,6 +311,20 @@ It needs [Claude Code](#claude-code) and Docker.
 
 **Verify.** `/mcp` shows `penpot` connected, and asking the `designer` agent to
 list the pages of the open file returns them.
+
+```mermaid
+flowchart LR
+  PR1["PRODUCT.md (impeccable init)"] --> PN["Penpot frames via penpot MCP"]
+  PN --> TK["design/tokens and design/frames, DESIGN.md"]
+  TK --> CR["critique and audit (impeccable)"]
+  CR --> AP{{"Owner approval: design/APPROVED.md"}}
+  AP --> UI["src/ui presentational components"]
+  UI --> HK["hooks and services (logic)"]
+  HK --> SCR[Screens compose both]
+  SCR -.-> GT["planned gates: ui-boundary, design-lint"]
+```
+
+*Phases 1 to 3 belong to the designer agent, phases 4 and 5 to frontend-worker, which stops if the approval entry is missing. The design gates are planned, not implemented.*
 
 **Vendored skills.** `impeccable` and Emil Kowalski's skills are copied in byte
 for byte and pinned by commit (see each `VENDORED.md`). Do not edit them;
@@ -685,6 +750,27 @@ the generator's disagree.
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
 -> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build`
 -> `contract-drift` -> `contract-orphans` -> `e2e`.
+
+```mermaid
+flowchart LR
+  subgraph push["Pre-push (Claude Code hook)"]
+    S[secrets]
+    G0[g0-laziness]
+    DG[db-guard]
+  end
+  subgraph ci["CI jobs on the PR"]
+    S2[secrets]
+    G02[g0-laziness]
+    DG2[db-guard]
+    PC[pr-checklist]
+    SC[supply-chain]
+    DC[decision-citation]
+    U[unit]
+  end
+  push -->|same three gates, rerun| ci
+```
+
+*Which gate runs where. The hook runs the three cheap diff gates on a push, against the PR base or main. CI runs every job; only unit is a required check on main. Declared gates (lint, build, e2e and so on) appear only when the manifest lists them.*
 
 Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them. Each job installs only its own
