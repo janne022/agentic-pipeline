@@ -65,6 +65,38 @@ worktree for verification, or establish filesystem identity against path changes
 Until those boundaries are enforced, it cannot provide safe worker handoffs or
 substantiate portable harness support. See #168.
 
+The current draft additionally refuses a new lease when any overlapping worktree
+has recorded lease history, regardless of whether the lease was released, fenced,
+or expired. No trusted termination proof is available, so the hold cannot yet be
+cleared through the controller. Independent verification is disabled before any
+command or artifact write until a trusted supervisor and durable reservation are
+implemented. The board reports the hold and unsupported verification. This is a
+cooperative, same-database guard only: other databases, direct database changes,
+unmanaged writers, filesystem aliases and process descendants remain outside its
+enforcement. It is not a physical fence or a functional end-to-end lifecycle.
+Candidate databases with existing schema and no initialization marker are held
+because an older verifier may still be running without a recorded lease. A fresh
+candidate schema records its marker transactionally; it does not establish
+anything about other databases or processes. Running older controller versions
+alongside this draft is unsupported, since they do not honor the guard. Existing
+Hermes boards are not migrated by this candidate-store marker.
+Generic pending outbox actions cannot be dispatched until a supervised,
+durably reconciled execution boundary exists; no callback is invoked and pending
+intents remain pending. Worker checkpoint and completion receipt replays are
+labeled historical and never authorize worktree reuse.
+The controller accepts an optional `TrustedSupervisor` as the seam for that
+future runtime. Production and the CLI construct it without one, so every hold
+above stands. With a supervisor, a held operation proceeds only when the
+supervisor attests that prior writers terminated, that the verifier is isolated,
+or that dispatch is supervised; the attestation is the supervisor's claim, not
+something the controller checks. A `ProcessSupervisor` (Linux) supplied through
+`process_supervisor=` attests writer termination only for leases whose roots
+this controller instance spawned and verified terminated. Verifier isolation and
+supervised outbox dispatch are not attested by any production supervisor, so
+independent verification and outbox dispatch stay refused (#168). After a
+controller restart, attestation is unavailable, so worktree holds stay (fail
+closed). A feature's own active lease does not hold its worktree, except against
+acquiring a second lease.
 Git HEAD and clean-status checks, and rehashing recorded artifacts, are
 point-in-time observations. They do not exclude later writes, prove control of
 ignored executable or configuration files, or provide an atomic filesystem and
