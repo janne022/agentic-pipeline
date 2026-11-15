@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from .process_supervisor import ProcessSupervisor
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
 from .mergeauth import SourceError
@@ -669,6 +670,14 @@ def _now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+def _is_supervised_metadata(metadata_json: str | None) -> bool:
+    try:
+        meta = json.loads(metadata_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(meta, dict) and meta.get("supervised") is True
+
+
 def _payload_digest(payload: Any) -> str:
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
@@ -713,7 +722,9 @@ class _ClosingConnection(sqlite3.Connection):
 class Controller:
     """Transactional SQLite workflow controller for Pipeline 2.0."""
 
-    def __init__(self, db_path: str | Path, *, root: Path | None = None):
+    def __init__(self, db_path: str | Path, *, root: Path | None = None,
+                 process_supervisor: ProcessSupervisor | None = None):
+        self.process_supervisor = process_supervisor
         self.db_path = Path(db_path).expanduser().resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.root = (root or Path(__file__).resolve().parents[2]).resolve()
@@ -1434,6 +1445,13 @@ class Controller:
     def expire_leases(self, *, now_epoch: float | None = None) -> list[str]:
         now = float(now_epoch if now_epoch is not None else time.time())
         expired_ids: list[str] = []
+        if self.process_supervisor is not None:
+            with self._connect() as conn:
+                due = conn.execute("SELECT feature_id, milestone_id, lease_id FROM leases "
+                                   "WHERE status = 'ACTIVE' AND expires_at <= ?", (now,)).fetchall()
+            for d in due:
+                self._terminate_supervised_before_txn(d["feature_id"], d["milestone_id"], d["lease_id"],
+                                                      idempotency_key=None, expected_revision=None)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1445,6 +1463,12 @@ class Controller:
                     lid = l_row["lease_id"]
                     fid = l_row["feature_id"]
                     mid = l_row["milestone_id"]
+                    try:
+                        self._stop_supervised_writers_for_release(conn, lid)
+                    except ControllerError:
+                        # Fail closed (#168): the lease stays ACTIVE (worktree held, worker transitions
+                        # refused because the TTL passed) until recover_interrupted_worker reports it.
+                        continue
                     feature = self._require_feature_row(conn, fid)
                     conn.execute(
                         "UPDATE leases SET status = 'EXPIRED', fenced_reason = 'ttl_expired' WHERE lease_id = ?",
@@ -1766,6 +1790,8 @@ class Controller:
             "lease_id": lease_id,
             "checkpoint": ckpt,
         }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1777,6 +1803,7 @@ class Controller:
                 self._require_revision(f_row, expected_revision)
                 l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
                 new_rev = int(f_row["revision"]) + 1
+                self._stop_supervised_writers_for_release(conn, lease_id)
                 conn.execute(
                     "UPDATE leases SET status = 'RELEASED', fenced_reason = 'checkpointed' WHERE lease_id = ?",
                     (lease_id,),
@@ -1841,11 +1868,22 @@ class Controller:
             raise ControllerError("invalid_resource_type", "$.resource_type", "process|container|database_namespace", resource_type)
         if resource_type == "database_namespace":
             validate_safe_db_target(resource_id)
+        if isinstance(metadata, dict) and ({"supervised", "supervisor_instance", "termination"} & set(metadata)):
+            raise ControllerError("supervised_metadata_reserved", "$.metadata",
+                                  "caller metadata without supervised, supervisor_instance or termination keys",
+                                  metadata, retryable=False,
+                                  required_action="launch the process with spawn_supervised_process instead")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 self._require_active_lease(conn, feature_id, milestone_id, lease_id)
                 r_key = f"{lease_id}:{resource_type}:{resource_id}"
+                existing = conn.execute("SELECT metadata_json FROM owned_resources WHERE resource_key = ?",
+                                        (r_key,)).fetchone()
+                if existing is not None and _is_supervised_metadata(existing["metadata_json"]):
+                    raise ControllerError("supervised_resource_conflict", "$.resource_id",
+                                          "identifier not already recorded by the process supervisor", resource_id,
+                                          retryable=False)
                 now = time.time()
                 conn.execute(
                     """
@@ -1877,14 +1915,200 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
-    def _unresolved_resources_for_lease(self, conn: sqlite3.Connection, lease_id: str) -> list[dict[str, Any]]:
-        rows = conn.execute(
-            "SELECT * FROM owned_resources WHERE lease_id = ?",
-            (lease_id,),
-        ).fetchall()
-        # A worker-supplied identifier does not prove ownership of an OS resource.
-        return [{"resource_type": row["resource_type"], "resource_id": row["resource_id"],
-                 "recorded_status": row["status"], "outcome": "unverified_no_supervisor"} for row in rows]
+    def spawn_supervised_process(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        lease_id: str,
+        argv: list[str],
+        cwd: str | Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Launch a worker process through the trusted supervisor and record it for the active lease."""
+        sup = self.process_supervisor
+        if sup is None or not sup.available:
+            caps = sup.capabilities() if sup is not None else {"available": False, "reason": "no process supervisor"}
+            raise ControllerError("process_supervision_unavailable", "$.process_supervisor",
+                                  "available trusted process supervisor (Linux child subreaper)", caps.get("reason"),
+                                  category="INFRA_WAIT", retryable=False,
+                                  required_action="run the controller on Linux with a ProcessSupervisor; "
+                                                  "caller-registered PIDs are never trusted")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                f_row = self._require_feature_row(conn, feature_id)
+                proc = sup.spawn(lease_id, list(argv), cwd=str(cwd or f_row["canonical_worktree"]), env=env)
+                metadata = proc.metadata()
+                r_key = f"{lease_id}:process:{proc.handle_id}"
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO owned_resources (
+                            resource_key, lease_id, feature_id, milestone_id,
+                            resource_type, resource_id, metadata_json, status, created_at
+                        ) VALUES (?, ?, ?, ?, 'process', ?, ?, 'ACTIVE', ?)
+                        """,
+                        (r_key, lease_id, feature_id, milestone_id, proc.handle_id,
+                         json.dumps(metadata, sort_keys=True), time.time()),
+                    )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    # Never leave an unrecorded supervised writer running.
+                    sup.discard(proc)
+                    raise
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        return {"resource_key": r_key, "lease_id": lease_id, "resource_type": "process",
+                "resource_id": proc.handle_id, "status": "ACTIVE", "metadata": metadata}
+
+    def _supervised_row_owned(self, row: sqlite3.Row) -> bool:
+        sup = self.process_supervisor
+        if sup is None or row["resource_type"] != "process" or not _is_supervised_metadata(row["metadata_json"]):
+            return False
+        meta = json.loads(row["metadata_json"])
+        return meta.get("supervisor_instance") == sup.instance_id and sup.owns(row["lease_id"], row["resource_id"])
+
+    def _resolve_resources_for_lease(self, conn: sqlite3.Connection, lease_id: str) -> dict[str, Any]:
+        """Classify every recorded resource from the supervisor's stored termination outcomes.
+
+        No signal is sent here: termination runs before the write transaction opens
+        (``_terminate_supervised_before_txn``). A supervised root without a stored outcome, for
+        example one spawned after that step, is unverified, so the caller fails closed.
+        Only processes this controller's supervisor instance spawned can be cleaned. Caller-registered
+        identifiers, containers, database namespaces and records from another supervisor instance stay
+        unresolved; they are never signalled or deleted.
+        """
+        rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? ORDER BY created_at, resource_key",
+                            (lease_id,)).fetchall()
+        sup = self.process_supervisor
+        supervised_keys = {r["resource_key"] for r in rows
+                           if r["resource_type"] == "process" and _is_supervised_metadata(r["metadata_json"])}
+        owned_keys = {r["resource_key"] for r in rows if r["resource_key"] in supervised_keys and self._supervised_row_owned(r)}
+        outcomes: dict[str, dict[str, Any]] = {}
+        if owned_keys and sup is not None:
+            outcomes = {o["handle_id"]: o for o in sup.outcomes(lease_id)}
+        cleaned: list[dict[str, Any]] = []
+        unresolved: list[dict[str, Any]] = []
+        now = time.time()
+        for row in rows:
+            base = {"resource_type": row["resource_type"], "resource_id": row["resource_id"],
+                    "recorded_status": row["status"]}
+            if row["resource_key"] in owned_keys and row["resource_id"] in outcomes:
+                termination = outcomes[row["resource_id"]]
+                entry = {**base, "supervised": True,
+                         "termination_requested": termination.get("termination_requested") is True,
+                         "outcome": termination["outcome"], "termination": termination}
+                if termination["outcome"] == "terminated_verified":
+                    meta = json.loads(row["metadata_json"])
+                    meta["termination"] = termination
+                    conn.execute("UPDATE owned_resources SET status = 'CLEANED', cleaned_at = ?, metadata_json = ? "
+                                 "WHERE resource_key = ?",
+                                 (now if row["cleaned_at"] is None else row["cleaned_at"],
+                                  json.dumps(meta, sort_keys=True), row["resource_key"]))
+                    cleaned.append(entry)
+                else:
+                    unresolved.append(entry)
+            elif row["resource_key"] in supervised_keys:
+                unresolved.append({**base, "supervised": True, "termination_requested": False,
+                                   "outcome": "unverified_foreign_supervisor_instance"})
+            else:
+                # A worker-supplied identifier does not prove ownership of an OS resource.
+                unresolved.append({**base, "outcome": "unverified_no_supervisor"})
+        verified = (bool(supervised_keys) and owned_keys == supervised_keys and sup is not None
+                    and sup.attests_writers_terminated(lease_id))
+        requested = any(o.get("termination_requested") is True for o in outcomes.values())
+        return {"cleaned": cleaned, "unresolved": unresolved, "termination_requested": requested,
+                "worker_termination_verified": verified}
+
+    def _terminate_supervised_before_txn(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        lease_id: str,
+        *,
+        idempotency_key: str | None,
+        expected_revision: int | None,
+        recovery: bool = False,
+    ) -> None:
+        """Terminate this supervisor's processes for a lease before any write lock is taken.
+
+        The checks mirror the transaction that follows, so a duplicate, stale or fenced request
+        signals nothing. The transaction re-checks everything and classifies only stored outcomes.
+        If state changed in between, it fails closed; at worst a worker has already been stopped
+        while its lease stays held.
+        """
+        sup = self.process_supervisor
+        if sup is None:
+            return
+        with self._connect() as conn:
+            if idempotency_key is not None and conn.execute(
+                    "SELECT 1 FROM journal_events WHERE idempotency_key = ?", (idempotency_key,)).fetchone():
+                return
+            f_row = conn.execute("SELECT revision FROM features WHERE feature_id = ?", (feature_id,)).fetchone()
+            if f_row is None or (expected_revision is not None and f_row["revision"] != expected_revision):
+                return
+            l_row = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+            if l_row is None or l_row["feature_id"] != feature_id or l_row["milestone_id"] != milestone_id:
+                return
+            if recovery:
+                if l_row["status"] not in {"ACTIVE", "EXPIRED"} or self._has_newer_worktree_lease(conn, l_row):
+                    return
+            elif l_row["status"] != "ACTIVE":
+                return
+            rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' "
+                                "AND status = 'ACTIVE'", (lease_id,)).fetchall()
+            owned = [r for r in rows if self._supervised_row_owned(r)]
+        if owned:
+            sup.terminate_lease(lease_id)
+
+    def _stop_supervised_writers_for_release(self, conn: sqlite3.Connection, lease_id: str) -> None:
+        """Before any ownership release, stop and verify supervised writers, or refuse (#168).
+
+        Leases without supervised processes keep their previous behaviour. A lease with a supervised
+        process that this controller cannot terminate and verify is not released.
+        """
+        active = [r for r in conn.execute(
+            "SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' AND status = 'ACTIVE'",
+            (lease_id,)) if _is_supervised_metadata(r["metadata_json"])]
+        if not active:
+            return
+        result = self._resolve_resources_for_lease(conn, lease_id)
+        if not result["worker_termination_verified"]:
+            raise ControllerError(
+                "worker_termination_unverified",
+                "$.lease_id",
+                "supervised worker process tree verified terminated before ownership release",
+                lease_id,
+                category="INFRA_WAIT",
+                retryable=False,
+                required_action="recover the lease with recover_interrupted_worker; the worktree stays held",
+            )
+
+    def _cleaned_receipt_matches(self, conn: sqlite3.Connection, lease_id: str, cached: dict[str, Any]) -> bool:
+        """A cached recovery receipt may claim cleanup only for supervisor-verified rows recorded in the database."""
+        cleaned = cached.get("cleaned_resources")
+        verified = cached.get("worker_termination_verified")
+        if not isinstance(cleaned, list) or verified not in (True, False):
+            return False
+        recorded = set()
+        for row in conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND status = 'CLEANED'", (lease_id,)):
+            meta = json.loads(row["metadata_json"] or "{}")
+            if (row["resource_type"] == "process" and meta.get("supervised") is True
+                    and (meta.get("termination") or {}).get("outcome") == "terminated_verified"):
+                recorded.add(row["resource_id"])
+        claimed = set()
+        for entry in cleaned:
+            if (not isinstance(entry, dict) or entry.get("outcome") != "terminated_verified"
+                    or entry.get("supervised") is not True or entry.get("resource_id") not in recorded):
+                return False
+            claimed.add(entry["resource_id"])
+        if cleaned and claimed != recorded:
+            return False
+        return not verified or bool(cleaned)
 
     def _has_newer_worktree_lease(self, conn: sqlite3.Connection, lease: sqlite3.Row) -> bool:
         return any(_worktree_paths_overlap(lease["canonical_worktree"], later["canonical_worktree"])
@@ -1922,6 +2146,8 @@ class Controller:
             "lease_id": lease_id,
             "outcome": normalized,
         }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision, recovery=True)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1931,9 +2157,8 @@ class Controller:
                     cached_lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
                     if (current["revision"] != (cached.get("state") or {}).get("revision") or cached_lease is None
                             or cached_lease["status"] != "FENCED" or self._has_newer_worktree_lease(conn, cached_lease)
-                            or cached.get("worker_termination_verified") is not False
+                            or not self._cleaned_receipt_matches(conn, lease_id, cached)
                             or cached.get("candidate_quiescence_verified") is not False
-                            or cached.get("cleaned_resources") != []
                             or not isinstance(cached.get("unresolved_resources"), list)):
                         raise ControllerError("stale_recovery_receipt", "$.idempotency_key", "current recovery receipt",
                                               idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
@@ -1970,7 +2195,10 @@ class Controller:
                     except Exception:
                         dirty_paths = None
 
-                unresolved_resources = self._unresolved_resources_for_lease(conn, lease_id)
+                resolution = self._resolve_resources_for_lease(conn, lease_id)
+                cleaned_resources = resolution["cleaned"]
+                unresolved_resources = resolution["unresolved"]
+                termination_verified = resolution["worker_termination_verified"]
                 conn.execute(
                     "UPDATE leases SET status = 'FENCED', fenced_reason = ? WHERE lease_id = ?",
                     (normalized, lease_id),
@@ -1980,9 +2208,10 @@ class Controller:
                     "dirty_preserved": None,
                     "dirty_paths": dirty_paths,
                     "interruption_outcome": normalized,
-                    "cleaned_resources": [],
+                    "cleaned_resources": cleaned_resources,
                     "unresolved_resources": unresolved_resources,
-                    "worker_termination_verified": False,
+                    "termination_requested": resolution["termination_requested"],
+                    "worker_termination_verified": termination_verified,
                     "candidate_quiescence_verified": False,
                     "recovered_at": _now_iso(),
                 }
@@ -2017,9 +2246,10 @@ class Controller:
                     "category": "RUN_PROTOCOL_ERROR" if normalized == "zero_exit_without_protocol" else "INFRA_WAIT",
                     "candidate_preserved": None,
                     "dirty_paths": dirty_paths,
-                    "cleaned_resources": [],
+                    "cleaned_resources": cleaned_resources,
                     "unresolved_resources": unresolved_resources,
-                    "worker_termination_verified": False,
+                    "termination_requested": resolution["termination_requested"],
+                    "worker_termination_verified": termination_verified,
                     "candidate_quiescence_verified": False,
                     "resumed_session_package": resumed_pkg,
                     "state": state,
@@ -2042,8 +2272,9 @@ class Controller:
                     details={
                         "outcome": normalized,
                         "dirty_paths": dirty_paths,
-                        "cleaned_resources": [],
+                        "cleaned_resources": cleaned_resources,
                         "unresolved_resources": unresolved_resources,
+                        "termination_requested": resolution["termination_requested"],
                     },
                     result_snapshot=result,
                 )
@@ -2078,6 +2309,8 @@ class Controller:
             "head_sha": head_sha,
             "summary": summary.strip(),
         }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -2088,6 +2321,7 @@ class Controller:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                self._stop_supervised_writers_for_release(conn, lease_id)
                 conn.execute(
                     "UPDATE leases SET status = 'RELEASED', fenced_reason = 'verification_requested' WHERE lease_id = ?",
                     (lease_id,),
@@ -3664,6 +3898,9 @@ class Controller:
             }
         if native_action == "kanban_block":
             if external_prerequisite and str(external_prerequisite).strip():
+                self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id,
+                                                      idempotency_key=idempotency_key,
+                                                      expected_revision=expected_revision)
                 with self._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     try:
@@ -3671,6 +3908,7 @@ class Controller:
                         self._require_revision(f_row, expected_revision)
                         l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
                         new_rev = int(f_row["revision"]) + 1
+                        self._stop_supervised_writers_for_release(conn, lease_id)
                         conn.execute(
                             "UPDATE leases SET status = 'RELEASED', fenced_reason = 'blocked_external' WHERE lease_id = ?",
                             (lease_id,),
