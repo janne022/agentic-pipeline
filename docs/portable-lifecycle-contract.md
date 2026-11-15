@@ -252,7 +252,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   state checks as proof of release authority.
   Local release evaluation also requires each milestone to point to a valid,
   clean, passing evidence record for the same feature, milestone, repository,
-  head, and contract; this consistency check does not authenticate the record.
+  head, and contract; this consistency check reads local evidence rows and
+  does not authenticate their provenance.
 - The repair path invalidates old milestone evidence and queues milestones for
   verification on the repaired head before targeted review. The current
   verifier executes a caller-specified command and is not an authenticated
@@ -318,7 +319,19 @@ Duplicate lease-acquisition receipts are refused once the lease is expired,
 replaced, or its feature revision changes. Lease expiration updates the lease,
 milestone, feature revision, and journal in one transaction. This local ledger
 does not authenticate the worker or prove that an expired process has stopped.
-The journal event is `MILESTONE_LEASE_EXPIRED`.
+Journal event enum, listed once (the controller emits exactly these milestone
+events): `MILESTONE_SCHEDULED`, `MILESTONE_LEASE_ACQUIRED`,
+`MILESTONE_LEASE_EXPIRED`, `MILESTONE_CHECKPOINTED`, `MILESTONE_VERIFIED`.
+Historical expirations from before `MILESTONE_LEASE_EXPIRED` existed are not
+backfilled.
+A worker whose own lease expired and which retries the same acquisition receipt
+is refused with `stale_or_fenced_lease`. This is the intended fence. The worker
+must re-read the feature state (the revision advanced at expiry), then acquire
+again with a new idempotency key.
+Likewise, a scheduling replay is compared against the feature revision only. If
+an unrelated change has advanced the revision since the receipt was made, the
+replay fails with `stale_schedule_receipt`. Callers must re-read the feature
+state and decide again; they must not retry the old receipt.
 Expiry frees the local lease, but does not terminate a prior process. A new
 claim can therefore overlap physically with an old writer on the same worktree.
 Do not dispatch replacement workers into that worktree until an enforceable
@@ -328,6 +341,12 @@ Milestone verification requires verified prerequisites and a released worker
 lease, and binds supplied artifacts to its idempotency payload. Receipts created
 before that binding fail closed on replay and need explicit recovery. These
 local checks do not authenticate the executor or its selected command.
+The source check after verification compares tracked files and Git HEAD only;
+the verifier command can still create or change untracked files undetected.
+Integration readiness follows current milestone evidence. A feature with
+several milestones verified at different commits therefore stays `ACTIVE`
+until every milestone has been re-verified at the final head; evidence from an
+earlier commit does not count once the head moves.
 
 The candidate controller's merge path remains shadow/disabled until a separate
 owner-authorized cutover. The existing planner final approval and GitHub merge
@@ -340,7 +359,10 @@ The result always identifies itself as non-authoritative and does not change
 pipeline state. It wraps the existing portable CI observer and checks PR
 identity and required-check policy around the CI read, but cannot prevent a
 change and reversal between reads or authenticate the observer. A passing
-result is not permission to advance review or release.
+result is not permission to advance review or release. When the observer
+returns `pending`, `auth_error` or `transient_error` before any CI receipt
+exists, the result reports `head` and `base` as empty strings; the PR identity
+is in the `snapshot` field.
 
 ## Required conformance evidence
 
