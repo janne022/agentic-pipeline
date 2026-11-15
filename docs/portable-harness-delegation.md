@@ -17,7 +17,7 @@ The existing controller has a SQLite journal, revision checks, worktree leases, 
 | Harness | Local version | Observed | Not yet established |
 | --- | --- | --- | --- |
 | Codex | `codex-cli 0.166.0-alpha.5.1` | This desktop session spawned and communicated with subagents. A separate authenticated app-server probe observed a child start and complete, then read its result by child thread ID. The ephemeral CLI attempt below did not establish delegation despite exit 0. | Durable child recovery, separately enforced reviewer authority, and CI binding. |
-| OpenCode | `1.18.10` | An isolated probe observed an allowed task and a completed child session tied to its parent, returning `PROBE_OK`. | Error handling, cancellation, durable recovery, independent review, and CI binding. |
+| OpenCode | `1.18.10` | A separate isolated CLI probe observed an allowed task and completed child tied to its parent. The adapter's partial probe observed primary sessions, cancellation, controller receipts, concurrent claims, lease recovery, duplicate/stale CI handling, and a disposable board projection. | Native delegation through the adapter, attempted reviewer write denial, authenticated worker/reviewer provenance and exact-head CI binding; automatic crash replay. |
 | Claude Code | `2.1.315` | A temporary isolated installation ran. Both an isolated configuration and a read-only check of the default profile reported no authenticated account, so this did not exercise a subagent. | Real delegation, recovery, independence, and CI binding in an authenticated environment. |
 
 For the tested versions, basic Codex and OpenCode delegation can be explored in
@@ -149,6 +149,8 @@ The command was `opencode.cmd run --pure --format json --dir <probe> 'Delegate t
 
 The reusable probe was subsequently hardened to require an exact child result and event ordering, deny additional tools, and use a scratch directory outside repositories and agent configuration trees. Its deterministic tests pass, but a live run of that hardened version was stopped after the provider reported a free-usage limit. The earlier live result does not establish that the hardened version passes.
 
+The server-based adapter and its opt-in live probe were added afterward. On OpenCode `1.18.10`, `scripts/probe_opencode_integration.py --live` completed a disposable implementer run, controller-owned independent verification, board projection, a reviewer non-write observation, cancellation, concurrent-claim refusal, lease recovery, duplicate and stale CI events, and review refusal. The reviewer did not make an observed denied write attempt, and this adapter probe did not exercise native subagent delegation. Reviewer provenance and exact-head CI remain unauthenticated; the adapter refuses review receipts and release admission fails with `QA_NOT_APPROVED`. See [OpenCode integration](opencode-integration.md) for the commands, evidence, and limits.
+
 ### Claude Code availability
 
 `npm install --prefix <disposable-dir> --no-save --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code` provided the temporary `2.1.315` executable. `claude auth status --json` returned `loggedIn=false` for both a fresh isolated configuration and the default profile; no login was attempted. The temporary installation was removed. An authenticated disposable run is still required.
@@ -161,7 +163,7 @@ Sources: [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/su
 
 ## Remaining work
 
-- Capture reproducible commands and event-level evidence for each probe, including spawned identity, outcome, permission behavior, cancellation, and restart/recovery.
+- Capture reproducible commands and event-level evidence for each probe, including spawned identity, outcome, permission behavior, cancellation, and restart/recovery. OpenCode has a reusable adapter, deterministic tests, and a passing disposable live probe; Codex and Claude evidence remains as recorded above.
 - Establish the supported public interface, version and authentication requirements for each environment; exercise ordinary Claude subagents before considering experimental teams.
 - Test how a genuinely independent review and exact-head CI evidence can be bound to a pipeline run. Record a go/no-go and explicit limitations per workflow; do not count mock results as live evidence.
 - Preserve existing Hermes boards and runtime. Complete the investigation before finalizing the portable lifecycle contract or claiming support.
