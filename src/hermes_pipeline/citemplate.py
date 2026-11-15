@@ -1,9 +1,9 @@
 """citemplate — `hpipe ci-template`: generate .github/workflows/pipeline.yml.
 
 One job per gate; job names EXACTLY the canonical names (C1). Triggers:
-pull_request (opened/synchronize/reopened) + push to default_branch. The push
+pull_request (opened/synchronize/reopened/edited) + push to default_branch. The push
 variant omits pr-checklist (expressed as a job-level `if` condition).
-ONE checkout per job (fetch-depth 0 where a diff needs a merge base), then
+ONE checkout per job, followed by a targeted history fetch for diff gates, then
 per-stack setup steps; timeout-minutes from the GateSpec.
 
 The document is built as data and serialised by pyyaml rather than assembled
@@ -194,21 +194,10 @@ def _uses(alias: str, majors: dict[str, int]) -> str:
 
 
 def _checkout(full_history: bool, majors: dict[str, int]) -> dict[str, Any]:
-    """The checkout step, at full depth only where the diff reader needs it.
-
-    `actions/checkout` is depth-1 by default, which leaves no merge base — and
-    the generic gates diff `origin/<base>...HEAD`, which needs one (card
-    t_6493ed91). The declared gates read the working tree only. `fetch-depth: 0`
-    is not optional for the generic gates, measured on this host (card
-    t_9e963c3f): in the shallow clone `git diff <base>...HEAD` exits 128 and
-    the gate has nothing to scan. ONE checkout per job (card t_ae1fef92): a
-    second stack entry is a second toolchain, not a second clone.
-    """
+    """Check out one shallow snapshot; diff jobs deepen the named base later."""
     step: dict[str, Any] = {"uses": _uses("checkout", majors)}
     if full_history:
-        # an int, not a quoted "0": the checkout input is a number the
-        # action parses, and the dumped workflow must read as one.
-        step["with"] = {"fetch-depth": 0}
+        step["with"] = {"fetch-depth": 1}
     return step
 
 
@@ -292,7 +281,7 @@ def _setup_steps(
     """Checkout + interpreter setup, as data (card t_9e963c3f).
 
     A gate scans a diff, and a `base...HEAD` diff needs a merge base, so the
-    generic gates get `fetch-depth: 0` (see `_checkout`).
+    generic gates unshallow their named base in the diff step (see `_checkout`).
     """
     majors, uv_ref, uv_version = _repo_actions(repo_root)
     steps: list[dict[str, Any]] = [_checkout(full_history, majors)]
@@ -361,23 +350,39 @@ def _diff_source_step() -> list[dict[str, Any]]:
     return [{
         "name": "Resolve and fetch the diff source",
         "id": "diff",
+        "env": {
+            "HPIPE_EVENT_NAME": "${{ github.event_name }}",
+            "HPIPE_BASE_REF": "${{ github.event.pull_request.base.ref }}",
+            "HPIPE_BEFORE": "${{ github.event.before }}",
+        },
         "run": (
-            'if [ "${{ github.event_name }}" = "pull_request" ]; then\n'
+            'if [ "$HPIPE_EVENT_NAME" = "pull_request" ]; then\n'
+            '  git check-ref-format "refs/heads/$HPIPE_BASE_REF"\n'
             '  echo "source=refs/remotes/'
             'origin/'
-            '${{ github.event.pull_request.base.ref }}...HEAD"'
+            '$HPIPE_BASE_REF...HEAD"'
             ' >> "$GITHUB_OUTPUT"\n'
-            '  refspec="+refs/heads/${{ github.event.pull_request.base.ref }}:'
-            'refs/remotes/origin/${{ github.event.pull_request.base.ref }}"\n'
-            "else\n"
+            '  refspec="+refs/heads/$HPIPE_BASE_REF:'
+            'refs/remotes/origin/$HPIPE_BASE_REF"\n'
+            'elif [ "$HPIPE_EVENT_NAME" = "push" ]; then\n'
+            '  if ! printf "%s" "$HPIPE_BEFORE" | grep -Eq "^[0-9a-f]{40}$" ||\n'
+            '     [ "$HPIPE_BEFORE" = "0000000000000000000000000000000000000000" ]; then\n'
+            '    echo "invalid push base" >&2; exit 1\n'
+            '  fi\n'
             '  echo "source=refs/remotes/'
             'origin/'
             'push-base..HEAD" >> "$GITHUB_OUTPUT"\n'
-            '  refspec="+${{ github.event.before }}:refs/remotes/origin/'
+            '  refspec="+$HPIPE_BEFORE:refs/remotes/origin/'
             'push-base"\n'
+            'else\n'
+            '  echo "unsupported event" >&2; exit 1\n'
             "fi\n"
             'echo "spec=$refspec" >> "$GITHUB_OUTPUT"\n'
-            'git fetch --no-tags --quiet origin "$refspec"'
+            'if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then\n'
+            '  git fetch --no-tags --quiet --unshallow origin "$refspec"\n'
+            'else\n'
+            '  git fetch --no-tags --quiet origin "$refspec"\n'
+            'fi'
         ),
     }]
 
@@ -502,10 +507,19 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     document = {
         "name": "pipeline",
         "on": {
-            "pull_request": {"types": ["opened", "synchronize", "reopened"]},
+            "pull_request": {"types": ["opened", "synchronize", "reopened", "edited"]},
             "push": {"branches": [default_branch]},
         },
         "permissions": {"contents": "read"},
+        # A newer push to the same PR branch supersedes the run for the older
+        # head: its result can no longer be exact-head evidence, and on a small
+        # self-hosted pool it only delays the run that matters. Pushes to the
+        # default branch are never cancelled, so every landed commit keeps its
+        # own run.
+        "concurrency": {
+            "group": "pipeline-${{ github.event.pull_request.number || github.sha }}",
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+        },
         "jobs": jobs,
     }
 

@@ -193,7 +193,9 @@ def decide(
 
 def _check_contexts(
     repo: str, head: str, *, base: str = "main",
-    sleep: Callable[[float], None]
+    sleep: Callable[[float], None], required_checks: list | None = None,
+    workflow_runs: list | None = None, jobs_by_run: dict | None = None,
+    check_runs: list | None = None, commit_statuses: list | None = None,
 ) -> Condition:
     """D-M1(a): every required context completed success at THIS sha.
 
@@ -201,14 +203,17 @@ def _check_contexts(
     The name of the rule is the context name; the evidence names what was
     found at the sha.
     """
+    if required_checks is None:
+        try:
+            required = mergeauth.required_checks_for_branch(repo, base)
+        except SourceError as exc:
+            return Condition("a-required-contexts", False,
+                             f"base {base!r} required checks unreadable: {exc}",
+                             blocked=True)
+    else:
+        required = required_checks
     try:
-        required = mergeauth.required_checks_for_branch(repo, base)
-    except SourceError as exc:
-        return Condition("a-required-contexts", False,
-                         f"base {base!r} required checks unreadable: {exc}",
-                         blocked=True)
-    try:
-        runs = mergeauth.actions_runs_for_sha(repo, head)
+        runs = workflow_runs if workflow_runs is not None else mergeauth.actions_runs_for_sha(repo, head)
     except SourceError as exc:
         return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
     if any(not mergeauth._positive_id(run.get("id")) or run.get("head_sha") != head
@@ -226,7 +231,7 @@ def _check_contexts(
         return Condition("a-required-contexts", False,
                          f"base {base!r} has no required contexts; not all workflow runs green at {head[:12]}")
     try:
-        statuses = mergeauth.commit_statuses_for_sha(repo, head)
+        statuses = commit_statuses if commit_statuses is not None else mergeauth.commit_statuses_for_sha(repo, head)
     except SourceError as exc:
         return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
     latest_status = {}
@@ -236,7 +241,7 @@ def _check_contexts(
     try:
         for run in runs:
             run_id = run["id"]
-            for job in mergeauth.run_job_outcomes(repo, run_id):
+            for job in (jobs_by_run[run_id] if jobs_by_run is not None else mergeauth.run_job_outcomes(repo, run_id)):
                 if (not mergeauth._positive_id(job.get("id")) or
                     not mergeauth._positive_id(job.get("run_id")) or
                     job.get("run_id") != run_id or job.get("head_sha") != head or
@@ -246,26 +251,23 @@ def _check_contexts(
                 outcomes.setdefault(job.get("name"), []).append(job)
     except SourceError as exc:
         return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
+    try:
+        checks = check_runs if check_runs is not None else mergeauth.check_runs_for_sha(repo, head)
+    except SourceError as exc:
+        return Condition("a-required-contexts", False, f"unreadable: {exc}", blocked=True)
+    if any(not mergeauth._positive_id(check.get("id")) or check.get("head_sha") != head
+           or not isinstance(check.get("name"), str) or not check["name"]
+           or not isinstance(check.get("app"), dict)
+           or not mergeauth._positive_id(check["app"].get("id")) for check in checks):
+        return Condition("a-required-contexts", False,
+                         f"malformed or stale check-run for head {head[:12]}", blocked=True)
     failures = []
     for item in required:
         context, app_id = item if isinstance(item, tuple) else (item, None)
-        matches = outcomes.get(context, [])
-        if app_id is not None:
-            try:
-                checks = mergeauth.check_runs_for_sha(repo, head)
-            except SourceError as exc:
-                return Condition("a-required-contexts", False,
-                                 f"unreadable: {exc}", blocked=True)
-            if any(not mergeauth._positive_id(check.get("id")) or check.get("head_sha") != head
-                   or not isinstance(check.get("app"), dict)
-                   or not mergeauth._positive_id(check["app"].get("id"))
-                   for check in checks):
-                return Condition("a-required-contexts", False,
-                                 f"malformed or stale check-run for head {head[:12]}", blocked=True)
-            matches = [check for check in checks
-                       if check.get("name") == context
-                       and (check.get("app") or {}).get("id") == app_id
-                       and check.get("head_sha") == head]
+        matches = [check for check in checks if check["name"] == context
+                   and (app_id is None or check["app"]["id"] == app_id)]
+        if app_id is None:
+            matches += outcomes.get(context, [])
         status_state = latest_status.get(context)
         if not matches and (status_state is None or app_id is not None):
             failures.append(f"{context}: never run or missing required app")

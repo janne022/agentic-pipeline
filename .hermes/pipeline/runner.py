@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,7 @@ def run_checks(
     base_ref: str | None = None,
     env: dict[str, str] | None = None,
     diff_receipt: dict[str, Any] | None = None,
+    empty_diff_body_only: bool = False,
 ) -> int:
     """Run the gate ladder against `diff`. Returns the process exit code.
 
@@ -131,6 +133,7 @@ def run_checks(
 
     results: list[dict[str, Any]] = []
     stop = False
+    receipt = _receipt_or_none(diff_receipt, base_ref)
 
     for gate in plan:
         name, kind = gate["name"], gate["kind"]
@@ -138,6 +141,10 @@ def run_checks(
             results.append(
                 _gate_entry(name, kind, "SKIP", [], [], ["stopped at first FAIL"])
             )
+            continue
+
+        if empty_diff_body_only and receipt and receipt.get("state") == "EMPTY" and name not in PR_BODY_GATES:
+            results.append(_gate_entry(name, kind, "SKIP", [], [], ["empty diff; gate did not scan changes"]))
             continue
 
         entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env)
@@ -208,6 +215,13 @@ def _run_gate(
         return _gate_entry(name, kind, status, violations, [], notes)
 
     if kind == "generic":
+        vendored_notes: list[str] = []
+        vendored_violations: list[str] = []
+        if name in ("g0-laziness", "secrets", "db-guard"):
+            diff, vendored_notes, vv = g0.strip_vendored(
+                diff, manifest.vendored, name, repo_root
+            )
+            vendored_violations = [v.format() for v in vv]
         if name == "g0-laziness":
             res = g0.g0_scan(diff, stacks=manifest.stacks)
             violations = [v.format() for v in res.violations]
@@ -254,6 +268,8 @@ def _run_gate(
             ]
         else:  # pragma: no cover — canonical names are closed
             violations, warnings, notes = [], [], []
+        violations = vendored_violations + violations
+        notes = vendored_notes + list(notes)
         status = "FAIL" if violations else ("WARN" if warnings else "PASS")
         return _gate_entry(name, kind, status, violations, warnings, notes)
 
@@ -364,23 +380,40 @@ def _run_e2e(
         else:
             notes.append("journeys pre-check: all feature stems covered")
 
+    project = f"hpipe-e2e-{uuid.uuid4().hex}" if services else None
+    compose = ["docker", "compose", "--project-name", project, "-f", str(compose_file)] if project else []
+    command_env = dict(env)
+    if project:
+        command_env["COMPOSE_PROJECT_NAME"] = project
+
+    def cleanup() -> str | None:
+        try:
+            result = subprocess.run([*compose, "down"], cwd=repo_root, env=command_env,
+                                    capture_output=True, text=True, timeout=60, check=False)
+        except (subprocess.SubprocessError, OSError) as exc:
+            return f"compose cleanup failed: {exc}"
+        if result.returncode != 0:
+            return f"compose cleanup failed: {(result.stderr or result.stdout).strip()[-2000:]}"
+        return None
+
     if services:
         try:
             subprocess.run(
-                f"docker compose -f {compose_file} up -d {' '.join(services)}",
-                shell=True, cwd=repo_root, capture_output=True, text=True,
+                [*compose, "up", "-d", *services],
+                cwd=repo_root, env=command_env, capture_output=True, text=True,
                 timeout=timeout, check=True,
             )
         except (subprocess.SubprocessError, OSError) as e:
-            subprocess.run(
-                f"docker compose -f {compose_file} down", shell=True, cwd=repo_root,
-                capture_output=True, text=True, timeout=60, check=False,
-            )
+            cleanup_error = cleanup()
+            errors = [f"compose up failed: {e}"]
+            if cleanup_error:
+                errors.append(cleanup_error)
             return _gate_entry("e2e", "declared", "FAIL",
-                               [f"compose up failed: {e}"], [], notes)
+                               errors, [], notes)
 
+    cleanup_error = None
     try:
-        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=env,
+        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=command_env,
                               capture_output=True, text=True, timeout=timeout)
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
@@ -389,11 +422,11 @@ def _run_e2e(
         detail = str(e)
     finally:
         if services:
-            subprocess.run(
-                f"docker compose -f {compose_file} down", shell=True, cwd=repo_root,
-                capture_output=True, text=True, timeout=60, check=False,
-            )
+            cleanup_error = cleanup()
 
+    if cleanup_error:
+        errors = [] if ok else [f"{gate['cmd']}: {detail}"]
+        return _gate_entry("e2e", "declared", "FAIL", [*errors, cleanup_error], [], notes)
     if ok:
         return _gate_entry("e2e", "declared", "PASS", [], [], notes)
     return _gate_entry("e2e", "declared", "FAIL", [f"{gate['cmd']}: {detail}"], [], notes)

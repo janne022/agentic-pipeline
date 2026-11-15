@@ -4,9 +4,9 @@ A module-qualified call (``storage.load_state(...)``) names its member through
 an alias the importing file binds, so the bare-name index the contract view
 pairs edges with never matches it, the edge lands in a ``name:`` row, and the
 member's row is published ``no-consumer-found`` while the graph's own edge
-store carries the caller. Re-measured on this repository after the fix: every
-dotted dst in the store resolves to the row of the member it names, and the
-setup-only pytest fixtures carry the parameter evidence the projection names.
+store carries the caller. Re-measured on this repository: a known module alias
+can resolve to its member, while a dynamic receiver remains an explicit
+possible call; setup-only pytest fixtures retain parameter evidence.
 
 The dotted-dst store is read through the repository's own duckdb dependency -
 the same store the review spot-checked - so this test fails if the store
@@ -26,9 +26,10 @@ from test_graph_projection_real_repo import real  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
 
-#: The 12 dotted-dst rows the review located consumers for. The value is the
-#: evidence class that has to clear each row: a resolved CALLS edge is
-#: ``call_edge``.
+#: ``from package import name`` binds the submodule only when the package's
+#: ``__init__`` binds no ``name`` and has no dynamic hook; those rows resolve
+#: to a call edge. The rest are reached through an alias the call site cannot
+#: see as one unchanged import, so they stay possible calls.
 DOTTED_DST_ROWS: dict[str, str] = {
     "load_state": VERIFICATION["call_edge"],
     "read_history": VERIFICATION["call_edge"],
@@ -36,12 +37,12 @@ DOTTED_DST_ROWS: dict[str, str] = {
     "consumer_evidence": VERIFICATION["call_edge"],
     "violations_for": VERIFICATION["call_edge"],
     "filter_records": VERIFICATION["call_edge"],
-    "index_text": VERIFICATION["call_edge"],
+    "index_text": VERIFICATION["none"],
     "pr_oid": VERIFICATION["call_edge"],
     "pull_fetch_head": VERIFICATION["call_edge"],
     "scan_repo": VERIFICATION["call_edge"],
-    "checklist_with_fallback": VERIFICATION["call_edge"],
-    "route_with_fallback": VERIFICATION["call_edge"],
+    "checklist_with_fallback": VERIFICATION["none"],
+    "route_with_fallback": VERIFICATION["none"],
 }
 
 #: The setup-only pytest fixtures the review located consumers for.
@@ -79,7 +80,14 @@ class TestDottedDstResolvesToTheMemberRow:
                 f"{name} is cleared but reports {row['verification']!r} rather "
                 f"than the evidence that consumes it"
             )
-            assert row["consumers"], f"{name} has no consumer to point at"
+            if DOTTED_DST_ROWS[name] == VERIFICATION["none"]:
+                assert not row["matched"]
+                assert not row["consumers"]
+                assert any(call["callee"].endswith(f".{name}") for call in row["ambiguous_calls"])
+                assert row["ambiguous_call_count"] >= 1
+                assert "unknown origin" in row["classification_reading"]
+            else:
+                assert row["consumers"], f"{name} has no consumer to point at"
 
     @pytest.mark.parametrize("name", sorted(DOTTED_DST_ROWS))
     def test_the_edge_in_the_store_names_a_consumer_of_this_row(

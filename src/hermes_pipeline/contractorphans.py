@@ -4,7 +4,7 @@ The spec-file gate (``contract-drift``) says what was DECLARED; the graph
 says what is actually WIRED. A service can add an endpoint, message, or
 public symbol nothing consumes and every other gate stays green, so this
 gate reads the graph projection's **actionable unmatched** contracts and
-fails only when the diff under review touches one.
+holds changes that touch one or an unresolved possible call to one.
 
 What it deliberately ignores:
 
@@ -50,8 +50,8 @@ def run(repo_root: Path, diff: str) -> tuple[list[str], list[str]]:
         return violations, notes
 
     notes.append(
-        f"contract-orphans: read the graph projection's actionable unmatched "
-        f"contracts; considered {len(rows)} row(s); "
+        f"contract-orphans: read actionable and unresolved ambiguous contracts; "
+        f"considered {len(rows)} row(s); "
         f"diff touches {len(touched)} file(s)"
     )
     if touched:
@@ -95,6 +95,7 @@ def _row_files(row: dict[str, Any]) -> set[str]:
     files: set[str] = set()
     if row.get("file"):
         files.add(str(row["file"]))
+    files.update(str(file) for file in row.get("ambiguous_files") or [])
     for side in ("publishers", "consumers"):
         for ref in row.get(side) or []:
             text = str(ref)
@@ -113,6 +114,11 @@ def _violation(row: dict[str, Any], file: str) -> str:
     if len(span) == 2:
         line = span[0]
     reading = row.get("classification_reading") or ""
+    if row.get("ambiguous_call_count") and not row.get("actionable"):
+        return (
+            f"GATE:contract-orphans:{file}:{line}: contract {row['name']!r} has "
+            f"unresolved possible calls; inspect their origin before passing — {reading}"
+        )
     return (
         f"GATE:contract-orphans:{file}:{line}: contract {row['name']!r} is "
         f"unmatched ({row.get('unmatched_reason')}) and classified actionable "
@@ -141,7 +147,7 @@ def _actionable_rows(
             .actionable_unmatched_contracts
         )
         try:
-            return actionable_unmatched_contracts(repo_root, build=build), []
+            return actionable_unmatched_contracts(repo_root, build=build, include_ambiguous=True), []
         except Exception as exc:  # noqa: BLE001 — the gate reports, never crashes
             return None, [
                 (

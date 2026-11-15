@@ -62,6 +62,7 @@ def make_script(monkeypatch, mapping):
     """subprocess.run seam: dispatch on the first mapping key found in argv."""
     mapping.setdefault("baseRefName", lambda a: _view({"baseRefName": "main"}))
     mapping.setdefault("/statuses?", lambda a: _view([]))
+    mapping.setdefault("/check-runs?", lambda a: _Res(stdout=json.dumps([{"total_count": 0, "check_runs": []}])))
     def run(argv, **kw):
         text = " ".join(str(a) for a in argv)
         for key, responder in mapping.items():

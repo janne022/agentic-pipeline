@@ -1,0 +1,130 @@
+# Working in hermes-pipeline with Claude Code
+
+This repository is the Hermes pipeline. Claude Code sessions here work under
+the same pipeline: the guard hook, the gates and the role split below are
+enforced or expected, not optional.
+
+## What is wired in (`.claude/`, `.mcp.json`)
+
+- **Guard hook** (`.claude/hooks/pipeline_guard.py`, `PreToolUse` on shell and
+  write tools) runs the rules from `plugins/pipeline-guard`:
+  - no push to `main`/`master`, and no push without an explicit refspec. Any
+    `git ... push` anywhere in the command text counts, including inside a
+    script passed to an interpreter or a commit/PR message. To mention such a
+    push in a message, write the message to a file and pass `-F <file>`;
+  - no git command aimed outside the session's workspace;
+  - no destructive database command against a name that is not test/CI-only;
+  - no hand writes to an installed profile's skill copies;
+  - no shell command over 256 KiB (it is refused rather than checked; write
+    large content with the Write tool or to a file first).
+
+  On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
+  gates against `origin/<PR base or main>...HEAD` (override the base with
+  `HPIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
+  hook needs `uv` on `PATH`; without it, the hook errors and does not block.
+- **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
+  `backend-worker`, `frontend-worker`, `qa-judge`. The canonical roles are
+  defined in #146.
+- **Skills** (`.claude/skills/`) are generated from `skills/` by
+  `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
+  Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
+  are not rendered.
+- **MCP**: `hpipe` (`uv run hpipe-mcp`, approved on first use) provides read-only graph and decision
+  queries. `hpipe-dev` (`uv run hpipe-dev-mcp`, dev-only) runs the routine
+  shell jobs (WSL pytest, PR state, CI failure, gates, diff summary) and
+  returns bounded summaries; see "Efficient tool use" below. It runs `git`,
+  `gh`, `uv` and `wsl`, but writes neither tracked files nor GitHub.
+
+## How work moves
+
+1. **One change, one branch.** Work in a worktree under `.worktrees/`. Push
+   with `git push origin HEAD:refs/heads/<branch>` and open a PR. Never commit
+   to `main` directly.
+2. **PR body.** It needs `## Requirements` and `## Acceptance` (the
+   `pr-checklist` gate). It also needs `## Decisions`, citing each accepted
+   decision in `.hermes/decisions.json` whose scope the diff touches, or `none`
+   (the `decision-citation` gate).
+3. **Gates.** To run any gate locally:
+
+   ```bash
+   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py <gate>
+   ```
+
+   An intentional finding gets a reviewed inline marker, for example
+   `# g0:allow:secrets <ref>`. Do not weaken the gate.
+
+   Third-party code that is vendored byte-for-byte is excluded from the
+   `secrets`, `g0-laziness` and `db-guard` diff gates only by listing its
+   directory under a top-level `vendored:` list in `.hermes/pipeline.yaml`
+   (repo-relative POSIX directories; no globs, `..` or duplicates; matched by
+   path component). Each listed directory must carry a `VENDORED.md` with
+   `source: <https URL>` and `commit: <40-hex sha>` lines; a directory with
+   changes and no valid `VENDORED.md` fails the gate. `VENDORED.md` itself is
+   always scanned, and each gate prints a `note: <gate>: skipped <n> vendored
+   file(s) under <dir>` line. Never edit vendored files to add allow markers.
+4. **Generated CI.** Edit `.hermes/pipeline.yaml`, then run
+   `PYTHONUTF8=1 uv run hpipe ci-template --repo .` to regenerate
+   `.github/workflows/pipeline.yml`. Never hand-edit the generated file.
+5. **Independent review.** The agent that wrote a change does not approve it.
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA.
+   `qa-judge` never writes to GitHub; the session that requested the review
+   posts the verdict on the PR. A PR whose acceptance asks for independent
+   review is not finished without one. `qa-judge` is instructed to stay read-only, but
+   it has Bash, so that is not enforced by a sandbox.
+   - **Merge bar.** A finding blocks only if it is a regression against the
+     PR's base branch, or it breaks a guarantee the PR itself states. Anything
+     else, including pre-existing gaps, nice-to-haves and hardening ideas,
+     becomes a follow-up issue, and the reviewer approves.
+   - **Round limit.** At most 3 review rounds per PR. If round 3 still
+     requests changes, stop and put the remaining findings to the owner.
+   - **Parallel reviews.** Review independent PRs concurrently. Workers and
+     `qa-judge` run on Sonnet. The orchestrating session writes plans concrete
+     enough to execute: files, functions, required behaviour, tests and
+     verification commands.
+6. **Scope.** One concern per PR. Keep refactors, especially rewrites of
+   security-sensitive parsing such as the guard, separate from features. Such
+   a rewrite states its threat model and the gaps it accepts.
+7. **Acceptance items must be checkable.** Each `## Acceptance` item is a
+   command, a test or an observable result. Open-ended investigation
+   ("compare with X", "assess Y") goes in a follow-up issue, not in the
+   checklist that gates the merge.
+8. **Shallow stacks.** Base a PR on `main` unless it truly needs another
+   unmerged PR. Do not let independent work wait behind an epic-sized base.
+9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
+   machine). Only `unit` is a required check on `main`, but every pipeline job
+   must pass. A green run counts only for the head SHA it ran on.
+
+## Tests
+
+- Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux. The first
+  graph index build alone takes about 9 minutes.
+- Linux CI is authoritative. Some tests depend on bash/WSL and fail on a plain
+  Windows host.
+
+## Efficient tool use
+
+Output you read is context you pay for. A mining pass over 28 subagent
+transcripts (1,547 tool calls) found most of it spent on the habits below.
+
+- **Search with the Grep tool, not shell `grep`/`find`.** It is ripgrep: use
+  `output_mode: "content"` with `-C` and `head_limit`, or `files_with_matches`.
+  Then Read the lines you need with `offset`/`limit`. No `grep -n -A40` dumps,
+  no `sed -n`/`cat`/`head` to read a file. (Seen: 216 shell grep/find calls
+  against 2 Grep-tool uses; 110 `grep -A40`-style dumps.)
+- **Edit files with the Edit tool**, not a python heredoc doing a string
+  replace. (Seen: 86 heredoc edits.)
+- **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
+  background command notifies you when it finishes. (Seen: 70 polls.)
+- **Use the `hpipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
+  returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
+  - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
+    snapshot of the worktree; counts, failing ids, traceback tails. Not
+    `wsl ... pytest | tail`.
+  - `pr_state(worktree, pr)`: head/base, local HEAD match, mergeability,
+    required and other checks, acceptance tick counts, last qa-judge verdict.
+  - `ci_failure(worktree, pr_or_run)`: failed jobs with only the pytest
+    summary, failure tails and gate findings. Not `gh run view --log-failed`.
+  - `run_gates(worktree, base, pr=...)`: every diff gate; passes by name,
+    findings only for the rest.
+  - `diff_summary(worktree, base)`: `--stat` plus hunk headers per file; then
+    Read just the hunks you need.

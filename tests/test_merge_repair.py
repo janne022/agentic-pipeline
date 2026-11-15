@@ -53,6 +53,7 @@ def test_green_wrong_head_or_missing_run_id_refuses(monkeypatch, required, bad_r
 def test_job_must_belong_to_verified_run_and_head(monkeypatch, field, value):
     monkeypatch.setattr(mergeauth, "required_checks_for_branch", lambda *a: [("build", None)])
     monkeypatch.setattr(mergeauth, "actions_runs_for_sha", lambda *a: [{"id": 1, "head_sha": HEAD}])
+    monkeypatch.setattr(mergeauth, "commit_statuses_for_sha", lambda *a: [])
     job = {"id": 1, "run_id": 1, "head_sha": HEAD, "name": "build",
            "status": "completed", "conclusion": "success", field: value}
     monkeypatch.setattr(mergeauth, "run_job_outcomes", lambda *a: [job])
@@ -187,6 +188,8 @@ def test_required_job_in_later_workflow_page_is_not_lost(monkeypatch):
                              {"total_count": 101, "workflow_runs": runs[100:]}])
         if "/statuses?" in argv[2]:
             return response([[]])
+        if "/check-runs?" in argv[2]:
+            return response([{"total_count": 0, "check_runs": []}])
         run_id = int(argv[2].split("/runs/")[1].split("/")[0])
         jobs = [{"id": run_id, "run_id": run_id, "head_sha": HEAD,
                  "name": "build / check" if run_id == 101 else "unrelated",
