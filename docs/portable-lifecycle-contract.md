@@ -319,9 +319,13 @@ Duplicate lease-acquisition receipts are refused once the lease is expired,
 replaced, or its feature revision changes. Lease expiration updates the lease,
 milestone, feature revision, and journal in one transaction. This local ledger
 does not authenticate the worker or prove that an expired process has stopped.
-Journal event enum, listed once (the controller emits exactly these milestone
-events): `MILESTONE_SCHEDULED`, `MILESTONE_LEASE_ACQUIRED`,
-`MILESTONE_LEASE_EXPIRED`, `MILESTONE_CHECKPOINTED`, `MILESTONE_VERIFIED`.
+Journal event enum for events recorded against a milestone, listed once (the
+controller writes exactly these with a milestone id): `MILESTONE_SCHEDULED`,
+`MILESTONE_LEASE_ACQUIRED`, `MILESTONE_LEASE_EXPIRED`, `MILESTONE_CHECKPOINTED`,
+`RUN_EXITED_WITHOUT_TERMINAL`, `REQUEST_MILESTONE_VERIFICATION`,
+`MILESTONE_VERIFIED` and `BLOCKED_EXTERNAL`. Feature-level events (for example
+`FEATURE_CREATED`, `CONTRACT_APPROVED`, `EVIDENCE_INVALIDATED_BY_MUTATION`) carry
+no milestone id and are not part of this list.
 Historical expirations from before `MILESTONE_LEASE_EXPIRED` existed are not
 backfilled.
 A worker whose own lease expired and which retries the same acquisition receipt
@@ -341,8 +345,11 @@ Milestone verification requires verified prerequisites and a released worker
 lease, and binds supplied artifacts to its idempotency payload. Receipts created
 before that binding fail closed on replay and need explicit recovery. These
 local checks do not authenticate the executor or its selected command.
-The source check after verification compares tracked files and Git HEAD only;
-the verifier command can still create or change untracked files undetected.
+The source check after verification compares Git HEAD, tracked changes (working
+tree and index) and non-ignored untracked files (`git ls-files --others
+--exclude-standard`), allowing only the generated receipt paths. A file the
+verifier writes that matches `.gitignore`, or one of those allowed receipt
+paths, is not detected.
 Integration readiness follows current milestone evidence. A feature with
 several milestones verified at different commits therefore stays `ACTIVE`
 until every milestone has been re-verified at the final head; evidence from an

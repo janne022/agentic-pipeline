@@ -170,7 +170,7 @@ Sources: [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/su
 
 ## Existing PR reconciliation
 
-Final state as of 2026-11-15 (issue [#138](https://github.com/janne022/hermes-pipeline/issues/138)). The earlier checkpoint, taken while these changes were unreviewed or open, is superseded. Nothing here was superseded or closed by the portable foundation: each item below was merged or closed on its own acceptance, and the portable foundation stack ([#139](https://github.com/janne022/hermes-pipeline/pull/139)) was merged to `main` on 2026-11-15.
+Final state as of 2026-11-15, tracked under the epic [#129](https://github.com/janne022/hermes-pipeline/issues/129) (issue [#138](https://github.com/janne022/hermes-pipeline/issues/138)). The earlier checkpoint, taken while these changes were unreviewed or open, is superseded. Nothing here was superseded or closed by the portable foundation: each item below was merged or closed on its own acceptance, and the portable foundation stack ([#139](https://github.com/janne022/hermes-pipeline/pull/139)) was merged to `main` on 2026-11-15.
 
 | Item | State | Merged or closed | Hermes-specific | Shared core | Residual |
 | --- | --- | --- | --- | --- | --- |
