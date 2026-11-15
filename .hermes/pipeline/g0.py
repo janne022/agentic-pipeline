@@ -352,7 +352,7 @@ def vendored_list_changes(
                 m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
                 new_line = int(m.group(1)) if m else 0
                 in_block = bool(
-                    block and m and block[0] < new_line <= block[1] + 1)
+                    block and m and block[0] <= new_line <= block[1] + 1)
                 continue
             if not ln or ln[0] not in "+- ":
                 continue
