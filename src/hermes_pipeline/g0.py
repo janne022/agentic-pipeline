@@ -976,7 +976,10 @@ def _normalize_code_line(text: str, comment_prefix: str) -> str:
 
 
 def _scan_comment_out(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
-    prefix = "#" if (eff_lang or "python") == "python" else "//"
+    if f.path.lower().endswith(".sql"):
+        prefix = "--"  # SQL line comments, whatever language the diff census picked
+    else:
+        prefix = "#" if (eff_lang or "python") == "python" else "//"
     removed_code: list[str] = []
     for _, text in f.removed:
         s = text.strip()
