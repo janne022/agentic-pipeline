@@ -1,7 +1,7 @@
 ---
 name: qa-judge
 description: Independent reviewer for a pipeline PR or change. Use after implementation, before merge, to verify acceptance criteria against the exact head. Must not be the agent that wrote the change. Read-only.
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary
 model: sonnet
 ---
 
@@ -43,3 +43,31 @@ FINDINGS:
 FOLLOW-UPS:
 - <issue-sized item worth tracking>   (or "none")
 ```
+
+## Efficient tool use
+
+Output you read is context you pay for. A mining pass over 28 subagent
+transcripts (1,547 tool calls) found most of it spent on the habits below.
+
+- **Search with the Grep tool, not shell `grep`/`find`.** It is ripgrep: use
+  `output_mode: "content"` with `-C` and `head_limit`, or `files_with_matches`.
+  Then Read the lines you need with `offset`/`limit`. No `grep -n -A40` dumps,
+  no `sed -n`/`cat`/`head` to read a file. (Seen: 216 shell grep/find calls
+  against 2 Grep-tool uses; 110 `grep -A40`-style dumps.)
+- **Edit files with the Edit tool**, not a python heredoc doing a string
+  replace. (Seen: 86 heredoc edits.)
+- **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
+  background command notifies you when it finishes. (Seen: 70 polls.)
+- **Use the `hpipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
+  returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
+  - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
+    snapshot of the worktree; counts, failing ids, traceback tails. Not
+    `wsl ... pytest | tail`.
+  - `pr_state(worktree, pr)`: head/base, local HEAD match, mergeability,
+    required and other checks, acceptance tick counts, last qa-judge verdict.
+  - `ci_failure(worktree, pr_or_run)`: failed jobs with only the pytest
+    summary, failure tails and gate findings. Not `gh run view --log-failed`.
+  - `run_gates(worktree, base, pr=...)`: every diff gate; passes by name,
+    findings only for the rest.
+  - `diff_summary(worktree, base)`: `--stat` plus hunk headers per file; then
+    Read just the hunks you need.

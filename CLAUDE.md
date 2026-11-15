@@ -30,7 +30,10 @@ enforced or expected, not optional.
   Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
   are not rendered.
 - **MCP**: `hpipe` (`uv run hpipe-mcp`, approved on first use) provides read-only graph and decision
-  queries.
+  queries. `hpipe-dev` (`uv run hpipe-dev-mcp`, dev-only) runs the routine
+  shell jobs (WSL pytest, PR state, CI failure, gates, diff summary) and
+  returns bounded summaries; see "Efficient tool use" below. It runs `git`,
+  `gh`, `uv` and `wsl`, but writes neither tracked files nor GitHub.
 
 ## Design workflow
 
@@ -108,3 +111,31 @@ vendored; do not edit them.
   graph index build alone takes about 9 minutes.
 - Linux CI is authoritative. Some tests depend on bash/WSL and fail on a plain
   Windows host.
+
+## Efficient tool use
+
+Output you read is context you pay for. A mining pass over 28 subagent
+transcripts (1,547 tool calls) found most of it spent on the habits below.
+
+- **Search with the Grep tool, not shell `grep`/`find`.** It is ripgrep: use
+  `output_mode: "content"` with `-C` and `head_limit`, or `files_with_matches`.
+  Then Read the lines you need with `offset`/`limit`. No `grep -n -A40` dumps,
+  no `sed -n`/`cat`/`head` to read a file. (Seen: 216 shell grep/find calls
+  against 2 Grep-tool uses; 110 `grep -A40`-style dumps.)
+- **Edit files with the Edit tool**, not a python heredoc doing a string
+  replace. (Seen: 86 heredoc edits.)
+- **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
+  background command notifies you when it finishes. (Seen: 70 polls.)
+- **Use the `hpipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
+  returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
+  - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
+    snapshot of the worktree; counts, failing ids, traceback tails. Not
+    `wsl ... pytest | tail`.
+  - `pr_state(worktree, pr)`: head/base, local HEAD match, mergeability,
+    required and other checks, acceptance tick counts, last qa-judge verdict.
+  - `ci_failure(worktree, pr_or_run)`: failed jobs with only the pytest
+    summary, failure tails and gate findings. Not `gh run view --log-failed`.
+  - `run_gates(worktree, base, pr=...)`: every diff gate; passes by name,
+    findings only for the rest.
+  - `diff_summary(worktree, base)`: `--stat` plus hunk headers per file; then
+    Read just the hunks you need.
