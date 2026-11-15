@@ -1469,9 +1469,11 @@ def _contracts(
     module_bindings: dict[tuple[str, int], dict[str, str]] = {}
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] = {}
     js_exports: dict[str, dict[str, tuple[str, int, int] | None]] = {}
+    python_imports: dict[tuple[str, int], dict[str, tuple[str, int]]] = {}
     shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
                                     local_definitions=local_definitions, module_bindings=module_bindings,
-                                    import_targets=import_targets, js_exports=js_exports)
+                                    import_targets=import_targets, js_exports=js_exports,
+                                    python_imports=python_imports)
     ambiguous: dict[str, set[tuple[str, int, str]]] = {}
 
     def record_ambiguous(target: str, edge: dict[str, Any]) -> None:
@@ -1511,6 +1513,12 @@ def _contracts(
                          if definition_line is not None and "*" not in uncertain_names
                          and by_id[target].get("file") == source_file
                          and (by_id[target].get("span") or [None])[0] == definition_line]
+                if not local:
+                    imported_def = python_imports.get(_call_site(edge), {}).get(edge["dst"])
+                    if imported_def is not None and "*" not in uncertain_names:
+                        local = [target for target in candidates
+                                 if by_id[target].get("file") == imported_def[0]
+                                 and (by_id[target].get("span") or [None])[0] == imported_def[1]]
                 if len(local) == 1:
                     target = local[0]
                     publishers.setdefault(target, []).append(file_owner.get(source_file, target))
@@ -1518,7 +1526,7 @@ def _contracts(
                     pairing.setdefault(target, verdict)
                     continue
                 for target in candidates:
-                    if target != edge["src"]:
+                    if target != edge["src"] and _candidate_allowed(by_id[target], source_file):
                         record_ambiguous(target, edge)
                 continue
             imported = import_targets.get(_call_site(edge), {}).get(edge["dst"])
@@ -1868,12 +1876,14 @@ def _attribute_consumers(
     for node in nodes:
         if node["kind"] == "symbol" and node["type"] in CONTRACT_TYPES:
             defined.setdefault(node["name"], []).append(node["id"])
+    by_id = {node["id"]: node for node in nodes}
     for edge in edges:
         if edge["type"] != "CALLS":
             continue
         callee = edge["dst"]
         if "." not in callee or _is_identifier(callee):
             continue
+        caller_file = by_id.get(edge["src"], {}).get("file")
         # The last segment is the member being called; the ones before it are
         # receivers. ``lib.Widget()`` consumes Widget; ``lines.append()``
         # consumes nothing but append.
@@ -1887,12 +1897,35 @@ def _attribute_consumers(
             if index == 0 and member in local:
                 continue
             for target in defined.get(member, []):
-                if target != edge["src"]:
+                if target != edge["src"] and _candidate_allowed(by_id[target], caller_file):
                     unclear = uncertain.get(_call_site(edge), set())
                     if index == 0 and (member in unclear or "*" in unclear):
                         record_ambiguous(target, edge)
                     else:
                         consumers.setdefault(target, []).append(edge["src"])
+
+
+_JS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
+
+
+def _language_family(file: str | None) -> str:
+    name = file or ""
+    if name.endswith(".py"):
+        return "python"
+    if name.endswith(_JS_SUFFIXES):
+        return "js"
+    return PurePosixPath(name).suffix
+
+
+def _candidate_allowed(target: dict[str, Any], caller_file: str | None) -> bool:
+    """A name-only candidate must be in the caller's language, and a nested
+    definition (``@L..C..`` id) is only reachable from its own file."""
+    target_file = target.get("file") or ""
+    if caller_file and _language_family(target_file) != _language_family(caller_file):
+        return False
+    if _DISAMBIGUATOR.search(str(target["id"])) and target_file != caller_file:
+        return False
+    return True
 
 
 def _call_site(edge: dict[str, Any]) -> tuple[str, int]:
@@ -1907,6 +1940,7 @@ def _call_shadowed_names(
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
     js_exports: dict[str, dict[str, tuple[str, int, int] | None]] | None = None,
+    python_imports: dict[tuple[str, int], dict[str, tuple[str, int]]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
@@ -1934,6 +1968,7 @@ def _call_shadowed_names(
     result: dict[tuple[str, int], set[str]] = {}
     known_files = set(files.values())
     package_inits: dict[str, frozenset[str] | None] = {}
+    module_defs: dict[str, dict[str, int] | None] = {}
     for relative, sites in calls.items():
         if not relative.endswith(".py"):
             result.update(_js_direct_block_bindings(
@@ -1968,7 +2003,7 @@ def _call_shadowed_names(
                 scope = {"node": node, "kind": kind, "parent": parent,
                          "names": set(), "safe": set(), "imports": set(), "uncertain": set(),
                          "list_bindings": set(), "other_bindings": set(), "list_augments": set(),
-                         "definitions": {}, "changed": set(), "import_entries": {},
+                         "definitions": {}, "changed": set(), "import_entries": {}, "def_imports": {},
                          "direct_statements": {id(statement) for statement in node.body}}
                 self.current = len(scopes)
                 scopes.append(scope)
@@ -2070,6 +2105,11 @@ def _call_shadowed_names(
                     if module is not None:
                         scopes[self.current]["import_entries"].setdefault(item.asname or item.name, []).append(
                             (module, node.lineno, id(node) in scopes[self.current]["direct_statements"]))
+                        continue
+                    definition = _from_import_definition(
+                        repo, relative, known_files, module_defs, node.module, node.level, item.name)
+                    scopes[self.current]["def_imports"].setdefault(item.asname or item.name, []).append(
+                        (definition, node.lineno, id(node) in scopes[self.current]["direct_statements"]))
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
@@ -2127,7 +2167,9 @@ def _call_shadowed_names(
             def visit_ClassDef(self, node: ast.ClassDef) -> None:
                 scopes[self.current]["names"].add(node.name)
                 scopes[self.current]["uncertain"].add(node.name)
-                scopes[self.current]["changed"].add(node.name)
+                scopes[self.current]["definitions"].setdefault(node.name, []).append(node.lineno)
+                if not _plain_class(node) or id(node) not in scopes[self.current]["direct_statements"]:
+                    scopes[self.current]["changed"].add(node.name)
                 for item in (*node.decorator_list, *node.bases, *node.keywords):
                     self.visit(item)
                 self.scope(node, "class")
@@ -2136,14 +2178,25 @@ def _call_shadowed_names(
                 # Line-only edges cannot distinguish two calls with the same
                 # leading name inside and outside a nested expression scope.
                 # Do not mark unrelated outer calls on that line ambiguous.
+                # Only the names this expression scope binds (comprehension
+                # targets, lambda parameters) are ambiguous; any other callee
+                # resolves as it would outside the expression.
+                bound: set[str] = set()
+                for part in ast.walk(node):
+                    if isinstance(part, ast.comprehension):
+                        bound.update(n.id for n in ast.walk(part.target) if isinstance(n, ast.Name))
+                    elif isinstance(part, ast.Lambda):
+                        args = part.args
+                        bound.update(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs))
+                        bound.update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
                 for part in ast.walk(node):
                     if not isinstance(part, ast.Call):
                         continue
                     callee = part.func
                     while isinstance(callee, ast.Attribute):
                         callee = callee.value
-                    name = callee.id if isinstance(callee, ast.Name) else "*"
-                    ambiguous.setdefault(part.lineno, set()).add(name)
+                    if isinstance(callee, ast.Name) and callee.id in bound:
+                        ambiguous.setdefault(part.lineno, set()).add(callee.id)
                 # Assignment expressions in a comprehension can bind the
                 # containing scope; do not retain an earlier literal verdict.
                 for part in ast.walk(node):
@@ -2198,13 +2251,23 @@ def _call_shadowed_names(
             defined: dict[str, int] = {}
             bindings: dict[str, str] = {}
             seen: set[str] = set()
-            for scope in chain:
+            imported_defs: dict[str, tuple[str, int]] = {}
+            for depth, scope in enumerate(chain):
                 all_names = scope["names"] | scope["imports"] | scope["uncertain"]
+                # A call in a function body nested below this scope runs after
+                # the scope has finished defining its names.
+                deferred = any(inner["kind"] == "function" for inner in chain[:depth])
                 if not scope.get("wildcard_import"):
                     for name, lines in scope["definitions"].items():
                         if (name not in seen and name not in scope["changed"] and len(lines) == 1
-                                and lines[0] < line):
+                                and (lines[0] < line or deferred)):
                             defined[name] = lines[0]
+                    for name, entries in scope["def_imports"].items():
+                        if (name not in seen and name not in scope["names"]
+                                and name not in scope["uncertain"] and len(entries) == 1
+                                and entries[0][0] is not None
+                                and entries[0][1] < line and entries[0][2]):
+                            imported_defs[name] = entries[0][0]
                     for name, entries in scope["import_entries"].items():
                         if (name not in seen and name not in scope["names"]
                                 and name not in scope["uncertain"] and len(entries) == 1
@@ -2225,6 +2288,9 @@ def _call_shadowed_names(
             if local_definitions is not None:
                 local_definitions[site] = {name: line for name, line in defined.items()
                                            if name not in nested and "*" not in nested}
+            if python_imports is not None:
+                python_imports[site] = {name: target for name, target in imported_defs.items()
+                                        if name not in nested and "*" not in nested}
             if module_bindings is not None:
                 module_bindings[site] = {name: module for name, module in bindings.items()
                                          if name not in nested and "*" not in nested}
@@ -2234,6 +2300,126 @@ def _call_shadowed_names(
 #: Package ``__init__`` source that can produce attributes the AST does not
 #: show as bindings. Any of them keeps a same-named submodule ambiguous.
 _DYNAMIC_PACKAGE_HOOKS = re.compile(r"__getattr__|globals\s*\(|vars\s*\(|setattr\s*\(|sys\.modules|exec\s*\(|__dict__")
+
+
+_CLASS_DECORATORS = {"dataclass", "dataclasses.dataclass", "functools.total_ordering",
+                     "total_ordering", "typing.final", "final"}
+
+
+def _dotted(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Call):
+        node = node.func
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(parts)])
+
+
+def _plain_class(node: ast.ClassDef) -> bool:
+    return all(_dotted(item) in _CLASS_DECORATORS for item in node.decorator_list)
+
+
+def _module_definitions(repo: Path, file: str) -> dict[str, int] | None:
+    """Top-level plain ``def``/``class`` names of a module that nothing else binds.
+
+    Name -> line. None when the module cannot be read or has dynamic hooks.
+    """
+    try:
+        text = (repo / file).read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=file)
+    except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
+        return None
+    if _DYNAMIC_PACKAGE_HOOKS.search(text):
+        return None
+    direct: dict[str, list[int]] = {}
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and not statement.decorator_list:
+            direct.setdefault(statement.name, []).append(statement.lineno)
+        elif isinstance(statement, ast.ClassDef) and _plain_class(statement):
+            direct.setdefault(statement.name, []).append(statement.lineno)
+    other: set[str] = set()
+    plain = {id(statement) for statement in tree.body
+             if (isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and not statement.decorator_list)
+             or (isinstance(statement, ast.ClassDef) and _plain_class(statement))}
+    stack: list[ast.AST] = [tree]
+    try:
+        while stack:
+            part = stack.pop()
+            if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # Bodies are their own scopes; ``global`` is checked below.
+                if id(part) not in plain:
+                    other.add(part.name)
+                stack.extend(part.decorator_list)
+                if isinstance(part, ast.ClassDef):
+                    stack.extend(part.bases)
+                    stack.extend(part.keywords)
+                else:
+                    stack.extend(d for d in (*part.args.defaults, *part.args.kw_defaults) if d is not None)
+                continue
+            if isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
+                other.add(part.id)
+            elif isinstance(part, (ast.Import, ast.ImportFrom)):
+                for alias in part.names:
+                    if alias.name == "*":
+                        return None
+                    other.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(part, ast.ExceptHandler) and part.name:
+                other.add(part.name)
+            elif isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+                other.add(part.name)
+            elif isinstance(part, ast.MatchMapping) and part.rest:
+                other.add(part.rest)
+            stack.extend(ast.iter_child_nodes(part))
+        for part in ast.walk(tree):
+            if isinstance(part, (ast.Global, ast.Nonlocal)):
+                other.update(part.names)
+    except RecursionError:
+        return None
+    return {name: lines[0] for name, lines in direct.items() if len(lines) == 1 and name not in other}
+
+
+def _from_import_definition(
+    repo: Path, relative: str, known_files: set[str],
+    cache: dict[str, dict[str, int] | None],
+    module: str | None, level: int, name: str,
+) -> tuple[str, int] | None:
+    """The (file, line) of the definition ``from <module> import <name>`` binds.
+
+    The module is one exact first-party file (``<pkg>/__init__.py`` or
+    ``<pkg>.py``); ``name`` must be a single top-level plain ``def``/``class``
+    there that nothing rebinds. Re-exports are not followed.
+    """
+    if name == "*":
+        return None
+    if level:
+        base = PurePosixPath(relative).parent
+        for _ in range(level - 1):
+            if base == PurePosixPath("."):
+                return None
+            base = base.parent
+        package = base.joinpath(*module.split(".")) if module else base
+        options = [(package / "__init__.py").as_posix()]
+        if module:
+            options.append(f"{package.as_posix()}.py")
+        matches = [file for file in options if file in known_files]
+    else:
+        if not module:
+            return None
+        path = module.replace(".", "/")
+        wanted = {f"{path}/__init__.py", f"{path}.py", f"src/{path}/__init__.py", f"src/{path}.py"}
+        matches = [file for file in known_files if file in wanted]
+    if len(matches) != 1:
+        return None
+    file = matches[0]
+    if file not in cache:
+        cache[file] = _module_definitions(repo, file)
+    definitions = cache[file]
+    if definitions is None or name not in definitions:
+        return None
+    return (file, definitions[name])
 
 
 def _from_import_submodule(
