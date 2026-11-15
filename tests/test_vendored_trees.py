@@ -358,3 +358,11 @@ def test_codeowners_gives_the_owner_the_manifest():
     text = (Path(__file__).parent.parent / ".github" / "CODEOWNERS").read_text()
     rules = [ln.split() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
     assert ["/.hermes/pipeline.yaml", "@janne022"] in rules
+
+
+def test_zero_context_removal_of_the_first_entry_is_noted(tmp_path):
+    # `git diff --unified=0` (what the gates run) reports a removal at the line before it.
+    repo = _repo(tmp_path, vendored=("skills/imp",))
+    diff = MANIFEST_DIFF + "@@ -3 +2,0 @@\n-  - skills/first\n"
+    _, g = _gate(repo, "secrets", diff)
+    assert "removed: skills/first" in _list_notes(g)[0]
