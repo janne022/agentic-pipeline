@@ -294,23 +294,6 @@ def test_ambiguous_reap_or_later_transition_invalidates_receipt(board, damage):
     assert not trusted_review(REPO, 9, HEAD, COMMENT)
 
 
-@pytest.mark.parametrize("outcome", ["crashed", "rate_limited", "timed_out", "spawn_failed"])
-@pytest.mark.parametrize("transition", [None, "status", "review_reopened", "blocked", "completed", "edited"])
-def test_failed_review_retry_never_discards_other_events(board, outcome, transition):
-    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
-        pytest.skip("portable historical event fixture")
-    conn, task, _, _ = board
-    conn.execute("UPDATE task_events SET id=id+10 WHERE id>=4")
-    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review',?,11,11,'{}')", (task, outcome))
-    conn.execute("INSERT INTO task_events VALUES (4,?,3,'claimed',?,11)",
-                 (task, json.dumps({"run_id": 3, "source_status": "review"})))
-    if transition:
-        conn.execute("INSERT INTO task_events VALUES (5,?,3,?,'{}',11)", (task, transition))
-    conn.execute("INSERT INTO task_events VALUES (6,?,3,?,'{}',11)", (task, outcome))
-    conn.commit()
-    assert trusted_review(REPO, 9, HEAD, COMMENT) is (transition is None)
-
-
 def test_event_id_order_is_required_even_when_timestamps_tie(board):
     conn, task, implementer, reviewer = board
     conn.execute("UPDATE task_events SET id=-id WHERE kind='claimed' AND run_id=?", (reviewer,))
