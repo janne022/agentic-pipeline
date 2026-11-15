@@ -1,8 +1,9 @@
 # Vendored: impeccable
 
-- Source: https://github.com/pbakaus/impeccable (Apache-2.0, see LICENSE and NOTICE.md)
+source: https://github.com/pbakaus/impeccable
+- Upstream: (Apache-2.0, see LICENSE and NOTICE.md)
 - Release: Skill 4.9.1 (tag `skill-v4.9.1`)
-- Commit: acb4cfe14470b1fdf51e855431af618d936b7db8
+commit: acb4cfe14470b1fdf51e855431af618d936b7db8
 - Vendored: 2026-11-15
 - Copied from: `.claude/skills/impeccable/` at that commit (SKILL.md, reference/, scripts/, data/), plus the repository LICENSE and NOTICE.md.
 
