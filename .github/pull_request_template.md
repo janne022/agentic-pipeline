@@ -4,7 +4,8 @@
 
 ## Acceptance
 
-<!-- evidence that each requirement holds: commands run, outputs, links -->
+<!-- evidence that each requirement holds: commands run, outputs, links.
+     Graph changes: state the exact head SHA the graph tests ran on. -->
 
 ## Decisions
 
