@@ -22,9 +22,11 @@ def _path(value):
 
 def verify_github_landing(repo: str, number: int, head: str, landing: str, branch: str,
                           present: list[str], deleted: list[str]) -> dict:
-    """Check a merged PR and all of its changed paths at a stable target tip.
+    """Check a merged PR and all of its changed paths in the tree at the landing commit.
 
-    This is a point-in-time observation, not protection against later changes.
+    The landing commit must still be on the target branch; later commits to the
+    target (even to the same paths) do not fail verification. This does not
+    protect against later changes.
     """
     if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise mergeauth.SourceError("invalid repository")
@@ -99,13 +101,13 @@ def verify_github_landing(repo: str, number: int, head: str, landing: str, branc
             entries[entry["path"]] = (entry["mode"], entry["type"], entry["sha"])
         return entries
 
-    source, target = tree(head), tree(tip)
+    source, target = tree(head), tree(landing)
     for file in files:
         path = file["filename"]
         if (file["status"] == "removed") != (path not in source):
             raise mergeauth.SourceError("PR file status does not match source tree")
     if any(source.get(path) != target.get(path) for path in paths):
-        raise mergeauth.SourceError("changed content or deletion differs on the target branch")
+        raise mergeauth.SourceError("changed content or deletion differs at the landing commit")
     if any(source.get(path, (None, None))[0:2] not in {("100644", "blob"), ("100755", "blob")}
            or target.get(path, (None, None))[0:2] not in {("100644", "blob"), ("100755", "blob")}
            for path in present):

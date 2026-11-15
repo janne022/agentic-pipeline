@@ -21,7 +21,8 @@ def github(monkeypatch):
         if endpoint.endswith("/branches/main"): return {"commit": {"sha": data["tip"]}}
         if "/compare/" in endpoint: return deepcopy(data["comparison"])
         if f"/git/trees/{HEAD}?" in endpoint: return deepcopy(data["head_tree"])
-        if "/git/trees/" in endpoint: return deepcopy(data["target_tree"])
+        if f"/git/trees/{TIP}?" in endpoint: return deepcopy(data.get("tip_tree", data["target_tree"]))
+        if f"/git/trees/{LAND}?" in endpoint: return deepcopy(data["target_tree"])
         raise AssertionError(endpoint)
     monkeypatch.setattr(mergeauth, "gh_api", api)
     monkeypatch.setattr(mergeauth, "_gh_api_pages", lambda endpoint: [deepcopy(data["files"])])
@@ -91,3 +92,10 @@ def test_branch_moving_during_readback_is_rejected(github, monkeypatch):
     monkeypatch.setattr(mergeauth, "gh_api", api)
     with pytest.raises(mergeauth.SourceError, match="changed during readback"):
         run()
+
+
+def test_landing_verifies_after_later_commit_touches_same_path(github):
+    later = deepcopy(github["target_tree"])
+    later["tree"][0]["sha"] = HEAD
+    github["tip_tree"] = later
+    assert run() == {"target_tip": TIP, "changed_paths_checked": 2}
