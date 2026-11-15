@@ -85,6 +85,60 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             continue
         subsequent = [e for e in task_events[task_id]
                       if e["id"] > request["id"] and e["kind"] not in observations]
+        # The local native reaper only terminates a worker for an already-ended
+        # run. Do not generalize this to crashes, timeouts, or other transitions.
+        def is_completed_reviewer_reap(event):
+            if event["kind"] != "terminal_worker_reaped" or type(event["run_id"]) is not int:
+                return False
+            prior = run_index.get((task_id, event["run_id"]))
+            completions = [e for e in subsequent if e["run_id"] == event["run_id"]
+                           and e["kind"] == "completed" and e["id"] < event["id"]]
+            if prior is None or len(completions) != 1:
+                return False
+            run = prior[0]
+            if (run["profile"] != reviewer or run["outcome"] != "completed"
+                    or run["status"] not in {"done", "review"}
+                    or type(run["ended_at"]) is not int or type(event["created_at"]) is not int
+                    or type(completions[0]["created_at"]) is not int
+                    or event["created_at"] < max(run["ended_at"], completions[0]["created_at"])):
+                return False
+            try:
+                evidence = _object(event["payload"], "terminal worker reap")
+            except ProvenanceError:
+                return False
+            fingerprint = evidence.get("worker_started_at")
+            return (type(evidence.get("pid")) is int and evidence["pid"] > 0
+                    and type(evidence.get("prev_pid")) is int
+                    and evidence.get("prev_pid") == evidence["pid"]
+                    and ((isinstance(fingerprint, str) and bool(fingerprint.strip()))
+                         or (type(fingerprint) is int and fingerprint > 0))
+                    and evidence.get("host_local") is True
+                    and evidence.get("termination_attempted") is True
+                    and evidence.get("terminated") is True)
+
+        subsequent = [e for e in subsequent if not is_completed_reviewer_reap(e)]
+        # A failed attempt cannot contribute a verdict; preserve any other
+        # events attached to it so invalidating transitions remain visible.
+        failed_ignored = set()
+        for event in subsequent:
+            if event["kind"] not in {"crashed", "rate_limited", "timed_out", "spawn_failed"}:
+                continue
+            rid = event["run_id"]
+            prior = run_index.get((task_id, rid))
+            linked = [e for e in subsequent if e["run_id"] == rid]
+            if (prior is None or prior[0]["profile"] != reviewer or prior[0]["outcome"] != event["kind"]
+                    or len(linked) != 2 or linked[0]["kind"] != "claimed" or linked[1]["id"] != event["id"]
+                    or not any(e["id"] > event["id"] and e["kind"] == "claimed" and e["run_id"] != rid
+                               for e in subsequent)):
+                continue
+            try:
+                claim_payload = _object(linked[0]["payload"], "failed review claim")
+            except ProvenanceError:
+                continue
+            if (type(rid) is int and type(claim_payload.get("run_id")) is int
+                    and claim_payload["run_id"] == rid and claim_payload.get("source_status") == "review"):
+                failed_ignored.update((linked[0]["id"], event["id"]))
+        subsequent = [e for e in subsequent if e["id"] not in failed_ignored]
         # A reclaimed review attempt with no verdict is not a review. Discard only
         # its own claim and immediately following scheduler recovery events.
         ignored = set()
