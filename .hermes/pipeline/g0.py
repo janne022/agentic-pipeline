@@ -214,6 +214,11 @@ def _vendored_dir_of(path: str, vendored: list[str]) -> str | None:
     `skills/impeccable-other/x` is NOT inside `skills/impeccable`; the
     directory's own VENDORED.md is never inside (it is always scanned).
     """
+    # A path with a `.`/`..`/empty segment or a backslash is not in canonical
+    # form (`skills/imp/../../src/x.py` starts with `skills/imp/` yet names
+    # `src/x.py`): never skip it, so the chunk is scanned.
+    if "\\" in path or any(seg in ("", ".", "..") for seg in path.split("/")):
+        return None
     for d in vendored:
         if path.startswith(d + "/") and path != f"{d}/{VENDORED_FILE}":
             return d
@@ -288,6 +293,100 @@ def strip_vendored(
                     gate=gate,
                 ))
     return "".join(kept), notes, violations
+
+
+MANIFEST_PATH = ".hermes/pipeline.yaml"
+_VENDORED_KEY_RE = re.compile(r"^vendored:\s*(?:\[(.*)\])?\s*(?:#.*)?$")
+_LIST_ITEM_RE = re.compile(r"""^\s*-\s+["']?([^\s#"']+)["']?\s*(?:#.*)?$""")
+
+
+def _manifest_vendored_block(repo_root: Path | None) -> tuple[int, int] | None:
+    """(first, last) 1-based line of the `vendored:` block in the manifest at HEAD."""
+    if repo_root is None:
+        return None
+    try:
+        lines = (Path(repo_root) / MANIFEST_PATH).read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    start = next(
+        (i for i, ln in enumerate(lines, 1) if _VENDORED_KEY_RE.match(ln)), None)
+    if start is None:
+        return None
+    end = start
+    for i in range(start + 1, len(lines) + 1):
+        ln = lines[i - 1]
+        if ln.strip() and not ln.startswith((" ", "\t", "-", "#")):
+            break
+        end = i
+    return start, end
+
+
+def vendored_list_changes(
+    diff_text: str, gate: str, repo_root: Path | None = None
+) -> list[str]:
+    """Notes naming entries a diff adds to or removes from the `vendored:` list.
+
+    Listing a directory under `vendored:` exempts its files from the secrets,
+    g0-laziness and db-guard diff gates, so a change to that list is a change
+    to what the gates read. It is a note, not a failure: the owner reviews it
+    (`.github/CODEOWNERS`). Lines are attributed to the list by hunk position
+    (the manifest at HEAD locates the block) and by the `vendored:` key when a
+    hunk shows it.
+    """
+    block = _manifest_vendored_block(repo_root)
+    added: list[str] = []
+    removed: list[str] = []
+    for chunk in re.split(r"(?m)^(?=diff --git )", diff_text):
+        if not chunk.startswith("diff --git "):
+            continue
+        lines = chunk.splitlines()
+        header = _header_block(lines, 0)
+        found = diff_header_paths(header)
+        if found is None or MANIFEST_PATH not in (*found[0], found[1]):
+            continue
+        in_block = False
+        new_line = 0
+        for ln in lines[len(header):]:
+            if ln.startswith("@@"):
+                m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
+                new_line = int(m.group(1)) if m else 0
+                in_block = bool(
+                    block and m and block[0] < new_line <= block[1] + 1)
+                continue
+            if not ln or ln[0] not in "+- ":
+                continue
+            sign, content = ln[0], ln[1:].rstrip("\r")
+            key = _VENDORED_KEY_RE.match(content)
+            if key:
+                in_block = True
+                if key.group(1) is not None:  # flow list on the key line
+                    items = [x.strip().strip("\"'") for x in key.group(1).split(",")]
+                    (added if sign == "+" else removed if sign == "-" else []).extend(
+                        x.rstrip("/") for x in items if x)
+            elif content.strip() and not content.startswith((" ", "\t", "-", "#")):
+                in_block = False
+            elif in_block and sign in "+-":
+                item = _LIST_ITEM_RE.match(content)
+                if item:
+                    (added if sign == "+" else removed).append(
+                        item.group(1).rstrip("/"))
+            if sign != "-":
+                new_line += 1
+    gone = [x for x in dict.fromkeys(removed) if x not in added]
+    new = [x for x in dict.fromkeys(added) if x not in removed]
+    if not (gone or new):
+        return []
+    parts = []
+    if new:
+        parts.append("added: " + ", ".join(new))
+    if gone:
+        parts.append("removed: " + ", ".join(gone))
+    return [
+        f"{gate}: VENDORED LIST CHANGED in {MANIFEST_PATH} ({'; '.join(parts)}). "
+        "Listed directories are skipped by the secrets, g0-laziness and db-guard "
+        "diff gates; the repository owner must review this change"
+    ]
 
 
 @dataclass

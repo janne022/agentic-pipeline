@@ -218,10 +218,14 @@ def _run_gate(
         vendored_notes: list[str] = []
         vendored_violations: list[str] = []
         if name in ("g0-laziness", "secrets", "db-guard"):
+            orig_diff = diff
             diff, vendored_notes, vv = g0.strip_vendored(
                 diff, manifest.vendored, name, repo_root
             )
             vendored_violations = [v.format() for v in vv]
+            vendored_notes = (
+                g0.vendored_list_changes(orig_diff, name, repo_root) + vendored_notes
+            )
         if name == "g0-laziness":
             res = g0.g0_scan(diff, stacks=manifest.stacks)
             violations = [v.format() for v in res.violations]

@@ -3730,11 +3730,20 @@ def _fixture_parameter_files(
 
 
 def _indexed_py_files(repo: Path) -> list[str]:
-    """Every Python file the repository holds, repository-relative."""
+    """Every Python file the repository holds, repository-relative.
+
+    Owner-listed vendored trees are left out, as the graph itself leaves them
+    out: their files must not become test or fixture consumers.
+    """
+    from .repo_graph.extract import vendored_dirs
+
+    vendored = vendored_dirs(repo)
     return [
         str(p.relative_to(repo))
         for p in sorted(repo.rglob("*.py"))
-        if ".hermes" not in p.parts and not p.name.startswith(".")
+        if ".hermes" not in p.parts
+        and not p.name.startswith(".")
+        and not any(p.relative_to(repo).parts[: len(v)] == v for v in vendored)
     ]
 
 
