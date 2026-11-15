@@ -206,7 +206,7 @@ def test_settings_wire_the_hook_and_the_mcp_server() -> None:
     assert mcp["mcpServers"]["hpipe"]["args"][-1] == "hpipe-mcp"
     penpot = mcp["mcpServers"]["penpot"]
     assert penpot["url"].endswith("/mcp/stream?userToken=${PENPOT_MCP_KEY}")
-    assert settings["env"]["IMPECCABLE_LIVE_COPY_AGENT"] == "chat"
+    assert settings["env"]["IMPECCABLE_LIVE_COPY_AGENT"] == "chat"  # g0:allow:secrets design-workflow env var name and value "chat", not a credential
     for event in ("SessionStart", "PostToolUse", "Stop"):
         commands = [h["command"] for e in settings["hooks"][event] for h in e["hooks"]]
         assert any("impeccable/scripts/impeccable" in c and c.endswith("hook")
