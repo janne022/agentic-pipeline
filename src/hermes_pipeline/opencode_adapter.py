@@ -77,6 +77,8 @@ _RUN_STATES = frozenset({"running", "completed", "aborted", "failed", "interrupt
 _RECEIPT_OUTCOMES = frozenset({"completed", "failed", "cancelled", "interrupted", "blocked"})
 _TERMINAL_STATES = frozenset({"completed", "aborted", "failed", "missing"})
 _UNSET = object()
+# A session that has no assistant message yet is still starting, not interrupted.
+_START_GRACE_SECONDS = 5.0
 
 
 class OpenCodeAdapterError(RuntimeError):
@@ -89,7 +91,9 @@ class OpenCodeAdapterError(RuntimeError):
         *,
         category: str = "RUN_PROTOCOL_ERROR",
         retryable: bool = False,
+        http_status: int | None = None,
     ) -> None:
+        self.http_status = http_status
         self.code = code
         self.diagnostic = diagnostic
         self.category = category
@@ -269,6 +273,7 @@ class OpenCodeClient:
                 f"{method} {path} returned HTTP {exc.code}",
                 category="INFRA_WAIT",
                 retryable=exc.code >= 500 or exc.code == 429,
+                http_status=exc.code,
             ) from exc
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise OpenCodeAdapterError(
@@ -608,6 +613,15 @@ class OpenCodeAdapter:
     @staticmethod
     def _reviewer_permissions_safe(agent: dict[str, Any]) -> bool:
         """Require blanket denials with no later possibly matching exceptions."""
+        return OpenCodeAdapter._denies(agent, ("edit", "bash", "task", "webfetch", "websearch"))
+
+    @staticmethod
+    def _implementer_permissions_safe(agent: dict[str, Any]) -> bool:
+        """Implementers may edit and run bash, but nothing outside the project or the run."""
+        return OpenCodeAdapter._denies(agent, ("external_directory", "task", "webfetch", "websearch"))
+
+    @staticmethod
+    def _denies(agent: dict[str, Any], tools: Sequence[str]) -> bool:
         rules = agent.get("permission")
         if not isinstance(rules, list) or any(
             not isinstance(rule, dict)
@@ -616,7 +630,7 @@ class OpenCodeAdapter:
             for rule in rules
         ):
             return False
-        for tool in ("edit", "bash", "task", "webfetch", "websearch"):
+        for tool in tools:
             blanket = -1
             for index, rule in enumerate(rules):
                 if fnmatch.fnmatchcase(tool, rule["permission"]) and rule["pattern"] == "*" and rule["action"] == "deny":
@@ -679,6 +693,12 @@ class OpenCodeAdapter:
         if role == ROLE_REVIEWER and not self._reviewer_permissions_safe(matches[0]):
             raise OpenCodeAdapterError(
                 "unsafe_reviewer_permissions", "reviewer tool restrictions are missing or overridden",
+                category="SECURITY_INCIDENT",
+            )
+        if role == ROLE_IMPLEMENTER and not self._implementer_permissions_safe(matches[0]):
+            raise OpenCodeAdapterError(
+                "unsafe_implementer_permissions",
+                "implementer external_directory, task and web restrictions are missing or overridden",
                 category="SECURITY_INCIDENT",
             )
         created = client.post("/session", {
@@ -806,7 +826,12 @@ class OpenCodeAdapter:
         if not isinstance(status_payload, dict) or (session_id in status_payload
                 and self._normalize_status(status_payload, session_id) not in {"idle", "busy", "running", "retry"}):
             return self._observation(record, "unknown", [], [], "invalid_native_status", 0)
-        messages = client.get(f"/session/{session_id}/message?limit=200")
+        try:
+            messages = client.get(f"/session/{session_id}/message?limit=200")
+        except OpenCodeAdapterError as exc:
+            if exc.http_status == 404:
+                return self._observation(record, "missing", [], [], "not_found", 0)
+            raise
         if not isinstance(messages, list) or any(not isinstance(message, dict) for message in messages):
             return self._observation(record, "unknown", [], [], "invalid_native_messages", 0)
         status = self._normalize_status(status_payload, session_id)
@@ -829,6 +854,11 @@ class OpenCodeAdapter:
             state = "running"
         elif status in {"idle", None} and completed:
             state = "completed"
+        elif (status is None and not any(isinstance(m.get("info"), dict) and m["info"].get("role") == "assistant"
+                                         for m in messages)
+              and time.time() - record.get("started_at", 0) < _START_GRACE_SECONDS):
+            # Just started: the server has not produced an assistant message yet.
+            state = "running"
         elif status in {"idle", None}:
             # No assistant completion record: the run stopped or never advanced.
             state = "interrupted"
@@ -894,16 +924,16 @@ class OpenCodeAdapter:
         accepted = client.post(f"/session/{record['session_id']}/abort")
         observation = self.observe(record)
         state = observation["state"]
-        # Only an abort/interruption is a cancellation. A run that finished or
-        # failed before the abort landed is reported as already terminal, not
-        # as cancelled.
+        # Only a native abort is a cancellation. An interrupted run has no
+        # abort evidence (it may have stopped for another reason), and a run
+        # that finished or failed before the abort landed is already terminal.
         return {
             "run_id": record["run_id"],
             "session_id": record["session_id"],
             "requested": True,
             "accepted": accepted is True,
             "state": state,
-            "cancelled": state in {"aborted", "interrupted"},
+            "cancelled": state == "aborted",
             "already_terminal": state in {"completed", "failed"},
             "automatic_replay": False,
             "observation": observation,
@@ -1073,7 +1103,11 @@ class OpenCodeAdapter:
                 "no launcher observation exists for this run",
                 category="RUN_PROTOCOL_ERROR",
             )
-        if observed is not None and receipt.get("observed_state") != observed.get("state"):
+        if observed is not None and (
+            receipt.get("observed_state") != observed.get("state")
+            or _sha256([receipt.get("tool_calls") or [], receipt.get("child_sessions") or []])
+            != _sha256([observed.get("tool_calls") or [], observed.get("child_sessions") or []])
+        ):
             raise OpenCodeAdapterError(
                 "receipt_observation_mismatch",
                 "receipt observation does not match the last launcher observation",
