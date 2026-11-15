@@ -457,3 +457,23 @@ def test_restart_with_a_fresh_process_supervisor_keeps_the_hold(tmp_path):
     assert held.value.code == "worktree_writer_unverified"
     assert fresh.attest_calls and fresh.terminate_calls == []
     assert "previous worker may still write" in reopened.get_feature("other")["worktree_hold"]
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"process_supervisor": FakeProcessSupervisor()}])
+def test_default_and_process_supervisor_only_controllers_still_refuse_verification(tmp_path, kwargs):
+    ctrl = Controller(tmp_path / "controller.db", **kwargs)
+    state = ready(ctrl, "a", tmp_path)
+    with pytest.raises(ControllerError) as denied:
+        ctrl.run_independent_milestone_verification("a", "M1", command_argv=[sys.executable, "-c", "pass"],
+                                                  case_ids=["case;one"], layer="unit", environment="test",
+                                                  expected_revision=state["revision"], idempotency_key="verify")
+    assert denied.value.code == "verification_supervision_unsupported"
+
+
+def test_simulation_only_supervisor_is_private_to_native_adapter():
+    from pathlib import Path
+    import hermes_pipeline
+
+    src = Path(hermes_pipeline.__file__).resolve().parent
+    users = sorted(p.name for p in src.rglob("*.py") if "_SimulationOnlySupervisor" in p.read_text(encoding="utf-8"))
+    assert users == ["native_adapter.py"]
