@@ -302,3 +302,44 @@ def test_contract_orphans_gate_passes_an_imported_typescript_call(tmp_path):
     # not an unresolved possible call.
     _, found = violations("caller.ts")
     assert not any("unresolved possible calls" in item or "'worker'" in item for item in found)
+
+
+def test_nested_function_in_abstract_class_method_is_not_a_static_member(tmp_path):
+    (tmp_path / "candidate.ts").write_text(
+        "export abstract class Svc {\n  static keep() {}\n  run() {\n    function make() {}\n  }\n}\n",
+        encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import { Svc } from './candidate';\nexport function invoke() {\n  Svc.keep();\n  return Svc.make();\n}\n",
+        encoding="utf-8")
+    _commit(tmp_path)
+    rows = _rows(tmp_path)
+    assert not _called_from(rows["candidate.ts#make"], "caller.ts")
+    # The real static member of the same abstract class stays attributed.
+    assert _called_from(rows["candidate.ts#keep"], "caller.ts")
+
+
+def test_program_scope_loop_variable_is_not_the_import(tmp_path):
+    (tmp_path / "lib.ts").write_text("export function worker() {}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import { worker } from './lib';\nconst items: Array<() => void> = [];\n"
+        "for (const worker of items) {\n  worker();\n}\n", encoding="utf-8")
+    _commit(tmp_path)
+    assert not _called_from(_rows(tmp_path)["lib.ts#worker"], "caller.ts")
+
+
+def test_aliased_import_does_not_bind_the_exported_name_locally(tmp_path):
+    (tmp_path / "lib.ts").write_text("export function worker() {}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import { worker as w } from './lib';\nworker();\n", encoding="utf-8")
+    _commit(tmp_path)
+    rows = _rows(tmp_path)
+    assert not _called_from(rows["lib.ts#worker"], "caller.ts")
+    assert not any(key.startswith("name:") or row["id"].startswith("name:") for key, row in rows.items())
+
+
+def test_aliased_import_is_still_attributed_under_its_alias(tmp_path):
+    (tmp_path / "lib.ts").write_text("export function worker() {}\n", encoding="utf-8")
+    (tmp_path / "caller.ts").write_text(
+        "import { worker as w } from './lib';\nw();\n", encoding="utf-8")
+    _commit(tmp_path)
+    assert _called_from(_rows(tmp_path)["lib.ts#worker"], "caller.ts")
