@@ -101,11 +101,11 @@ def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
     return (paths, new or old) if paths else None
 
 
-def _header_block(lines: list[str], start: int) -> list[str]:
+def _header_block(diff_lines: list[str], start: int) -> list[str]:
     end = start + 1
-    while end < len(lines) and not lines[end].startswith(("@@", "diff --git ")):
+    while end < len(diff_lines) and not diff_lines[end].startswith(("@@", "diff --git ")):
         end += 1
-    return lines[start:end]
+    return diff_lines[start:end]
 
 
 def parse_diff(diff_text: str) -> list[DiffFile]:
