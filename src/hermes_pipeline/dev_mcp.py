@@ -861,6 +861,12 @@ def _tools_call(params: dict[str, Any], is_cancelled: Cancel) -> dict[str, Any]:
 
 def main() -> int:
     """Serve the dev tools on stdio until stdin closes."""
+    # JSON-RPC frames are UTF-8. On Windows the console default is a code page
+    # (cp1252), which writes a non-ASCII character as an invalid UTF-8 byte.
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
     inbox = _DevInbox(sys.stdin)
     inbox.start()
     while True:

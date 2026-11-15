@@ -265,3 +265,14 @@ def test_cancellation_poll_keeps_the_end_of_stdin() -> None:
     assert inbox.cancellation(1)() is False
     assert inbox.get() == {"jsonrpc": "2.0", "method": "ping", "id": 9}
     assert inbox.get() is None
+
+
+def test_stdio_frames_are_utf8_whatever_the_console_code_page() -> None:
+    frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "nope—é", "arguments": {}}}
+    env = {**__import__("os").environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    proc = subprocess.run([sys.executable, "-m", "hermes_pipeline.dev_mcp"],
+                          input=(json.dumps(frame, ensure_ascii=False) + "\n").encode("utf-8"),
+                          capture_output=True, env=env, timeout=60)
+    reply = json.loads(proc.stdout.decode("utf-8"))
+    assert reply["result"]["content"][0]["text"] == "unknown tool: nope—é"
