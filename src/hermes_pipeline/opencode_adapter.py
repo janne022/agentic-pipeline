@@ -358,7 +358,7 @@ class OpenCodeServer:
                 category="INFRA_WAIT",
                 retryable=True,
             ) from exc
-        lines: queue.Queue[str] = queue.Queue(maxsize=64)
+        stdout_lines: queue.Queue[str] = queue.Queue(maxsize=64)
         found = threading.Event()
         process = self._process
         def drain() -> None:
@@ -366,7 +366,7 @@ class OpenCodeServer:
             while line := process.stdout.readline(4096):
                 if not found.is_set():
                     try:
-                        lines.put_nowait(line)
+                        stdout_lines.put_nowait(line)
                     except queue.Full:
                         pass
         threading.Thread(target=drain, daemon=True).start()
@@ -383,7 +383,7 @@ class OpenCodeServer:
                 )
             if self.client is None:
                 try:
-                    line = lines.get(timeout=0.1).strip()
+                    line = stdout_lines.get(timeout=0.1).strip()
                 except queue.Empty:
                     continue
                 match = re.fullmatch(r"opencode server listening on http://127\.0\.0\.1:(\d+)", line)
