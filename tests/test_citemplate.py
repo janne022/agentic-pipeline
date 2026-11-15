@@ -56,6 +56,17 @@ class TestCITemplate:
         push = trig.get("push") or {}
         assert "branches" in push
 
+    def test_superseded_pr_runs_cancel_but_default_branch_pushes_do_not(self, tmp_path):
+        m = manifest_with_all_gates(tmp_path)
+        wf = yaml.safe_load(generate_workflow(m))
+        concurrency = wf["concurrency"]
+        # One group per PR (by number); a push's group is its own commit, so
+        # landed commits never share a group and never cancel each other.
+        assert concurrency["group"] == \
+            "pipeline-${{ github.event.pull_request.number || github.sha }}"
+        assert concurrency["cancel-in-progress"] == \
+            "${{ github.event_name == 'pull_request' }}"
+
     def test_push_variant_omits_pr_checklist_job(self, tmp_path):
         m = manifest_with_all_gates(tmp_path)
         wf = yaml.safe_load(generate_workflow(m))
