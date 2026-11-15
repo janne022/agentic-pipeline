@@ -274,6 +274,11 @@ def main() -> int:
         gates_recorded = artifact["gates"]
     except (OSError, ValueError, KeyError):
         artifact, gates_recorded = {}, []
+    # An invalid manifest or an undeclared gate name records WHY in the
+    # artifact and runs no gate (exit 2). Print it, as `hpipe check` does, or
+    # exit 2 reaches the caller with no result line (issue #202).
+    for error in artifact.get("errors", []):
+        print(f"config error: {error}", file=sys.stderr)
     for gate in gates_recorded:
         for line in format_gate_report(gate):
             print(line)
