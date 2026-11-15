@@ -37,6 +37,77 @@ class DiffFile:
         self.language = EXTENSION_LANG.get(suffix)
 
 
+def _unprefix(value: str, prefix: str) -> str | None:
+    """`a/X` -> `X`; None when the value is quoted or lacks the prefix."""
+    value = value.split("\t", 1)[0].rstrip("\r")
+    if value.startswith('"') or not value.startswith(prefix) or len(value) == len(prefix):
+        return None
+    return value[len(prefix):]
+
+
+def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
+    """Paths one file's `diff --git` header block touches: (all paths, new path).
+
+    `header` is the `diff --git` line plus the extended header lines up to the
+    first hunk. Paths come from the unambiguous lines (`--- a/X`, `+++ b/X`,
+    `rename|copy from|to`), never from splitting the `diff --git` line on
+    " b/" (a directory named `q b` forges that split). Binary or mode-only
+    files have no ---/+++ lines; for them the `diff --git a/X b/X` line is used
+    only when it is unambiguous (both sides identical, remainder split exactly
+    in half). Returns None when the path cannot be determined (quoted paths,
+    ambiguous header): callers must then scan the file.
+    """
+    old: str | None = None
+    new: str | None = None
+    have_old = have_new = False
+    for line in header[1:]:
+        if line.startswith(("rename from ", "copy from ")):
+            v = line.split(" from ", 1)[1].rstrip("\r")
+            if v.startswith('"'):
+                return None
+            old, have_old = v, True
+        elif line.startswith(("rename to ", "copy to ")):
+            v = line.split(" to ", 1)[1].rstrip("\r")
+            if v.startswith('"'):
+                return None
+            new, have_new = v, True
+        elif line.startswith("--- ") and not have_old:
+            if line[4:].startswith("/dev/null"):
+                have_old = True
+            else:
+                v = _unprefix(line[4:], "a/")
+                if v is None:
+                    return None
+                old, have_old = v, True
+        elif line.startswith("+++ ") and not have_new:
+            if line[4:].startswith("/dev/null"):
+                have_new = True
+            else:
+                v = _unprefix(line[4:], "b/")
+                if v is None:
+                    return None
+                new, have_new = v, True
+    if not (have_old or have_new):
+        rest = header[0][len("diff --git "):].rstrip("\r")
+        if not rest.startswith("a/"):
+            return None
+        rest = rest[2:]
+        half = (len(rest) - 3) // 2
+        if half < 1 or len(rest) != 2 * half + 3 or rest[half:half + 3] != " b/" \
+                or rest[:half] != rest[half + 3:]:
+            return None
+        old = new = rest[:half]
+    paths = [x for x in dict.fromkeys([old, new]) if x]
+    return (paths, new or old) if paths else None
+
+
+def _header_block(lines: list[str], start: int) -> list[str]:
+    end = start + 1
+    while end < len(lines) and not lines[end].startswith(("@@", "diff --git ")):
+        end += 1
+    return lines[start:end]
+
+
 def parse_diff(diff_text: str) -> list[DiffFile]:
     """Parse a unified diff into DiffFile records with correct new-file line numbers."""
     files: list[DiffFile] = []
@@ -44,11 +115,14 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
     new_line = 0
     old_line = 0
 
-    for line in diff_text.splitlines():
+    all_lines = diff_text.splitlines()
+    for idx, line in enumerate(all_lines):
         if line.startswith("diff --git "):
             if current is not None:
                 files.append(current)
-            current = DiffFile(path=line.split(" b/", 1)[-1], added=[], removed=[])
+            found = diff_header_paths(_header_block(all_lines, idx))
+            label = found[1] if found else line.split(" b/", 1)[-1]
+            current = DiffFile(path=label, added=[], removed=[])
             continue
         if current is None:
             continue
@@ -182,12 +256,15 @@ def strip_vendored(
         if not chunk.startswith("diff --git "):
             kept.append(chunk)
             continue
-        head = chunk.split("\n", 1)[0]
-        path = head.split(" b/", 1)[-1].rstrip("\r")
-        d = _vendored_dir_of(path, vendored)
-        if d is None:
-            kept.append(chunk)
+        found = diff_header_paths(_header_block(chunk.splitlines(), 0))
+        if found is None:
+            kept.append(chunk)  # path undeterminable: fail safe, scan it
             continue
+        dirs = [_vendored_dir_of(x, vendored) for x in found[0]]
+        if any(x is None for x in dirs):
+            kept.append(chunk)  # touches a non-vendored path (e.g. a rename)
+            continue
+        d = dirs[-1]
         counts[d] = counts.get(d, 0) + 1
         if not re.search(r"(?m)^deleted file", chunk):
             live.add(d)
