@@ -155,15 +155,15 @@ def run_probe(scratch: Path, timeout: int = 120) -> dict:
                 proc = subprocess.Popen([executable, "app-server", "--enable", "multi_agent"], cwd=work,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1)
-                lines: queue.Queue = queue.Queue()
+                event_queue: queue.Queue = queue.Queue()
 
                 def read_lines():
                     for line in proc.stdout:
                         try:
-                            lines.put(json.loads(line))
+                            event_queue.put(json.loads(line))
                         except (ValueError, TypeError):
-                            lines.put({"_malformed": True})
-                    lines.put(None)
+                            event_queue.put({"_malformed": True})
+                    event_queue.put(None)
 
                 reader = threading.Thread(target=read_lines, daemon=True)
                 reader.start()
@@ -183,7 +183,7 @@ def run_probe(scratch: Path, timeout: int = 120) -> dict:
                 requested_child = None
                 while time.monotonic() < deadline:
                     try:
-                        msg = lines.get(timeout=min(1.0, max(0.001, deadline - time.monotonic())))
+                        msg = event_queue.get(timeout=min(1.0, max(0.001, deadline - time.monotonic())))
                     except queue.Empty:
                         continue
                     if msg is None or not isinstance(msg, dict) or msg.get("_malformed"):
