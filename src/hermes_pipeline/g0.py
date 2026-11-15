@@ -116,20 +116,24 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
     old_line = 0
 
     all_lines = diff_text.splitlines()
+    header_end = 0  # index one past the current file's header block
     for idx, line in enumerate(all_lines):
         if line.startswith("diff --git "):
             if current is not None:
                 files.append(current)
-            found = diff_header_paths(_header_block(all_lines, idx))
+            block = _header_block(all_lines, idx)
+            header_end = idx + len(block)
+            found = diff_header_paths(block)
             label = found[1] if found else line.split(" b/", 1)[-1]
             current = DiffFile(path=label, added=[], removed=[])
             continue
         if current is None:
             continue
-        if line.startswith("deleted file"):
-            current.deleted = True
-            continue
-        if line.startswith(("--- ", "+++ ", "index ", "new file", "similarity")):
+        if idx < header_end:
+            # Inside the header block only: `--- `/`+++ ` here are file
+            # headers. In a hunk the same text is added/removed content.
+            if line.startswith("deleted file"):
+                current.deleted = True
             continue
         if line.startswith("@@"):
             m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
