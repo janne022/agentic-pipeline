@@ -2,7 +2,15 @@
   "mcpServers": {
     "hpipe": {
       "command": "uv",
-      "args": ["run", "--quiet", "hpipe-mcp"]
+      "args": [
+        "run",
+        "--quiet",
+        "hpipe-mcp"
+      ]
+    },
+    "penpot": {
+      "type": "http",
+      "url": "http://localhost:9001/mcp/stream?userToken=${PENPOT_MCP_KEY}"
     }
   }
 }
