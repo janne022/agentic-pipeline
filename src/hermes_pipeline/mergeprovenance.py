@@ -31,6 +31,18 @@ def _object(raw: str | None, label: str) -> dict:
     return value
 
 
+def _planner_tail_ok(subsequent, run_index, task_id, planner_claims, index, event) -> bool:
+    """True when ``event`` (position ``index`` after the two handoff events) is
+    planner retry noise that does not change the completed QA verdict."""
+    if event["kind"] == "gave_up" and event["run_id"] is None:
+        return index > 0 and subsequent[2:][index - 1]["kind"] == "timed_out"
+    run = run_index.get((task_id, event["run_id"]))
+    return (run is not None and run[0]["profile"] == "planner" and
+            (event["kind"] in {"claimed", "completed", "delivery_refused"} or
+             event["kind"] == "timed_out" and event["run_id"] in planner_claims
+             and run[0]["outcome"] == "timed_out"))
+
+
 def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
     """Require a completed independent reviewer run bound to this comment/head/PR."""
     path = os.environ.get("HERMES_KANBAN_DB")
@@ -171,15 +183,8 @@ def trusted_review(repo: str, number: int, head: str, comment: dict) -> bool:
             # planner-owned timeout paired with its claim may be ignored.
             planner_claims = {e["run_id"] for e in subsequent[2:] if e["kind"] == "claimed"
                               and run_index.get((task_id, e["run_id"]), ({"profile": None}, {}))[0]["profile"] == "planner"}
-            def planner_tail_ok(index, event):
-                if event["kind"] == "gave_up" and event["run_id"] is None:
-                    return index > 0 and subsequent[2:][index - 1]["kind"] == "timed_out"
-                run = run_index.get((task_id, event["run_id"]))
-                return (run is not None and run[0]["profile"] == "planner" and
-                        (event["kind"] in {"claimed", "completed", "delivery_refused"} or
-                         event["kind"] == "timed_out" and event["run_id"] in planner_claims
-                         and run[0]["outcome"] == "timed_out"))
-            if not all(planner_tail_ok(index, event) for index, event in enumerate(subsequent[2:])):
+            if not all(_planner_tail_ok(subsequent, run_index, task_id, planner_claims, index, event)
+                       for index, event in enumerate(subsequent[2:])):
                 continue
             subsequent = subsequent[:2]
         expected = ["claimed", "review_requested"] if planner_handoff else ["claimed", "completed"]
