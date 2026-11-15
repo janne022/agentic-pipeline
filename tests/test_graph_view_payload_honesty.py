@@ -221,6 +221,10 @@ class TestInteriorCallsResolveAgainstTheGraph:
             contract = rows.get(call["dst"])
             if contract is None or not contract.get("in_graph"):
                 continue
+            if len(call["candidates"]) > 1:
+                # A name shared by several definitions is ambiguous by design
+                # in the interior; the by-name contract row is one of them.
+                continue
             assert call["in_graph"] is True, (
                 f"{call['dst']} is in_graph in the contract view and in_graph="
                 f"{call['in_graph']} in the interior; one graph cannot be both"

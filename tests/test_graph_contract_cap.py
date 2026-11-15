@@ -141,7 +141,13 @@ class TestACappedContractArrayStillShowsAWorkingContract:
         )
         for row in matched:
             assert row["publishers"] and row["consumers"]
-            assert row["edge"] is not None
+            # A row matched by an import binding has no connecting edge and
+            # says so; every other matched row names its edge.
+            assert row["edge"] is not None or row["verification"] == "import"
+        assert any(row["edge"] is not None for row in matched), (
+            "every shipped matched row is import-only; no row shows the "
+            "connecting edge the card requires"
+        )
 
     def test_the_shipped_array_is_not_entirely_one_classification(
         self, capped: dict

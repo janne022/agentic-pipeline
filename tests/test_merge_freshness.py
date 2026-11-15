@@ -176,6 +176,10 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
             "mergeable": lambda a: _view({
                 "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}),
             "--json body": lambda a: _view({"body": body}),
+            # Exact-head commit statuses and check runs: none failing.
+            "/statuses?": lambda a: _view([]),
+            "/check-runs?": lambda a: _Res(stdout=json.dumps(
+                [{"total_count": 0, "check_runs": []}])),
         }.items():
             if key in text:
                 out = responder(argv)

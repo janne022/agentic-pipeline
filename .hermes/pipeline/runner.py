@@ -78,6 +78,7 @@ def run_checks(
     base_ref: str | None = None,
     env: dict[str, str] | None = None,
     diff_receipt: dict[str, Any] | None = None,
+    empty_diff_body_only: bool = False,
 ) -> int:
     """Run the gate ladder against `diff`. Returns the process exit code.
 
@@ -132,6 +133,7 @@ def run_checks(
 
     results: list[dict[str, Any]] = []
     stop = False
+    receipt = _receipt_or_none(diff_receipt, base_ref)
 
     for gate in plan:
         name, kind = gate["name"], gate["kind"]
@@ -139,6 +141,10 @@ def run_checks(
             results.append(
                 _gate_entry(name, kind, "SKIP", [], [], ["stopped at first FAIL"])
             )
+            continue
+
+        if empty_diff_body_only and receipt and receipt.get("state") == "EMPTY" and name not in PR_BODY_GATES:
+            results.append(_gate_entry(name, kind, "SKIP", [], [], ["empty diff; gate did not scan changes"]))
             continue
 
         entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env)
