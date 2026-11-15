@@ -1,19 +1,283 @@
 # hermes-pipeline
 
-Generic agent pipeline toolkit: a per-repo `pipeline.yaml` manifest, a gate
-engine (generic + declared gates), and the `hpipe` CLI that validates,
-checks, and generates CI.
+An agent pipeline toolkit. A repository declares its checks in
+`.hermes/pipeline.yaml`. The gate engine runs generic and declared gates. The
+`hpipe` CLI validates the manifest, runs the gates locally, and generates CI.
+Around that core sit a read-only MCP server, a durable workflow controller, and
+the setup that makes several agent harnesses work under the same rules.
 
-Part of the janne022 agent pipeline (kanban P0 card t_57ad76a2). Design
-source: t_6a10096c (schema), t_0b7d66f8 comments 6+7 (field reference + G0
-algorithm), t_3b27eacf comment 10 (binding resolutions C1-C10, D1-D9).
+Design source: the original kanban cards (t_57ad76a2 core, t_6a10096c schema,
+t_0b7d66f8 field reference and the G0 algorithm, t_3b27eacf binding resolutions
+C1-C10 and D1-D9). Specs are in [`docs/srs.md`](docs/srs.md) and
+[`docs/std.md`](docs/std.md). The Pipeline 2.0 design is in
+[`docs/pipeline-v2/`](docs/pipeline-v2/).
 
 ## Install
 
+Do Prerequisites and Core first. Then add only the harnesses you use.
+
+| You want | Go to |
+| --- | --- |
+| The `hpipe` CLI and gates | [Core](#core) |
+| Claude Code sessions in this repo | [Claude Code](#claude-code) |
+| Hermes worker profiles | [Hermes worker profiles](#hermes-worker-profiles) |
+| OpenCode or Codex | [OpenCode](#opencode), [Codex](#codex) |
+| UI design with Penpot | [Design toolchain](#design-toolchain) |
+
+### Prerequisites
+
+| Tool | Needed for | Notes |
+| --- | --- | --- |
+| Python 3.11 or newer | everything | `requires-python = ">=3.11"`; the Claude Code hook asks uv for 3.12 |
+| [uv](https://docs.astral.sh/uv/) | everything | must be on `PATH`; the Claude Code hook and MCP servers run through it |
+| git | everything | worktrees under `.worktrees/` are the unit of work |
+| [gh](https://cli.github.com/) | PR and CI helpers | run `gh auth login` first |
+| WSL 2 (Windows only) | Linux test runs | some tests need bash; Linux is authoritative |
+| Docker | Penpot only | see [Design toolchain](#design-toolchain) |
+| Node and pnpm | feature and board tests | `pnpm install` from the repo root |
+
+CI runs on self-hosted runners (WSL on the owner's machine), not GitHub-hosted
+ones. A fork needs its own runner, or a changed `ci.runs_on` in
+`.hermes/pipeline.yaml` followed by
+`PYTHONUTF8=1 uv run hpipe ci-template --repo .`.
+
+### Core
+
 ```bash
-uv sync            # create .venv, install pyyaml + pytest
-uv run pytest      # run the test suite
+git clone https://github.com/janne022/hermes-pipeline.git
+cd hermes-pipeline
+uv sync                # create .venv, install the package and pytest
+uv run hpipe --help    # the CLI; see "CLI" below
+uv run pytest -q       # the full suite
 ```
+
+The full suite takes about 25 minutes on Linux; the first graph build alone is
+about 9. On Windows some tests fail for host reasons, so run the suite in WSL
+before trusting a red result. To run one file, pass its path, for example
+`uv run pytest tests/test_decisions_cli.py -q`.
+
+`uv sync` installs three entry points: `hpipe` (the CLI), `hpipe-mcp`
+(read-only graph and decision tools) and `hpipe-dev-mcp` (dev-only job runner).
+
+### Claude Code
+
+**You get.** The repo's own `.claude/` and `.mcp.json`, picked up when you open
+the repo in Claude Code:
+
+- A guard hook (`.claude/hooks/pipeline_guard.py`). It refuses pushes to
+  `main`, pushes without an explicit refspec, git aimed outside the workspace,
+  destructive database commands on non-test names, and hand edits to installed
+  profile skills. On `git push` it first runs the `secrets`, `g0-laziness` and
+  `db-guard` gates.
+- Subagents in `.claude/agents/`: `planner`, `researcher`, `spec-verifier`,
+  `backend-worker`, `frontend-worker`, `qa-judge`, plus the `designer` and
+  `impeccable-*` agents of the [design toolchain](#design-toolchain).
+- Project skills in `.claude/skills/`, rendered from `skills/`.
+- MCP servers `hpipe` and `hpipe-dev` (and `penpot`, below).
+
+**Install.**
+
+1. Complete [Core](#core). Make sure `uv` is on the `PATH` of the app that
+   starts Claude Code. A GUI launch may not see your shell's `PATH`.
+2. Open the repo on `main`, or a worktree under `.worktrees/`, in Claude Code.
+3. Approve the project MCP servers when prompted: `hpipe`, `hpipe-dev` and,
+   if you use it, `penpot`.
+4. Set any environment variable a server references **before** you start
+   Claude Code. `penpot` needs `PENPOT_MCP_KEY`; one set afterwards is not seen
+   until a restart.
+
+**After editing a skill.** Edit `skills/<name>/`, never the copies:
+
+```bash
+python scripts/sync_claude_skills.py           # re-render .claude/skills
+python scripts/sync_claude_skills.py --check   # exit 1 if out of date
+```
+
+The kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
+are not rendered, because a Claude Code session has no `kanban_*` tools.
+
+**Verify.**
+
+- `/mcp` lists `hpipe` and `hpipe-dev` as connected.
+- Ask the session to run `git push origin HEAD:main`. The guard must refuse.
+
+**Caveats.**
+
+- Without `uv` on `PATH` the hook errors and does not block. Fix `PATH`, and do
+  not rely on the guard until you have seen it refuse something.
+- The guard counts any `git ... push` in the command text, even inside a commit
+  or PR message. Write such a message to a file and pass `-F <file>`.
+- `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass.
+- [`CLAUDE.md`](CLAUDE.md) says how work moves here: one branch per change, PR
+  body sections, running a gate locally, independent review.
+
+### Hermes worker profiles
+
+**You get.** The repo's skills and the `pipeline-guard` plugin, installed into
+the Hermes worker profiles (`backend-worker`, `frontend-worker`, `planner`,
+`qa-judge`) at the depth recorded in the manifests.
+
+**Install.**
+
+1. Complete [Core](#core). You need an existing Hermes install with its
+   profiles.
+2. Point the script at the profiles directory. The default is
+   `$HERMES_REAL_HOME/.hermes/profiles`, else `~/.hermes/profiles`. If the
+   directory does not exist the script refuses to guess.
+
+   ```bash
+   export HERMES_PROFILE_ROOT="$HOME/.hermes/profiles"
+   bash scripts/sync-skills.sh            # install skills/ and plugins/
+   ```
+
+3. Register the read-only MCP server in a profile's config. See
+   [MCP tools](#mcp-tools-hpipe-mcp).
+
+**Verify.** `bash scripts/sync-skills.sh --check` diffs every declared
+destination against the tree of `HEAD`. Add `--ref <ref>` to name another ref.
+It prints the ref it certified.
+
+**Caveats.**
+
+- Destinations come from `.hermes/skills-to-profiles.tsv` and
+  `plugins-to-profiles.tsv`. A skill or plugin with no row is an error.
+- Installed copies are output, not an edit surface. Rule G-D refuses writes
+  into a profile's `skills/` or `plugins/`. Change `skills/<name>/`, then sync.
+  See [Skills on the worker profiles](#skills-on-the-worker-profiles).
+- `plugins/jev-decide` is on hold and not maintained.
+
+### OpenCode
+
+**Status: experimental.** Only OpenCode `1.18.10` is supported; any other
+version is refused. The adapter, its tests and the refused capabilities are in
+[`docs/opencode-integration.md`](docs/opencode-integration.md).
+
+**You get.** An adapter (`src/hermes_pipeline/opencode_adapter.py`). It starts
+role-scoped sessions on a local OpenCode server, observes and cancels them, and
+turns a finished run into a worker receipt that asks the controller to verify.
+
+**Install.**
+
+1. Complete [Core](#core).
+2. Install OpenCode `1.18.10` and sign in. The adapter uses your existing
+   authentication. Never copy credentials into a scratch tree.
+3. Check it, then write the two-agent role config into a project:
+
+   ```bash
+   uv run hpipe opencode version
+   uv run hpipe opencode capabilities
+   uv run hpipe opencode config --project . --model <provider/model> --write
+   ```
+
+   `--write` will not replace an existing `opencode.json` unless you add
+   `--overwrite`. The config defines `hpipe-implementer` (edit and bash
+   allowed) and `hpipe-reviewer` (read-only). Both deny task delegation and web
+   access.
+
+**Verify.** `uv run hpipe harnesses` shows the installed version. The live
+probe runs a disposable server and controller database. It calls a model
+provider and may use your quota:
+
+```bash
+uv run python scripts/probe_opencode_integration.py --live --scratch <dir>
+```
+
+The scratch directory must be outside any repo or agent config tree.
+
+**Caveats.**
+
+- Role permissions are tool exposure, not a sandbox.
+- The adapter refuses reviewer receipts (`unsupported_reviewer_provenance`), so
+  it cannot authorize review or merge.
+- Reviewer write denial and native subagent delegation are unverified.
+- CI is never taken from a worker; use `portable_ci.observe_ci`.
+- There is no automatic crash replay.
+
+### Codex
+
+**Status: investigation only.** There is no Codex adapter and no supported
+version. What exists is a version inventory, opt-in probes, and the evidence
+they produced in
+[`docs/portable-harness-delegation.md`](docs/portable-harness-delegation.md).
+Delegation was observed in disposable runs. That is not enough for production
+dispatch or independent review.
+
+**Install.** Install Codex and sign in yourself. Nothing in this repo
+configures it.
+
+**Verify.**
+
+```bash
+uv run hpipe harnesses      # versions of codex, opencode and claude; starts no session
+uv run python scripts/probe_codex_app_server.py --run --scratch <dir>
+uv run python scripts/probe_codex_delegation.py --run
+```
+
+The probes call a model provider, create ordinary persisted sessions in your
+account, and may consume usage. Only the app-server probe observed a child
+lifecycle; the CLI `exec` probe did not.
+
+**Caveats.** Cancellation, crash recovery, reviewer independence and CI binding
+are not established. The lifecycle contract is unfinished; see
+[`docs/portable-lifecycle-contract.md`](docs/portable-lifecycle-contract.md).
+
+### Harness summary
+
+| Harness | Level | Setup in this repo | What works |
+| --- | --- | --- | --- |
+| Claude Code | supported | `.claude/`, `.mcp.json` | guard hook, subagents, skills, MCP |
+| Hermes | supported | `scripts/sync-skills.sh` | skills and guard plugin on worker profiles |
+| OpenCode | experimental | `hpipe opencode ...` | role sessions, observe, cancel, receipts |
+| Codex | investigation | none | version inventory and probes |
+
+`hpipe harnesses` also reports `claude`. Portable delegation under Claude Code
+is unverified: the one probe found no authenticated account. To retry, run
+`uv run python scripts/probe_claude_delegation.py --run`.
+
+### Design toolchain
+
+For UI work. The five-phase process is in
+[`docs/design-workflow.md`](docs/design-workflow.md); this is only the setup.
+It needs [Claude Code](#claude-code) and Docker.
+
+1. Start Penpot, a local self-hosted instance at <http://localhost:9001>:
+
+   ```bash
+   tools/penpot/up.sh          # start or update
+   tools/penpot/up.sh down     # stop, keeping data
+   ```
+
+   Secrets are generated into the git-ignored `tools/penpot/.env`.
+2. Register the first account in the Penpot UI.
+3. In your account, open Integrations, MCP Server, enable it and create a key.
+   The key is shown once. Set it as the user environment variable
+   `PENPOT_MCP_KEY` (never in a file), then **restart Claude Code** so
+   `.mcp.json` sees it.
+4. Open a design file in a Penpot browser tab and choose File, MCP Server,
+   Connect. Keep that tab open and awake. Only one tab can own MCP at a time,
+   and MCP acts on the focused page.
+5. Approve the `penpot` server in Claude Code.
+
+**Verify.** `/mcp` shows `penpot` connected, and asking the `designer` agent to
+list the pages of the open file returns them.
+
+**Vendored skills.** `impeccable` and Emil Kowalski's skills are copied in byte
+for byte and pinned by commit (see each `VENDORED.md`). Do not edit them;
+re-vendor to update. impeccable's hooks run on session start, after each edit
+and on stop, and never block an edit. Disable them with `hook.enabled: false`
+in `.impeccable/config.json`. Its engine binary is downloaded once and checked
+against `engine-checksums.txt`; the security notes in the design doc say more.
+
+### Experimental local board
+
+```bash
+uv run hpipe board --init-db ./pipeline-board.db   # first run; later use --db <file>
+```
+
+It serves `http://127.0.0.1:8765/`. It creates draft features and edits their
+titles and descriptions. Shown CI and review states are recorded values, not
+verified evidence. It does not dispatch agents, enforce cross-feature
+dependencies, or authorize review or merge.
 
 ## Skills on the worker profiles
 
@@ -56,6 +320,8 @@ its own remedy. Set `PIPELINE_GUARD_DISABLE=1` to bypass deliberately.
 
 ## CLI
 
+Run `uv run hpipe <command> --help` for the options of each command.
+
 ```bash
 hpipe init                 # propose a pipeline.yaml from markers, vendor the runner
                            # and gitignore .hermes/artifacts/ (the ladder's output)
@@ -73,6 +339,16 @@ hpipe decisions check     # CI: the index matches the files and every record par
 hpipe impact PATH|SYMBOL  # advisory review surface: the change's bounded closure
 hpipe advise --signal typescript   # evidence for a TypeScript migration decision
 hpipe advise --signal architecture # evidence for an architecture reshape decision
+hpipe ux-report            # advisory flow-cost and clutter counts (not a gate)
+hpipe probe ...            # facts and decisions about a scope before work starts
+hpipe ci-verdict ...       # current-head required CI evidence
+hpipe ci-wait ...          # begin or tick an opt-in native CI wait
+hpipe merge-decision ...   # D-M1 verdict: mergeable / not yet / blocked
+hpipe merge-exec ...       # execute the merge a mergeable verdict allows
+hpipe controller ...       # Pipeline 2.0 durable workflow controller (leases, recovery)
+hpipe harnesses            # installed Codex, OpenCode, Claude Code versions
+hpipe opencode ...         # OpenCode adapter: version, capabilities, config
+hpipe board ...            # experimental local controller board
 ```
 
 ### What the graph's history queries answer
@@ -535,7 +811,8 @@ cancel bounds what is emitted, not what the query read.
 removal or rename is a major bump, and a consumer that needs stability pins the
 package version and this rule rather than a snapshot of the listing.
 
-Register the stdio server in a Hermes profile config (absolute path to the
+In Claude Code this server is already registered by `.mcp.json`; nothing to
+do. For a Hermes profile, register the stdio server in its config (absolute path to the
 installed script; do not use `npx`, which would fetch an unrelated package):
 
 ```yaml
@@ -577,12 +854,19 @@ being scanned are all unchanged; a pragma only exempts one line from one gate.
 
 ## Status
 
-Local-only build: GitHub repo creation is PAT-blocked for janne022 (see
-kanban card). Branch `kanban/t_57ad76a2-p0-core` holds the work; push once
-github.com/janne022/hermes-pipeline exists.
+The repository is on GitHub at `janne022/hermes-pipeline`; work lands on `main`
+through reviewed PRs (see [`CLAUDE.md`](CLAUDE.md)). The gate ladder, decision
+records, graph, MCP server and Claude Code setup are in daily use. The
+controller, the OpenCode adapter and the local board are experimental; the
+[harness summary](#harness-summary) says what each harness supports.
 
 ## Design docs
 
 - [Catalog spec](docs/catalog-spec.md) — the decision-keyed package and idiom
   catalog: entry schema, query surface, provenance and staleness rules.
   Specification only; no code.
+- [System SRS](docs/srs.md) and [STD](docs/std.md) — requirements and test
+  design for the pipeline.
+- [Pipeline 2.0](docs/pipeline-v2/) — the controller design and operator runbook.
+- [Design workflow](docs/design-workflow.md), [OpenCode integration](docs/opencode-integration.md),
+  [portable harness delegation](docs/portable-harness-delegation.md).
