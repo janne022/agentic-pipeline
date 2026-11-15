@@ -201,17 +201,12 @@ def test_review_requires_the_matching_qa_stage_even_when_ci_is_green(tmp_path, t
     assert ctrl.get_feature("feature") == before
 
 
-@pytest.mark.parametrize("targeted", [False, True])
-def test_review_replay_is_refused_after_ci_regresses(tmp_path, targeted):
+def test_review_replay_is_refused_after_ci_regresses(tmp_path):
     ctrl = controller_with_feature(tmp_path)
     with ctrl._connect() as conn:
-        conn.execute("UPDATE features SET pr_number = 1 WHERE feature_id = 'feature'")
-        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = ?, ci_state = 'SUCCESS' WHERE feature_id = 'feature'",
-                     ("TARGETED_REVIEW" if targeted else "ELIGIBLE",))
+        conn.execute("UPDATE features SET pr_number = 1, head_sha = ? WHERE feature_id = 'feature'", (HEAD,))
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'ELIGIBLE', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
     def review():
-        if targeted:
-            return ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
-                                                       original_reviewer="reviewer", passed=True, idempotency_key="review")
         return ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="APPROVED",
                                            reviewer="reviewer", idempotency_key="review")
     first = review()
@@ -222,3 +217,53 @@ def test_review_replay_is_refused_after_ci_regresses(tmp_path, targeted):
         review()
     assert exc.value.code == "stale_review_receipt"
     assert ctrl.get_feature("feature") == before
+
+
+def test_targeted_review_without_recorded_defect_and_repair_is_rejected(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'TARGETED_REVIEW', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
+                                           original_reviewer="reviewer", passed=True, idempotency_key="review")
+    assert exc.value.code == "repair_evidence_not_current"
+    assert ctrl.get_feature("feature") == before
+
+
+def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    args = dict(old_head_sha=HEAD, new_head_sha=OLD, repair_diff="fix",
+                affected_paths=["file"], cited_defects=["D1"], idempotency_key="repair")
+    before = ctrl.get_feature("feature")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.record_repair("feature", **args)
+    assert exc.value.code == "repair_not_eligible"
+    assert ctrl.get_feature("feature") == before
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'ELIGIBLE', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="DEFECTS_FOUND", reviewer="reviewer",
+                               defects=[{"defect_id": "D1", "description": "broken"}], idempotency_key="defect")
+    before = ctrl.get_feature("feature")
+    for overrides, code in [({"old_head_sha": OLD}, "invalid_repair_heads"),
+                            ({"new_head_sha": HEAD}, "invalid_repair_heads"),
+                            ({"cited_defects": ["invented"]}, "unknown_repair_defect")]:
+        with pytest.raises(ControllerError) as exc:
+            ctrl.record_repair("feature", **(args | overrides))
+        assert exc.value.code == code
+        assert ctrl.get_feature("feature") == before
+    repair = ctrl.record_repair("feature", **args)
+    assert ctrl.record_repair("feature", **args) == repair
+    with pytest.raises(ControllerError) as exc:
+        ctrl.record_repair("feature", **(args | {"repair_diff": "different"}))
+    assert exc.value.code == "idempotency_payload_conflict"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.record_repair("feature", **args)
+    assert exc.value.code == "stale_repair_receipt"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = 'feature'", (HEAD,))
+    with pytest.raises(ControllerError) as exc:
+        ctrl.record_repair("feature", **args)
+    assert exc.value.code == "stale_repair_receipt"
