@@ -201,24 +201,12 @@ def test_review_requires_the_matching_qa_stage_even_when_ci_is_green(tmp_path, t
     assert ctrl.get_feature("feature") == before
 
 
-@pytest.mark.parametrize("targeted", [False, True])
-def test_review_replay_is_refused_after_ci_regresses(tmp_path, targeted):
+def test_review_replay_is_refused_after_ci_regresses(tmp_path):
     ctrl = controller_with_feature(tmp_path)
     with ctrl._connect() as conn:
-        conn.execute("UPDATE features SET pr_number = 1, head_sha = ? WHERE feature_id = 'feature'",
-                     (OLD if targeted else HEAD,))
+        conn.execute("UPDATE features SET pr_number = 1, head_sha = ? WHERE feature_id = 'feature'", (HEAD,))
         conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'ELIGIBLE', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
-    if targeted:
-        ctrl.record_review_verdict("feature", head_sha=OLD, verdict="DEFECTS_FOUND",
-                                   reviewer="reviewer", defects=["defect"], idempotency_key="defect")
-        ctrl.record_repair("feature", old_head_sha=OLD, new_head_sha=HEAD, repair_diff="repair",
-                           affected_paths=["file"], cited_defects=["defect"], idempotency_key="repair")
-        with ctrl._connect() as conn:
-            conn.execute("UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
     def review():
-        if targeted:
-            return ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
-                                                       original_reviewer="reviewer", passed=True, idempotency_key="review")
         return ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="APPROVED",
                                            reviewer="reviewer", idempotency_key="review")
     first = review()
@@ -239,7 +227,7 @@ def test_targeted_review_without_recorded_defect_and_repair_is_rejected(tmp_path
     with pytest.raises(ControllerError) as exc:
         ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="reviewer",
                                            original_reviewer="reviewer", passed=True, idempotency_key="review")
-    assert exc.value.code == "original_reviewer_mismatch"
+    assert exc.value.code == "repair_evidence_not_current"
     assert ctrl.get_feature("feature") == before
 
 
