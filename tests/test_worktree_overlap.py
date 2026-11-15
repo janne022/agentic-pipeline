@@ -26,6 +26,16 @@ def test_symlink_alias_is_compared_by_resolved_path(tmp_path):
     assert _worktree_paths_overlap(str(alias), str(target))
 
 
+def test_case_variant_paths_overlap_with_case_folding_normcase(tmp_path, monkeypatch):
+    # Runs on every OS: simulates the Windows ``normcase`` (#169) so Linux CI exercises the
+    # case-insensitive branch that the real-Windows test below only covers on nt.
+    monkeypatch.setattr(os.path, "normcase", lambda path: str(path).lower())
+    repo = str(tmp_path / "Repo")
+    assert _worktree_paths_overlap(repo, repo.upper())
+    assert _worktree_paths_overlap(repo.upper(), repo + "/Nested")
+    assert not _worktree_paths_overlap(repo, str(tmp_path / "Repo-other"))
+
+
 @pytest.mark.parametrize("owner,other", [("parent", "child"), ("child", "parent")])
 def test_active_writer_blocks_overlapping_paths_but_not_siblings(tmp_path, owner, other):
     ctrl = Controller(tmp_path / "controller.db")
