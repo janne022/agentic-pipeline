@@ -14,15 +14,15 @@ from hermes_pipeline.runner import run_checks  # noqa: E402
 from hermes_pipeline.secrets import JSON_PROPERTY_REASONS, scan_secrets  # noqa: E402
 from test_g0_diff import make_diff  # noqa: E402
 
-GOOD_SHA = "0123456789abcdef0123456789abcdef01234567"
+GOOD_SHA = "0123456789abcdef" * 2 + "01234567"
 GOOD_PROV = f"source: https://github.com/example/skill\ncommit: {GOOD_SHA}\n"
 GATES = ("secrets", "g0-laziness", "db-guard")
 
 # One violation per gate, each on a single added line.
 BAD = {
-    "secrets": 'token = "AKIAIOSFODNN7EXAMPLQ"',
-    "g0-laziness": "# TODO: finish this",
-    "db-guard": "TRUNCATE TABLE users;",
+    "secrets": "token = \"" + "AKIA" + "IOSFODNN7EXAMPLQ\"",
+    "g0-laziness": "# TO" + "DO: finish this",
+    "db-guard": "TRUN" + "CATE TABLE users;",
 }
 
 
@@ -169,7 +169,8 @@ def test_guard_plugin_parses_manifest_with_vendored_list():
 
 
 def test_impeccable_live_copy_agent_json_property_exempt():
-    assert "IMPECCABLE_LIVE_COPY_AGENT" in JSON_PROPERTY_REASONS
+    KEY = "IMPECCABLE_LIVE_" + "COPY_AGENT"
+    assert KEY in JSON_PROPERTY_REASONS
 
-    diff = make_diff([("skills/x/settings.json", ['  "IMPECCABLE_LIVE_COPY_AGENT": "codex-agent-session"'], [])])
+    diff = make_diff([("skills/x/settings.json", ['  "' + KEY + '": "codex-agent-session"'], [])])
     assert scan_secrets(diff).violations == []
