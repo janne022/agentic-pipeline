@@ -141,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     p_ciw_begin.add_argument("--delay", type=int, default=300)
     p_ciw_tick = ciw_sub.add_parser("tick")
     p_ciw_tick.add_argument("--limit", type=int, default=20)
+    p_ciw_observe = ciw_sub.add_parser(
+        "observe", help="read-only current-head CI receipt for one PR")
+    p_ciw_observe.add_argument("repo", help="owner/name on GitHub")
+    p_ciw_observe.add_argument("number", type=int, help="pull request number")
 
     p_dec = sub.add_parser(
         "decisions", help="read, write and check decision records"
@@ -293,6 +297,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ci-wait":
         from . import ci_wait
         import json
+        if args.ciw_operation == "observe":
+            # Read-only: the native gate consumes this receipt before review.
+            return ci_wait.main(["observe", args.repo, str(args.number)])
         result = (ci_wait.begin(args.task, args.pr_url, args.reviewer, delay=args.delay)
                   if args.ciw_operation == "begin" else ci_wait.tick(limit=args.limit))
         print(json.dumps(result, sort_keys=True))
