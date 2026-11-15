@@ -30,12 +30,15 @@ class FakeClient:
         self.messages = []
         self.abort_result = True
         self.error_paths = set()
+        self.missing_paths = set()
         self.created_sessions = 0
         self.session_response = {"id": SESSION}
         self.health = {"healthy": True, "version": oc.TESTED_VERSION}
 
     def get(self, path):
         self.calls.append(("GET", path, None))
+        if path in self.missing_paths:
+            raise oc.OpenCodeAdapterError("server_http_error", "gone", category="INFRA_WAIT", http_status=404)
         if path in self.error_paths:
             raise oc.OpenCodeAdapterError("server_http_error", "failed", category="INFRA_WAIT")
         if path == "/global/health":
@@ -43,7 +46,7 @@ class FakeClient:
         if path == "/agent":
             return [{"name": name, "permission": [
                 {"permission": tool, "pattern": "*", "action": "deny"}
-                for tool in ("edit", "bash", "task", "webfetch", "websearch")
+                for tool in ("edit", "bash", "task", "webfetch", "websearch", "external_directory")
             ]} for name in self.agent_names]
         if path == "/session/status":
             return self.status
@@ -184,6 +187,51 @@ def test_server_uses_native_port_and_new_private_password_per_launch(tmp_path, m
         assert all(args[1:3] == ["/PID", "12345"] for args in killed)
 
 
+@pytest.mark.parametrize("tree_exits", [True, False])
+def test_windows_stop_kills_the_process_tree_and_falls_back(tmp_path, monkeypatch, tree_exits):
+    calls = []
+
+    class Process:
+        pid = 777
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            calls.append("terminate")
+            self.returncode = 1
+
+        def kill(self):
+            calls.append("kill")
+            self.returncode = 1
+
+        def wait(self, timeout=None):
+            if self.returncode is None and not tree_exits:
+                raise oc.subprocess.TimeoutExpired("opencode", timeout)
+            if self.returncode is None:
+                self.returncode = 0
+            return self.returncode
+
+    def run(args, **kwargs):
+        calls.append(tuple(args))
+        return type("Result", (), {"returncode": 0})()
+    monkeypatch.setattr(oc, "os", type("FakeOs", (), {"name": "nt", "environ": oc.os.environ})())
+    monkeypatch.setattr(oc.subprocess, "run", run)
+    server = oc.OpenCodeServer(tmp_path, executable="opencode")
+    server._process = Process()
+    result = server.stop()
+    assert calls[0] == ("taskkill", "/PID", "777", "/T", "/F")
+    if tree_exits:
+        assert result["outcome"] == "terminated_tree"
+        assert result["taskkill_exit_code"] == 0
+        assert calls == [("taskkill", "/PID", "777", "/T", "/F")]
+    else:
+        assert result["outcome"] == "terminated"
+        assert calls[1:] == ["terminate"]
+    assert server.client is None and server.port == 0
+
+
 def test_server_does_not_connect_to_an_untrusted_startup_address(tmp_path, monkeypatch):
     class Process:
         returncode = None
@@ -240,6 +288,53 @@ def test_reviewer_rejects_later_permission_exceptions(extra):
     with pytest.raises(oc.OpenCodeAdapterError, match="unsafe_reviewer_permissions"):
         start_run(adapter, role=oc.ROLE_REVIEWER)
     assert client.created_sessions == 0
+
+
+@pytest.mark.parametrize("extra", [
+    {"permission": "external_directory", "pattern": "*", "action": "allow"},
+    {"permission": "task", "pattern": "*", "action": "ask"},
+    {"permission": "web*", "pattern": "*", "action": "allow"},
+])
+def test_implementer_rejects_external_directory_task_and_web_exceptions(extra):
+    adapter, client = make_adapter()
+    original = client.get
+
+    def get(path):
+        rows = original(path)
+        if path == "/agent":
+            next(row for row in rows if row["name"] == oc.ROLE_IMPLEMENTER)["permission"].append(extra)
+        return rows
+    client.get = get
+    with pytest.raises(oc.OpenCodeAdapterError, match="unsafe_implementer_permissions"):
+        start_run(adapter)
+    assert client.created_sessions == 0
+
+
+def test_implementer_rejects_missing_or_malformed_permission_evidence():
+    for rows in ([{"name": oc.ROLE_IMPLEMENTER}],
+                 [{"name": oc.ROLE_IMPLEMENTER, "permission": [{"permission": "edit"}]}]):
+        adapter, client = make_adapter()
+        original = client.get
+        client.get = lambda path, rows=rows, original=original: rows if path == "/agent" else original(path)
+        with pytest.raises(oc.OpenCodeAdapterError, match="unsafe_implementer_permissions"):
+            start_run(adapter)
+        assert client.created_sessions == 0
+
+
+def test_implementer_may_keep_edit_and_bash_allowed():
+    adapter, client = make_adapter()
+    original = client.get
+
+    def get(path):
+        rows = original(path)
+        if path == "/agent":
+            rows[0]["permission"] += [
+                {"permission": "edit", "pattern": "*", "action": "allow"},
+                {"permission": "bash", "pattern": "*", "action": "allow"},
+            ]
+        return rows
+    client.get = get
+    assert start_run(adapter)["session_id"] == SESSION
 
 
 def test_reviewer_rejects_missing_permission_evidence():
@@ -395,12 +490,55 @@ def test_status_error_invalidates_previous_completion():
         adapter.submit_result(receipt)
 
 
-def test_observe_reports_missing_session_instead_of_inventing_completion():
+def test_observe_raises_on_unreadable_native_messages_instead_of_inventing_completion():
     adapter, client = make_adapter()
     start_run(adapter)
     client.error_paths = {f"/session/{SESSION}/message?limit=200"}
     with pytest.raises(oc.OpenCodeAdapterError, match="server_http_error"):
         adapter.observe("run-1")
+
+
+def test_observe_maps_a_deleted_session_to_missing_and_recover_holds():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.missing_paths = {f"/session/{SESSION}/message?limit=200"}
+    observation = adapter.observe("run-1")
+    assert observation["state"] == "missing"
+    assert observation["terminal"] is True
+    recovered = adapter.recover("run-1")
+    assert recovered["recovered"] is False
+    assert recovered["supported"] is False
+    assert recovered["reason"] == "native_session_missing"
+    assert recovered["automatic_replay"] is False
+    # A missing run can never back a completed claim.
+    receipt = adapter.build_receipt("run-1", outcome="completed")
+    with pytest.raises(oc.OpenCodeAdapterError, match="unverified_completion"):
+        adapter.submit_result(receipt)
+
+
+def test_observe_right_after_start_is_running_until_the_grace_period_ends():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.messages = []
+    assert adapter.observe("run-1")["state"] == "running"
+    client.messages = [{"info": {"role": "user", "sessionID": SESSION}, "parts": []}]
+    assert adapter.observe("run-1")["state"] == "running"
+    adapter._runs["run-1"]["started_at"] -= oc._START_GRACE_SECONDS + 1
+    assert adapter.observe("run-1")["state"] == "interrupted"
+    # An assistant message without completion is interrupted even inside the grace period.
+    adapter._runs["run-1"]["started_at"] = oc.time.time()
+    client.messages = interrupted_message()
+    assert adapter.observe("run-1")["state"] == "interrupted"
+
+
+def test_cancel_of_an_interrupted_run_is_not_reported_as_cancelled():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.messages = interrupted_message()
+    result = adapter.cancel("run-1")
+    assert result["state"] == "interrupted"
+    assert result["cancelled"] is False
+    assert result["already_terminal"] is False
 
 
 def test_cancel_reports_the_native_result_and_missing_session():
@@ -483,6 +621,19 @@ def test_receipt_binding_and_observation_mismatches_are_refused():
     tampered = dict(receipt, summary="a different claim")
     with pytest.raises(oc.OpenCodeAdapterError, match="receipt_digest_mismatch"):
         adapter.submit_result(tampered)
+
+
+def test_receipt_tool_calls_and_child_sessions_must_match_the_observation():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.messages = completed_message()
+    adapter.observe("run-1")
+    receipt = adapter.build_receipt("run-1", outcome="completed")
+    for key, value in (("tool_calls", []), ("child_sessions", [{"child_session_id": "ses_x"}])):
+        forged = dict(receipt, **{key: value})
+        forged["receipt_sha256"] = oc._sha256({k: v for k, v in forged.items() if k != "receipt_sha256"})
+        with pytest.raises(oc.OpenCodeAdapterError, match="receipt_observation_mismatch"):
+            adapter.submit_result(forged)
 
 
 def test_completion_cannot_be_claimed_from_an_interrupted_run():
