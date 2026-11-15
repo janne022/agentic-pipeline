@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -156,7 +157,7 @@ print(json.dumps({'initialized': True}))
             self._run_native_code(script)
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.executescript(
                 """
                 PRAGMA journal_mode=WAL;
@@ -203,7 +204,7 @@ print(json.dumps(res))
             return self._run_native_code(script)
         tid = "t_" + hashlib.sha256(f"{title}-{time.time_ns()}".encode()).hexdigest()[:8]
         st = "ready" if initial_status == "running" else initial_status
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute(
                 "INSERT INTO tasks (id, title, body, status, assignee, priority, claim_lock, current_run_id) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
                 (tid, title, body, st, assignee, priority),
@@ -224,7 +225,7 @@ with kbc.connect() as conn:
 """
             res = self._run_native_code(script)
             return res.get("tasks", [])
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             if status:
                 rows = conn.execute("SELECT * FROM tasks WHERE status = ?", (status,)).fetchall()
@@ -247,7 +248,7 @@ with kbc.connect() as conn:
 """
             res = self._run_native_code(script)
             return res.get("task")
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             r = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if r is None:
@@ -268,7 +269,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             cur = conn.execute(
                 "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at, metadata) VALUES (?, ?, 'running', NULL, ?, NULL, '{}')",
@@ -295,7 +296,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'commented', ?, ?)",
                 (task_id, json.dumps({"summary": summary, "metadata": metadata}), int(time.time())),
@@ -316,7 +317,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("UPDATE tasks SET status = 'scheduled' WHERE id = ?", (task_id,))
             cur = conn.execute(
@@ -336,7 +337,7 @@ print(json.dumps(res))
 """
             return self._run_native_code(script)
         new_st = "review" if verdict == "passed" else "ready"
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("UPDATE tasks SET status = ?, assignee = ? WHERE id = ?", (new_st, reviewer if verdict == "passed" else caller, task_id))
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'scheduled_wait_result', ?, ?)",
@@ -354,7 +355,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("UPDATE tasks SET status = 'review', assignee = ? WHERE id = ?", (reviewer, task_id))
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'review_requested', ?, ?)",
@@ -372,7 +373,7 @@ with kbc.connect() as conn:
 print(json.dumps(res))
 """
             return self._run_native_code(script)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("UPDATE tasks SET status = 'done', claim_lock = NULL WHERE id = ?", (task_id,))
             conn.execute(
                 "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, NULL, 'completed', ?, ?)",
@@ -382,7 +383,7 @@ print(json.dumps(res))
 
     def snapshot_board(self) -> dict[str, Any]:
         """Capture complete raw snapshot of tasks, events, and runs."""
-        with sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True) as conn:
+        with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)) as conn, conn:
             conn.row_factory = sqlite3.Row
             tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks").fetchall()]
             events = [dict(r) for r in conn.execute("SELECT * FROM task_events").fetchall()]
@@ -481,9 +482,9 @@ def rehearse_rollout(board: NativeBoardAdapter, rollback_dir: Path) -> dict[str,
     if snapshot_file.exists():
         snapshot_file.unlink()
 
-    with sqlite3.connect(str(board.db_path)) as src_conn:
+    with closing(sqlite3.connect(str(board.db_path))) as src_conn, src_conn:
         src_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        with sqlite3.connect(str(snapshot_file)) as dst_conn:
+        with closing(sqlite3.connect(str(snapshot_file))) as dst_conn, dst_conn:
             src_conn.backup(dst_conn)
 
     snapshot_sha256 = hashlib.sha256(snapshot_file.read_bytes()).hexdigest()
@@ -509,7 +510,7 @@ def execute_rollback(rollback_dir: Path, board: NativeBoardAdapter) -> dict[str,
         board.db_path.unlink()
 
     shutil.copy2(snapshot_file, board.db_path)
-    with sqlite3.connect(str(board.db_path)) as conn:
+    with closing(sqlite3.connect(str(board.db_path))) as conn, conn:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         ok = bool(integrity and integrity[0] == "ok")
 
@@ -573,6 +574,154 @@ def record_unmeasured_metric(metric_name: str, reason: str) -> dict[str, Any]:
         "reason": reason,
         "fabricated": False,
     }
+
+
+# A worker that detaches a grandchild into its own session (fork, setsid, fork) and
+# reaps the intermediate process, so the grandchild is reparented to the controller's
+# child subreaper. Exercises descendant attribution in ProcessSupervisor (#168).
+_DETACHING_WORKER = r"""
+import os, sys, time
+pid_file = sys.argv[1]
+child = os.fork()
+if child == 0:
+    os.setsid()
+    grandchild = os.fork()
+    if grandchild == 0:
+        time.sleep(60)
+        os._exit(0)
+    with open(pid_file + ".tmp", "w") as fh:
+        fh.write(str(grandchild))
+    os.replace(pid_file + ".tmp", pid_file)
+    os._exit(0)
+os.waitpid(child, 0)
+time.sleep(60)
+"""
+
+
+def _wait_for_pid_file(path: Path, timeout_s: float = 10.0) -> int | None:
+    """Wait (bounded) for a worker to report its grandchild pid; the wait is on a condition, not elapsed time."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            return int(path.read_text().strip())
+        except (FileNotFoundError, ValueError):
+            time.sleep(0.02)
+    return None
+
+
+def _wait_past_start_tick(pid: int, timeout_s: float = 2.0) -> bool:
+    """Wait (bounded, on a condition) until the kernel clock has passed ``pid``'s start tick.
+
+    Process start times have clock-tick resolution. A process started in the same tick
+    as a supervised root cannot be proven to predate it, so the supervisor counts it as a
+    possible descendant and fails closed. A negative control must provably start earlier.
+    """
+    from .process_supervisor import read_proc
+
+    info = read_proc(pid)
+    if info is None:
+        return False
+    hz = os.sysconf("SC_CLK_TCK")
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with open("/proc/uptime") as fh:
+            if float(fh.read().split()[0]) * hz > info.start_time + 1:
+                return True
+        time.sleep(0.005)
+    return False
+
+
+def _same_process_alive(identity: tuple[int, int] | None) -> bool:
+    from .process_supervisor import read_proc
+
+    if identity is None:
+        return False
+    info = read_proc(identity[0])
+    return info is not None and info.start_time == identity[1]
+
+
+def _kill_identity(identity: tuple[int, int] | None) -> None:
+    """Test cleanup only: kill a process this run spawned, if the exact identity still exists."""
+    import signal as _signal
+
+    if identity is None or not _same_process_alive(identity):
+        return
+    try:
+        os.kill(identity[0], _signal.SIGKILL)
+        os.waitpid(identity[0], 0)
+    except (OSError, ChildProcessError):
+        return
+
+
+def _supervised_recovery_probe(
+    ctrl: Any,
+    feature_id: str,
+    milestone_id: str,
+    *,
+    lease_id: str,
+    expected_revision: int,
+    outcome: str,
+    idempotency_key: str,
+    scratch: Path,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Spawn a supervised detaching worker plus two negative controls, recover, and observe facts."""
+    from .controller import ControllerError
+    from .process_supervisor import read_proc
+
+    scratch.mkdir(parents=True, exist_ok=True)
+    pid_file = scratch / f"{idempotency_key}-grandchild.pid"
+    # The unrelated control runs in its own session, as a reparented daemon would, so it is part of the
+    # supervisor's candidate universe and exercises the attribution rule. It must stay untouched.
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    caller_registered = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    if sys.platform.startswith("linux"):
+        _wait_past_start_tick(unrelated.pid)
+    facts: dict[str, Any] = {"supervision_error": None}
+    root_identity: tuple[int, int] | None = None
+    grandchild_identity: tuple[int, int] | None = None
+    try:
+        ctrl.register_owned_resource(feature_id, milestone_id, lease_id=lease_id, resource_type="process",
+                                     resource_id=str(caller_registered.pid))
+        owned = None
+        try:
+            owned = ctrl.spawn_supervised_process(feature_id, milestone_id, lease_id=lease_id,
+                                                  argv=[sys.executable, "-c", _DETACHING_WORKER, str(pid_file)])
+        except ControllerError as exc:
+            facts["supervision_error"] = exc.code
+        if owned is not None:
+            root_identity = (owned["metadata"]["pid"], owned["metadata"]["start_time"])
+            gpid = _wait_for_pid_file(pid_file)
+            g_info = read_proc(gpid) if gpid is not None else None
+            grandchild_identity = (g_info.pid, g_info.start_time) if g_info is not None else None
+        rec = ctrl.recover_interrupted_worker(feature_id, milestone_id, lease_id=lease_id, outcome=outcome,
+                                              expected_revision=expected_revision,
+                                              idempotency_key=idempotency_key)
+        cleaned_ok = owned is not None and any(
+            r["resource_id"] == owned["resource_id"] and r["outcome"] == "terminated_verified"
+            for r in rec["cleaned_resources"])
+        facts.update({
+            "supervised_root_spawned": owned is not None,
+            "supervised_root_reaped": root_identity is not None and not _same_process_alive(root_identity),
+            "detached_grandchild_observed": grandchild_identity is not None,
+            "detached_grandchild_reaped": grandchild_identity is not None and not _same_process_alive(grandchild_identity),
+            "supervised_resource_cleaned": cleaned_ok,
+            "unrelated_alive": unrelated.poll() is None,
+            "caller_registered_alive": caller_registered.poll() is None,
+            "caller_registered_unverified": any(
+                r["resource_id"] == str(caller_registered.pid) and r["outcome"] == "unverified_no_supervisor"
+                for r in rec["unresolved_resources"]),
+            "termination_requested": rec.get("termination_requested") is True,
+            "worker_termination_verified": rec["worker_termination_verified"] is True,
+        })
+    finally:
+        for proc in (unrelated, caller_registered):
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001 - best-effort cleanup of this probe's own children
+                continue
+        _kill_identity(grandchild_identity)
+    return facts, rec
 
 
 def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
@@ -673,6 +822,13 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         cited_defects=["stale DM button"],
         idempotency_key="sim-rep-1",
     )
+    for mid, cases in (("M1", ["public-page;renders"]), ("M2", ["themes;tenant-isolated"])):
+        ctrl.run_independent_milestone_verification(
+            fid, mid, command_argv=[sys.executable, "-m", "pytest", "test_sim.py", "-q"],
+            case_ids=cases, layer="unit", environment="python-unit",
+            expected_revision=ctrl.get_feature(fid)["revision"], idempotency_key=f"sim-reverify-{mid}")
+    repaired_ci = ctrl.process_ci_notification(fid, head_sha=repaired_sha, ci_state="SUCCESS",
+                                               idempotency_key="sim-ci-repair")
     tar_ver = ctrl.record_targeted_verification(
         fid,
         head_sha=repaired_sha,
@@ -683,7 +839,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     )
     tar_counters = tar_ver["state"]["counters"]
     scenarios["genuine_defect_bounded_repair"] = {
-        "ok": rev_def["state"]["qa_state"] == "DEFECTS_FOUND" and tar_ver["state"]["qa_state"] == "APPROVED" and tar_counters["substantive_qa_reviews"] == 1 and tar_counters["source_repair_rounds"] == 1 and tar_counters["targeted_qa_verifications"] == 1,
+        "ok": rev_def["state"]["qa_state"] == "DEFECTS_FOUND" and repaired_ci["qa_state"] == "TARGETED_REVIEW" and tar_ver["state"]["qa_state"] == "APPROVED" and tar_counters["substantive_qa_reviews"] == 1 and tar_counters["source_repair_rounds"] == 1 and tar_counters["targeted_qa_verifications"] == 1,
         "executed": True,
         "verdict": "TARGETED_VERIFIED_ONE_REPAIR",
         "evidence": dict(tar_counters),
@@ -727,40 +883,40 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     }
 
     # 7 & 9. timeout_crash_lease_fence + owned_orphan_cleanup
+    from .process_supervisor import ProcessSupervisor
+
     l_crash = ctrl.acquire_lease(fid, "M1", worker_id="w-crash", run_id="r-crash", expected_revision=inv["revision"], idempotency_key="sim-l-crash")
-    owned_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    unrelated_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        ctrl.register_owned_resource(fid, "M1", lease_id=l_crash["lease"]["lease_id"], resource_type="process", resource_id=str(owned_proc.pid))
-        (repo_dir / "dirty_work.txt").write_text("preserved\n")
-        rec = ctrl.recover_interrupted_worker(
-            fid,
-            "M1",
-            lease_id=l_crash["lease"]["lease_id"],
-            outcome="runtime_deadline",
-            expected_revision=l_crash["state"]["revision"],
-            idempotency_key="sim-rec-crash",
-        )
-        unrelated_alive = unrelated_proc.poll() is None
-    finally:
-        for p in (owned_proc, unrelated_proc):
-            try:
-                p.terminate()
-                p.wait(timeout=2)
-            except Exception:
-                pass
+    (repo_dir / "dirty_work.txt").write_text("preserved\n")
+    with ProcessSupervisor() as supervisor:
+        sup_ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2],
+                              process_supervisor=supervisor)
+        facts, rec = _supervised_recovery_probe(
+            sup_ctrl, fid, "M1", lease_id=l_crash["lease"]["lease_id"], outcome="runtime_deadline",
+            expected_revision=l_crash["state"]["revision"], idempotency_key="sim-rec-crash",
+            scratch=sim_dir / "supervision")
+        supervisor_caps = supervisor.capabilities()
+    fence_ok = (rec["fenced_lease_id"] == l_crash["lease"]["lease_id"]
+                and rec["state"]["milestones"]["M1"]["state"] == "CHECKPOINTED"
+                and facts.get("worker_termination_verified") is True
+                and facts.get("supervised_root_reaped") is True
+                and facts.get("detached_grandchild_reaped") is True)
     scenarios["timeout_crash_lease_fence"] = {
-        "ok": rec["fenced_lease_id"] == l_crash["lease"]["lease_id"] and rec["state"]["milestones"]["M1"]["state"] == "CHECKPOINTED" and (repo_dir / "dirty_work.txt").is_file(),
+        "ok": fence_ok,
         "executed": True,
-        "verdict": "FENCED_RESUME_SAME_MILESTONE",  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
-        "evidence": {"fenced_lease_id": rec["fenced_lease_id"], "milestone_state": rec["state"]["milestones"]["M1"]["state"]},
+        "verdict": "LEASE_FENCED_PROCESS_TREE_EXIT_VERIFIED" if fence_ok else "PROCESS_TREE_EXIT_UNVERIFIED",  # g0:allow:secrets public fault verdict
+        "evidence": {"fenced_lease_id": rec["fenced_lease_id"], "milestone_state": rec["state"]["milestones"]["M1"]["state"],
+                     "supervisor": {k: supervisor_caps[k] for k in ("available", "reason", "child_subreaper")}, **facts},
     }
-    cleaned_ids = [r["resource_id"] for r in rec["cleaned_resources"]]
+    cleanup_ok = (facts.get("supervised_resource_cleaned") is True
+                  and facts.get("detached_grandchild_reaped") is True
+                  and facts.get("unrelated_alive") is True
+                  and facts.get("caller_registered_alive") is True
+                  and facts.get("caller_registered_unverified") is True)
     scenarios["owned_orphan_cleanup"] = {
-        "ok": str(owned_proc.pid) in cleaned_ids and unrelated_alive is True,
+        "ok": cleanup_ok,
         "executed": True,
-        "verdict": "OWNED_RESOURCES_ONLY_CLEANED",  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
-        "evidence": {"cleaned_resources": cleaned_ids, "unrelated_alive": unrelated_alive},
+        "verdict": "SUPERVISED_TREE_REAPED_UNTRUSTED_PIDS_UNTOUCHED" if cleanup_ok else "RESOURCE_CLEANUP_UNVERIFIED",  # g0:allow:secrets public fault verdict
+        "evidence": {"cleaned_resources": rec["cleaned_resources"], "unresolved_resources": rec["unresolved_resources"], **facts},
     }
 
     # 8. external_hold
@@ -785,26 +941,55 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
 
     # 10. visual_false_positive_rejection
     fid_vis = "sim-feature-vis"
+    # The recovery scenario deliberately preserves dirty work in repo_dir.
+    # Use a separate clean repository for independent visual verification.
+    vis_repo = sim_dir / "visual-repo"
+    vis_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=vis_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "simulation"], cwd=vis_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "simulation@example.invalid"], cwd=vis_repo, check=True)
+    (vis_repo / ".gitignore").write_text(".hermes/\n__pycache__/\n*.pyc\n")
+    (vis_repo / "test_sim.py").write_text("def test_sim():\n    assert 1 == 1\n")
+    subprocess.run(["git", "add", "."], cwd=vis_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "visual simulation"], cwd=vis_repo, check=True)
+    vis_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=vis_repo, text=True).strip()
     st_v = ctrl.create_feature(
         fid_vis,
         repository="janne022/hermes-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
-        worktree_path=str(repo_dir),
+        worktree_path=str(vis_repo),
         branch="main",
-        base_sha=repaired_sha,
+        base_sha=vis_sha,
         idempotency_key="sim-create-vis",
     )
+    st_v = ctrl.approve_contract(fid_vis, contract=contract, expected_revision=st_v["revision"],
+                                 approver="planner", idempotency_key="sim-app-vis")
+    for milestone, cases in (("M1", ["public-page;renders"]), ("M2", ["themes;tenant-isolated"])):
+        lease = ctrl.acquire_lease(fid_vis, milestone, worker_id=f"vis-{milestone}", run_id=f"vis-{milestone}",
+                                   expected_revision=st_v["revision"], idempotency_key=f"sim-lease-vis-{milestone}")
+        requested = ctrl.request_milestone_verification(
+            fid_vis, milestone, lease_id=lease["lease"]["lease_id"], head_sha=vis_sha,
+            summary="visual scenario prerequisite", expected_revision=lease["state"]["revision"],
+            idempotency_key=f"sim-request-vis-{milestone}")
+        st_v = ctrl.run_independent_milestone_verification(
+            fid_vis, milestone, command_argv=[sys.executable, "-m", "pytest", "test_sim.py", "-q"],
+            case_ids=cases, layer="unit", environment="python-unit", expected_revision=requested["revision"],
+            idempotency_key=f"sim-verify-vis-{milestone}")
+    pending_vis = ctrl.request_final_qa(fid_vis, head_sha=vis_sha, pr_number=41, ci_state="PENDING",
+                                        expected_revision=st_v["revision"], idempotency_key="sim-pending-vis")
+    ctrl.process_ci_notification(fid_vis, head_sha=vis_sha, ci_state="SUCCESS", idempotency_key="sim-ci-vis")
+    st_v = ctrl.get_feature(fid_vis)
     vis_rev = ctrl.record_review_verdict(
         fid_vis,
-        head_sha=repaired_sha,
+        head_sha=vis_sha,
         verdict="REJECTED_VISUAL",
         reviewer="qa-judge",
         visual_evidence={"viewport": "mobile-375x667", "defect": "button clipped"},
         expected_revision=st_v["revision"],
         idempotency_key="sim-vis-rej",
     )
-    vis_rel = ctrl.evaluate_release(fid_vis, expected_head_sha=repaired_sha)
+    vis_rel = ctrl.evaluate_release(fid_vis, expected_head_sha=vis_sha)
     scenarios["visual_false_positive_rejection"] = {
-        "ok": vis_rev["state"]["qa_state"] == "DEFECTS_FOUND" and vis_rel["eligible"] is False and "QA_NOT_APPROVED" in vis_rel["reasons"],
+        "ok": not pending_vis["admitted"] and vis_rev["state"]["qa_state"] == "DEFECTS_FOUND" and vis_rel["eligible"] is False and "QA_NOT_APPROVED" in vis_rel["reasons"],
         "executed": True,
         "verdict": "BLOCKED_DEFECTS_FOUND",  # g0:allow:secrets docs/pipeline-v2/p5-testing.md public fault verdict
         "evidence": {"qa_state": vis_rev["state"]["qa_state"], "eligible": vis_rel["eligible"]},
@@ -863,7 +1048,10 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
     ci_wait_model_calls = 0
     dup_side_effects = 0
     orphans_remaining = 0
+    unverified_terminations = 0
+    negative_control_failures = 0
     all_replays_ok = True
+    from .process_supervisor import ProcessSupervisor
 
     contract = {
         "id": "chaos-feature",
@@ -918,29 +1106,22 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         except ControllerError as exc:
             assert exc.code == "worktree_lease_busy"
 
-        owned_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        try:
-            ctrl.register_owned_resource(fid, "M1", lease_id=l1["lease"]["lease_id"], resource_type="process", resource_id=str(owned_proc.pid))
-            rec = ctrl.recover_interrupted_worker(
-                fid,
-                "M1",
-                lease_id=l1["lease"]["lease_id"],
-                outcome=outcomes[idx % len(outcomes)],
-                expected_revision=l1["state"]["revision"],
-                idempotency_key=f"c-rec-{idx}",
-            )
-            try:
-                owned_proc.wait(timeout=2)
-            except Exception:
-                pass
-            if owned_proc.poll() is None:
-                orphans_remaining += 1
-        finally:
-            try:
-                owned_proc.terminate()
-                owned_proc.wait(timeout=1)
-            except Exception:
-                pass
+        with ProcessSupervisor() as supervisor:
+            sup_ctrl = Controller(t_dir / "chaos.db", root=Path(__file__).resolve().parents[2],
+                                  process_supervisor=supervisor)
+            facts, rec = _supervised_recovery_probe(
+                sup_ctrl, fid, "M1", lease_id=l1["lease"]["lease_id"], outcome=outcomes[idx % len(outcomes)],
+                expected_revision=l1["state"]["revision"], idempotency_key=f"c-rec-{idx}",
+                scratch=t_dir / "supervision")
+        if facts.get("supervised_root_spawned") and not facts.get("supervised_root_reaped"):
+            orphans_remaining += 1
+        if not facts.get("detached_grandchild_reaped"):
+            orphans_remaining += 1
+        if not facts.get("worker_termination_verified"):
+            unverified_terminations += 1
+        if not (facts.get("unrelated_alive") and facts.get("caller_registered_alive")
+                and facts.get("caller_registered_unverified")):
+            negative_control_failures += 1
 
         # Resume M1 and verify M1 + M2
         l1_res = ctrl.acquire_lease(fid, "M1", worker_id=f"w1b-{idx}", run_id=f"r1b-{idx}", expected_revision=rec["state"]["revision"], idempotency_key=f"c-l1b-{idx}")
@@ -977,6 +1158,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             all_replays_ok = False
         trial_receipts.append({
             "trial": idx,
+            "supervision": facts,
             "feature_id": fid,
             "revision": rev1_dup["state"]["revision"],
             "journal_replay_verified": replay_ok,
@@ -988,6 +1170,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             and ci_wait_model_calls == 0
             and dup_side_effects == 0
             and orphans_remaining == 0
+            and unverified_terminations == 0
+            and negative_control_failures == 0
             and all_replays_ok
         ),
         "iterations": iterations,
@@ -995,6 +1179,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         "ci_wait_model_invocations": ci_wait_model_calls,
         "duplicate_transition_side_effects": dup_side_effects,
         "orphan_processes_remaining": orphans_remaining,
+        "unverified_terminations": unverified_terminations,
+        "negative_control_failures": negative_control_failures,
         "journal_replay_verified": all_replays_ok,
         "trial_receipts": trial_receipts,
     }
