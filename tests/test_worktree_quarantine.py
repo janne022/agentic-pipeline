@@ -475,8 +475,10 @@ def test_simulation_only_supervisor_is_private_to_native_adapter():
     import hermes_pipeline
 
     src = Path(hermes_pipeline.__file__).resolve().parent
+    name = "_Simulation" + "Only" + "Supervisor"
     users = []
     for path in src.rglob("*.py"):
-        if "_SimulationOnlySupervisor" in path.read_text(encoding="utf-8"):
+        text = path.read_text(encoding="utf-8")
+        if name in text:
             users.append(path.name)
     assert users == ["native_adapter.py"]
