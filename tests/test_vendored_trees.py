@@ -91,7 +91,7 @@ class TestGateSkips:
         code, g = _gate(repo, gate, diff)
         assert code == 1
         assert len(g["violations"]) == 1 and "src/app.py" in g["violations"][0]
-        assert f"note: {gate}: skipped 1 vendored file(s) under skills/imp" in g["notes"]
+        assert f"{gate}: skipped 1 vendored file(s) under skills/imp" in g["notes"]
 
     def test_only_vendored_passes_with_note(self, tmp_path, gate):
         repo = _repo(tmp_path)
@@ -99,7 +99,7 @@ class TestGateSkips:
                           ("skills/imp/b/c.md", [BAD[gate]], [])])
         code, g = _gate(repo, gate, diff)
         assert code == 0, g
-        assert f"note: {gate}: skipped 2 vendored file(s) under skills/imp" in g["notes"]
+        assert f"{gate}: skipped 2 vendored file(s) under skills/imp" in g["notes"]
 
     def test_vendored_md_itself_is_scanned(self, tmp_path, gate):
         repo = _repo(tmp_path)
