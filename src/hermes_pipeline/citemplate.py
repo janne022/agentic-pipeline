@@ -511,6 +511,15 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             "push": {"branches": [default_branch]},
         },
         "permissions": {"contents": "read"},
+        # A newer push to the same PR branch supersedes the run for the older
+        # head: its result can no longer be exact-head evidence, and on a small
+        # self-hosted pool it only delays the run that matters. Pushes to the
+        # default branch are never cancelled, so every landed commit keeps its
+        # own run.
+        "concurrency": {
+            "group": "pipeline-${{ github.event.pull_request.number || github.sha }}",
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+        },
         "jobs": jobs,
     }
 
