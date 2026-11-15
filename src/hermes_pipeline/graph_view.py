@@ -691,11 +691,7 @@ def _build_projection(
     # boundary, and the tree marking a file as self-contained because its
     # crossing row did not fit would be the same falsehood as a missing
     # finding. The set is a claim about the repository, not about the payload.
-    system_tree = _system_tree(
-        nodes,
-        cap=min(NODE_CAPS["system_tree"], NODE_CAPS["nodes"]),
-        boundary=_boundary_ids(nodes, contract_population),
-    )
+    system_tree, tree_ids, witnesses = _witnessed_system_tree(nodes, contract_population)
 
     # Every capped array is cut to its cap, and the truncation entry reports the
     # cut array's real length. A report that says "showing 250 of 1134" beside a
@@ -705,9 +701,8 @@ def _build_projection(
     # id any view names is resolvable in the artifact. A prefix of an id-sorted
     # list left 58 of 500 tree rows pointing outside the payload, which reads
     # as "this file is not in the graph" rather than "the cap cut it".
-    # The tree is reserved first because it is the view with the most rows; the
-    # interior and the contract rim are small enough to fit in what is left, and
-    # any shortfall is reported rather than absorbed silently.
+    # Tree rows and one witness for each visible boundary are reserved first;
+    # any remaining citation shortfall is reported rather than hidden.
     # The edges are capped *before* the citation set is taken. Only the rows
     # that ship can be read, so a citation the payload dropped is not a
     # citation; taking the set first counted 66 CONTAINS rows the cap had
@@ -729,7 +724,7 @@ def _build_projection(
     # excluded. They partition the same set the single ``dangling_citations``
     # used to conflate, so their sum is the number a reader computed before and
     # neither bucket is a second meaning of the other.
-    node_rows, cap_cut = _nodes_for_citations(nodes, cited)
+    node_rows, cap_cut = _nodes_for_citations(nodes, cited, preferred=tree_ids | witnesses)
     outside_scope = len(cited - {node["id"] for node in node_rows} - _scope_ids)
     # The provenance of the edges the shipped **matched** rows carry, counted
     # from those rows rather than asserted. The population is rows where the
@@ -1460,6 +1455,7 @@ def _contracts(
     by_name = _name_index(nodes)
     file_owner = {n["file"]: n["id"] for n in nodes if n["type"] == "file" and n.get("file")}
     evidence = _source_evidence(repo, nodes)
+    nested_defs = _nested_python_defs(nodes)
 
     publishers: dict[str, list[str]] = {}
     consumers: dict[str, list[str]] = {}
@@ -1557,7 +1553,8 @@ def _contracts(
                 if i != edge["src"] and (
                     edge["dst"] not in shadowed.get(_call_site(edge), set())
                     or by_id[i].get("file") == by_id.get(edge["src"], {}).get("file")
-                )
+                ) and _candidate_allowed(by_id[i], by_id.get(edge["src"], {}).get("file"))
+                and _bare_call_sees(edge["src"], i, by_id, nested_defs)
             ]
             # A dotted callee that is an identifier chain (``storage.load_state``)
             # is a qualified call, not a call expression holding code: the
@@ -1836,10 +1833,26 @@ def _js_static_member_targets(
     # line range still bounds them: exactly one same-named member inside it.
     # A non-class export carries no range (0), so nothing falls inside it.
     _, line, end = entry
+
+    def span_of(node_id: str) -> tuple[int, int]:
+        span = by_id[node_id].get("span") or [0, 0]
+        return (span[0] or 0, span[1] or 0)
+
+    def nested(node_id: str) -> bool:
+        # A function declared inside another function's body is not a member
+        # of the class, even though the extractor files it under a bare name.
+        start, finish = span_of(node_id)
+        return any(other != node_id and by_id[other].get("file") == file
+                   and by_id[other].get("type") in {"function", "method"}
+                   and span_of(other) != (start, finish)
+                   and span_of(other)[0] <= start and finish <= span_of(other)[1]
+                   and line <= span_of(other)[0] <= end
+                   for other in by_id)
+
     targets = [node_id for node_id in by_name.get(member, [])
                if node_id != edge["src"] and by_id[node_id].get("file") == file
                and _symbol_path(node_id) in {member, f"{entry[0]}.{member}"}
-               and line <= ((by_id[node_id].get("span") or [0])[0] or 0) <= end]
+               and line <= span_of(node_id)[0] <= end and not nested(node_id)]
     return targets if len(targets) == 1 else []
 
 
@@ -1926,6 +1939,44 @@ def _candidate_allowed(target: dict[str, Any], caller_file: str | None) -> bool:
     if _DISAMBIGUATOR.search(str(target["id"])) and target_file != caller_file:
         return False
     return True
+
+
+def _nested_python_defs(nodes: list[dict[str, Any]]) -> set[str]:
+    """Ids of Python functions whose span lies strictly inside another
+    function's span in the same file: nested definitions, whatever their id."""
+    spans: dict[str, list[tuple[int, int, str]]] = {}
+    for node in nodes:
+        span = node.get("span") or []
+        if (node.get("kind") == "symbol" and node.get("type") in {"function", "method"}
+                and str(node.get("file") or "").endswith(".py") and len(span) == 2
+                and all(type(part) is int for part in span)):
+            spans.setdefault(node["file"], []).append((span[0], span[1], node["id"]))
+    nested: set[str] = set()
+    for entries in spans.values():
+        for start, end, node_id in entries:
+            if any(o_start <= start and end <= o_end and (o_start, o_end) != (start, end)
+                   for o_start, o_end, other in entries if other != node_id):
+                nested.add(node_id)
+    return nested
+
+
+def _bare_call_sees(
+    caller: str, target: str, by_id: dict[str, dict[str, Any]], nested_defs: set[str],
+) -> bool:
+    """Whether a bare Python call can name ``target`` at all.
+
+    A nested definition is reachable only from its own file. ``helper()``
+    inside ``C.run`` does not name ``C.helper``: class scope is invisible to
+    the functions defined in it, so only code in the owner's own body (the
+    owner is the caller) sees a member by its bare name.
+    """
+    file = by_id.get(target, {}).get("file") or ""
+    if not file.endswith(".py"):
+        return True
+    if target in nested_defs and by_id.get(caller, {}).get("file") != file:
+        return False
+    owner, dot, _ = _symbol_path(target).rpartition(".")
+    return not dot or _symbol_path(caller) == owner
 
 
 def _call_site(edge: dict[str, Any]) -> tuple[str, int]:
@@ -2891,6 +2942,12 @@ def _js_direct_block_bindings(
                                 found.add("*")
                             found.update(name for name, target in program_imports.items()
                                          if target is None)
+            if node.type == "for_in_statement":
+                # ``for (const name of xs)`` binds ``name`` in the loop, also
+                # at program scope where no function scan reaches it.
+                pattern = node.child_by_field_name("left")
+                if pattern is not None:
+                    found.update(names(pattern) or {"*"})
             if node.type == "catch_clause":
                 pattern = node.child_by_field_name("parameter")
                 if pattern is not None:
@@ -2947,6 +3004,15 @@ def _js_direct_block_bindings(
         # in ``enclosing`` or ``bound`` and leaves the call uncertain above.
         if "*" in enclosing:
             continue
+        # ``import { worker as w }`` binds ``w`` only. A bare ``worker`` that
+        # nothing in the file binds is not that import: it must not fall back
+        # to the same-named export, so it is treated as not attributable.
+        renamed_away = {target[2] for local_name, target in program_imports.items()
+                        if target is not None and target[0] == "named" and target[2] != local_name
+                        and target[2] != "default"}
+        renamed_away -= set(program_imports) | enclosing | bound | local
+        if renamed_away and not program_import_unknown:
+            result[site] = result.get(site, set()) | renamed_away
         visible = {name: target for name, target in program_imports.items()
                    if target is not None and name not in enclosing and name not in bound
                    and name not in local}
@@ -3730,11 +3796,20 @@ def _fixture_parameter_files(
 
 
 def _indexed_py_files(repo: Path) -> list[str]:
-    """Every Python file the repository holds, repository-relative."""
+    """Every Python file the repository holds, repository-relative.
+
+    Owner-listed vendored trees are left out, as the graph itself leaves them
+    out: their files must not become test or fixture consumers.
+    """
+    from .repo_graph.extract import vendored_dirs
+
+    vendored = vendored_dirs(repo)
     return [
         str(p.relative_to(repo))
         for p in sorted(repo.rglob("*.py"))
-        if ".hermes" not in p.parts and not p.name.startswith(".")
+        if ".hermes" not in p.parts
+        and not p.name.startswith(".")
+        and not any(p.relative_to(repo).parts[: len(v)] == v for v in vendored)
     ]
 
 
@@ -4631,24 +4706,78 @@ def _cited_node_ids(
     return cited
 
 
+def _witnessed_system_tree(
+    nodes: list[dict[str, Any]], contract_rows: list[dict[str, Any]],
+) -> tuple[dict[str, Any], set[str], set[str]]:
+    """Fit tree rows and one witness per boundary into the shared node cap."""
+    if NODE_CAPS["system_tree"] < 1 or NODE_CAPS["nodes"] < 1:
+        raise GraphViewError("system tree and node caps must be positive")
+    boundary = _boundary_ids(nodes, contract_rows)
+    initial_cap = min(NODE_CAPS["system_tree"], NODE_CAPS["nodes"])
+    def build(cap: int) -> tuple[dict[str, Any], set[str], set[str]]:
+        tree = _system_tree(nodes, cap=cap, boundary=boundary)
+        tree_ids = _cited_node_ids(tree, {}, [])
+        witnesses = _boundary_witnesses(tree, nodes, contract_rows, tree_ids)
+        return tree, tree_ids, witnesses
+    tree, tree_ids, witnesses = build(initial_cap)
+    if len(tree_ids | witnesses) > NODE_CAPS["nodes"]:
+        low, high = 1, initial_cap
+        tree, tree_ids, witnesses = build(low)
+        while high - low > 1:
+            middle = (low + high) // 2
+            candidate = build(middle)
+            if len(candidate[1] | candidate[2]) <= NODE_CAPS["nodes"]:
+                low = middle
+                tree, tree_ids, witnesses = candidate
+            else:
+                high = middle
+        tree["truncation"]["reading"] += "; reduced to retain boundary evidence within the node cap"
+    return tree, tree_ids, witnesses
+
+
+def _boundary_witnesses(
+    system_tree: dict[str, Any], nodes: list[dict[str, Any]],
+    contract_rows: list[dict[str, Any]], tree_ids: set[str],
+) -> set[str]:
+    """Keep one cross-file consumer for each boundary symbol in the tree."""
+    file_of = {node["id"]: node.get("file") for node in nodes}
+    marked: set[str] = set()
+    def collect(row: dict[str, Any]) -> None:
+        if row.get("kind") == "symbol" and row.get("boundary"):
+            marked.add(row["id"])
+        for child in row.get("children") or []:
+            collect(child)
+    collect(system_tree["tree"])
+    witnesses: set[str] = set()
+    for row in contract_rows:
+        symbol = row["id"]
+        own = file_of.get(symbol)
+        if symbol not in marked or own is None:
+            continue
+        candidates = sorted(c for c in row["consumers"] if file_of.get(c) not in (None, own))
+        if candidates:
+            witnesses.add(next((c for c in candidates if c in tree_ids), candidates[0]))
+    return witnesses
+
+
 def _nodes_for_citations(
-    nodes: list[dict[str, Any]], cited: set[str]
+    nodes: list[dict[str, Any]], cited: set[str], *, preferred: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Ship the nodes the views cite first, then fill the cap, and count the loss.
+    """Reserve preferred evidence, then cited nodes, and count citation loss.
 
     Returns the rows and the number of cited ids the cap could not include. A
     caller reports that count so a reader who finds a citation with no node row
     is told the cap dropped it rather than left to conclude the repository has
     no such node.
 
-    The count is the cited ids that did not survive, not ``cited - kept``:
-    ``kept`` is padded with uncited nodes once the citations are in, so
-    subtracting its length from the citation count subtracts the padding too
-    and reported -31 on a payload that had lost nothing.
+    Preferred tree rows and boundary witnesses can use part of the budget.
+    Count cited IDs actually missing from the result rather than subtracting
+    the size of the padded node array from the citation count.
     """
     cap = NODE_CAPS["nodes"]
     by_id = {node["id"]: node for node in nodes}
-    ordered = sorted(cited & set(by_id))
+    preferred = (preferred or set()) & set(by_id)
+    ordered = sorted(preferred) + sorted((cited & set(by_id)) - preferred)
     kept = [by_id[node_id] for node_id in ordered[:cap]]
     seen = {node["id"] for node in kept}
     for node in nodes:
@@ -4657,7 +4786,7 @@ def _nodes_for_citations(
         if node["id"] not in seen:
             kept.append(node)
             seen.add(node["id"])
-    return sorted(kept, key=lambda n: n["id"]), max(0, len(ordered) - cap)
+    return sorted(kept, key=lambda n: n["id"]), len((cited & set(by_id)) - seen)
 
 
 def lookup_result(snapshot: dict[str, Any], kind: str, value: str) -> dict[str, Any]:

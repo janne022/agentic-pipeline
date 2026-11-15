@@ -363,3 +363,33 @@ class TestJobNamesAreCanonical:
                         f"stacks={stacks} job '{gate}' step {i} is neither a "
                         f"`uses` nor a `run` step: {step}"
                     )
+
+
+class TestDocClaimsOnANonEmptyDiff:
+    """Issue #202: `doc-claims` exited 2 with no result line on a real diff.
+
+    The gate is declared only by a `doc_claims:` block in the manifest. A repo
+    without one has no such gate in its plan, so the runner exits 2 (config
+    error). It recorded the reason only in the artifact, so the caller saw an
+    exit code and nothing else.
+    """
+
+    def test_undeclared_gate_exits_2_and_says_why(self, tmp_path):
+        checkout = _ci_checkout(tmp_path, "undeclared")
+        proc = _run_vendored(checkout, "doc-claims",
+                             HPIPE_DIFF_SOURCE="origin/main...HEAD")
+        assert proc.returncode == 2
+        assert "config error" in proc.stderr
+        assert "doc-claims" in proc.stderr
+
+    def test_declared_gate_prints_a_result_line(self, tmp_path):
+        checkout = _ci_checkout(tmp_path, "declared")
+        (checkout / ".hermes" / "pipeline.yaml").write_text(
+            'version: 1\ngates:\n  unit: { cmd: "pytest -q" }\n'
+            'doc_claims:\n  markdown: ["**/*.md"]\n',
+            encoding="utf-8",
+        )
+        proc = _run_vendored(checkout, "doc-claims",
+                             HPIPE_DIFF_SOURCE="origin/main...HEAD")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "PASS: doc-claims" in proc.stdout

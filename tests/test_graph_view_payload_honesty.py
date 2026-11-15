@@ -208,34 +208,12 @@ class TestInteriorCallsResolveAgainstTheGraph:
             "the reader must be able to see which symbols the name could mean"
         )
 
-    def test_the_contracts_view_and_the_interior_agree_on_one_name(
-        self, real: dict
-    ) -> None:
-        rows = {row["name"]: row for row in real["contracts"]}
-        calls = [
-            call
-            for entry in real["service_interior"]["entry_points"]
-            for call in entry["calls"]
-        ]
-        for call in calls:
-            contract = rows.get(call["dst"])
-            if contract is None or not contract.get("in_graph"):
-                continue
-            if len(call["candidates"]) > 1:
-                # A name shared by several definitions is ambiguous by design
-                # in the interior; the by-name contract row is one of them.
-                continue
-            assert call["in_graph"] is True, (
-                f"{call['dst']} is in_graph in the contract view and in_graph="
-                f"{call['in_graph']} in the interior; one graph cannot be both"
-            )
-
     def test_both_views_answer_the_same_call_the_same_way(
         self, tmp_path: Path
     ) -> None:
-        # The real repository does not happen to have a call whose callee is
-        # also a contract row, so the loop above can be empty and prove
-        # nothing. This fixture is built so it cannot: ``app.main`` calls
+        # A loop over the real repository could compare zero calls and pass
+        # without proving anything (#182), so the agreement is checked on a
+        # fixture that is built so it cannot be empty: ``app.main`` calls
         # ``helper``, ``helper`` is defined in the graph, so the interior and
         # the contract view are both answering one fact about one symbol.
         repo = tmp_path / "agree-repo"

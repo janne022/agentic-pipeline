@@ -33,6 +33,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 
 [tool.uv]
 # Keep uv resolution on Janne's 72-hour supply-chain cooldown boundary.

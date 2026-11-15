@@ -1,0 +1,34 @@
+# Vendored third-party skills are copied byte for byte (launcher scripts and
+# .cmd files depend on their exact line endings). Do not edit them.
+skills/impeccable/** -text
+.claude/skills/impeccable/** -text
+skills/emil-design-eng/** -text
+.claude/skills/emil-design-eng/** -text
+skills/animate/** -text
+.claude/skills/animate/** -text
+skills/review-animations/** -text
+.claude/skills/review-animations/** -text
+skills/improve-animations/** -text
+.claude/skills/improve-animations/** -text
+skills/find-animation-opportunities/** -text
+.claude/skills/find-animation-opportunities/** -text
+skills/remove-animations/** -text
+.claude/skills/remove-animations/** -text
+skills/choreograph/** -text
+.claude/skills/choreograph/** -text
+skills/animation-performance/** -text
+.claude/skills/animation-performance/** -text
+skills/animation-vocabulary/** -text
+.claude/skills/animation-vocabulary/** -text
+skills/apple-design/** -text
+.claude/skills/apple-design/** -text
+skills/gestures/** -text
+.claude/skills/gestures/** -text
+skills/pick-ui-library/** -text
+.claude/skills/pick-ui-library/** -text
+skills/mobile-native/** -text
+.claude/skills/mobile-native/** -text
+skills/break-ui/** -text
+.claude/skills/break-ui/** -text
+skills/learn-taste/** -text
+.claude/skills/learn-taste/** -text

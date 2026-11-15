@@ -1,0 +1,128 @@
+# Design workflow (React)
+
+Design is decided and stored in the repository before logic is built, and the UI
+is separable from the logic. This stops design changes from stranding
+frontend/backend logic and keeps the codebase from bloating.
+
+## The five phases
+
+| # | Phase | Who | Tool | Produces |
+|---|-------|-----|------|----------|
+| 1 | Product context | `designer` + owner | `/impeccable init` | `PRODUCT.md` |
+| 2 | Visual exploration: 2-3 directions, tokens | `designer` + owner | Penpot via the `penpot` MCP server | Penpot pages; `design/tokens/*.json` (W3C DTCG); `design/frames/<screen>.png`; `DESIGN.md` (`/impeccable document`) |
+| 3 | Critique | `designer` | `/impeccable critique`, `/impeccable audit` (+ Claude review: hierarchy, consistency, a11y, UX, responsive) | `design/critique/<yyyy-mm-dd>-<topic>.md`; owner approval in `design/APPROVED.md` |
+| 4 | React implementation from the approved design | `frontend-worker` | repo code, tokens to CSS variables | `src/ui/` components, hooks/services, screens |
+| 5 | Visual refinement | `frontend-worker` | browser screenshots vs `design/frames/`, Emil Kowalski skills, `/impeccable polish` + `/impeccable audit` | polished UI, same boundaries |
+
+Phase 4 does not start until `PRODUCT.md`, `DESIGN.md`, `design/tokens/` and a
+`design/APPROVED.md` entry covering the screen exist. The `frontend-worker`
+stops and reports "design phase incomplete" otherwise. `design/APPROVED.md`
+records the date, frames, tokens file and the DESIGN.md commit, and is written
+only after the owner approves in chat.
+
+## UI versus logic
+
+- Tokens (`design/tokens/*.json`) are turned into CSS variables by a generator;
+  components never hard-code colours, spacing or fonts.
+- Presentational components (`src/ui/`) render only from props and tokens: no
+  data fetching, no global state, no business rules, no imports from
+  api/services/stores.
+- Logic lives in hooks/services behind typed interfaces.
+- Screens compose hooks and presentational components.
+- A design change touches only tokens and presentational components.
+
+```tsx
+// src/ui/InvoiceRow.tsx - presentational: props + tokens only
+export interface InvoiceRowProps {
+  title: string;
+  amount: string;
+  status: "paid" | "due";
+  onOpen: () => void;
+}
+export function InvoiceRow({ title, amount, status, onOpen }: InvoiceRowProps) {
+  return (
+    <button className="invoice-row" data-status={status} onClick={onOpen}>
+      <span>{title}</span>
+      <span>{amount}</span>
+    </button>
+  ); // .invoice-row uses var(--space-3), var(--color-surface), ...
+}
+
+// src/features/invoices/useInvoices.ts - logic behind a typed interface
+export interface InvoiceService { list(): Promise<Invoice[]>; }
+export function useInvoices(service: InvoiceService) {
+  const [items, setItems] = useState<Invoice[]>([]);
+  useEffect(() => { service.list().then(setItems); }, [service]);
+  return { items };
+}
+
+// src/features/invoices/InvoicesScreen.tsx - composes both
+export function InvoicesScreen({ service }: { service: InvoiceService }) {
+  const { items } = useInvoices(service);
+  return <>{items.map(i => (
+    <InvoiceRow key={i.id} title={i.title} amount={format(i.amount)}
+      status={i.paid ? "paid" : "due"} onOpen={() => open(i.id)} />
+  ))}</>;
+}
+```
+
+## Penpot setup
+
+1. `tools/penpot/up.sh` starts Penpot (official compose, pinned tag) at
+   http://localhost:9001, bound to 127.0.0.1. Secrets are generated into the
+   git-ignored `tools/penpot/.env`.
+2. Register the first account in the Penpot UI (the owner does this).
+3. Enable MCP: Your account > Integrations > MCP Server, enable it and create a
+   key (shown once, non-recoverable, one key per user). Export it as the
+   `PENPOT_MCP_KEY` environment variable before starting Claude Code. Never
+   write the key to a file; `.mcp.json` references `${PENPOT_MCP_KEY}`.
+4. The server URL for this self-hosted install is
+   `http://localhost:9001/mcp/stream?userToken=...` (Penpot docs: the remote
+   form `https://<your-penpot-domain>/mcp/stream?userToken=YOUR_MCP_KEY`).
+5. The MCP plugin runs inside a Penpot browser tab. Per the Penpot docs, a tab
+   must be open with the file connected (File > MCP Server > Connect), only one
+   tab can own MCP at a time, MCP acts on the currently focused page, and the
+   tab must not be put to sleep or unloaded. Remote MCP exports shapes through
+   `export_shape` but cannot write to local file paths or import local images.
+
+## Security notes
+
+- impeccable engine: the vendored launcher `scripts/impeccable` runs a native
+  engine binary. If none is present it downloads
+  `https://github.com/pbakaus/impeccable/releases/download/engine-v<VERSION>/<asset>`
+  once into `~/.impeccable/bin/<VERSION>/`, and runs it only after its SHA-256
+  matches `engine-checksums.txt` shipped in the repository (fail closed). The
+  engine then runs unsandboxed with the agent's environment and network access.
+  To keep hooks off the network, pre-fetch once on a trusted network (run
+  any engine verb through `skills/impeccable/scripts/impeccable`; the checked
+  binary is cached under `~/.impeccable/bin/<VERSION>/`), or set `IMPECCABLE_BIN`
+  to a preinstalled binary. Both overrides weaken the pin: `IMPECCABLE_BIN` is
+  exec'd with no checksum or probe, and `IMPECCABLE_DOWNLOAD_BASE` redirects the
+  download host (the checksum still applies, but only to what the manifest
+  lists). The unversioned `~/.impeccable/bin/impeccable` is probed, not hashed.
+  Set these only in the owner's own environment, never in committed config.
+- The `designer` subagent has only Read, Grep, Glob, Write and Edit: no Bash and
+  no WebFetch, so it cannot run commands or reach the network. Its write scope
+  (`design/`, `PRODUCT.md`, `DESIGN.md`) is a prompt rule, not enforced; review
+  its diff for paths outside that scope.
+- Hooks (`.claude/settings.json`) run the engine on SessionStart, after every
+  Edit/Write (5 s timeout) and on Stop (30 s deep pass). They never block an
+  edit. Disable with `.impeccable/config.json` `hook.enabled: false`.
+- Live mode could otherwise spawn `claude`/`codex` with approvals bypassed for
+  "Apply"; `.claude/settings.json` sets `IMPECCABLE_LIVE_COPY_AGENT=chat` so
+  edits stay in the chat session.
+- Penpot is bound to localhost and its secrets live in the git-ignored
+  `tools/penpot/.env`. The MCP key is a password: do not share it in logs or
+  screenshots, and regenerate it if it leaks. Because Penpot takes it as a
+  `userToken=` query parameter, never paste a resolved URL into a file, issue,
+  PR or transcript; only the `${PENPOT_MCP_KEY}` placeholder may be committed
+  (a test enforces this for `.mcp.json` and `.claude/`).
+- Vendored skills (`skills/impeccable`, Emil Kowalski's) are third-party content
+  pinned by commit (see each `VENDORED.md`); re-vendor to update, never edit.
+
+## Planned pipeline gates (not implemented yet)
+
+- `ui-boundary`: presentational components may not import the data layer
+  (api/services/stores).
+- `design-lint`: `npx impeccable detect --json` on changed UI files.
+- A visual-diff check of rendered screens against `design/frames/`.

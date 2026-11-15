@@ -418,3 +418,32 @@ def test_aborted_qa_and_timed_out_planner_do_not_erase_completed_review(board):
     conn.execute("UPDATE task_runs SET outcome='changes_requested' WHERE id=3")
     conn.commit()
     assert not trusted_review(REPO, 9, HEAD, COMMENT)
+
+
+@pytest.mark.parametrize("outcome", ["crashed", "rate_limited", "timed_out", "spawn_failed"])
+@pytest.mark.parametrize("transition", [None, "status", "review_reopened", "blocked", "completed", "edited"])
+def test_failed_review_retry_never_discards_other_events(board, outcome, transition):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
+        pytest.skip("portable historical event fixture; native lifecycle is covered separately")
+    conn, task, _, _ = board
+    conn.execute("UPDATE task_events SET id=id+10 WHERE id>=4")
+    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review',?,11,11,'{}')", (task, outcome))
+    conn.execute("INSERT INTO task_events VALUES (4,?,3,'claimed',?,11)",
+                 (task, json.dumps({"run_id": 3, "source_status": "review"})))
+    if transition:
+        conn.execute("INSERT INTO task_events VALUES (5,?,3,?,'{}',11)", (task, transition))
+    conn.execute("INSERT INTO task_events VALUES (6,?,3,?,'{}',11)", (task, outcome))
+    conn.commit()
+    assert trusted_review(REPO, 9, HEAD, COMMENT) is (transition is None)
+
+
+def test_failed_claim_after_completed_review_is_not_treated_as_a_retry(board):
+    if os.environ.get("HERMES_NATIVE_SOURCE"):  # g0:allow:secrets #138 public test configuration key
+        pytest.skip("portable historical event fixture; native lifecycle is covered separately")
+    conn, task, _, _ = board
+    conn.execute("INSERT INTO task_runs VALUES (3,?,'qa-judge','review','crashed',13,14,'{}')", (task,))
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,3,'claimed',?,13)",
+                 (task, json.dumps({"run_id": 3, "source_status": "review"})))
+    conn.execute("INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES (?,3,'crashed','{}',14)", (task,))
+    conn.commit()
+    assert not trusted_review(REPO, 9, HEAD, COMMENT)
