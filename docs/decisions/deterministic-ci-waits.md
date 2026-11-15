@@ -8,6 +8,7 @@ supersedes: none
 evidence:
   - "Janne-approved CI-reader and opt-in wake-up contract: kanban t_3b550e05"
   - "Native Hermes public begin_scheduled_wait/apply_scheduled_wait_result APIs are deployed separately and are consumed without raw task-status SQL"
+  - "PR handoff prevention and local-only native integration: kanban t_1129ee15"
 ---
 
 # Deterministic CI verdicts and native scheduled waits
@@ -45,3 +46,23 @@ Read-only verdict:
 ```sh
 uv run hpipe ci-verdict --repo OWNER/REPO --pr NUMBER
 ```
+
+## Native review prerequisite protocol
+
+`hpipe ci-wait observe OWNER/REPO NUMBER` emits the same JSON verdict without
+importing any native board writer. This is the supported read-only subprocess
+boundary for the local native review-gate candidate. Required policy must be
+nonempty and the PR must still be open; old-head or absent-policy green is not
+authorization. The observer evaluates one captured required-check policy and
+returns pending if a later read differs. This is point-in-time evidence, not an
+atomic GitHub snapshot or an authenticated review handoff. The subprocess must
+be bounded and run with the normal scrubbed
+profile environment, never copied worker claim pins.
+
+The separately delivered native patch parks PR-bearing request_review calls on
+their existing card and processes due waits from dispatch_once, on its existing
+board connection. It replaces manual opt-in for those handoffs only after an
+operator installs the patch. Pending CI does not consume a semantic review or
+repair allowance. Truly non-PR reviews retain their existing behavior. No extra
+cron registration is required for this integration; do not register a parallel
+monitor. Toolkit publication alone does not install or activate native prevention.
