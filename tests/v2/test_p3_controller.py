@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -56,6 +57,19 @@ def _init_git_repo(path: Path) -> str:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _seed_eligible_qa(ctrl: Controller, feature_id: str, head_sha: str) -> dict:
+    """Set up verified milestones for accounting tests, then admit through CI."""
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?",
+                     (head_sha, feature_id))
+        conn.execute("UPDATE features SET pr_number = 40, feature_state = 'INTEGRATION_READY' WHERE feature_id = ?",
+                     (feature_id,))
+    ctrl.process_ci_notification(feature_id, head_sha=head_sha, ci_state="SUCCESS", idempotency_key="seed-ci")
+    state = ctrl.get_feature(feature_id)
+    assert state["feature_state"] == "QA_READY" and state["qa_state"] == "ELIGIBLE"
+    return state
+
+
 def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
@@ -88,24 +102,23 @@ def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path
         expected_revision=c_state["revision"],
         idempotency_key="lease-m1",
     )
-    ctrl.request_milestone_verification(
-        "feat-ci-wait",
-        "M1",
-        lease_id=leased["lease"]["lease_id"],
-        head_sha=head_sha,
-        summary="m1 verified",
-        expected_revision=leased["state"]["revision"],
-        idempotency_key="req-m1",
-    )
     (repo_dir / "test_m1.py").write_text("def test_ok(): pass\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add test"], cwd=repo_dir, check=True)
     head_sha2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
-
+    ctrl.request_milestone_verification(
+        "feat-ci-wait",
+        "M1",
+        lease_id=leased["lease"]["lease_id"],
+        head_sha=head_sha2,
+        summary="m1 verified",
+        expected_revision=leased["state"]["revision"],
+        idempotency_key="req-m1",
+    )
     ctrl.run_independent_milestone_verification(
         "feat-ci-wait",
         "M1",
-        command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
         case_ids=["public-page;renders"],
         layer="unit",
         environment="python-unit",
@@ -193,24 +206,23 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         expected_revision=c_state["revision"],
         idempotency_key="lease-m1",
     )
-    ctrl.request_milestone_verification(
-        "feat-defect-repair",
-        "M1",
-        lease_id=leased["lease"]["lease_id"],
-        head_sha=head_sha,
-        summary="m1 verified",
-        expected_revision=leased["state"]["revision"],
-        idempotency_key="req-m1",
-    )
     (repo_dir / "test_m1.py").write_text("def test_ok(): pass\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add test"], cwd=repo_dir, check=True)
     head_sha1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
-
+    ctrl.request_milestone_verification(
+        "feat-defect-repair",
+        "M1",
+        lease_id=leased["lease"]["lease_id"],
+        head_sha=head_sha1,
+        summary="m1 verified",
+        expected_revision=leased["state"]["revision"],
+        idempotency_key="req-m1",
+    )
     ctrl.run_independent_milestone_verification(
         "feat-defect-repair",
         "M1",
-        command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
         case_ids=["public-page;renders"],
         layer="unit",
         environment="python-unit",
@@ -234,7 +246,11 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         )
     assert exc_meta.value.code in ("invalid_field", "missing_field")
 
-    # CI succeeds and feature reaches QA_READY
+    # Register the PR while CI is pending, then admit the exact head.
+    pending = ctrl.request_final_qa(
+        "feat-defect-repair", head_sha=head_sha1, pr_number=40, ci_state="PENDING",
+        expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="qa-pending")
+    assert not pending["admitted"]
     ctrl.process_ci_notification(
         "feat-defect-repair",
         head_sha=head_sha1,
@@ -293,6 +309,64 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     f_after_repair = ctrl.get_feature("feat-defect-repair")
     assert f_after_repair["head_sha"] == head_sha2
     assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
+    assert f_after_repair["ci_state"] == "STALE"
+    assert f_after_repair["milestones"]["M1"]["state"] == "QUEUED"
+    assert f_after_repair["milestones"]["M1"]["verified_head_sha"] is None
+
+    # A repaired head needs its own CI result before targeted review.
+    with pytest.raises(ControllerError) as pending_review:
+        ctrl.record_targeted_verification(
+            "feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
+            original_reviewer="qa-judge", passed=True, idempotency_key="targeted-before-ci")
+    assert pending_review.value.code == "review_ci_not_ready"
+    ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
+                                 ci_state="SUCCESS", idempotency_key="ci-before-reverification")
+    with pytest.raises(ControllerError) as unverified:
+        ctrl.record_targeted_verification(
+            "feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
+            original_reviewer="qa-judge", passed=True, idempotency_key="targeted-before-reverification")
+    assert unverified.value.code == "review_not_eligible"
+    with pytest.raises(ControllerError) as mutated:
+        ctrl.run_independent_milestone_verification(
+            "feat-defect-repair", "M1", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('app.txt').write_text('changed')"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
+            expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="mutating-verifier")
+    assert mutated.value.code == "verification_source_changed"
+    subprocess.run(["git", "restore", "app.txt"], cwd=repo_dir, check=True)
+    ctrl.run_independent_milestone_verification(
+        "feat-defect-repair", "M1", command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
+        case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+        artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
+        expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="verify-repaired-m1")
+    ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
+                                 ci_state="SUCCESS", idempotency_key="ci-success-repair")
+    f_after_repair = ctrl.get_feature("feat-defect-repair")
+    assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
+
+    # A forged milestone head cannot make old evidence valid for the repaired commit.
+    with ctrl._connect() as conn:
+        current_evidence = conn.execute("SELECT verified_evidence_id FROM milestones WHERE feature_id = ? AND milestone_id = 'M1'",
+                                        ("feat-defect-repair",)).fetchone()[0]
+        old_evidence = conn.execute("SELECT evidence_id FROM evidence_records WHERE feature_id = ? AND head_sha = ?",
+                                    ("feat-defect-repair", head_sha1)).fetchone()[0]
+        conn.execute("UPDATE milestones SET verified_evidence_id = ? WHERE feature_id = ? AND milestone_id = 'M1'",
+                     (old_evidence, "feat-defect-repair"))
+    with pytest.raises(ControllerError) as stale_evidence:
+        ctrl.record_targeted_verification("feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
+                                          original_reviewer="qa-judge", passed=True, idempotency_key="old-evidence")
+    assert stale_evidence.value.code == "repair_evidence_not_current"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET verified_evidence_id = ? WHERE feature_id = ? AND milestone_id = 'M1'",
+                     (current_evidence, "feat-defect-repair"))
+
+    # Supplying the same fabricated name twice must not replace the recorded reviewer.
+    with pytest.raises(ControllerError) as forged:
+        ctrl.record_targeted_verification(
+            "feat-defect-repair", head_sha=head_sha2, reviewer="impostor",
+            original_reviewer="impostor", passed=True, idempotency_key="forged-reviewer")
+    assert forged.value.code == "original_reviewer_mismatch"
+    assert ctrl.get_feature("feat-defect-repair") == f_after_repair
 
     # Original independent reviewer verifies repair on that head
     tar_res = ctrl.record_targeted_verification(
@@ -325,14 +399,27 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     events = [e["event_type"] for e in ctrl.list_events("feat-defect-repair")]
     assert "SUBSTANTIVE_DEFECT_RECORDED" in events  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     assert "TARGETED_VERIFICATION_RECORDED" in events  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    replay = dict(head_sha=head_sha2, reviewer="qa-judge", original_reviewer="qa-judge", passed=True,
+                  idempotency_key="targeted-ver-1")
+    assert ctrl.record_targeted_verification("feat-defect-repair", **replay) == tar_res
+    ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2, ci_state="FAILED",
+                                 idempotency_key="ci-regression-after-review")
+    before_replay = ctrl.get_feature("feat-defect-repair")
+    with pytest.raises(ControllerError) as stale:
+        ctrl.record_targeted_verification("feat-defect-repair", **replay)
+    assert stale.value.code == "stale_review_receipt"
+    assert ctrl.get_feature("feat-defect-repair") == before_replay
 
 
 def test_review_approval_cannot_spend_substantive_budget_twice(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT)
-    ctrl.create_feature("feat-review-budget", repository=TEST_REPO, worktree_path=str(repo_dir),
-                        branch="main", base_sha=head_sha, idempotency_key="create")
+    state = ctrl.create_feature("feat-review-budget", repository=TEST_REPO, worktree_path=str(repo_dir),
+                                branch="main", base_sha=head_sha, idempotency_key="create")
+    ctrl.approve_contract("feat-review-budget", contract=_sample_contract(), approver="planner",
+                          expected_revision=state["revision"], idempotency_key="approve")
+    _seed_eligible_qa(ctrl, "feat-review-budget", head_sha)
     args = dict(head_sha=head_sha, verdict="APPROVED", reviewer="qa-judge")
     first = ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="review")
     assert ctrl.record_review_verdict("feat-review-budget", **args, idempotency_key="review") == first
@@ -415,6 +502,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
     assert exc_stale.value.code == "stale_review_head"
 
     # 4. Genuine review: debits exactly once even with duplicate calls
+    eligible = _seed_eligible_qa(ctrl, "feat-receipts", head_sha)
     rev_ok = ctrl.record_review_verdict(
         "feat-receipts",
         head_sha=head_sha,
@@ -423,7 +511,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
         reviewer_role="independent_reviewer",
         author="someone-else",
         defects=[{"defect_id": "D1", "description": "broken"}],
-        expected_revision=leased["state"]["revision"],
+        expected_revision=eligible["revision"],
         idempotency_key="rev-dup-1",
     )
     # Duplicate call with same idempotency key
@@ -435,7 +523,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
         reviewer_role="independent_reviewer",
         author="someone-else",
         defects=[{"defect_id": "D1", "description": "broken"}],
-        expected_revision=leased["state"]["revision"],
+        expected_revision=eligible["revision"],
         idempotency_key="rev-dup-1",
     )
     assert ctrl.get_feature("feat-receipts")["counters"]["substantive_qa_reviews"] == 1
@@ -477,6 +565,7 @@ def test_visual_and_accessibility_rejection_blocks_merge_eligibility(tmp_path: P
     )
 
     # Independent review rejects visual or accessibility acceptance with concrete evidence
+    c_state = _seed_eligible_qa(ctrl, "feat-visual-block", head_sha)
     ctrl.record_review_verdict(
         "feat-visual-block",
         head_sha=head_sha,
@@ -532,12 +621,20 @@ def test_stale_reviewed_head_refuses_merge_race(tmp_path: Path):
             (head_a, "feat-merge-race"),
         )
         conn.execute(
-            "UPDATE features SET ci_state = 'SUCCESS', pr_number = 40 WHERE feature_id = ?",
+            "UPDATE features SET pr_number = 40 WHERE feature_id = ?",
+            ("feat-merge-race",),
+        )
+        conn.execute(
+            "UPDATE features SET ci_state = 'SUCCESS' WHERE feature_id = ?",
             ("feat-merge-race",),
         )
 
-    # QA approved on head_a
+    # QA approved on head_a after explicit admission.
     f = ctrl.get_feature("feat-merge-race")
+    admission = ctrl.request_final_qa("feat-merge-race", head_sha=head_a, pr_number=40,
+                                      expected_revision=f["revision"], idempotency_key="qa-admit")
+    assert admission["admitted"]
+    f = admission["state"]
     ctrl.record_review_verdict(
         "feat-merge-race",
         head_sha=head_a,
@@ -593,6 +690,38 @@ def test_release_checks_current_state_inside_submission_transaction(tmp_path: Pa
     assert not provider_calls
 
 
+def test_legacy_submitted_receipt_cannot_bypass_disabled_release(tmp_path: Path):
+    head_sha = "a" * 40
+    ctrl = Controller(tmp_path / "controller.db", root=PROJECT_ROOT)
+    state = ctrl.create_feature("feat-legacy-merge", repository=TEST_REPO, worktree_path=str(tmp_path),
+                                branch="main", base_sha=head_sha, idempotency_key="create")
+    payload = {"op": "submit_release", "feature_id": "feat-legacy-merge", "expected_head_sha": head_sha}
+    # Reproduce a receipt written by the previous controller after provider acknowledgement.
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'MERGING', revision = ? WHERE feature_id = ?",
+                     (state["revision"] + 1, "feat-legacy-merge"))
+        snapshot = ctrl._serialize_feature(conn, "feat-legacy-merge")
+        ctrl._append_journal(
+            conn, feature_id="feat-legacy-merge", milestone_id=None, event_type="MERGE_REQUESTED",
+            actor_role="controller", run_id=None, lease_id=None, expected_revision=state["revision"],
+            new_revision=snapshot["revision"], source_head_sha=head_sha, contract_hash="", evidence_ids=[],
+            idempotency_key="legacy-submit", payload_for_idempotency=payload, details={"submitted": True},
+            result_snapshot={"submitted": True, "provider_acknowledged": True, "state": snapshot},
+        )
+        assert ctrl._check_idempotency(conn, "legacy-submit", payload)["submitted"] is True
+    before = ctrl.get_feature("feat-legacy-merge")
+    events_before = ctrl.list_events("feat-legacy-merge")
+    provider_calls = []
+    with pytest.raises(ControllerError) as rejected:
+        ctrl.submit_release("feat-legacy-merge", expected_head_sha=head_sha,
+                            provider_adapter_fn=lambda payload: provider_calls.append(payload),
+                            idempotency_key="legacy-submit")
+    assert rejected.value.code == "release_not_eligible"
+    assert not provider_calls
+    assert ctrl.get_feature("feat-legacy-merge") == before
+    assert ctrl.list_events("feat-legacy-merge") == events_before
+
+
 def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies(tmp_path: Path, monkeypatch):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
@@ -614,39 +743,64 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         approver="planner",
         idempotency_key="app-contract",
     )
+    # A claimed milestone head without a matching evidence record cannot release.
     with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?",
+                     (head_sha, "feat-landing"))
         conn.execute(
-            "UPDATE milestones SET state = 'VERIFIED', verified_head_sha = ? WHERE feature_id = ?",
-            (head_sha, "feat-landing"),
-        )
-        conn.execute(
-            "UPDATE features SET ci_state = 'SUCCESS', pr_number = 40, feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
+            "UPDATE features SET pr_number = 40, ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
             ("feat-landing",),
         )
+
+    unverified = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
+    assert not unverified["eligible"]
+    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in unverified["reasons"]  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ?", ("feat-landing",))
+    ctrl.run_independent_milestone_verification(
+        "feat-landing", "M1", command_argv=[sys.executable, "-c", "pass"],
+        case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+        expected_revision=ctrl.get_feature("feat-landing")["revision"], idempotency_key="verify-landing-m1")
+    with ctrl._connect() as conn:
+        conn.execute(
+            "UPDATE features SET ci_state = 'SUCCESS', feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
+            ("feat-landing",),
+        )
+    shadow = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
+    assert shadow["eligible"] and shadow["shadow_mode"]
+    with pytest.raises(ControllerError) as nonshadow:
+        ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha, shadow_mode=False)
+    assert nonshadow.value.code == "release_disabled"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ?", ("feat-landing",))
+    invalidated = ctrl.evaluate_release("feat-landing", expected_head_sha=head_sha)
+    assert not invalidated["eligible"]
+    assert "MILESTONES_NOT_VERIFIED_ON_HEAD" in invalidated["reasons"]  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE evidence_records SET valid = 1 WHERE feature_id = ?", ("feat-landing",))
 
     with pytest.raises(ControllerError) as early:
         ctrl.verify_landing("feat-landing", landing_sha="f" * 40, idempotency_key="too-early")
     assert early.value.code == "landing_not_submitted"
 
-    # Submit release to provider adapter
+    # Shadow release cannot invoke a provider, even for an eligible feature.
+    provider_calls = []
     def fake_provider(payload: dict) -> dict:
+        provider_calls.append(payload)
         return {"status": "acknowledged", "merge_acknowledged": True, "landed": False}
 
     f = ctrl.get_feature("feat-landing")
-    sub_res = ctrl.submit_release(
-        "feat-landing",
-        expected_head_sha=head_sha,
-        provider_adapter_fn=fake_provider,
-        expected_revision=f["revision"],
-        idempotency_key="sub-rel-1",
-    )
-    assert sub_res["submitted"] is True
-    assert sub_res["provider_acknowledged"] is True
-    assert ctrl.submit_release(
-        "feat-landing", expected_head_sha=head_sha, provider_adapter_fn=fake_provider,
-        expected_revision=f["revision"], idempotency_key="sub-rel-1",
-    ) == sub_res
-    # Feature remains unlanded!
+    for _ in range(2):
+        with pytest.raises(ControllerError) as disabled:
+            ctrl.submit_release("feat-landing", expected_head_sha=head_sha, provider_adapter_fn=fake_provider,
+                                expected_revision=f["revision"], idempotency_key="sub-rel-1")
+        assert disabled.value.code == "release_disabled"
+    assert not provider_calls
+    assert ctrl.get_feature("feat-landing") == f
+
+    # Exercise landing readback from a synthetic pre-existing MERGING state.
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'MERGING' WHERE feature_id = ?", ("feat-landing",))
     feat_merging = ctrl.get_feature("feat-landing")
     assert feat_merging["feature_state"] == "MERGING"
     assert feat_merging["feature_state"] != "LANDED_VERIFIED"
