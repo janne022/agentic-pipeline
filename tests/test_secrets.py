@@ -645,3 +645,50 @@ class TestIdentifierShapedValuesAreNotSecrets:
                 f"{value!r} fires again: the ceiling moved, so update "
                 "secrets.py's ponytail note and this characterization together"
             )
+
+
+def _token(prefix: str, body_len: int) -> str:
+    # built at runtime from pieces so this file never holds a token literal
+    alphabet = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    body = (alphabet * 3)[:body_len]
+    return prefix + "_" + body
+
+
+_GITHUB_TOKENS = [
+    ("ghp", 36),
+    ("gho", 36),
+    ("ghs", 36),
+    ("ghu", 36),
+    ("ghr", 36),
+    ("github_pat", 40),
+]
+
+
+@pytest.mark.parametrize("prefix,body_len", _GITHUB_TOKENS)
+def test_github_token_shapes_are_flagged(prefix, body_len):
+    token = _token(prefix, body_len)
+    diff = make_diff([("src/a.py", [f"x = {token}\n"], [])])
+    res = scan_secrets(diff)
+    assert [v.rule for v in res.violations] == ["github-token"]
+    assert token not in res.violations[0].evidence
+
+
+def test_github_token_in_prose_is_flagged_without_assignment():
+    token = _token("ghp", 36)
+    diff = make_diff([("docs/a.md", [f"use {token} to log in\n"], [])])
+    assert [v.rule for v in scan_secrets(diff).violations] == ["github-token"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ghp_" + "A1" * 5,  # too short
+        "ghx_" + "A1" * 20,  # wrong prefix
+        "github_pat_" + "A1" * 5,  # too short
+        "sha_" + "A1" * 20,  # unrelated prefix
+        "highp_" + "A1" * 20,  # prefix inside a longer word (no word boundary)
+    ],
+)
+def test_short_or_wrong_prefix_is_not_flagged(text):
+    diff = make_diff([("src/a.py", [f"x = {text}\n"], [])])
+    assert not [v for v in scan_secrets(diff).violations if v.rule == "github-token"]

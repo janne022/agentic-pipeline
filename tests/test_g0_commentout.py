@@ -78,3 +78,58 @@ class TestCommentOut:
         assert not any(
             r.rule == "comment-out" for r in res.violations + res.warnings
         )
+
+
+class TestSqlCommentPrefix:
+    # A .py file keeps the census SINGLE/python, so the .sql file is scanned
+    # with the python prefix unless the path suffix picks `--`.
+    _PY = ("src/a.py", ["fresh = 1\n"], ["fresh = 0\n"])
+
+    def test_removed_sql_line_recommented_with_double_dash_pairs(self):
+        diff = make_diff(
+            [
+                self._PY,
+                (
+                    "db/q.sql",
+                    ["-- select id from users\n", "-- select name from groups\n"],
+                    ["select id from users\n", "select name from groups\n"],
+                ),
+            ]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert any(
+            r.rule == "comment-out" and r.path == "db/q.sql" for r in res.violations
+        )
+
+    def test_removed_sql_comment_does_not_pair(self):
+        diff = make_diff(
+            [
+                self._PY,
+                (
+                    "db/q.sql",
+                    ["-- select id from users\n", "-- select name from groups\n"],
+                    ["-- select id from users\n", "-- select name from groups\n"],
+                ),
+            ]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(
+            r.rule == "comment-out" for r in res.violations + res.warnings
+        )
+
+    def test_hash_is_not_a_sql_comment_prefix(self):
+        diff = make_diff(
+            [
+                self._PY,
+                (
+                    "db/q.sql",
+                    ["# select id from users\n", "# select name from groups\n"],
+                    ["select id from users\n", "select name from groups\n"],
+                ),
+            ]
+        )
+        res = g0_scan(diff, stacks=["python"])
+        assert not any(
+            r.rule == "comment-out" and r.path == "db/q.sql"
+            for r in res.violations + res.warnings
+        )
