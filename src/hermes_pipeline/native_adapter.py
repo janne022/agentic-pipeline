@@ -576,6 +576,154 @@ def record_unmeasured_metric(metric_name: str, reason: str) -> dict[str, Any]:
     }
 
 
+# A worker that detaches a grandchild into its own session (fork, setsid, fork) and
+# reaps the intermediate process, so the grandchild is reparented to the controller's
+# child subreaper. Exercises descendant attribution in ProcessSupervisor (#168).
+_DETACHING_WORKER = r"""
+import os, sys, time
+pid_file = sys.argv[1]
+child = os.fork()
+if child == 0:
+    os.setsid()
+    grandchild = os.fork()
+    if grandchild == 0:
+        time.sleep(60)
+        os._exit(0)
+    with open(pid_file + ".tmp", "w") as fh:
+        fh.write(str(grandchild))
+    os.replace(pid_file + ".tmp", pid_file)
+    os._exit(0)
+os.waitpid(child, 0)
+time.sleep(60)
+"""
+
+
+def _wait_for_pid_file(path: Path, timeout_s: float = 10.0) -> int | None:
+    """Wait (bounded) for a worker to report its grandchild pid; the wait is on a condition, not elapsed time."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            return int(path.read_text().strip())
+        except (FileNotFoundError, ValueError):
+            time.sleep(0.02)
+    return None
+
+
+def _wait_past_start_tick(pid: int, timeout_s: float = 2.0) -> bool:
+    """Wait (bounded, on a condition) until the kernel clock has passed ``pid``'s start tick.
+
+    Process start times have clock-tick resolution. A process started in the same tick
+    as a supervised root cannot be proven to predate it, so the supervisor counts it as a
+    possible descendant and fails closed. A negative control must provably start earlier.
+    """
+    from .process_supervisor import read_proc
+
+    info = read_proc(pid)
+    if info is None:
+        return False
+    hz = os.sysconf("SC_CLK_TCK")
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with open("/proc/uptime") as fh:
+            if float(fh.read().split()[0]) * hz > info.start_time + 1:
+                return True
+        time.sleep(0.005)
+    return False
+
+
+def _same_process_alive(identity: tuple[int, int] | None) -> bool:
+    from .process_supervisor import read_proc
+
+    if identity is None:
+        return False
+    info = read_proc(identity[0])
+    return info is not None and info.start_time == identity[1]
+
+
+def _kill_identity(identity: tuple[int, int] | None) -> None:
+    """Test cleanup only: kill a process this run spawned, if the exact identity still exists."""
+    import signal as _signal
+
+    if identity is None or not _same_process_alive(identity):
+        return
+    try:
+        os.kill(identity[0], _signal.SIGKILL)
+        os.waitpid(identity[0], 0)
+    except (OSError, ChildProcessError):
+        return
+
+
+def _supervised_recovery_probe(
+    ctrl: Any,
+    feature_id: str,
+    milestone_id: str,
+    *,
+    lease_id: str,
+    expected_revision: int,
+    outcome: str,
+    idempotency_key: str,
+    scratch: Path,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Spawn a supervised detaching worker plus two negative controls, recover, and observe facts."""
+    from .controller import ControllerError
+    from .process_supervisor import read_proc
+
+    scratch.mkdir(parents=True, exist_ok=True)
+    pid_file = scratch / f"{idempotency_key}-grandchild.pid"
+    # The unrelated control runs in its own session, as a reparented daemon would, so it is part of the
+    # supervisor's candidate universe and exercises the attribution rule. It must stay untouched.
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    caller_registered = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    if sys.platform.startswith("linux"):
+        _wait_past_start_tick(unrelated.pid)
+    facts: dict[str, Any] = {"supervision_error": None}
+    root_identity: tuple[int, int] | None = None
+    grandchild_identity: tuple[int, int] | None = None
+    try:
+        ctrl.register_owned_resource(feature_id, milestone_id, lease_id=lease_id, resource_type="process",
+                                     resource_id=str(caller_registered.pid))
+        owned = None
+        try:
+            owned = ctrl.spawn_supervised_process(feature_id, milestone_id, lease_id=lease_id,
+                                                  argv=[sys.executable, "-c", _DETACHING_WORKER, str(pid_file)])
+        except ControllerError as exc:
+            facts["supervision_error"] = exc.code
+        if owned is not None:
+            root_identity = (owned["metadata"]["pid"], owned["metadata"]["start_time"])
+            gpid = _wait_for_pid_file(pid_file)
+            g_info = read_proc(gpid) if gpid is not None else None
+            grandchild_identity = (g_info.pid, g_info.start_time) if g_info is not None else None
+        rec = ctrl.recover_interrupted_worker(feature_id, milestone_id, lease_id=lease_id, outcome=outcome,
+                                              expected_revision=expected_revision,
+                                              idempotency_key=idempotency_key)
+        cleaned_ok = owned is not None and any(
+            r["resource_id"] == owned["resource_id"] and r["outcome"] == "terminated_verified"
+            for r in rec["cleaned_resources"])
+        facts.update({
+            "supervised_root_spawned": owned is not None,
+            "supervised_root_reaped": root_identity is not None and not _same_process_alive(root_identity),
+            "detached_grandchild_observed": grandchild_identity is not None,
+            "detached_grandchild_reaped": grandchild_identity is not None and not _same_process_alive(grandchild_identity),
+            "supervised_resource_cleaned": cleaned_ok,
+            "unrelated_alive": unrelated.poll() is None,
+            "caller_registered_alive": caller_registered.poll() is None,
+            "caller_registered_unverified": any(
+                r["resource_id"] == str(caller_registered.pid) and r["outcome"] == "unverified_no_supervisor"
+                for r in rec["unresolved_resources"]),
+            "termination_requested": rec.get("termination_requested") is True,
+            "worker_termination_verified": rec["worker_termination_verified"] is True,
+        })
+    finally:
+        for proc in (unrelated, caller_registered):
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001 - best-effort cleanup of this probe's own children
+                continue
+        _kill_identity(grandchild_identity)
+    return facts, rec
+
+
 def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     """Execute complete RFC 16.2 fault matrix and 16.3 product replay simulations against real controller and gates."""
     from .acceptance_executor import require_negative_control
@@ -735,40 +883,40 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     }
 
     # 7 & 9. timeout_crash_lease_fence + owned_orphan_cleanup
+    from .process_supervisor import ProcessSupervisor
+
     l_crash = ctrl.acquire_lease(fid, "M1", worker_id="w-crash", run_id="r-crash", expected_revision=inv["revision"], idempotency_key="sim-l-crash")
-    owned_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    unrelated_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        ctrl.register_owned_resource(fid, "M1", lease_id=l_crash["lease"]["lease_id"], resource_type="process", resource_id=str(owned_proc.pid))
-        (repo_dir / "dirty_work.txt").write_text("preserved\n")
-        rec = ctrl.recover_interrupted_worker(
-            fid,
-            "M1",
-            lease_id=l_crash["lease"]["lease_id"],
-            outcome="runtime_deadline",
-            expected_revision=l_crash["state"]["revision"],
-            idempotency_key="sim-rec-crash",
-        )
-        owned_alive = owned_proc.poll() is None
-        unrelated_alive = unrelated_proc.poll() is None
-    finally:
-        for p in (owned_proc, unrelated_proc):
-            try:
-                p.terminate()
-                p.wait(timeout=2)
-            except Exception:
-                pass
+    (repo_dir / "dirty_work.txt").write_text("preserved\n")
+    with ProcessSupervisor() as supervisor:
+        sup_ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2],
+                              process_supervisor=supervisor)
+        facts, rec = _supervised_recovery_probe(
+            sup_ctrl, fid, "M1", lease_id=l_crash["lease"]["lease_id"], outcome="runtime_deadline",
+            expected_revision=l_crash["state"]["revision"], idempotency_key="sim-rec-crash",
+            scratch=sim_dir / "supervision")
+        supervisor_caps = supervisor.capabilities()
+    fence_ok = (rec["fenced_lease_id"] == l_crash["lease"]["lease_id"]
+                and rec["state"]["milestones"]["M1"]["state"] == "CHECKPOINTED"
+                and facts.get("worker_termination_verified") is True
+                and facts.get("supervised_root_reaped") is True
+                and facts.get("detached_grandchild_reaped") is True)
     scenarios["timeout_crash_lease_fence"] = {
-        "ok": False,
+        "ok": fence_ok,
         "executed": True,
-        "verdict": "PROCESS_TREE_EXIT_UNVERIFIED",  # g0:allow:secrets public fault verdict
-        "evidence": {"fenced_lease_id": rec["fenced_lease_id"], "milestone_state": rec["state"]["milestones"]["M1"]["state"], "registered_process_alive": owned_alive},
+        "verdict": "LEASE_FENCED_PROCESS_TREE_EXIT_VERIFIED" if fence_ok else "PROCESS_TREE_EXIT_UNVERIFIED",  # g0:allow:secrets public fault verdict
+        "evidence": {"fenced_lease_id": rec["fenced_lease_id"], "milestone_state": rec["state"]["milestones"]["M1"]["state"],
+                     "supervisor": {k: supervisor_caps[k] for k in ("available", "reason", "child_subreaper")}, **facts},
     }
+    cleanup_ok = (facts.get("supervised_resource_cleaned") is True
+                  and facts.get("detached_grandchild_reaped") is True
+                  and facts.get("unrelated_alive") is True
+                  and facts.get("caller_registered_alive") is True
+                  and facts.get("caller_registered_unverified") is True)
     scenarios["owned_orphan_cleanup"] = {
-        "ok": False,
+        "ok": cleanup_ok,
         "executed": True,
-        "verdict": "RESOURCE_CLEANUP_UNVERIFIED",  # g0:allow:secrets public fault verdict
-        "evidence": {"unresolved_resources": rec["unresolved_resources"], "registered_process_alive": owned_alive, "unrelated_alive": unrelated_alive},
+        "verdict": "SUPERVISED_TREE_REAPED_UNTRUSTED_PIDS_UNTOUCHED" if cleanup_ok else "RESOURCE_CLEANUP_UNVERIFIED",  # g0:allow:secrets public fault verdict
+        "evidence": {"cleaned_resources": rec["cleaned_resources"], "unresolved_resources": rec["unresolved_resources"], **facts},
     }
 
     # 8. external_hold
@@ -900,7 +1048,10 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
     ci_wait_model_calls = 0
     dup_side_effects = 0
     orphans_remaining = 0
+    unverified_terminations = 0
+    negative_control_failures = 0
     all_replays_ok = True
+    from .process_supervisor import ProcessSupervisor
 
     contract = {
         "id": "chaos-feature",
@@ -955,29 +1106,22 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         except ControllerError as exc:
             assert exc.code == "worktree_lease_busy"
 
-        owned_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        try:
-            ctrl.register_owned_resource(fid, "M1", lease_id=l1["lease"]["lease_id"], resource_type="process", resource_id=str(owned_proc.pid))
-            rec = ctrl.recover_interrupted_worker(
-                fid,
-                "M1",
-                lease_id=l1["lease"]["lease_id"],
-                outcome=outcomes[idx % len(outcomes)],
-                expected_revision=l1["state"]["revision"],
-                idempotency_key=f"c-rec-{idx}",
-            )
-            try:
-                owned_proc.wait(timeout=2)
-            except Exception:
-                pass
-            if owned_proc.poll() is None:
-                orphans_remaining += 1
-        finally:
-            try:
-                owned_proc.terminate()
-                owned_proc.wait(timeout=1)
-            except Exception:
-                pass
+        with ProcessSupervisor() as supervisor:
+            sup_ctrl = Controller(t_dir / "chaos.db", root=Path(__file__).resolve().parents[2],
+                                  process_supervisor=supervisor)
+            facts, rec = _supervised_recovery_probe(
+                sup_ctrl, fid, "M1", lease_id=l1["lease"]["lease_id"], outcome=outcomes[idx % len(outcomes)],
+                expected_revision=l1["state"]["revision"], idempotency_key=f"c-rec-{idx}",
+                scratch=t_dir / "supervision")
+        if facts.get("supervised_root_spawned") and not facts.get("supervised_root_reaped"):
+            orphans_remaining += 1
+        if not facts.get("detached_grandchild_reaped"):
+            orphans_remaining += 1
+        if not facts.get("worker_termination_verified"):
+            unverified_terminations += 1
+        if not (facts.get("unrelated_alive") and facts.get("caller_registered_alive")
+                and facts.get("caller_registered_unverified")):
+            negative_control_failures += 1
 
         # Resume M1 and verify M1 + M2
         l1_res = ctrl.acquire_lease(fid, "M1", worker_id=f"w1b-{idx}", run_id=f"r1b-{idx}", expected_revision=rec["state"]["revision"], idempotency_key=f"c-l1b-{idx}")
@@ -1014,6 +1158,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             all_replays_ok = False
         trial_receipts.append({
             "trial": idx,
+            "supervision": facts,
             "feature_id": fid,
             "revision": rev1_dup["state"]["revision"],
             "journal_replay_verified": replay_ok,
@@ -1025,6 +1170,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             and ci_wait_model_calls == 0
             and dup_side_effects == 0
             and orphans_remaining == 0
+            and unverified_terminations == 0
+            and negative_control_failures == 0
             and all_replays_ok
         ),
         "iterations": iterations,
@@ -1032,6 +1179,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         "ci_wait_model_invocations": ci_wait_model_calls,
         "duplicate_transition_side_effects": dup_side_effects,
         "orphan_processes_remaining": orphans_remaining,
+        "unverified_terminations": unverified_terminations,
+        "negative_control_failures": negative_control_failures,
         "journal_replay_verified": all_replays_ok,
         "trial_receipts": trial_receipts,
     }
