@@ -39,7 +39,11 @@ write would be denied or establish independent ownership. Before starting a
 reviewer session, the adapter reads the server's effective rules and requires
 blanket denials for edit, bash, task, webfetch and websearch, with no later
 possibly matching allow or ask rule. Missing or malformed rules cause refusal.
-This check does not prove external-directory isolation or protect against
+Before starting an implementer session, the adapter applies the same rule to
+`external_directory`, `task`, `webfetch` and `websearch` (edit and bash stay
+allowed). A missing, malformed or overridden rule refuses the run before a
+session is created. These checks read configured rules; they do not prove an
+attempted external write is denied at runtime, and they do not protect against
 another process under the same OS user.
 
 `OpenCodeServer` starts its own server on `127.0.0.1` with native port `0`
@@ -225,3 +229,13 @@ does not mutate a live board.
   not submit or authorize a release.
 - A failed, missing, or unreadable native observation is a hold, never a
   successful completion.
+- A native HTTP 404 on the session reads as state `missing` (terminal, never a
+  completion); recovery reports `native_session_missing` and holds. Other read
+  failures raise.
+- A session with no assistant message yet and no status entry is `running` for
+  5 seconds after `start()`, then `interrupted`.
+- `cancel()` reports `cancelled` only for a native abort. An `interrupted` run
+  is returned as `interrupted` with `cancelled: false`.
+- `submit_result` compares the receipt's `observed_state`, `tool_calls` and
+  `child_sessions` to the last launcher observation; the receipt `summary` and
+  `evidence` stay caller-supplied claims.
