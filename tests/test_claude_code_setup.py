@@ -235,6 +235,25 @@ def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
             assert not tools & WRITE_TOOLS
 
 
+def test_designer_has_no_shell_or_network_tools() -> None:
+    tools = {t.strip() for t in _frontmatter(AGENTS / "designer.md")["tools"].split(",")}
+    assert tools == {"Read", "Grep", "Glob", "Write", "Edit"}
+
+
+def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:
+    files = [ROOT / ".mcp.json", *(ROOT / ".claude").glob("settings*.json")]
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"userToken=([^\s\"&]*)", text):
+            assert match.group(1) == "${PENPOT_MCP_KEY}", f"literal token in {path.name}"
+
+
+def test_penpot_compose_has_vendored_provenance() -> None:
+    text = (ROOT / "tools" / "penpot" / "VENDORED.md").read_text(encoding="utf-8")
+    assert re.search(r"^source: https://github\.com/penpot/penpot$", text, re.M)
+    assert re.search(r"^commit: [0-9a-f]{40}$", text, re.M)
+
+
 def test_rendered_skills_match_their_sources() -> None:
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "sync_claude_skills.py"), "--check"],
