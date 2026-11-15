@@ -55,6 +55,96 @@ revoked, or superseded owner cannot commit lifecycle transitions. Concurrent
 writers to the same canonical worktree require an exclusive fenced lease;
 parallel work requires explicitly isolated worktrees and an integration owner.
 
+The candidate controller currently rejects active leases for overlapping paths
+recorded in the same database, including Windows case variants. This is only an
+admission check: it does not prove a worker or its descendants stopped after a
+lease ended, protect against separate databases or unmanaged writers, reserve a
+worktree for verification, or establish filesystem identity against path changes.
+Until those boundaries are enforced, it cannot provide safe worker handoffs or
+substantiate portable harness support. See #168.
+
+Git HEAD and clean-status checks, and rehashing recorded artifacts, are
+point-in-time observations. They do not exclude later writes, prove control of
+ignored executable or configuration files, or provide an atomic filesystem and
+database boundary. A trusted supervisor and worktree isolation remain necessary
+before these observations can authorize independent verification or handoff.
+
+Candidate worker recovery records a logical lease fence and historical
+observations, not proof of worker termination or preserved, quiescent files.
+Caller-registered resource identifiers are not trusted authority to signal a
+process or delete a resource; historical cleanup records are unverified too.
+Recovery does not yet quarantine the worktree or make a replacement worker
+safe.
+
+### Trusted process supervision (Linux)
+
+A controller constructed with a `ProcessSupervisor`
+(`src/hermes_pipeline/process_supervisor.py`) can launch worker processes with
+`spawn_supervised_process`. The controller process becomes a child subreaper
+(`prctl(PR_SET_CHILD_SUBREAPER)`) and starts each worker in a new session. It
+records the worker's pid, process group, session, and kernel start time
+itself; the caller does not supply them. Detached descendants, including
+double-forked or `setsid` daemons, are reparented to the controller. They are
+attributed to a lease through parent links, previously observed members, the
+root's session, or an inherited supervision token. Any reparented process that
+the supervisor cannot attribute makes the lease unverified and is never
+signalled. The module docstring defines this rule.
+
+Before signalling, the supervisor checks each process identity (pid plus start
+time), using a pidfd where the kernel supports one. On a mismatch it sends no
+signal. Termination sends SIGTERM, then SIGKILL, and reaps the processes. A root
+is `terminated_verified` only when it is reaped and no attributed descendant
+remains at the final scan. Elapsed time alone never counts as proof. Recovery
+records supervised roots with that outcome in `cleaned_resources`. It sets
+`worker_termination_verified` only when the same supervisor instance spawned
+every supervised root of the lease and verified each one. Receipts show both
+`termination_requested` and the outcome for each resource.
+Checkpoint, verification request, external block and TTL expiry also stop and
+verify supervised writers before releasing ownership. If they cannot, the
+release is refused and the lease stays `ACTIVE`, holding the worktree, until
+recovery reports it. Leases without supervised processes keep the previous
+behaviour. A release therefore has to run in the controller process that owns
+the supervisor. A separate CLI process cannot release a supervised lease.
+
+Explicit limits:
+
+- Linux only. Other platforms, or a failed `prctl`, report the supervisor
+  unavailable. Spawning then fails with `process_supervision_unavailable`, and
+  every attestation is false.
+- Attestation lasts only as long as one supervisor instance in one controller
+  process. After a restart, the earlier instance's records are reported as
+  `unverified_foreign_supervisor_instance` and are not signalled.
+- This boundary does not contain a hostile process. A process that leaves the
+  subreaper's tree by other means (a privileged helper, ptrace, another
+  supervisor or a container runtime) is outside it. A fork rate that outruns
+  the bounded termination deadline is reported unverified.
+- Liveness is judged per thread group. A zombie leader with a live thread is
+  alive, is signalled, and blocks verification. A session id counts as proof
+  of membership only while its leader's exact identity (pid and start time)
+  still exists.
+- Without pidfd support (Linux before 5.3), a signal is sent with `os.kill`
+  after re-reading the process identity. A pid reused in that window is a
+  residual race. `capabilities()["pidfd_signals"]` reports which path is used.
+- While the controller is a subreaper, unrelated orphans of its other children
+  are reparented to it. The supervisor reaps only processes it attributed and
+  recorded, so such orphans can accumulate as zombies until the controller
+  exits. `close()` clears the subreaper flag after the last supervisor in the
+  process closes, but only if the flag was not already set before.
+- Termination runs before the SQLite write transaction. The transaction then
+  re-checks the lease and classifies only the stored outcomes. If the state
+  changed in between, it fails closed, and a stopped worker's lease stays held.
+- Caller-registered identifiers from `register_owned_resource` are still never
+  signalled and remain `unverified_no_supervisor`. The same applies to
+  container resources and database namespaces, which are out of scope.
+  `worker_termination_verified` covers only the supervised process trees.
+  `candidate_quiescence_verified` remains false.
+
+The required fault matrix and chaos suite run with a supervisor and derive
+their results from observed facts. The supervised root and its detached
+grandchild must be reaped. An unrelated process and a caller-registered
+process must stay alive, with the caller-registered process reported
+unverified.
+
 Reviews require a distinct, authorized reviewer run whose identity is bound to
 its controller-issued assignment and native session, not a reviewer name supplied
 by the submitter. The reviewer cannot be an implementer for the candidate under
@@ -173,13 +263,31 @@ run. No automatic reset of review history or inferred successful cleanup.
   A portable provenance source must provide equivalent trusted evidence; it
   must not bypass or weaken the existing merge decision.
 
-Cross-feature dependencies are not implemented. Milestone dependencies apply
-only within a feature contract. A future dependency edge must be journaled and
-enforced at direct lease acquisition as well as scheduling, review and release
-paths; an advisory edge on the board is not a gate. In particular, the current
-candidate's `LANDED_VERIFIED` state alone is not sufficient proof that a
-predecessor is complete: landing evidence and later reopening must be handled
-by an authoritative, fenced transition before that state can satisfy an edge.
+Cross-feature dependencies are journaled and shown on the local board. They
+currently hold scheduling, acquisition, verification, successful CI admission,
+review and release, including when a predecessor has a local `LANDED_VERIFIED`
+flag. Trusted predecessor completion and reopening are not yet implemented, so
+the hold cannot automatically clear; dependencies can be edited only while the
+dependent feature is a draft, and adding them requires no prior outbox action.
+Milestone dependencies remain scoped
+to their feature contract. This is a fail-closed interim behavior, not complete
+dependency support.
+The board reports this hold as `WAIT_FOR_DEPENDENCIES`.
+
+Duplicate lease-acquisition receipts are refused once the lease is expired,
+replaced, or its feature revision changes. Lease expiration updates the lease,
+milestone, feature revision, and journal in one transaction. This local ledger
+does not authenticate the worker or prove that an expired process has stopped.
+The journal event is `MILESTONE_LEASE_EXPIRED`.
+Expiry frees the local lease, but does not terminate a prior process. A new
+claim can therefore overlap physically with an old writer on the same worktree.
+Do not dispatch replacement workers into that worktree until an enforceable
+process fence or per-attempt worktree isolation and integration ownership are
+implemented and verified.
+Milestone verification requires verified prerequisites and a released worker
+lease, and binds supplied artifacts to its idempotency payload. Receipts created
+before that binding fail closed on replay and need explicit recovery. These
+local checks do not authenticate the executor or its selected command.
 
 The candidate controller's merge path remains shadow/disabled until a separate
 owner-authorized cutover. The existing planner final approval and GitHub merge
