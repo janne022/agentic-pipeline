@@ -11,6 +11,9 @@ name: pipeline
     - main
 permissions:
   contents: read
+concurrency:
+  group: pipeline-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   g0-laziness:
     name: g0-laziness

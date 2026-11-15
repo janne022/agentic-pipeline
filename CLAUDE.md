@@ -58,7 +58,26 @@ enforced or expected, not optional.
    posts the verdict on the PR. A PR whose acceptance asks for independent
    review is not finished without one. `qa-judge` is instructed to stay read-only, but
    it has Bash, so that is not enforced by a sandbox.
-6. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
+   - **Merge bar.** A finding blocks only if it is a regression against the
+     PR's base branch, or it breaks a guarantee the PR itself states. Anything
+     else, including pre-existing gaps, nice-to-haves and hardening ideas,
+     becomes a follow-up issue, and the reviewer approves.
+   - **Round limit.** At most 3 review rounds per PR. If round 3 still
+     requests changes, stop and put the remaining findings to the owner.
+   - **Parallel reviews.** Review independent PRs concurrently. Workers and
+     `qa-judge` run on Sonnet. The orchestrating session writes plans concrete
+     enough to execute: files, functions, required behaviour, tests and
+     verification commands.
+6. **Scope.** One concern per PR. Keep refactors, especially rewrites of
+   security-sensitive parsing such as the guard, separate from features. Such
+   a rewrite states its threat model and the gaps it accepts.
+7. **Acceptance items must be checkable.** Each `## Acceptance` item is a
+   command, a test or an observable result. Open-ended investigation
+   ("compare with X", "assess Y") goes in a follow-up issue, not in the
+   checklist that gates the merge.
+8. **Shallow stacks.** Base a PR on `main` unless it truly needs another
+   unmerged PR. Do not let independent work wait behind an epic-sized base.
+9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
    machine). Only `unit` is a required check on `main`, but every pipeline job
    must pass. A green run counts only for the head SHA it ran on.
 
