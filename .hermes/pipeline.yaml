@@ -27,3 +27,40 @@ gates:
 ci:
   contract: janne022/hermes-pipeline
   runs_on: [self-hosted, Linux, X64, hermes-pipeline]
+
+# Third-party trees vendored byte-for-byte (skills/ source + generated .claude/skills copy).
+# Excluded from the secrets, g0-laziness and db-guard diff gates; each directory
+# needs VENDORED.md with `source:` and `commit:` lines. See CLAUDE.md, Gates.
+vendored:
+  - skills/impeccable
+  - .claude/skills/impeccable
+  - skills/emil-design-eng
+  - .claude/skills/emil-design-eng
+  - skills/animate
+  - .claude/skills/animate
+  - skills/review-animations
+  - .claude/skills/review-animations
+  - skills/improve-animations
+  - .claude/skills/improve-animations
+  - skills/find-animation-opportunities
+  - .claude/skills/find-animation-opportunities
+  - skills/remove-animations
+  - .claude/skills/remove-animations
+  - skills/choreograph
+  - .claude/skills/choreograph
+  - skills/animation-performance
+  - .claude/skills/animation-performance
+  - skills/animation-vocabulary
+  - .claude/skills/animation-vocabulary
+  - skills/apple-design
+  - .claude/skills/apple-design
+  - skills/gestures
+  - .claude/skills/gestures
+  - skills/pick-ui-library
+  - .claude/skills/pick-ui-library
+  - skills/mobile-native
+  - .claude/skills/mobile-native
+  - skills/break-ui
+  - .claude/skills/break-ui
+  - skills/learn-taste
+  - .claude/skills/learn-taste
