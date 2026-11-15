@@ -33,6 +33,8 @@ def board_feature(state, controller):
     feature["card"] = {key: state["card"][key] for key in ("title", "description")}
     feature["feature_dependencies"] = state["feature_dependencies"]
     feature["next_safe_action"] = state["next_safe_action"]
+    feature["worktree_hold"] = state["worktree_hold"]
+    feature["verification_unavailable_reason"] = state["verification_unavailable_reason"]
     feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
     with controller._connect() as conn:
         feature["dependency_add_blocked"] = bool(conn.execute(
