@@ -119,6 +119,10 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
     if merge_calls is not None:
         mapping["pr merge"] = merge_calls
     make_script(monkeypatch, mapping)
+    monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
+                        lambda repo, base: ["unit"])
+    monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
+                        lambda repo, sha: [])
     monkeypatch.setattr(mergedecide, "_check_review",
                         lambda *a, **kw: mergedecide.Condition(
                             "b-review-comment", True, "approved review fixture"))

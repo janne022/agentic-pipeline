@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { World, setWorldConstructor, Given, When, Then, Before, BeforeStep, AfterStep, After, setDefaultTimeout } from '@cucumber/cucumber';
 import { chromium } from 'playwright';
 import { startFixture } from './fixture.ts';
@@ -71,7 +71,9 @@ class FixtureWorld extends World {
   hpipeController(args, allowFailure = false) {
     const fullArgs = ['run', 'hpipe', 'controller', '--db', this.p2.dbPath, '--repo', process.cwd(), ...args];
     try {
-      const stdout = execFileSync('uv', fullArgs, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+      const env = this.p2.ghFixtureDir ? { ...process.env, PATH: this.p2.ghFixtureDir + delimiter + process.env.PATH } : process.env;
+      if (this.p2.ghFixtureNodeOption) env.NODE_OPTIONS = this.p2.ghFixtureNodeOption;
+      const stdout = execFileSync('uv', fullArgs, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env }).trim();
       return { ok: true, exitCode: 0, data: JSON.parse(stdout) };
     } catch (err) {
       if (!allowFailure) throw err;
@@ -881,6 +883,11 @@ Given('an eligible exact-head candidate is submitted to an authorized provider a
     'process-ci', '--feature', fid, '--head-sha', this.p2.head,
     '--ci-state', 'SUCCESS', '--idempotency-key', 'p3-land-ci-succ'
   ]);
+  const beforeQa = this.hpipeController(['status', '--feature', fid]);
+  this.hpipeController([
+    'request-qa', '--feature', fid, '--head-sha', this.p2.head, '--pr', '40',
+    '--expected-revision', String(beforeQa.data.revision), '--idempotency-key', 'p3-land-request-qa'
+  ]);
   this.hpipeController([
     'record-review', '--feature', fid, '--head-sha', this.p2.head,
     '--verdict', 'APPROVED', '--reviewer', 'qa-judge',
@@ -906,6 +913,47 @@ Then('the feature remains unlanded', function () {
 When('repository readback confirms the expected content including intended deletions on the target', function () {
   writeFileSync(join(this.p2.repoDir, 'landed_success.txt'), 'landed\n');
   this.p2.landingSha = 'e'.repeat(40);
+  // Disposable GitHub API fixture: the production verifier still invokes gh.
+  const fixtureDir = join(this.artifacts, 'gh-fixture');
+  mkdirSync(fixtureDir, { recursive: true });
+  const fixturePath = join(fixtureDir, 'gh');
+  const pr = { number: 40, state: 'closed', merged: true, merge_commit_sha: this.p2.landingSha,
+    head: { sha: this.p2.head }, base: { ref: 'main', repo: { full_name: P2_REPO } }, changed_files: 1 };
+  const tree = { truncated: false, tree: [{ path: 'landed_success.txt', mode: '100644', type: 'blob', sha: 'b'.repeat(40) }] };
+  const fixture = { pr, tree, landing: this.p2.landingSha };
+  writeFileSync(join(fixtureDir, 'fixture.json'), JSON.stringify(fixture));
+  writeFileSync(fixturePath, `#!/usr/bin/env python3
+import json, os, sys
+d = json.load(open(os.path.join(os.path.dirname(__file__), 'fixture.json')))
+endpoint = sys.argv[2]
+if '/pulls/40/files?' in endpoint: result = [[{'filename': 'landed_success.txt', 'status': 'added'}]]
+elif endpoint.endswith('/pulls/40'): result = d['pr']
+elif endpoint.endswith('/branches/main'): result = {'commit': {'sha': d['landing']}}
+elif '/compare/' in endpoint: result = {'status': 'identical', 'base_commit': {'sha': d['landing']}, 'merge_base_commit': {'sha': d['landing']}}
+elif '/git/trees/' in endpoint: result = d['tree']
+else: sys.exit(1)
+print(json.dumps(result))
+`);
+  chmodSync(fixturePath, 0o700);
+  if (process.platform === 'win32') {
+    // Windows cannot execute a shebang file; use Node as a test-only gh.exe.
+    const preload = join(fixtureDir, 'gh-fixture.cjs');
+    writeFileSync(preload, `const d = require('./fixture.json');
+const endpoint = process.argv[2];
+let result;
+if (endpoint.includes('/pulls/40/files?')) result = [[{filename: 'landed_success.txt', status: 'added'}]];
+else if (endpoint.endsWith('/pulls/40')) result = d.pr;
+else if (endpoint.endsWith('/branches/main')) result = {commit: {sha: d.landing}};
+else if (endpoint.includes('/compare/')) result = {status: 'identical', base_commit: {sha: d.landing}, merge_base_commit: {sha: d.landing}};
+else if (endpoint.includes('/git/trees/')) result = d.tree;
+else process.exit(1);
+process.stdout.write(JSON.stringify(result));
+process.exit(0);
+`);
+    copyFileSync(process.execPath, join(fixtureDir, 'gh.exe'));
+    this.p2.ghFixtureNodeOption = `--require="${preload.replaceAll('\\', '/')}"`;
+  }
+  this.p2.ghFixtureDir = fixtureDir;
   this.hpipeController([
     'verify-landing', '--feature', this.p2.featureId,
     '--landing-sha', this.p2.landingSha, '--target-branch', 'main',
