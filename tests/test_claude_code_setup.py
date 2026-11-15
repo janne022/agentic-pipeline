@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / ".claude" / "hooks" / "pipeline_guard.py"
 AGENTS = ROOT / ".claude" / "agents"
 ROLES = {"planner", "researcher", "spec-verifier", "backend-worker",
-         "frontend-worker", "qa-judge"}
+         "frontend-worker", "qa-judge", "designer"}
 READ_ONLY = {"planner", "researcher", "spec-verifier"}
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 
@@ -204,6 +204,13 @@ def test_settings_wire_the_hook_and_the_mcp_server() -> None:
     assert ".claude/hooks/pipeline_guard.py" in hook["command"]
     mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
     assert mcp["mcpServers"]["hpipe"]["args"][-1] == "hpipe-mcp"
+    penpot = mcp["mcpServers"]["penpot"]
+    assert penpot["url"].endswith("/mcp/stream?userToken=${PENPOT_MCP_KEY}")
+    assert settings["env"]["IMPECCABLE_LIVE_COPY_AGENT"] == "chat"
+    for event in ("SessionStart", "PostToolUse", "Stop"):
+        commands = [h["command"] for e in settings["hooks"][event] for h in e["hooks"]]
+        assert any("impeccable/scripts/impeccable" in c and c.endswith("hook")
+                   for c in commands), event
 
 
 def _frontmatter(path: Path) -> dict[str, str]:
@@ -213,8 +220,11 @@ def _frontmatter(path: Path) -> dict[str, str]:
 
 
 def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
-    found = {p.stem: _frontmatter(p) for p in AGENTS.glob("*.md")}
+    # impeccable-* are vendored upstream subagents (skills/impeccable/VENDORED.md).
+    found = {p.stem: _frontmatter(p) for p in AGENTS.glob("*.md")
+             if not p.stem.startswith("impeccable-")}
     assert set(found) == ROLES
+    assert list(AGENTS.glob("impeccable-*.md")), "vendored impeccable agents missing"
     for role, meta in found.items():
         assert meta["name"] == role
         tools = {t.strip() for t in meta["tools"].split(",")}
@@ -244,3 +254,22 @@ def test_rendered_skills_carry_the_reference_files_they_cite() -> None:
         body = skill.read_text(encoding="utf-8")
         for rel in re.findall(r"\breferences/[\w./-]+\.md\b", body):
             assert (skill.parent / rel).is_file(), f"{skill.parent.name} cites missing {rel}"
+
+
+def test_vendored_skills_are_rendered_byte_for_byte() -> None:
+    vendored = sorted(
+        p.parent for p in (ROOT / "skills").glob("*/VENDORED.md")
+    )
+    assert {p.name for p in vendored} >= {"impeccable", "emil-design-eng"}
+    for source in vendored:
+        rendered = ROOT / ".claude" / "skills" / source.name
+        for src in source.rglob("*"):
+            if not src.is_file() or src.name == "VENDORED.md":
+                continue
+            dst = rendered / src.relative_to(source)
+            assert dst.is_file(), f"{dst} missing"
+            assert dst.read_bytes() == src.read_bytes(), f"{dst} differs from {src}"
+        notice = (rendered / "VENDORED.md").read_text(encoding="utf-8")
+        assert "Generated from" in notice
+    launcher = ROOT / ".claude" / "skills" / "impeccable" / "scripts" / "impeccable"
+    assert b"\r\n" not in launcher.read_bytes(), "launcher must keep LF endings"

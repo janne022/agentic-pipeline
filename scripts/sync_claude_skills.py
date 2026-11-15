@@ -7,6 +7,12 @@ keys plus the unchanged body, under a generated-file banner. A skill's other
 files (`references/*.md` and the like, which its body cites by relative path)
 are copied unchanged apart from line endings.
 
+A skill folder that contains `VENDORED.md` is third-party content copied from
+upstream (see that file). It is rendered byte for byte: frontmatter untouched
+(Claude Code needs keys such as `user-invocable` and `allowed-tools`), no banner
+in SKILL.md, no line-ending changes (launcher scripts and `.cmd` files depend on
+them). The generated-file notice lives in the copied VENDORED.md instead.
+
 Skills whose procedure is driven by Hermes Kanban tools are not rendered: a
 Claude Code session has no `kanban_*` tools, so their steps cannot be followed
 as written. The `qa-judge` agent cites `skills/gatekeeper/SKILL.md` directly
@@ -32,6 +38,10 @@ KANBAN_ONLY = frozenset({"gatekeeper", "pipeline-intake", "pipeline-worker"})
 BANNER = (
     "<!-- Generated from skills/{name}/SKILL.md by scripts/sync_claude_skills.py; "
     "edit the source and re-run. -->\n"
+)
+VENDORED_NOTICE = (
+    "\n---\n\nGenerated from skills/{name}/ by scripts/sync_claude_skills.py "
+    "(byte-for-byte copy); edit nothing here, re-vendor the source instead.\n"
 )
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 CRLF, LF = b"\r\n", b"\n"
@@ -61,6 +71,18 @@ def render(name: str) -> str:
     )
 
 
+def is_vendored(name: str) -> bool:
+    return (SOURCE / name / "VENDORED.md").is_file()
+
+
+def _raw_tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
 def _tree(root: Path) -> dict[str, bytes]:
     return {
         path.relative_to(root).as_posix(): path.read_bytes().replace(CRLF, LF)
@@ -71,6 +93,10 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def _files(name: str) -> dict[str, bytes]:
     """Every file of one rendered skill, by path relative to the skill directory."""
+    if is_vendored(name):
+        files = _raw_tree(SOURCE / name)
+        files["VENDORED.md"] += VENDORED_NOTICE.format(name=name).encode("utf-8")
+        return files
     files = _tree(SOURCE / name)
     files["SKILL.md"] = render(name).encode("utf-8")
     return files
@@ -88,7 +114,8 @@ def stale() -> list[str]:
     want = expected()
     problems = []
     for name, files in want.items():
-        have = _tree(TARGET / name) if (TARGET / name).is_dir() else {}
+        read = _raw_tree if is_vendored(name) else _tree
+        have = read(TARGET / name) if (TARGET / name).is_dir() else {}
         for rel in sorted(files.keys() | have.keys()):
             if rel not in have:
                 problems.append(f"{name}/{rel}: missing")
@@ -112,6 +139,9 @@ def write() -> None:
             target = TARGET / name / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
+            source = SOURCE / name / rel
+            if is_vendored(name) and source.is_file():
+                shutil.copymode(source, target)  # keeps the launcher's executable bit
 
 
 def main(argv: list[str] | None = None) -> int:
