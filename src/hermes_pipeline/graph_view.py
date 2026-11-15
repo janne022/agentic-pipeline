@@ -1455,6 +1455,7 @@ def _contracts(
     by_name = _name_index(nodes)
     file_owner = {n["file"]: n["id"] for n in nodes if n["type"] == "file" and n.get("file")}
     evidence = _source_evidence(repo, nodes)
+    nested_defs = _nested_python_defs(nodes)
 
     publishers: dict[str, list[str]] = {}
     consumers: dict[str, list[str]] = {}
@@ -1552,7 +1553,8 @@ def _contracts(
                 if i != edge["src"] and (
                     edge["dst"] not in shadowed.get(_call_site(edge), set())
                     or by_id[i].get("file") == by_id.get(edge["src"], {}).get("file")
-                )
+                ) and _candidate_allowed(by_id[i], by_id.get(edge["src"], {}).get("file"))
+                and _bare_call_sees(edge["src"], i, by_id, nested_defs)
             ]
             # A dotted callee that is an identifier chain (``storage.load_state``)
             # is a qualified call, not a call expression holding code: the
@@ -1831,10 +1833,26 @@ def _js_static_member_targets(
     # line range still bounds them: exactly one same-named member inside it.
     # A non-class export carries no range (0), so nothing falls inside it.
     _, line, end = entry
+
+    def span_of(node_id: str) -> tuple[int, int]:
+        span = by_id[node_id].get("span") or [0, 0]
+        return (span[0] or 0, span[1] or 0)
+
+    def nested(node_id: str) -> bool:
+        # A function declared inside another function's body is not a member
+        # of the class, even though the extractor files it under a bare name.
+        start, finish = span_of(node_id)
+        return any(other != node_id and by_id[other].get("file") == file
+                   and by_id[other].get("type") in {"function", "method"}
+                   and span_of(other) != (start, finish)
+                   and span_of(other)[0] <= start and finish <= span_of(other)[1]
+                   and line <= span_of(other)[0] <= end
+                   for other in by_id)
+
     targets = [node_id for node_id in by_name.get(member, [])
                if node_id != edge["src"] and by_id[node_id].get("file") == file
                and _symbol_path(node_id) in {member, f"{entry[0]}.{member}"}
-               and line <= ((by_id[node_id].get("span") or [0])[0] or 0) <= end]
+               and line <= span_of(node_id)[0] <= end and not nested(node_id)]
     return targets if len(targets) == 1 else []
 
 
@@ -1921,6 +1939,44 @@ def _candidate_allowed(target: dict[str, Any], caller_file: str | None) -> bool:
     if _DISAMBIGUATOR.search(str(target["id"])) and target_file != caller_file:
         return False
     return True
+
+
+def _nested_python_defs(nodes: list[dict[str, Any]]) -> set[str]:
+    """Ids of Python functions whose span lies strictly inside another
+    function's span in the same file: nested definitions, whatever their id."""
+    spans: dict[str, list[tuple[int, int, str]]] = {}
+    for node in nodes:
+        span = node.get("span") or []
+        if (node.get("kind") == "symbol" and node.get("type") in {"function", "method"}
+                and str(node.get("file") or "").endswith(".py") and len(span) == 2
+                and all(type(part) is int for part in span)):
+            spans.setdefault(node["file"], []).append((span[0], span[1], node["id"]))
+    nested: set[str] = set()
+    for entries in spans.values():
+        for start, end, node_id in entries:
+            if any(o_start <= start and end <= o_end and (o_start, o_end) != (start, end)
+                   for o_start, o_end, other in entries if other != node_id):
+                nested.add(node_id)
+    return nested
+
+
+def _bare_call_sees(
+    caller: str, target: str, by_id: dict[str, dict[str, Any]], nested_defs: set[str],
+) -> bool:
+    """Whether a bare Python call can name ``target`` at all.
+
+    A nested definition is reachable only from its own file. ``helper()``
+    inside ``C.run`` does not name ``C.helper``: class scope is invisible to
+    the functions defined in it, so only code in the owner's own body (the
+    owner is the caller) sees a member by its bare name.
+    """
+    file = by_id.get(target, {}).get("file") or ""
+    if not file.endswith(".py"):
+        return True
+    if target in nested_defs and by_id.get(caller, {}).get("file") != file:
+        return False
+    owner, dot, _ = _symbol_path(target).rpartition(".")
+    return not dot or _symbol_path(caller) == owner
 
 
 def _call_site(edge: dict[str, Any]) -> tuple[str, int]:
@@ -2886,6 +2942,12 @@ def _js_direct_block_bindings(
                                 found.add("*")
                             found.update(name for name, target in program_imports.items()
                                          if target is None)
+            if node.type == "for_in_statement":
+                # ``for (const name of xs)`` binds ``name`` in the loop, also
+                # at program scope where no function scan reaches it.
+                pattern = node.child_by_field_name("left")
+                if pattern is not None:
+                    found.update(names(pattern) or {"*"})
             if node.type == "catch_clause":
                 pattern = node.child_by_field_name("parameter")
                 if pattern is not None:
@@ -2942,6 +3004,15 @@ def _js_direct_block_bindings(
         # in ``enclosing`` or ``bound`` and leaves the call uncertain above.
         if "*" in enclosing:
             continue
+        # ``import { worker as w }`` binds ``w`` only. A bare ``worker`` that
+        # nothing in the file binds is not that import: it must not fall back
+        # to the same-named export, so it is treated as not attributable.
+        renamed_away = {target[2] for local_name, target in program_imports.items()
+                        if target is not None and target[0] == "named" and target[2] != local_name
+                        and target[2] != "default"}
+        renamed_away -= set(program_imports) | enclosing | bound | local
+        if renamed_away and not program_import_unknown:
+            result[site] = result.get(site, set()) | renamed_away
         visible = {name: target for name, target in program_imports.items()
                    if target is not None and name not in enclosing and name not in bound
                    and name not in local}
@@ -3725,11 +3796,20 @@ def _fixture_parameter_files(
 
 
 def _indexed_py_files(repo: Path) -> list[str]:
-    """Every Python file the repository holds, repository-relative."""
+    """Every Python file the repository holds, repository-relative.
+
+    Owner-listed vendored trees are left out, as the graph itself leaves them
+    out: their files must not become test or fixture consumers.
+    """
+    from .repo_graph.extract import vendored_dirs
+
+    vendored = vendored_dirs(repo)
     return [
         str(p.relative_to(repo))
         for p in sorted(repo.rglob("*.py"))
-        if ".hermes" not in p.parts and not p.name.startswith(".")
+        if ".hermes" not in p.parts
+        and not p.name.startswith(".")
+        and not any(p.relative_to(repo).parts[: len(v)] == v for v in vendored)
     ]
 
 

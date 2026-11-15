@@ -1,0 +1,4 @@
+# The `vendored:` list in the manifest decides which directories the secrets,
+# g0-laziness and db-guard diff gates skip, so changes to it need the owner.
+# The gates also print a `note:` line when a diff changes that list.
+/.hermes/pipeline.yaml @janne022
