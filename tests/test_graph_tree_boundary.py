@@ -37,15 +37,33 @@ def real() -> dict:
 
 
 @pytest.fixture(scope="module")
-def population(real: dict) -> list[dict]:
-    """The whole contract population, uncapped - what the flag is derived from."""
+def uncapped(real: dict) -> dict:
+    """One projection with the contract and node caps lifted."""
     original = dict(graph_view.NODE_CAPS)
     try:
         graph_view.NODE_CAPS["contracts"] = 10_000_000
-        return project_graph(REPO, build=False)["contracts"]
+        graph_view.NODE_CAPS["nodes"] = 10_000_000
+        return project_graph(REPO, build=False)
     finally:
         graph_view.NODE_CAPS.clear()
         graph_view.NODE_CAPS.update(original)
+
+
+@pytest.fixture(scope="module")
+def population(uncapped: dict) -> list[dict]:
+    """The whole contract population, uncapped - what the flag is derived from."""
+    return uncapped["contracts"]
+
+
+@pytest.fixture(scope="module")
+def file_of(uncapped: dict) -> dict[str, str | None]:
+    """Node id -> file over every node.
+
+    A consumer is resolved to its file through this map. Built from the capped
+    node array, a consumer that fell past the node cap would resolve to None and
+    a genuine cross-file call would look like none at all.
+    """
+    return {n["id"]: n.get("file") for n in uncapped["nodes"]}
 
 
 def _tree_rows(node: dict) -> list[dict]:
@@ -55,9 +73,8 @@ def _tree_rows(node: dict) -> list[dict]:
     return rows
 
 
-def _expected_boundaries(real: dict, population: list[dict]) -> set[str]:
+def _expected_boundaries(file_of: dict[str, str | None], population: list[dict]) -> set[str]:
     """Symbol ids the contract population says are called from another file."""
-    file_of = {n["id"]: n.get("file") for n in real["nodes"]}
     return {
         row["id"]
         for row in population
@@ -92,7 +109,7 @@ class TestTheBoundaryFlagIsNotDecoration:
         )
 
     def test_every_flagged_row_is_corroborated_by_the_contract_population(
-        self, real: dict, population: list[dict]
+        self, real: dict, population: list[dict], file_of: dict[str, str | None]
     ) -> None:
         """The claim the flag makes, checked against the contract view.
 
@@ -102,8 +119,7 @@ class TestTheBoundaryFlagIsNotDecoration:
         flagged.
         """
         contracts = {r["id"]: r for r in population}
-        file_of = {n["id"]: n.get("file") for n in real["nodes"]}
-        expected = _expected_boundaries(real, population)
+        expected = _expected_boundaries(file_of, population)
         assert expected, "the repository holds no cross-file call at all"
 
         symbols = [r for r in _tree_rows(real["system_tree"]) if r["kind"] == "symbol"]
@@ -123,12 +139,11 @@ class TestTheBoundaryFlagIsNotDecoration:
         )
 
     def test_a_flagged_file_holds_a_symbol_that_crosses(
-        self, real: dict, population: list[dict]
+        self, real: dict, population: list[dict], file_of: dict[str, str | None]
     ) -> None:
         """A file row's flag is about the symbols it holds, not its own id."""
         contracts = {r["id"]: r for r in population}
-        file_of = {n["id"]: n.get("file") for n in real["nodes"]}
-        expected = _expected_boundaries(real, population)
+        expected = _expected_boundaries(file_of, population)
 
         files = [r for r in _tree_rows(real["system_tree"]) if r["kind"] == "file"]
         flagged = [f for f in files if f.get("boundary")]
