@@ -623,15 +623,15 @@ def test_reused_session_id_of_dead_member_is_never_signalled_or_reaped(superviso
             supervisor._signal_identity, os.waitpid, os.kill, os.killpg)
         touched = []
 
-        def guard(pid):
+        def record_unrelated_touch(pid):
             if pid == unrelated.pid:
                 touched.append(pid)
 
         monkeypatch.setattr(supervisor, "_signal_identity",
-                            lambda ident, sig: guard(ident[0]) or real_signal_identity(ident, sig))
-        monkeypatch.setattr(os, "waitpid", lambda pid, opts: guard(pid) or real_waitpid(pid, opts))
-        monkeypatch.setattr(os, "kill", lambda pid, sig: guard(pid) or real_kill(pid, sig))
-        monkeypatch.setattr(os, "killpg", lambda pgid, sig: guard(pgid) or real_killpg(pgid, sig))
+                            lambda ident, sig: record_unrelated_touch(ident[0]) or real_signal_identity(ident, sig))
+        monkeypatch.setattr(os, "waitpid", lambda pid, opts: record_unrelated_touch(pid) or real_waitpid(pid, opts))
+        monkeypatch.setattr(os, "kill", lambda pid, sig: record_unrelated_touch(pid) or real_kill(pid, sig))
+        monkeypatch.setattr(os, "killpg", lambda pgid, sig: record_unrelated_touch(pgid) or real_killpg(pgid, sig))
         (result,) = supervisor.terminate_lease("lease-a", grace_s=0.2)
         monkeypatch.undo()
         assert touched == [], "unrelated own-session process was signalled or reaped"
