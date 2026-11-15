@@ -303,11 +303,23 @@ class TestTheSummaryDoesNotAssertWhatTheDataCouldContradict:
         # Guard the equality the class docstring leans on, so a future schema
         # change makes this fail loudly instead of quietly weakening the check
         # above to an inequality.
-        assert summary[MATCHED_TOTAL] == summary["matched_shown"], (
-            f"{summary['matched_shown']} matched rows shipped but only "
-            f"{summary[MATCHED_TOTAL]} carry a connecting edge; the sentence "
-            "below generalises over all of them from the rows that do"
+        # A row matched through an import binding records both sides but has no
+        # connecting edge. Those rows are published apart, and the equality
+        # the class docstring leans on is edges plus import-only rows, so a
+        # matched row with neither still fails loudly.
+        import_only = [r for r in rows if not r.get("edge")]
+        assert all(r["verification"] == "import" for r in import_only), (
+            "a matched row without an edge must be one an import binding settled"
         )
+        assert summary["matched_import_only"] == len(import_only)
+        assert summary[MATCHED_TOTAL] + summary["matched_import_only"] == summary["matched_shown"], (
+            f"{summary['matched_shown']} matched rows shipped but only "
+            f"{summary[MATCHED_TOTAL]} carry a connecting edge and "
+            f"{summary['matched_import_only']} are import-only; the rest are "
+            "counted under the matched name with nothing to support them"
+        )
+        if import_only:
+            assert "matched_import_only" in summary["reading"]
 
     def test_the_claim_follows_the_published_split(self) -> None:
         payload = project_graph(REPO, build=False)

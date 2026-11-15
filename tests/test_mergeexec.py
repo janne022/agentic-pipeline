@@ -91,6 +91,11 @@ def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
             [[{"filename": p, "status": "modified"} for p in paths]])),
         f"repos/{REPO}/pulls/": lambda a: _view({"changed_files": len(paths)}),
         "/contents/": lambda a: _view({"type": "file"}),
+        # The exact-head CI read also covers commit statuses and check runs;
+        # a correctly configured repo has none failing at the head.
+        "/statuses?": lambda a: _view([]),
+        "/check-runs?": lambda a: _Res(stdout=json.dumps(
+            [{"total_count": 0, "check_runs": []}])),
     }
     if mergeable is not None:
         mapping["mergeable"] = mergeable

@@ -144,6 +144,7 @@ JSON_PROPERTY_REASONS = {
     "ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL": "Aspire resource service endpoint configuration",  # g0:allow:secrets t_d4258618
     "ASPIRE_ALLOW_UNSECURED_TRANSPORT": "Aspire transport configuration switch",  # g0:allow:secrets t_d4258618
     "forceConsistentCasingInFileNames": "TypeScript compiler filename casing option",  # g0:allow:secrets t_d4258618
+    "IMPECCABLE_LIVE_COPY_AGENT": "impeccable live-mode setting name (env var), not a credential",  # g0:allow:secrets #146
 }
 
 

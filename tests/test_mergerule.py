@@ -54,6 +54,7 @@ def make_script(monkeypatch, mapping):
 
 
 GOOD_JOB = [{"name": "unit", "status": "completed", "conclusion": "success"}]
+UNIT_APP = 15368  # GitHub Actions app id bound to the required `unit` check
 GOOD_BODY = "## Requirements\nx\n\n## Acceptance\ny"
 REVIEW = [{"user": {"login": "qa-judge"}, "body": f"reviewed {HEAD}"}]
 
@@ -84,8 +85,23 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
     mapping = {
         "headRefOid": lambda a: _view({"headRefOid": head}),
         "baseRefName": lambda a: _view({"baseRefName": "main"}),
-        "rules/branches": lambda a: _view({"rules": []}),
+        # A correctly configured repo: one active ruleset requires `unit`
+        # from the Actions app, and classic branch protection is absent
+        # (404, protection disabled, and an admin-visible empty rule list).
+        "rules/branches": lambda a: _view([{
+            "ruleset_id": 23960963, "type": "required_status_checks",
+            "parameters": {"required_status_checks": [
+                {"context": "unit", "integration_id": UNIT_APP}]}}]),
         "required_status_checks": lambda a: _Res(returncode=1, stderr="HTTP 404"),
+        f"repos/{REPO}/branches/main": lambda a: _Res(stdout=json.dumps({
+            "name": "main", "protected": True, "protection": {"enabled": False}})),
+        "branchProtectionRules": lambda a: _Res(stdout=json.dumps({"data": {"repository": {  # g0:allow:secrets #132 public GraphQL fields
+            "viewerPermission": "ADMIN", "branchProtectionRules": {  # g0:allow:secrets #132 public GraphQL fields
+                "totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}}}})),
+        "/statuses?": lambda a: _view([]),
+        "/check-runs?": lambda a: _Res(stdout=json.dumps([{"total_count": 1, "check_runs": [{
+            "id": 900, "name": "unit", "head_sha": head, "status": "completed",
+            "conclusion": "success", "app": {"id": UNIT_APP}}]}])),
         "head_sha=": lambda a: _view({"workflow_runs": [
             {"name": "ci", "run_number": 3, "id": 700,
              "status": "completed", "conclusion": "success"}]}),

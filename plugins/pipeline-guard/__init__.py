@@ -219,70 +219,223 @@ def _db_name_allowed(name: str, pattern: str) -> bool:
         return False
 
 
-def _check_default_branch_push(command: str) -> dict[str, str] | None:
-    for match in re.finditer(r"\bgit\s+push\b", command, re.IGNORECASE):
-        tail = command[match.end() :].strip()
-        tokens = _shell_tokens(tail)
-        remote = "origin"
-        refspecs: list[str] = []
-        options_with_values = {"--repo", "--push-option", "-o", "--receive-pack", "--exec"}
-        index = 0
-        while index < len(tokens):
-            token = tokens[index]
-            if token in {"--repo", "--push-option", "-o", "--receive-pack", "--exec"}:
-                index += 2
-                continue
-            if token.startswith("--") and "=" in token:
-                index += 1
-                continue
-            if token.startswith("-"):
-                index += 1
-                continue
-            remote = token
-            refspecs = tokens[index + 1 :]
-            break
-        if remote != "origin":
+_GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                           "--exec-path", "--config-env"}
+# Push options whose value may be a separate word. `--force-with-lease`,
+# `--signed` and the like take a value only as `--opt=value`, so they are
+# plain flags here; treating them as value-taking swallowed `origin`.
+_PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
+                            "--recurse-submodules"}
+_PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
+_GIT_NAMES = {"git", "git.exe"}
+_MAX_NESTING = 3
+# The flag after which a shell takes its script as one word. Only that word is
+# parsed again: other quoted text (a commit message) is data, not a command.
+_SCRIPT_FLAGS = {"-c", "-lc", "-ic", "-Command", "-command", "/c", "/C", "/k", "/K"}
+
+
+def _join_continuations(command: str) -> str:
+    """Fold line continuations: bash deletes backslash-newline (so ``ma\\<NL>in``
+    is ``main``); a PowerShell backtick-newline continues the line."""
+    return re.sub(r"`\r?\n", " ", re.sub(r"\\\r?\n", "", command))
+
+
+def _push_arguments(segment: list[str]) -> list[str] | None:
+    """The arguments after ``push`` when this segment runs ``git ... push``.
+
+    ``git`` may appear anywhere in the segment, not only as its first word:
+    any launcher (``cmd /c``, ``timeout 60``, ``nice``, ``xargs``, ``wsl``,
+    ``!``, ``then``, ``{``) can run it, and enumerating launchers fails open
+    on the next one. A quoted ``git`` (commit-message text) is one token with
+    spaces in it, so it never matches here.
+    """
+    for start, word in enumerate(segment):
+        if not word.lower().endswith(("git", "git.exe", "git\"", "git'", "git.exe\"", "git.exe'")):
+            continue  # cheap pre-filter before the path check
+        if Path(word.strip("\"'")).name.lower() not in _GIT_NAMES:
             continue
+        arguments = _arguments_after_push(segment, start + 1)
+        if arguments is not None:
+            return arguments
+    return None
+
+
+def _arguments_after_push(words: list[str], index: int) -> list[str] | None:
+    """Skip git's global options from ``index``; the words after ``push``, if it follows."""
+    while index < len(words):
+        token = words[index]
+        if token in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if index < len(words) and words[index] == "push":
+        return words[index + 1 :]
+    return None
+
+
+def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
+    """Argument lists of every ``git push`` in a command line.
+
+    The script word a shell is handed (``bash -c "..."``, ``pwsh -Command
+    "..."``, ``cmd /c "..."``) is parsed again as a command, a few levels deep.
+    Other quoted text, such as a commit message, is data and is not parsed.
+    """
+    found: list[list[str]] = []
+    for segment in _command_segments(_join_continuations(command)):
+        arguments = _push_arguments(segment)
+        if arguments is not None:
+            found.append(arguments)
+        if depth < _MAX_NESTING:
+            for previous, token in zip(segment, segment[1:]):
+                if previous in _SCRIPT_FLAGS and "git" in token and "push" in token:
+                    found.extend(_push_invocations(token, depth + 1))
+    if depth == 0:
+        found.extend(_raw_push_arguments(command))
+    return found
+
+
+# A raw-text pass backs the structural one. Text handed to an interpreter
+# (a heredoc piped to `bash`, `eval "..."`, `echo ... | bash`, `bash -ec`,
+# PowerShell `iex`) is a command to the shell but data to a tokenizer, and
+# enumerating interpreters fails open on the next one. So every `git ... push`
+# anywhere in the raw text is evaluated, with no exemptions: deciding which
+# spans are inert message text was itself bypassed twice in review (#177), so
+# a message that names a push to the default branch is refused, exactly as
+# the original `\bgit\s+push\b` rule refused it.
+_RAW_SEPARATORS_RE = re.compile(r"[\n;&|]")
+# Substitution syntax separates words (`"$(git push ...)"`, backticks).
+_RAW_WORD_BREAKS_RE = re.compile(r"[`()$]")
+# Quotes and backslashes join: the shell reads `m""ain`, `m'a'in`, `ma\in`
+# and `o"rig"in` as `main` and `origin`, so they are deleted, not split on.
+_RAW_JOINERS_RE = re.compile(r"""["'\\]""")
+_RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
+
+
+_GLUED_GIT_RE = re.compile(r"(?:^|[^a-z0-9])git(?:\.exe)?$")
+
+
+def _is_git_word(raw: str) -> bool:
+    """True when a raw word names git: ``git``, ``g"it"``, ``\\git``, or a path
+    ending in ``git``/``git.exe`` (``/usr/bin/git``, ``...\\cmd\\git.exe``).
+    ``legit`` is not git, but a word with a non-alphanumeric prefix glued on
+    is: ``x='git`` (an assignment later ``eval``-ed), ``'!git`` (an alias),
+    ``--exec='git``."""
+    unquoted = re.sub(r"""["']""", "", raw)
+    basename = re.split(r"[\\/]", unquoted)[-1].lower()
+    joined = _RAW_JOINERS_RE.sub("", unquoted).lower()
+    return (basename in _GIT_NAMES or joined in _GIT_NAMES
+            or bool(_GLUED_GIT_RE.search(joined)))
+
+
+def _raw_push_arguments(command: str) -> list[list[str]]:
+    """Argument lists of every ``git ... push`` in the raw text."""
+    found: list[list[str]] = []
+    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
+    for piece in _RAW_SEPARATORS_RE.split(text):
+        raw_words = piece.split()
+        # A word that starts with `#` starts a shell comment: the rest of the
+        # piece is not part of the command (`git push #c` is a bare push).
+        # A quoted `#` is cut too, which only leaves fewer refspecs and so
+        # errs toward refusing.
+        for cut, word in enumerate(raw_words):
+            if _RAW_JOINERS_RE.sub("", word).startswith("#"):
+                raw_words = raw_words[:cut]
+                break
+        words = [_RAW_JOINERS_RE.sub("", word) for word in raw_words]
+        for index, raw in enumerate(raw_words):
+            if not _is_git_word(raw):
+                continue
+            arguments = _arguments_after_push(words[index + 1 : index + _RAW_WINDOW], 0)
+            if arguments is not None:
+                found.append(arguments)
+    return found
+
+
+def _refspec_destination(refspec: str) -> str:
+    """The branch a refspec updates on the remote (``+src:dst``, ``:dst``, ``name``).
+
+    git expands a destination of ``heads/x`` to ``refs/heads/x``, so both
+    prefixes name the same branch.
+    """
+    spec = refspec.removeprefix("+")
+    destination = spec.split(":", 1)[1] if ":" in spec else spec
+    for prefix in ("refs/heads/", "heads/"):
+        if destination.startswith(prefix):
+            return destination[len(prefix):]
+    return destination
+
+
+def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
+    """Positional words of a push (remote, refspecs) and whether all refs go."""
+    positional: list[str] = []
+    all_refs = False
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token in _PUSH_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if token in _PUSH_ALL_REFS:
+            all_refs = True
+        if not token.startswith("-"):
+            positional.append(token)
+        index += 1
+    return positional, all_refs
+
+
+def _check_default_branch_push(command: str) -> dict[str, str] | None:
+    """Refuse a push that can update ``origin``'s default branch.
+
+    Each ``git push`` in the line is parsed the way git reads it: git's own
+    global options (``-C dir``, ``-c k=v``) come before ``push``, push options
+    may come before or after the remote, and a refspec's destination is what
+    lands on the remote (``+main``, ``HEAD:main``, ``x:refs/heads/main``,
+    ``x:heads/main`` and ``:main`` all update main). If an option's value is
+    miscounted, ``origin`` is still found among the positional words, so the
+    rule errs toward blocking.
+    """
+    for arguments in _push_invocations(command):
+        positional, all_refs = _push_positionals(arguments)
+        if "origin" in positional:
+            refspecs = positional[positional.index("origin") + 1 :]
+        elif not positional:
+            refspecs = []
+        else:
+            continue  # an explicit other remote
+        if all_refs:
+            return _block(
+                _RULE_DEFAULT_BRANCH,
+                "refused a git push of every branch to origin, which includes the default "
+                "branch; push your feature branch and open a PR.",
+            )
         if not refspecs:
             return _block(
                 _RULE_DEFAULT_BRANCH,
                 "refused an ambiguous git push to origin without an explicit non-default "
                 "refspec; use `git push origin HEAD:refs/heads/<feature>` and open a PR.",
             )
-        branch, explicit_refspec = _origin_refspecs(tokens)
-        if branch in _DEFAULT_BRANCHES or (
-            branch == "HEAD" and not explicit_refspec
-        ):
-            return _block(
-                _RULE_DEFAULT_BRANCH,
-                f"refused a git push targeting origin/{branch}; push your feature branch and "
-                "open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
-            )
+        for refspec in refspecs:
+            branch = _refspec_destination(refspec)
+            if branch in _DEFAULT_BRANCHES or (branch == "HEAD" and ":" not in refspec):
+                return _block(
+                    _RULE_DEFAULT_BRANCH,
+                    f"refused a git push targeting origin/{branch}; push your feature branch "
+                    "and open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
+                )
     return None
 
 
 def _shell_tokens(value: str) -> list[str]:
+    value = _shorten_long_words(value)
     try:
         import shlex
 
         return shlex.split(value, comments=True, posix=True)
     except ValueError:
         return value.split()
-
-
-def _origin_refspecs(tokens: list[str]) -> tuple[str, bool]:
-    if not tokens or tokens[0] != "origin":
-        return "", False
-    for token in tokens[1:]:
-        if token.startswith("-"):
-            continue
-        if ":" in token:
-            _source, destination = token.split(":", 1)
-            if destination.startswith("refs/heads/"):
-                destination = destination.removeprefix("refs/heads/")
-            return destination, True
-        return token, True
-    return "HEAD", False
 
 
 def _check_database(command: str) -> dict[str, str] | None:
@@ -359,6 +512,45 @@ def _strip_heredoc_bodies(command: str) -> str:
     return "\n".join(kept)
 
 
+# shlex builds each token by repeated string concatenation, so its cost grows
+# with the square of one word's length (a 1 MB word took ~20 s). A run of plain
+# word characters this long is shortened before tokenizing. The run excludes
+# every character with shell meaning AND the path characters `/` and `.`, so
+# a path is never cut: cutting `./`*300 + `../outside` or
+# `<pad>/profiles/x/skills/` changes where it points (#177 round 8). Only
+# path-free runs (base64, tokens, padding, flag clusters) shrink, and they keep
+# their first _LONG_WORD_KEEP characters, every distinct character of the rest
+# (a flag cluster's meaning is its set of letters: `-<a*600>t` keeps its `t`,
+# #177 round 9) and their last _LONG_WORD_TAIL characters.
+# A path built from tiny segments still reaches shlex whole; its cost is
+# bounded by _MAX_COMMAND_CHARS.
+_LONG_WORD_RE = re.compile(r"""[^\s;&|<>()'"`\\$#/.]{512,}""")
+_LONG_WORD_KEEP = 256
+_LONG_WORD_TAIL = 64
+# A command larger than this is refused rather than checked: the checks are
+# super-linear on some shapes, and a hook that times out does not block. Most
+# shapes take a few seconds at the cap; deep `a/a/a/...` paths can take longer
+# in path resolution (as on origin/main), still far inside the hook timeout.
+_MAX_COMMAND_CHARS = 256 * 1024
+_RULE_SIZE = "G-Z"
+
+
+# shlex also merges a run of punctuation into one token, with the same
+# quadratic cost; no shell operator is longer than a few characters.
+_LONG_PUNCTUATION_RE = re.compile(r"([;&|<>()])\1{8,}")
+
+
+def _shorten_run(run: str) -> str:
+    middle = run[_LONG_WORD_KEEP:-_LONG_WORD_TAIL]
+    return (run[:_LONG_WORD_KEEP] + "".join(sorted(set(middle)))
+            + run[-_LONG_WORD_TAIL:])
+
+
+def _shorten_long_words(command: str) -> str:
+    command = _LONG_PUNCTUATION_RE.sub(lambda m: m.group(0)[:8], command)
+    return _LONG_WORD_RE.sub(lambda m: _shorten_run(m.group(0)), command)
+
+
 def _command_segments(command: str) -> list[list[str]]:
     """Split a command line into one token list per command.
 
@@ -366,6 +558,7 @@ def _command_segments(command: str) -> list[list[str]]:
     ``git`` or ``cd`` inside a commit message is data, and this repo's own
     commits talk about both.
     """
+    command = _shorten_long_words(command)
     try:
         import shlex
 
@@ -374,6 +567,9 @@ def _command_segments(command: str) -> list[list[str]]:
         # tokenize line by line so `cd /out\n git status` is two commands.
         for line in _strip_heredoc_bodies(command).splitlines():
             lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+            # Split on whitespace and shell punctuation only: a word such as
+            # `C:/Windows` or `HEAD:main` must stay one token.
+            lexer.whitespace_split = True
             lexer.commenters = "#"
             line_tokens = list(lexer)
             if line_tokens:
@@ -918,6 +1114,13 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 return _block(
                     _RULE_DEFAULT_BRANCH,
                     "refused a terminal call without a readable command string.",
+                )
+            if len(command) > _MAX_COMMAND_CHARS:
+                return _block(
+                    _RULE_SIZE,
+                    f"refused a {len(command)}-character command: over the "
+                    f"{_MAX_COMMAND_CHARS}-character limit the guard can check in time. "
+                    "Write large content to a file and pass the file instead.",
                 )
             return (
                 _check_default_branch_push(command)

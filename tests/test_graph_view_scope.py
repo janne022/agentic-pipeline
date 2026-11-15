@@ -20,13 +20,26 @@ endpoints are node ids therefore keeps none of them, on every scope.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.graph_view import GraphViewError, project_graph
+from hermes_pipeline.graph_view import GraphViewError, _prose_free, project_graph
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def _names_in_code(name: str, relative: str) -> bool:
+    """True when ``relative`` names ``name`` outside comments and strings.
+
+    A file that mentions the seed only in prose is not part of its call
+    neighbourhood, so it must not excuse a stray node.
+    """
+    source = _prose_free((REPO / relative).read_text(encoding="utf-8"), relative)
+    return re.search(rf"\b{re.escape(name)}\b", source) is not None
+
+
 A_FILE = "src/hermes_pipeline/graph_view.py"
 
 
@@ -87,9 +100,28 @@ class TestScopeNarrows:
             f"a one-symbol scope shipped {scoped_nodes} of the whole graph's "
             f"{len(whole['nodes'])} nodes: the scope is no longer scoping"
         )
-        assert scoped_nodes <= 20, (
-            f"a one-symbol scope shipped {scoped_nodes} nodes; the neighbourhood "
-            "is the seed, its declaring file and the files that call it"
+        # The absolute bound is the neighbourhood itself rather than a number:
+        # every shipped node is the seed, the file that declares it, or a file
+        # whose source names the seed. A fixed count (it was 20) went stale the
+        # moment one more test file called the seed. The payload's edges are
+        # capped, so the caller files are read from source, not from them.
+        seeds = [n for n in scoped["nodes"] if n.get("name") == "project_graph"
+                 and n.get("type") != "file"]
+        assert len(seeds) == 1
+        declaring = {n["id"] for n in scoped["nodes"]
+                     if n.get("type") == "file" and n.get("file") == seeds[0].get("file")}
+        strays = [
+            n["id"] for n in scoped["nodes"]
+            if n["id"] != seeds[0]["id"] and n["id"] not in declaring
+            and not (
+                n.get("type") == "file"
+                and _names_in_code("project_graph", n["file"])
+            )
+        ]
+        assert not strays, (
+            f"a one-symbol scope shipped {scoped_nodes} nodes, {len(strays)} of "
+            "them neither the seed, its declaring file, nor a file that calls "
+            f"it: {strays[:5]}"
         )
 
     def test_depth_is_the_lever_that_bounds_a_scope(self) -> None:
