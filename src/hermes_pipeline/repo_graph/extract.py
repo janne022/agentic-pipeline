@@ -100,13 +100,45 @@ def parser_for(language: Any) -> Any:
 
 
 
+def vendored_dirs(repo: Path) -> tuple[tuple[str, ...], ...]:
+    """The owner-listed `vendored:` directories of `.hermes/pipeline.yaml`.
+
+    Vendored third-party trees are not this repository's code, so the graph
+    does not index them; otherwise their call sites resolve by name onto the
+    repository's own symbols. The list is the same reviewed allowlist the diff
+    gates use (`manifest._validate_vendored`). A missing, unreadable or invalid
+    manifest yields no exclusions, so the graph errs toward indexing more.
+    """
+    manifest_path = repo / ".hermes" / "pipeline.yaml"
+    if not manifest_path.is_file():
+        return ()
+    try:
+        import yaml
+
+        from ..manifest import _validate_vendored
+
+        raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return ()
+    if not isinstance(raw, dict):
+        return ()
+    errors: list[str] = []
+    listed = _validate_vendored(raw.get("vendored"), errors)
+    if errors:
+        return ()
+    return tuple(tuple(entry.split("/")) for entry in listed)
+
+
 def discover_files(repo: Path) -> list[str]:
     files: list[str] = []
+    excluded = vendored_dirs(repo)
     for path in repo.rglob("*"):
         if not path.is_file():
             continue
         relative = path.relative_to(repo)
         if any(part in IGNORED_PARTS for part in relative.parts):
+            continue
+        if any(relative.parts[: len(prefix)] == prefix for prefix in excluded):
             continue
         files.append(relative.as_posix())
     return sorted(files)
