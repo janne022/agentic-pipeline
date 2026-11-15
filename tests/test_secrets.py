@@ -1,6 +1,7 @@
 """secrets gate: gitleaks-style scan on ADDED lines only (fixed patterns)."""
 
 import json
+import string
 import subprocess
 from pathlib import Path
 
