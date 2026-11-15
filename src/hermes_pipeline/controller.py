@@ -173,6 +173,18 @@ class TrustedSupervisor(Protocol):
     Production constructs ``Controller`` without a supervisor, and every one of
     those operations is refused. A supervisor is the seam a future trusted
     runtime fills; until one exists, only tests pass an implementation.
+
+    Contract (#196). Every method is a pure query: it must be idempotent
+    (repeated calls with the same arguments give the same answer unless the
+    underlying fact changed), must not signal or spawn processes, and must not
+    write to the controller database or its own durable state. The controller
+    calls them while it holds an open database transaction, so an
+    implementation must also be cheap and must never call back into
+    ``Controller``. Any non-True answer, including a missing supervisor, means
+    the operation is refused (fail closed). Implementations that attest
+    unconditionally are simulation-only: they live in ``native_adapter`` next
+    to the throwaway-database simulations and are never exported or wired into
+    the CLI, the board or the verify scripts.
     """
 
     def attests_writers_terminated(self, worktree: str, lease_id: str) -> bool: ...

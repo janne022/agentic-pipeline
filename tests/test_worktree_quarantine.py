@@ -482,3 +482,79 @@ def test_simulation_only_supervisor_is_private_to_native_adapter():
         if name in text:
             users.append(path.name)
     assert users == ["native_adapter.py"]
+
+
+def test_controller_wraps_a_process_supervisor_in_the_attestation_adapter(tmp_path):
+    from hermes_pipeline.controller import ProcessSupervisorAttestation
+
+    fake = FakeProcessSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", process_supervisor=fake)
+    assert isinstance(ctrl.supervisor, ProcessSupervisorAttestation)
+    assert ctrl.supervisor._ps is fake
+    assert ctrl.process_supervisor is fake
+
+
+def test_explicit_supervisor_is_not_replaced_by_the_process_supervisor_wrapper(tmp_path):
+    declining = DecliningSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", process_supervisor=FakeProcessSupervisor(), supervisor=declining)
+    assert ctrl.supervisor is declining
+
+
+def test_process_attestation_is_repeatable_and_has_no_side_effects(tmp_path):
+    from hermes_pipeline.controller import ProcessSupervisorAttestation
+
+    fake = FakeProcessSupervisor()
+    fake.terminated.add("done")
+    attestation = ProcessSupervisorAttestation(fake)
+    before = (set(fake.terminated), list(fake.terminate_calls))
+    first = [attestation.attests_writers_terminated("/w", lease) for lease in ("done", "unknown")]
+    second = [attestation.attests_writers_terminated("/w", lease) for lease in ("done", "unknown")]
+    assert first == second == [True, False]
+    assert (set(fake.terminated), list(fake.terminate_calls)) == before
+    for _ in range(2):
+        assert attestation.attests_verifier_isolation("a", "M1") is False
+        assert attestation.attests_supervised_dispatch("a") is False
+
+
+def test_attestation_queries_do_not_change_controller_state(tmp_path):
+    fake = FakeProcessSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", process_supervisor=fake)
+    other, lease_a, lease_b = _expired_sibling_leases(tmp_path, ctrl)
+
+    def snapshot():
+        with ctrl._connect() as conn:
+            return [tuple(r) for r in conn.execute("SELECT lease_id, status FROM leases ORDER BY lease_id")]
+
+    before = snapshot()
+    for _ in range(2):
+        with pytest.raises(ControllerError) as held:
+            ctrl.acquire_lease("other", "M1", worker_id="w", run_id="r3", expected_revision=other["revision"],
+                               idempotency_key="probe")
+        assert held.value.code == "worktree_writer_unverified"
+    assert snapshot() == before
+    assert fake.terminate_calls == []
+
+
+def test_non_attesting_supervisor_is_refused_for_dispatch(tmp_path):
+    supervisor = DecliningSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", supervisor=supervisor)
+    ready(ctrl, "a", tmp_path)
+    supervisor.asked.clear()
+    with pytest.raises(ControllerError) as dispatch:
+        ctrl._require_outbox_supervision("a")
+    assert dispatch.value.code == "outbox_supervision_unsupported"
+    assert supervisor.asked == [("dispatch", "a")]
+
+
+def test_simulation_only_supervisor_is_not_importable_from_public_modules():
+    import hermes_pipeline.controller as controller_module
+    import hermes_pipeline.native_adapter as adapter
+
+    name = "_Simulation" + "Only" + "Supervisor"
+    assert not hasattr(controller_module, name)
+    assert name not in getattr(adapter, "__all__", [])
+
+
+def test_production_controller_has_no_supervisor_by_default(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    assert ctrl.supervisor is None and ctrl.process_supervisor is None
