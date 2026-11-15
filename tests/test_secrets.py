@@ -649,7 +649,7 @@ class TestIdentifierShapedValuesAreNotSecrets:
 
 def _token(prefix: str, body_len: int) -> str:
     # built at runtime from pieces so this file never holds a token literal
-    alphabet = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    alphabet = string.ascii_letters + string.digits
     body = (alphabet * 3)[:body_len]
     return prefix + "_" + body
 
