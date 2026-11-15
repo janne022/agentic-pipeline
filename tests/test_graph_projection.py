@@ -301,8 +301,11 @@ class TestContractMatching:
 
         imported = next(c for c in contracts if c["name"] == "make_greeting")
         assert imported["matched"]
-        assert imported["verification"] == VERIFICATION["import"]
-        assert "no connecting graph edge has been established" in imported["classification_reading"]
+        # ``make_greeting(name)`` is called through a relative from-import of a
+        # top-level function, which the source establishes: a call-edge, not
+        # an import-only match.
+        assert imported["verification"] == VERIFICATION["call_edge"]
+        assert imported["edge"] is not None
 
     def test_matched_contract_names_publisher_consumer_and_evidence(self, seeded: Path) -> None:
         view = project_graph(seeded, build=True)
