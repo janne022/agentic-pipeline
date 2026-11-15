@@ -199,7 +199,7 @@ def test_privacy_redaction_and_retention_policies():
         "user": "janne",
         "email": "jannis020609@gmail.com",
         "api_key": "sk-proj-secret1234567890abcdef",
-        "github_token": "ghp" + "_" + "1234567890abcdefghijklmnopqrstuvwxyz",  # g0:allow:secrets issue-202,
+        "github_token": "ghp" + "_" + "1234567890abcdefghijklmnopqrstuvwxyz",  # g0:allow:secrets issue-202
         "nested": {
             "authorization": "Bearer ya29.a0AfH6SMA...",
             "safe_counter": 10,
