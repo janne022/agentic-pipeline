@@ -93,6 +93,18 @@ export function InvoicesScreen({ service }: { service: InvoiceService }) {
   once into `~/.impeccable/bin/<VERSION>/`, and runs it only after its SHA-256
   matches `engine-checksums.txt` shipped in the repository (fail closed). The
   engine then runs unsandboxed with the agent's environment and network access.
+  To keep hooks off the network, pre-fetch once on a trusted network (run
+  any engine verb through `skills/impeccable/scripts/impeccable`; the checked
+  binary is cached under `~/.impeccable/bin/<VERSION>/`), or set `IMPECCABLE_BIN`
+  to a preinstalled binary. Both overrides weaken the pin: `IMPECCABLE_BIN` is
+  exec'd with no checksum or probe, and `IMPECCABLE_DOWNLOAD_BASE` redirects the
+  download host (the checksum still applies, but only to what the manifest
+  lists). The unversioned `~/.impeccable/bin/impeccable` is probed, not hashed.
+  Set these only in the owner's own environment, never in committed config.
+- The `designer` subagent has only Read, Grep, Glob, Write and Edit: no Bash and
+  no WebFetch, so it cannot run commands or reach the network. Its write scope
+  (`design/`, `PRODUCT.md`, `DESIGN.md`) is a prompt rule, not enforced; review
+  its diff for paths outside that scope.
 - Hooks (`.claude/settings.json`) run the engine on SessionStart, after every
   Edit/Write (5 s timeout) and on Stop (30 s deep pass). They never block an
   edit. Disable with `.impeccable/config.json` `hook.enabled: false`.
@@ -101,7 +113,10 @@ export function InvoicesScreen({ service }: { service: InvoiceService }) {
   edits stay in the chat session.
 - Penpot is bound to localhost and its secrets live in the git-ignored
   `tools/penpot/.env`. The MCP key is a password: do not share it in logs or
-  screenshots, and regenerate it if it leaks.
+  screenshots, and regenerate it if it leaks. Because Penpot takes it as a
+  `userToken=` query parameter, never paste a resolved URL into a file, issue,
+  PR or transcript; only the `${PENPOT_MCP_KEY}` placeholder may be committed
+  (a test enforces this for `.mcp.json` and `.claude/`).
 - Vendored skills (`skills/impeccable`, Emil Kowalski's) are third-party content
   pinned by commit (see each `VENDORED.md`); re-vendor to update, never edit.
 
