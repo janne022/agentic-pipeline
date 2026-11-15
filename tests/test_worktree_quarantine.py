@@ -370,3 +370,90 @@ def test_prior_writer_holds_legacy_verified_state_and_review_actions(tmp_path):
         assert held.value.code == "worktree_writer_unverified"
     result = ctrl.evaluate_release("old", expected_head_sha="a" * 40)
     assert not result["eligible"] and "WORKTREE_WRITER_UNVERIFIED" in result["reasons"]
+
+
+class FakeProcessSupervisor:
+    """ProcessSupervisor stand-in: attests a lease only after a simulated verified termination."""
+
+    def __init__(self):
+        self.terminated = set()
+        self.terminate_calls = []
+        self.attest_calls = []
+
+    def terminate_lease(self, lease_id):
+        self.terminate_calls.append(lease_id)
+        self.terminated.add(lease_id)
+
+    def attests_writers_terminated(self, lease_id):
+        self.attest_calls.append(lease_id)
+        return lease_id in self.terminated
+
+
+def _expired_sibling_leases(tmp_path, ctrl):
+    parent = tmp_path / "repo"
+    (parent / "a").mkdir(parents=True)
+    (parent / "b").mkdir()
+    first = ready(ctrl, "first", parent / "a")
+    second = ready(ctrl, "second", parent / "b")
+    other = ready(ctrl, "other", parent)
+    lease_a = ctrl.acquire_lease("first", "M1", worker_id="w", run_id="r1", expected_revision=first["revision"],
+                                 idempotency_key="lease-a")["lease"]["lease_id"]
+    lease_b = ctrl.acquire_lease("second", "M1", worker_id="w", run_id="r2", expected_revision=second["revision"],
+                                 idempotency_key="lease-b")["lease"]["lease_id"]
+    ctrl.expire_leases(now_epoch=time.time() + 3600)
+    return other, lease_a, lease_b
+
+
+def test_process_supervisor_releases_hold_only_for_the_verified_lease(tmp_path):
+    fake = FakeProcessSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", process_supervisor=fake)
+    other, lease_a, lease_b = _expired_sibling_leases(tmp_path, ctrl)
+
+    def attempt(key):
+        return ctrl.acquire_lease("other", "M1", worker_id="w", run_id="r3",
+                                  expected_revision=other["revision"], idempotency_key=key)
+
+    with pytest.raises(ControllerError) as held:
+        attempt("other-1")
+    assert held.value.code == "worktree_writer_unverified"
+    fake.terminate_lease(lease_a)
+    with pytest.raises(ControllerError) as still:  # lease_b is not attested
+        attempt("other-2")
+    assert still.value.code == "worktree_writer_unverified"
+    fake.terminate_lease(lease_b)
+    assert attempt("other-3")["lease"]["lease_id"]
+    assert fake.terminate_calls == [lease_a, lease_b]  # only the test's own calls; attestation never signals
+
+
+def test_process_supervisor_alone_never_attests_verification_or_dispatch(tmp_path, monkeypatch):
+    fake = FakeProcessSupervisor()
+    ctrl = Controller(tmp_path / "controller.db", process_supervisor=fake)
+    state = ready(ctrl, "a", tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("verification must not launch"))
+    with pytest.raises(ControllerError) as denied:
+        ctrl.run_independent_milestone_verification("a", "M1", command_argv=[sys.executable, "-c", "pass"],
+                                                  case_ids=["case;one"], layer="unit", environment="test",
+                                                  expected_revision=state["revision"], idempotency_key="verify")
+    assert denied.value.code == "verification_supervision_unsupported"
+    with pytest.raises(ControllerError) as dispatch:
+        ctrl._require_outbox_supervision("a")
+    assert dispatch.value.code == "outbox_supervision_unsupported"
+    assert "not yet supported" in board_feature(ctrl.get_feature("a"), ctrl)["verification_unavailable_reason"]
+    assert fake.terminate_calls == []
+
+
+def test_restart_with_a_fresh_process_supervisor_keeps_the_hold(tmp_path):
+    db = tmp_path / "controller.db"
+    fake = FakeProcessSupervisor()
+    ctrl = Controller(db, process_supervisor=fake)
+    other, lease_a, lease_b = _expired_sibling_leases(tmp_path, ctrl)
+    fake.terminate_lease(lease_a)
+    fake.terminate_lease(lease_b)
+    fresh = FakeProcessSupervisor()  # a new instance has spawned and verified nothing
+    reopened = Controller(db, process_supervisor=fresh)
+    with pytest.raises(ControllerError) as held:
+        reopened.acquire_lease("other", "M1", worker_id="w", run_id="r3",
+                               expected_revision=other["revision"], idempotency_key="after-restart")
+    assert held.value.code == "worktree_writer_unverified"
+    assert fresh.attest_calls and fresh.terminate_calls == []
+    assert "previous worker may still write" in reopened.get_feature("other")["worktree_hold"]
