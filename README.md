@@ -15,6 +15,38 @@ uv sync            # create .venv, install pyyaml + pytest
 uv run pytest      # run the test suite
 ```
 
+### Portable harness investigation
+
+`uv run hpipe harnesses` lists installed Codex,
+OpenCode, and Claude Code executables and versions without starting a session.
+It does not establish delegation support. The opt-in probes
+`uv run python scripts/probe_codex_delegation.py --run` and
+`uv run python scripts/probe_opencode_delegation.py --live --scratch <dir>`,
+`uv run python scripts/probe_claude_delegation.py --run`, and
+`uv run python scripts/probe_codex_app_server.py --run --scratch <dir>` contact a model
+provider and may consume usage. The OpenCode scratch directory
+and the Codex app-server scratch directory must be outside repositories and
+agent configuration trees; see the scripts' help for isolation and limitations.
+The current evidence and unfinished lifecycle contract are in
+[`docs/portable-harness-delegation.md`](docs/portable-harness-delegation.md)
+and [`docs/portable-lifecycle-contract.md`](docs/portable-lifecycle-contract.md).
+The OpenCode adapter, supported version, commands, and refused capabilities are
+documented in [`docs/opencode-integration.md`](docs/opencode-integration.md);
+`uv run python scripts/probe_opencode_integration.py --live --scratch <dir>`
+runs the disposable server/controller probe.
+
+The experimental local board can create a new controller database and start at
+`http://127.0.0.1:8765/`:
+
+```bash
+uv run hpipe board --init-db ./pipeline-board.db
+```
+
+Use `--db ./pipeline-board.db` on later runs. The board currently creates draft
+features and edits their titles and descriptions; displayed CI and review
+states are recorded values, not verified evidence. It does not dispatch agents,
+enforce cross-feature dependencies, or authorize review or merge.
+
 ## Skills on the worker profiles
 
 `bash scripts/sync-skills.sh` installs every skill in `skills/` into the worker
