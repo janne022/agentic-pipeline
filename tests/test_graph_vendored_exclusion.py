@@ -5,9 +5,16 @@ this repository's code. Indexing it lets its call sites resolve by name onto
 the repository's own symbols, which corrupts consumer attribution.
 """
 
+import logging
+
+import pytest
 from pathlib import Path
 
+from hermes_pipeline.graph_view import _indexed_py_files
 from hermes_pipeline.repo_graph.extract import discover_files, vendored_dirs
+
+
+PROVENANCE = "source: https://example.com/lib\ncommit: " + "ab" * 20 + "\n"
 
 
 def _write(root: Path, rel: str, text: str = "x\n") -> None:
@@ -22,6 +29,7 @@ def _repo(tmp_path: Path, manifest: str | None) -> Path:
     _write(root, "vendor/lib/bundle.js", "function run() { return 2 }\n")
     _write(root, "vendor/lib/deep/more.ts", "export function run() {}\n")
     _write(root, "vendor/lib-other/keep.ts", "export function keep() {}\n")
+    _write(root, "vendor/lib/VENDORED.md", PROVENANCE)
     if manifest is not None:
         _write(root, ".hermes/pipeline.yaml", manifest)
     return root
@@ -52,3 +60,52 @@ def test_unparseable_manifest_excludes_nothing(tmp_path):
     root = _repo(tmp_path, "vendored: [unclosed\n")
     assert vendored_dirs(root) == ()
     assert "vendor/lib/deep/more.ts" in discover_files(root)
+
+
+def test_manifest_entry_without_provenance_is_still_indexed(tmp_path, caplog):
+    root = _repo(tmp_path, "vendored:\n  - vendor/lib\n")
+    (root / "vendor/lib/VENDORED.md").unlink()
+    with caplog.at_level(logging.WARNING):
+        assert vendored_dirs(root) == ()
+    assert "vendor/lib/bundle.js" in discover_files(root)
+    assert "vendor/lib/VENDORED.md is missing" in caplog.text
+    assert "none is excluded" in caplog.text
+
+
+def test_provenance_without_a_commit_does_not_exclude(tmp_path):
+    root = _repo(tmp_path, "vendored:\n  - vendor/lib\n")
+    _write(root, "vendor/lib/VENDORED.md", "source: https://example.com/lib\n")
+    assert vendored_dirs(root) == ()
+
+
+def test_one_unproven_entry_does_not_unhide_the_others(tmp_path):
+    root = _repo(tmp_path, "vendored:\n  - vendor/lib\n  - vendor/lib-other\n")
+    assert vendored_dirs(root) == (("vendor", "lib"),)
+    assert "vendor/lib-other/keep.ts" in discover_files(root)
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["vendored: [unclosed\n", "vendored:\n  - ../escape\n", "- just\n- a list\n"],
+)
+def test_a_manifest_that_yields_nothing_says_so(tmp_path, caplog, body):
+    root = _repo(tmp_path, body)
+    with caplog.at_level(logging.WARNING):
+        assert vendored_dirs(root) == ()
+    assert "vendored: list ignored" in caplog.text
+
+
+def test_no_vendored_key_is_silent(tmp_path, caplog):
+    root = _repo(tmp_path, "version: 1\n")
+    with caplog.at_level(logging.WARNING):
+        assert vendored_dirs(root) == ()
+    assert caplog.text == ""
+
+
+def test_vendored_python_is_not_a_test_or_fixture_source(tmp_path):
+    root = _repo(tmp_path, "vendored:\n  - vendor/lib\n")
+    _write(root, "vendor/lib/conftest.py", "def test_x(): pass\n")
+    _write(root, "tests/test_app.py", "def test_run(): pass\n")
+    files = _indexed_py_files(root)
+    assert "tests/test_app.py" in files
+    assert not [f for f in files if f.startswith("vendor/lib/")]
