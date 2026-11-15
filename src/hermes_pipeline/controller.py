@@ -918,7 +918,9 @@ class Controller:
                            *, excluding_lease: str | None = None, owner: str | None = None) -> sqlite3.Row | None:
         # ``owner``'s own ACTIVE lease is its tracked writer, fenced by lease
         # identity elsewhere; only other leases, or its own ended ones whose
-        # writer may linger, hold the worktree.
+        # writer may linger, hold the worktree. This scans every lease row and
+        # calls realpath on each, so cost grows linearly with the lease count
+        # (#169); deliberately unindexed at current scale, ACTIVE rows sort first.
         for lease in conn.execute("SELECT lease_id, feature_id, canonical_worktree, status FROM leases ORDER BY status = 'ACTIVE' DESC"):
             if lease["status"] == "ACTIVE" and owner is not None and lease["feature_id"] == owner:
                 continue

@@ -201,6 +201,8 @@ def test_review_requires_the_matching_qa_stage_even_when_ci_is_green(tmp_path, t
     assert ctrl.get_feature("feature") == before
 
 
+# Coverage location (#159): only the full-review replay is covered here; the targeted-review
+# replay after a CI regression is covered in tests/v2/test_p3_controller.py.
 def test_review_replay_is_refused_after_ci_regresses(tmp_path):
     ctrl = controller_with_feature(tmp_path)
     with ctrl._connect() as conn:
