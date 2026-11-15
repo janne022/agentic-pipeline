@@ -320,12 +320,22 @@ replaced, or its feature revision changes. Lease expiration updates the lease,
 milestone, feature revision, and journal in one transaction. This local ledger
 does not authenticate the worker or prove that an expired process has stopped.
 Journal event enum for events recorded against a milestone, listed once (the
-controller writes exactly these with a milestone id): `MILESTONE_SCHEDULED`,
-`MILESTONE_LEASE_ACQUIRED`, `MILESTONE_LEASE_EXPIRED`, `MILESTONE_CHECKPOINTED`,
+controller writes exactly these with a milestone id):
+`MILESTONE_SCHEDULED` (a schedule request; the id is the selected ready
+milestone and is empty when none is ready), `MILESTONE_LEASE_ACQUIRED`,
+`MILESTONE_LEASE_EXPIRED`, `MILESTONE_CHECKPOINTED`,
 `RUN_EXITED_WITHOUT_TERMINAL`, `REQUEST_MILESTONE_VERIFICATION`,
-`MILESTONE_VERIFIED` and `BLOCKED_EXTERNAL`. Feature-level events (for example
-`FEATURE_CREATED`, `CONTRACT_APPROVED`, `EVIDENCE_INVALIDATED_BY_MUTATION`) carry
-no milestone id and are not part of this list.
+`MILESTONE_VERIFIED`, `BLOCKED_EXTERNAL`, `FINAL_QA_REFUSED` (final-QA
+admission refused because milestones are missing; the id is the next ready
+milestone, and empty when none is ready) and `MODEL_ROUTED` (a model selection
+recorded for the milestone). Every other event is feature-level and carries no
+milestone id: `FEATURE_CREATED`, `FEATURE_CARD_UPDATED`,
+`FEATURE_DEPENDENCIES_UPDATED`, `CONTRACT_APPROVED`,
+`EVIDENCE_INVALIDATED_BY_MUTATION`, `FINAL_QA_ELIGIBLE`,
+`CI_NOTIFICATION_PROCESSED`, `REPAIR_RECORDED`, `LANDING_VERIFIED`, and the
+review and targeted-verification events (`SUBSTANTIVE_DEFECT_RECORDED`,
+`REVIEW_APPROVED`, `REVIEW_INCONCLUSIVE`, `TARGETED_VERIFICATION_RECORDED`,
+`TARGETED_VERIFICATION_FAILED`).
 Historical expirations from before `MILESTONE_LEASE_EXPIRED` existed are not
 backfilled.
 A worker whose own lease expired and which retries the same acquisition receipt
@@ -347,9 +357,10 @@ before that binding fail closed on replay and need explicit recovery. These
 local checks do not authenticate the executor or its selected command.
 The source check after verification compares Git HEAD, tracked changes (working
 tree and index) and non-ignored untracked files (`git ls-files --others
---exclude-standard`), allowing only the generated receipt paths. A file the
-verifier writes that matches `.gitignore`, or one of those allowed receipt
-paths, is not detected.
+--exclude-standard`), exempting only the receipt paths the caller allows
+(including the generated receipt and prior receipts). A file the verifier writes
+that matches `.gitignore`, or one of those allowed receipt paths, is not
+detected.
 Integration readiness follows current milestone evidence. A feature with
 several milestones verified at different commits therefore stays `ACTIVE`
 until every milestone has been re-verified at the final head; evidence from an
