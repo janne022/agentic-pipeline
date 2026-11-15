@@ -558,3 +558,45 @@ def test_simulation_only_supervisor_is_not_importable_from_public_modules():
 def test_production_controller_has_no_supervisor_by_default(tmp_path):
     ctrl = Controller(tmp_path / "controller.db")
     assert ctrl.supervisor is None and ctrl.process_supervisor is None
+
+
+class TruthyNonBoolSupervisor:
+    """Answers with truthy values that are not ``True``; none of them may count as attestation."""
+
+    def attests_writers_terminated(self, worktree, lease_id):
+        return "yes"
+
+    def attests_verifier_isolation(self, feature_id, milestone_id):
+        return 1
+
+    def attests_supervised_dispatch(self, feature_id):
+        return "yes"
+
+
+def test_truthy_non_bool_never_attests_writer_termination(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db", supervisor=TruthyNonBoolSupervisor())
+    other, _lease_a, _lease_b = _expired_sibling_leases(tmp_path, ctrl)
+    with pytest.raises(ControllerError) as held:
+        ctrl.acquire_lease("other", "M1", worker_id="w", run_id="r3", expected_revision=other["revision"],
+                           idempotency_key="truthy")
+    assert held.value.code == "worktree_writer_unverified"
+
+
+def test_truthy_non_bool_never_attests_verifier_isolation(tmp_path, monkeypatch):
+    ctrl = Controller(tmp_path / "controller.db", supervisor=TruthyNonBoolSupervisor())
+    state = ready(ctrl, "a", tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("verification must not launch"))
+    with pytest.raises(ControllerError) as denied:
+        ctrl.run_independent_milestone_verification("a", "M1", command_argv=[sys.executable, "-c", "pass"],
+                                                  case_ids=["case;one"], layer="unit", environment="test",
+                                                  expected_revision=state["revision"], idempotency_key="verify")
+    assert denied.value.code == "verification_supervision_unsupported"
+    assert "not yet supported" in board_feature(ctrl.get_feature("a"), ctrl)["verification_unavailable_reason"]
+
+
+def test_truthy_non_bool_never_attests_supervised_dispatch(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db", supervisor=TruthyNonBoolSupervisor())
+    ready(ctrl, "a", tmp_path)
+    with pytest.raises(ControllerError) as dispatch:
+        ctrl._require_outbox_supervision("a")
+    assert dispatch.value.code == "outbox_supervision_unsupported"
