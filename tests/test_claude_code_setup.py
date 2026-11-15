@@ -1,0 +1,246 @@
+"""The Claude Code wiring: guard hook, settings, agents, MCP and rendered skills."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOK = ROOT / ".claude" / "hooks" / "pipeline_guard.py"
+AGENTS = ROOT / ".claude" / "agents"
+ROLES = {"planner", "researcher", "spec-verifier", "backend-worker",
+         "frontend-worker", "qa-judge"}
+READ_ONLY = {"planner", "researcher", "spec-verifier"}
+WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
+
+
+def _run_hook(payload: object, *, env_extra: dict[str, str] | None = None,
+              cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in __import__("os").environ.items()
+           if k not in {"PIPELINE_GUARD_DISABLE", "HERMES_KANBAN_WORKSPACE"}}  # g0:allow:secrets #146 env var name, not a credential
+    env.update(env_extra or {})
+    return subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=payload if isinstance(payload, str) else json.dumps(payload),
+        capture_output=True, text=True, env=env, cwd=cwd, timeout=60,
+    )
+
+
+def _shell(command: str, tool: str = "Bash") -> dict[str, object]:
+    return {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(ROOT)}
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("command", [
+    "git push origin main",
+    "git push origin HEAD:main",
+    "git push",
+    # Forms the first review found passing (options before the remote, a
+    # forced or fully qualified refspec, git's own -C, a trailing separator,
+    # line continuations).
+    "git push -u origin main",
+    "git push --force origin main",
+    "git push origin +main",
+    "git push origin refs/heads/main",
+    "git -C . push origin main",
+    "git push origin main; echo hi",
+    "git push origin `\nmain",
+    "git push origin \\\nmain",
+    "git push --all origin",
+])
+def test_hook_blocks_default_branch_and_ambiguous_pushes(tool: str, command: str) -> None:
+    proc = _run_hook(_shell(command, tool))
+    assert proc.returncode == 2, proc.stderr
+    assert "[G-A]" in proc.stderr
+
+
+def test_hook_resolves_the_workspace_from_a_subdirectory_cwd(tmp_path: Path) -> None:
+    """A session that `cd`-ed into src/ is still fenced to the whole work tree."""
+    for command in (f'git -C "{tmp_path}" status', f"cd {tmp_path.as_posix()} && git status",
+                    "git -C C:/Windows status" if sys.platform == "win32"
+                    else "git -C /etc status"):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command},
+                   "cwd": str(ROOT / "src")}
+        proc = _run_hook(payload, cwd=ROOT / "src")
+        assert proc.returncode == 2, (command, proc.stderr)
+        assert "[G-B3]" in proc.stderr
+
+
+def test_push_gates_diff_the_ref_being_pushed() -> None:
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    assert pipeline_guard.pushed_source("git push origin other:refs/heads/other") == "other"
+    assert pipeline_guard.pushed_source("git push -u origin feat/x") == "feat/x"
+    assert pipeline_guard.pushed_source("git push origin +feat/x") == "feat/x"
+    assert pipeline_guard.pushed_source("git push origin HEAD:refs/heads/x") == "HEAD"
+    assert pipeline_guard.is_push("git -c core.x=1 push origin feat/x")
+    assert not pipeline_guard.is_push("git commit -m 'push docs'")
+    assert not pipeline_guard.is_push("git stash push -m wip")
+
+
+def test_hook_timeout_exceeds_the_worst_case_push_gate_time() -> None:
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    timeout = settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    worst = 30 + 20 + 120 + len(pipeline_guard.PUSH_GATES) * pipeline_guard.GATE_TIMEOUT_S
+    assert timeout > worst
+
+
+def test_hook_blocks_destructive_sql_on_a_non_test_database() -> None:
+    proc = _run_hook(_shell('psql -c "DROP DATABASE prod_orders"'))  # db-guard:allow:db-name-guard #146 fixture the guard must refuse
+    assert proc.returncode == 2
+    assert "[G-C]" in proc.stderr
+
+
+def test_hook_blocks_git_aimed_outside_the_workspace(tmp_path: Path) -> None:
+    proc = _run_hook(_shell(f'git -C "{tmp_path}" status'))
+    assert proc.returncode == 2
+    assert "[G-B3]" in proc.stderr
+
+
+def test_hook_blocks_a_write_to_an_installed_profile_skill() -> None:
+    payload = {"tool_name": "Write", "cwd": str(ROOT), "tool_input": {
+        "file_path": "/home/u/.hermes/profiles/qa-judge/skills/gatekeeper/SKILL.md"}}
+    proc = _run_hook(payload)
+    assert proc.returncode == 2
+    assert "[G-D]" in proc.stderr
+
+
+@pytest.mark.parametrize("payload", [
+    _shell("git status"),
+    _shell("uv run pytest -q tests/test_g0.py"),
+    {"tool_name": "Edit", "cwd": str(ROOT),
+     "tool_input": {"file_path": str(ROOT / "src" / "hermes_pipeline" / "g0.py")}},
+    {"tool_name": "Read", "cwd": str(ROOT), "tool_input": {"file_path": "README.md"}},
+])
+def test_hook_allows_ordinary_calls(payload: dict[str, object]) -> None:
+    proc = _run_hook(payload)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_hook_fails_closed_on_an_unreadable_payload() -> None:
+    assert _run_hook("{not json").returncode == 2
+    assert _run_hook({"tool_name": "Bash", "tool_input": ["x"]}).returncode == 2
+
+
+def test_hook_fails_closed_on_a_non_string_command() -> None:
+    proc = _run_hook({"tool_name": "Bash", "tool_input": {"command": 7}, "cwd": str(ROOT)})
+    assert proc.returncode == 2
+
+
+def test_the_documented_bypass_disables_the_hook() -> None:
+    proc = _run_hook(_shell("git push origin main"), env_extra={"PIPELINE_GUARD_DISABLE": "1"})  # g0:allow:secrets #146 env var name, not a credential
+    assert proc.returncode == 0
+
+
+def test_push_gates_block_a_branch_that_adds_a_secret(tmp_path: Path) -> None:
+    """A feature push runs the diff gates; a committed fake key is refused."""
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    if subprocess.run(["uv", "--version"], capture_output=True).returncode != 0:
+        pytest.skip("uv is not on PATH")
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True,
+                   capture_output=True)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=work, check=True, capture_output=True)
+
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    # The pushed repository's own vendored runner is what the hook runs.
+    shutil.copytree(ROOT / ".hermes" / "pipeline", work / ".hermes" / "pipeline",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (work / "README.md").write_text("x\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("push", "-q", "origin", "HEAD:refs/heads/main")
+    git("checkout", "-qb", "feat")
+    key = "AKIA" + "ABCDEFGHIJKLMNOP"  # assembled so this file holds no literal key
+    (work / "config.py").write_text(f'AWS_KEY = "{key}"\n')
+    git("add", ".")
+    git("commit", "-qm", "add key")
+
+    import os
+    os.environ["HPIPE_PUSH_BASE"] = "main"
+    try:
+        failures = pipeline_guard.push_gate_failures(str(work))
+    finally:
+        del os.environ["HPIPE_PUSH_BASE"]
+    assert any(f.startswith("[secrets]") for f in failures), failures
+
+    # The same push, located from the command rather than the session cwd.
+    assert pipeline_guard.push_directory(f'git -C "{work}" push origin feat', "/elsewhere") == str(work)
+    assert pipeline_guard.push_directory(f"cd {work} && git push origin feat", "/elsewhere") == str(work)
+    assert pipeline_guard.push_directory("git push origin feat", str(work)) == str(work)
+    # A directory that is not a pipeline repository has no gates to run.
+    assert pipeline_guard.push_gate_failures(str(tmp_path)) == []
+
+
+def test_settings_wire_the_hook_and_the_mcp_server() -> None:
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    (entry,) = settings["hooks"]["PreToolUse"]
+    assert set(entry["matcher"].split("|")) >= {"Bash", "PowerShell", "Write", "Edit"}
+    (hook,) = entry["hooks"]
+    assert ".claude/hooks/pipeline_guard.py" in hook["command"]
+    mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    assert mcp["mcpServers"]["hpipe"]["args"][-1] == "hpipe-mcp"
+
+
+def _frontmatter(path: Path) -> dict[str, str]:
+    match = re.match(r"---\n(.*?)\n---\n", path.read_text(encoding="utf-8"), re.DOTALL)
+    assert match, f"{path.name} has no frontmatter"
+    return dict(line.split(": ", 1) for line in match.group(1).splitlines())
+
+
+def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
+    found = {p.stem: _frontmatter(p) for p in AGENTS.glob("*.md")}
+    assert set(found) == ROLES
+    for role, meta in found.items():
+        assert meta["name"] == role
+        tools = {t.strip() for t in meta["tools"].split(",")}
+        assert "Agent" not in tools and "Task" not in tools, f"{role} can delegate"
+        if role in READ_ONLY:
+            assert not tools & (WRITE_TOOLS | {"Bash", "PowerShell"}), role
+        if role == "qa-judge":
+            assert not tools & WRITE_TOOLS
+
+
+def test_rendered_skills_match_their_sources() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "sync_claude_skills.py"), "--check"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, (
+        f"{proc.stderr}\nrun `python scripts/sync_claude_skills.py`"
+    )
+    rendered = {p.parent.name for p in (ROOT / ".claude" / "skills").glob("*/SKILL.md")}
+    assert "repo-graph" in rendered
+    assert not rendered & {"gatekeeper", "pipeline-intake", "pipeline-worker"}
+
+
+def test_rendered_skills_carry_the_reference_files_they_cite() -> None:
+    rendered = ROOT / ".claude" / "skills"
+    for skill in rendered.glob("*/SKILL.md"):
+        body = skill.read_text(encoding="utf-8")
+        for rel in re.findall(r"\breferences/[\w./-]+\.md\b", body):
+            assert (skill.parent / rel).is_file(), f"{skill.parent.name} cites missing {rel}"

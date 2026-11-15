@@ -122,6 +122,151 @@ class TestDefaultBranchPush:
         assert result["action"] == "block"
         assert "G-A" in result["message"]
 
+    @pytest.mark.parametrize("command", [
+        # Forms the #177 reviews found passing, each verified to update main.
+        "git push -u origin main",
+        "git push --force origin main",
+        "git push -f origin main",
+        "git push --force-with-lease origin main",
+        "git push --force-with-lease origin HEAD:main",
+        "git push --signed origin main",
+        "git push --recurse-submodules check origin main",
+        "git push origin +main",
+        "git push origin refs/heads/main",
+        "git push origin HEAD:heads/main",
+        "git push origin x:main",
+        "git push origin :main",
+        "git push --all origin",
+        "git -C . push origin main",
+        "git push origin main; echo hi",
+        "git push origin `\nmain",
+        "git push origin \\\nmain",
+        # Launchers in front of git.
+        "cmd /c git push origin main",
+        "timeout 60 git push origin main",
+        "nice git push origin main",
+        "xargs git push origin main",
+        "wsl git push origin main",
+        "! git push origin main",
+        "if true; then git push origin main; fi",
+        "{ git push origin main; }",
+        # A shell's script argument is a command too.
+        'bash -c "git push origin main"',
+        'pwsh -Command "git push origin main"',
+        # Scripts handed to an interpreter some other way (round 3); each was
+        # verified to update main against a disposable bare remote.
+        "bash <<'EOF'\ngit push origin main\nEOF",
+        "cat <<'EOF' | bash\ngit push origin main\nEOF",
+        'eval "git push origin main && true"',
+        'bash -ec "git push origin main && true"',
+        'echo "git push origin main --force" | bash',
+        "iex 'git push origin main --force'",
+        # Message text that is not inert: substitutions still run.
+        'git commit -m "$(git push origin main)"',
+        "git commit -F - <<EOF\n$(git push origin main)\nEOF",
+        "git commit -F - <<'EOF'\nmsg\nEOF\ngit push origin main",
+        'git commit -m "x" && git push origin main',
+        # Round 4: no message or heredoc exemption may hide a script.
+        "cat <<'EOF' | bash; git commit --allow-empty -m wip\ngit push origin main\nEOF",
+        "cat <<'EOF' | bash # gh\ngit push origin main\nEOF",
+        "gh api repos/x/y -f body=x; cat <<'EOF' | bash\ngit push origin main\nEOF",
+        "git commit --allow-empty -F - <<E'OF'\nmsg\nEOF\ngit push origin main\nE",
+        "echo ' -m \"'; echo 'git push origin main' | bash; echo '\"'",
+        "x=' -m \"'; eval 'git push origin main'; y='\"'",
+        # Round 5: quotes and backslashes join words in the shell; a script
+        # piped to an interpreter is seen only by the raw scan.
+        "bash <<'EOF'\ngit push origin m\"\"ain\nEOF",
+        "bash <<'EOF'\ngit push origin m'a'in\nEOF",
+        "bash <<'EOF'\ngit push origin ma''in\nEOF",
+        "bash <<'EOF'\ngit push origin ma\\in\nEOF",
+        "bash <<'EOF'\ngit push origin HEAD:ma\\in\nEOF",
+        "bash <<'EOF'\ngit push origin \\main\nEOF",
+        "bash <<'EOF'\ngit push or\\igin main\nEOF",
+        "bash <<'EOF'\ngit push o\"rig\"in main\nEOF",
+        "cat <<'EOF' | bash\ng\"it\" push origin main\nEOF",
+        "C:\\Program Files\\Git\\cmd\\git.exe push origin main",
+        # Round 6: a shell comment ends the command, so these are bare pushes
+        # (to the upstream, which is main after a clone).
+        "echo 'git push #c' | bash",
+        "echo 'git push origin #c' | bash",
+        "eval 'git push origin #c'",
+        'eval "git push --force #x"',
+        "printf 'git push #x' | bash",
+        # Round 7: a prefix glued to `git` (an assignment later eval'd, an
+        # alias, an option value) does not hide it.
+        "x='git push #c'; eval \"$x\"",
+        "x='git push #c'; bash -c \"$x\"",
+        "git config alias.p '!git push #c' && git p",
+        "git config alias.p '!git push origin #c' && git p",
+        "x" * 5000 + " ; git push origin main",
+        # bash deletes backslash-newline inside a word: `ma\<NL>in` is main.
+        "bash <<'EOF'\ngit push origin ma\\\nin\nEOF",
+    ])
+    def test_blocks_every_form_that_updates_the_default_branch(self, guard, command):
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["action"] == "block", command
+        assert "G-A" in result["message"]
+
+    @pytest.mark.parametrize("command", [
+        "git push -u origin HEAD:refs/heads/feat/x",
+        "git push origin feat/x",
+        "git push --force-with-lease origin feat/x",
+        "git push --force-with-lease=feat/x origin feat/x",
+        "git stash push -m wip",
+        "git log --grep push",
+        "git help push",
+        "git commit -m 'push docs'",
+        'grep -rn "git push" docs',
+        "echo legit push origin main",
+    ])
+    def test_allows_feature_pushes_and_ordinary_commands(self, guard, command):
+        assert guard._check_default_branch_push(command) is None, command
+
+    @pytest.mark.parametrize("command", [
+        'git commit -m "fix: git push origin main was allowed"',
+        "git commit -F - <<'EOF'\nnever git push origin main\nEOF",
+        'gh pr create --title t --body "run git push origin main later"',
+    ])
+    def test_message_text_naming_a_default_branch_push_is_refused(self, guard, command):
+        """No span is exempt from the raw scan: deciding which text is inert was
+        bypassed twice in review (#177), so this stays as strict as the original rule."""
+        assert guard._check_default_branch_push(command) is not None, command
+
+    def test_raw_scan_stays_fast_on_hostile_input(self, guard):
+        import time
+        for hostile in ("git " * 20000, "a" * 1_000_000, ("x" * 3000 + " ") * 300,
+                        ";" * 1_000_000):
+            start = time.monotonic()
+            guard._on_pre_tool_call(tool_name="terminal", args={"command": hostile})
+            assert time.monotonic() - start < 10, len(hostile)
+
+    def test_an_oversized_command_is_refused_not_checked(self, guard):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "echo " + "a" * (256 * 1024)})
+        assert result is not None and result["message"].startswith("[G-Z]")
+
+    def test_profile_skill_path_padding_is_not_cut(self, guard):
+        """Round 8: a padded path keeps its profiles/<x>/skills/ part."""
+        command = ("cp SKILL.md ~/.hermes/" + "./" * 300
+                   + "profiles/planner/skills/doc-index/SKILL.md")
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-D]")
+
+    @pytest.mark.parametrize("cluster", ["-" + "a" * 600 + "t ", "-" + "v" * 600 + "t ",
+                                         "-" + "a" * 600 + "t"])
+    def test_a_long_flag_cluster_keeps_its_target_flag(self, guard, cluster):
+        """Round 9: shortening a flag cluster must not drop cp's `-t`."""
+        command = ("cp " + cluster + "/home/u/.hermes/profiles/planner/skills/doc-index"
+                   + " skills/a/SKILL.md")
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-D]")
+
+    def test_a_push_beside_a_very_long_word_is_still_refused(self, guard):
+        # The long-word fallback skips shlex, not the rule.
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "x" * 5000 + " ; git push origin main"})
+        assert result is not None and "G-A" in result["message"]
+
     def test_does_not_block_unrelated_remote_push(self, guard):
         assert guard._on_pre_tool_call(
             tool_name="terminal",
@@ -368,6 +513,33 @@ class TestWorkspaceEscape:
         )
         assert result["action"] == "block"
         assert result["message"].startswith("[G-B3]")
+
+    @pytest.mark.parametrize("template", [
+        # Round 8: a path is never shortened, so padding cannot push the
+        # escaping part past a cut.
+        "git -C {inside}/{pad}../elsewhere log",
+        "cd {inside}/{pad}../elsewhere && git log",
+        "git -C {inside}{slashes}../elsewhere log",
+    ])
+    def test_path_padding_does_not_hide_an_escape(self, guard, workspace_repos, template):
+        inside, _outside = workspace_repos  # the fixture's sibling is `elsewhere`
+        command = template.format(inside=inside.as_posix(), pad="./" * 300, slashes="/" * 600)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command[:80]
+
+    @pytest.mark.parametrize("template", [
+        "echo {long} && cd {outside} && git status",
+        "cd {outside} && git status # {long}",
+        "echo {long} ; git -C {outside} status",
+        "echo {long}\ngit -C {outside} status",
+        "true {long} | git -C {outside} log",
+    ])
+    def test_a_very_long_word_does_not_hide_an_escape(self, guard, workspace_repos, template):
+        """The long-word shortening (#177) keeps every separator and target."""
+        _inside, outside = workspace_repos
+        command = template.format(long="x" * 600, outside=outside)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
 
 
 class TestCompletionEvidenceShape:
