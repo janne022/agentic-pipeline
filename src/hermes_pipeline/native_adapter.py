@@ -724,6 +724,28 @@ def _supervised_recovery_probe(
     return facts, rec
 
 
+class _SimulationOnlySupervisor:
+    """Attests everything so fault-matrix simulations can exercise verification over a throwaway database.
+
+    It attests nothing about real isolation or termination. It is constructed only inside the
+    simulation entry points of this module and is never exported or wired into the CLI.
+    """
+
+    def __init__(self, process_supervisor: Any = None):
+        self._ps = process_supervisor  # when given, leases with supervised roots defer to its verified outcome
+
+    def attests_writers_terminated(self, worktree: str, lease_id: str) -> bool:
+        if self._ps is not None and self._ps.roots(lease_id):
+            return self._ps.attests_writers_terminated(lease_id)
+        return True
+
+    def attests_verifier_isolation(self, feature_id: str, milestone_id: str) -> bool:
+        return True
+
+    def attests_supervised_dispatch(self, feature_id: str) -> bool:
+        return True
+
+
 def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     """Execute complete RFC 16.2 fault matrix and 16.3 product replay simulations against real controller and gates."""
     from .acceptance_executor import require_negative_control
@@ -743,7 +765,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     subprocess.run(["git", "commit", "-q", "-m", "init fault matrix repo"], cwd=repo_dir, check=True)
     base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
 
-    ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2])
+    ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2],
+                      supervisor=_SimulationOnlySupervisor())
     contract = {
         "id": "participant-appearance",
         "version": 1,
@@ -889,7 +912,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     (repo_dir / "dirty_work.txt").write_text("preserved\n")
     with ProcessSupervisor() as supervisor:
         sup_ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2],
-                              process_supervisor=supervisor)
+                              process_supervisor=supervisor, supervisor=_SimulationOnlySupervisor(supervisor))
         facts, rec = _supervised_recovery_probe(
             sup_ctrl, fid, "M1", lease_id=l_crash["lease"]["lease_id"], outcome="runtime_deadline",
             expected_revision=l_crash["state"]["revision"], idempotency_key="sim-rec-crash",
@@ -1032,6 +1055,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     }
 
     return {
+        "supervisor": "simulation-only",
         "total": len(scenarios),
         "passed": sum(1 for s in scenarios.values() if s["ok"]),
         "scenarios": scenarios,
@@ -1085,7 +1109,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         subprocess.run(["git", "commit", "-q", "-m", "init chaos"], cwd=repo_dir, check=True)
         head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
 
-        ctrl = Controller(t_dir / "chaos.db", root=Path(__file__).resolve().parents[2])
+        ctrl = Controller(t_dir / "chaos.db", root=Path(__file__).resolve().parents[2],
+                          supervisor=_SimulationOnlySupervisor())
         fid = f"chaos-f-{idx}"
         st = ctrl.create_feature(
             fid,
@@ -1174,6 +1199,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             and negative_control_failures == 0
             and all_replays_ok
         ),
+        "supervisor": "simulation-only",
         "iterations": iterations,
         "false_qa_budget_charges": false_qa_charges,
         "ci_wait_model_invocations": ci_wait_model_calls,
