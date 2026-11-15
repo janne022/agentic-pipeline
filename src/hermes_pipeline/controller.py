@@ -180,8 +180,9 @@ class TrustedSupervisor(Protocol):
     write to the controller database or its own durable state. The controller
     calls them while it holds an open database transaction, so an
     implementation must also be cheap and must never call back into
-    ``Controller``. Any non-True answer, including a missing supervisor, means
-    the operation is refused (fail closed). Implementations that attest
+    ``Controller``. Only the exact value ``True`` attests; any other answer
+    (``False``, ``None``, a truthy non-bool), including a missing supervisor,
+    means the operation is refused (fail closed). Implementations that attest
     unconditionally are simulation-only: they live in ``native_adapter`` next
     to the throwaway-database simulations and are never exported or wired into
     the CLI, the board or the verify scripts.
@@ -965,10 +966,10 @@ class Controller:
 
     def _writers_terminated(self, lease: dict[str, Any] | sqlite3.Row) -> bool:
         return (self.supervisor is not None and lease["status"] != "ACTIVE"
-                and self.supervisor.attests_writers_terminated(lease["canonical_worktree"], lease["lease_id"]))
+                and self.supervisor.attests_writers_terminated(lease["canonical_worktree"], lease["lease_id"]) is True)
 
     def _require_verifier_supervision(self, feature_id: str, milestone_id: str) -> None:
-        if self.supervisor is not None and self.supervisor.attests_verifier_isolation(feature_id, milestone_id):
+        if self.supervisor is not None and self.supervisor.attests_verifier_isolation(feature_id, milestone_id) is True:
             return
         raise ControllerError("verification_supervision_unsupported", "$.command_argv",
                               "trusted isolated verifier with durable worktree reservation", None,
@@ -976,7 +977,7 @@ class Controller:
                               required_action="verification requires a trusted supervisor; do not execute this command")
 
     def _require_outbox_supervision(self, feature_id: str) -> None:
-        if self.supervisor is not None and self.supervisor.attests_supervised_dispatch(feature_id):
+        if self.supervisor is not None and self.supervisor.attests_supervised_dispatch(feature_id) is True:
             return
         raise ControllerError("outbox_supervision_unsupported", "$.executor_fn",
                               "supervised dispatch with durable reconciliation", None,
@@ -1226,7 +1227,7 @@ class Controller:
             "verification_unavailable_reason": (
                 "Independent verification requires trusted worktree supervision, which is not yet supported."
                 if not (self.supervisor is not None and any(
-                    self.supervisor.attests_verifier_isolation(feature_id, mid) for mid in milestones))
+                    self.supervisor.attests_verifier_isolation(feature_id, mid) is True for mid in milestones))
                 else "Available only where the attached supervisor attests isolation."),
             "cost": cost_val,
             "counters": {
@@ -2280,7 +2281,7 @@ class Controller:
                 # A worker-supplied identifier does not prove ownership of an OS resource.
                 unresolved.append({**base, "outcome": "unverified_no_supervisor"})
         verified = (bool(supervised_keys) and owned_keys == supervised_keys and sup is not None
-                    and sup.attests_writers_terminated(lease_id))
+                    and sup.attests_writers_terminated(lease_id) is True)
         requested = any(o.get("termination_requested") is True for o in outcomes.values())
         return {"cleaned": cleaned, "unresolved": unresolved, "termination_requested": requested,
                 "worker_termination_verified": verified}
