@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import sqlite3
@@ -23,6 +24,19 @@ from .controller import Controller, ControllerError
 
 PAGE = Path(__file__).with_name("local_board.html")
 MAX_BODY = 65536
+
+
+def _validate_create(data: dict) -> None:
+    """Reject create inputs a token-holding local client could use to point at arbitrary paths."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", data["repository"]):
+        raise ControllerError("invalid_repository", "$.repository", "owner/name", data["repository"])
+    raw = data["worktree_path"]
+    if ("\x00" in raw or not os.path.isabs(raw)
+            or ".." in raw.replace(chr(92), "/").split("/")):
+        raise ControllerError("invalid_worktree_path", "$.worktree_path",
+                              "absolute path without '..' segments", raw)
+    if not os.path.isdir(raw):
+        raise ControllerError("invalid_worktree_path", "$.worktree_path", "existing directory", raw)
 
 
 def board_feature(state, controller):
@@ -148,6 +162,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                     raise ValueError
                 if not all(isinstance(v, str) and v.strip() for v in data.values()):
                     raise ValueError
+                _validate_create(data)
                 state = self.server.controller.create_feature(**data)
             elif path.startswith("/api/cards/") and path.endswith("/dependencies"):
                 if set(data) != {"dependencies", "expected_revision", "idempotency_key"}:

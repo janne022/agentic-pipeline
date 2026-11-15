@@ -265,3 +265,14 @@ def test_review_cannot_pass_without_required_policy_or_open_pr(monkeypatch, poli
     monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
     monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a: [])
     assert ci_verdict.verdict("acme/project", 7)["state"] != "passed"
+
+
+def test_required_check_named_secrets_is_not_redacted():
+    text = "secrets: [('completed','failure')]; unit, secrets: completed/success at head"
+    assert ci_verdict._safe_error(Exception(text), evidence=True) == text
+    # Provider stderr and real credential assignments in evidence stay redacted.
+    assert "abc123" not in ci_verdict._safe_error(Exception("secrets: failed; token=abc123"), evidence=True)
+    assert "abc123" not in ci_verdict._safe_error(Exception('{"password": "abc123"}'), evidence=True)
+    assert "abc123" not in ci_verdict._safe_error(Exception("secrets: x; Authorization: Bearer abc123"), evidence=True)
+    assert "abc123" not in ci_verdict._safe_error(Exception("secret: abc123"))
+    assert "ghp_" not in ci_verdict._safe_error(Exception("secrets: x ghp_" + "a" * 30), evidence=True)
