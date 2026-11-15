@@ -68,7 +68,7 @@ def test_parse_pytest_handles_banner_summary_and_no_summary() -> None:
 GATE_OUT = """\
 PASS: secrets
 FAIL: g0-laziness
-  src/x.py:3: TODO without an issue reference
+  src/x.py:3: marker comment without an issue reference
   src/y.py:9: pass in except
 SKIP: db-guard
   note: no governed database scope
@@ -81,7 +81,7 @@ def test_parse_gate_output() -> None:
     gates = dev_mcp.parse_gate_output(GATE_OUT)
     assert gates["secrets"] == {"status": "PASS", "findings": []}
     assert gates["g0-laziness"]["findings"] == [
-        "src/x.py:3: TODO without an issue reference", "src/y.py:9: pass in except"]
+        "src/x.py:3: marker comment without an issue reference", "src/y.py:9: pass in except"]
     assert gates["db-guard"] == {"status": "SKIP", "findings": ["note: no governed database scope"]}
     assert gates["supply-chain"]["status"] == "WARN"
 
@@ -92,7 +92,7 @@ FAILED_LOG = (
     "unit\tRun tests\t2026-11-15T10:00:00.2000000Z \x1b[31m1 failed, 9 passed in 4.00s\x1b[0m\n"
     "unit\tRun tests\t2026-11-15T10:00:00.3000000Z ##[error]Process completed with exit code 1.\n"
     "g0-laziness\tGate\t2026-11-15T10:00:01.0000000Z FAIL: g0-laziness\n"
-    "g0-laziness\tGate\t2026-11-15T10:00:01.1000000Z   src/x.py:3: TODO without an issue reference\n"
+    "g0-laziness\tGate\t2026-11-15T10:00:01.1000000Z   src/x.py:3: marker comment without an issue reference\n"
     "build\tSetup\t﻿2026-11-15T10:00:02.0000000Z something odd happened\n"
 )
 
@@ -105,7 +105,7 @@ def test_failed_log_is_split_per_job_and_summarized() -> None:
     assert unit["pytest"]["failures"][0]["id"] == "tests/test_a.py::test_x"
     assert unit["errors"] == ["Process completed with exit code 1."]
     gate = dev_mcp.summarize_job_log(jobs["g0-laziness"])
-    assert gate["gates"]["g0-laziness"]["findings"] == ["src/x.py:3: TODO without an issue reference"]
+    assert gate["gates"]["g0-laziness"]["findings"] == ["src/x.py:3: marker comment without an issue reference"]
     assert dev_mcp.summarize_job_log(jobs["build"]) == {"tail": ["something odd happened"]}
 
 
