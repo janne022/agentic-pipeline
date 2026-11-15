@@ -90,7 +90,8 @@ uv run pytest -q       # the full suite
 The full suite takes about 25 minutes on Linux; the first graph build alone is
 about 9. On Windows some tests fail for host reasons, so run the suite in WSL
 before trusting a red result. To run one file, pass its path, for example
-`uv run pytest tests/test_decisions_cli.py -q`.
+`uv run pytest tests/test_decisions_cli.py -q`. A fixed focused list for the
+test-cost surfaces is in [`docs/test-suite-cost.md`](docs/test-suite-cost.md).
 
 `uv sync` installs three entry points: `hpipe` (the CLI), `hpipe-mcp`
 (read-only graph and decision tools) and `hpipe-dev-mcp` (dev-only job runner).
@@ -144,6 +145,11 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - The guard counts any `git ... push` in the command text, even inside a commit
   or PR message. Write such a message to a file and pass `-F <file>`.
 - `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass.
+- The `designer` agent has only Read, Grep, Glob, Write and Edit: no Bash and no
+  WebFetch. It writes under `design/`, `PRODUCT.md` and `DESIGN.md` only.
+- `.github/CODEOWNERS` makes the owner a required reviewer of changes to
+  `.hermes/pipeline.yaml`, because its `vendored:` list decides which
+  directories the diff gates skip.
 - [`CLAUDE.md`](CLAUDE.md) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
 
@@ -218,7 +224,9 @@ provider and may use your quota:
 uv run python scripts/probe_opencode_integration.py --live --scratch <dir>
 ```
 
-The scratch directory must be outside any repo or agent config tree.
+The scratch directory must be outside any repo or agent config tree. A smaller
+probe, `scripts/probe_opencode_delegation.py --live --scratch <dir>`, checks only
+that an OpenCode task delegates to a child.
 
 **Caveats.**
 

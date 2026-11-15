@@ -106,6 +106,8 @@ def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
                         lambda repo, number, sha, comment: True)
     monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
                         lambda repo, base: ["unit"])
+    monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
+                        lambda repo, sha: [])
     return state
 
 

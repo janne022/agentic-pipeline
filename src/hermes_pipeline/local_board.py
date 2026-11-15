@@ -1,0 +1,199 @@
+"""Experimental local board for controller feature cards.
+
+Start explicitly with ``python -m hermes_pipeline.local_board --db PATH``.
+The board only creates features and edits card metadata; lifecycle authority
+remains with the controller and current CI/review fields are not verified here.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import sqlite3
+import sys
+import tempfile
+from urllib.parse import unquote, urlsplit
+
+from .controller import Controller, ControllerError
+
+PAGE = Path(__file__).with_name("local_board.html")
+MAX_BODY = 65536
+
+
+def board_feature(state, controller):
+    """Return only controller fields needed by the board, never lease IDs."""
+    feature = {key: state[key] for key in (
+        "feature_id", "repository", "feature_state", "ci_state", "qa_state", "revision"
+    )}
+    feature["card"] = {key: state["card"][key] for key in ("title", "description")}
+    feature["feature_dependencies"] = state["feature_dependencies"]
+    feature["next_safe_action"] = state["next_safe_action"]
+    feature["worktree_hold"] = state["worktree_hold"]
+    feature["verification_unavailable_reason"] = state["verification_unavailable_reason"]
+    feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
+    with controller._connect() as conn:
+        feature["dependency_add_blocked"] = bool(conn.execute(
+            "SELECT 1 FROM outbox WHERE feature_id = ? LIMIT 1", (state["feature_id"],)
+        ).fetchone())
+    feature["milestones"] = {
+        key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
+        for key, milestone in state["milestones"].items()
+    }
+    feature["active_leases"] = [
+        {field: lease[field] for field in ("milestone_id", "worker_id", "run_id")}
+        for lease in state["active_leases"]
+    ]
+    return feature
+
+
+def is_controller_database(path: Path) -> bool:
+    """Inspect existing schema without initializing or altering another database."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hpipe-board-check-") as temp:
+            snapshot = Path(temp) / "board.db"
+            shutil.copyfile(path, snapshot)
+            wal = path.with_name(path.name + "-wal")
+            if wal.is_file():
+                shutil.copyfile(wal, snapshot.with_name(snapshot.name + "-wal"))
+            with closing(sqlite3.connect(snapshot.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                features = {row[1] for row in conn.execute("PRAGMA table_info(features)")}
+                journal = {row[1] for row in conn.execute("PRAGMA table_info(journal_events)")}
+                return {"feature_id", "repository", "canonical_worktree", "feature_state", "revision"} <= features and {
+                    "event_id", "feature_id", "event_type", "expected_revision", "new_revision", "result_snapshot_json"
+                } <= journal
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def init_controller_database(path: Path) -> Controller:
+    """Reserve a new database path atomically; never overwrite an existing file."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    return Controller(path)
+
+
+class BoardServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, controller: Controller, port: int = 0):
+        super().__init__(("127.0.0.1", port), BoardHandler)
+        self.controller = controller
+        self.token = secrets.token_urlsafe(32)
+
+
+class BoardHandler(BaseHTTPRequestHandler):
+    server: BoardServer
+
+    def log_message(self, format, *args):
+        return
+
+    def _host_ok(self):
+        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+    def _send(self, code, body, content_type="application/json; charset=utf-8"):
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")  # g0:allow:secrets #133 public HTTP header
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")  # g0:allow:secrets #133 public HTTP policy
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._send(403, {"error": "invalid_host"})
+        path = urlsplit(self.path).path
+        if path == "/":
+            page = PAGE.read_text(encoding="utf-8").replace("__BOARD_TOKEN__", self.server.token)
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/api/cards":
+            return self._send(200, {"cards": self.server.controller.list_feature_cards()})
+        if path.startswith("/api/cards/"):
+            feature = unquote(path.removeprefix("/api/cards/"))
+            try:
+                state = self.server.controller.get_feature(feature)
+                events = self.server.controller.list_events(feature)
+            except ControllerError:
+                return self._send(404, {"error": "not_found"})
+            return self._send(200, {"feature": board_feature(state, self.server.controller), "events": [
+                {"event_type": e["event_type"], "occurred_at": e["occurred_at"]} for e in events
+            ]})
+        self._send(404, {"error": "not_found"})
+
+    def do_POST(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        token = self.headers.get("X-Board-Token", "")
+        if (not self._host_ok() or self.headers.get("Origin") != origin
+                or not token.isascii() or not secrets.compare_digest(token, self.server.token)):
+            return self._send(403, {"error": "forbidden"})
+        if self.headers.get_content_type() != "application/json":
+            return self._send(415, {"error": "json_required"})
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+            if size <= 0 or size > MAX_BODY:
+                raise ValueError
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError
+            path = urlsplit(self.path).path
+            if path == "/api/cards":
+                if set(data) != {"feature_id", "repository", "worktree_path", "branch", "base_sha", "idempotency_key"}:
+                    raise ValueError
+                if not all(isinstance(v, str) and v.strip() for v in data.values()):
+                    raise ValueError
+                state = self.server.controller.create_feature(**data)
+            elif path.startswith("/api/cards/") and path.endswith("/dependencies"):
+                if set(data) != {"dependencies", "expected_revision", "idempotency_key"}:
+                    raise ValueError
+                feature_id = unquote(path.removeprefix("/api/cards/").removesuffix("/dependencies"))
+                state = self.server.controller.set_feature_dependencies(feature_id, **data)
+            elif path.startswith("/api/cards/"):
+                if set(data) != {"title", "description", "expected_revision", "idempotency_key"}:
+                    raise ValueError
+                state = self.server.controller.update_feature_card(unquote(path.removeprefix("/api/cards/")), **data)
+            else:
+                return self._send(404, {"error": "not_found"})
+            self._send(200, {"feature": board_feature(state, self.server.controller)})
+        except ControllerError as exc:
+            self._send(409 if exc.code in {"stale_revision", "idempotency_payload_conflict", "feature_already_exists"} else 400,
+                       {"error": exc.code, "message": exc.required_action})
+        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+            self._send(400, {"error": "invalid_request"})
+
+
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--db", type=Path, help="existing initialized controller database path")
+    group.add_argument("--init-db", type=Path, help="create a new controller database; never overwrite")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args(argv)
+    if args.init_db:
+        try:
+            controller = init_controller_database(args.init_db)
+        except OSError as exc:
+            parser.error(f"cannot create new database: {exc}")
+    else:
+        if not args.db.is_file() or not is_controller_database(args.db):
+            parser.error("--db must name an existing initialized controller database")
+        controller = Controller(args.db)
+    server = BoardServer(controller, args.port)
+    print(f"Board: http://127.0.0.1:{server.server_port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

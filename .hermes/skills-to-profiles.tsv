@@ -50,3 +50,19 @@ testing-bdd-acceptance	software-development	backend-worker	frontend-worker	plann
 testing-accessibility	software-development	backend-worker	frontend-worker	planner	qa-judge
 testing-visual-regression	software-development	backend-worker	frontend-worker	planner	qa-judge
 testing-security	software-development	backend-worker	frontend-worker	planner	qa-judge
+impeccable	.	frontend-worker
+emil-design-eng	.	frontend-worker
+animate	.	frontend-worker
+review-animations	.	frontend-worker
+improve-animations	.	frontend-worker
+find-animation-opportunities	.	frontend-worker
+remove-animations	.	frontend-worker
+choreograph	.	frontend-worker
+animation-performance	.	frontend-worker
+animation-vocabulary	.	frontend-worker
+apple-design	.	frontend-worker
+gestures	.	frontend-worker
+pick-ui-library	.	frontend-worker
+mobile-native	.	frontend-worker
+break-ui	.	frontend-worker
+learn-taste	.	frontend-worker

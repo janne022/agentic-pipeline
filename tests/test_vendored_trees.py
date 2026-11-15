@@ -281,3 +281,88 @@ class TestHeaderPathForgery:
         if gate == "g0-laziness":
             return  # quoted label has no language suffix, so g0 has no rule to fire
         assert code == 1, g
+
+
+@pytest.mark.parametrize("gate", GATES)
+class TestDotSegmentPaths:
+    @pytest.mark.parametrize("path", [
+        "skills/imp/../../src/escape.py",
+        "skills/imp/./a.py",
+        "skills/imp//a.py",
+        r"skills/imp/..\..\src\escape.py",
+    ])
+    def test_dotdot_path_is_scanned_not_skipped(self, tmp_path, gate, path):
+        repo = _repo(tmp_path)
+        code, g = _gate(repo, gate, make_diff([(path, [BAD[gate]], [])]))
+        assert code == 1, g
+        assert path in g["violations"][0]
+        assert not any("skipped" in n for n in g["notes"])
+
+
+MANIFEST_DIFF = (
+    "diff --git a/.hermes/pipeline.yaml b/.hermes/pipeline.yaml\n"
+    "--- a/.hermes/pipeline.yaml\n+++ b/.hermes/pipeline.yaml\n"
+)
+
+
+def _list_notes(g):
+    return [n for n in g["notes"] if "VENDORED LIST CHANGED" in n]
+
+
+@pytest.mark.parametrize("gate", GATES)
+class TestVendoredListChangeNote:
+    def test_newly_added_vendored_entry_is_noted(self, tmp_path, gate):
+        repo = _repo(tmp_path, vendored=("skills/imp", "skills/new"))
+        # manifest lines: 1 version, 2 vendored:, 3 skills/imp, 4 skills/new
+        diff = MANIFEST_DIFF + "@@ -2,2 +2,3 @@\n vendored:\n   - skills/imp\n+  - skills/new\n"
+        code, g = _gate(repo, gate, diff)
+        assert code == 0, g  # a note, not a failure
+        notes = _list_notes(g)
+        assert len(notes) == 1 and "added: skills/new" in notes[0]
+        assert notes[0].startswith(f"{gate}: ")
+
+    def test_removed_entry_is_named(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = MANIFEST_DIFF + "@@ -2,3 +2,2 @@\n vendored:\n   - skills/imp\n-  - skills/gone/\n"
+        code, g = _gate(repo, gate, diff)
+        assert code == 0, g
+        assert "removed: skills/gone" in _list_notes(g)[0]
+
+    def test_hunk_without_the_key_is_attributed_by_position(self, tmp_path, gate):
+        repo = _repo(tmp_path, vendored=("skills/a", "skills/imp", "skills/b"))
+        # hunk starts at line 4 (inside the block) and shows no `vendored:` line
+        diff = MANIFEST_DIFF + "@@ -3,1 +4,2 @@\n   - skills/imp\n+  - skills/b\n"
+        _, g = _gate(repo, gate, diff)
+        assert "added: skills/b" in _list_notes(g)[0]
+
+    def test_other_list_items_are_not_vendored_entries(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = MANIFEST_DIFF + "@@ -9,1 +9,2 @@\n   - old\n+  - unrelated/item\n"
+        _, g = _gate(repo, gate, diff)
+        assert _list_notes(g) == []
+
+    def test_unchanged_list_prints_no_note(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = make_diff([("src/app.py", ["x = 1"], [])])
+        _, g = _gate(repo, gate, diff)
+        assert _list_notes(g) == []
+
+    def test_removing_the_whole_key_is_noted(self, tmp_path, gate):
+        _manifest(tmp_path, "gates:\n  unit: { cmd: \"x\" }\n")
+        diff = MANIFEST_DIFF + "@@ -2,3 +2,0 @@\n-vendored:\n-  - skills/imp\n-  - skills/two\n"
+        _, g = _gate(tmp_path, gate, diff)
+        assert "removed: skills/imp, skills/two" in _list_notes(g)[0]
+
+
+def test_codeowners_gives_the_owner_the_manifest():
+    text = (Path(__file__).parent.parent / ".github" / "CODEOWNERS").read_text()
+    rules = [ln.split() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    assert ["/.hermes/pipeline.yaml", "@janne022"] in rules
+
+
+def test_zero_context_removal_of_the_first_entry_is_noted(tmp_path):
+    # `git diff --unified=0` (what the gates run) reports a removal at the line before it.
+    repo = _repo(tmp_path, vendored=("skills/imp",))
+    diff = MANIFEST_DIFF + "@@ -3 +2,0 @@\n-  - skills/first\n"
+    _, g = _gate(repo, "secrets", diff)
+    assert "removed: skills/first" in _list_notes(g)[0]

@@ -1,0 +1,34 @@
+# Local hardening over Penpot's official compose file (docker-compose.yaml,
+# fetched verbatim from penpot/penpot tag 2.19.1). Values come from .env,
+# which tools/penpot/up.sh generates with random secrets and git ignores.
+#
+# - Ports bind to 127.0.0.1 only: this is a single-developer design tool,
+#   not a network service. (`!override` replaces the upstream port list
+#   instead of appending to it.)
+# - The upstream placeholder secret key and database password are replaced.
+# - Telemetry is off.
+services:
+  penpot-frontend:
+    ports: !override
+      - "127.0.0.1:${PENPOT_HTTP_PORT:-9001}:8080"
+  penpot-backend:
+    environment:
+      PENPOT_SECRET_KEY: ${PENPOT_SECRET_KEY:?run tools/penpot/up.sh to create .env}
+      PENPOT_DATABASE_PASSWORD: ${PENPOT_DB_PASSWORD:?run tools/penpot/up.sh to create .env}
+      PENPOT_TELEMETRY_ENABLED: "false"
+  penpot-admin-console:
+    environment:
+      PENPOT_SECRET_KEY: ${PENPOT_SECRET_KEY:?run tools/penpot/up.sh to create .env}
+      PENPOT_DATABASE_PASSWORD: ${PENPOT_DB_PASSWORD:?run tools/penpot/up.sh to create .env}
+  penpot-exporter:
+    environment:
+      PENPOT_SECRET_KEY: ${PENPOT_SECRET_KEY:?run tools/penpot/up.sh to create .env}
+  penpot-postgres:
+    environment: !override
+      - POSTGRES_INITDB_ARGS=--data-checksums
+      - POSTGRES_DB=penpot
+      - POSTGRES_USER=penpot
+      - POSTGRES_PASSWORD=${PENPOT_DB_PASSWORD:?run tools/penpot/up.sh to create .env}
+  penpot-mailpit:
+    ports: !override
+      - "127.0.0.1:${PENPOT_MAIL_PORT:-8025}:8025"

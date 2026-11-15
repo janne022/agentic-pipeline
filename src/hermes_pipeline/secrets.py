@@ -38,6 +38,17 @@ PATTERNS = [
     ),
 ]
 
+# Tried only after PATTERNS and the high-entropy sweep found nothing, so an
+# assignment keeps reporting `api-key` and a quoted token keeps reporting
+# `high-entropy`; this adds coverage for bare tokens (prose, URLs, unquoted
+# config) without relabelling existing findings.
+FALLBACK_PATTERNS = [
+    (
+        "github-token",
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b"),
+    ),
+]
+
 # values that are obviously not secrets
 PLACEHOLDERS = re.compile(
     r"^(?:x+|\.+|\*+|<[^>]*>|\$\{[^}]*\}|\$[A-Z_]+|%[a-z]+%|your[_-]?api[_-]?key.*|"
@@ -260,6 +271,10 @@ def _match_line(text: str, property_notes: list[str] | None = None) -> tuple[str
                     )
                 continue
             return "high-entropy", value
+    for rule, pattern in FALLBACK_PATTERNS:
+        m = pattern.search(text)
+        if m:
+            return rule, m.group(0)
     return None, None
 
 
