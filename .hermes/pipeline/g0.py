@@ -196,7 +196,7 @@ def strip_vendored(
     for d in vendored:
         if d not in counts:
             continue
-        notes.append(f"note: {gate}: skipped {counts[d]} vendored file(s) under {d}")
+        notes.append(f"{gate}: skipped {counts[d]} vendored file(s) under {d}")
         if d in live:
             problem = _provenance_problem(repo_root, d)
             if problem:
