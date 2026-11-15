@@ -56,7 +56,7 @@ covers:
   - scripts/stuck-card-monitor.py
   - scripts/sync-skills.sh
   - scripts/probe_opencode_integration.py
-fingerprint: sha256:26ae955eac6d6b899c7a852def47447083f138c68a6c74776f33773ec21a382e
+fingerprint: sha256:ddfc41a52bb474105d59ceef1951587de57fe2789e967b52be8326e1d13728e1
 ---
 
 # Hermes Pipeline software test description
@@ -65,8 +65,8 @@ fingerprint: sha256:26ae955eac6d6b899c7a852def47447083f138c68a6c74776f33773ec21a
 | --- | --- |
 | Document | STD-001 |
 | Version | 1.0 |
-| Date | 2026-11-04 |
-| Status | Current description of the repository test system |
+| Date | 2026-11-15 |
+| Status | Current description of the repository test system; the portable-foundation stack (#139) is merged to main as of this date |
 | Owner | janne022 |
 | Companion | [System requirements specification](srs.md) |
 | Scope | Tests and evidence for the Hermes Pipeline toolkit in this repository |
@@ -262,7 +262,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | TC-PLAN-05 | Every high-risk surface is covered by an invariant and a case | FR-PLAN-005 | #147 |
 | TC-PLAN-06 | Spec verifier finds contradictions, missing failure paths, authorization gaps and ASVS coverage | FR-PLAN-006, FR-PLAN-007 | #148 |
 | TC-PLAN-07 | Implementation is blocked until human approval and spec verification are recorded | FR-PLAN-008 | #148, #152 |
-| TC-PLAN-08 | Implementer edits to protected tests/invariants are refused; correction request accepted | FR-PLAN-009 | #149 |
+| TC-PLAN-08 | Implementer edits to protected tests or invariants (the contract's invariants, not a path) are refused; correction request accepted | FR-PLAN-009 | #149 |
 | TC-PLAN-09 | Contract change invalidates evidence and requires independent approval | FR-PLAN-010 | #149 |
 | TC-PLAN-10 | Ledger reports orphans, stale links and complete chains | FR-PLAN-011, INV-013 | #150 |
 | TC-PLAN-11 | Bounded handoff names failed invariant, files, output and prior attempts | FR-PLAN-012, FR-PLAN-013 | #151 |

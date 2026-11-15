@@ -16,7 +16,7 @@ covers:
   - src/hermes_pipeline/ci_verdict.py
   - src/hermes_pipeline/mergedecide.py
   - src/hermes_pipeline/landing.py
-fingerprint: sha256:4d5c6b3b938613906c37356f93f7822317c68fcc54f77f536f523655acfd1515
+fingerprint: sha256:1e4a0480d0b56ea0de110c6edcbd194d933c032ba834aad14100d4536a21c44a
 ---
 
 # Hermes Pipeline system requirements specification
@@ -25,8 +25,8 @@ fingerprint: sha256:4d5c6b3b938613906c37356f93f7822317c68fcc54f77f536f523655acfd
 | --- | --- |
 | Document | SRS-001 |
 | Version | 1.0 |
-| Date | 2026-11-04 |
-| Status | Current specification of the repository system |
+| Date | 2026-11-15 |
+| Status | Current specification of the repository system; the portable-foundation stack (#139) is merged to main as of this date |
 | Owner | janne022 |
 | Companion | [Software test description](std.md) |
 | Scope | The Hermes Pipeline toolkit in this repository |
