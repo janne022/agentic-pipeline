@@ -344,6 +344,414 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
     assert result["feature_state"] == "INTEGRATION_READY"
 
 
+@pytest.mark.parametrize("transition", ["recovery", "checkpoint", "verification"])
+def test_changed_head_invalidates_prior_milestone_evidence(tmp_path, transition):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("head-change", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("head-change", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    first = ctrl.acquire_lease("head-change", "M1", worker_id="w1", run_id="r1",
+                               expected_revision=state["revision"], idempotency_key="lease1")
+    requested = ctrl.request_milestone_verification("head-change", "M1", lease_id=first["lease"]["lease_id"],
+                                                    head_sha=head, summary="ready", expected_revision=first["state"]["revision"],
+                                                    idempotency_key="request1")
+    artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
+    verified = ctrl.run_independent_milestone_verification("head-change", "M1", command_argv=[sys.executable, "-c", "pass"],
+                 case_ids=["public-page;renders"], layer="unit", environment="python-unit", artifacts=artifact,
+                 expected_revision=requested["revision"], idempotency_key="verify1")
+    evidence_id = verified["milestones"]["M1"]["verified_evidence_id"]
+    second = ctrl.acquire_lease("head-change", "M2", worker_id="w2", run_id="r2",
+                                expected_revision=verified["revision"], idempotency_key="lease2")
+    (repo / "app.txt").write_text("updated\n")
+    subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "new source"], cwd=repo, check=True)
+    new_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    common = dict(lease_id=second["lease"]["lease_id"], expected_revision=second["state"]["revision"], idempotency_key="finish2")
+    if transition == "recovery":
+        state = ctrl.recover_interrupted_worker("head-change", "M2", outcome="crash_after_commit", **common)["state"]
+    elif transition == "checkpoint":
+        state = ctrl.record_checkpoint("head-change", "M2", head_sha=new_head, changed_paths=["app.txt"], tests_run=[],
+                                       open_criteria=[], owned_resources=[], next_command=[], **common)
+    else:
+        state = ctrl.request_milestone_verification("head-change", "M2", head_sha=new_head, summary="ready", **common)
+    assert state["head_sha"] == new_head
+    assert state["milestones"]["M1"]["state"] == "QUEUED"
+    assert state["milestones"]["M1"]["verified_evidence_id"] is None
+    with ctrl._connect() as conn:
+        assert conn.execute("SELECT valid FROM evidence_records WHERE evidence_id = ?", (evidence_id,)).fetchone()[0] == 0
+    scheduled = ctrl.schedule_next_milestone("head-change", expected_revision=state["revision"], idempotency_key="reschedule")
+    assert scheduled["scheduled_milestone_id"] == "M1"
+    with pytest.raises(ctrl_mod.ControllerError) as blocked:
+        ctrl.run_independent_milestone_verification("head-change", "M2", command_argv=[sys.executable, "-c", "pass"],
+               case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit", artifacts=artifact,
+               expected_revision=scheduled["state"]["revision"], idempotency_key="verify2")
+    assert blocked.value.code in {"milestone_dependency_unsatisfied", "illegal_milestone_transition"}
+    if transition != "verification":
+        with pytest.raises(ctrl_mod.ControllerError) as blocked_lease:
+            ctrl.acquire_lease("head-change", "M2", worker_id="w3", run_id="r3",
+                               expected_revision=scheduled["state"]["revision"], idempotency_key="lease3")
+        assert blocked_lease.value.code == "milestone_dependency_unsatisfied"
+    assert ctrl.verify_journal_replay("head-change")
+
+
+@pytest.mark.parametrize("change", ["dirty", "new_head", "cancelling"])
+def test_cached_verification_refuses_unrecorded_source_change(tmp_path, change):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("cached", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("cached", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+                environment="python-unit", artifacts=artifact, expected_revision=state["revision"], idempotency_key="verify")
+    verified = ctrl.run_independent_milestone_verification("cached", "M1", **args)
+    assert ctrl.run_independent_milestone_verification("cached", "M1", **args) == verified
+    (repo / "app.txt").write_text("changed\n")
+    if change == "new_head":
+        subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "unrecorded change"], cwd=repo, check=True)
+    elif change == "cancelling":
+        subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+        (repo / "app.txt").write_text("initial\n")
+        assert subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=repo).returncode == 0
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("cached", "M1", **args)
+    assert stale.value.code == "stale_verification_receipt"
+    assert ctrl.get_feature("cached") == verified
+
+
+@pytest.mark.parametrize("change", ["tampered", "missing", "traversal", "symlink"])
+def test_cached_verification_revalidates_ignored_artifacts(tmp_path, change):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    (repo / ".gitignore").write_text("receipt.txt\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ignore receipt"], cwd=repo, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    artifact_path = repo / "receipt.txt"
+    artifact_path.write_text("verified receipt\n")
+    artifact_digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("cached-artifact", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("cached-artifact", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+                environment="python-unit", artifacts=[{"path": "receipt.txt", "sha256": artifact_digest}],
+                expected_revision=state["revision"], idempotency_key="verify")
+    verified = ctrl.run_independent_milestone_verification("cached-artifact", "M1", **args)
+    assert ctrl.run_independent_milestone_verification("cached-artifact", "M1", **args) == verified
+    if change == "tampered":
+        artifact_path.write_text("tampered\n")
+    elif change == "missing":
+        artifact_path.unlink()
+    elif change == "symlink":
+        outside = tmp_path / "outside.txt"
+        outside.write_text("verified receipt\n")
+        artifact_path.unlink()
+        try:
+            artifact_path.symlink_to(outside)
+        except OSError:
+            pytest.skip("file symlinks are unavailable")
+    else:
+        outside = tmp_path / "outside.txt"
+        outside.write_text("verified receipt\n")
+        evidence_id = verified["milestones"]["M1"]["verified_evidence_id"]
+        with ctrl._connect() as conn:
+            conn.execute("UPDATE evidence_records SET artifacts_json = ? WHERE evidence_id = ?",
+                         (json.dumps([{"path": "../outside.txt", "sha256": artifact_digest}]), evidence_id))
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("cached-artifact", "M1", **args)
+    assert stale.value.code == "stale_verification_receipt"
+    assert stale.value.field_path in {"$.artifacts", "$.idempotency_key"}
+    assert ctrl.get_feature("cached-artifact") == verified
+
+
+def test_generated_receipt_replay_allows_only_its_own_untracked_file(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("generated", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("generated", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+                environment="python-unit", expected_revision=state["revision"], idempotency_key="verify")
+    verified = ctrl.run_independent_milestone_verification("generated", "M1", **args)
+    assert ctrl.run_independent_milestone_verification("generated", "M1", **args) == verified
+    (repo / "untracked.py").write_text("source change\n")
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("generated", "M1", **args)
+    assert stale.value.code == "stale_verification_receipt"
+
+
+def test_default_receipts_support_dependent_milestones_without_allowing_arbitrary_files(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("default-deps", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("default-deps", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    m1 = ctrl.run_independent_milestone_verification("default-deps", "M1", command_argv=[sys.executable, "-c", "pass"],
+         case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="m1")
+    scheduled = ctrl.schedule_next_milestone("default-deps", expected_revision=m1["revision"], idempotency_key="schedule")
+    assert scheduled["scheduled_milestone_id"] == "M2"
+    lease = ctrl.acquire_lease("default-deps", "M2", worker_id="w", run_id="r",
+                               expected_revision=scheduled["state"]["revision"], idempotency_key="lease")
+    requested = ctrl.request_milestone_verification("default-deps", "M2", lease_id=lease["lease"]["lease_id"], head_sha=head,
+                 summary="ready", expected_revision=lease["state"]["revision"], idempotency_key="request")
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["themes;tenant-isolated"], layer="unit",
+                environment="python-unit", expected_revision=requested["revision"], idempotency_key="m2")
+    m2 = ctrl.run_independent_milestone_verification("default-deps", "M2", **args)
+    assert m2["milestones"]["M2"]["state"] == "VERIFIED"
+    assert ctrl.run_independent_milestone_verification("default-deps", "M2", **args) == m2
+    assert ctrl.verify_journal_replay("default-deps")
+    (repo / ".hermes" / "artifacts" / "controller" / "unowned.json").write_text("other")
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("default-deps", "M2", **args)
+    assert stale.value.code == "stale_verification_receipt"
+
+
+def test_failed_default_verification_does_not_leave_generated_receipt(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("failed-default", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("failed-default", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    args = dict(case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+                expected_revision=state["revision"], idempotency_key="verify")
+    with pytest.raises(ctrl_mod.ControllerError) as failed:
+        ctrl.run_independent_milestone_verification("failed-default", "M1", command_argv=[sys.executable, "-c", "raise SystemExit(1)"], **args)
+    assert failed.value.code == "verification_command_failed"
+    assert not (repo / ".hermes" / "artifacts" / "controller").exists()
+    assert ctrl.run_independent_milestone_verification("failed-default", "M1", command_argv=[sys.executable, "-c", "pass"], **args)["milestones"]["M1"]["state"] == "VERIFIED"
+
+
+def test_generated_receipt_never_follows_a_worktree_escape(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    (repo / ".gitignore").write_text(".hermes\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ignore runtime path"], cwd=repo, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (repo / ".hermes").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("escape", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("escape", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    with pytest.raises(ctrl_mod.ControllerError) as denied:
+        ctrl.run_independent_milestone_verification("escape", "M1", command_argv=[sys.executable, "-c", "pass"],
+              case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+              expected_revision=state["revision"], idempotency_key="verify")
+    assert denied.value.code == "artifact_verification_failed"
+    assert list(outside.iterdir()) == []
+
+
+def test_invalidated_controller_receipt_does_not_strand_reverification(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("reverify", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("reverify", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    state = ctrl.run_independent_milestone_verification("reverify", "M1", command_argv=[sys.executable, "-c", "pass"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify1")
+    (repo / "app.txt").write_text("new head\n")
+    subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "change source"], cwd=repo, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    state = ctrl.detect_source_or_contract_mutation("reverify", current_head_sha=head,
+                                                    expected_revision=state["revision"], idempotency_key="source")
+    assert state["milestones"]["M1"]["state"] == "QUEUED"
+    state = ctrl.run_independent_milestone_verification("reverify", "M1", command_argv=[sys.executable, "-c", "pass"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify2")
+    assert state["milestones"]["M1"]["state"] == "VERIFIED"
+
+
+def test_tampered_prerequisite_artifact_cannot_unblock_dependent_work(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    (repo / ".gitignore").write_text("receipt.txt\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ignore receipt"], cwd=repo, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    artifact = repo / "receipt.txt"
+    artifact.write_text("receipt\n")
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("tampered-prereq", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("tampered-prereq", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    state = ctrl.run_independent_milestone_verification("tampered-prereq", "M1", command_argv=[sys.executable, "-c", "pass"],
+            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            artifacts=[{"path": "receipt.txt", "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}],
+            expected_revision=state["revision"], idempotency_key="verify")
+    artifact.write_text("tampered\n")
+    scheduled = ctrl.schedule_next_milestone("tampered-prereq", expected_revision=state["revision"], idempotency_key="schedule")
+    assert scheduled["scheduled_milestone_id"] is None
+    with pytest.raises(ctrl_mod.ControllerError) as blocked:
+        ctrl.acquire_lease("tampered-prereq", "M2", worker_id="w", run_id="r",
+                           expected_revision=scheduled["state"]["revision"], idempotency_key="lease")
+    assert blocked.value.code == "milestone_dependency_unsatisfied"
+
+
+@pytest.mark.parametrize("change", ["ignored_artifact", "untracked_source"])
+def test_verifier_refuses_artifact_or_source_changes_during_command(tmp_path, change):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    (repo / ".gitignore").write_text("receipt.txt\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ignore receipt"], cwd=repo, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    artifact = repo / "receipt.txt"
+    artifact.write_text("receipt\n")
+    artifact_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("mutating", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("mutating", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    target = "receipt.txt" if change == "ignored_artifact" else "untracked.py"
+    with pytest.raises(ctrl_mod.ControllerError) as refused:
+        ctrl.run_independent_milestone_verification("mutating", "M1",
+              command_argv=[sys.executable, "-c", f"from pathlib import Path; Path({target!r}).write_text('changed')"],
+              case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+              artifacts=[{"path": "receipt.txt", "sha256": artifact_digest}],
+              expected_revision=state["revision"], idempotency_key="verify")
+    assert refused.value.code == ("artifact_verification_failed" if change == "ignored_artifact" else "verification_source_changed")
+    assert ctrl.get_feature("mutating") == state
+
+
+def test_head_rechecked_immediately_before_recording_verification(tmp_path, monkeypatch):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("racing", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("racing", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
+    original = ctrl_mod._git_source_is_current
+    calls = []
+    def change_before_record(*args):
+        calls.append(1)
+        if len(calls) == 4:
+            (repo / "new.txt").write_text("changed\n")
+            subprocess.run(["git", "add", "new.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "racing head"], cwd=repo, check=True)
+        return original(*args)
+    monkeypatch.setattr(ctrl_mod, "_git_source_is_current", change_before_record)
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("racing", "M1", command_argv=[sys.executable, "-c", "pass"],
+              case_ids=["public-page;renders"], layer="unit", environment="python-unit", artifacts=artifact,
+              expected_revision=state["revision"], idempotency_key="verify")
+    assert stale.value.code == "verification_source_changed" and len(calls) == 4
+    assert ctrl.get_feature("racing") == state
+
+
+@pytest.mark.parametrize("change", ["dirty", "new_head"])
+@pytest.mark.parametrize("operation", ["schedule", "lease", "cached_schedule", "cached_lease"])
+def test_dependent_operations_require_observed_clean_prerequisite_head(tmp_path, change, operation):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("dependent", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("dependent", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    artifact = [{"path": "features/spec.feature", "sha256": hashlib.sha256((repo / "features/spec.feature").read_bytes()).hexdigest()}]
+    verified = ctrl.run_independent_milestone_verification("dependent", "M1", command_argv=[sys.executable, "-c", "pass"],
+                 case_ids=["public-page;renders"], layer="unit", environment="python-unit", artifacts=artifact,
+                 expected_revision=state["revision"], idempotency_key="verify")
+    schedule_args = dict(expected_revision=verified["revision"], idempotency_key="schedule")
+    lease_args = dict(worker_id="w", run_id="r", expected_revision=verified["revision"], idempotency_key="lease")
+    if operation == "cached_schedule":
+        assert ctrl.schedule_next_milestone("dependent", **schedule_args)["scheduled_milestone_id"] == "M2"
+    elif operation == "cached_lease":
+        ctrl.acquire_lease("dependent", "M2", **lease_args)
+    (repo / "app.txt").write_text("changed\n")
+    if change == "new_head":
+        subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "unrecorded change"], cwd=repo, check=True)
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        if operation in {"schedule", "cached_schedule"}:
+            ctrl.schedule_next_milestone("dependent", **schedule_args)
+        else:
+            ctrl.acquire_lease("dependent", "M2", **lease_args)
+    assert stale.value.code == "stale_dependency_worktree"
+
+
+def test_unbacked_verified_state_cannot_unblock_milestone(tmp_path):
+    ctrl_mod = _controller()
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("unbacked", repository=TEST_REPO, worktree_path=str(tmp_path), branch="main",
+                                base_sha="a" * 40, idempotency_key="create")
+    state = ctrl.approve_contract("unbacked", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE milestones SET state = 'VERIFIED' WHERE feature_id = 'unbacked' AND milestone_id = 'M1'")
+    scheduled = ctrl.schedule_next_milestone("unbacked", expected_revision=state["revision"], idempotency_key="schedule")
+    assert scheduled["scheduled_milestone_id"] is None
+    with pytest.raises(ctrl_mod.ControllerError) as blocked:
+        ctrl.acquire_lease("unbacked", "M2", worker_id="w", run_id="r",
+                           expected_revision=scheduled["state"]["revision"], idempotency_key="lease")
+    assert blocked.value.code == "milestone_dependency_unsatisfied"
+    with pytest.raises(ctrl_mod.ControllerError) as blocked:
+        ctrl.run_independent_milestone_verification("unbacked", "M2", command_argv=[sys.executable, "-c", "pass"],
+              case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit",
+              expected_revision=scheduled["state"]["revision"], idempotency_key="verify")
+    assert blocked.value.code == "milestone_dependency_unsatisfied"
+
+
+def test_verifier_rejects_unrecorded_head_change_before_execution(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("moved-head", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract("moved-head", contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="approve")
+    (repo / "app.txt").write_text("updated\n")
+    subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "new source"], cwd=repo, check=True)
+    with pytest.raises(ctrl_mod.ControllerError) as stale:
+        ctrl.run_independent_milestone_verification("moved-head", "M1",
+              command_argv=[sys.executable, "-c", "from pathlib import Path; Path('ran').write_text('bad')"],
+              case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+              expected_revision=state["revision"], idempotency_key="verify")
+    assert stale.value.code == "stale_verification_head"
+    assert not (repo / "ran").exists()
+    assert ctrl.get_feature("moved-head") == state
+
+
 def test_scheduler_does_not_claim_readiness_for_running_or_blocked_work(tmp_path, monkeypatch):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
@@ -605,7 +1013,7 @@ def test_worker_completion_requests_independent_verification_and_rejects_forged_
     verified = ctrl.run_independent_milestone_verification(
         "participant-appearance",
         "M1",
-        command_argv=[sys.executable, "-m", "pytest", "test_m1.py", "-q"],
+        command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
         case_ids=["public-page;renders"],
         layer="unit",
         environment="python-unit",
@@ -1159,8 +1567,11 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys):
                 "cli-4",
                 "--",
                 sys.executable,
+                "-B",
                 "-m",
                 "pytest",
+                "-p",
+                "no:cacheprovider",
                 "test_cli.py",
                 "-q",
             ]
