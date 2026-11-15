@@ -132,6 +132,7 @@ class Manifest:
     journeys_dir: str = ".hermes/journeys"
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
+    vendored: list[str] = field(default_factory=list)
     conventions: Conventions = field(default_factory=Conventions)
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -279,6 +280,8 @@ def load_validate(path: Path) -> Manifest:
         else:
             doc_claims = _validate_doc_claims(block, errors)
 
+    vendored = _validate_vendored(raw.get("vendored"), errors)
+
     if errors:
         raise ManifestError(errors)
 
@@ -305,10 +308,57 @@ def load_validate(path: Path) -> Manifest:
         journeys_dir=journeys_dir,
         axe=axe,
         doc_claims=doc_claims,
+        vendored=vendored,
         conventions=conventions,
         raw=raw,
         warnings=warnings,
     )
+
+
+_VENDORED_GLOB_CHARS = frozenset("*?[]{}")
+
+
+def _validate_vendored(val: Any, errors: list[str]) -> list[str]:
+    """Validate the `vendored:` list of third-party directories.
+
+    Each entry is a repo-relative POSIX directory path. The diff gates
+    (secrets, g0-laziness, db-guard) skip files under these directories, so
+    the list is a reviewed allowlist: no globs, no escapes, no duplicates.
+    """
+    if val is None:
+        return []
+    if not isinstance(val, list):
+        _err(errors, "vendored: must be a list of repo-relative directory paths")
+        return []
+    out: list[str] = []
+    for i, entry in enumerate(val):
+        where = f"vendored[{i}]"
+        if not isinstance(entry, str) or not entry.strip():
+            _err(errors, f"{where}: must be a non-empty string")
+            continue
+        path = entry
+        if "\\" in path:
+            _err(errors, f"{where}: {path!r} must use '/' separators (POSIX path)")
+            continue
+        if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+            _err(errors, f"{where}: {path!r} must be relative (no leading '/')")
+            continue
+        if any(c in _VENDORED_GLOB_CHARS for c in path):
+            _err(errors, f"{where}: {path!r} must not contain glob characters")
+            continue
+        parts = path.rstrip("/").split("/")
+        if ".." in parts:
+            _err(errors, f"{where}: {path!r} must not contain '..'")
+            continue
+        norm = "/".join(p for p in parts if p not in ("", "."))
+        if not norm:
+            _err(errors, f"{where}: {path!r} names the repository root")
+            continue
+        if norm in out:
+            _err(errors, f"{where}: {path!r} is a duplicate entry")
+            continue
+        out.append(norm)
+    return out
 
 
 KNOWN_STACKS = ("python", "node", "dotnet", "go", "rust", "java-kotlin")

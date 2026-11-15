@@ -224,6 +224,13 @@ def _run_gate(
         return _gate_entry(name, kind, status, violations, [], notes)
 
     if kind == "generic":
+        vendored_notes: list[str] = []
+        vendored_violations: list[str] = []
+        if name in ("g0-laziness", "secrets", "db-guard"):
+            diff, vendored_notes, vv = g0.strip_vendored(
+                diff, manifest.vendored, name, repo_root
+            )
+            vendored_violations = [v.format() for v in vv]
         if name == "g0-laziness":
             res = g0.g0_scan(diff, stacks=manifest.stacks)
             violations = [v.format() for v in res.violations]
@@ -270,6 +277,8 @@ def _run_gate(
             ]
         else:  # pragma: no cover — canonical names are closed
             violations, warnings, notes = [], [], []
+        violations = vendored_violations + violations
+        notes = vendored_notes + list(notes)
         status = "FAIL" if violations else ("WARN" if warnings else "PASS")
         return _gate_entry(name, kind, status, violations, warnings, notes)
 

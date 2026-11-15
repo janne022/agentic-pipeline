@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 EXTENSION_LANG = {
     ".py": "python",
@@ -36,6 +37,77 @@ class DiffFile:
         self.language = EXTENSION_LANG.get(suffix)
 
 
+def _unprefix(value: str, prefix: str) -> str | None:
+    """`a/X` -> `X`; None when the value is quoted or lacks the prefix."""
+    value = value.split("\t", 1)[0].rstrip("\r")
+    if value.startswith('"') or not value.startswith(prefix) or len(value) == len(prefix):
+        return None
+    return value[len(prefix):]
+
+
+def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
+    """Paths one file's `diff --git` header block touches: (all paths, new path).
+
+    `header` is the `diff --git` line plus the extended header lines up to the
+    first hunk. Paths come from the unambiguous lines (`--- a/X`, `+++ b/X`,
+    `rename|copy from|to`), never from splitting the `diff --git` line on
+    " b/" (a directory named `q b` forges that split). Binary or mode-only
+    files have no ---/+++ lines; for them the `diff --git a/X b/X` line is used
+    only when it is unambiguous (both sides identical, remainder split exactly
+    in half). Returns None when the path cannot be determined (quoted paths,
+    ambiguous header): callers must then scan the file.
+    """
+    old: str | None = None
+    new: str | None = None
+    have_old = have_new = False
+    for line in header[1:]:
+        if line.startswith(("rename from ", "copy from ")):
+            v = line.split(" from ", 1)[1].rstrip("\r")
+            if v.startswith('"'):
+                return None
+            old, have_old = v, True
+        elif line.startswith(("rename to ", "copy to ")):
+            v = line.split(" to ", 1)[1].rstrip("\r")
+            if v.startswith('"'):
+                return None
+            new, have_new = v, True
+        elif line.startswith("--- ") and not have_old:
+            if line[4:].startswith("/dev/null"):
+                have_old = True
+            else:
+                v = _unprefix(line[4:], "a/")
+                if v is None:
+                    return None
+                old, have_old = v, True
+        elif line.startswith("+++ ") and not have_new:
+            if line[4:].startswith("/dev/null"):
+                have_new = True
+            else:
+                v = _unprefix(line[4:], "b/")
+                if v is None:
+                    return None
+                new, have_new = v, True
+    if not (have_old or have_new):
+        rest = header[0][len("diff --git "):].rstrip("\r")
+        if not rest.startswith("a/"):
+            return None
+        rest = rest[2:]
+        half = (len(rest) - 3) // 2
+        if half < 1 or len(rest) != 2 * half + 3 or rest[half:half + 3] != " b/" \
+                or rest[:half] != rest[half + 3:]:
+            return None
+        old = new = rest[:half]
+    paths = [x for x in dict.fromkeys([old, new]) if x]
+    return (paths, new or old) if paths else None
+
+
+def _header_block(diff_lines: list[str], start: int) -> list[str]:
+    end = start + 1
+    while end < len(diff_lines) and not diff_lines[end].startswith(("@@", "diff --git ")):
+        end += 1
+    return diff_lines[start:end]
+
+
 def parse_diff(diff_text: str) -> list[DiffFile]:
     """Parse a unified diff into DiffFile records with correct new-file line numbers."""
     files: list[DiffFile] = []
@@ -43,11 +115,14 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
     new_line = 0
     old_line = 0
 
-    for line in diff_text.splitlines():
+    all_lines = diff_text.splitlines()
+    for idx, line in enumerate(all_lines):
         if line.startswith("diff --git "):
             if current is not None:
                 files.append(current)
-            current = DiffFile(path=line.split(" b/", 1)[-1], added=[], removed=[])
+            found = diff_header_paths(_header_block(all_lines, idx))
+            label = found[1] if found else line.split(" b/", 1)[-1]
+            current = DiffFile(path=label, added=[], removed=[])
             continue
         if current is None:
             continue
@@ -122,6 +197,93 @@ class Violation:
 
     def format(self) -> str:
         return f"GATE:{self.gate}:{self.rule}:{self.path}:{self.line}: {self.evidence}"
+
+
+VENDORED_FILE = "VENDORED.md"
+_PROV_SOURCE_RE = re.compile(r"^\s*source:\s*(https://\S+)\s*$", re.I | re.M)
+_PROV_COMMIT_RE = re.compile(r"^\s*commit:\s*([0-9a-f]{40})\s*$", re.I | re.M)
+
+
+def _vendored_dir_of(path: str, vendored: list[str]) -> str | None:
+    """The listed directory containing `path` (path-component match), if any.
+
+    `skills/impeccable-other/x` is NOT inside `skills/impeccable`; the
+    directory's own VENDORED.md is never inside (it is always scanned).
+    """
+    for d in vendored:
+        if path.startswith(d + "/") and path != f"{d}/{VENDORED_FILE}":
+            return d
+    return None
+
+
+def _provenance_problem(repo_root: Path | None, d: str) -> str | None:
+    if repo_root is None:
+        return f"cannot read {d}/{VENDORED_FILE} (no repository root)"
+    f = Path(repo_root) / d / VENDORED_FILE
+    try:
+        text = f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"{d}/{VENDORED_FILE} is missing at HEAD"
+    missing = []
+    if not _PROV_SOURCE_RE.search(text):
+        missing.append("`source: <https URL>`")
+    if not _PROV_COMMIT_RE.search(text):
+        missing.append("`commit: <40-hex sha>`")
+    if missing:
+        return f"{d}/{VENDORED_FILE} lacks " + " and ".join(missing)
+    return None
+
+
+def strip_vendored(
+    diff_text: str,
+    vendored: list[str] | None,
+    gate: str,
+    repo_root: Path | None = None,
+) -> tuple[str, list[str], list[Violation]]:
+    """Drop files under manifest `vendored:` directories from a unified diff.
+
+    Returns (filtered diff, notes, violations). One note per skipped directory;
+    one violation per directory that has non-deletion changes but no valid
+    VENDORED.md provenance (`source:` https URL + `commit:` 40-hex sha).
+    """
+    if not vendored:
+        return diff_text, [], []
+    chunks = re.split(r"(?m)^(?=diff --git )", diff_text)
+    kept: list[str] = []
+    counts: dict[str, int] = {}
+    live: set[str] = set()
+    for chunk in chunks:
+        if not chunk.startswith("diff --git "):
+            kept.append(chunk)
+            continue
+        found = diff_header_paths(_header_block(chunk.splitlines(), 0))
+        if found is None:
+            kept.append(chunk)  # path undeterminable: fail safe, scan it
+            continue
+        dirs = [_vendored_dir_of(x, vendored) for x in found[0]]
+        if any(x is None for x in dirs):
+            kept.append(chunk)  # touches a non-vendored path (e.g. a rename)
+            continue
+        d = dirs[-1]
+        counts[d] = counts.get(d, 0) + 1
+        if not re.search(r"(?m)^deleted file", chunk):
+            live.add(d)
+    notes: list[str] = []
+    violations: list[Violation] = []
+    for d in vendored:
+        if d not in counts:
+            continue
+        notes.append(f"{gate}: skipped {counts[d]} vendored file(s) under {d}")
+        if d in live:
+            problem = _provenance_problem(repo_root, d)
+            if problem:
+                violations.append(Violation(
+                    "vendored-provenance", f"{d}/{VENDORED_FILE}", 0,
+                    f"{problem}; a vendored directory is skipped by the diff "
+                    "gates only with `source:` and `commit:` lines",
+                    gate=gate,
+                ))
+    return "".join(kept), notes, violations
 
 
 @dataclass
