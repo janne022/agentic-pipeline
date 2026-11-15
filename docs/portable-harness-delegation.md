@@ -170,17 +170,16 @@ Sources: [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/su
 
 ## Existing PR reconciliation
 
-As of the review against `1be7c5ae97c2eb5fe9f7f2374ac6793a6e4444fa`, PRs
-[#123](https://github.com/janne022/hermes-pipeline/pull/123) and
-[#126](https://github.com/janne022/hermes-pipeline/pull/126) have green reported
-checks but outstanding independent review findings. They also independently
-change the same graph reference-scan loop; integrate those changes together
-instead of assuming both can land without conflicts. The native regression
-tests requested for #123 are not in that PR, and #126 still needs the complete
-landed-base duration measurement.
+Final state as of 2026-11-15, tracked under the epic [#129](https://github.com/janne022/hermes-pipeline/issues/129) (issue [#138](https://github.com/janne022/hermes-pipeline/issues/138)). The earlier checkpoint, taken while these changes were unreviewed or open, is superseded. Nothing here was superseded or closed by the portable foundation: each item below was merged or closed on its own acceptance, and the portable foundation stack ([#139](https://github.com/janne022/hermes-pipeline/pull/139)) was merged to `main` on 2026-11-15.
 
-PR [#124](https://github.com/janne022/hermes-pipeline/pull/124) conflicts with
-newer, narrower review-provenance safeguards. PR
-[#125](https://github.com/janne022/hermes-pipeline/pull/125) has a corrected
-description but its historical checklist failure and cancelled unit checks have
-not been rerun. These findings do not close or supersede any existing work.
+| Item | State | Merged or closed | Hermes-specific | Shared core | Residual |
+| --- | --- | --- | --- | --- | --- |
+| [#123](https://github.com/janne022/hermes-pipeline/pull/123) exact-head CI prerequisite for review | merged | 2026-11-15 | `ci_wait.py` scheduled waits and the native runtime candidate | `ci_verdict.py` required-check observation; controller admission | [#188](https://github.com/janne022/hermes-pipeline/issues/188) (merge token and classic-protection absence) |
+| [#124](https://github.com/janne022/hermes-pipeline/pull/124) a run that died without a verdict must not burn a review receipt | merged | 2026-11-15 | `mergeprovenance.py` and `mergedecide.py` (read-only Hermes board snapshot) | none; a portable provenance source must supply equivalent evidence | [#189](https://github.com/janne022/hermes-pipeline/issues/189) (native post-completion failure event semantics on the target Hermes runtime) |
+| [#125](https://github.com/janne022/hermes-pipeline/pull/125) rendered-surface differential for UI cards and reviews | merged | 2026-11-06 | skills text used by Hermes cards | none | none recorded |
+| [#126](https://github.com/janne022/hermes-pipeline/pull/126) graph reference evidence projection cost | merged | 2026-11-15 | none | graph projection | [#128](https://github.com/janne022/hermes-pipeline/issues/128) (measurement and cleanup, open) and [#184](https://github.com/janne022/hermes-pipeline/issues/184) (follow-ups deferred from [#154](https://github.com/janne022/hermes-pipeline/pull/154)) |
+| [#127](https://github.com/janne022/hermes-pipeline/issues/127) gate QA handoffs on deterministic exact-head CI | issue closed as completed | 2026-11-15, when #123 merged | see #123 | see #123 | see #123 |
+
+#123 and #126 both changed the graph reference-scan path; both are on `main`, and the remaining cost work is tracked in #128 and #184. #124's event filtering was merged against the newer, narrower provenance safeguards; whether the native runtime reports a post-completion failure the way that filtering assumes is not verified and is tracked in #189. The removal of `RULESETS_ONLY_REPOS` in #123 is tracked in #188. The review follow-ups for the portable foundation stack are collected in [#199](https://github.com/janne022/hermes-pipeline/issues/199).
+
+These residual items are open issues, not claims of support. No native runtime candidate was installed and no live Hermes history was changed by this reconciliation.
