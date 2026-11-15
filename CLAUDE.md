@@ -32,6 +32,17 @@ enforced or expected, not optional.
 - **MCP**: `hpipe` (`uv run hpipe-mcp`, approved on first use) provides read-only graph and decision
   queries.
 
+## Design workflow
+
+UI work follows `docs/design-workflow.md`: design is decided and stored under
+`design/` (plus `PRODUCT.md`, `DESIGN.md`) before React is implemented, and
+presentational components stay separate from logic. The `designer` subagent
+runs phases 1-3; `frontend-worker` implements from the approved design. The
+`penpot` MCP server (`.mcp.json`, needs `PENPOT_MCP_KEY` and an open Penpot tab)
+connects to the local Penpot (`tools/penpot/up.sh`). impeccable (`skills/impeccable`,
+with `impeccable-*` subagents and edit hooks) and Emil Kowalski's skills are
+vendored; do not edit them.
+
 ## How work moves
 
 1. **One change, one branch.** Work in a worktree under `.worktrees/`. Push
