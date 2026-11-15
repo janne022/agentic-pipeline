@@ -48,10 +48,38 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await page.getByRole('button', { name: 'Create draft' }).click();
     await page.getByRole('heading', { name: 'browser-test', exact: true }).waitFor();
     await page.getByText('No milestones recorded.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'New feature' }).click();
+    await page.getByLabel('Feature ID').fill('browser-parent');
+    await page.getByLabel('Repository').fill('example/repo');
+    await page.getByLabel('Worktree path').fill(scratch);
+    await page.getByLabel('Branch').fill('main');
+    await page.getByLabel('Base commit SHA').fill('a'.repeat(40));
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('heading', { name: 'browser-parent', exact: true }).waitFor();
+    execFileSync(python, ['-c', `import sys
+from hermes_pipeline.controller import Controller
+Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_review_handoff', target_id='task', payload={}, idempotency_key='fixture-outbox')`, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
+    await page.evaluate(() => refreshRecordedState());
+    await page.getByText(/Existing actions prevent adding dependencies/).waitFor();
+    await page.getByLabel('Feature dependencies').fill('browser-test');
+    assert.equal(await page.getByRole('button', { name: 'Save dependencies' }).isDisabled(), true);
+    await page.getByLabel('Feature dependencies').fill('');
+    assert.equal(await page.getByRole('button', { name: 'Save dependencies' }).isDisabled(), false);
+    await page.getByRole('button', { name: /browser-test/ }).click();
+    await page.getByRole('heading', { name: 'browser-test', exact: true }).waitFor();
+    await page.getByLabel('Feature dependencies').fill('browser-parent');
+    await page.getByRole('button', { name: 'Save dependencies' }).press('Enter');
+    await page.waitForFunction(() => document.querySelector('#dependency-status').textContent === 'Saved.', null, { timeout: 5000 })
+      .catch(async () => { throw new Error(`dependency save: ${await page.locator('#dependency-status').textContent()}`); });
+    await page.getByText('WAIT FOR DEPENDENCIES', { exact: true }).waitFor();
+    if (process.env.HPIPE_BOARD_SCREENSHOT) await page.screenshot({ path: process.env.HPIPE_BOARD_SCREENSHOT, fullPage: true });
+    await page.getByLabel('Feature dependencies').fill('');
+    await page.getByRole('button', { name: 'Save dependencies' }).click();
+    await page.waitForFunction(() => document.querySelector('#dependency-status').textContent === 'Saved.');
     await page.getByLabel('Title').fill('Browser test feature');
     await page.getByLabel('Description').fill('Initial description');
     await page.getByRole('button', { name: 'Save details' }).click();
-    await page.getByText('Saved.', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('#edit-status').textContent === 'Saved.');
 
     // A user may type again after the save POST but before its detail refresh.
     let releaseDetail, detailRequested;
@@ -66,7 +94,8 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await detailStarted;
     await page.getByLabel('Title').fill('Newer unsaved edit');
     releaseDetail();
-    await page.getByText('Saved previous changes; newer edits are not saved yet.', { exact: true }).waitFor();
+    await page.getByText('Saved previous changes; newer edits are not saved yet.', { exact: true }).waitFor({ timeout: 5000 })
+      .catch(async () => { throw new Error(`edit status: ${await page.locator('#edit-status').textContent()}; global: ${await page.locator('#global-status').textContent()}; revision: ${await page.locator('#edit-form').getAttribute('data-revision')}; facts: ${await page.locator('#facts').textContent()}`); });
     assert.equal(await page.getByLabel('Title').inputValue(), 'Newer unsaved edit');
     await page.unroute('**/api/cards/browser-test');
 
@@ -103,6 +132,8 @@ c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expec
     await other.getByRole('button', { name: /Updated in second tab/ }).click();
     const milestones = other.locator('#milestones > li');
     await milestones.first().waitFor();
+    assert.equal(await other.getByLabel('Feature dependencies').isDisabled(), true);
+    assert.equal(await other.getByRole('button', { name: 'Save dependencies' }).isDisabled(), true);
     assert.equal(await milestones.count(), 2);
     assert.match(await milestones.nth(0).innerText(), /M1 · RUNNING/);
     assert.match(await milestones.nth(0).innerText(), /No milestone dependencies/);
