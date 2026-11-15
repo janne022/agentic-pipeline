@@ -174,3 +174,110 @@ def test_impeccable_live_copy_agent_json_property_exempt():
 
     diff = make_diff([("skills/x/settings.json", ['  "' + KEY + '": "codex-agent-session"'], [])])
     assert scan_secrets(diff).violations == []
+
+
+NL = chr(10)
+EVIL_DIR = "src/q b/skills/imp/evil.py"
+
+
+@pytest.mark.parametrize("gate", GATES)
+class TestHeaderPathForgery:
+    def test_directory_named_with_space_b_is_not_vendored(self, tmp_path, gate):
+        # git emits `diff --git a/src/q b/skills/imp/evil.py b/src/q b/skills/imp/evil.py`;
+        # splitting on " b/" would read it as skills/imp/evil.py.
+        repo = _repo(tmp_path)
+        diff = make_diff([(EVIL_DIR, [BAD[gate]], [])])
+        code, g = _gate(repo, gate, diff)
+        assert code == 1, g
+        assert EVIL_DIR in g["violations"][0]
+        assert not any("skipped" in n for n in g["notes"])
+
+    def test_rename_out_of_vendored_dir_is_scanned(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = NL.join([
+            "diff --git a/skills/imp/a.py b/src/moved.py",
+            "similarity index 90%",
+            "rename from skills/imp/a.py",
+            "rename to src/moved.py",
+            "--- a/skills/imp/a.py",
+            "+++ b/src/moved.py",
+            "@@ -0,0 +1 @@",
+            "+" + BAD[gate],
+            "",
+        ])
+        code, g = _gate(repo, gate, diff)
+        assert code == 1, g
+        assert "src/moved.py" in g["violations"][0]
+
+    def test_rename_into_vendored_dir_is_scanned(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = NL.join([
+            "diff --git a/src/a.py b/skills/imp/a.py",
+            "similarity index 90%",
+            "rename from src/a.py",
+            "rename to skills/imp/a.py",
+            "--- a/src/a.py",
+            "+++ b/skills/imp/a.py",
+            "@@ -0,0 +1 @@",
+            "+" + BAD[gate],
+            "",
+        ])
+        code, _ = _gate(repo, gate, diff)
+        assert code == 1
+
+    def test_rename_within_vendored_dir_is_skipped(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = NL.join([
+            "diff --git a/skills/imp/a.py b/skills/imp/b.py",
+            "rename from skills/imp/a.py",
+            "rename to skills/imp/b.py",
+            "--- a/skills/imp/a.py",
+            "+++ b/skills/imp/b.py",
+            "@@ -0,0 +1 @@",
+            "+" + BAD[gate],
+            "",
+        ])
+        code, g = _gate(repo, gate, diff)
+        assert code == 0, g
+
+    def test_header_only_binary_under_vendored_dir_is_skipped(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = NL.join([
+            "diff --git a/skills/imp/logo.png b/skills/imp/logo.png",
+            "new file mode 100644",
+            "index 0000000..1111111",
+            "Binary files /dev/null and b/skills/imp/logo.png differ",
+            "",
+        ])
+        code, g = _gate(repo, gate, diff)
+        assert code == 0, g
+        assert f"{gate}: skipped 1 vendored file(s) under skills/imp" in g["notes"]
+
+    def test_ambiguous_header_only_file_is_scanned_not_skipped(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        diff = NL.join([
+            "diff --git a/src/q b/skills/imp/logo.png b/src/q b/skills/imp/logo.png",
+            "new file mode 100644",
+            "Binary files /dev/null and b/src/q b/skills/imp/logo.png differ",
+            "",
+        ])
+        # Path is not skipped (kept in the scanned diff); binary has no lines to flag.
+        _, g = _gate(repo, gate, diff)
+        assert not any("skipped" in n for n in g["notes"])
+
+    def test_quoted_path_is_scanned_not_skipped(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        q = chr(34)
+        diff = NL.join([
+            f"diff --git {q}a/skills/imp/caf" + chr(92) + f"303" + chr(92) + f"251.py{q} {q}b/skills/imp/x.py{q}",
+            f"--- {q}a/skills/imp/x.py{q}",
+            f"+++ {q}b/skills/imp/x.py{q}",
+            "@@ -0,0 +1 @@",
+            "+" + BAD[gate],
+            "",
+        ])
+        code, g = _gate(repo, gate, diff)
+        assert not any("skipped" in n for n in g["notes"])
+        if gate == "g0-laziness":
+            return  # quoted label has no language suffix, so g0 has no rule to fire
+        assert code == 1, g
