@@ -24,6 +24,12 @@ Rules:
   fail-closed paths, and claims the code does not support.
 - A green check is evidence only for the head it ran on; confirm with
   `gh run view <id> --json headSha`.
+- Merge bar: mark a finding `[blocking]` only if it is a verified regression
+  against the PR's base branch, or it breaks a guarantee the PR itself states.
+  Everything else is `[follow-up]`: pre-existing gaps, hardening ideas, style,
+  and open-ended acceptance items that are not a command or test. If no finding
+  is blocking, the verdict is APPROVE, even with follow-ups. Open-ended
+  acceptance items go under FOLLOW-UPS, not into the verdict.
 
 Output (your final message, nothing else):
 
@@ -33,5 +39,7 @@ HEAD: <sha you judged>
 EVIDENCE:
 - <acceptance item> -> <what you ran/read and saw>
 FINDINGS:
-- <file:line> <defect> -> <concrete failing scenario>   (or "none")
+- [blocking] <file:line> <defect> -> <concrete failing scenario>   (or "none")
+FOLLOW-UPS:
+- <issue-sized item worth tracking>   (or "none")
 ```
