@@ -636,8 +636,25 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
     return targets
 
 
+_MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
+
+
+def _msys_drive_path(target: str, windows: bool) -> str:
+    """Git Bash spells ``C:/x`` as ``/c/x``; on Windows only, give the drive form.
+
+    On POSIX ``/c/x`` is a real directory, so it is left alone. ``/mnt/c/...`` is
+    WSL's spelling and WSL runs POSIX Python, where it is a real path too.
+    """
+    if not windows:
+        return target
+    match = _MSYS_DRIVE_RE.match(target)
+    if match is None:
+        return target
+    return f"{match.group(1).upper()}:/{target[match.end():].lstrip('/')}"
+
+
 def _resolve_target(workspace: Path, target: str) -> Path:
-    path = Path(os.path.expanduser(target))
+    path = Path(os.path.expanduser(_msys_drive_path(target, os.name == "nt")))
     return path if path.is_absolute() else workspace / path
 
 
