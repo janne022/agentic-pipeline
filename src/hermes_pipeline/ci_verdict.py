@@ -25,32 +25,56 @@ class CIVerdict:
         return asdict(self)
 
 
-def _safe_error(error: BaseException, *, evidence: bool = False) -> str:
+_TOKEN_SHAPE = r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
+
+
+def _label_at(label: str) -> str:
+    """A check name only counts where mergedecide writes one: before its status detail or a list comma."""
+    return (r"(?<![\w-])" + re.escape(label) +
+            r"(?=: (?:\[|never run|commit status|completed/success)|, )")
+
+
+def _protect_labels(text: str, labels) -> tuple[str, list[str]]:
+    """Swap known check-name labels for opaque markers so redaction cannot eat them."""
+    kept = []
+    for label in sorted({str(item[0] if isinstance(item, tuple) else item) for item in labels}, key=len, reverse=True):
+        if (label and len(label) <= 100 and re.fullmatch(r"[\w .()/-]+", label)
+                and not re.search(_TOKEN_SHAPE, label) and "bearer" not in label.lower()
+                and re.search(_label_at(label), text)):
+            marker = f"\ue000{len(kept)}\ue001"
+            kept.append(label)
+            text = re.sub(_label_at(label), lambda _m, mk=marker: mk, text)
+    return text, kept
+
+
+def _safe_error(error: BaseException, *, labels=()) -> str:
     """Redact credentials from provider text.
 
-    With ``evidence=True`` the text is built from check names and outcomes, so a
-    check literally named "secrets" keeps its failure detail: only explicit
-    ``name=value`` or quoted ``"name": "value"`` assignments, authorization
-    headers, bearer values and well-known token shapes are redacted.
+    ``labels`` are check names the code itself put into the text (for example a
+    check literally named "secrets"). Those names are kept verbatim; everything
+    else, including the detail after a label, gets the full redaction. Without
+    labels the whole text is redacted (fail closed).
     """
+    text, kept = _protect_labels(str(error), labels)
     # Authorization schemes can carry multiple space- or comma-separated values.
     text = re.sub(
         r"(?im)(\b(?:proxy-)?authorization\b[\"']?(?:[ \t]*[=:][ \t]*|[ \t]+))"
         r"(?:\"(?:\\.|[^\"\\\r\n])*(?:\"|(?=\r?$))|"
         r"'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?$))|[^\r\n;]+)",
-        r"\1[redacted]", str(error),
+        r"\1[redacted]", text,
     )
-    separator = (r"(?:[\"'][ \t]*:[ \t]*|[ \t]*=[ \t]*)" if evidence
-                 else r"[\"']?[ \t]*(?:[=:][ \t]*|[ \t]+)")
     text = re.sub(
-        r"(?im)(\b[\w-]*(?:token|authorization|password|secret)[\w-]*\b" + separator + ")"
-        r"(?:\"(?:\\.|[^\"\\\r\n])*(?:\"|(?=\r?$))|"
+        r"(?im)(\b[\w-]*(?:token|authorization|password|secret)[\w-]*\b[\"']?[ \t]*"
+        r"(?:[=:][ \t]*|[ \t]+))(?:\"(?:\\.|[^\"\\\r\n])*(?:\"|(?=\r?$))|"
         r"'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?$))|"
         r"bearer[ \t]+[^\s,;]+|[^\s,;]+)",
         r"\1[redacted]", text,
     )
-    text = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})", "[redacted]", text)
-    return re.sub(r"(?i)\bbearer[ \t]+[^\s,;]+", "Bearer [redacted]", text)[:1200]
+    text = re.sub(_TOKEN_SHAPE, "[redacted]", text)
+    text = re.sub(r"(?i)\bbearer[ \t]+[^\s,;]+", "Bearer [redacted]", text)
+    for index, label in enumerate(kept):
+        text = text.replace(f"\ue000{index}\ue001", label)
+    return text[:1200]
 
 
 def _profile_error(message: str) -> str:
@@ -112,7 +136,7 @@ def verdict(repo: str, number: int) -> dict:
                                                  "workflow run still pending at current head")
         if condition.blocked:
             state = _classify(condition.evidence)
-            diagnostic = _safe_error(Exception(condition.evidence), evidence=True)
+            diagnostic = _safe_error(Exception(condition.evidence), labels=required)
             if state == "auth_error":
                 diagnostic = _profile_error(diagnostic)
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
@@ -121,7 +145,7 @@ def verdict(repo: str, number: int) -> dict:
             receipt = CIVerdict("pending", head, base, diagnostic="Required-check policy is empty; review cannot be authorized")
         elif condition.met:
             receipt = CIVerdict("passed", head, base, references, run_refs, failed_jobs,
-                                _safe_error(Exception(condition.evidence), evidence=True))
+                                _safe_error(Exception(condition.evidence), labels=required))
         else:
             terminal_failure = any(f"'{outcome}'" in condition.evidence for outcome in (
                 "failure", "error", "cancelled", "timed_out", "action_required", "startup_failure",
@@ -129,7 +153,7 @@ def verdict(repo: str, number: int) -> dict:
             ))
             state = "failed" if terminal_failure else "pending"
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
-                                _safe_error(Exception(condition.evidence), evidence=True),
+                                _safe_error(Exception(condition.evidence), labels=required),
                                 60 if state == "pending" else None)
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):

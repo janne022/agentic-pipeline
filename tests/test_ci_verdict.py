@@ -267,12 +267,37 @@ def test_review_cannot_pass_without_required_policy_or_open_pr(monkeypatch, poli
     assert ci_verdict.verdict("acme/project", 7)["state"] != "passed"
 
 
+LEAKS = ["token: abcdef123456", "password: hunter2", "MY_TOKEN: abcdef", "api_secret abc", "token 'abc'"]
+
+
 def test_required_check_named_secrets_is_not_redacted():
-    text = "secrets: [('completed','failure')]; unit, secrets: completed/success at head"
-    assert ci_verdict._safe_error(Exception(text), evidence=True) == text
-    # Provider stderr and real credential assignments in evidence stay redacted.
-    assert "abc123" not in ci_verdict._safe_error(Exception("secrets: failed; token=abc123"), evidence=True)
-    assert "abc123" not in ci_verdict._safe_error(Exception('{"password": "abc123"}'), evidence=True)
-    assert "abc123" not in ci_verdict._safe_error(Exception("secrets: x; Authorization: Bearer abc123"), evidence=True)
-    assert "abc123" not in ci_verdict._safe_error(Exception("secret: abc123"))
-    assert "ghp_" not in ci_verdict._safe_error(Exception("secrets: x ghp_" + "a" * 30), evidence=True)
+    text = "base 'main' required checks at head abc: secrets: [('completed', 'failure')]; unit: never run or missing required app"
+    assert ci_verdict._safe_error(Exception(text), labels=["secrets", "unit"]) == text
+    ok = "unit, secrets: completed/success at head abc"
+    assert ci_verdict._safe_error(Exception(ok), labels=["unit", "secrets"]) == ok
+
+
+def test_secrets_named_check_keeps_name_but_redacts_detail_value():
+    result = ci_verdict._safe_error(Exception("secrets: completed/success; token: abc123; unit: never run or missing required app"),
+                                    labels=["secrets"])
+    assert "abc123" not in result
+    assert result.startswith("secrets: completed/success; token: [redacted]")
+
+
+@pytest.mark.parametrize("leak", LEAKS)
+def test_evidence_with_labels_still_redacts_colon_and_space_forms(leak):
+    for labels in (["secrets", "token"], []):
+        result = ci_verdict._safe_error(Exception(f"unreadable: gh api failed: {leak}; secrets: [('completed', 'failure')]"),
+                                        labels=labels)
+        assert "[redacted]" in result
+        for secret in ("abcdef123456", "hunter2", "abcdef", "abc'", " abc"):
+            if secret in leak:
+                assert secret not in result.replace("secrets", "")
+    # a required check literally named like a keyword does not unlock a stderr leak
+    assert "hunter2" not in ci_verdict._safe_error(Exception(f"unreadable: {leak}; password: hunter2"), labels=["password"])
+
+
+def test_token_shapes_and_bearer_are_redacted_with_labels():
+    text = "secrets: x ghp_" + "a" * 30 + " Authorization: Bearer abc123"
+    result = ci_verdict._safe_error(Exception(text), labels=["secrets"])
+    assert "ghp_" not in result and "abc123" not in result
