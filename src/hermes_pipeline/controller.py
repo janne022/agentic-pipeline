@@ -692,21 +692,76 @@ def _require_current_review_receipt(feature: sqlite3.Row, cached: dict[str, Any]
                               category="ACCEPTANCE_GAP", retryable=False)
 
 
-def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, head_sha: str) -> bool:
+def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, head_sha: str,
+                                milestone_id: str | None = None) -> bool:
     rows = conn.execute(
         "SELECT m.state, m.verified_head_sha, m.verified_contract_sha256, "
         "e.head_sha AS evidence_head, e.contract_sha256 AS evidence_contract, e.repository, "
-        "e.valid, e.dirty, e.exit_code FROM milestones m LEFT JOIN evidence_records e "
+        "e.valid, e.dirty, e.exit_code, e.artifacts_json FROM milestones m LEFT JOIN evidence_records e "
         "ON e.evidence_id = m.verified_evidence_id AND e.feature_id = m.feature_id "
-        "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ?", (feature["feature_id"],),
+        "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ? AND (? IS NULL OR m.milestone_id = ?)",
+        (feature["feature_id"], milestone_id, milestone_id),
     ).fetchall()
-    return bool(rows) and all(
+    current = bool(rows) and all(
         m["state"] == "VERIFIED" and m["verified_head_sha"] == head_sha
         and m["verified_contract_sha256"] == feature["contract_sha256"]
         and m["evidence_head"] == head_sha and m["evidence_contract"] == feature["contract_sha256"]
         and m["repository"] == feature["repository"] and m["valid"] == 1
         and m["dirty"] == 0 and m["exit_code"] == 0 for m in rows
     )
+    if not current:
+        return False
+    try:
+        for row in rows:
+            artifacts = json.loads(row["artifacts_json"])
+            if not isinstance(artifacts, list) or not artifacts:
+                return False
+            verify_artifacts(Path(feature["canonical_worktree"]), artifacts)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head_sha: str,
+                                 contract_sha256: str | None) -> None:
+    conn.execute(
+        "UPDATE evidence_records SET valid = 0 WHERE feature_id = ? AND (head_sha IS NOT ? OR contract_sha256 IS NOT ?)",
+        (feature_id, head_sha, contract_sha256),
+    )
+    conn.execute(
+        "UPDATE milestones SET state = 'QUEUED', verified_head_sha = NULL, verified_contract_sha256 = NULL, "
+        "verified_evidence_id = NULL WHERE feature_id = ? AND state = 'VERIFIED' "
+        "AND (verified_head_sha IS NOT ? OR verified_contract_sha256 IS NOT ?)",
+        (feature_id, head_sha, contract_sha256),
+    )
+
+
+def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked: set[str] | None = None) -> bool:
+    try:
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+        if head != expected_head or any(subprocess.run(["git", "diff", *options, "--quiet", "--"], cwd=worktree,
+                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0
+                                        for options in ([], ["--cached"])):
+            return False
+        untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"],
+                                            cwd=worktree, text=True).split("\0")
+        return set(filter(None, untracked)).issubset(allowed_untracked or set())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _generated_receipt_paths(milestone_id: str, artifact_rows: list[dict[str, str]],
+                             supplied_artifacts: list[dict[str, str]] | None) -> set[str]:
+    if supplied_artifacts or len(artifact_rows) != 1:
+        return set()
+    path = artifact_rows[0].get("path")
+    if os.name == "nt" and isinstance(path, str):
+        path = path.replace("\\", "/")
+    if isinstance(path, str) and re.fullmatch(
+        r"\.hermes/artifacts/controller/" + re.escape(milestone_id) + r"-[0-9a-f-]{36}\.json", path
+    ):
+        return {path}
+    return set()
 
 
 class _ClosingConnection(sqlite3.Connection):
@@ -793,13 +848,43 @@ class Controller:
                                   required_action="wait for a trusted predecessor completion boundary")
 
     def _require_verified_dependencies(self, conn: sqlite3.Connection, feature_id: str, milestone: sqlite3.Row) -> None:
+        feature = self._require_feature_row(conn, feature_id)
         for dep in json.loads(milestone["depends_on_json"]):
-            dep_row = conn.execute(
-                "SELECT state FROM milestones WHERE feature_id = ? AND milestone_id = ?", (feature_id, dep)
-            ).fetchone()
-            if dep_row is None or dep_row["state"] != "VERIFIED":
+            if not _milestone_evidence_current(conn, feature, feature["head_sha"], dep):
                 raise ControllerError("milestone_dependency_unsatisfied", "$.depends_on",
-                                      f"dependency {dep} in state VERIFIED", dep_row["state"] if dep_row else None)
+                                      f"dependency {dep} verified on current head and contract", dep)
+
+    def _owned_receipt_paths(self, conn: sqlite3.Connection, feature: sqlite3.Row) -> set[str]:
+        entries = conn.execute(
+            "SELECT milestone_id, details_json FROM journal_events WHERE feature_id = ? AND event_type = 'MILESTONE_VERIFIED'",
+            (feature["feature_id"],),
+        ).fetchall()
+        paths: set[str] = set()
+        for entry in entries:
+            try:
+                details = json.loads(entry["details_json"])
+                marker = details.get("controller_generated_artifacts")
+                evidence = conn.execute(
+                    "SELECT artifacts_json FROM evidence_records WHERE feature_id = ? AND milestone_id = ? AND evidence_id = ?",
+                    (feature["feature_id"], entry["milestone_id"], details.get("evidence_id")),
+                ).fetchone()
+                if evidence is None or not isinstance(marker, list) or marker != json.loads(evidence["artifacts_json"]):
+                    continue
+                generated = _generated_receipt_paths(entry["milestone_id"], marker, None)
+                if generated:
+                    verify_artifacts(Path(feature["canonical_worktree"]), marker)
+                    paths.update(generated)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return paths
+
+    def _require_dependency_worktree_current(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone: sqlite3.Row) -> None:
+        if json.loads(milestone["depends_on_json"]) and not _git_source_is_current(
+            Path(feature["canonical_worktree"]), feature["head_sha"], self._owned_receipt_paths(conn, feature)
+        ):
+            raise ControllerError("stale_dependency_worktree", "$.canonical_worktree",
+                                  "clean worktree on the recorded prerequisite head", feature["canonical_worktree"],
+                                  category="ACCEPTANCE_GAP", retryable=False)
 
     def _append_journal(
         self,
@@ -1361,6 +1446,7 @@ class Controller:
                 raise
 
     def _earliest_ready_milestone(self, conn: sqlite3.Connection, feature_id: str) -> str | None:
+        feature = self._require_feature_row(conn, feature_id)
         rows = conn.execute(
             "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
             (feature_id,),
@@ -1369,7 +1455,7 @@ class Controller:
         for r in rows:
             if r["state"] in {"QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE"}:
                 deps = json.loads(r["depends_on_json"])
-                if all(d in by_id and by_id[d]["state"] == "VERIFIED" for d in deps):
+                if all(d in by_id and _milestone_evidence_current(conn, feature, feature["head_sha"], d) for d in deps):
                     return r["milestone_id"]
         return None
 
@@ -1391,6 +1477,13 @@ class Controller:
                     if row["revision"] != (cached.get("state") or {}).get("revision"):
                         raise ControllerError("stale_schedule_receipt", "$.idempotency_key", "current schedule receipt",
                                               idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
+                    cached_milestone = cached.get("scheduled_milestone_id")
+                    if cached_milestone is not None:
+                        milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                                 (feature_id, cached_milestone)).fetchone()
+                        if milestone is None:
+                            raise ControllerError("stale_schedule_receipt", "$.idempotency_key", "current milestone", idempotency_key)
+                        self._require_dependency_worktree_current(conn, row, milestone)
                     conn.execute("COMMIT")
                     return cached
                 row = self._require_feature_row(conn, feature_id)
@@ -1403,6 +1496,10 @@ class Controller:
                         row["feature_state"],
                     )
                 next_mid = self._earliest_ready_milestone(conn, feature_id)
+                if next_mid is not None:
+                    milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                             (feature_id, next_mid)).fetchone()
+                    self._require_dependency_worktree_current(conn, row, milestone)
                 new_rev = int(row["revision"]) + 1
                 if next_mid is not None:
                     new_f_state = "ACTIVE"
@@ -1539,6 +1636,11 @@ class Controller:
                     if current["revision"] != (cached.get("state") or {}).get("revision"):
                         raise ControllerError("stale_lease_receipt", "$.idempotency_key", "current lease receipt",
                                               idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
+                    milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                             (feature_id, milestone_id)).fetchone()
+                    if milestone is None:
+                        raise ControllerError("stale_lease_receipt", "$.idempotency_key", "current milestone", idempotency_key)
+                    self._require_dependency_worktree_current(conn, current, milestone)
                     conn.execute("COMMIT")
                     return cached
                 f_row = self._require_feature_row(conn, feature_id)
@@ -1578,6 +1680,7 @@ class Controller:
                         m_row["state"],
                     )
                 self._require_verified_dependencies(conn, feature_id, m_row)
+                self._require_dependency_worktree_current(conn, f_row, m_row)
                 now = time.time()
                 lease_id = "lease-" + str(uuid.uuid4())
                 try:
@@ -1829,6 +1932,7 @@ class Controller:
                     """,
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 self._append_journal(
                     conn,
@@ -2237,6 +2341,7 @@ class Controller:
                     """,
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 resumed_pkg = self._build_session_package(conn, feature_id, milestone_id)
                 resumed_pkg["observation"] = "historical_unverified"
@@ -2335,6 +2440,7 @@ class Controller:
                     "UPDATE features SET head_sha = ?, revision = ?, updated_at = ? WHERE feature_id = ?",
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 self._append_journal(
                     conn,
@@ -2421,8 +2527,29 @@ class Controller:
             cached = self._check_idempotency(conn, idempotency_key, idem_payload)
             if cached is not None:
                 current = self._require_feature_row(conn, feature_id)
-                if current["revision"] != cached.get("revision"):
+                worktree = Path(current["canonical_worktree"])
+                if (current["revision"] != cached.get("revision")
+                        or not _milestone_evidence_current(conn, current, current["head_sha"], milestone_id)):
                     raise ControllerError("stale_verification_receipt", "$.idempotency_key", "current verification receipt",
+                                          idempotency_key, category="ACCEPTANCE_GAP", retryable=False)
+                evidence = conn.execute(
+                    "SELECT e.artifacts_json FROM milestones m JOIN evidence_records e "
+                    "ON e.evidence_id = m.verified_evidence_id AND e.feature_id = m.feature_id "
+                    "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ? AND m.milestone_id = ?",
+                    (feature_id, milestone_id),
+                ).fetchone()
+                try:
+                    artifact_rows = json.loads(evidence["artifacts_json"]) if evidence is not None else None
+                    if not isinstance(artifact_rows, list) or not artifact_rows:
+                        raise ValueError("missing verification artifacts")
+                    verify_artifacts(worktree, artifact_rows)
+                    allowed_untracked = (_generated_receipt_paths(milestone_id, artifact_rows, artifacts)
+                                         | self._owned_receipt_paths(conn, current))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise ControllerError("stale_verification_receipt", "$.artifacts", "current verification artifacts",
+                                          None, category="ACCEPTANCE_GAP", retryable=False) from exc
+                if not _git_source_is_current(worktree, current["head_sha"], allowed_untracked):
+                    raise ControllerError("stale_verification_receipt", "$.idempotency_key", "current verification source",
                                           idempotency_key, category="ACCEPTANCE_GAP", retryable=False)
                 return cached
             f_row = self._require_feature_row(conn, feature_id)
@@ -2462,11 +2589,11 @@ class Controller:
                     ) from exc
 
             head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
-            if f_row["qa_state"] == "TARGETED_REVIEW" and head_sha != f_row["head_sha"]:
-                raise ControllerError("stale_verification_head", "$.head_sha", "current repaired head", head_sha,
+            if head_sha != f_row["head_sha"]:
+                raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
-            dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip())
-            if dirty:
+            prior_receipts = self._owned_receipt_paths(conn, f_row)
+            if not _git_source_is_current(worktree, head_sha, prior_receipts):
                 raise ControllerError(
                     "dirty_worktree_cannot_verify",
                     "$.dirty",
@@ -2500,15 +2627,6 @@ class Controller:
                         str(exc),
                         category="ACCEPTANCE_GAP",
                     ) from exc
-            else:
-                # Default receipt artifact inside worktree's .hermes/artifacts
-                art_dir = worktree / ".hermes" / "artifacts" / "controller"
-                art_dir.mkdir(parents=True, exist_ok=True)
-                rec_path = art_dir / f"{milestone_id}-{uuid.uuid4()}.json"
-                rec_bytes = json.dumps({"milestone_id": milestone_id, "head_sha": head_sha}, sort_keys=True).encode()
-                rec_path.write_bytes(rec_bytes)
-                artifact_rows = [{"path": str(rec_path.relative_to(worktree)), "sha256": digest(rec_bytes)}]
-                verify_artifacts(worktree, artifact_rows)
 
             # Execute actual verification command in worktree
             proc = subprocess.run(
@@ -2528,13 +2646,34 @@ class Controller:
                     category="ACCEPTANCE_GAP",
                 )
 
-            final_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
-            tracked_changed = any(subprocess.run(
-                ["git", "diff", *options, "--quiet"], cwd=worktree, check=False
-            ).returncode != 0 for options in ([], ["--cached"]))
-            if final_head != head_sha or tracked_changed:
+            if not _git_source_is_current(worktree, head_sha, prior_receipts):
                 raise ControllerError("verification_source_changed", "$.head_sha", "unchanged verified source",
-                                      final_head, category="ACCEPTANCE_GAP", retryable=False)
+                                      None, category="ACCEPTANCE_GAP", retryable=False)
+            if not artifact_rows:
+                art_dir = worktree / ".hermes" / "artifacts" / "controller"
+                rec_path = art_dir / f"{milestone_id}-{uuid.uuid4()}.json"
+                if (not rec_path.resolve().is_relative_to(worktree.resolve())
+                        or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
+                    raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
+                                          None, category="SECURITY_INCIDENT", retryable=False)
+                art_dir.mkdir(parents=True, exist_ok=True)
+                if (not rec_path.resolve().is_relative_to(worktree.resolve())
+                        or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
+                    raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
+                                          None, category="SECURITY_INCIDENT", retryable=False)
+                rec_bytes = json.dumps({"milestone_id": milestone_id, "head_sha": head_sha}, sort_keys=True).encode()
+                with rec_path.open("xb") as receipt:
+                    receipt.write(rec_bytes)
+                artifact_rows = [{"path": str(rec_path.relative_to(worktree)), "sha256": digest(rec_bytes)}]
+            allowed_untracked = prior_receipts | _generated_receipt_paths(milestone_id, artifact_rows, artifacts)
+            if not _git_source_is_current(worktree, head_sha, allowed_untracked):
+                raise ControllerError("verification_source_changed", "$.head_sha", "unchanged verified source",
+                                      None, category="ACCEPTANCE_GAP", retryable=False)
+            try:
+                verify_artifacts(worktree, artifact_rows)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ControllerError("artifact_verification_failed", "$.artifacts", "unchanged verification artifacts",
+                                      None, category="ACCEPTANCE_GAP", retryable=False) from exc
 
             skill_path = self.root / "skills" / f"testing-{layer}" / "SKILL.md"
             skill_sha = digest(skill_path.read_bytes())
@@ -2582,6 +2721,14 @@ class Controller:
                     raise ControllerError("verification_lease_active", "$.milestone.active_lease_id", "released worker lease",
                                           current_milestone["active_lease_id"], category="ACCEPTANCE_GAP", retryable=True)
                 self._require_verified_dependencies(conn, feature_id, current_milestone)
+                try:
+                    verify_artifacts(worktree, artifact_rows)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise ControllerError("artifact_verification_failed", "$.artifacts", "unchanged verification artifacts",
+                                          None, category="ACCEPTANCE_GAP", retryable=False) from exc
+                if not _git_source_is_current(worktree, head_sha, allowed_untracked):
+                    raise ControllerError("verification_source_changed", "$.head_sha", "unchanged verified source",
+                                          None, category="ACCEPTANCE_GAP", retryable=False)
                 evidence_id = "ev-" + str(uuid.uuid4())
                 conn.execute(
                     """
@@ -2648,7 +2795,8 @@ class Controller:
                     evidence_ids=[evidence_id],
                     idempotency_key=idempotency_key,
                     payload_for_idempotency=idem_payload,
-                    details={"evidence_id": evidence_id, "evidence": evidence_doc},
+                    details={"evidence_id": evidence_id, "evidence": evidence_doc,
+                             "controller_generated_artifacts": artifact_rows if not artifacts else []},
                     result_snapshot=state,
                 )
                 conn.execute("COMMIT")
@@ -2685,28 +2833,7 @@ class Controller:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 target_contract = current_contract_sha256 or f_row["contract_sha256"]
-                conn.execute(
-                    """
-                    UPDATE evidence_records
-                       SET valid = 0
-                     WHERE feature_id = ?
-                       AND (head_sha != ? OR contract_sha256 != ?)
-                    """,
-                    (feature_id, current_head_sha, target_contract),
-                )
-                conn.execute(
-                    """
-                    UPDATE milestones
-                       SET state = 'QUEUED',
-                           verified_head_sha = NULL,
-                           verified_contract_sha256 = NULL,
-                           verified_evidence_id = NULL
-                     WHERE feature_id = ?
-                       AND state = 'VERIFIED'
-                       AND (verified_head_sha != ? OR verified_contract_sha256 != ?)
-                    """,
-                    (feature_id, current_head_sha, target_contract),
-                )
+                _invalidate_stale_milestones(conn, feature_id, current_head_sha, target_contract)
                 new_rev = int(f_row["revision"]) + 1
                 conn.execute(
                     """
