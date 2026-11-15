@@ -8,7 +8,10 @@ from hermes_pipeline.mergeauth import SourceError
 
 @pytest.fixture(autouse=True)
 def no_app_bound_contexts(monkeypatch):
-    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: ["unit"])
+    monkeypatch.setattr(ci_verdict, "_pr_state", lambda *a: "open", raising=False)
+    monkeypatch.setattr(ci_verdict.mergeauth, "check_runs_for_sha", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergeauth, "commit_statuses_for_sha", lambda *a: [])
 
 
 class Result:
@@ -58,6 +61,51 @@ def test_ci_error_classes_distinguish_rate_limit_and_permission():
     assert "[redacted]" in ci_verdict._safe_error(Exception("authorization=x"))
 
 
+@pytest.mark.parametrize("sensitive", [
+    "Authorization: Bearer abc123",
+    "Authorization: Basic abc123",
+    "Authorization Basic abc123",
+    "Proxy-Authorization: Negotiate abc123",
+    "authorization=CustomScheme abc123",
+    'Authorization: Digest username="abc123", response="abc123"',
+    '"authorization": "Basic abc123"',
+    "authorization=Bearer abc123",
+    '"authorization": "Bearer abc123"',
+    "token=abc123",
+    "access_token: abc123",
+    "PASSWORD = 'abc123'",
+    'client_secret: "abc123"',
+    "Bearer abc123",
+])
+def test_error_redacts_credentials_but_retains_actionable_context(sensitive):
+    result = ci_verdict._safe_error(Exception(f"HTTP 403 permission denied; {sensitive}; retry later"))
+    assert "abc123" not in result
+    assert "[redacted]" in result
+    assert "HTTP 403 permission denied" in result
+    assert "retry later" in result
+
+
+@pytest.mark.parametrize("text", [r'"token": "before\"after"', 'password="before after'])  # g0:allow:secrets #132 synthetic redaction fixtures
+def test_error_redacts_escaped_or_unterminated_quoted_values(text):
+    result = ci_verdict._safe_error(Exception(text))
+    assert "before" not in result
+    assert "after" not in result
+    assert "[redacted]" in result
+
+
+@pytest.mark.parametrize("met", [True, False])
+def test_verdict_redacts_unblocked_diagnostic(monkeypatch, met):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": met,
+                                       "evidence": "unit; Authorization: Basic abc123; retry later"})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    result = ci_verdict.verdict("acme/project", 12)
+    assert "abc123" not in result["diagnostic"]
+    assert "[redacted]" in result["diagnostic"]
+
+
 def test_current_head_terminal_failure_includes_job_reference(monkeypatch):
     monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
     monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
@@ -82,7 +130,7 @@ def test_stable_green_current_head_is_passed(monkeypatch):
     monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
                         type("C", (), {"blocked": False, "met": True, "evidence": "unit success"})())
     monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [
-        {"id": 44, "head_sha": "e" * 40, "html_url": "https://github.com/acme/project/actions/runs/44"}
+        {"id": 44, "head_sha": "e" * 40, "status": "completed", "html_url": "https://github.com/acme/project/actions/runs/44"}
     ])
     monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a: [])
     result = ci_verdict.verdict("acme/project", 44)
@@ -90,6 +138,78 @@ def test_stable_green_current_head_is_passed(monkeypatch):
     assert result["head"] == "e" * 40
     assert result["base"] == "release/3"
     assert result["runs"][0]["html_url"].endswith("/44")
+
+
+def test_policy_change_during_observation_does_not_return_green(monkeypatch):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "e" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    policies = iter([["unit"], ["unit", "security"]])
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: next(policies))
+    captured = []
+    def contexts(*args, **kwargs):
+        captured.append(kwargs["required_checks"])
+        return type("C", (), {"blocked": False, "met": True, "evidence": "unit success"})()
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", contexts)
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    result = ci_verdict.verdict("acme/project", 44)
+    assert captured == [["unit"], ["unit"]]
+    assert result["state"] == "pending"
+    assert result["diagnostic"] == "Required-check policy changed during CI read"
+
+
+def test_context_check_uses_captured_policy_without_reading_a_different_one(monkeypatch):
+    head = "e" * 40
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch",
+                        lambda *args: pytest.fail("must use the supplied policy snapshot"))
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *args: [{"id": 44, "head_sha": head}])
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *args: [
+        {"id": 45, "run_id": 44, "head_sha": head, "name": "unit", "status": "completed", "conclusion": "success"},
+    ])
+    result = ci_verdict.mergedecide._check_contexts("acme/project", head, base="main", sleep=lambda _: None,
+                                                   required_checks=["unit", "security"])
+    assert not result.met
+    assert "security: never run" in result.evidence
+
+
+@pytest.mark.parametrize("status,conclusion", [("completed", "failure"), ("in_progress", None)])
+def test_new_required_run_during_observation_cannot_return_green(monkeypatch, status, conclusion):
+    head = "e" * 40
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: head)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    runs = iter([[{"id": 1, "head_sha": head, "status": "completed"}],
+                 [{"id": 1, "head_sha": head, "status": "completed"},
+                  {"id": 2, "head_sha": head, "status": status}]])
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: next(runs))
+    def jobs(repo, run_id):
+        return [{"id": run_id, "run_id": run_id, "head_sha": head, "name": "unit",
+                 "status": "completed" if run_id == 1 else status,
+                 "conclusion": "success" if run_id == 1 else conclusion}]
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", jobs)
+    result = ci_verdict.verdict("acme/project", 44)
+    assert result["state"] != "passed"
+
+
+def test_new_pending_workflow_without_jobs_cannot_return_green(monkeypatch):
+    head = "e" * 40
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: head)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    runs = iter([[{"id": 1, "head_sha": head, "status": "completed"}],
+                 [{"id": 1, "head_sha": head, "status": "completed"},
+                  {"id": 2, "head_sha": head, "status": "queued"}]])
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: next(runs))
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda repo, run_id: [] if run_id == 2 else [
+        {"id": 1, "run_id": 1, "head_sha": head, "name": "unit", "status": "completed", "conclusion": "success"}])
+    assert ci_verdict.verdict("acme/project", 44)["state"] == "pending"
+
+
+def test_standalone_check_run_can_satisfy_unbound_required_context():
+    head = "e" * 40
+    check = {"id": 4, "head_sha": head, "name": "external", "app": {"id": 10},
+             "status": "completed", "conclusion": "success"}
+    result = ci_verdict.mergedecide._check_contexts(
+        "acme/project", head, sleep=lambda _: None, required_checks=["external"],
+        workflow_runs=[], jobs_by_run={}, check_runs=[check], commit_statuses=[])
+    assert result.met
 
 
 def test_head_change_during_read_invalidates_prior_green(monkeypatch):
@@ -104,3 +224,16 @@ def test_head_change_during_read_invalidates_prior_green(monkeypatch):
     result = ci_verdict.verdict("acme/project", 12)
     assert result["state"] == "pending"
     assert result["diagnostic"] == "PR head/base changed during CI read"
+
+
+@pytest.mark.parametrize("policy,pr_state", [([], "open"), (["unit"], "closed")])
+def test_review_cannot_pass_without_required_policy_or_open_pr(monkeypatch, policy, pr_state):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "a" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: policy)
+    monkeypatch.setattr(ci_verdict, "_pr_state", lambda *a: pr_state, raising=False)
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": True, "evidence": "green"})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a: [])
+    assert ci_verdict.verdict("acme/project", 7)["state"] != "passed"

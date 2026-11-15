@@ -23,7 +23,6 @@ UNSET = "unset"
 BARRIER = "barrier"
 BLOCKED = "blocked"
 POLL_ROUNDS = 10
-RULESETS_ONLY_REPOS = {"janne022/hermes-pipeline"}  # g0:allow:secrets t_068b4c5f non-secret repository policy identifier
 
 
 class SourceError(Exception):
@@ -230,6 +229,29 @@ def actions_runs_for_sha(repo: str, head_sha: str) -> list[dict]:
     return _rows_from_pages(_gh_api_pages(endpoint), "workflow_runs", endpoint)
 
 
+def _no_classic_rules(repo: str) -> bool:
+    """Accept only a complete, administrator-visible empty classic-rule list."""
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise SourceError("invalid repository for classic branch protection")
+    query = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name)"
+             "{viewerPermission branchProtectionRules(first:1){totalCount "
+             "pageInfo{hasNextPage} nodes{pattern}}}}")
+    data = _load(_run_gh(["gh", "api", "graphql", "-f", f"query={query}",
+                          "-f", f"owner={parts[0]}", "-f", f"name={parts[1]}"]))
+    if not isinstance(data, dict) or data.get("errors"):
+        raise SourceError("classic branch protection rules unreadable")
+    repository = (data.get("data") or {}).get("repository") if isinstance(data.get("data"), dict) else None
+    if not isinstance(repository, dict) or repository.get("viewerPermission") != "ADMIN":
+        raise SourceError("classic branch protection requires administrator visibility")
+    rules = repository.get("branchProtectionRules")  # g0:allow:secrets #132 public GraphQL field
+    if not isinstance(rules, dict) or type(rules.get("totalCount")) is not int:
+        raise SourceError("malformed classic branch protection rule list")
+    page = rules.get("pageInfo")
+    return (rules["totalCount"] == 0 and rules.get("nodes") == []
+            and isinstance(page, dict) and page.get("hasNextPage") is False)
+
+
 def required_checks_for_branch(repo: str, branch: str) -> list[str]:
     """Required check names from the target branch's active rulesets.
 
@@ -257,8 +279,6 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
                 if not isinstance(name, str) or not name or (app_id is not None and not _positive_id(app_id)):
                     raise SourceError(f"malformed required check in {endpoint}")
                 required.add((name, app_id))
-    if repo.lower() in RULESETS_ONLY_REPOS:
-        return sorted(required, key=lambda item: (item[0], str(item[1])))
     protection = (f"repos/{repo}/branches/{quote(branch, safe='')}"
                   "/protection/required_status_checks")  # g0:allow:secrets t_28a25e85
     try:
@@ -269,14 +289,18 @@ def required_checks_for_branch(repo: str, branch: str) -> list[str]:
             raise SourceError(f"malformed branch protection policy in {protection}")
         policy = policies[0]
     except SourceError as exc:
-        if "HTTP 403" in str(exc):
+        if "HTTP 403" in str(exc) or "HTTP 404" in str(exc):
             # Ordinary branch metadata can prove legacy protection is absent
             # without granting Administration:read. Rulesets were read above.
             info = gh_api(f"repos/{repo}/branches/{quote(branch, safe='')}")
             if isinstance(info, dict) and info.get("name") == branch and info.get("protected") is False:
                 return sorted(required, key=lambda item: (item[0], str(item[1])))
-        if "HTTP 404" not in str(exc):
-            raise
+            protection_info = info.get("protection") if isinstance(info, dict) else None
+            if ("HTTP 404" in str(exc) and isinstance(info, dict) and info.get("name") == branch
+                    and isinstance(protection_info, dict) and protection_info.get("enabled") is False
+                    and _no_classic_rules(repo)):
+                return sorted(required, key=lambda item: (item[0], str(item[1])))
+        raise
     else:
         contexts = policy.get("contexts")
         checks = policy.get("checks")
@@ -308,6 +332,17 @@ def check_runs_for_sha(repo: str, sha: str) -> list[dict]:
     """All commit check-runs, preserving app identity and head SHA."""
     endpoint = f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=all"
     return _rows_from_pages(_gh_api_pages(endpoint), "check_runs", endpoint)
+
+
+def commit_statuses_for_sha(repo: str, sha: str) -> list[dict]:
+    """Read every commit status, newest first, at the immutable commit SHA."""
+    endpoint = f"repos/{repo}/commits/{sha}/statuses?per_page=100"
+    rows = _array_rows(_gh_api_pages(endpoint), endpoint,
+                       lambda row: row.get("id") if _positive_id(row.get("id")) else None)
+    if any(not isinstance(row.get("context"), str) or not row["context"]
+           or row.get("state") not in {"error", "failure", "pending", "success"} for row in rows):
+        raise SourceError(f"malformed commit status from {endpoint}")
+    return rows
 
 
 def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
