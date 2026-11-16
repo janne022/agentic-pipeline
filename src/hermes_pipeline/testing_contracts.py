@@ -21,12 +21,19 @@ class ContractError(ValueError):
         super().__init__(f'{code}: {field_path}: expected {expected_schema}; got {self.provided_type}')
 
 
-# Object fields are all required; no arbitrary keys. Lists are nonempty and unique.
+class _Optional(list):
+    """Schema marker: key may be absent; if present it is a nonempty unique list."""
+
+
+# Object fields are all required (except _Optional lists); no arbitrary keys. Lists are nonempty and unique.
 ID = r'[A-Za-z][A-Za-z0-9_.:-]{0,127}'
 CASE_ID = r'[A-Za-z][A-Za-z0-9_.:;-]{0,511}'
 HASH = r'[0-9a-f]{64}'
 SHA = r'[0-9a-f]{40}'
-LAYERS = ('unit', 'integration', 'browser-e2e', 'bdd-acceptance', 'accessibility', 'visual-regression', 'security')
+CORE_LAYERS = ('unit', 'integration', 'browser-e2e', 'bdd-acceptance', 'accessibility', 'visual-regression', 'security')
+# Layers only an invariant's verification method can demand (#147); each has a testing-<layer> skill.
+INVARIANT_LAYERS = ('property-based', 'concurrency', 'recovery', 'model-checking', 'infrastructure-experiment')
+LAYERS = CORE_LAYERS + INVARIANT_LAYERS
 HARNESS_CASE = 'owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend'
 DB_CASE = 'evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised'
 SCHEMAS = {
@@ -36,7 +43,8 @@ SCHEMAS = {
     'feature': {'id': ID, 'version': int, 'contract_sha256': HASH, 'requirements': ['requirement'], 'coverage': ['coverage'], 'milestones': ['milestone']},
     'strategy': {'milestone_id': ID, 'surfaces': [str], 'risk': ('low', 'high'), 'architecture': str,
                  'visible_behavior': bool, 'checks': [{'layer': LAYERS, 'skill_sha256': HASH, 'command_argv': [str],
-                 'environment': str, 'case_ids': [CASE_ID], 'negative_controls': [str]}]},
+                 'environment': str, 'case_ids': [CASE_ID], 'negative_controls': [str],
+                 'invariant_ids': _Optional([ID])}]},
     'evidence': {'feature_id': ID, 'milestone_id': ID, 'repository': str, 'head_sha': SHA, 'dirty': bool,
                  'contract_sha256': HASH, 'harness_sha256': HASH, 'fixture_sha256': HASH,
                  'runner_sha256': HASH, 'run_id': ID, 'layer': LAYERS, 'environment': str,
@@ -53,11 +61,13 @@ def _validate(schema, value, path):
         if type(value) is not dict:
             valid = False
         else:
-            for key in sorted(set(schema) - set(value)):
+            for key in sorted(k for k in set(schema) - set(value) if not isinstance(schema[k], _Optional)):
                 raise ContractError('MISSING_FIELD', f'{path}.{key}', repr(schema[key]), None)
             for key in sorted(set(value) - set(schema)):
                 raise ContractError('UNKNOWN_FIELD', f'{path}.{key}', 'no additional fields', value[key])
             for key, rule in schema.items():
+                if key not in value:
+                    continue
                 _validate(rule, value[key], f'{path}.{key}')
     elif isinstance(schema, list):
         if type(value) is not list or not value:
@@ -105,7 +115,15 @@ def validate_contract(kind: str, document: dict) -> dict:
 
 SCHEMA_VERSION = 2
 WRITE_SURFACES = frozenset({'db', 'api', 'auth', 'controller'})
-INVARIANT_METHODS = ('test', 'property', 'gate', 'review')
+# Closed vocabulary of invariant verification methods -> the test layer each one requires.
+# 'gate' and 'review' are verified outside the test layers and add none; 'test' and 'property'
+# are the original v2 names, kept as aliases of unit and property-based.
+METHOD_LAYERS = {'test': 'unit', 'unit': 'unit', 'integration': 'integration', 'security': 'security',
+                 'property': 'property-based', 'property-based': 'property-based',
+                 'concurrency': 'concurrency', 'browser': 'browser-e2e', 'recovery': 'recovery',
+                 'model-checking': 'model-checking', 'infrastructure-experiment': 'infrastructure-experiment',
+                 'gate': None, 'review': None}
+INVARIANT_METHODS = tuple(METHOD_LAYERS)
 # Planning-output fields live beside the strict feature schema; the controller strips
 # them before validate_contract('feature', ...) and checks them here instead.
 PLANNING_FIELDS = ('schema_version', 'invariants', 'architecture_notes')
@@ -183,9 +201,29 @@ def admit_check(check: dict, observed: dict) -> None:
         raise ContractError('NOT_MEASURED_OR_FAILED', '$.measurement', 'measured successful execution', observed.get('measurement'))  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
 
 
+def invariant_layers(invariants, milestone: str) -> dict:
+    """Map layer -> sorted invariant ids that demand it, for invariants constraining `milestone`.
+
+    Refuses unknown verification methods (closed vocabulary, METHOD_LAYERS).
+    """
+    demanded: dict = {}
+    for index, inv in enumerate(invariants or []):
+        _validate(INVARIANT_SCHEMA, inv, f'$.invariants[{index}]')
+        if milestone not in inv['milestone_ids']:
+            continue
+        layer = METHOD_LAYERS[inv['verification']]
+        if layer is not None:
+            demanded.setdefault(layer, set()).add(inv['id'])
+    return {layer: sorted(ids) for layer, ids in demanded.items()}
+
+
 def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
-                     architecture: str, visible_behavior: bool) -> tuple[dict, dict]:
-    """Resolve required layers and load candidate skill text, not installed copies."""
+                     architecture: str, visible_behavior: bool, invariants: list | None = None) -> tuple[dict, dict]:
+    """Resolve required layers and load candidate skill text, not installed copies.
+
+    `invariants` is the contract's invariant list; the layer named by the verification
+    method of each invariant on this milestone is unioned with the risk/surface layers.
+    """
     if not surfaces or set(surfaces) - {'domain', 'db', 'api', 'ui', 'bdd', 'auth', 'controller'}:
         raise ContractError('UNKNOWN_SURFACE', '$.surfaces', 'known changed surfaces', surfaces)
     layers = {'unit'}
@@ -197,6 +235,8 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
         layers.update({'browser-e2e', 'accessibility', 'visual-regression'})
     if risk == 'high' or set(surfaces) & {'db', 'auth'}:
         layers.add('security')
+    demanded = invariant_layers(invariants, milestone)
+    layers.update(demanded)
     skills = {}
     for layer in ['foundations', *sorted(layers)]:
         path = root / 'skills' / f'testing-{layer}' / 'SKILL.md'
@@ -208,13 +248,28 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
         skills[layer] = text
     environments = {'unit': 'python-unit', 'integration': 'postgresql-rls', 'browser-e2e': 'real-served-browser',
                     'bdd-acceptance': 'cucumber', 'accessibility': 'served-ax-keyboard',
-                    'visual-regression': 'reviewed-visual-baseline', 'security': 'postgresql-rls'}
+                    'visual-regression': 'reviewed-visual-baseline', 'security': 'postgresql-rls',
+                    'property-based': 'python-property', 'concurrency': 'concurrent-interleaving',
+                    'recovery': 'crash-restart', 'model-checking': 'bounded-model-checker',
+                    'infrastructure-experiment': 'disposable-infrastructure'}
+    def _argv(layer):
+        if layer == 'unit':
+            return ['uv', 'run', 'pytest', 'tests/v2', '-q']
+        if layer in INVARIANT_LAYERS:
+            return ['uv', 'run', 'pytest', 'tests', '-q', '-m', layer]
+        return ['uv', 'run', 'python', '-m', 'hermes_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else [])
+
+    def _cases(layer):
+        if layer in INVARIANT_LAYERS:
+            return sorted({c for inv in invariants if inv['id'] in demanded[layer] for c in inv['case_ids']})
+        return ['tests.v2.test_testing_contracts::test_evidence_cannot_substitute_weaker_layers_or_environments'] if layer == 'unit' else [DB_CASE if layer in {'integration', 'security'} else HARNESS_CASE]
+
     checks = [{'layer': layer, 'skill_sha256': hashlib.sha256(skills[layer].encode()).hexdigest(),
-               'command_argv': ['uv', 'run', 'pytest', 'tests/v2', '-q'] if layer == 'unit' else
-                               ['uv', 'run', 'python', '-m', 'hermes_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else []),
+               'command_argv': _argv(layer),
                'environment': environments[layer],
-               'case_ids': ['tests.v2.test_testing_contracts::test_evidence_cannot_substitute_weaker_layers_or_environments'] if layer == 'unit' else [DB_CASE if layer in {'integration', 'security'} else HARNESS_CASE],
-               'negative_controls': ['missing-persistence', 'broken-authorization'] if layer in {'integration', 'security', 'bdd-acceptance'} else ['preview' if layer == 'browser-e2e' else 'missing-required-measurement']}
+               'case_ids': _cases(layer),
+               'negative_controls': ['missing-persistence', 'broken-authorization'] if layer in {'integration', 'security', 'bdd-acceptance'} else ['preview' if layer == 'browser-e2e' else 'missing-required-measurement'],
+               **({'invariant_ids': demanded[layer]} if layer in demanded else {})}
               for layer in sorted(layers)]
     strategy = {'milestone_id': milestone, 'surfaces': surfaces, 'risk': risk, 'architecture': architecture,
                 'visible_behavior': visible_behavior, 'checks': checks}
