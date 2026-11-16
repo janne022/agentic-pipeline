@@ -223,3 +223,100 @@ def test_history_endpoint_is_read_only_loopback_only_and_omits_private_fields(bo
     assert call(server, 'POST', '/api/cards/card-a/history', edit, **forged)[0] == 405
     assert call(server, 'POST', '/api/cards/card-a/history', edit)[0] == 403
     assert controller.list_events('card-a') == before
+
+
+def _contract():
+    return {
+        "id": "board", "version": 1, "schema_version": 2, "contract_sha256": "a" * 64,
+        "requirements": [{"id": "REQ-1", "description": "one", "assurance": [{"kind": "scenario", "reference": "s;one"}]}],
+        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["s;one"], "layer": "unit"}],
+        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["s;one"],
+                        "failure_case_ids": ["s;one"], "surfaces": ["controller"], "risk": "low",
+                        "architecture": "controller-sqlite", "visible_behavior": False}],
+    }
+
+
+def _leased(controller, tmp_path, fid='card-a'):
+    state = controller.create_feature(fid, repository='owner/repo', worktree_path=str(tmp_path), branch='main',
+                                      base_sha='a' * 40, idempotency_key='create-' + fid)
+    state = controller.approve_contract(fid, contract=_contract(), expected_revision=state['revision'],
+                                        approver='planner', idempotency_key='approve-' + fid)
+    return controller.acquire_lease(fid, 'M1', worker_id='w', run_id='r', expected_revision=state['revision'],
+                                    idempotency_key='lease-' + fid)['state']
+
+
+def _action(state, key, **extra):
+    return {'milestone_id': 'M1', 'expected_revision': state['revision'], 'idempotency_key': key, **extra}
+
+
+@pytest.mark.parametrize('action,extra,milestone_state', [
+    ('checkpoint', {}, 'CHECKPOINTED'),
+    ('request-verification', {}, 'VERIFYING'),
+    ('block', {'reason': 'waiting on upstream'}, 'BLOCKED_EXTERNAL'),
+])
+def test_board_transition_request_succeeds_through_controller(board, tmp_path, action, extra, milestone_state):
+    server, controller = board
+    state = _leased(controller, tmp_path)
+    code, result = call(server, 'POST', f'/api/cards/card-a/actions/{action}', _action(state, 'k1', **extra),
+                        **headers(server))
+    assert code == 200, result
+    assert result['feature']['milestones']['M1']['state'] == milestone_state
+    assert result['feature']['revision'] == state['revision'] + 1
+    assert 'lease_id' not in json.dumps(result)
+    assert controller.verify_journal_replay('card-a')
+
+
+@pytest.mark.parametrize('action', ['checkpoint', 'request-verification', 'block'])
+def test_board_transition_refuses_stale_revision_and_missing_token(board, tmp_path, action):
+    server, controller = board
+    state = _leased(controller, tmp_path)
+    extra = {'reason': 'x'} if action == 'block' else {}
+    path = f'/api/cards/card-a/actions/{action}'
+    stale = _action(state, 'k1', **extra)
+    stale['expected_revision'] -= 1
+    code, result = call(server, 'POST', path, stale, **headers(server))
+    assert code == 409 and result['error'] == 'stale_revision' and result['message']
+    body = _action(state, 'k2', **extra)
+    assert call(server, 'POST', path, body, Origin=f'http://127.0.0.1:{server.server_port}',
+                **{'Content-Type': 'application/json'})[0] == 403
+    assert call(server, 'POST', path, body, Origin='http://evil.example',
+                **{'X-Board-Token': server.token, 'Content-Type': 'application/json'})[0] == 403
+    assert controller.get_feature('card-a')['revision'] == state['revision']
+
+
+def test_board_transition_refuses_bad_bodies_and_runless_milestones(board, tmp_path):
+    server, controller = board
+    state = _leased(controller, tmp_path)
+    path = '/api/cards/card-a/actions/checkpoint'
+    assert call(server, 'POST', path, _action(state, 'k', lease_id='forged'), **headers(server))[0] == 400
+    assert call(server, 'POST', path, _action(state, 'k', ) | {'expected_revision': '1'}, **headers(server))[0] == 400
+    assert call(server, 'POST', '/api/cards/card-a/actions/block', _action(state, 'k'), **headers(server))[0] == 400
+    assert call(server, 'POST', '/api/cards/card-a/actions/block', _action(state, 'k', reason=' '), **headers(server))[0] == 400
+    assert call(server, 'POST', path, _action(state, 'k') | {'milestone_id': 'M9'}, **headers(server))[1]['error'] == 'no_active_lease'
+    assert controller.get_feature('card-a')['revision'] == state['revision']
+    # After a checkpoint the milestone has no active run, so a repeat request is refused by the controller.
+    assert call(server, 'POST', path, _action(state, 'k1'), **headers(server))[0] == 200
+    code, result = call(server, 'POST', path, _action(controller.get_feature('card-a'), 'k2'), **headers(server))
+    assert code == 400 and result['error'] == 'no_active_lease' and result['message']
+
+
+@pytest.mark.parametrize('action', ['approve', 'merge', 'release', 'cancel', 'approve-contract', 'land', ''])
+def test_board_has_no_approve_merge_release_or_cancel_endpoint(board, tmp_path, action):
+    server, controller = board
+    state = _leased(controller, tmp_path)
+    for path in (f'/api/cards/card-a/actions/{action}', f'/api/cards/card-a/{action}', f'/api/{action}'):
+        code, _ = call(server, 'POST', path, _action(state, 'k'), **headers(server))
+        assert code in (400, 404)
+    assert controller.get_feature('card-a')['revision'] == state['revision']
+
+
+def test_board_page_offers_only_the_three_permitted_requests():
+    from hermes_pipeline.local_board import BOARD_ACTIONS, PAGE
+    assert BOARD_ACTIONS == ('checkpoint', 'block', 'request-verification')
+    import re
+    page = PAGE.read_text(encoding='utf-8').lower()
+    labels = set(re.findall(r"\['([a-z-]+)','([^']+)'\]", page))
+    assert {a for a, _ in labels if a in BOARD_ACTIONS} == set(BOARD_ACTIONS)
+    assert not [t for _, t in labels if re.search(r'approve|merge|release|cancel', t)]
+    for banned in ('approve contract', 'cancel feature', 'merge feature', 'release lease'):
+        assert banned not in page
