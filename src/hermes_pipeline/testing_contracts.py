@@ -103,6 +103,66 @@ def validate_contract(kind: str, document: dict) -> dict:
     return document
 
 
+SCHEMA_VERSION = 2
+WRITE_SURFACES = frozenset({'db', 'api', 'auth', 'controller'})
+INVARIANT_METHODS = ('test', 'property', 'gate', 'review')
+# Planning-output fields live beside the strict feature schema; the controller strips
+# them before validate_contract('feature', ...) and checks them here instead.
+PLANNING_FIELDS = ('schema_version', 'invariants', 'architecture_notes')
+MILESTONE_PLANNING_FIELDS = ('failure_case_ids',)
+INVARIANT_SCHEMA = {'id': ID, 'statement': str, 'verification': INVARIANT_METHODS,
+                    'milestone_ids': [ID], 'case_ids': [CASE_ID]}
+
+
+def validate_planning_outputs(contract: dict) -> None:
+    """Refuse contracts whose risk, invariants or failure paths are not declared.
+
+    Declarations only: this does not certify that a covering case exists in the
+    repository or passes. No migration: any schema_version other than the current
+    one is refused, so in-flight contracts must be re-planned.
+    """
+    version = contract.get('schema_version')
+    if 'schema_version' not in contract:
+        raise ContractError('MISSING_SCHEMA_VERSION', '$.schema_version', f'schema_version == {SCHEMA_VERSION}', None)  # g0:allow:secrets #147 public refusal code, not a credential
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise ContractError('UNSUPPORTED_SCHEMA_VERSION', '$.schema_version', f'schema_version == {SCHEMA_VERSION}; no automatic migration', version)  # g0:allow:secrets #147 public refusal code, not a credential
+    if 'architecture_notes' in contract:
+        _validate([str], contract['architecture_notes'], '$.architecture_notes')
+    milestones = {m['id']: m for m in contract['milestones']}
+    invariants = contract.get('invariants', [])
+    if 'invariants' in contract and (type(invariants) is not list or not invariants):
+        raise ContractError('INVALID_FIELD', '$.invariants', 'nonempty list of invariants', invariants)
+    seen = set()
+    guarded = set()
+    for index, inv in enumerate(invariants):
+        path = f'$.invariants[{index}]'
+        if type(inv) is dict and 'case_ids' in inv and inv['case_ids'] == []:
+            raise ContractError('INVARIANT_UNCOVERED', f'{path}.case_ids', 'at least one covering case', inv['case_ids'])
+        _validate(INVARIANT_SCHEMA, inv, path)
+        if inv['id'] in seen:
+            raise ContractError('DUPLICATE', f'{path}.id', 'unique invariant id', inv['id'])
+        seen.add(inv['id'])
+        allowed = set()
+        for mid in inv['milestone_ids']:
+            if mid not in milestones:
+                raise ContractError('UNKNOWN_MILESTONE', f'{path}.milestone_ids', 'declared milestone ids', mid)
+            allowed |= set(milestones[mid].get('case_ids') or [])
+            guarded.add(mid)
+        if not set(inv['case_ids']) <= allowed:
+            raise ContractError('INVARIANT_UNCOVERED', f'{path}.case_ids', 'cases assigned to the constrained milestones', inv['case_ids'])
+    for mid, m in milestones.items():
+        path = f'$.milestones[{mid}]'
+        if m.get('risk') == 'high' and mid not in guarded:
+            raise ContractError('HIGH_RISK_NO_INVARIANT', f'{path}.risk', 'an invariant naming this high-risk milestone', mid)
+        failure = m.get('failure_case_ids')
+        if failure is not None:
+            _validate([CASE_ID], failure, f'{path}.failure_case_ids')
+            if not set(failure) <= set(m.get('case_ids') or []):
+                raise ContractError('FAILURE_CASE_UNASSIGNED', f'{path}.failure_case_ids', 'subset of milestone case_ids', failure)  # g0:allow:secrets #147 public refusal code, not a credential
+        if set(m.get('surfaces') or []) & WRITE_SURFACES and not failure:
+            raise ContractError('NO_FAILURE_PATH_CASE', f'{path}.failure_case_ids', 'failure-path case for mutation/write surface', failure)  # g0:allow:secrets #147 public refusal code, not a credential
+
+
 def require_boundary(required: str, observed: str) -> None:
     if required != observed:
         raise ContractError('BOUNDARY_MISMATCH', '$.environment', required, observed)

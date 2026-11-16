@@ -106,7 +106,7 @@ def run_probe(scratch: Path, *, model: str, timeout: float, keep: bool) -> dict:
             branch="main", base_sha=base_sha, idempotency_key="probe-create",
         )
         contract = {
-            "id": "probe-feature", "version": 1, "contract_sha256": "b" * 64,
+            "id": "probe-feature", "version": 1, "schema_version": 2, "contract_sha256": "b" * 64,
             "requirements": [{
                 "id": "R1", "description": "Implementer writes the marker",
                 "assurance": [{"kind": "scenario", "reference": "probe;result-file"}],
@@ -114,7 +114,7 @@ def run_probe(scratch: Path, *, model: str, timeout: float, keep: bool) -> dict:
             "coverage": [{"requirement_id": "R1", "case_ids": ["probe;result-file"], "layer": "unit"}],
             "milestones": [{
                 "id": "M1", "depends_on": [], "requirements": ["R1"],
-                "case_ids": ["probe;result-file"], "surfaces": ["controller"],
+                "case_ids": ["probe;result-file"], "failure_case_ids": ["probe;result-file"], "surfaces": ["controller"],
                 "risk": "low", "architecture": "controller-sqlite", "visible_behavior": False,
             }],
         }

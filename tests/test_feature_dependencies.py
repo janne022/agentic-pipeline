@@ -78,7 +78,7 @@ def test_held_draft_can_refresh_and_correct_dependencies_before_approval(tmp_pat
     create(ctrl, tmp_path, "b")
     state = ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=state["revision"], idempotency_key="set")
     contract = {
-        "id": "f", "version": 1, "contract_sha256": "c" * 64,
+        "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "c" * 64,
         "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
         "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
         "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"]}],

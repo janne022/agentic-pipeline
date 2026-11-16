@@ -1,6 +1,8 @@
 {
   "id": "pipeline-v2-program",
   "version": 1,
+  "schema_version": 2,
+  "invariants": [{"id": "INV-P6-1", "statement": "Partial implementation never reaches final QA", "verification": "test", "milestone_ids": ["P6"], "case_ids": ["evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa"]}],
   "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
   "requirements": [
     {
@@ -140,6 +142,7 @@
         "controller"
       ],
       "risk": "high",
+      "failure_case_ids": ["evidence-controlled-engineering-delivery;partial-public-page-implementation-cannot-request-final-qa"],
       "architecture": "served-postgresql",
       "visible_behavior": true
     }

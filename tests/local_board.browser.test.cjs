@@ -127,7 +127,7 @@ import sys
 from hermes_pipeline.controller import Controller
 c = Controller(sys.argv[1])
 s = c.get_feature('browser-test')
-contract = {'id':'feature','version':1,'contract_sha256':'a'*64,
+contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
  'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'first'}]},
                  {'id':'REQ-2','description':'Second','assurance':[{'kind':'scenario','reference':'second'}]}],
  'coverage':[{'requirement_id':'REQ-1','case_ids':['first'],'layer':'unit'},
