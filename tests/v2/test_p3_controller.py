@@ -35,6 +35,26 @@ ATTESTING = AttestingSupervisor()
 TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 
+def _seed_traceability_evidence(ctrl: Controller, feature_id: str) -> None:
+    """Receipts linking every contract case to the feature's current head and contract.
+
+    Final QA and release now require a verified requirement-to-evidence chain (#150), and
+    these tests set milestone state by hand, so they must also supply the receipts."""
+    with ctrl._connect() as conn:
+        f = conn.execute("SELECT * FROM features WHERE feature_id = ?", (feature_id,)).fetchone()
+        contract = json.loads(f["contract_json"])
+        work = Path(f["canonical_worktree"])
+        for m in contract["milestones"]:
+            rel = f"receipt-{m['id']}.json"
+            body = f"receipt {m['id']}".encode()
+            (work / rel).write_bytes(body)
+            conn.execute(
+                "INSERT INTO evidence_records VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'run', 'unit', 'env', '[]', ?, 0, ?, 1, 't')",
+                (f"trace-{m['id']}", feature_id, m["id"], f["repository"], f["head_sha"], f["contract_sha256"],
+                 "h" * 64, "f" * 64, "r" * 64, "s" * 64, json.dumps(m["case_ids"]),
+                 json.dumps([{"path": rel, "sha256": hashlib.sha256(body).hexdigest()}])))
+
+
 def _sample_contract(contract_sha: str | None = None) -> dict:
     return {
         "id": "participant-appearance",
@@ -658,6 +678,7 @@ def test_stale_reviewed_head_refuses_merge_race(tmp_path: Path):
             ("feat-merge-race",),
         )
 
+    _seed_traceability_evidence(ctrl, "feat-merge-race")
     # QA approved on head_a after explicit admission.
     f = ctrl.get_feature("feat-merge-race")
     admission = ctrl.request_final_qa("feat-merge-race", head_sha=head_a, pr_number=40,
