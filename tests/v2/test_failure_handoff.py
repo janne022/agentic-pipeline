@@ -82,26 +82,11 @@ TOKENS = ["ghp_" + "A" * 36, "github_pat_" + "B" * 30, "sk-" + "C" * 30, "AKIA" 
 def test_tokens_redacted_at_every_offset_around_line_limit():
     for tok in TOKENS:
         for pad in range(960, 1040):
-            for out in (" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + " " + tok):
-                r = redact(out)
-                assert tok[8:] not in r and tok not in r, (tok, pad)
-
-
-def test_keyword_value_at_line_limit_redacted():
-    for pad in range(960, 1040):
-        r = redact("y" * pad + " password=hunter2zz")
-        assert "hunter2zz" not in r
-
-
-TOKENS = ["ghp_" + "A" * 36, "github_pat_" + "B" * 30, "sk-" + "C" * 30, "AKIA" + "D" * 16, "gho_" + "E" * 25]
-
-
-def test_tokens_redacted_at_every_offset_around_line_limit():
-    for tok in TOKENS:
-        for pad in range(960, 1040):
-            for out in (" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + " " + tok):
-                r = redact(out)
-                assert tok[8:] not in r, (tok, pad)
+            outs = [" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + " " + tok]
+            if not tok.startswith("sk-"):  # sk- keeps a word boundary (see _TOKEN_RE)
+                outs.append("x" * pad + tok)
+            for out in outs:
+                assert tok[8:] not in redact(out), (tok, pad)
 
 
 def test_keyword_value_at_line_limit_redacted():
@@ -141,3 +126,15 @@ def test_lone_surrogates_do_not_raise():
 def test_benign_hyphenated_words_not_redacted():
     text = "task-runner-" + "a" * 30 + " desk-" + "b" * 30
     assert redact(text) == text
+
+
+def test_glued_tokens_redacted_through_build_handoff():
+    for glued, secret in (
+        ("MY_TOKEN_ghp_" + "A" * 36, "A" * 36),
+        ("prefix_ghp_" + "A" * 36, "A" * 36),
+        ("abcghp_" + "A" * 36, "A" * 36),
+        ("xAKIA" + "D" * 16, "D" * 16),
+        ("my_sk-" + "C" * 30, "C" * 30),
+    ):
+        h = build_handoff(ev(output="log " + glued + " end"))
+        assert secret not in h.excerpt and secret not in h.to_json(), glued
