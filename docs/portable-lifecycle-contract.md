@@ -290,6 +290,10 @@ run. No automatic reset of review history or inferred successful cleanup.
 
 ## Existing implementation and gaps
 
+- `codex_adapter.py` implements the same adapter contract over an injectable `codex app-server` stdio
+  transport (issue #134, PR 1). It is tested only against a fake that replays shapes recorded by the
+  probes (`tests/test_codex_adapter.py`, registered in the shared conformance suite); no live run exists.
+  Every capability stays `unverified` until the owner runs `scripts/probe_codex_adapter_live.py`.
 - `opencode_adapter.py` implements role-scoped server runs, observation,
   cancellation, persisted-session inspection, launcher-observed receipts, and
   controller verification requests for OpenCode `1.18.10`. It refuses review
@@ -502,7 +506,7 @@ observed in disposable or deterministic evidence, not production-approved.
 
 | Harness | Delegated run | Observe / cancel | Recover | Independent reviewer provenance | Exact-head CI binding |
 | --- | --- | --- | --- | --- | --- |
-| `codex` | supported ([app-server probe test](../tests/test_codex_app_server_probe.py); [findings](portable-harness-delegation.md#codex-app-server-probe)) | unverified | unverified | unsupported: subagents inherit the parent sandbox ([findings](portable-harness-delegation.md#preliminary-harness-findings)) | unverified |
+| `codex` | supported by the raw app-server probe ([probe test](../tests/test_codex_app_server_probe.py); [findings](portable-harness-delegation.md#codex-app-server-probe)); the adapter's own run is unverified until `scripts/probe_codex_adapter_live.py` is run ([offline tests](../tests/test_codex_adapter.py)) | unverified (adapter implemented, offline fake only; the `turn/interrupt` parameters and failure/in-progress statuses were never recorded) | unverified (adapter reports interrupted state and never replays; offline fake only) | unsupported: subagents inherit the parent sandbox, reviewer receipts are refused ([findings](portable-harness-delegation.md#preliminary-harness-findings)) | unverified |
 | `opencode` | supported ([adapter tests](../tests/test_opencode_adapter.py); [integration doc](opencode-integration.md)) | supported ([adapter tests](../tests/test_opencode_adapter.py)) | supported, no replay: reports completed, interrupted or missing ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: adapter refuses reviewer receipts ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: CI is outside the adapter ([integration doc](opencode-integration.md)) |
 | `claude` | unverified (no authenticated run; [findings](portable-harness-delegation.md#claude-code-availability)) | unverified | unverified | unverified | unverified |
 
