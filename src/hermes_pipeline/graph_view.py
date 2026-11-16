@@ -51,9 +51,15 @@ from .repo_graph import store as storage
 #: citations unresolvable - a reader following an id found nothing and could
 #: not tell a cut from an absence. The extra 100 rows cost about 25 KB and make
 #: ``truncation.nodes.cap_cut_citations`` 0 here.
+#:
+#: The citation set grows with the repository, and a cap sized to the exact
+#: count goes red on the next merged file: at 700 the set was 704 (702 cited
+#: rows plus 2 preferred tree rows, measured on Linux) and four citations
+#: dangled. The cap is 800, about 12% headroom over 704, so ordinary growth does
+#: not turn main red; the cut is still reported, not hidden, if it is exceeded.
 NODE_CAPS: dict[str, int] = {
     "system_tree": 500,
-    "nodes": 700,
+    "nodes": 800,
     "service_interior": 400,
     "contracts": 250,
     "edges": 1000,
