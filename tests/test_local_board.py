@@ -196,3 +196,30 @@ def test_board_error_table_maps_write_errors_and_hides_read_causes(code, status)
     assert board_error_reply(exc, read=False)[0] == status
     assert board_error_reply(exc, read=False)[1]["error"] == code
     assert board_error_reply(exc, read=True) == (404, {"error": "not_found"})
+
+
+def test_history_endpoint_is_read_only_loopback_only_and_omits_private_fields(board, tmp_path):
+    server, controller = board
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    edit = {'title': 'T', 'description': 'D', 'expected_revision': 1, 'idempotency_key': 'edit-a'}
+    assert call(server, 'POST', '/api/cards/card-a', edit, **headers(server))[0] == 200
+    before = controller.list_events('card-a')
+    status, data = call(server, 'GET', '/api/cards/card-a/history')
+    assert status == 200 and len(data['events']) == len(before) == 2
+    assert [e['seq'] for e in data['events']] == sorted(e['seq'] for e in data['events'])
+    allowed = {'seq', 'event_type', 'occurred_at', 'actor_role', 'milestone_id', 'run_id', 'new_revision'}
+    assert all(set(e) == allowed for e in data['events'])
+    # Host check applies as for the other reads.
+    assert call(server, 'GET', '/api/cards/card-a/history', Host=f'evil.example:{server.server_port}')[0] == 403
+    # Unknown features are indistinguishable from forbidden reads.
+    unknown = '/api/cards/' + 'nope' + '/history'
+    missing = call(server, 'GET', unknown)
+    assert missing[0] == 404
+    assert missing[1] == {'error': 'not_found'}
+    # No write is possible through the history path, even with a valid token.
+    forged = headers(server)
+    assert call(server, 'POST', '/api/cards/card-a/history', edit, **forged)[0] == 405
+    assert call(server, 'POST', '/api/cards/card-a/history', edit)[0] == 403
+    assert controller.list_events('card-a') == before
