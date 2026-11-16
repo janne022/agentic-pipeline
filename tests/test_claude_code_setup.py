@@ -241,17 +241,67 @@ def test_designer_has_no_shell_or_network_tools() -> None:
 
 
 def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:
-    files = [ROOT / ".mcp.json", *(ROOT / ".claude").glob("settings*.json")]
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        for match in re.finditer(r"userToken=([^\s\"&]*)", text):
-            assert match.group(1) == "${PENPOT_MCP_KEY}", f"literal token in {path.name}"
+    tracked = subprocess.run(["git", "ls-files", "*.json", "*.yaml", "*.yml", "*.md"],
+                             cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+    matched = 0
+    for name in tracked:
+        path = ROOT / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for match in re.finditer(r"userToken=([^\s\"&`)]+)", text):
+            matched += 1
+            assert match.group(1) in {"${PENPOT_MCP_KEY}", "...", "YOUR_MCP_KEY"}, f"literal token in {name}"
+    assert matched, "no tracked file carries a userToken= reference; the scan is vacuous"
+
+
+PENPOT_2_19_1_COMMIT = "5e5722dfe7f2f92c5b9a10d74ef7030bd641b2b7"  # g0:allow:secrets #193 public git commit sha of penpot tag 2.19.1, not a credential
 
 
 def test_penpot_compose_has_vendored_provenance() -> None:
-    text = (ROOT / "tools" / "penpot" / "VENDORED.md").read_text(encoding="utf-8")
+    text = (ROOT / "tools" / "penpot" / "upstream" / "VENDORED.md").read_text(encoding="utf-8")
     assert re.search(r"^source: https://github\.com/penpot/penpot$", text, re.M)
-    assert re.search(r"^commit: [0-9a-f]{40}$", text, re.M)
+    assert re.search(rf"^commit: {PENPOT_2_19_1_COMMIT}$", text, re.M)
+    assert "2.19.1" in text
+
+
+def test_penpot_vendored_dir_holds_only_vendored_content_and_is_listed() -> None:
+    import yaml
+    config = yaml.safe_load((ROOT / ".hermes" / "pipeline.yaml").read_text(encoding="utf-8"))
+    assert "tools/penpot/upstream" in config["vendored"]
+    names = {p.name for p in (ROOT / "tools" / "penpot" / "upstream").iterdir()}
+    assert names == {"VENDORED.md", "docker-compose.yaml"}
+    up = (ROOT / "tools" / "penpot" / "up.sh").read_text(encoding="utf-8")
+    assert "upstream/docker-compose.yaml" in up
+
+
+def _designer_write(path: str, tool: str = "Write", agent: str | None = "designer") -> dict[str, object]:
+    payload: dict[str, object] = {"tool_name": tool, "cwd": str(ROOT), "tool_input": {"file_path": path}}
+    if agent:
+        payload["agent_type"] = agent
+    return payload
+
+
+@pytest.mark.parametrize("path", [
+    "design/tokens/color.json", "PRODUCT.md", "DESIGN.md", str(ROOT / "design" / "frames" / "a.png"),
+])
+def test_designer_may_write_inside_its_scope(path: str) -> None:
+    assert _run_hook(_designer_write(path)).returncode == 0
+
+
+@pytest.mark.parametrize("path", [
+    "src/app.tsx", "README.md", "design", "design/../src/x.py", "docs/DESIGN.md",
+    "../outside.md", ".claude/settings.json",
+])
+def test_designer_write_outside_its_scope_is_blocked(path: str) -> None:
+    proc = _run_hook(_designer_write(path, tool="Edit"))
+    assert proc.returncode == 2
+    assert "designer may write only" in proc.stderr
+
+
+def test_designer_scope_does_not_bind_other_agents_or_the_main_session() -> None:
+    assert _run_hook(_designer_write("src/app.tsx", agent="backend-worker")).returncode == 0
+    assert _run_hook(_designer_write("src/app.tsx", agent=None)).returncode == 0
 
 
 def test_rendered_skills_match_their_sources() -> None:
