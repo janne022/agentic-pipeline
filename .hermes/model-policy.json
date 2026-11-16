@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "tiers": {
+    "strong": {"provider": "", "model": ""},
+    "standard": {"provider": "", "model": ""},
+    "cheap": {"provider": "", "model": ""}
+  },
+  "allowlist": {
+    "provider": "openai-codex",
+    "allowed_providers": ["openai-codex", "codex"],
+    "allowed_models": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6", "gpt-6-mini"],
+    "tier_defaults": {
+      "economy": "gpt-6-luna",
+      "standard": "gpt-6-luna",
+      "strong": "gpt-6.1-sol"
+    }
+  }
+}

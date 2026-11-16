@@ -856,7 +856,6 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         fid,
         head_sha=repaired_sha,
         reviewer="qa-judge",
-        original_reviewer="qa-judge",
         passed=True,
         idempotency_key="sim-tar-1",
     )
