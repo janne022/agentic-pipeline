@@ -60,6 +60,25 @@ EVENT_STATIONS: dict[str, str] = {
 }
 
 
+# Controller method that refused -> station that owns the step (refusals live in the ``refusals`` table).
+REFUSAL_METHOD_STATIONS: dict[str, str] = {
+    **dict.fromkeys(("create_feature", "update_feature_card", "set_feature_dependencies"), "spec"),
+    **dict.fromkeys(("approve_contract", "resolve_milestone_routing", "record_dispatch_routing"), "planner-contract"),
+    "approve_product_direction": "product-direction",
+    **dict.fromkeys(("record_spec_verification", "request_test_correction", "approve_test_correction"), "spec-verification"),
+    **dict.fromkeys((
+        "schedule_next_milestone", "acquire_lease", "expire_leases", "build_session_package", "record_checkpoint",
+        "register_owned_resource", "spawn_supervised_process", "recover_interrupted_worker", "record_failed_attempt",
+        "plan_retry", "resolve_failure_decision", "record_repair"), "worker"),
+    **dict.fromkeys((
+        "request_milestone_verification", "verify_milestone_from_worker_claim",
+        "run_independent_milestone_verification", "detect_source_or_contract_mutation"), "milestone-verification"),
+    **dict.fromkeys(("observe_ci", "process_ci_notification"), "ci"),
+    **dict.fromkeys(("request_final_qa", "record_review_verdict", "record_targeted_verification"), "qa-review"),
+    **dict.fromkeys(("evaluate_release", "submit_release", "verify_landing"), "release"),
+}
+
+
 class RunTraceError(ValueError):
     pass
 
@@ -185,6 +204,12 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
             add(r["created_at"], "failure_attempts", "failure_attempt", "worker",
                 f"{r['milestone_id']} attempt {r['attempt_no']}", classification=r["classification"],
                 decision=r["decision"], actor=r["recorded_by"])
+    if _table_exists(conn, "refusals"):
+        for r in conn.execute("SELECT * FROM refusals WHERE feature_id = ? ORDER BY refusal_id", (feature_id,)):
+            add(r["occurred_at"], "refusals", "refusal", REFUSAL_METHOD_STATIONS.get(r["method"], UNKNOWN_STATION),
+                r["code"], refusal_code=r["code"], field_path=r["field_path"], method=r["method"],
+                category=r["category"], retryable=bool(r["retryable"]), milestone_id=r["milestone_id"],
+                actor=r["actor"])
     entries.sort(key=lambda e: (e["at"], e["_o"]))
     for i, e in enumerate(entries, 1):
         e["n"] = i
@@ -202,6 +227,8 @@ def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
     found: dict[str, int] = {}
     found_late = 0
     refusals: dict[str, int] = {}
+    controller_refusals: dict[str, int] = {}
+    refusals_by_station: dict[str, int] = {}
     failures: dict[str, int] = {}
     unknown: dict[str, int] = {}
     fired: dict[str, int] = {}
@@ -217,6 +244,9 @@ def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
             if e.get("found_at") and valid_station(e["found_at"]) and valid_station(e["station"]) \
                     and order[base_station(e["found_at"])] > order[base_station(e["station"])]:
                 found_late += 1
+        elif kind == "refusal":
+            _bump(controller_refusals, e["refusal_code"])
+            _bump(refusals_by_station, e["station"])
         elif kind == "failure_attempt":
             _bump(failures, e["classification"])
         if e["station"] == UNKNOWN_STATION and kind == "event":
@@ -233,6 +263,8 @@ def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "defects_by_found_at": dict(sorted(found.items())),
         "defects_found_late": found_late,
         "refusals_by_code": dict(sorted(refusals.items())),
+        "controller_refusals_by_code": dict(sorted(controller_refusals.items())),
+        "controller_refusals_by_station": dict(sorted(refusals_by_station.items())),
         "failure_attempts_by_classification": dict(sorted(failures.items())),
         "gates_recorded": dict(sorted(fired.items())),
         "unmapped_event_types": dict(sorted(unknown.items())),
@@ -258,6 +290,18 @@ def build_aggregate(db: Path, *, source: Path | None = None) -> dict[str, Any]:
     with contextlib.closing(_open(db)) as conn:
         ids = [r[0] for r in conn.execute("SELECT feature_id FROM features ORDER BY feature_id")]
         traces = [feature_trace(conn, f) for f in ids]
+        if _table_exists(conn, "refusals"):  # refused before any feature row (e.g. create_feature): count them too
+            orphans = conn.execute(
+                "SELECT code, method FROM refusals WHERE feature_id IS NULL"
+                " OR feature_id NOT IN (SELECT feature_id FROM features)").fetchall()
+            if orphans:
+                by_code: dict[str, int] = {}
+                by_station: dict[str, int] = {}
+                for r in orphans:
+                    _bump(by_code, r["code"])
+                    _bump(by_station, REFUSAL_METHOD_STATIONS.get(r["method"], UNKNOWN_STATION))
+                traces.append({"summary": {"controller_refusals_by_code": by_code,
+                                           "controller_refusals_by_station": by_station}})
     total: dict[str, Any] = {}
     for t in traces:
         for key, val in t["summary"].items():
@@ -268,7 +312,7 @@ def build_aggregate(db: Path, *, source: Path | None = None) -> dict[str, Any]:
             else:
                 total[key] = total.get(key, 0) + val
     total = {k: (dict(sorted(v.items())) if isinstance(v, dict) else v) for k, v in sorted(total.items())}
-    seen = set(total.get("refusals_by_code", {}))
+    seen = set(total.get("refusals_by_code", {})) | set(total.get("controller_refusals_by_code", {}))
     never = [c for c in defined_refusal_codes(source) if c not in seen]
     return {"features": ids, "summary": total, "refusal_codes_never_recorded": never}
 
@@ -282,7 +326,9 @@ def _summary_lines(summary: dict[str, Any]) -> list[str]:
         ("interventions_by_station", "interventions by station"),
         ("defects_by_escaping_station", "defects by escaping station"),
         ("defects_by_found_at", "defects by where found"),
-        ("refusals_by_code", "refusals by code"),
+        ("refusals_by_code", "refusals by code (QA reasons and notes)"),
+        ("controller_refusals_by_code", "controller refusals by code"),
+        ("controller_refusals_by_station", "controller refusals by station"),
         ("failure_attempts_by_classification", "failure attempts by classification"),
         ("gates_recorded", "gate results recorded"),
         ("unmapped_event_types", "unmapped event types"),
@@ -296,7 +342,7 @@ def render_text(report: dict[str, Any]) -> str:
     out = [f"run trace: {report['feature_id']}", "timeline:"]
     for e in report["timeline"]:
         bits = [f"{e['n']:>3}", e["at"], f"[{e['station']}]", e["kind"], e["label"]]
-        for key in ("actor", "verdict", "ci_state", "classification", "decision", "found_at", "code", "ref", "recorded_by"):
+        for key in ("actor", "verdict", "ci_state", "classification", "decision", "found_at", "code", "refusal_code", "method", "ref", "recorded_by"):
             if e.get(key):
                 bits.append(f"{key}={e[key]}")
         if e.get("refusal_codes"):
@@ -313,10 +359,13 @@ def render_aggregate_text(agg: dict[str, Any]) -> str:
     out = [f"run trace: all features ({len(agg['features'])}): {', '.join(agg['features']) or 'none'}", "summary:"]
     out.extend(_summary_lines(agg["summary"]))
     never = agg["refusal_codes_never_recorded"]
-    out.append(f"  refusal codes defined but never recorded: {len(never)}")
+    fired = agg["summary"].get("controller_refusals_by_code", {})
+    out.append(f"  refusal codes that fired: {len(fired)}")
+    out.extend(f"    {c}: {n}" for c, n in fired.items())
+    out.append(f"  refusal codes defined but never fired in recorded features: {len(never)}")
     out.extend(f"    {c}" for c in never)
-    out.append("  note: controller refusals are returned to the caller, not journaled; only codes recorded "
-               "via `note --code` or journaled reasons are counted.")
+    out.append("  note: never fired in recorded features (not proof the rule is dead); refusals are recorded "
+               "from the point this table existed, and codes raised with a non-literal first argument are not listed.")
     return "\n".join(out)
 
 
