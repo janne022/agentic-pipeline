@@ -19,9 +19,16 @@ _BUDGET_CLASSES = frozenset({"product", "oracle", "flaky", "spec-ambiguity"})
 _LINE_MAX = 1000
 _ID_MAX = 128
 _FIELD_MAX = 64
+# Smallest cap that always holds the fixed fields (<= ~1.2 KiB worst case with
+# JSON escaping) plus ids (limited to a quarter of the cap).
+MIN_CAP = 4096
 _TOKEN_RE = re.compile(
-    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}"
+    r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})"
 )
+
+
+class HandoffConfigError(ValueError):
+    """Invalid handoff limits."""
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,12 @@ class HandoffConfig:
 
     max_excerpt_bytes: int = 8192
     max_source_repair_attempts: int = 2
+
+    def __post_init__(self) -> None:
+        if self.max_excerpt_bytes < MIN_CAP:
+            raise HandoffConfigError(f"max_excerpt_bytes must be >= {MIN_CAP}")
+        if self.max_source_repair_attempts < 0:
+            raise HandoffConfigError("max_source_repair_attempts must be >= 0")
 
 
 @dataclass(frozen=True)
@@ -82,11 +95,16 @@ def classify(evidence: FailureEvidence) -> str:
     return "product"
 
 
+def _clean(text: str) -> str:
+    """Replace lone surrogates so later UTF-8 encoding cannot raise."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def redact(text: str) -> str:
     """Redact credentials. Known token shapes are removed over the whole text
     first; then each line is cut to _LINE_MAX (the shared helper caps at 1200
     chars) so no keyword/value pair is split across chunks."""
-    text = _TOKEN_RE.sub("[redacted]", text)
+    text = _TOKEN_RE.sub("[redacted]", _clean(text))
     out = []
     for line in text.splitlines():
         if len(line) > _LINE_MAX:
@@ -100,21 +118,21 @@ def _tail(text: str, chars: int) -> str:
 
 
 def build_handoff(evidence: FailureEvidence, config: HandoffConfig | None = None) -> FailureHandoff:
-    """The whole `to_json()` is capped at `max_excerpt_bytes` (unless the fixed
-    fields alone exceed a tiny cap, in which case the excerpt is empty)."""
+    """`len(to_json().encode())` is always <= `max_excerpt_bytes` (which
+    HandoffConfig guarantees is >= MIN_CAP)."""
     cfg = config or HandoffConfig()
     cls = classify(evidence)
     used = evidence.prior_source_repair_attempts + (1 if cls in _BUDGET_CLASSES else 0)
     action = ACTION_ESCALATE if used > cfg.max_source_repair_attempts else ACTION_REPAIR
-    all_ids = sorted({i[:_ID_MAX] for i in evidence.failing_ids})
+    all_ids = sorted({_clean(i)[:_ID_MAX] for i in evidence.failing_ids})
     kept = list(all_ids)
-    while kept and len(json.dumps(kept, ensure_ascii=False).encode("utf-8")) > cfg.max_excerpt_bytes // 2:
+    while kept and len(json.dumps(kept, ensure_ascii=False).encode("utf-8")) > cfg.max_excerpt_bytes // 4:
         kept.pop()
 
     def make(excerpt: str, truncated: bool) -> FailureHandoff:
         return FailureHandoff(
-            classification=cls, action=action, head_sha=evidence.head_sha[:_FIELD_MAX],
-            contract_version=evidence.contract_version[:_FIELD_MAX], attempt=evidence.attempt,
+            classification=cls, action=action, head_sha=_clean(evidence.head_sha)[:_FIELD_MAX],
+            contract_version=_clean(evidence.contract_version)[:_FIELD_MAX], attempt=evidence.attempt,
             source_repair_attempts_used=used, retry_budget=cfg.max_source_repair_attempts,
             failing_ids=tuple(kept), failing_ids_omitted=len(all_ids) - len(kept),
             excerpt=excerpt, excerpt_truncated=truncated,

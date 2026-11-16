@@ -2,7 +2,7 @@ import json
 import pytest
 
 from hermes_pipeline.failure_handoff import (
-    CLASSIFICATIONS, FailureEvidence, HandoffConfig, build_handoff, redact,
+    CLASSIFICATIONS, FailureEvidence, HandoffConfig, HandoffConfigError, MIN_CAP, build_handoff, redact,
 )
 
 
@@ -25,7 +25,7 @@ def test_classification(kw, expected):
 
 
 def test_size_bound_whole_artifact_adversarial():
-    cfg = HandoffConfig(max_excerpt_bytes=2048)
+    cfg = HandoffConfig(max_excerpt_bytes=4096)
     cases = [
         dict(output="x" * 10_000_000),
         dict(output="é€😀\n" * 200_000),
@@ -37,15 +37,15 @@ def test_size_bound_whole_artifact_adversarial():
     ]
     for kw in cases:
         h = build_handoff(ev(**kw), cfg)
-        assert len(h.to_json().encode()) <= 2048, list(kw)
-    h = build_handoff(ev(output="x" * 9999, failing_ids=tuple("i%d" % n + "z" * 200 for n in range(100))), cfg)
+        assert len(h.to_json().encode()) <= 4096, list(kw)
+    h = build_handoff(ev(output="x\n" * 5000, failing_ids=tuple("i%d" % n + "z" * 200 for n in range(100))), cfg)
     assert h.failing_ids_omitted > 0 and h.excerpt_truncated
 
 
 def test_small_output_not_truncated_and_configurable_cap():
     h = build_handoff(ev(output="boom"))
     assert h.excerpt == "boom" and not h.excerpt_truncated
-    assert len(build_handoff(ev(output="y" * 5000), HandoffConfig(max_excerpt_bytes=100)).excerpt) <= 100
+    assert len(build_handoff(ev(output="y" * 5000), HandoffConfig(max_excerpt_bytes=4096)).excerpt) <= 4096
 
 
 def test_budget_exhausted_escalates():
@@ -82,7 +82,7 @@ TOKENS = ["ghp_" + "A" * 36, "github_pat_" + "B" * 30, "sk-" + "C" * 30, "AKIA" 
 def test_tokens_redacted_at_every_offset_around_line_limit():
     for tok in TOKENS:
         for pad in range(960, 1040):
-            for out in (" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + tok):
+            for out in (" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + " " + tok):
                 r = redact(out)
                 assert tok[8:] not in r and tok not in r, (tok, pad)
 
@@ -99,7 +99,7 @@ TOKENS = ["ghp_" + "A" * 36, "github_pat_" + "B" * 30, "sk-" + "C" * 30, "AKIA" 
 def test_tokens_redacted_at_every_offset_around_line_limit():
     for tok in TOKENS:
         for pad in range(960, 1040):
-            for out in (" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + tok):
+            for out in (" " * pad + tok, " " * pad + "x " + tok + " tail", "x" * pad + " " + tok):
                 r = redact(out)
                 assert tok[8:] not in r, (tok, pad)
 
@@ -112,3 +112,32 @@ def test_keyword_value_at_line_limit_redacted():
 def test_default_prior_not_inferred_from_attempt_number():
     h = build_handoff(ev(attempt=5, prior_source_repair_attempts=0))
     assert h.source_repair_attempts_used == 1 and h.action == "repair"
+
+
+def test_cap_below_minimum_rejected():
+    for bad in (0, 300, 500, MIN_CAP - 1):
+        with pytest.raises(HandoffConfigError):
+            HandoffConfig(max_excerpt_bytes=bad)
+    with pytest.raises(HandoffConfigError):
+        HandoffConfig(max_source_repair_attempts=-1)
+
+
+def test_bound_holds_for_every_valid_cap():
+    nasty = dict(
+        output="\x01é" * 20000, head_sha="\x02" * 500, contract_version="\x03" * 500,
+        failing_ids=tuple("\x04é" * 100 + str(n) for n in range(200)),
+    )
+    for cap in (MIN_CAP, MIN_CAP + 1, 5000, 6000, 8192, 20000):
+        h = build_handoff(ev(**nasty), HandoffConfig(max_excerpt_bytes=cap))
+        assert len(h.to_json().encode()) <= cap, cap
+
+
+def test_lone_surrogates_do_not_raise():
+    h = build_handoff(ev(output="a\ud800b" * 10, head_sha="\udc00", failing_ids=("x\ud800",)))
+    h.to_json().encode("utf-8")
+    assert "\ud800" not in redact("a\ud800ghp_" + "A" * 36)
+
+
+def test_benign_hyphenated_words_not_redacted():
+    text = "task-runner-" + "a" * 30 + " desk-" + "b" * 30
+    assert redact(text) == text
