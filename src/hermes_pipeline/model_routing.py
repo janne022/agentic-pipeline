@@ -13,18 +13,22 @@ import subprocess
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable, Mapping
 
 POLICY_RELATIVE_PATH = ".hermes/model-policy.json"
 SUPPORTED_SCHEMA_VERSION = 1
 TIER_NAMES = ("strong", "standard", "cheap")
 STAGES = ("plan", "implement", "review", "research")
+# Must equal the names in agent_roles_data/manifest.json; a test asserts it.
 ROLES = ("planner", "researcher", "spec-verifier", "backend-worker", "frontend-worker", "qa-judge")
+KNOWN_HARNESSES = ("claude", "codex", "native", "opencode")
+CEILING_KEYS = ("max_tokens", "max_seconds", "max_runs")
+_USAGE_KEY = {"max_tokens": "tokens", "max_seconds": "seconds", "max_runs": "runs"}
 # Global layer: shipped defaults. Tier -> provider/model stays empty until the owner fills it in.
 SHIPPED_ROUTES: dict[str, str] = {"plan": "strong", "implement": "standard", "review": "strong", "research": "cheap"}
 
 _log = logging.getLogger(__name__)
-_TOP_KEYS = {"schema_version", "tiers", "allowlist", "routes", "harnesses"}
+_TOP_KEYS = {"schema_version", "tiers", "allowlist", "routes", "harnesses", "ceilings"}
 _HARNESS_KEYS = {"routes", "tiers"}
 _ALLOWLIST_KEYS = {"provider", "allowed_providers", "allowed_models", "tier_defaults"}
 
@@ -68,6 +72,19 @@ def _validate_routes(routes: Any, where: str) -> dict[str, str]:
     return dict(routes)
 
 
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and value >= 0
+
+
+def _validate_ceilings(ceilings: Any, where: str) -> dict[str, float]:
+    if not isinstance(ceilings, dict) or set(ceilings) - set(CEILING_KEYS):
+        raise ModelPolicyError(f"{where} must be an object with keys from {list(CEILING_KEYS)}")
+    for key, value in ceilings.items():
+        if not _number(value) or value <= 0:
+            raise ModelPolicyError(f"{where}[{key!r}] must be a positive number")
+    return dict(ceilings)
+
+
 def validate_model_policy(data: Any) -> dict[str, Any]:
     """Return the validated policy (``tiers`` and ``allowlist``) or raise."""
     if not isinstance(data, dict):
@@ -103,6 +120,7 @@ def validate_model_policy(data: Any) -> dict[str, Any]:
     for name, entry in tiers.items():
         _check_tier_entry(entry, f"tiers.{name}", providers, models)
     routes = _validate_routes(data.get("routes", {}), "routes")
+    ceilings = _validate_ceilings(data.get("ceilings", {}), "ceilings")
     harnesses = data.get("harnesses", {})
     if not isinstance(harnesses, dict):
         raise ModelPolicyError("harnesses must be an object")
@@ -122,6 +140,7 @@ def validate_model_policy(data: Any) -> dict[str, Any]:
     return {
         "schema_version": SUPPORTED_SCHEMA_VERSION,
         "routes": routes,
+        "ceilings": ceilings,
         "harnesses": clean_harnesses,
         "tiers": {k: dict(v) for k, v in tiers.items()},
         "allowlist": {
@@ -247,6 +266,41 @@ class ModelRefusedError(RoutingError):
     code = "model_refused"
 
 
+class ProviderNotAllowedError(ModelRefusedError):
+    code = "provider_not_allowed"
+
+
+class UnknownModelError(ModelRefusedError):
+    """The model is not in the allowlist, so policy does not know it."""
+
+    code = "unknown_model"
+
+
+class UnknownHarnessError(RoutingError):
+    code = "unknown_harness"
+
+
+class ModelUnavailableError(RoutingError):
+    """The availability check said no. Never downgraded to another model."""
+
+    code = "model_unavailable"
+
+
+class RoutingCeilingReached(RoutingError):
+    """A quota/time/token ceiling was hit: a checkpoint, never completion or a downgrade."""
+
+    code = "routing_ceiling_reached"
+    state = "checkpoint"
+
+    def __init__(self, message: str, *, ceiling: str, limit: float, used: float) -> None:
+        super().__init__(message)
+        self.ceiling, self.limit, self.used = ceiling, limit, used
+
+    def checkpoint(self) -> dict[str, Any]:
+        return {"state": self.state, "code": self.code, "ceiling": self.ceiling,
+                "limit": self.limit, "used": self.used, "completed": False, "downgraded": False}
+
+
 @dataclass(frozen=True)
 class Resolution:
     stage: str
@@ -282,6 +336,10 @@ def resolve_route(
         raise UnknownStageError(f"unknown stage {stage!r}; expected one of {list(STAGES)}")
     if role is not None and role not in ROLES:
         raise UnknownRoleError(f"unknown role {role!r}; expected one of {list(ROLES)}")
+    if harness is not None and harness not in KNOWN_HARNESSES and harness not in (policy.get("harnesses") or {}):
+        raise UnknownHarnessError(f"unknown harness {harness!r}; expected one of {list(KNOWN_HARNESSES)}")
+    if run_override and "tier" in run_override and run_override["tier"] not in TIER_NAMES:
+        raise UnknownTierError(f"run override tier {run_override['tier']!r} is not one of {list(TIER_NAMES)}")
     h_section = (policy.get("harnesses") or {}).get(harness or "", {})
     layers = [
         ("run", {stage: run_override["tier"]} if run_override and "tier" in run_override else {}),
@@ -305,6 +363,100 @@ def resolve_route(
     if not provider or not model:
         raise ModelUnconfiguredError(f"tier {tier!r} has no provider/model configured ({binding_layer} layer)")
     allow = narrow_allowlist(policy["allowlist"], (run_override or {}).get("allowlist"))
-    if provider not in allow["allowed_providers"] or model not in allow["allowed_models"]:
-        raise ModelRefusedError(f"{provider}/{model} for tier {tier!r} is outside the allowlist")
+    if provider not in allow["allowed_providers"]:
+        raise ProviderNotAllowedError(f"provider {provider!r} for tier {tier!r} is outside the allowlist")
+    if model not in allow["allowed_models"]:
+        raise UnknownModelError(f"model {model!r} for tier {tier!r} is outside the allowlist")
     return Resolution(stage, role, harness, tier, provider, model, route_layer, binding_layer)
+
+
+Availability = Callable[[str, str], bool]
+RESOLUTION_VERSION = 1
+
+
+class StaticAvailability:
+    """Offline availability from config: provider -> models it serves. No probing."""
+
+    def __init__(self, registry: Mapping[str, Iterable[str]]) -> None:
+        self._registry = {p: frozenset(m) for p, m in registry.items()}
+
+    def __call__(self, provider: str, model: str) -> bool:
+        return model in self._registry.get(provider, frozenset())
+
+
+def _check_ceilings(ceilings: Mapping[str, float], usage: Mapping[str, Any] | None) -> None:
+    for key in CEILING_KEYS:
+        if key not in ceilings:
+            continue
+        name = _USAGE_KEY[key]
+        used = (usage or {}).get(name)
+        if not _number(used):
+            raise RoutingError(f"ceiling {key} is set but usage.{name} is missing or invalid")
+        if used >= ceilings[key]:
+            raise RoutingCeilingReached(
+                f"{key} ceiling reached ({used} >= {ceilings[key]})",
+                ceiling=key, limit=ceilings[key], used=used)
+
+
+def _narrow_ceilings(policy_ceilings: Mapping[str, float], per_call: Any) -> dict[str, float]:
+    """A per-call ceiling can only lower or add a limit, never raise one."""
+    result = dict(policy_ceilings)
+    if not isinstance(per_call, Mapping):
+        return result
+    for key in CEILING_KEYS:
+        value = per_call.get(key)
+        if key in per_call and _number(value) and value > 0:
+            result[key] = min(result[key], value) if key in result else value
+    return result
+
+
+def route_dispatch(
+    policy: dict[str, Any],
+    stage: str,
+    role: str | None,
+    *,
+    availability: Availability,
+    harness: str | None = None,
+    run_override: dict[str, Any] | None = None,
+    usage: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve and vet one dispatch; return the routing record for receipt and journal.
+
+    Order: resolve (typed refusal), availability (``ModelUnavailableError``),
+    ceilings (``RoutingCeilingReached``). Nothing here falls back to another
+    provider or model, and nothing probes a live provider.
+    """
+    res = resolve_route(policy, stage, role, harness, run_override)
+    try:
+        available = availability(res.provider, res.model) is True
+    except Exception as exc:  # fail closed: a broken check is "unavailable"
+        raise ModelUnavailableError(f"availability check failed for {res.provider}/{res.model}: {exc}") from exc
+    if not available:
+        raise ModelUnavailableError(f"{res.provider}/{res.model} (tier {res.tier!r}) is unavailable; no fallback")
+    ceilings = _narrow_ceilings(policy.get("ceilings") or {}, (run_override or {}).get("ceilings"))
+    _check_ceilings(ceilings, usage)
+    where = f"stage {stage}" + (f"/{role}" if role else "")
+    return {
+        "version": RESOLUTION_VERSION,
+        "stage": res.stage, "role": res.role, "harness": res.harness,
+        "requested_tier": res.tier, "requested_model": res.model,
+        "resolved_provider": res.provider, "resolved_model": res.model,
+        "policy_layer": res.route_layer, "binding_layer": res.binding_layer,
+        "rationale": (f"{where} -> tier {res.tier} (layer {res.route_layer}); "
+                      f"bound by {res.binding_layer} layer; available; no fallback"),
+        "ceilings": ceilings, "usage": dict(usage or {}),
+        "actual_model_observed": False,
+    }
+
+
+class DispatchRouter:
+    """Policy + injected availability (+ optional usage source) for adapter dispatch."""
+
+    def __init__(self, policy: dict[str, Any], availability: Availability, *, harness: str | None = None,
+                 usage: Callable[[], Mapping[str, Any]] | None = None) -> None:
+        self.policy, self.availability, self.harness, self._usage = policy, availability, harness, usage
+
+    def route(self, stage: str, role: str | None = None,
+              run_override: dict[str, Any] | None = None) -> dict[str, Any]:
+        return route_dispatch(self.policy, stage, role, availability=self.availability, harness=self.harness,
+                              run_override=run_override, usage=self._usage() if self._usage else None)
