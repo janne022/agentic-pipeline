@@ -851,6 +851,17 @@ def _milestone_evidence_current(conn: sqlite3.Connection, feature: sqlite3.Row, 
     return True
 
 
+def _traceability_reason(conn: sqlite3.Connection, feature_id: str) -> str | None:
+    """Refusal reason unless every contract requirement is ``verified`` for the feature's
+    current head and contract hash (#150); lists at most 20 offending requirement ids."""
+    from .traceability import TraceError, ledger_from_connection, unverified_requirements
+    try:
+        bad = unverified_requirements(ledger_from_connection(conn, feature_id))
+    except (TraceError, KeyError, TypeError) as exc:
+        return f"TRACEABILITY_UNREADABLE:{type(exc).__name__}"
+    return "TRACEABILITY_INCOMPLETE:" + ",".join(bad) if bad else None
+
+
 def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head_sha: str,
                                  contract_sha256: str | None) -> None:
     conn.execute(
@@ -3481,6 +3492,9 @@ class Controller:
                     reasons.append("CONTRACT_NOT_APPROVED")
                 if missing_milestones:
                     reasons.append("MILESTONES_INCOMPLETE")
+                trace_reason = _traceability_reason(conn, feature_id)
+                if trace_reason and f_row["contract_version"] >= 1:
+                    reasons.append(trace_reason)
                 if missing_pr:
                     reasons.append("NO_PR")
                 if artifact_error:
@@ -4321,6 +4335,9 @@ class Controller:
             reasons.append("CI_NOT_SUCCESS")
         if f_row["qa_state"] != "APPROVED":
             reasons.append("QA_NOT_APPROVED")
+        trace_reason = _traceability_reason(conn, feature_id)
+        if trace_reason:
+            reasons.append(trace_reason)
         if not _milestone_evidence_current(conn, f_row, expected_head_sha):
             reasons.append("MILESTONES_NOT_VERIFIED_ON_HEAD")  # g0:allow:secrets docs/pipeline-v2/program.md public refusal enum, not a credential
 

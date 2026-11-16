@@ -20,6 +20,8 @@ def _trace_cmd(args) -> int:
         print(f"hpipe trace: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(ledger, sort_keys=True, indent=2) if args.as_json else render_text(ledger))
+    if args.check and any(r["state"] != "verified" for r in ledger["requirements"]):
+        return 1
     return 0
 
 
@@ -317,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--db", type=Path, default=Path(".hermes/artifacts/pipeline-v2/controller.db"),
                          help="controller database (opened read-only)")
     p_trace.add_argument("--json", action="store_true", dest="as_json")
+    p_trace.add_argument("--check", action="store_true",
+                         help="exit 1 when any requirement is not verified")
 
     sub.add_parser(
         "controller",
