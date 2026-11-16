@@ -145,3 +145,30 @@ def test_rename_of_protected_file_is_a_finding(tmp_path):
 def test_option_like_base_is_refused(tmp_path):
     with pytest.raises(ValueError):
         diff_findings(tmp_path, "--output=x")
+
+
+def test_frozen_baseline_path_is_never_exempt_as_added():
+    diff = _d("tests/test_x.py", added=["@pytest.mark." + "skip"])
+    assert detect_weakening(diff, new_files=["tests/test_x.py"]) == []
+    assert _modes_of(detect_weakening(diff, protected=["tests/test_x.py"], new_files=["tests/test_x.py"])) == {"skip_marker_added"}
+
+
+def _modes_of(findings):
+    return {f.mode for f in findings}
+
+
+@pytest.mark.parametrize("raw", [b"tests/test_nl\nx.py", b"tests/test_\xff.py", b'tests/test_"q".py'])
+def test_odd_filenames_are_not_silently_allowed(tmp_path, raw):
+    import os
+    name = os.fsdecode(raw)
+    base_file = tmp_path / name
+    try:
+        base_file.parent.mkdir()
+        base_file.write_bytes(b"def test_a():\n    assert 1\n")
+    except (OSError, ValueError):
+        pytest.skip("filesystem cannot hold this name")
+    _init_git_repo(tmp_path)
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    base_file.write_bytes(b"import pytest\n@pytest.mark." + b"skip\ndef test_a():\n    assert 1\n")
+    _commit_all(tmp_path, "weaken")
+    assert diff_findings(tmp_path, base), "weakening a protected file with an unusual name must be reported"
