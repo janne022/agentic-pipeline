@@ -4918,7 +4918,7 @@ class Controller:
                 conn,
                 feature_id=feature_id,
                 milestone_id=milestone_id,
-                event_type="MODEL_DISPATCH_ROUTED",
+                event_type="MODEL_DISPATCH_ROUTED",  # g0:allow:secrets journal event name, not a credential
                 actor_role="controller",
                 run_id=run_id,
                 lease_id=lease_id,

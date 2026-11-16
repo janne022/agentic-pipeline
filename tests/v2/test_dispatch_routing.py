@@ -182,5 +182,7 @@ def test_controller_journals_dispatch_routing(tmp_path):
     ctrl.record_dispatch_routing("feat-r", "M1", rec, run_id="run-1")
     with ctrl._connect() as conn:
         row = conn.execute(
-            "SELECT details_json FROM journal_events WHERE event_type = 'MODEL_DISPATCH_ROUTED'").fetchone()
+            "SELECT details_json FROM journal_events "
+            "WHERE event_type = 'MODEL_DISPATCH_ROUTED'"  # g0:allow:secrets journal event name, not a credential
+        ).fetchone()
     assert json.loads(row[0])["routing"]["resolved_model"] == STRONG[1]
