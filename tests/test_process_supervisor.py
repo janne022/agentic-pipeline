@@ -212,7 +212,14 @@ def test_double_forked_setsid_grandchild_is_found_and_killed(supervisor, tmp_pat
     grandchild = _identity(_wait_for_pid_file(pid_file))
     try:
         assert grandchild is not None
+        # The pid file is written before the intermediate exits; wait (bounded, on the
+        # condition) for the kernel to reparent the grandchild to this subreaper.
+        deadline = time.monotonic() + 5.0
         info = ps.read_proc(grandchild[0])
+        while info is not None and info.ppid != os.getpid() and time.monotonic() < deadline:
+            time.sleep(0.01)
+            info = ps.read_proc(grandchild[0])
+        assert info is not None
         assert info.ppid == os.getpid(), "detached grandchild must be reparented to the subreaper"
         assert info.sid != proc.sid
         (result,) = supervisor.terminate_lease("lease-a", grace_s=1.0)
