@@ -1,5 +1,7 @@
 import subprocess
 
+import re
+
 import pytest
 
 from hermes_pipeline import ci_verdict, mergeauth
@@ -265,3 +267,56 @@ def test_review_cannot_pass_without_required_policy_or_open_pr(monkeypatch, poli
     monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
     monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a: [])
     assert ci_verdict.verdict("acme/project", 7)["state"] != "passed"
+
+
+LEAKS = ["token: abcdef123456", "password: hunter2", "MY_TOKEN: abcdef", "api_secret abc", "token 'abc'",
+         "token: [SUPERSECRET123, more", "password: [S", "secrets: [S", 'authorization: [ "S"', "x-token: abc123"]
+HEAD12 = "a" * 12
+
+
+def _failing(names, detail="[('completed', 'failure')]"):
+    return f"base 'main' required checks at head {HEAD12}: " + "; ".join(f"{n}: {detail}" for n in names)
+
+
+def test_required_check_named_secrets_is_not_redacted():
+    text = _failing(["secrets"]) + "; unit: never run or missing required app"
+    assert ci_verdict._safe_evidence(text, ["secrets", "unit"]) == text
+    ok = f"unit, secrets: completed/success at head {HEAD12}"
+    assert ci_verdict._safe_evidence(ok, ["unit", "secrets"]) == ok
+
+
+@pytest.mark.parametrize("name", ["token", "secrets", "password", "authorization", "x-token"])
+@pytest.mark.parametrize("leak", LEAKS)
+def test_keyword_named_check_never_shields_leaks(name, leak):
+    for text in (f"unreadable: {leak}", f"base 'main' required checks unreadable: {leak}",
+                 _failing([name]) + f"; {leak}", f"{name}: {leak}"):
+        result = ci_verdict._safe_evidence(text, [name])
+        assert result == ci_verdict._safe_error(Exception(text)) or result == text
+        main = ci_verdict._safe_error(Exception(text))
+        if result != main:  # only the exact generated grammar may differ from main
+            assert result == text and leak not in text
+
+
+def test_never_reveals_what_main_hides():
+    names = ["token", "secrets", "unit", "x-token", "authorization"]
+    crafted = [f"{p}{leak}{q}" for leak in LEAKS for p in ("", "unreadable: ", "secrets: ", "token: [", "unit: ")
+               for q in ("", "; unit: never run or missing required app")]
+    assert len(crafted) >= 50
+    for text in crafted:
+        for required in (names, ["token"], ["secrets"], []):
+            result = ci_verdict._safe_evidence(text, required)
+            main = ci_verdict._safe_error(Exception(text))
+            hidden = [w for w in re.findall(r"[A-Za-z0-9_]{6,}", text) if w not in main and w not in names]
+            assert all(w not in result for w in hidden), (text, required, result)
+
+
+def test_secrets_named_check_keeps_name_but_credential_detail_is_redacted():
+    text = _failing(["secrets"]) + "; token: abc123"
+    result = ci_verdict._safe_evidence(text, ["secrets"])
+    assert "abc123" not in result and "[redacted]" in result
+
+
+def test_token_shaped_check_name_is_scrubbed():
+    name = "ghp_" + "a" * 30
+    text = f"{name}, unit: completed/success at head {HEAD12}"
+    assert name not in ci_verdict._safe_evidence(text, [name, "unit"])

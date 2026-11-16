@@ -163,3 +163,23 @@ def test_foreign_wal_database_is_not_modified(tmp_path):
         files_before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
         assert not is_controller_database(db)
         assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == files_before
+
+
+@pytest.mark.parametrize('field,value', [
+    ('worktree_path', 'relative/dir'),
+    ('worktree_path', '{tmp}/../escape'),
+    ('worktree_path', '{tmp}/does-not-exist'),
+    ('worktree_path', '{tmp}/controller.db'),
+    ('repository', 'not-a-slug'),
+    ('repository', '../../etc'),
+])
+def test_create_rejects_unsafe_worktree_path_or_repository(board, tmp_path, field, value):
+    server, controller = board
+    (tmp_path / 'controller.db').touch()
+    body = {'feature_id': 'card-x', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-x'}
+    body[field] = value.replace('{tmp}', str(tmp_path))
+    status, result = call(server, 'POST', '/api/cards', body, **headers(server))
+    assert status == 400
+    assert result['error'] in {'invalid_worktree_path', 'invalid_repository'}
+    assert call(server, 'GET', '/api/cards')[1]['cards'] == []
