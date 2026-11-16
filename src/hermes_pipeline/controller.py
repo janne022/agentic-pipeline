@@ -20,6 +20,7 @@ from typing import Any, Callable, Protocol
 import uuid
 import warnings
 
+from .model_routing import narrow_allowlist, trusted_allowlist
 from .process_supervisor import ProcessSupervisor
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
@@ -4392,7 +4393,9 @@ class Controller:
     ) -> dict[str, Any]:
         with self._connect() as conn:
             feat = self._require_feature_row(conn, feature_id)
-            eff_allowlist = allowlist or DEFAULT_CODEX_ALLOWLIST
+            eff_allowlist = narrow_allowlist(
+                trusted_allowlist(self.root, DEFAULT_CODEX_ALLOWLIST), allowlist
+            )
             allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
             allowed_models = eff_allowlist.get("allowed_models", ["gpt-6-luna", "gpt-6.1-sol"])
             tier_defaults = eff_allowlist.get(
