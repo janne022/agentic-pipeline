@@ -23,7 +23,7 @@ import warnings
 from . import ci_admission
 from .model_routing import narrow_allowlist, trusted_allowlist
 from .process_supervisor import ProcessSupervisor
-from . import spec_verification, test_correction
+from . import failure_policy, spec_verification, test_correction
 from .protected_set import diff_findings
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
@@ -682,7 +682,7 @@ CREATE TABLE IF NOT EXISTS product_direction_approvals (
     feature_id TEXT,
     PRIMARY KEY (artifact_hash, approver)
 );
-""" + spec_verification.SCHEMA + test_correction.SCHEMA
+""" + spec_verification.SCHEMA + test_correction.SCHEMA + failure_policy.SCHEMA
 
 PRODUCT_DIRECTION_FILES = ("PRODUCT.md", "DESIGN.md", "design/APPROVED.md")
 
@@ -2155,6 +2155,150 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def _uncleared_failure(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> sqlite3.Row | None:
+        """First unresolved owner decision or oracle failure without a covering approved correction."""
+        corrections = None
+        for row in failure_policy.open_blocking(conn, feature["feature_id"], milestone_id):
+            if row["decision"] != failure_policy.DECISION_TEST_CORRECTION:
+                return row
+            if corrections is None:
+                corrections = self._valid_corrections(conn, feature, Path(feature["canonical_worktree"]))
+            if not failure_policy.covered_by_correction(row, corrections):
+                return row
+        return None
+
+    def _require_failure_decision_clear(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> None:
+        """Refuse an implementer retry while a typed failure decision is open (#151)."""
+        row = self._uncleared_failure(conn, feature, milestone_id)
+        if row is None:
+            return
+        raise ControllerError(
+            "failure_decision_open", "$.milestone_id", "no open failure decision", row["decision"],
+            category="ACCEPTANCE_GAP", retryable=False,
+            required_action={
+                failure_policy.DECISION_TEST_CORRECTION: "request_test_correction and obtain an independent approval; "
+                                                         "an implementer may not rewrite the test",
+                failure_policy.DECISION_OWNER: "owner/planner resolves the specification ambiguity",
+                failure_policy.DECISION_EXHAUSTED: "owner decides: resolve_failure_decision to grant a new budget",
+            }[row["decision"]])
+
+    def record_failed_attempt(
+        self, feature_id: str, milestone_id: str, *, recorder: str, idempotency_key: str, failing_ids: list[str],
+        output: str = "", infrastructure_error: bool = False, oracle_invalid: bool = False,
+        spec_ambiguous: bool = False, passed_on_rerun: bool = False,
+        config: failure_policy.PolicyConfig | None = None,
+    ) -> dict[str, Any]:
+        """Append a failed attempt with its bounded handoff artifact and routing decision (#151).
+
+        The ledger row is never rewritten (only resolved), so attempt counts and
+        escalation decisions survive retries. Budget-exhausted and ambiguous-spec
+        decisions move the milestone to BLOCKED_EXTERNAL; others to FAILED_RETRYABLE.
+        """
+        for label, value in (("recorder", recorder), ("idempotency_key", idempotency_key)):
+            if spec_verification.clean_name(value) is None:
+                raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
+        cfg = config or failure_policy.PolicyConfig()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                m_row = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                     (feature_id, milestone_id)).fetchone()
+                if m_row is None:
+                    raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
+                if m_row["active_lease_id"] is not None:
+                    raise ControllerError("failure_lease_active", "$.milestone.active_lease_id", "released lease",
+                                          m_row["active_lease_id"], category="RUN_PROTOCOL_ERROR", retryable=True)
+                row = failure_policy.record(
+                    conn, feature_id=feature_id, milestone_id=milestone_id, recorded_by=recorder.strip(),
+                    head_sha=feature["head_sha"] or "", contract_hash=feature["contract_sha256"] or "",
+                    evidence={"failing_ids": failing_ids, "output": output, "infrastructure_error": infrastructure_error,
+                              "oracle_invalid": oracle_invalid, "spec_ambiguous": spec_ambiguous,
+                              "passed_on_rerun": passed_on_rerun},
+                    idempotency_key=idempotency_key.strip(), created_at=_now_iso(), config=cfg)
+                target = "BLOCKED_EXTERNAL" if row["decision"] in failure_policy.BLOCKING_STATE else "FAILED_RETRYABLE"
+                if m_row["state"] != target and can_transition_milestone(m_row["state"], target):
+                    conn.execute("UPDATE milestones SET state = ? WHERE feature_id = ? AND milestone_id = ?",
+                                 (target, feature_id, milestone_id))
+                conn.execute("COMMIT")
+                return failure_policy.row_dict(row)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def plan_retry(
+        self, feature_id: str, milestone_id: str, *, router: Any = None, role: str = "backend-worker",
+        config: failure_policy.PolicyConfig | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch decision for the next attempt: action, resume context and model route.
+
+        ``router`` is a ``DispatchRouter``. An escalated retry asks it for the strong tier
+        (``run_override={"tier": "strong"}``); an unavailable model raises, with no fallback.
+        The context is the latest bounded artifact plus prior-attempt summaries, never a transcript.
+        """
+        cfg = config or failure_policy.PolicyConfig()
+        with self._connect() as conn:
+            feature = self._require_feature_row(conn, feature_id)
+            blocked = self._uncleared_failure(conn, feature, milestone_id)
+            row = blocked or failure_policy.latest_open(conn, feature_id, milestone_id)
+            if row is None:
+                return {"action": "none", "retry": False}
+            decision = row["decision"]
+            if blocked is None and decision not in failure_policy.RETRYABLE:
+                decision = failure_policy.DECISION_RETRY  # oracle row cleared by a covering correction
+            out: dict[str, Any] = {"action": decision, "attempt": row["attempt_no"],
+                                   "classification": row["classification"],
+                                   "retry": decision in failure_policy.RETRYABLE}
+            if not out["retry"]:
+                return out
+            out["context"] = failure_policy.resume_context(conn, feature_id, milestone_id, row, cfg.handoff.max_excerpt_bytes)
+        if router is not None:
+            override = {"tier": failure_policy.STRONG_TIER} if decision == failure_policy.DECISION_RETRY_STRONG else None
+            out["route"] = router.route("implement", role, run_override=override)
+        return out
+
+    def resolve_failure_decision(self, feature_id: str, milestone_id: str, *, decider: str, resolution: str) -> dict[str, Any]:
+        """Owner/planner resolves a blocked or ambiguity decision; the milestone is requeued
+        and the product-failure budget restarts. Earlier attempts stay in the ledger."""
+        for label, value in (("decider", decider), ("resolution", resolution)):
+            if spec_verification.clean_name(value) is None:
+                raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_feature_row(conn, feature_id)
+                row = next((r for r in reversed(failure_policy.open_blocking(conn, feature_id, milestone_id))
+                            if r["decision"] in failure_policy.BLOCKING_STATE), None)
+                if row is None:
+                    raise ControllerError("no_failure_decision_open", "$.milestone_id", "open owner decision",
+                                          None, category="RUN_PROTOCOL_ERROR", retryable=False)
+                workers = {r["worker_id"] for r in conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
+                if decider.strip().casefold() in {w.casefold() for w in workers} | {row["recorded_by"].casefold()}:
+                    raise ControllerError("self_resolution_refused", "$.decider", "decider independent of workers and recorder",
+                                          decider, category="RUN_PROTOCOL_ERROR", retryable=False)
+                now = _now_iso()
+                conn.execute("UPDATE failure_attempts SET budget_reset = 1 WHERE feature_id = ? AND milestone_id = ?",
+                             (feature_id, milestone_id))
+                conn.execute("UPDATE failure_attempts SET resolved_by = ?, resolved_at = ?, resolution = ? "
+                             "WHERE feature_id = ? AND milestone_id = ? AND resolved_at IS NULL AND decision IN (?, ?)",
+                             (decider.strip(), now, resolution.strip(), feature_id, milestone_id,
+                              *sorted(failure_policy.BLOCKING_STATE)))
+                conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ? AND milestone_id = ? "
+                             "AND state = 'BLOCKED_EXTERNAL'", (feature_id, milestone_id))
+                conn.execute("COMMIT")
+                return {"feature_id": feature_id, "milestone_id": milestone_id, "resolved_by": decider.strip(), "resolved_at": now}
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def failure_attempts(self, feature_id: str, milestone_id: str | None = None) -> list[dict[str, Any]]:
+        """Audit view: every recorded failed attempt, oldest first."""
+        sql, args = "SELECT * FROM failure_attempts WHERE feature_id = ?", [feature_id]
+        if milestone_id is not None:
+            sql, args = sql + " AND milestone_id = ?", args + [milestone_id]
+        with self._connect() as conn:
+            return [failure_policy.row_dict(r) for r in conn.execute(sql + " ORDER BY attempt_id", args)]
+
     def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
         feature = self._require_feature_row(conn, feature_id)
         rows = conn.execute(
@@ -2382,6 +2526,7 @@ class Controller:
                 self._require_dependency_worktree_current(conn, f_row, m_row)
                 self._require_product_direction(conn, f_row, milestone_id)
                 self._require_spec_verification(conn, f_row, worker_id.strip())
+                self._require_failure_decision_clear(conn, f_row, milestone_id)
                 now = time.time()
                 lease_id = "lease-" + str(uuid.uuid4())
                 try:
