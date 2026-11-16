@@ -3412,6 +3412,45 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def observe_ci(
+        self,
+        feature_id: str,
+        *,
+        pr_number: int,
+        observer: Callable[[str, int], dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Supported admission path: run the ci_verdict observer for the feature's exact head.
+
+        The controller process mints its own per-run credential (never returned or stored)
+        and feeds the receipt to ``process_ci_notification``. A failed receipt is recorded
+        as FAILED; other non-passed receipts are not recorded; a receipt for another head
+        is journaled and ignored as stale."""
+        if not ci_admission.platform_supported():
+            raise ControllerError(ci_admission.UNSUPPORTED_CODE, "$.ci_receipt",
+                                  "Linux launcher-issued credential", "unsupported platform",
+                                  category="ACCEPTANCE_GAP", retryable=False)
+        if observer is None:
+            from .ci_verdict import verdict as observer
+        feature = self.get_feature(feature_id)
+        receipt = observer(feature["repository"], int(pr_number))
+        state = receipt.get("state") if isinstance(receipt, dict) else None
+        head = receipt.get("head") if isinstance(receipt, dict) else None
+        if state not in ("passed", "failed") or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+            return {"admitted": False, "observed_state": state, "reason": "no_admissible_receipt"}
+        key = f"observe-ci:{feature_id}:{head}:{state}:{feature['revision']}"
+        if state == "failed":
+            res = self.process_ci_notification(feature_id, head_sha=head, ci_state="FAILED", idempotency_key=key,
+                                               details={"observer_receipt_state": state})
+            return {"admitted": False, "observed_state": state, "result": res}
+        if self.ci_admission_authority is None:
+            self.ci_admission_authority = ci_admission.CIAdmissionAuthority()
+        run_id = f"observe-{uuid.uuid4().hex}"
+        res = self.process_ci_notification(
+            feature_id, head_sha=head, ci_state="SUCCESS", idempotency_key=key,
+            details={"observer_receipt_state": state}, ci_receipt=receipt, ci_run_id=run_id,
+            ci_credential=self.ci_admission_authority.issue(run_id, head))
+        return {"admitted": not res.get("ignored", False), "observed_state": state, "result": res}
+
     def process_ci_notification(
         self,
         feature_id: str,
@@ -5157,6 +5196,13 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_pci.add_argument("--expected-revision", type=int, default=None)
     p_pci.add_argument("--idempotency-key", required=True)
 
+    p_obs = sub.add_parser(
+        "observe-ci",
+        help="run the ci_verdict observer for the feature's exact head and admit CI SUCCESS "
+             "with an in-process credential (Linux only; process-ci SUCCESS is refused)")
+    p_obs.add_argument("--feature", required=True)
+    p_obs.add_argument("--pr", type=int, required=True)
+
     p_rrev = sub.add_parser("record-review", help="record review verdict")
     p_rrev.add_argument("--feature", required=True)
     p_rrev.add_argument("--head-sha", required=True)
@@ -5392,6 +5438,8 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             out = {"ok": True, "required": req, "observed": obs}
         elif args.subcommand == "check-db-target":
             out = {"ok": True, "database": validate_safe_db_target(args.target)}
+        elif args.subcommand == "observe-ci":
+            out = ctrl.observe_ci(args.feature, pr_number=args.pr)
         elif args.subcommand == "process-ci":
             out = ctrl.process_ci_notification(
                 args.feature,
