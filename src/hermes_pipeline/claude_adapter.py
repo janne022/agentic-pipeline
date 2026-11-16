@@ -110,8 +110,11 @@ class SubprocessTransport:
         if self._process is not None:
             raise ClaudeAdapterError("transport_reused", "one transport serves one process")
         try:
-            kwargs: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {
-                "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+            kwargs: dict[str, Any] = {}
+            if os.name == "posix":
+                kwargs["start_new_session"] = True
+            else:
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             self._process = subprocess.Popen(
                 list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, **kwargs)

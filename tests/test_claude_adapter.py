@@ -40,7 +40,8 @@ def test_start_runs_in_worktree_with_role_flags(tmp_path):
     assert argv[argv.index("--session-id") + 1] == record["session_id"]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
     tools = argv[argv.index("--allowedTools") + 1].split(",")
-    assert "Edit" in tools and "mcp__hpipe-dev__wsl_pytest" in tools
+    assert "Edit" in tools
+    assert "mcp__hpipe-dev__wsl_pytest" in tools
     assert argv[argv.index("--disallowedTools") + 1] == "Task,Agent"
     assert "--model" in argv  # manifest claude_model "sonnet" for backend-worker
 
