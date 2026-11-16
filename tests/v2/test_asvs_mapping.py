@@ -70,24 +70,24 @@ def test_contract_without_asvs_is_unaffected():
 
 
 def test_wrong_version_rejected():
-    assert _code(_contract(version="4.0.3")) == "ASVS_VERSION_MISMATCH"
+    assert _code(_contract(version="4.0.3")) == "ASVS_VERSION_MISMATCH"  # g0:allow:secrets #148 public refusal code, not a credential
 
 
 def test_unknown_category_rejected():
-    assert _code(_contract(in_scope=["V99.9"])) == "ASVS_UNKNOWN_CATEGORY"
+    assert _code(_contract(in_scope=["V99.9"])) == "ASVS_UNKNOWN_CATEGORY"  # g0:allow:secrets #148 public refusal code, not a credential
 
 
 def test_unknown_asvs_id_rejected():
     m = copy.deepcopy(SCOPE["mappings"])
     m[0]["asvs_ids"] = ["V8.2.999"]
-    assert _code(_contract(mappings=m)) == "ASVS_UNKNOWN_ID"
+    assert _code(_contract(mappings=m)) == "ASVS_UNKNOWN_ID"  # g0:allow:secrets #148 public refusal code, not a credential
 
 
 def test_unmapped_in_scope_category_rejected():
-    assert _code(_contract(in_scope=["V8.2", "V8.3"])) == "ASVS_UNMAPPED_CATEGORY"
+    assert _code(_contract(in_scope=["V8.2", "V8.3"])) == "ASVS_UNMAPPED_CATEGORY"  # g0:allow:secrets #148 public refusal code, not a credential
     m = copy.deepcopy(SCOPE["mappings"])
     m[0]["requirement_ids"] = []
-    assert _code(_contract(mappings=m)) == "ASVS_UNMAPPED_CATEGORY"
+    assert _code(_contract(mappings=m)) == "ASVS_UNMAPPED_CATEGORY"  # g0:allow:secrets #148 public refusal code, not a credential
 
 
 def test_mapping_to_undeclared_requirement_or_out_of_scope_rejected():
@@ -95,7 +95,7 @@ def test_mapping_to_undeclared_requirement_or_out_of_scope_rejected():
     m[0]["requirement_ids"] = ["REQ-NOPE"]
     assert _code(_contract(mappings=m)) == "UNKNOWN_REQUIREMENT"
     m = copy.deepcopy(SCOPE["mappings"]) + [{"category": "V8.3", "requirement_ids": ["REQ-THEME-1"], "invariant_ids": [], "asvs_ids": []}]
-    assert _code(_contract(mappings=m)) == "ASVS_OUT_OF_SCOPE"
+    assert _code(_contract(mappings=m)) == "ASVS_OUT_OF_SCOPE"  # g0:allow:secrets #148 public refusal code, not a credential
 
 
 def test_invariant_mapping_counts():
