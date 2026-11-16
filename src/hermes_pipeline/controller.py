@@ -35,7 +35,9 @@ from .testing_contracts import (
     admit_check,
     require_boundary,
     resolve_strategy,
+    PLANNING_FIELDS,
     validate_contract,
+    validate_planning_outputs,
 )
 
 
@@ -306,7 +308,7 @@ def validate_milestone_dag(contract: dict[str, Any]) -> list[str]:
     if not isinstance(contract, dict) or not isinstance(contract.get("milestones"), list) or not contract["milestones"]:
         raise ControllerError("invalid_contract", "$.milestones", "nonempty milestone list", contract)
 
-    base_copy = dict(contract)
+    base_copy = {k: v for k, v in contract.items() if k not in PLANNING_FIELDS}
     stripped_milestones = []
     deps_by_id: dict[str, list[str]] = {}
     meta_by_id: dict[str, dict[str, Any]] = {}
@@ -1540,6 +1542,13 @@ class Controller:
         if not isinstance(approver, str) or not approver.strip():
             raise ControllerError("invalid_approver", "$.approver", "nonempty approver string", approver)
         topo_order = validate_milestone_dag(contract)
+        try:
+            validate_planning_outputs(contract)
+        except ContractError as exc:
+            raise ControllerError(
+                exc.code, exc.field_path, exc.expected_schema, None,
+                category="TOOL_SCHEMA_ERROR", retryable=exc.retryable, required_action=exc.required_action,
+            ) from exc
         idem_payload = {
             "op": "approve_contract",
             "feature_id": feature_id,
