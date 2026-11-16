@@ -82,7 +82,7 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
     added_paths = set(new_files)
     out: list[Finding] = []
     for path, f in sorted(_parse(diff).items()):
-        if path in added_paths or not is_protected(path, extra):
+        if (path in added_paths and path not in extra) or not is_protected(path, extra):
             continue
         if f["deleted"]:
             out.append(Finding("deleted_protected_file", path, "protected file deleted"))
