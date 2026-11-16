@@ -2020,12 +2020,15 @@ def _call_shadowed_names(
     known_files = set(files.values())
     package_inits: dict[str, frozenset[str] | None] = {}
     module_defs: dict[str, dict[str, int] | None] = {}
+    module_reexports: dict[str, dict[str, tuple[str | None, int, str]] | None] = {}
+    js_reexports: dict[str, dict[str, Any]] = {}
     for relative, sites in calls.items():
         if not relative.endswith(".py"):
             result.update(_js_direct_block_bindings(
                 repo / relative, relative, sites, uncertain=uncertain, repo=repo,
                 known_files=known_files, module_bindings=module_bindings,
-                import_targets=import_targets, js_exports=js_exports))
+                import_targets=import_targets, js_exports=js_exports,
+                js_reexports=js_reexports))
             continue
         try:
             tree = ast.parse((repo / relative).read_text(encoding="utf-8"), filename=relative)
@@ -2158,7 +2161,8 @@ def _call_shadowed_names(
                             (module, node.lineno, id(node) in scopes[self.current]["direct_statements"]))
                         continue
                     definition = _from_import_definition(
-                        repo, relative, known_files, module_defs, node.module, node.level, item.name)
+                        repo, relative, known_files, module_defs, node.module, node.level, item.name,
+                        reexports=module_reexports)
                     scopes[self.current]["def_imports"].setdefault(item.asname or item.name, []).append(
                         (definition, node.lineno, id(node) in scopes[self.current]["direct_statements"]))
 
@@ -2432,16 +2436,80 @@ def _module_definitions(repo: Path, file: str) -> dict[str, int] | None:
     return {name: lines[0] for name, lines in direct.items() if len(lines) == 1 and name not in other}
 
 
+#: How many re-export hops a chain is followed through. A longer chain is not
+#: attributed: it stays unresolved rather than guessed.
+_MAX_REEXPORT_DEPTH = 8
+
+
+def _module_from_imports(repo: Path, file: str) -> dict[str, tuple[str | None, int, str]] | None:
+    """Names a module binds only by one top-level ``from m import n [as a]``.
+
+    alias -> (module, level, imported name). A name that anything else also
+    binds (a second import, an assignment, a def, ``global``), a star import
+    or a dynamic package hook anywhere makes the module unreadable (None) or
+    drops that name: a re-export is followed only when nothing else could be
+    the value the name holds.
+    """
+    try:
+        text = (repo / file).read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=file)
+    except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
+        return None
+    if _DYNAMIC_PACKAGE_HOOKS.search(text):
+        return None
+    binders: dict[str, int] = {}
+
+    def bind(name: str) -> None:
+        binders[name] = binders.get(name, 0) + 1
+
+    try:
+        for part in ast.walk(tree):
+            if isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
+                bind(part.id)
+            elif isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bind(part.name)
+            elif isinstance(part, (ast.Import, ast.ImportFrom)):
+                for alias in part.names:
+                    if alias.name == "*":
+                        return None
+                    bind(alias.asname or alias.name.split(".")[0])
+            elif isinstance(part, (ast.Global, ast.Nonlocal)):
+                for name in part.names:
+                    bind(name)
+                    bind(name)
+            elif isinstance(part, ast.ExceptHandler) and part.name:
+                bind(part.name)
+            elif isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+                bind(part.name)
+            elif isinstance(part, ast.MatchMapping) and part.rest:
+                bind(part.rest)
+    except RecursionError:
+        return None
+    found: dict[str, tuple[str | None, int, str]] = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            for alias in statement.names:
+                bound = alias.asname or alias.name
+                if binders.get(bound) == 1:
+                    found[bound] = (statement.module, statement.level, alias.name)
+    return found
+
+
 def _from_import_definition(
     repo: Path, relative: str, known_files: set[str],
     cache: dict[str, dict[str, int] | None],
     module: str | None, level: int, name: str,
+    *, reexports: dict[str, dict[str, tuple[str | None, int, str]] | None] | None = None,
+    _seen: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[str, int] | None:
     """The (file, line) of the definition ``from <module> import <name>`` binds.
 
     The module is one exact first-party file (``<pkg>/__init__.py`` or
     ``<pkg>.py``); ``name`` must be a single top-level plain ``def``/``class``
-    there that nothing rebinds. Re-exports are not followed.
+    there that nothing rebinds. A name the module only re-imports
+    (``from .a import name``) is followed to its definition, at most
+    ``_MAX_REEXPORT_DEPTH`` hops and never around a cycle; a chain that is
+    broken, ambiguous, cyclic or too long attributes nothing.
     """
     if name == "*":
         return None
@@ -2468,9 +2536,23 @@ def _from_import_definition(
     if file not in cache:
         cache[file] = _module_definitions(repo, file)
     definitions = cache[file]
-    if definitions is None or name not in definitions:
+    if definitions is None:
         return None
-    return (file, definitions[name])
+    if name in definitions:
+        return (file, definitions[name])
+    key = (file, name)
+    if key in _seen or len(_seen) >= _MAX_REEXPORT_DEPTH:
+        return None
+    if reexports is None:
+        reexports = {}
+    if file not in reexports:
+        reexports[file] = _module_from_imports(repo, file)
+    hop = (reexports[file] or {}).get(name)
+    if hop is None:
+        return None
+    return _from_import_definition(
+        repo, file, known_files, cache, hop[0], hop[1], hop[2],
+        reexports=reexports, _seen=_seen | {key})
 
 
 def _from_import_submodule(
@@ -2561,6 +2643,7 @@ def _js_direct_block_bindings(
     module_bindings: dict[tuple[str, int], dict[str, str]] | None = None,
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
     js_exports: dict[str, dict[str, tuple[str, int, int] | None]] | None = None,
+    js_reexports: dict[str, dict[str, Any]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Recognize initialized destructuring in the call's direct block.
 
@@ -2689,6 +2772,9 @@ def _js_direct_block_bindings(
         return found.pop() if len(found) == 1 else None
 
     exports_cache = js_exports if js_exports is not None else {}
+    #: file -> {"ok": bool, "named": {exported: (file | None, original)},
+    #: "star": [file | None], "dupes": {names exported more than once}}.
+    reexport_info = js_reexports if js_reexports is not None else {}
 
     def module_exports(target: str) -> dict[str, tuple[str, int, int] | None]:
         """exported name -> (local top-level declaration, its line), or None.
@@ -2701,6 +2787,8 @@ def _js_direct_block_bindings(
         if target in exports_cache:
             return exports_cache[target]
         exports: dict[str, tuple[str, int, int] | None] = {}
+        info: dict[str, Any] = {"ok": False, "named": {}, "star": [], "dupes": set()}
+        reexport_info[target] = info
         try:
             if repo is None:
                 raise ValueError("no repository")
@@ -2760,6 +2848,8 @@ def _js_direct_block_bindings(
                     declare(name, line, end)
 
         def export(name: str, entry: tuple[str, int, int] | None) -> None:
+            if name in exports:
+                info["dupes"].add(name)
             exports[name] = None if name in exports else entry
 
         children = tree.named_children
@@ -2778,13 +2868,32 @@ def _js_direct_block_bindings(
             declaration = statement.child_by_field_name("declaration")
             value = statement.child_by_field_name("value")
             if source_node is not None:
-                # ``export { a } from`` / ``export * as ns from``: not followed.
+                # ``export { a } from`` / ``export * from`` keep the module
+                # they name so a chain can be followed; ``export * as ns from``
+                # and any shape not read stay unfollowed.
+                spec = name_of(source_node)[1:-1] if source_node.type == "string" else ""
+                spec_file = resolve_specifier(spec)
+                clause_parts = [part for part in statement.named_children if part.type == "export_clause"]
+                if not clause_parts and not any(part.type == "namespace_export" for part in statement.named_children) \
+                        and any(child.type == "*" for child in statement.children):
+                    info["star"].append(spec_file)
                 for part in statement.named_children:
                     for item in part.named_children if part.type == "export_clause" else [part]:
                         named = item.child_by_field_name("alias") or item.child_by_field_name("name") \
                             if item.type == "export_specifier" else (item if item.type == "identifier" else None)
+                        if part.type == "namespace_export" and item.type == "identifier":
+                            export(name_of(item), None)
+                            info["named"][name_of(item)] = (None, "")
+                            continue
                         if named is not None:
-                            export(name_of(named), None)
+                            exported_name = name_of(named)
+                            export(exported_name, None)
+                            original = item.child_by_field_name("name") if item.type == "export_specifier" else None
+                            info["named"][exported_name] = (
+                                (spec_file, name_of(original))
+                                if spec_file and original is not None and item.type == "export_specifier"
+                                and not any(c.type == "type" for c in item.children)
+                                else (None, ""))
                 continue
             if default:
                 if declaration is not None:
@@ -2810,8 +2919,56 @@ def _js_direct_block_bindings(
                 if local is None or alias is None:
                     continue
                 export(name_of(alias), locals_.get(name_of(local)) if local.type == "identifier" else None)
+        info["ok"] = True
         exports_cache[target] = exports
         return exports
+
+    unknown_export = object()
+
+    def defining_export(file: str, name: str, seen: frozenset[tuple[str, str]]) -> Any:
+        """(file, name) of the declaration ``file`` exports as ``name``.
+
+        Follows ``export { n } from`` and ``export * from`` hops. Returns None
+        when the module has no such export and ``unknown_export`` when the
+        answer cannot be proven: an unreadable module, an unresolved
+        specifier, a cycle, a chain past the depth bound, a name exported more
+        than once, or two stars that reach different declarations.
+        """
+        if (file, name) in seen or len(seen) >= _MAX_REEXPORT_DEPTH:
+            return unknown_export
+        exports = module_exports(file)
+        info = reexport_info.get(file)
+        if info is None or not info["ok"] or name in info["dupes"]:
+            return unknown_export
+        if name in exports:
+            entry = exports[name]
+            if entry is not None:
+                return (file, name)
+            hop = info["named"].get(name)
+            if hop is None or hop[0] is None:
+                return unknown_export
+            return defining_export(hop[0], hop[1], seen | {(file, name)})
+        if name == "default":
+            return None if all(star is not None for star in info["star"]) else unknown_export
+        found: set[tuple[str, str]] = set()
+        for star in info["star"]:
+            if star is None:
+                return unknown_export
+            outcome = defining_export(star, name, seen | {(file, name)})
+            if outcome is unknown_export:
+                return unknown_export
+            if outcome is not None:
+                found.add(outcome)
+        if len(found) > 1:
+            return unknown_export
+        return next(iter(found)) if found else None
+
+    def canonical_import(file: str, name: str) -> tuple[str, str]:
+        """The import's target moved to the defining module, or unchanged."""
+        outcome = defining_export(file, name, frozenset())
+        if outcome is None or outcome is unknown_export:
+            return (file, name)
+        return outcome
 
     def import_bindings(statement: Any) -> dict[str, tuple[str, str, str] | None] | None:
         """local name -> (kind, file, exported name), or None when unresolved.
@@ -3020,7 +3177,7 @@ def _js_direct_block_bindings(
                    if target[0] == "namespace"}
         if module_bindings is not None and modules:
             module_bindings[site] = modules
-        named = {name: (target[1], target[2]) for name, target in visible.items()
+        named = {name: canonical_import(target[1], target[2]) for name, target in visible.items()
                  if target[0] == "named"}
         if import_targets is not None and named:
             import_targets[site] = named
