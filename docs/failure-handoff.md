@@ -58,7 +58,7 @@ Defaults N=2 (`HandoffConfig.max_source_repair_attempts`, D5) and E=1
 - `test_correction_required` refuses `acquire_lease` for the milestone, so an
   implementer cannot retry by rewriting the test. The oracle is cleared only
   by a still-valid, independently approved `request_test_correction` made after
-  the failure that covers the failing case ids (or names no cases). Rewritten
+  the failure that whose case ids include every failing case id (a correction naming no cases covers nothing). Every unresolved oracle or owner decision must be cleared; a later retryable attempt never hides an earlier one, and owner resolution does not clear an oracle failure. Rewritten
   protected tests are also refused at verification (`protected_set_weakened`).
 
 ## Ledger

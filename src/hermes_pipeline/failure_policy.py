@@ -158,13 +158,20 @@ def latest_open(conn: sqlite3.Connection, feature_id: str, milestone_id: str) ->
         "ORDER BY attempt_no DESC LIMIT 1", (feature_id, milestone_id)).fetchone()
 
 
+def open_blocking(conn: sqlite3.Connection, feature_id: str, milestone_id: str) -> list[sqlite3.Row]:
+    """Every unresolved non-retryable row, oldest first. A later retryable row never hides one."""
+    return conn.execute(
+        "SELECT * FROM failure_attempts WHERE feature_id = ? AND milestone_id = ? AND resolved_at IS NULL "
+        "AND decision NOT IN (?, ?) ORDER BY attempt_no", (feature_id, milestone_id, *sorted(RETRYABLE))).fetchall()
+
+
 def covered_by_correction(row: sqlite3.Row, corrections: list[sqlite3.Row]) -> bool:
     """An oracle failure is cleared by a still-valid approved correction made after it
-    that names every failing case (or names no cases, meaning the whole path set)."""
+    whose case ids include every failing case id. A correction naming no cases covers nothing."""
     failing = set(json.loads(row["failing_ids_json"]))
     for c in corrections:
         wanted = set(json.loads(c["case_ids_json"]))
-        if (c["approved_at"] or "") >= row["created_at"] and (not wanted or failing <= wanted):
+        if (c["approved_at"] or "") >= row["created_at"] and wanted and failing <= wanted:
             return True
     return False
 

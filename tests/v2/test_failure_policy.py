@@ -206,3 +206,58 @@ def test_doc_example_is_valid_and_matches_artifact_fields():
     example = json.loads(re.search(r"```json\n(.*?)\n```", text, re.S).group(1))
     assert set(example["context"]["handoff"]) == {f.name for f in dataclasses.fields(FailureHandoff)}
     assert "transcript" not in example["context"]
+
+
+def _correct(env, case_ids):
+    (env.repo / "tests" / "test_a.py").write_text("def test_a():\n    assert True\n")
+    _git(env.repo, "commit", "-qam", "correct oracle")
+    paths = ["tests/test_a.py"]
+    h = tc.correction_diff_hash(env.repo, env.base, paths)
+    req = env.ctrl.request_test_correction("f", requester="w", reason="oracle is wrong", paths=paths,
+                                           case_ids=case_ids, diff_hash=h)
+    env.ctrl.approve_test_correction("f", req["correction_id"], approver="reviewer", diff_hash=h,
+                                     contract_hash=env.contract_hash)
+
+
+@pytest.mark.parametrize("noise", [{"infrastructure_error": True}, {"passed_on_rerun": True}, {}])
+def test_later_retryable_row_does_not_hide_open_oracle_failure(env, noise):
+    env.fail(oracle_invalid=True)
+    env.fail(**noise)
+    with pytest.raises(env.mod.ControllerError) as exc:
+        env.lease()
+    assert exc.value.code == "failure_decision_open"
+    plan = env.ctrl.plan_retry("f", "M1", router=_router())
+    assert plan["retry"] is False and plan["action"] == fp.DECISION_TEST_CORRECTION
+
+
+def test_oracle_then_infra_then_covering_correction_allows_lease(env):
+    env.fail(oracle_invalid=True)
+    env.fail(infrastructure_error=True)
+    _correct(env, ["case-1"])
+    assert env.ctrl.plan_retry("f", "M1")["retry"] is True
+    env.lease()
+
+
+def test_spec_ambiguity_then_infra_still_refused(env):
+    env.fail(spec_ambiguous=True)
+    env.fail(infrastructure_error=True)
+    with pytest.raises(env.mod.ControllerError):
+        env.lease()
+    assert env.ctrl.plan_retry("f", "M1")["action"] == fp.DECISION_OWNER
+
+
+def test_owner_resolution_does_not_clear_an_open_oracle_failure(env):
+    env.fail(oracle_invalid=True)
+    env.fail(spec_ambiguous=True)
+    env.ctrl.resolve_failure_decision("f", "M1", decider="owner", resolution="clarified")
+    with pytest.raises(env.mod.ControllerError) as exc:
+        env.lease()
+    assert exc.value.code == "failure_decision_open"
+
+
+def test_correction_without_case_ids_does_not_cover_failing_cases(env):
+    env.fail(oracle_invalid=True)
+    _correct(env, None)
+    with pytest.raises(env.mod.ControllerError) as exc:
+        env.lease()
+    assert exc.value.code == "failure_decision_open"
