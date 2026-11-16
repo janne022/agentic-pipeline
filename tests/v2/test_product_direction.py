@@ -134,3 +134,81 @@ def test_gate_fails_closed_on_truthy_non_bool(bad):
     milestone = json.dumps({"milestones": [{"id": "M1", "requires_product_direction": bad}]})
     assert ctl._contract_requires_product_direction(milestone, "M1") is True
     assert ctl._contract_requires_product_direction(json.dumps({"requires_product_direction": bad}), "M1") is True
+
+
+def test_read_model_pending_approved_stale_with_hashes_and_approver(tmp_path):
+    c, repo = _setup(tmp_path)
+    pd = c.get_product_direction("f1")
+    assert pd["required"] and pd["state"] == "pending" and pd["approver"] is None
+    assert pd["current_artifact_hash"] == ctl.product_direction_hash(repo)
+    old = ctl.product_direction_hash(repo)
+    c.approve_product_direction("f1", approver="owner-jane", requester="designer-1", artifact_hash=old)
+    pd = c.get_product_direction("f1")
+    assert pd["state"] == "approved" and pd["approver"] == "owner-jane" and pd["approved_artifact_hash"] == old
+    assert pd["approved_at"] and pd["approver_authenticated"] is False
+    (repo / "PRODUCT.md").write_text("product v2\n")
+    pd = c.get_product_direction("f1")
+    assert pd["state"] == "stale" and pd["approved_artifact_hash"] == old != pd["current_artifact_hash"]
+    with pytest.raises(ctl.ControllerError):  # stale approval does not authorize dispatch
+        _lease(c)
+
+
+def test_read_model_not_required_and_missing_artifacts(tmp_path):
+    c, _ = _setup(tmp_path, flagged=False, artifacts=False)
+    assert c.get_product_direction("f1")["state"] == "not_required"
+    c2, _ = _setup(tmp_path / "x", artifacts=False)
+    pd = c2.get_product_direction("f1")
+    assert pd["state"] == "pending" and pd["current_artifact_hash"] is None
+
+
+def test_product_direction_not_stored_in_journal_snapshots(tmp_path):
+    c, _ = _setup(tmp_path)
+    assert "product_direction" not in c.list_feature_cards()[0]
+    assert c.verify_journal_replay("f1")
+
+
+def test_old_approval_table_gains_feature_column(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE product_direction_approvals (artifact_hash TEXT NOT NULL, approver TEXT NOT NULL, "
+                     "requester TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY (artifact_hash, approver))")
+        conn.execute("INSERT INTO product_direction_approvals VALUES ('old', 'a', 'b', 't')")
+    ctl.Controller(db, supervisor=ATTESTING)
+    with sqlite3.connect(db) as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(product_direction_approvals)")]
+        assert "feature_id" in cols
+        assert conn.execute("SELECT feature_id FROM product_direction_approvals").fetchone() == (None,)
+
+
+def _cli(tmp_path, *argv):
+    return ctl.controller_cli_main(["--db", str(tmp_path / "c.db"), *argv])
+
+
+def test_cli_status_text_and_json_and_approve(tmp_path, capsys):
+    import json
+    c, repo = _setup(tmp_path)
+    assert _cli(tmp_path, "product-direction-status", "--feature", "f1") == 0
+    text = capsys.readouterr().out
+    assert "state: pending" in text and "approver (name only, not authenticated): -" in text
+    h = ctl.product_direction_hash(repo)
+    assert _cli(tmp_path, "approve-product-direction", "--feature", "f1", "--approver", "owner-jane",
+                "--requester", "designer-1", "--artifact-hash", h) == 0
+    capsys.readouterr()
+    assert _cli(tmp_path, "product-direction-status", "--feature", "f1", "--json") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["state"] == "approved" and data["approver"] == "owner-jane" and data["approved_artifact_hash"] == h
+    assert _cli(tmp_path, "product-direction-status", "--feature", "f1") == 0
+    assert f"approved artifact hash: {h}" in capsys.readouterr().out
+
+
+def test_cli_approve_refuses_self_approval_and_stale_hash(tmp_path, capsys):
+    c, repo = _setup(tmp_path)
+    h = ctl.product_direction_hash(repo)
+    assert _cli(tmp_path, "approve-product-direction", "--feature", "f1", "--approver", "Designer-1",
+                "--requester", "designer-1", "--artifact-hash", h) == 1
+    assert "self_approval_refused" in capsys.readouterr().err
+    assert _cli(tmp_path, "approve-product-direction", "--feature", "f1", "--approver", "owner",
+                "--requester", "designer-1", "--artifact-hash", "0" * 64) == 1
+    assert "product_direction_hash_mismatch" in capsys.readouterr().err
+    assert c.get_product_direction("f1")["state"] == "pending"
