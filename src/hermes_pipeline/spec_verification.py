@@ -1,0 +1,80 @@
+"""Spec-verification verdict records (#148 PR 1).
+
+A verdict is the independent spec-verifier's judgement of one approved
+contract. It is bound to the contract hash, schema_version and contract
+version it reviewed; any contract change makes it stale. Dispatch needs an
+ACCEPTED verdict for the CURRENT contract.
+
+Identity is a name string compared case-insensitively. It is NOT
+authenticated (owner decision D1, 2026-11-16): the checks catch honest
+mistakes and self-review, not a caller who lies about who it is. The
+fields stay plain strings so an authenticated identity can replace them.
+
+Contracts whose schema_version is not 2 are not gated: ``approve_contract``
+has refused them since #147 PR 1, so only rows approved before that change
+can have one, and gating them would strand in-flight features. They are
+reported as ``not_gated`` rather than treated as verified.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+GATED_SCHEMA_VERSION = 2
+VERDICTS = ("ACCEPTED", "REJECTED", "INCONCLUSIVE")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS spec_verifications (
+    verification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    feature_id TEXT NOT NULL,
+    contract_hash TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    contract_version INTEGER NOT NULL,
+    verifier TEXT NOT NULL,
+    planner TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    findings_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+"""
+
+
+def contract_schema_version(contract_json: str | None) -> int | None:
+    """schema_version of a stored contract, or None when absent/unparseable."""
+    try:
+        value = json.loads(contract_json or "null").get("schema_version")
+    except (ValueError, AttributeError):
+        return None
+    return value if type(value) is int else None
+
+
+def requires_verdict(contract_json: str | None) -> bool:
+    return contract_schema_version(contract_json) == GATED_SCHEMA_VERSION
+
+
+def clean_name(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def validate_verdict(verdict: Any, findings: Any) -> str | None:
+    """Return a refusal code, or None when the verdict and findings are well formed."""
+    if verdict not in VERDICTS:
+        return "invalid_spec_verdict"
+    if not isinstance(findings, list) or not all(isinstance(f, str) and f.strip() for f in findings):
+        return "invalid_spec_findings"
+    if verdict != "ACCEPTED" and not findings:
+        return "spec_findings_required"
+    return None
+
+
+def conflicting_roles(verifier: str, *, planner: str, approver: str | None, workers: set[str]) -> list[str]:
+    """Roles the verifier would also hold: planner, contract approver, implementers."""
+    name = verifier.casefold()
+    out = []
+    if name == planner.casefold():
+        out.append("planner")
+    if approver is not None and name == approver.casefold():
+        out.append("contract_approver")
+    if name in {w.casefold() for w in workers}:
+        out.append("implementer")
+    return out

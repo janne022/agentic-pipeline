@@ -36,6 +36,7 @@ c = Controller(sys.argv[1])
 s = c.create_feature('held', repository='example/repo', worktree_path=sys.argv[2], branch='main', base_sha='a'*40, idempotency_key='create')
 contract = {'id':'f','version':1,'schema_version':2,'contract_sha256':'c'*64,'requirements':[{'id':'REQ-1','description':'x','assurance':[{'kind':'scenario','reference':'case;one'}]}], 'coverage':[{'requirement_id':'REQ-1','case_ids':['case;one'],'layer':'unit'}], 'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['case;one']}]}
 s = c.approve_contract('held', contract=contract, approver='planner', expected_revision=s['revision'], idempotency_key='approve')
+c.record_spec_verification('held', verifier='spec-verifier', planner='fixture-planner', contract_hash=contract['contract_sha256'], verdict='ACCEPTED', findings=[])
 l = c.acquire_lease('held','M1',worker_id='worker',run_id='run',expected_revision=s['revision'],idempotency_key='lease')
 c.record_checkpoint('held','M1',lease_id=l['lease']['lease_id'],head_sha='a'*40,changed_paths=[],tests_run=[],open_criteria=[],owned_resources=[],next_command=[],expected_revision=l['state']['revision'],idempotency_key='checkpoint')
 `;
