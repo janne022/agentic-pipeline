@@ -51,6 +51,34 @@ Staged verification (`verify_staged_skills` in `hermes_pipeline.acceptance_execu
 - re-running `sync-skills.sh` repairs the mutated staged copy and `--check --ref HEAD` exits 0 again.
 Live worker profiles under `~/.hermes/profiles` were not modified.
 
+## Invariant verification methods and required layers (#147)
+
+Each contract invariant (`schema_version` 2) names one `verification` method from a closed vocabulary; an unknown method is refused (`INVALID_FIELD`). `resolve_strategy(..., invariants=...)` unions the layer each method demands, for invariants that name the milestone, with the layers derived from risk and surfaces. Invariants never remove a layer; a contract with no invariants resolves exactly as before.
+
+| Method | Required layer | Notes |
+|---|---|---|
+| `test` (alias `unit`) | `unit` | always required already |
+| `integration` | `integration` | |
+| `security` | `security` | |
+| `property` (alias `property-based`) | `property-based` | idempotency, round-trips, laws |
+| `concurrency` | `concurrency` | leases, fencing, duplicate delivery |
+| `recovery` | `recovery` | crash, restart, resume |
+| `browser` | `browser-e2e` | |
+| `model-checking` | `model-checking` | bounded state-machine exploration |
+| `infrastructure-experiment` | `infrastructure-experiment` | disposable infrastructure only |
+| `gate`, `review` | none | verified outside the test layers |
+
+`property-based`, `concurrency`, `recovery`, `model-checking` and `infrastructure-experiment` are layers only an invariant can demand; each has a `testing-<layer>` skill. A check demanded by invariants carries `invariant_ids` (sorted), and for those five layers its `case_ids` are the union of the demanding invariants' `case_ids`, so evidence traces back to the invariant that required the layer. Checks not demanded by an invariant omit the field.
+
+Examples (fixtures in `tests/v2/fixtures/invariant_examples.json`, asserted in `tests/v2/test_testing_contracts.py`):
+
+- idempotent write, low risk, `domain`: `property-based` verification gives `unit` + `property-based`.
+- concurrent lease, low risk, `domain`: `concurrency` verification gives `unit` + `concurrency`.
+- tenant authorization: `security` verification gives `unit` + `security` even at low risk on `domain`.
+- crash recovery on `db`: `integration`, `security` (surface rules) + `recovery` + `unit`.
+
+A contract change changes its `contract_sha256`, so evidence recorded against an earlier contract hash no longer matches and the new required layers must be run again.
+
 ## Next seams
 
 P1 freezes the initial harness hashes (`harness-freeze.json`) and hands off to P2 (`t_4675f024`). P2 must implement the cohesive `hpipe` controller package and CLI entry points, dedicated SQLite append-only journal + materialized state, optimistic revisions, idempotency payload binding, canonical-worktree exclusive leases/fencing, milestone DAG/session packages, independent executor reproduction, and checkpoint/timeout/crash/rc0 recovery, plus bind the `@lifecycle`, `@recovery`, `@leases`, `@contract`, `@evidence`, `@fixtures` Cucumber slices against the real controller. P3 adds QA accounting, exact-head CI waiting and release governor. P4 adds authorized Codex-only model routing and telemetry. P5 runs the native adapter, disposable product replay pilot, shadow comparison and rollback. P6 completes the full Section 18 + QE audit, single PR publication and one comprehensive independent QA review. All program ledger obligations stay `OPEN` or `IN_PROGRESS` until full program verification.

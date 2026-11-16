@@ -1,0 +1,33 @@
+{
+  "idempotent-write": {
+    "milestone": "M1", "surfaces": ["domain"], "risk": "low",
+    "invariants": [{"id": "INV-IDEM", "statement": "Replaying a write with the same key changes nothing", "verification": "property-based", "milestone_ids": ["M1"], "case_ids": ["replay-is-noop"]}],
+    "expected_layers": ["property-based", "unit"], "expected_invariant_ids": {"property-based": ["INV-IDEM"]}
+  },
+  "concurrent-lease": {
+    "milestone": "M1", "surfaces": ["domain"], "risk": "low",
+    "invariants": [{"id": "INV-LEASE", "statement": "At most one actor holds the lease", "verification": "concurrency", "milestone_ids": ["M1"], "case_ids": ["one-winner", "stale-fence-refused"]}],
+    "expected_layers": ["concurrency", "unit"], "expected_invariant_ids": {"concurrency": ["INV-LEASE"]}
+  },
+  "authorization": {
+    "milestone": "M1", "surfaces": ["domain"], "risk": "low",
+    "invariants": [{"id": "INV-AUTHZ", "statement": "A tenant never reads another tenant's rows", "verification": "security", "milestone_ids": ["M1"], "case_ids": ["cross-tenant-denied"]}],
+    "expected_layers": ["security", "unit"], "expected_invariant_ids": {"security": ["INV-AUTHZ"]}
+  },
+  "crash-recovery": {
+    "milestone": "M1", "surfaces": ["db"], "risk": "low",
+    "invariants": [{"id": "INV-RECOVER", "statement": "A crash mid-write loses and duplicates nothing", "verification": "recovery", "milestone_ids": ["M1"], "case_ids": ["restart-replays-journal"]}],
+    "expected_layers": ["integration", "recovery", "security", "unit"], "expected_invariant_ids": {"recovery": ["INV-RECOVER"]}
+  },
+  "protocol-and-infra": {
+    "milestone": "M1", "surfaces": ["domain"], "risk": "low",
+    "invariants": [
+      {"id": "INV-MODEL", "statement": "The state machine never reaches a split brain", "verification": "model-checking", "milestone_ids": ["M1"], "case_ids": ["bounded-no-split-brain"]},
+      {"id": "INV-FAILOVER", "statement": "Failover keeps serving reads", "verification": "infrastructure-experiment", "milestone_ids": ["M1"], "case_ids": ["kill-primary"]},
+      {"id": "INV-REVIEWED", "statement": "Rollout plan is reviewed", "verification": "review", "milestone_ids": ["M1"], "case_ids": ["plan-reviewed"]},
+      {"id": "INV-OTHER", "statement": "Constrains another milestone only", "verification": "concurrency", "milestone_ids": ["M2"], "case_ids": ["elsewhere"]}
+    ],
+    "expected_layers": ["infrastructure-experiment", "model-checking", "unit"],
+    "expected_invariant_ids": {"model-checking": ["INV-MODEL"], "infrastructure-experiment": ["INV-FAILOVER"]}
+  }
+}
