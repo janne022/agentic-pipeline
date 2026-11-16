@@ -518,7 +518,8 @@ CREATE TABLE IF NOT EXISTS leases (
     status TEXT NOT NULL,
     acquired_at REAL NOT NULL,
     expires_at REAL NOT NULL,
-    fenced_reason TEXT
+    fenced_reason TEXT,
+    lease_seq INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_active_worktree_lease
@@ -853,6 +854,24 @@ class Controller:
                     SELECT 1, CASE WHEN present THEN 0 ELSE 1 END FROM _hpipe_preexisting_schema;
                 DROP TABLE _hpipe_preexisting_schema;  -- db-guard:allow:db-name-guard #168 temp table created in this transaction
             """ + SCHEMA_SQL + "\nCOMMIT;")
+            self._migrate_lease_sequence(conn)
+
+    @staticmethod
+    def _migrate_lease_sequence(conn: sqlite3.Connection) -> None:
+        """Give DBs created before ``lease_seq`` an explicit acquisition order (#194).
+
+        Backfill follows current rowid order, the order leases were ordered by
+        before, so existing fencing decisions are unchanged.
+        """
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not any(r[1] == "lease_seq" for r in conn.execute("PRAGMA table_info(leases)")):
+                conn.execute("ALTER TABLE leases ADD COLUMN lease_seq INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE leases SET lease_seq = rowid WHERE lease_seq = 0")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None,
@@ -1833,8 +1852,9 @@ class Controller:
                         """
                         INSERT INTO leases (
                             lease_id, feature_id, milestone_id, canonical_worktree,
-                            worker_id, run_id, status, acquired_at, expires_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+                            worker_id, run_id, status, acquired_at, expires_at, lease_seq
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?,
+                                  (SELECT COALESCE(MAX(lease_seq), 0) + 1 FROM leases))
                         """,
                         (
                             lease_id,
@@ -2377,7 +2397,7 @@ class Controller:
     def _has_newer_worktree_lease(self, conn: sqlite3.Connection, lease: sqlite3.Row) -> bool:
         return any(_worktree_paths_overlap(lease["canonical_worktree"], later["canonical_worktree"])
                    for later in conn.execute(
-                       "SELECT canonical_worktree FROM leases WHERE rowid > (SELECT rowid FROM leases WHERE lease_id = ?)",
+                       "SELECT canonical_worktree FROM leases WHERE lease_seq > (SELECT lease_seq FROM leases WHERE lease_id = ?)",
                        (lease["lease_id"],)))
 
     def recover_interrupted_worker(
