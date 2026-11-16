@@ -632,6 +632,97 @@ class TestWorkspaceEscape:
         )
         assert result is not None and result["message"].startswith("[G-B3]")
 
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "call git -C {outside} status",
+            'start "" git -C {outside} status',
+            "start /b git -C {outside} status",
+            "cmd /c git -C {outside} status",
+            "cmd.exe /c git.exe -C {outside} status",
+            'cmd /c "git -C {outside} status"',
+            "env git -C {outside} status",
+            "env FOO=1 git -C {outside} status",
+            "& git -C {outside} status",
+            "exec git -C {outside} status",
+            "command git -C {outside} status",
+            "nohup git -C {outside} status",
+            "echo x | xargs git -C {outside} status",
+            "sudo git -C {outside} status",
+            "time git -C {outside} status",
+            "powershell -Command \"git -C '{outside}' status\"",
+            "pwsh -c \"git -C {outside} status\"",
+            "bash -c \"git -C {outside} status\"",
+            "sh -c 'git -C {outside} status'",
+            "bash -lc 'git -C {outside} status'",
+            "bash -c \"bash -c 'git -C {outside} status'\"",
+            "call git push file:///{outside_url} HEAD:refs/heads/feat/x",
+            "bash -c 'git push file:///{outside_url} HEAD:refs/heads/feat/x'",
+            "bash -c 'cd {outside} && git status'",
+            'echo " ; git -C {outside} status',
+            "echo ' ; git -C {outside} status",
+            'echo "a ; git push file:///{outside_url} HEAD:refs/heads/feat/x',
+            "bash -c 'git -C {outside} status",
+        ],
+    )
+    def test_blocks_escape_through_a_launcher_or_script(self, guard, workspace_repos, template):
+        _inside, outside = workspace_repos
+        command = template.format(outside=outside, outside_url=outside.as_posix().lstrip("/"))
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    def test_a_script_nested_past_the_limit_is_refused(self, guard, workspace_repos):
+        _inside, outside = workspace_repos
+        command = f"git -C {outside} status"
+        for _ in range(5):
+            command = "sh -c " + __import__("shlex").quote(command)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status",
+            "git -C .worktrees/x log",
+            "git -C ./sub log --oneline",
+            "git commit -m \"it's fine\"",
+            "git commit -m 'it'\"'\"'s fine'",
+            "git commit -m 'do not call git -C /x here'",
+            "git push origin HEAD:refs/heads/feat/x",
+            "uv run pytest -q tests/test_git.py",
+            "bash script.sh",
+            "bash -c 'echo hello'",
+            "bash -c 'git status'",
+            "sh -c \"git -C . log\"",
+            "env FOO=1 git status",
+            "call git status",
+            "cmd /c git status",
+            "powershell -Command \"git status\"",
+            "echo \" ; echo no git here",
+            "git status && echo don't",
+            "git commit -m \"first line\nit's second line\"",
+            "xargs -n1 echo",
+        ],
+    )
+    def test_allows_ordinary_in_workspace_commands(self, guard, workspace_repos, command):
+        inside, _outside = workspace_repos
+        (inside / "sub").mkdir(exist_ok=True)
+        (inside / ".worktrees" / "x").mkdir(parents=True, exist_ok=True)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is None or not result["message"].startswith("[G-B3]"), command
+
+    def test_percent_decoder_pins_nul_and_invalid_escapes(self, guard):
+        """The stdlib-free decoder: a valid escape decodes (``%00`` is NUL, which no
+        path can contain, so the target stays outside nothing it is not already);
+        an invalid or truncated escape is left as written."""
+        assert guard.unquote("a%00b") == "a\x00b"
+        assert guard.unquote("%zz") == "%zz"
+        assert guard.unquote("%4") == "%4"
+        assert guard.unquote("100%") == "100%"
+        assert guard.unquote("%2e%2e/x") == "../x"
+        assert guard.unquote("%e2%82%ac") == "€"
+        assert guard.unquote("%ff") == "\udcff"  # an invalid UTF-8 byte round-trips
+
     def test_allows_an_unbalanced_quote_outside_a_target(self, guard, workspace_repos):
         assert guard._on_pre_tool_call(
             tool_name="terminal", args={"command": "git status && echo don't"}
