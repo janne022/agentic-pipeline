@@ -184,6 +184,60 @@ grandchild must be reaped. An unrelated process and a caller-registered
 process must stay alive, with the caller-registered process reported
 unverified.
 
+### Operating worktree holds (Linux supervisor only)
+
+Support boundary (owner decision on #168, "Linux supervisor only"): the only
+supported way to release a worktree hold is a `ProcessSupervisor` on Linux, in
+the same controller process that spawned the worker. There is no supported
+release on other platforms, after a controller restart, or by operator override.
+Container isolation is not provided.
+
+A hold refuses the operation with a `ControllerError`. `to_dict()` returns its
+`code`, `category`, `retryable` and `required_action`. Holds are checked by
+`acquire_lease`, `approve_contract`, `schedule_next_milestone`,
+`request_final_qa`, `process_ci_notification`, `record_review_verdict`,
+`record_repair`, `record_targeted_verification`, `enqueue_outbox` and
+`reconcile_outbox`, and when replaying a historical worker receipt.
+
+| Code | Category, retryable | Trigger |
+| --- | --- | --- |
+| `worktree_lease_busy` | `INFRA_WAIT`, yes | An `ACTIVE` lease on an overlapping worktree (same path, parent or child, after `realpath` and `normcase`) belongs to another feature, or the feature already holds one lease and asks for a second. A concurrent insert that loses the unique active-lease index raises the same code. |
+| `worktree_writer_unverified` | `ACCEPTANCE_GAP`, no | An overlapping lease ended (expiry, checkpoint, recovery, verification request or block) and no supervisor attests that its writers terminated. |
+| `worktree_history_unknown` | `ACCEPTANCE_GAP`, no | The database was created before the verifier-history marker existed (legacy schema), so earlier verifier writers cannot be ruled out. It holds every worktree in that database. |
+
+How to see a hold:
+
+- The local board shows a `Worktree hold` row in the feature facts, and the
+  next action `WAIT FOR WORKTREE SUPERVISION`. The same values are the
+  `worktree_hold` and `next_safe_action` fields of `Controller.get_feature`.
+- A refused call carries the code and `required_action` described above.
+  There is no `hpipe` subcommand that lists holds.
+
+Recovery:
+
+1. `worktree_lease_busy`: wait. It is retryable. The other lease ends by
+   `record_checkpoint`, `request_milestone_verification`, an external block, or
+   `expire_leases` once its TTL passes. Ending a supervised lease also stops and
+   verifies its processes, and is refused while they cannot be verified.
+2. `worktree_writer_unverified`: the hold lifts only when a `TrustedSupervisor`
+   returns exactly `True` from `attests_writers_terminated(worktree, lease_id)`
+   for every ended overlapping lease. In production that is a controller built
+   with `Controller(db, process_supervisor=ProcessSupervisor(...))`, which wraps
+   it in `ProcessSupervisorAttestation`. Workers must be launched with
+   `spawn_supervised_process` from that same instance. Recovery with
+   `recover_interrupted_worker` (or expiry or the other release operations)
+   then terminates and verifies the roots. A supervisor that did not spawn the
+   lease's roots, or any restarted controller, cannot attest, so the hold
+   stays. Do not reuse the worktree, delete its lease rows or edit the
+   database to clear it.
+3. `worktree_history_unknown`: unsupported to clear. Start a fresh controller
+   database, or keep the legacy one read-only. A supervisor does not lift it.
+
+Verifier isolation (`attests_verifier_isolation`) and supervised outbox dispatch
+(`attests_supervised_dispatch`) are not provided by `ProcessSupervisorAttestation`.
+Independent verification and outbox dispatch therefore stay refused on every
+production controller.
+
 Reviews require a distinct, authorized reviewer run whose identity is bound to
 its controller-issued assignment and native session, not a reviewer name supplied
 by the submitter. The reviewer cannot be an implementer for the candidate under
