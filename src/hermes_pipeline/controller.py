@@ -267,6 +267,10 @@ def canonical_worktree_path(path: str | Path) -> str:
     return resolved
 
 
+# Verification subprocess timeout (300 s) plus margin for the evidence commit.
+VERIFICATION_RESERVATION_TTL = 600.0
+
+
 def _worktree_paths_overlap(left: str, right: str) -> bool:
     left = os.path.normcase(os.path.realpath(left))
     right = os.path.normcase(os.path.realpath(right))
@@ -539,6 +543,15 @@ CREATE TABLE IF NOT EXISTS leases (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_active_worktree_lease
 ON leases (canonical_worktree)
 WHERE status = 'ACTIVE';
+
+CREATE TABLE IF NOT EXISTS verification_reservations (
+    reservation_id TEXT PRIMARY KEY,
+    feature_id TEXT NOT NULL,
+    milestone_id TEXT NOT NULL,
+    canonical_worktree TEXT NOT NULL,
+    reserved_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS owned_resources (
     resource_key TEXT PRIMARY KEY,
@@ -1057,6 +1070,53 @@ class Controller:
         raise ControllerError("worktree_writer_unverified", "$.canonical_worktree", "verified termination of prior writers",
                               worktree, category="ACCEPTANCE_GAP", retryable=False,
                               required_action="trusted worker supervision is not yet supported; do not reuse this worktree")
+
+    def _require_no_verification_reservation(self, conn: sqlite3.Connection, worktree: str) -> None:
+        """Refuse while a verification holds the worktree. Call inside BEGIN IMMEDIATE (#168).
+
+        A reservation past ``expires_at`` is stale (its verifier crashed) and is dropped, the
+        same way an ACTIVE lease past its TTL is expired.
+        """
+        conn.execute("DELETE FROM verification_reservations WHERE expires_at <= ?", (time.time(),))
+        for held in conn.execute("SELECT canonical_worktree FROM verification_reservations"):
+            if _worktree_paths_overlap(held["canonical_worktree"], worktree):
+                raise ControllerError("worktree_verification_in_progress", "$.canonical_worktree",
+                                      "no verification reservation on the worktree", worktree,
+                                      category="INFRA_WAIT", retryable=True,
+                                      required_action="a milestone verification holds this worktree; retry after it ends")
+
+    def _reserve_verification(self, feature_id: str, milestone_id: str, worktree: str) -> str:
+        """Atomically reserve ``worktree`` for a verification run, or raise a typed refusal.
+
+        One BEGIN IMMEDIATE transaction checks writer leases and other reservations and inserts,
+        so of a concurrent claim and verification exactly one succeeds.
+        """
+        self.expire_leases()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_no_verification_reservation(conn, worktree)
+                for lease in conn.execute("SELECT canonical_worktree FROM leases WHERE status = 'ACTIVE'"):
+                    if _worktree_paths_overlap(lease["canonical_worktree"], worktree):
+                        raise ControllerError("verification_writer_active", "$.canonical_worktree",
+                                              "no active writer lease on the worktree", worktree,
+                                              category="INFRA_WAIT", retryable=True,
+                                              required_action="release or expire the worker lease before verifying")
+                reservation_id = "vres-" + str(uuid.uuid4())
+                now = time.time()
+                conn.execute(
+                    "INSERT INTO verification_reservations VALUES (?, ?, ?, ?, ?, ?)",
+                    (reservation_id, feature_id, milestone_id, worktree, now, now + VERIFICATION_RESERVATION_TTL),
+                )
+                conn.execute("COMMIT")
+                return reservation_id
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+
+    def _release_verification(self, reservation_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM verification_reservations WHERE reservation_id = ?", (reservation_id,))
 
     def _writers_terminated(self, lease: dict[str, Any] | sqlite3.Row) -> bool:
         return (self.supervisor is not None and lease["status"] != "ACTIVE"
@@ -1968,6 +2028,7 @@ class Controller:
                         f_row["feature_state"],
                     )
                 self._require_worktree_available(conn, f_row["canonical_worktree"])  # no owner exemption: a second lease is a second writer
+                self._require_no_verification_reservation(conn, f_row["canonical_worktree"])
                 m_row = conn.execute(
                     "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
                     (feature_id, milestone_id),
@@ -2817,7 +2878,35 @@ class Controller:
         expected_revision: int,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Execute verification only after trusted supervision and worktree reservation are available."""
+        """Execute verification only after trusted supervision and worktree reservation are available.
+
+        The worktree is reserved (#168) from the checks to the evidence commit and released on
+        success, failure or exception; a crash leaves it to expire after VERIFICATION_RESERVATION_TTL.
+        """
+        held: list[str] = []
+        try:
+            return self._run_reserved_verification(
+                feature_id, milestone_id, held, command_argv=command_argv, case_ids=case_ids, layer=layer,
+                environment=environment, artifacts=artifacts, expected_revision=expected_revision,
+                idempotency_key=idempotency_key)
+        finally:
+            for reservation_id in held:
+                self._release_verification(reservation_id)
+
+    def _run_reserved_verification(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        held: list[str],
+        *,
+        command_argv: list[str],
+        case_ids: list[str],
+        layer: str,
+        environment: str,
+        artifacts: list[dict[str, str]] | None,
+        expected_revision: int,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
         if layer not in LAYERS:
             raise ControllerError("invalid_layer", "$.layer", repr(LAYERS), layer)
         if environment in {"frontend-preview", "frontend preview", "mock-db", "mocked database"}:
@@ -2894,7 +2983,8 @@ class Controller:
             self._require_verified_dependencies(conn, feature_id, m_row)
 
             worktree = Path(f_row["canonical_worktree"])
-            baseline = json.loads(f_row["harness_baseline_json"]) if f_row["harness_baseline_json"] else {}
+            held.append(self._reserve_verification(feature_id, milestone_id, str(worktree)))
+            baseline =json.loads(f_row["harness_baseline_json"]) if f_row["harness_baseline_json"] else {}
             if baseline and f_row["harness_sha256"]:
                 try:
                     verify_frozen(worktree, baseline, f_row["harness_sha256"])

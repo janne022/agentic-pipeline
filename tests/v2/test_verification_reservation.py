@@ -1,0 +1,172 @@
+"""Verification reservation of a worktree against worker claims (#168)."""
+from __future__ import annotations
+
+import hashlib
+import sys
+import threading
+import time
+
+import pytest
+
+from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
+
+
+def _feature(ctrl_mod, ctrl, repo, head, fid):
+    state = ctrl.create_feature(fid, repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key=f"create-{fid}")
+    return ctrl.approve_contract(fid, contract=_sample_contract(), approver="planner",
+                                 expected_revision=state["revision"], idempotency_key=f"approve-{fid}")
+
+
+def _ready_to_verify(ctrl_mod, ctrl, repo, head, fid="feat-a"):
+    state = _feature(ctrl_mod, ctrl, repo, head, fid)
+    leased = ctrl.acquire_lease(fid, "M1", worker_id="w", run_id="r", expected_revision=state["revision"],
+                                idempotency_key=f"lease-{fid}")
+    return ctrl.request_milestone_verification(
+        fid, "M1", lease_id=leased["lease"]["lease_id"], head_sha=head, summary="ready",
+        expected_revision=leased["state"]["revision"], idempotency_key=f"req-{fid}")
+
+
+def _verify_kwargs(repo, argv, rev, key="verify"):
+    artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
+    return dict(command_argv=argv, case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+                artifacts=artifact, expected_revision=rev, idempotency_key=key)
+
+
+def _reservations(ctrl):
+    with ctrl._connect() as conn:
+        return conn.execute("SELECT * FROM verification_reservations").fetchall()
+
+
+def _setup(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    head = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    return ctrl_mod, ctrl, repo, head
+
+
+def test_claim_during_verification_refused(tmp_path):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
+    other = _feature(ctrl_mod, ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING), repo, head, "feat-b")
+    flag, go = tmp_path / "running", tmp_path / "go"
+    script = ("import pathlib, time; pathlib.Path(%r).write_text('x')\n"
+              "end = time.time() + 30\n"
+              "while not pathlib.Path(%r).exists() and time.time() < end: time.sleep(.05)") % (str(flag), str(go))
+    result: dict = {}
+
+    def run():
+        try:
+            result["v"] = ctrl.run_independent_milestone_verification(
+                "feat-a", "M1", **_verify_kwargs(repo, [sys.executable, "-c", script], released["revision"]))
+        except Exception as exc:  # surfaced by the assertion below
+            result["err"] = exc
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        deadline = time.time() + 30
+        while not flag.exists() and time.time() < deadline:
+            time.sleep(.05)
+        assert flag.exists()
+        assert len(_reservations(ctrl)) == 1
+        with pytest.raises(ctrl_mod.ControllerError) as refused:
+            ctrl.acquire_lease("feat-b", "M1", worker_id="w2", run_id="r2",
+                               expected_revision=other["revision"], idempotency_key="lease-b")
+        assert refused.value.code == "worktree_verification_in_progress"
+        assert refused.value.retryable is True
+    finally:
+        go.write_text("x")
+        thread.join(60)
+    assert "err" not in result, result.get("err")
+    assert _reservations(ctrl) == []
+    ctrl.acquire_lease("feat-b", "M1", worker_id="w2", run_id="r2",
+                       expected_revision=ctrl.get_feature("feat-b")["revision"], idempotency_key="lease-b2")
+
+
+def test_verification_refused_while_writer_active(tmp_path):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
+    other = _feature(ctrl_mod, ctrl, repo, head, "feat-b")
+    ctrl.acquire_lease("feat-b", "M1", worker_id="w2", run_id="r2", expected_revision=other["revision"],
+                       idempotency_key="lease-b")
+    with pytest.raises(ctrl_mod.ControllerError) as refused:
+        ctrl.run_independent_milestone_verification(
+            "feat-a", "M1", **_verify_kwargs(repo, [sys.executable, "-c", "raise SystemExit('must not run')"],
+                                             released["revision"]))
+    assert refused.value.code == "verification_writer_active"
+    assert _reservations(ctrl) == []
+
+
+def test_reservation_released_on_failure(tmp_path):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
+    with pytest.raises(ctrl_mod.ControllerError) as failed:
+        ctrl.run_independent_milestone_verification(
+            "feat-a", "M1", **_verify_kwargs(repo, [sys.executable, "-c", "raise SystemExit(3)"], released["revision"]))
+    assert failed.value.code == "verification_command_failed"
+    assert _reservations(ctrl) == []
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_concurrent_claim_and_verification_one_winner(tmp_path, round_):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    state = _feature(ctrl_mod, ctrl, repo, head, "feat-a")
+    claimer = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    verifier = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    barrier = threading.Barrier(2)
+    outcome: dict[str, object] = {}
+
+    def claim():
+        barrier.wait()
+        try:
+            outcome["claim"] = claimer.acquire_lease("feat-a", "M1", worker_id="w", run_id="r",
+                                                     expected_revision=state["revision"], idempotency_key="lease")
+        except ctrl_mod.ControllerError as exc:
+            outcome["claim"] = exc.code
+
+    def reserve():
+        barrier.wait()
+        try:
+            outcome["verify"] = verifier._reserve_verification("feat-a", "M1", str(repo))
+        except ctrl_mod.ControllerError as exc:
+            outcome["verify"] = exc.code
+
+    threads = [threading.Thread(target=claim), threading.Thread(target=reserve)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    claim_won = isinstance(outcome["claim"], dict)
+    verify_won = str(outcome["verify"]).startswith("vres-")
+    assert claim_won != verify_won, outcome
+    if claim_won:
+        assert outcome["verify"] == "verification_writer_active"
+        assert _reservations(ctrl) == []
+    else:
+        assert outcome["claim"] == "worktree_verification_in_progress"
+
+
+def test_stale_reservation_recovered_on_claim(tmp_path):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    state = _feature(ctrl_mod, ctrl, repo, head, "feat-a")
+    with ctrl._connect() as conn:
+        conn.execute("INSERT INTO verification_reservations VALUES ('vres-dead', 'feat-a', 'M1', ?, ?, ?)",
+                     (str(repo), time.time() - 700, time.time() - 100))
+    leased = ctrl.acquire_lease("feat-a", "M1", worker_id="w", run_id="r", expected_revision=state["revision"],
+                                idempotency_key="lease")
+    assert leased["lease"]["status"] == "ACTIVE"
+    assert _reservations(ctrl) == []
+
+
+def test_live_reservation_blocks_second_verification_and_survives_restart(tmp_path):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    _feature(ctrl_mod, ctrl, repo, head, "feat-a")
+    held = ctrl._reserve_verification("feat-a", "M1", str(repo))
+    restarted = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    with pytest.raises(ctrl_mod.ControllerError) as busy:
+        restarted._reserve_verification("feat-a", "M1", str(repo))
+    assert busy.value.code == "worktree_verification_in_progress"
+    ctrl._release_verification(held)
+    restarted._release_verification(restarted._reserve_verification("feat-a", "M1", str(repo)))
