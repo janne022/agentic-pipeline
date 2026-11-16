@@ -84,6 +84,43 @@ def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str
     return None
 
 
+DESIGNER_AGENT = "designer"
+DESIGNER_DIRS = ("design",)
+DESIGNER_FILES = ("PRODUCT.md", "DESIGN.md")
+
+
+def designer_scope_violation(payload: dict[str, Any], cwd: str) -> str | None:
+    """Block a ``designer`` subagent's write outside ``design/``, PRODUCT.md, DESIGN.md.
+
+    Claude Code adds ``agent_type`` (and ``agent_id``) to the hook input of a
+    call made inside a subagent; the main session carries neither, so it is not
+    restricted here. A missing or non-matching ``agent_type`` is therefore
+    "not the designer", never a block.
+    """
+    if payload.get("agent_type") != DESIGNER_AGENT:
+        return None
+    if str(payload.get("tool_name") or "") not in WRITE_TOOLS:
+        return None
+    tool_input = payload.get("tool_input") or {}
+    raw = tool_input.get("file_path") or tool_input.get("notebook_path")
+    refusal = (f"pipeline-guard: the designer may write only under {', '.join(d + '/' for d in DESIGNER_DIRS)}"
+               f" and {', '.join(DESIGNER_FILES)}")
+    if not isinstance(raw, str) or not raw:
+        return f"{refusal} (no readable path; fail-closed)"
+    root = Path(workspace_root(cwd)).resolve()
+    target = Path(raw)
+    target = (target if target.is_absolute() else Path(cwd) / target).resolve()
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return f"{refusal}: {raw} is outside the workspace"
+    if rel.parts and rel.parts[0] in DESIGNER_DIRS and len(rel.parts) > 1:
+        return None
+    if rel.as_posix() in DESIGNER_FILES:
+        return None
+    return f"{refusal}: {raw} is not allowed"
+
+
 def workspace_root(cwd: str) -> str:
     """The work tree containing ``cwd``; else ``CLAUDE_PROJECT_DIR``; else ``cwd``."""
     try:
@@ -199,7 +236,7 @@ def main() -> int:
         cwd = str(payload.get("cwd") or os.getcwd())
         if not isinstance(tool_input, dict):
             return _block("pipeline-guard: unreadable tool_input (fail-closed)")
-        message = guard_directive(tool_name, tool_input, cwd)
+        message = designer_scope_violation(payload, cwd) or guard_directive(tool_name, tool_input, cwd)
         if message:
             return _block(message)
         command = tool_input.get("command") if tool_name in SHELL_TOOLS else None
