@@ -38,3 +38,17 @@ This runbook documents operational procedures for Pipeline 2.0 native adapter li
 - **Retention**: `evaluate_retention_policy(events, current_time, retention_seconds)` identifies transient events (`heartbeat`, `ping`) older than the retention window (default 30 days) for garbage collection while preserving immutable audit events (` immutable_audit_preserved: true`).
 - **Flake management & `NOT_MEASURED`**: `classify_flake_outcomes(...)` distinguishes `INFRASTRUCTURE_FLAKE` (no source change, infra/CI wait error) from `DETERMINISTIC_REGRESSION` and `UNSTABLE_TEST_OR_PRODUCT_DEFECT`, requiring a clean rerun and never waiving a failure (`waived: false`). `record_unmeasured_metric(metric, reason)` records `NOT_MEASURED` rather than fabricating passes or dollar costs.
 - **Post-merge escaped defects**: `record_escaped_defect(controller, ...)` logs escaped defects by severity, requirement ID, and model into `telemetry_events` for reliability-adjusted model evaluation (`evaluate_demotion`).
+
+## ASVS scope mapping (#148)
+
+A `schema_version: 2` contract may declare an OWASP ASVS scope. This is **coverage intent, not certification**: it says which ASVS categories the plan intends to cover, never that the product conforms to ASVS.
+
+```json
+"asvs": {"version": "5.0.0", "in_scope": ["V8.2"],
+         "mappings": [{"category": "V8.2", "requirement_ids": ["REQ-1"], "invariant_ids": [], "asvs_ids": ["V8.2.1"]}]}
+```
+
+- **Pinned standard.** The list is OWASP ASVS 5.0.0, vendored byte for byte in `third_party/owasp-asvs-5.0/` and pinned by commit and sha256 in its `VENDORED.md`. `hermes_pipeline.asvs` refuses to load it if the sha256 differs (`ASVS_DATA_UNVERIFIED`). Licence: CC BY-SA 4.0, attribution in `VENDORED.md`.
+- **Scope.** `in_scope` lists chapters (`V8`) or sections (`V8.2`). Contract approval refuses a version other than `5.0.0` (`ASVS_VERSION_MISMATCH`), an unknown category (`ASVS_UNKNOWN_CATEGORY`) or ASVS id (`ASVS_UNKNOWN_ID`), a mapping outside the scope, and an in-scope category that no contract requirement or invariant maps to (`ASVS_UNMAPPED_CATEGORY`, "unmapped in-scope ASVS category").
+- **Evidence.** `record_spec_verification` appends the in-scope categories to the verdict's findings and returns them under `asvs`.
+- **Bumping the pin.** Download the new official file at a new OWASP/ASVS commit into `third_party/owasp-asvs-5.0/` (new directory name for a new major version), update `commit`, `tag`, `path`, `raw`, `sha256` and `size` in `VENDORED.md`, update `PINNED_VERSION`/`DATA_NAME` in `src/hermes_pipeline/asvs.py`, and list any new directory under `vendored:` in `.hermes/pipeline.yaml`. Contracts naming the old version are then refused until re-planned.

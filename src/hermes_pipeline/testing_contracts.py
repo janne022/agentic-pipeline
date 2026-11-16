@@ -9,6 +9,8 @@ import re
 import hashlib
 from pathlib import Path
 
+from . import asvs as _asvs
+
 
 class ContractError(ValueError):
     def __init__(self, code, field_path, expected_schema, provided):
@@ -108,10 +110,81 @@ WRITE_SURFACES = frozenset({'db', 'api', 'auth', 'controller'})
 INVARIANT_METHODS = ('test', 'property', 'gate', 'review')
 # Planning-output fields live beside the strict feature schema; the controller strips
 # them before validate_contract('feature', ...) and checks them here instead.
-PLANNING_FIELDS = ('schema_version', 'invariants', 'architecture_notes')
+PLANNING_FIELDS = ('schema_version', 'invariants', 'architecture_notes', 'asvs')
 MILESTONE_PLANNING_FIELDS = ('failure_case_ids',)
 INVARIANT_SCHEMA = {'id': ID, 'statement': str, 'verification': INVARIANT_METHODS,
                     'milestone_ids': [ID], 'case_ids': [CASE_ID]}
+
+
+def _id_list(value, path):
+    if type(value) is not list or len(set(map(repr, value))) != len(value):
+        raise ContractError('INVALID_FIELD', path, 'list of unique ids', value)
+    for index, item in enumerate(value):
+        _validate(ID, item, f'{path}[{index}]')
+    return value
+
+
+def validate_asvs_scope(contract: dict) -> list[str] | None:
+    """Check the optional ``asvs`` declaration against the pinned ASVS list.
+
+    Shape: ``{version, in_scope: [category], mappings: [{category,
+    requirement_ids, invariant_ids, asvs_ids}]}``. Refuses a version other than
+    the pinned one, unknown categories or ASVS ids, mappings outside the scope,
+    unknown requirement/invariant ids and any in-scope category that no
+    requirement or invariant maps to. Returns the in-scope categories (None when
+    the contract declares no ASVS scope). This is coverage intent, not
+    certification: it does not show the mapped cases pass.
+    """
+    if 'asvs' not in contract:
+        return None
+    decl = contract['asvs']
+    if type(decl) is not dict or set(decl) != {'version', 'in_scope', 'mappings'}:
+        raise ContractError('INVALID_FIELD', '$.asvs', 'object with exactly version, in_scope, mappings', decl)
+    if decl['version'] != _asvs.PINNED_VERSION:
+        raise ContractError('ASVS_VERSION_MISMATCH', '$.asvs.version', f'pinned ASVS version {_asvs.PINNED_VERSION}', decl['version'])
+    try:
+        known, known_ids = _asvs.categories(), _asvs.requirement_ids()
+    except _asvs.AsvsError as exc:
+        raise ContractError('ASVS_DATA_UNVERIFIED', '$.asvs', f'verified pinned ASVS data ({exc})', None) from exc
+    scope = _id_list(decl['in_scope'], '$.asvs.in_scope')
+    if not scope:
+        raise ContractError('INVALID_FIELD', '$.asvs.in_scope', 'nonempty list of ASVS categories', scope)
+    for cat in scope:
+        if cat not in known:
+            raise ContractError('ASVS_UNKNOWN_CATEGORY', '$.asvs.in_scope', 'category of pinned ASVS 5.0.0', cat)
+    if type(decl['mappings']) is not list:
+        raise ContractError('INVALID_FIELD', '$.asvs.mappings', 'list of mappings', decl['mappings'])
+    req_ids = {r['id'] for r in contract.get('requirements', []) if type(r) is dict and 'id' in r}
+    inv_ids = {i['id'] for i in contract.get('invariants', []) if type(i) is dict and 'id' in i}
+    mapped = set()
+    for index, row in enumerate(decl['mappings']):
+        path = f'$.asvs.mappings[{index}]'
+        if type(row) is not dict or set(row) != {'category', 'requirement_ids', 'invariant_ids', 'asvs_ids'}:
+            raise ContractError('INVALID_FIELD', path, 'object with exactly category, requirement_ids, invariant_ids, asvs_ids', row)
+        if row['category'] not in known:
+            raise ContractError('ASVS_UNKNOWN_CATEGORY', f'{path}.category', 'category of pinned ASVS 5.0.0', row['category'])
+        if row['category'] not in scope:
+            raise ContractError('ASVS_OUT_OF_SCOPE', f'{path}.category', 'a category listed in asvs.in_scope', row['category'])
+        reqs = _id_list(row['requirement_ids'], f'{path}.requirement_ids')
+        invs = _id_list(row['invariant_ids'], f'{path}.invariant_ids')
+        for rid in reqs:
+            if rid not in req_ids:
+                raise ContractError('UNKNOWN_REQUIREMENT', f'{path}.requirement_ids', 'declared requirement ids', rid)
+        for iid in invs:
+            if iid not in inv_ids:
+                raise ContractError('UNKNOWN_INVARIANT', f'{path}.invariant_ids', 'declared invariant ids', iid)
+        for aid in _id_list(row['asvs_ids'], f'{path}.asvs_ids'):
+            if aid not in known_ids:
+                raise ContractError('ASVS_UNKNOWN_ID', f'{path}.asvs_ids', 'requirement id of pinned ASVS 5.0.0', aid)
+            if aid != row['category'] and not aid.startswith(row['category'] + '.'):
+                raise ContractError('ASVS_ID_OUTSIDE_CATEGORY', f'{path}.asvs_ids', f'id under {row["category"]}', aid)
+        if reqs or invs:
+            mapped.add(row['category'])
+    for cat in scope:
+        # a mapped section also covers its chapter, never the reverse
+        if cat not in mapped and not any(m.startswith(cat + '.') for m in mapped):
+            raise ContractError('ASVS_UNMAPPED_CATEGORY', '$.asvs.in_scope', 'unmapped in-scope ASVS category: map a requirement or invariant to it', cat)
+    return list(scope)
 
 
 def validate_planning_outputs(contract: dict) -> None:
@@ -161,6 +234,7 @@ def validate_planning_outputs(contract: dict) -> None:
                 raise ContractError('FAILURE_CASE_UNASSIGNED', f'{path}.failure_case_ids', 'subset of milestone case_ids', failure)  # g0:allow:secrets #147 public refusal code, not a credential
         if set(m.get('surfaces') or []) & WRITE_SURFACES and not failure:
             raise ContractError('NO_FAILURE_PATH_CASE', f'{path}.failure_case_ids', 'failure-path case for mutation/write surface', failure)  # g0:allow:secrets #147 public refusal code, not a credential
+    validate_asvs_scope(contract)
 
 
 def require_boundary(required: str, observed: str) -> None:
