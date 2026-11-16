@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -78,7 +79,7 @@ def rules_block() -> str:
 
 def hook_command(root: Path | None = None) -> str:
     root = root or guard_hook.pipeline_root()
-    return f'uv run --quiet --project "{root}" python -m {HOOK_MODULE}'
+    return f'uv run --quiet --project "{root}" python -P -m {HOOK_MODULE}'
 
 
 def hook_entry(root: Path | None = None) -> dict[str, Any]:
@@ -341,6 +342,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         command = next(h["command"] for h in ours[0]["hooks"]
                        if isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")))
         found = _PROJECT_RE.search(command)
+        if " -P " not in command:
+            findings.append("guard hook command lacks `python -P`: the target's working "
+                            "directory could shadow the guard; re-run with --force")
         if ours[0].get("matcher") != HOOK_MATCHER:
             findings.append(f"guard hook matcher is not {HOOK_MATCHER!r}")
         if not found:
@@ -352,6 +356,8 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
                 gone.append("src/hermes_pipeline/guard_hook.py")
             if gone:
                 findings.append(f"guard hook points at {hook_root}, which lacks {', '.join(gone)}")
+    if shutil.which("uv") is None:
+        findings.append("uv is not on PATH: the guard hook and MCP servers run through it")
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
     for name, script in MCP_SERVERS.items():
         if name not in servers:

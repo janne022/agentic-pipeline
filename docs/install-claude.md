@@ -11,7 +11,7 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|NotebookEdit`) running `uv run --project <checkout> python -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|NotebookEdit`) running `uv run --project <checkout> python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
 | `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project <checkout> ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |

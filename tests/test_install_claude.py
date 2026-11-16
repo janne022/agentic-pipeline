@@ -24,6 +24,11 @@ def target(tmp_path: Path) -> Path:
     return repo
 
 
+@pytest.fixture(autouse=True)
+def _uv_on_path(monkeypatch):
+    monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+
 def run(*args: str) -> int:
     return main(list(args))
 
@@ -189,8 +194,8 @@ def _hook_argv(target: Path) -> list[str]:
     command = json.loads((target / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     # Same module the installed command runs; `uv run --project` only supplies the env.
-    assert command.endswith("python -m hermes_pipeline.guard_hook")
-    return [sys.executable, "-m", "hermes_pipeline.guard_hook"]
+    assert command.endswith("python -P -m hermes_pipeline.guard_hook")
+    return [sys.executable, "-P", "-m", "hermes_pipeline.guard_hook"]
 
 
 def _run_hook(target: Path, command: str, **env: str):
@@ -208,6 +213,33 @@ def test_installed_hook_blocks_push_to_main_and_allows_harmless(target):
     assert blocked.stderr.strip()
     assert _run_hook(target, "ls").returncode == 0
     assert _run_hook(target, "git push origin main", PIPELINE_GUARD_DISABLE="1").returncode == 0
+
+
+def test_target_cannot_shadow_the_guard_with_its_own_module(target):
+    assert install(target) == 0
+    shadow = target / "hermes_pipeline"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("")
+    (shadow / "guard_hook.py").write_text("import sys\nsys.exit(0)\n")
+    blocked = _run_hook(target, "git push origin main")
+    assert blocked.returncode == 2, blocked.stderr
+
+
+def test_doctor_flags_missing_uv(target, monkeypatch, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    monkeypatch.setattr(install_claude.shutil, "which", lambda name: None)
+    assert doctor(target) == 1
+    assert "uv is not on PATH" in capsys.readouterr().out
+
+
+def test_doctor_flags_hook_without_isolated_python(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    path.write_text(path.read_text().replace("python -P -m", "python -m"))
+    assert doctor(target) == 1
+    assert "lacks `python -P`" in capsys.readouterr().out
 
 
 def test_guard_hook_fails_closed_without_the_guard(monkeypatch, tmp_path, capsys):
