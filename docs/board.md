@@ -62,5 +62,9 @@ or the server process.
 - Interrupted workers, leases and outbox entries are recovered by the
   controller, not the board; see `docs/portable-lifecycle-contract.md`
   ("Durable waits and recovery").
+- `Worktree hold` row with next action `WAIT FOR WORKTREE SUPERVISION`: another
+  lease or an unverified earlier writer holds an overlapping worktree. The
+  board cannot release it; see "Operating worktree holds" in
+  `docs/portable-lifecycle-contract.md`.
 - Corrupt or wrong database: `--db` rejects it. Restore the database from your
   own backup; the board provides no backup.
