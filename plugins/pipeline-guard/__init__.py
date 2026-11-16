@@ -428,12 +428,18 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
     return None
 
 
-def _shell_tokens(value: str) -> list[str]:
+def _shell_tokens(value: str, escapes: bool = True) -> list[str]:
     value = _shorten_long_words(value)
     try:
         import shlex
 
-        return shlex.split(value, comments=True, posix=True)
+        lexer = shlex.shlex(value, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        if not escapes:
+            lexer.escape = ""
+            lexer.escapedquotes = ""
+        return list(lexer)
     except ValueError:
         return value.split()
 
@@ -482,8 +488,13 @@ def _unquote(identifier: str) -> str:
     return identifier
 
 
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
 def _looks_like_path(token: str) -> bool:
     """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
+    if os.name == "nt" and ("\\" in token or _DRIVE_RE.match(token)):
+        return True
     return token.startswith(("/", "./", "../", "~")) or "/" in token
 
 
@@ -551,12 +562,15 @@ def _shorten_long_words(command: str) -> str:
     return _LONG_WORD_RE.sub(lambda m: _shorten_run(m.group(0)), command)
 
 
-def _command_segments(command: str) -> list[list[str]]:
+def _command_segments(command: str, escapes: bool = True) -> list[list[str]]:
     """Split a command line into one token list per command.
 
     Quoting has to be resolved before a word can be called a command word: a
     ``git`` or ``cd`` inside a commit message is data, and this repo's own
     commits talk about both.
+
+    ``escapes=False`` makes the backslash an ordinary character: the reading of a
+    Windows path with backslash separators, which POSIX parsing would mangle.
     """
     command = _shorten_long_words(command)
     try:
@@ -571,13 +585,16 @@ def _command_segments(command: str) -> list[list[str]]:
             # `C:/Windows` or `HEAD:main` must stay one token.
             lexer.whitespace_split = True
             lexer.commenters = "#"
+            if not escapes:
+                lexer.escape = ""
+                lexer.escapedquotes = ""
             line_tokens = list(lexer)
             if line_tokens:
                 tokens.extend(line_tokens)
                 tokens.append("\n")
     except ValueError:
         # Unbalanced quotes: one opaque segment, so a later real target still counts.
-        return [_shell_tokens(command)]
+        return [_shell_tokens(command, escapes)]
     segments: list[list[str]] = []
     current: list[str] = []
     for token in tokens:
@@ -608,9 +625,25 @@ def _command_index(segment: list[str]) -> int:
 
 def _git_targets(command: str) -> list[tuple[str, str]]:
     """Return ``(condition, target)`` for git invocations that name a filesystem target."""
+    # On Windows a backslash is a path separator for cmd/PowerShell but an escape for
+    # Git Bash, and the command text does not say which shell runs it. Read it both
+    # ways and check every target either reading yields: ambiguity refuses (fail
+    # closed). The POSIX reading alone is what runs elsewhere.
+    readings = (True, False) if os.name == "nt" else (True,)
+    seen: set[tuple[str, str]] = set()
+    targets: list[tuple[str, str]] = []
+    for escapes in readings:
+        for found in _git_targets_of(_command_segments(command, escapes)):
+            if found not in seen:
+                seen.add(found)
+                targets.append(found)
+    return targets
+
+
+def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
     commands = [
         (index, segment)
-        for segment in _command_segments(command)
+        for segment in segments
         if (index := _command_index(segment)) < len(segment)
     ]
     words = [segment[index].lower() for index, segment in commands]
