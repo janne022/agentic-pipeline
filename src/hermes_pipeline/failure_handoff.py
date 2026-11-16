@@ -16,9 +16,11 @@ ACTION_REPAIR = "repair"
 ACTION_ESCALATE = "escalate"
 # Classes that consume the source-repair budget when they fail an attempt.
 _BUDGET_CLASSES = frozenset({"product", "oracle", "flaky", "spec-ambiguity"})
-_LINE_CHUNK = 1000
+_LINE_MAX = 1000
+_ID_MAX = 128
+_FIELD_MAX = 64
 _TOKEN_RE = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}"
 )
 
 
@@ -37,13 +39,13 @@ class FailureEvidence:
     head_sha: str
     contract_version: str
     attempt: int  # 1-based number of this failed attempt
+    prior_source_repair_attempts: int  # explicit: earlier attempts that were source repairs
     failing_ids: tuple[str, ...] = ()
     output: str = ""
     infrastructure_error: bool = False  # runner/network/timeout, no verdict
     oracle_invalid: bool = False  # the check itself is wrong or broken
     spec_ambiguous: bool = False  # requirement admits several readings
     passed_on_rerun: bool = False  # same head failed then passed
-    prior_source_repair_attempts: int | None = None  # defaults to attempt - 1
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ class FailureHandoff:
     source_repair_attempts_used: int
     retry_budget: int
     failing_ids: tuple[str, ...]
+    failing_ids_omitted: int
     excerpt: str
     excerpt_truncated: bool
 
@@ -80,42 +83,55 @@ def classify(evidence: FailureEvidence) -> str:
 
 
 def redact(text: str) -> str:
-    """Redact credentials line by line (the shared helper caps at 1200 chars)."""
-    out: list[str] = []
+    """Redact credentials. Known token shapes are removed over the whole text
+    first; then each line is cut to _LINE_MAX (the shared helper caps at 1200
+    chars) so no keyword/value pair is split across chunks."""
+    text = _TOKEN_RE.sub("[redacted]", text)
+    out = []
     for line in text.splitlines():
-        for i in range(0, max(len(line), 1), _LINE_CHUNK):
-            out.append(_TOKEN_RE.sub("[redacted]", _safe_error(Exception(line[i : i + _LINE_CHUNK]))))
+        if len(line) > _LINE_MAX:
+            line = line[:_LINE_MAX] + "...[line truncated]"
+        out.append(_safe_error(Exception(line)))
     return "\n".join(out)
 
 
-def _cap_bytes(text: str, limit: int) -> tuple[str, bool]:
-    """Keep the tail (failures usually end the log) within `limit` UTF-8 bytes."""
-    data = text.encode("utf-8")
-    if len(data) <= limit:
-        return text, False
-    return data[len(data) - limit :].decode("utf-8", errors="ignore"), True
+def _tail(text: str, chars: int) -> str:
+    return text[len(text) - chars :] if chars > 0 else ""
 
 
 def build_handoff(evidence: FailureEvidence, config: HandoffConfig | None = None) -> FailureHandoff:
+    """The whole `to_json()` is capped at `max_excerpt_bytes` (unless the fixed
+    fields alone exceed a tiny cap, in which case the excerpt is empty)."""
     cfg = config or HandoffConfig()
     cls = classify(evidence)
-    prior = evidence.prior_source_repair_attempts
-    if prior is None:
-        prior = max(evidence.attempt - 1, 0)
-    used = prior + (1 if cls in _BUDGET_CLASSES else 0)
+    used = evidence.prior_source_repair_attempts + (1 if cls in _BUDGET_CLASSES else 0)
     action = ACTION_ESCALATE if used > cfg.max_source_repair_attempts else ACTION_REPAIR
-    ids = tuple(sorted(set(evidence.failing_ids)))
-    ids_cost = len(json.dumps(ids, ensure_ascii=False).encode("utf-8"))
-    excerpt, truncated = _cap_bytes(redact(evidence.output), max(cfg.max_excerpt_bytes - ids_cost, 0))
-    return FailureHandoff(
-        classification=cls,
-        action=action,
-        head_sha=evidence.head_sha,
-        contract_version=evidence.contract_version,
-        attempt=evidence.attempt,
-        source_repair_attempts_used=used,
-        retry_budget=cfg.max_source_repair_attempts,
-        failing_ids=ids,
-        excerpt=excerpt,
-        excerpt_truncated=truncated,
-    )
+    all_ids = sorted({i[:_ID_MAX] for i in evidence.failing_ids})
+    kept = list(all_ids)
+    while kept and len(json.dumps(kept, ensure_ascii=False).encode("utf-8")) > cfg.max_excerpt_bytes // 2:
+        kept.pop()
+
+    def make(excerpt: str, truncated: bool) -> FailureHandoff:
+        return FailureHandoff(
+            classification=cls, action=action, head_sha=evidence.head_sha[:_FIELD_MAX],
+            contract_version=evidence.contract_version[:_FIELD_MAX], attempt=evidence.attempt,
+            source_repair_attempts_used=used, retry_budget=cfg.max_source_repair_attempts,
+            failing_ids=tuple(kept), failing_ids_omitted=len(all_ids) - len(kept),
+            excerpt=excerpt, excerpt_truncated=truncated,
+        )
+
+    def size(h: FailureHandoff) -> int:
+        return len(h.to_json().encode("utf-8"))
+
+    text = redact(evidence.output)
+    full = make(text, False)
+    if size(full) <= cfg.max_excerpt_bytes:
+        return full
+    lo, hi = 0, len(text)  # largest tail (in chars) that fits; size is monotone in it
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if size(make(_tail(text, mid), True)) <= cfg.max_excerpt_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    return make(_tail(text, lo), True)
