@@ -18,8 +18,8 @@ confirmed defects.
 
 | File | Content | Produced by |
 |---|---|---|
-| `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `round`, `head`, `verdict`, `url`, `created_at`, `n_findings` | harvest |
-| `data/review-findings/raw.jsonl` | one line per finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text`, `refs` (file:line), `url` | harvest |
+| `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `round`, `head` (first 12 hex chars), `verdict`, `url`, `created_at`, `n_findings` | harvest |
+| `data/review-findings/raw.jsonl` | one line per finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text` (capped at 480 chars; the comment `url` has the full text), `refs` (file:line), `url` | harvest |
 | `data/review-findings/followups.jsonl` | issue comments "Follow-ups from the qa-judge review of #N", with their items (cross-check) | harvest |
 | `data/review-findings/unparsed.jsonl` | verdicts the parser could not read a blocking finding from | harvest |
 | `data/review-findings/manual.jsonl` | findings that are not in a verdict comment (CI-caught breakages on main) | hand-written |
