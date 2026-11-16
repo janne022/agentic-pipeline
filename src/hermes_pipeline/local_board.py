@@ -50,10 +50,7 @@ def board_feature(state, controller):
     feature["worktree_hold"] = state["worktree_hold"]
     feature["verification_unavailable_reason"] = state["verification_unavailable_reason"]
     feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
-    with controller._connect() as conn:
-        feature["dependency_add_blocked"] = bool(conn.execute(
-            "SELECT 1 FROM outbox WHERE feature_id = ? LIMIT 1", (state["feature_id"],)
-        ).fetchone())
+    feature["dependency_add_blocked"] = controller.dependency_add_blocked(state["feature_id"])
     feature["milestones"] = {
         key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
         for key, milestone in state["milestones"].items()
