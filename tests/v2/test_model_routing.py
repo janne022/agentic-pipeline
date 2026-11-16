@@ -234,7 +234,7 @@ def test_precedence_run_over_harness_over_project_over_global():
     policy["harnesses"] = {"claude": {"routes": {"implement:backend-worker": "strong"}, "tiers": {}}}
     res = mr.resolve_route(policy, "implement", "backend-worker", "claude")
     assert (res.tier, res.route_layer) == ("strong", "harness")
-    assert mr.resolve_route(policy, "implement", "backend-worker", "other").route_layer == "project"
+    assert mr.resolve_route(policy, "implement", "backend-worker", "native").route_layer == "project"
     res = mr.resolve_route(policy, "implement", "backend-worker", "claude", {"tier": "standard"})
     assert (res.tier, res.route_layer) == ("standard", "run")
 
@@ -277,7 +277,7 @@ def test_allowlist_refusal_and_run_narrowing_only():
     policy = _bound_policy()
     with pytest.raises(mr.ModelRefusedError) as exc:
         mr.resolve_route(policy, "plan", run_override={"allowlist": {"allowed_models": ["gpt-6-luna"]}})
-    assert exc.value.code == "model_refused"
+    assert exc.value.code == "unknown_model"  # a ModelRefusedError subclass since dispatch routing
     wide = {"allowed_models": ["gpt-6.1-sol", "wide"], "allowed_providers": ["openai-codex", "wide"]}
     assert mr.resolve_route(policy, "plan", run_override={"allowlist": wide}).model == "gpt-6.1-sol"
     policy["allowlist"]["allowed_models"] = ["gpt-6-luna"]

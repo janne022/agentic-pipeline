@@ -4901,6 +4901,46 @@ class Controller:
             )
             return rec
 
+    def record_dispatch_routing(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        routing: dict[str, Any],
+        *,
+        run_id: str,
+        lease_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Journal the routing record of a dispatched run (the adapter's ``routing`` field)."""
+        with self._connect() as conn:
+            feat = self._require_feature_row(conn, feature_id)
+            self._append_journal(
+                conn,
+                feature_id=feature_id,
+                milestone_id=milestone_id,
+                event_type="MODEL_DISPATCH_ROUTED",
+                actor_role="controller",
+                run_id=run_id,
+                lease_id=lease_id,
+                expected_revision=feat["revision"],
+                new_revision=feat["revision"] + 1,
+                source_head_sha=feat["head_sha"],
+                contract_hash=feat["contract_sha256"],
+                evidence_ids=[],
+                idempotency_key=idempotency_key or f"dispatch-route-{run_id}",
+                payload_for_idempotency={"routing": routing, "run_id": run_id},
+                details={"routing": routing},
+                result_snapshot={
+                    "resolved_provider": routing.get("resolved_provider"),
+                    "resolved_model": routing.get("resolved_model"),
+                },
+            )
+            conn.execute(
+                "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
+                (_now_iso(), feature_id),
+            )
+            return dict(routing)
+
     def record_telemetry(
         self,
         feature_id: str,
