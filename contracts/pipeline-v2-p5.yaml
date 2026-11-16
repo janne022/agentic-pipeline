@@ -1,6 +1,8 @@
 {
   "id": "pipeline-v2-P5",
   "version": 1,
+  "schema_version": 2,
+  "invariants": [{"id": "INV-P5-1", "statement": "Rollout and rollback preserve legacy work", "verification": "test", "milestone_ids": ["P5"], "case_ids": ["evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"]}],
   "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
   "requirements": [
     {
@@ -112,6 +114,7 @@
         "bdd"
       ],
       "risk": "high",
+      "failure_case_ids": ["evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"],
       "architecture": "native-adapter-sqlite",
       "visible_behavior": false
     }

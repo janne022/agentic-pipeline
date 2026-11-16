@@ -770,7 +770,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     contract = {
         "id": "participant-appearance",
         "version": 1,
-        "contract_sha256": "a" * 64,
+        "schema_version": 2, "contract_sha256": "a" * 64,
+        "invariants": [{"id": "INV-THEME-1", "statement": "Saved themes stay tenant isolated", "verification": "test", "milestone_ids": ["M2"], "case_ids": ["themes;tenant-isolated"]}],
         "requirements": [
             {"id": "REQ-PUB-1", "description": "Public signup", "assurance": [{"kind": "scenario", "reference": "public-page;renders"}]},
             {"id": "REQ-THEME-1", "description": "Saved themes", "assurance": [{"kind": "scenario", "reference": "themes;tenant-isolated"}]},
@@ -781,7 +782,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         ],
         "milestones": [
             {"id": "M1", "depends_on": [], "requirements": ["REQ-PUB-1"], "case_ids": ["public-page;renders"], "surfaces": ["domain"], "risk": "low", "architecture": "served-web", "visible_behavior": False},
-            {"id": "M2", "depends_on": ["M1"], "requirements": ["REQ-THEME-1"], "case_ids": ["themes;tenant-isolated"], "surfaces": ["db", "auth"], "risk": "high", "architecture": "served-postgresql", "visible_behavior": False},
+            {"id": "M2", "depends_on": ["M1"], "requirements": ["REQ-THEME-1"], "case_ids": ["themes;tenant-isolated"], "failure_case_ids": ["themes;tenant-isolated"], "surfaces": ["db", "auth"], "risk": "high", "architecture": "served-postgresql", "visible_behavior": False},
         ],
     }
 
@@ -1079,7 +1080,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
     contract = {
         "id": "chaos-feature",
         "version": 1,
-        "contract_sha256": "a" * 64,
+        "schema_version": 2, "contract_sha256": "a" * 64,
+        "invariants": [{"id": "INV-C1", "statement": "Chaos milestones keep their ordering guarantees", "verification": "test", "milestone_ids": ["M1", "M2"], "case_ids": ["c1;pass", "c2;pass"]}],
         "requirements": [
             {"id": "REQ-C1", "description": "Milestone 1", "assurance": [{"kind": "scenario", "reference": "c1;pass"}]},
             {"id": "REQ-C2", "description": "Milestone 2", "assurance": [{"kind": "scenario", "reference": "c2;pass"}]},
@@ -1089,8 +1091,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             {"requirement_id": "REQ-C2", "case_ids": ["c2;pass"], "layer": "integration"},
         ],
         "milestones": [
-            {"id": "M1", "depends_on": [], "requirements": ["REQ-C1"], "case_ids": ["c1;pass"], "surfaces": ["controller"], "risk": "high", "architecture": "controller-sqlite", "visible_behavior": False},
-            {"id": "M2", "depends_on": ["M1"], "requirements": ["REQ-C2"], "case_ids": ["c2;pass"], "surfaces": ["db", "auth"], "risk": "high", "architecture": "served-postgresql", "visible_behavior": False},
+            {"id": "M1", "depends_on": [], "requirements": ["REQ-C1"], "case_ids": ["c1;pass"], "failure_case_ids": ["c1;pass"], "surfaces": ["controller"], "risk": "high", "architecture": "controller-sqlite", "visible_behavior": False},
+            {"id": "M2", "depends_on": ["M1"], "requirements": ["REQ-C2"], "case_ids": ["c2;pass"], "failure_case_ids": ["c2;pass"], "surfaces": ["db", "auth"], "risk": "high", "architecture": "served-postgresql", "visible_behavior": False},
         ],
     }
 

@@ -38,7 +38,7 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
     return {
         "id": "participant-appearance",
         "version": 1,
-        "contract_sha256": contract_sha or ("a" * 64),
+        "schema_version": 2, "contract_sha256": contract_sha or ("a" * 64),
         "requirements": [
             {
                 "id": "REQ-PUB-1",
@@ -55,6 +55,7 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
                 "depends_on": [],
                 "requirements": ["REQ-PUB-1"],
                 "case_ids": ["public-page;renders"],
+                "failure_case_ids": ["public-page;renders"],
                 "surfaces": ["ui", "api"],
                 "risk": "low",
                 "architecture": "served-web",

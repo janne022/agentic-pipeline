@@ -743,11 +743,11 @@ def test_completed_worker_receipt_requests_controller_verification(tmp_path):
         branch="main", base_sha="a" * 40, idempotency_key="create",
     )
     contract = {
-        "id": "feature-a", "version": 1, "contract_sha256": "b" * 64,
+        "id": "feature-a", "version": 1, "schema_version": 2, "invariants": [{"id": "INV-1", "statement": "fixture invariant", "verification": "test", "milestone_ids": ["M1"], "case_ids": ["c1"]}], "contract_sha256": "b" * 64,
         "coverage": [{"requirement_id": "R1", "case_ids": ["c1"], "layer": "unit"}],
         "requirements": [{"id": "R1", "description": "Bounded task", "assurance": [{"kind": "scenario", "reference": "c1"}]}],
         "milestones": [{
-            "id": "M1", "depends_on": [], "requirements": ["R1"], "case_ids": ["c1"],
+            "id": "M1", "depends_on": [], "requirements": ["R1"], "case_ids": ["c1"], "failure_case_ids": ["c1"],
             "surfaces": ["controller"], "risk": "high",
             "architecture": "controller-sqlite", "visible_behavior": False,
         }],

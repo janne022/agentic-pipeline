@@ -1,6 +1,8 @@
 {
   "id": "pipeline-v2-P3",
   "version": 1,
+  "schema_version": 2,
+  "invariants": [{"id": "INV-P3-1", "statement": "A stale reviewed head cannot merge", "verification": "test", "milestone_ids": ["P3"], "case_ids": ["evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge"]}],
   "contract_sha256": "16cb4e13a375b014ff6ad2a03785f0cb61777f3c4e36474b5fbfc3ce4ed66f62", # g0:allow:secrets docs/pipeline-v2/execution-briefs.md public frozen feature digest, not a credential
   "requirements": [
     {
@@ -135,6 +137,7 @@
         "ui"
       ],
       "risk": "high",
+      "failure_case_ids": ["evidence-controlled-engineering-delivery;a-stale-reviewed-head-cannot-merge"],
       "architecture": "controller-sqlite",
       "visible_behavior": false
     }
