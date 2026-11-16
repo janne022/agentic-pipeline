@@ -39,6 +39,23 @@ def _validate_create(data: dict) -> None:
         raise ControllerError("invalid_worktree_path", "$.worktree_path", "existing directory", raw)
 
 
+_ERROR_STATUS = {
+    "stale_revision": 409,
+    "idempotency_payload_conflict": 409,
+    "feature_already_exists": 409,
+}
+_DEFAULT_ERROR_STATUS = 400
+
+
+def board_error_reply(exc: ControllerError, *, read: bool) -> tuple[int, dict]:
+    """Map a controller error to the board's single (status, body) table.
+
+    Reads hide the cause behind 404 so card ids cannot be probed; writes expose the code."""
+    if read:
+        return 404, {"error": "not_found"}
+    return _ERROR_STATUS.get(exc.code, _DEFAULT_ERROR_STATUS), {"error": exc.code, "message": exc.required_action}
+
+
 def board_feature(state, controller):
     """Return only controller fields needed by the board, never lease IDs."""
     feature = {key: state[key] for key in (
@@ -131,8 +148,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             try:
                 state = self.server.controller.get_feature(feature)
                 events = self.server.controller.list_events(feature)
-            except ControllerError:
-                return self._send(404, {"error": "not_found"})
+            except ControllerError as exc:
+                return self._send(*board_error_reply(exc, read=True))
             return self._send(200, {"feature": board_feature(state, self.server.controller), "events": [
                 {"event_type": e["event_type"], "occurred_at": e["occurred_at"]} for e in events
             ]})
@@ -174,8 +191,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "not_found"})
             self._send(200, {"feature": board_feature(state, self.server.controller)})
         except ControllerError as exc:
-            self._send(409 if exc.code in {"stale_revision", "idempotency_payload_conflict", "feature_already_exists"} else 400,
-                       {"error": exc.code, "message": exc.required_action})
+            self._send(*board_error_reply(exc, read=False))
         except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
             self._send(400, {"error": "invalid_request"})
 
