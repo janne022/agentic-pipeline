@@ -679,6 +679,7 @@ CREATE TABLE IF NOT EXISTS product_direction_approvals (
     approver TEXT NOT NULL,
     requester TEXT NOT NULL,
     approved_at TEXT NOT NULL,
+    feature_id TEXT,
     PRIMARY KEY (artifact_hash, approver)
 );
 """ + spec_verification.SCHEMA + test_correction.SCHEMA
@@ -720,6 +721,65 @@ def _contract_requires_product_direction(contract_json: str | None, milestone_id
         if isinstance(m, dict) and m.get("id") == milestone_id:
             return bool(m.get("requires_product_direction"))
     return False
+
+
+def product_direction_projection(conn: sqlite3.Connection, feature_id: str, contract_json: str | None,
+                                worktree: str | Path) -> dict[str, Any]:
+    """Read-only product-direction checkpoint state for one feature (#152).
+
+    ``state`` is ``not_required`` (no flag in the contract or any milestone),
+    ``approved`` (an approval exists for the CURRENT artifact hash), ``stale``
+    (this feature has an approval, but only for an older hash) or ``pending``
+    (no approval; also when the artifact files are missing, then the current
+    hash is None). ``approver`` is a name string and is NOT authenticated.
+    """
+    try:
+        contract = json.loads(contract_json or "{}")
+    except ValueError:
+        contract = {}
+    required = bool(contract.get("requires_product_direction")) or any(
+        isinstance(m, dict) and m.get("requires_product_direction") for m in contract.get("milestones", []))
+    out: dict[str, Any] = {"required": required, "state": "not_required", "current_artifact_hash": None,
+                           "approved_artifact_hash": None, "approver": None, "requester": None,
+                           "approved_at": None, "approver_authenticated": False}
+    if not required:
+        return out
+    try:
+        current: str | None = product_direction_hash(worktree)
+    except ControllerError:
+        current = None
+    out["current_artifact_hash"] = current
+    out["state"] = "pending"
+    row = conn.execute("SELECT * FROM product_direction_approvals WHERE artifact_hash = ? "
+                       "ORDER BY approved_at DESC, approver LIMIT 1", (current,)).fetchone() if current else None
+    if row is None:
+        row = conn.execute("SELECT * FROM product_direction_approvals WHERE feature_id = ? "
+                           "ORDER BY approved_at DESC, approver LIMIT 1", (feature_id,)).fetchone()
+        if row is not None:
+            out["state"] = "stale"
+    else:
+        out["state"] = "approved"
+    if row is not None:
+        out.update(approved_artifact_hash=row["artifact_hash"], approver=row["approver"],
+                   requester=row["requester"], approved_at=row["approved_at"])
+    return out
+
+
+def format_product_direction(pd: dict[str, Any]) -> str:
+    """Deterministic text form of ``product_direction_projection`` output."""
+    def show(value: Any) -> str:
+        return "-" if value is None else str(value)
+    return "\n".join([
+        f"feature: {pd['feature_id']}",
+        f"required: {'yes' if pd['required'] else 'no'}",
+        f"state: {pd['state']}",
+        f"current artifact hash: {show(pd['current_artifact_hash'])}",
+        f"approved artifact hash: {show(pd['approved_artifact_hash'])}",
+        f"approver (name only, not authenticated): {show(pd['approver'])}",
+        f"requester: {show(pd['requester'])}",
+        f"approved at: {show(pd['approved_at'])}",
+    ])
+
 
 DEFAULT_CODEX_ALLOWLIST: dict[str, Any] = {
     "provider": "openai-codex",
@@ -959,6 +1019,23 @@ class Controller:
                 DROP TABLE _hpipe_preexisting_schema;  -- db-guard:allow:db-name-guard #168 temp table created in this transaction
             """ + SCHEMA_SQL + "\nCOMMIT;")
             self._migrate_lease_sequence(conn)
+            self._migrate_product_direction_feature(conn)
+
+    @staticmethod
+    def _migrate_product_direction_feature(conn: sqlite3.Connection) -> None:
+        """Add the display-only ``feature_id`` column to older approval tables (#152).
+
+        Dispatch authorization still keys on the artifact hash alone; the column
+        only lets the read model tell a stale approval from none. Old rows stay NULL.
+        """
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not any(r[1] == "feature_id" for r in conn.execute("PRAGMA table_info(product_direction_approvals)")):
+                conn.execute("ALTER TABLE product_direction_approvals ADD COLUMN feature_id TEXT")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
     @staticmethod
     def _migrate_lease_sequence(conn: sqlite3.Connection) -> None:
@@ -1443,6 +1520,19 @@ class Controller:
         with self._connect() as conn:
             return self._serialize_feature(conn, feature_id)
 
+    def _product_direction_state(self, conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
+        row = self._require_feature_row(conn, feature_id)
+        return product_direction_projection(conn, feature_id, row["contract_json"], row["canonical_worktree"])
+
+    def get_product_direction(self, feature_id: str) -> dict[str, Any]:
+        """Read-only checkpoint state (#152): required, state, hashes, approver (not authenticated).
+
+        Kept out of ``get_feature``/``_serialize_feature``: it is derived live from the
+        files, so it must not enter journal snapshots or idempotent receipts.
+        """
+        with self._connect() as conn:
+            return {"feature_id": feature_id, **self._product_direction_state(conn, feature_id)}
+
     def list_feature_cards(self) -> list[dict[str, Any]]:
         """List existing controller features and their presentation metadata."""
         with self._connect() as conn:
@@ -1854,8 +1944,9 @@ class Controller:
                     raise ControllerError("product_direction_hash_mismatch", "$.artifact_hash", current, artifact_hash,
                                           category="RUN_PROTOCOL_ERROR", required_action="review the current artifacts and approve their hash")
                 now = _now_iso()
-                conn.execute("INSERT OR IGNORE INTO product_direction_approvals VALUES (?, ?, ?, ?)",
-                             (current, approver, requester, now))
+                conn.execute("INSERT OR IGNORE INTO product_direction_approvals "
+                             "(artifact_hash, approver, requester, approved_at, feature_id) VALUES (?, ?, ?, ?, ?)",
+                             (current, approver, requester, now, feature_id))
                 conn.execute("COMMIT")
                 return {"artifact_hash": current, "approver": approver, "requester": requester, "approved_at": now}
             except Exception:
@@ -5502,6 +5593,17 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_status = sub.add_parser("status", help="get current feature state and journal replay check")
     p_status.add_argument("--feature", required=True)
 
+    p_pds = sub.add_parser("product-direction-status", help="read-only product-direction checkpoint state")
+    p_pds.add_argument("--feature", required=True)
+    p_pds.add_argument("--json", action="store_true", help="print JSON instead of text")
+
+    p_pda = sub.add_parser("approve-product-direction",
+                           help="record a product-direction approval (name is not authenticated)")
+    p_pda.add_argument("--feature", required=True)
+    p_pda.add_argument("--approver", required=True)
+    p_pda.add_argument("--requester", required=True)
+    p_pda.add_argument("--artifact-hash", required=True)
+
     p_sched = sub.add_parser("schedule", help="schedule earliest ready milestone")
     p_sched.add_argument("--feature", required=True)
     p_sched.add_argument("--expected-revision", type=int, required=True)
@@ -5724,6 +5826,16 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
         elif args.subcommand == "status":
             out = ctrl.get_feature(args.feature)
             out["journal_replay_verified"] = ctrl.verify_journal_replay(args.feature)
+            out["product_direction"] = ctrl.get_product_direction(args.feature)
+        elif args.subcommand == "product-direction-status":
+            pd = ctrl.get_product_direction(args.feature)
+            if not args.json:
+                print(format_product_direction(pd))
+                return 0
+            out = pd
+        elif args.subcommand == "approve-product-direction":
+            out = ctrl.approve_product_direction(args.feature, approver=args.approver, requester=args.requester,
+                                                 artifact_hash=args.artifact_hash)
         elif args.subcommand == "schedule":
             out = ctrl.schedule_next_milestone(
                 args.feature,
