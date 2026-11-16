@@ -19,123 +19,47 @@ from hermes_pipeline import controller as ctl
 
 SRC = Path(ctl.__file__).resolve().parent
 
-IMPORTED_NAMES = [
-    "Controller",
-    "ControllerError",
-    "DEFAULT_CODEX_ALLOWLIST",
-    "FEATURE_TRANSITIONS",
-    "ProcessSupervisorAttestation",
-    "SCHEMA_SQL",
-    "_contract_requires_product_direction",
-    "_generated_receipt_paths",
-    "_require_safe_receipt_path",
-    "_worktree_paths_overlap",
-    "controller_cli_main",
-    "evaluate_risk_rubric",
-    "product_direction_hash",
-    "read_observed_model_configuration",
-    "validate_milestone_dag",
-    "validate_safe_db_target",
-    "freeze",
-    "verify_github_landing",
-]
+IMPORTED_NAMES = """
+Controller ControllerError DEFAULT_CODEX_ALLOWLIST FEATURE_TRANSITIONS
+ProcessSupervisorAttestation SCHEMA_SQL _contract_requires_product_direction
+_generated_receipt_paths _require_safe_receipt_path _worktree_paths_overlap
+controller_cli_main evaluate_risk_rubric product_direction_hash
+read_observed_model_configuration validate_milestone_dag validate_safe_db_target freeze
+verify_github_landing
+""".split()
 
-CONTROLLER_METHODS = [
-    "_append_journal",
-    "_build_session_package",
-    "_check_idempotency",
-    "_cleaned_receipt_matches",
-    "_connect",
-    "_correction_hash",
-    "_earliest_ready_milestone",
-    "_evaluate_release",
-    "_has_newer_worktree_lease",
-    "_has_outbox_rows",
-    "_historical_worker_receipt",
-    "_legacy_verifier_history_unknown",
-    "_migrate_lease_sequence",
-    "_migrate_product_direction_feature",
-    "_owned_receipt_paths",
-    "_product_direction_state",
-    "_release_verification",
-    "_require_active_lease",
-    "_require_ci_admission",
-    "_require_dependency_worktree_current",
-    "_require_failure_decision_clear",
-    "_require_feature_dependencies",
-    "_require_feature_row",
-    "_require_known_verifier_history",
-    "_require_no_verification_reservation",
-    "_require_outbox_supervision",
-    "_require_product_direction",
-    "_require_revision",
-    "_require_spec_verification",
-    "_require_verified_dependencies",
-    "_require_verifier_supervision",
-    "_require_worktree_available",
-    "_reserve_verification",
-    "_resolve_resources_for_lease",
-    "_run_reserved_verification",
-    "_serialize_feature",
-    "_stop_supervised_writers_for_release",
-    "_supervised_row_owned",
-    "_terminate_supervised_before_txn",
-    "_uncleared_failure",
-    "_valid_corrections",
-    "_worktree_conflict",
-    "_writers_terminated",
-    "acquire_lease",
-    "approve_contract",
-    "approve_product_direction",
-    "approve_test_correction",
-    "build_session_package",
-    "check_quota_ceilings",
-    "create_feature",
-    "dependency_add_blocked",
-    "detect_source_or_contract_mutation",
-    "enqueue_outbox",
-    "evaluate_demotion",
-    "evaluate_escalation",
-    "evaluate_release",
-    "expire_leases",
-    "failure_attempts",
-    "get_feature",
-    "get_product_direction",
-    "get_telemetry",
-    "handle_native_compatibility_request",
-    "list_events",
-    "list_feature_cards",
-    "observe_ci",
-    "plan_retry",
-    "process_ci_notification",
-    "reconcile_outbox",
-    "record_checkpoint",
-    "record_dispatch_routing",
-    "record_failed_attempt",
-    "record_repair",
-    "record_review_verdict",
-    "record_spec_verification",
-    "record_targeted_verification",
-    "record_telemetry",
-    "recover_interrupted_worker",
-    "register_owned_resource",
-    "request_final_qa",
-    "request_milestone_verification",
-    "request_test_correction",
-    "resolve_failure_decision",
-    "resolve_milestone_routing",
-    "run_independent_milestone_verification",
-    "schedule_next_milestone",
-    "set_feature_dependencies",
-    "spawn_supervised_process",
-    "submit_release",
-    "update_feature_card",
-    "verify_journal_replay",
-    "verify_landing",
-    "verify_milestone_from_worker_claim",
-]
+CONTROLLER_METHODS = """
+_append_journal _build_session_package _check_idempotency _cleaned_receipt_matches
+_connect _correction_hash _earliest_ready_milestone _evaluate_release
+_has_newer_worktree_lease _has_outbox_rows _historical_worker_receipt
+_legacy_verifier_history_unknown _migrate_lease_sequence
+_migrate_product_direction_feature _owned_receipt_paths _product_direction_state
+_release_verification _require_active_lease _require_ci_admission
+_require_dependency_worktree_current _require_failure_decision_clear
+_require_feature_dependencies _require_feature_row _require_known_verifier_history
+_require_no_verification_reservation _require_outbox_supervision
+_require_product_direction _require_revision _require_spec_verification
+_require_verified_dependencies _require_verifier_supervision _require_worktree_available
+_reserve_verification _resolve_resources_for_lease _run_reserved_verification
+_serialize_feature _stop_supervised_writers_for_release _supervised_row_owned
+_terminate_supervised_before_txn _uncleared_failure _valid_corrections
+_worktree_conflict _writers_terminated acquire_lease approve_contract
+approve_product_direction approve_test_correction build_session_package
+check_quota_ceilings create_feature dependency_add_blocked
+detect_source_or_contract_mutation enqueue_outbox evaluate_demotion evaluate_escalation
+evaluate_release expire_leases failure_attempts get_feature get_product_direction
+get_telemetry handle_native_compatibility_request list_events list_feature_cards
+observe_ci plan_retry process_ci_notification reconcile_outbox record_checkpoint
+record_dispatch_routing record_failed_attempt record_repair record_review_verdict
+record_spec_verification record_targeted_verification record_telemetry
+recover_interrupted_worker register_owned_resource request_final_qa
+request_milestone_verification request_test_correction resolve_failure_decision
+resolve_milestone_routing run_independent_milestone_verification schedule_next_milestone
+set_feature_dependencies spawn_supervised_process submit_release update_feature_card
+verify_journal_replay verify_landing verify_milestone_from_worker_claim
+""".split()
 
-SCHEMA_SQL_SHA256 = "6251a49aeacf0f6f7c85a023a170176b7fa2d187bf91e533a41aef3f708339ae"
+SCHEMA_SQL_SHA256 = "6251a49aeacf0f6f7c85a023a170176b7fa2d187bf91e533a41aef3f708339ae"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
 BEGIN_IMMEDIATE_COUNT = 36
 
 
@@ -197,8 +121,8 @@ def test_import_has_no_side_effects(tmp_path):
     work = tmp_path / "work"
     home.mkdir()
     work.mkdir()
-    env = {"HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(SRC.parent),
-           "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {"HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(SRC.parent)}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     proc = subprocess.run(
         [sys.executable, "-W", "error", "-c", "import hermes_pipeline.controller"],
         cwd=work, env=env, capture_output=True, text=True, timeout=120,
