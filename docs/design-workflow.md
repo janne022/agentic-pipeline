@@ -38,6 +38,40 @@ records `{artifact_hash, approver, requester, approved_at}`.
   they match (case-insensitive) or when the approver is a worker that held a
   lease on the feature. Authenticated identity may replace this later.
 
+#### When it happens, what is reviewed, how it is recorded
+
+- **When:** after phase 3 (critique and `design/APPROVED.md`) and before any
+  flagged milestone is dispatched, and again whenever the artifacts change.
+- **What is reviewed:** the three files in the hash (`PRODUCT.md`, `DESIGN.md`,
+  `design/APPROVED.md`). The reviewer approves the hash they read.
+- **How it is recorded:** `hpipe controller approve-product-direction --feature
+  <id> --approver <name> --requester <name> --artifact-hash <hash>` stores
+  hash, approver, requester and time. The names are provenance only, not
+  authenticated; the independence checks above are the only refusal paths.
+  Accepted risks and open questions are not stored by the controller; keep them
+  in `PRODUCT.md`/`DESIGN.md`, where they are part of the hash.
+- **Changes:** editing any file makes the earlier approval `stale`: it no longer
+  authorizes dispatch and a new approval for the new hash is required.
+
+#### Reading the state
+
+`hpipe controller product-direction-status --feature <id> [--json]` is
+read-only and prints `required`, `state`, current and approved artifact hash,
+approver, requester and approval time. The same object is `product_direction`
+from `Controller.get_product_direction` and `hpipe controller status` (live read, never written to journal snapshots) and
+in the read-only board API and feature view.
+
+| state | meaning |
+|-------|---------|
+| `not_required` | neither the contract nor any milestone sets `requires_product_direction` |
+| `pending` | no approval for the current hash (also when an artifact file is missing, current hash is then null) |
+| `approved` | an approval exists for the current hash |
+| `stale` | this feature was approved before, but only for an older hash |
+
+`stale` is display only (approval rows carry a `feature_id` that is NULL for
+rows recorded before this column existed; those show `pending`). Dispatch
+checks the current hash alone.
+
 ## UI versus logic
 
 - Tokens (`design/tokens/*.json`) are turned into CSS variables by a generator;
