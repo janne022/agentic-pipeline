@@ -1,0 +1,609 @@
+"""Claude Code harness adapter over headless ``claude -p --output-format stream-json`` (issue #274).
+
+Same portable contract as ``codex_adapter`` and ``opencode_adapter``: roles from
+the manifest, launcher-observed runs, fail-closed observation, and receipts that
+are claims for the controller to validate, never authenticated proof.
+
+Headless interface facts relied on (Claude Code CLI reference, not recorded by a
+live run here): ``-p``/``--print`` with the prompt, ``--output-format stream-json``
+(needs ``--verbose``), ``--session-id <uuid>``, ``--resume <session-id>``,
+``--model``, ``--permission-mode``, ``--allowedTools``, ``--disallowedTools`` and
+``--append-system-prompt``. Stream events used: ``system``/``init`` with
+``session_id``, ``assistant`` messages with ``tool_use`` blocks, and a final
+``result`` event (``subtype``, ``is_error``, ``result``, ``permission_denials``).
+All of it is unverified until ``scripts/probe_claude_adapter_live.py`` is run by
+the owner; anything unrecognised resolves to ``unknown``, never completion.
+Nothing in this module runs ``claude`` at import or in tests: the transport is
+injected and the offline fake lives in ``tests/conformance/claude_fake.py``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+
+from .agent_roles import RoleError, WRITE_TOOLS, _claude_tool, load_manifest
+from .model_routing import RoutingCeilingReached, RoutingError
+
+REVIEWER_ROLE = "qa-judge"
+READ_ONLY_PERMISSION_MODE = "plan"
+WRITE_PERMISSION_MODE = "acceptEdits"
+_SAFE_READ_ONLY_MODES = frozenset({READ_ONLY_PERMISSION_MODE})
+DENIED_DELEGATION_TOOLS = ("Task", "Agent")
+
+MAX_EVENTS_PER_OBSERVE = 500
+MAX_TOOL_CALLS = 200
+MAX_FILES_TOUCHED = 100
+MAX_EXCERPT_CHARS = 2000
+MAX_LINE_BYTES = 1 << 20
+MAX_QUEUED_EVENTS = 10000
+
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_SESSION_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_RECEIPT_OUTCOMES = frozenset({"completed", "failed", "cancelled", "interrupted", "blocked"})
+_TERMINAL_STATES = frozenset({"completed", "failed", "interrupted", "missing"})
+_FILE_TOOLS = frozenset(WRITE_TOOLS)
+
+
+class ClaudeAdapterError(RuntimeError):
+    """A typed adapter refusal or native failure."""
+
+    def __init__(self, code: str, diagnostic: str, *, category: str = "RUN_PROTOCOL_ERROR",
+                 retryable: bool = False) -> None:
+        self.code = code
+        self.diagnostic = diagnostic
+        self.category = category
+        self.retryable = retryable
+        super().__init__(f"{code}: {diagnostic}")
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "diagnostic": self.diagnostic,
+                "category": self.category, "retryable": self.retryable}
+
+
+def _sha256(value: Any) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _bounded(text: Any, limit: int = MAX_EXCERPT_CHARS) -> str:
+    return text[:limit] if isinstance(text, str) else ""
+
+
+# --- transport ---
+
+class ClaudeTransport(Protocol):
+    """One headless ``claude`` process per run, with a process group of its own."""
+
+    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+        """Start the process in ``cwd``; raise ``ClaudeAdapterError`` on failure."""
+
+    def drain(self, limit: int) -> list[dict[str, Any]]:
+        """Return at most ``limit`` parsed stream events; a bad line is ``{"type": "_malformed"}``."""
+
+    def returncode(self) -> int | None:
+        """Exit status, ``None`` while running (negative means killed by that signal)."""
+
+    def terminate_group(self) -> bool:
+        """Terminate the whole process group; True when no member is known to remain."""
+
+
+class SubprocessTransport:
+    """Real transport: ``claude`` in its own session/process group, stdout read by one thread."""
+
+    def __init__(self) -> None:
+        self._process: subprocess.Popen[bytes] | None = None
+        self._events: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=MAX_QUEUED_EVENTS)
+        self.dropped = 0
+
+    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+        if self._process is not None:
+            raise ClaudeAdapterError("transport_reused", "one transport serves one process")
+        try:
+            kwargs: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {
+                "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+            self._process = subprocess.Popen(
+                list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, **kwargs)
+        except OSError as exc:
+            raise ClaudeAdapterError("claude_start_failed", f"could not start claude: {type(exc).__name__}",
+                                     category="INFRA_WAIT", retryable=True) from exc
+        process = self._process
+
+        def read_lines() -> None:
+            assert process.stdout is not None
+            for raw in iter(lambda: process.stdout.readline(MAX_LINE_BYTES + 1), b""):
+                try:
+                    if len(raw) > MAX_LINE_BYTES:
+                        raise ValueError("line too long")
+                    event = json.loads(raw)
+                    if not isinstance(event, dict):
+                        raise ValueError("not an object")
+                except ValueError:
+                    event = {"type": "_malformed"}
+                try:
+                    self._events.put_nowait(event)
+                except queue.Full:
+                    self.dropped += 1
+
+        threading.Thread(target=read_lines, daemon=True).start()
+
+    def drain(self, limit: int) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        while len(events) < limit:
+            try:
+                events.append(self._events.get_nowait())
+            except queue.Empty:
+                break
+        return events
+
+    def returncode(self) -> int | None:
+        return None if self._process is None else self._process.poll()
+
+    def terminate_group(self) -> bool:
+        process = self._process
+        if process is None:
+            return True
+        if os.name == "posix":
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    break
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    continue
+                if sig == signal.SIGTERM:
+                    # The leader is gone; sweep any stragglers still in the group.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                break
+            return process.poll() is not None
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return process.poll() is not None
+
+
+# --- roles ---
+
+def role_configuration(role: str) -> dict[str, Any]:
+    """Native settings for one manifest role. Unknown roles are refused."""
+    try:
+        roles = load_manifest()
+    except RoleError as exc:
+        raise ClaudeAdapterError("manifest_unreadable", str(exc), category="CONFIG_ERROR") from exc
+    if role not in roles:
+        raise ClaudeAdapterError("unsupported_role", f"role must be one of {sorted(roles)}",
+                                 category="CONFIG_ERROR")
+    entry = roles[role]
+    return {
+        "name": role, "access": entry["access"], "tools": [_claude_tool(t) for t in entry["tools"]],
+        "claude_model": entry["claude_model"],
+        "instructions": (f"Hermes pipeline role {role}: {entry['purpose']} Work only inside the assigned "
+                         f"worktree." + (" Read-only: make no edits." if entry["access"] == "read-only" else "")),
+    }
+
+
+class ClaudeAdapter:
+    """Role-scoped headless Claude Code runs with launcher-observed receipts."""
+
+    def __init__(self, *, project_dir: str | Path, transport_factory: Callable[[], ClaudeTransport],
+                 version: str | None = None, executable: str | None = None, router: Any = None,
+                 read_only_permission_mode: str = READ_ONLY_PERMISSION_MODE,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.project_dir = Path(project_dir).resolve()
+        self.transport_factory = transport_factory
+        self.version = version
+        self.executable = executable
+        self.router = router
+        self.read_only_permission_mode = read_only_permission_mode
+        self._clock = clock
+        self._runs: dict[str, dict[str, Any]] = {}
+        self._observed: dict[str, dict[str, Any]] = {}
+
+    # --- capabilities ---
+
+    def capabilities(self, *, verified: Iterable[str] | None = None) -> dict[str, Any]:
+        if verified:
+            raise ClaudeAdapterError("unverified_capability_claim",
+                                     "capability verification requires a recorded live probe",
+                                     category="CONFIG_ERROR")
+        operations = {
+            "capabilities": "implemented", "start": "implemented", "observe": "implemented",
+            "cancel": "implemented", "recover": "partial", "submit_result": "implemented",
+            "submit_worker_receipt": "implemented", "submit_review_receipt": "unsupported",
+        }
+        return {
+            "harness": "claude", "version": self.version, "operations": operations, "verified": [],
+            "unverified": sorted(n for n, s in operations.items() if s != "unsupported"),
+            "unsupported": {
+                "authenticated_reviewer_provenance": (
+                    "A local headless session does not authenticate a separate owner; review receipts are refused."),
+                "automatic_crash_replay": "A session id can be resumed with a new prompt; work is not replayed.",
+            },
+            "unverified_protocol": [
+                "stream_json_event_shapes", "session_id_flag", "resume_flag", "permission_mode_plan_read_only",
+                "allowed_tools_enforcement", "result_error_subtypes", "process_group_termination_with_claude",
+            ],
+            "constraints": {
+                "transport": "headless claude -p over stdout stream-json; stdin closed; no network listener",
+                "role_isolation": "tool allowlist and permission mode only; not an authenticated identity boundary",
+                "trust_boundary": "receipts are launcher-observed claims for controller validation",
+            },
+        }
+
+    # --- helpers ---
+
+    def _run(self, run: str | Mapping[str, Any]) -> dict[str, Any]:
+        run_id = run.get("run_id") if isinstance(run, Mapping) else run
+        if not isinstance(run_id, str) or run_id not in self._runs:
+            raise ClaudeAdapterError("unknown_run", "run was not started by this adapter instance")
+        return self._runs[run_id]
+
+    def _route(self, task: Mapping[str, Any], role: str) -> dict[str, Any] | None:
+        """Resolve the model before any process starts; refuse, never fall back."""
+        if self.router is None:
+            return None
+        stage = "review" if role == REVIEWER_ROLE else "implement"
+        try:
+            return self.router.route(stage, role, task.get("routing_override"))
+        except RoutingCeilingReached as exc:
+            raise ClaudeAdapterError(exc.code, str(exc), category="CHECKPOINT") from exc
+        except RoutingError as exc:
+            raise ClaudeAdapterError(exc.code, str(exc), category="CONFIG_ERROR") from exc
+
+    def command(self, definition: Mapping[str, Any], prompt: str, session_id: str, *, resume: bool,
+                model: str | None) -> list[str]:
+        exe = self.executable or shutil.which("claude") or "claude"
+        read_only = definition["access"] == "read-only"
+        argv = [exe, "-p", prompt, "--output-format", "stream-json", "--verbose",
+                "--resume" if resume else "--session-id", session_id,
+                "--permission-mode", self.read_only_permission_mode if read_only else WRITE_PERMISSION_MODE,
+                "--allowedTools", ",".join(definition["tools"]),
+                "--disallowedTools", ",".join(DENIED_DELEGATION_TOOLS),
+                "--append-system-prompt", definition["instructions"]]
+        if model:
+            argv += ["--model", model]
+        return argv
+
+    def _launch(self, record: dict[str, Any], prompt: str, *, resume: bool) -> None:
+        definition = record["definition"]
+        model = (record.get("routing") or {}).get("resolved_model")
+        if model is None and definition["claude_model"] != "inherit":
+            model = definition["claude_model"]
+        argv = self.command(definition, prompt, record["session_id"], resume=resume, model=model)
+        transport = self.transport_factory()
+        transport.launch(argv, self.project_dir)
+        record["transport"] = transport
+        record["launches"] += 1
+        record["result"] = None
+        record["cancel_requested"] = False
+
+    # --- operations ---
+
+    def start(self, task: Mapping[str, Any], role: str, context: str, ownership: Mapping[str, Any]) -> dict[str, Any]:
+        definition = role_configuration(role)
+        if not self.project_dir.is_dir():
+            raise ClaudeAdapterError("worktree_missing", f"worktree does not exist: {self.project_dir}",
+                                     category="CONFIG_ERROR")
+        if not isinstance(context, str) or not context.strip():
+            raise ClaudeAdapterError("empty_context", "context must be a nonempty prompt", category="CONFIG_ERROR")
+        if not isinstance(task, Mapping):
+            raise ClaudeAdapterError("invalid_task", "task must be a mapping", category="CONFIG_ERROR")
+        for key in ("feature_id", "milestone_id"):
+            if not isinstance(task.get(key), str) or not task[key]:
+                raise ClaudeAdapterError("invalid_task", f"task.{key} must be a nonempty string",
+                                         category="CONFIG_ERROR")
+        if not isinstance(ownership, Mapping):
+            raise ClaudeAdapterError("invalid_ownership", "ownership must be a mapping", category="CONFIG_ERROR")
+        for key in ("run_id", "lease_id"):
+            if not isinstance(ownership.get(key), str) or not ownership[key].strip():
+                raise ClaudeAdapterError("invalid_ownership", f"ownership.{key} must be a nonempty string",
+                                         category="CONFIG_ERROR")
+        worktree = ownership.get("worktree")
+        if worktree is not None and Path(str(worktree)).resolve() != self.project_dir:
+            raise ClaudeAdapterError("worktree_mismatch", "ownership.worktree is not the adapter's worktree",
+                                     category="SECURITY_INCIDENT")
+        run_id, lease_id = ownership["run_id"].strip(), ownership["lease_id"].strip()
+        if run_id in self._runs:
+            raise ClaudeAdapterError("duplicate_run", f"run {run_id} was already started")
+        head_sha = ownership.get("head_sha")
+        if head_sha is not None and (not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha)):
+            raise ClaudeAdapterError("invalid_head_sha", "ownership.head_sha must be a full lowercase SHA",
+                                     category="CONFIG_ERROR")
+        if definition["access"] == "read-only":
+            if self.read_only_permission_mode not in _SAFE_READ_ONLY_MODES or WRITE_TOOLS & set(definition["tools"]):
+                raise ClaudeAdapterError("unsafe_reviewer_permissions",
+                                         "read-only roles must run in plan mode without write tools",
+                                         category="SECURITY_INCIDENT")
+        routing = self._route(task, role)
+        record: dict[str, Any] = {
+            "harness": "claude", "version": self.version,
+            "feature_id": task["feature_id"], "milestone_id": task["milestone_id"], "role": role,
+            "run_id": run_id, "lease_id": lease_id, "generation": ownership.get("generation"),
+            "head_sha": head_sha, "worker_id": ownership.get("worker_id"),
+            "session_id": str(uuid.uuid4()), "project_dir": str(self.project_dir),
+            "started_at": time.time(), "authenticated": False,
+            "definition": definition, "launches": 0, "transport": None, "result": None,
+            "cancel_requested": False, "init_session_id": None, "session_mismatch": False, "tool_calls": [], "files_touched": [],
+            "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0,
+        }
+        if routing is not None:
+            record["routing"] = routing
+        self._launch(record, context, resume=False)
+        self._runs[run_id] = record
+        return self._public(record)
+
+    @staticmethod
+    def _public(record: Mapping[str, Any]) -> dict[str, Any]:
+        hidden = {"definition", "transport", "result", "cancel_requested", "init_session_id", "session_mismatch", "tool_calls",
+                  "files_touched", "denied_requests", "excerpt", "malformed", "events_seen", "launches"}
+        return {k: v for k, v in record.items() if k not in hidden}
+
+    def bind_head(self, run: str | Mapping[str, Any], head_sha: str) -> dict[str, Any]:
+        record = self._run(run)
+        if not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha):
+            raise ClaudeAdapterError("invalid_head_sha", "head_sha must be a full lowercase SHA",
+                                     category="CONFIG_ERROR")
+        record["head_sha"] = head_sha
+        return self._public(record)
+
+    def _ingest(self, record: dict[str, Any], event: Mapping[str, Any]) -> None:
+        record["events_seen"] += 1
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            sid = event.get("session_id")
+            record["init_session_id"] = sid if isinstance(sid, str) else None
+            if sid != record["session_id"]:
+                record["session_mismatch"] = True
+        elif kind == "assistant":
+            message = event.get("message")
+            blocks = message.get("content") if isinstance(message, Mapping) else None
+            for block in blocks if isinstance(blocks, list) else ():
+                if not isinstance(block, Mapping):
+                    continue
+                if block.get("type") == "text":
+                    record["excerpt"] = _bounded(block.get("text"))
+                elif block.get("type") == "tool_use":
+                    if len(record["tool_calls"]) < MAX_TOOL_CALLS:
+                        record["tool_calls"].append({
+                            "tool": _bounded(block.get("name"), 100), "call_id": _bounded(block.get("id"), 100),
+                            "session_id": record["session_id"]})
+                    path = (block.get("input") or {}).get("file_path") if isinstance(block.get("input"), Mapping) else None
+                    if (block.get("name") in _FILE_TOOLS and isinstance(path, str)
+                            and path not in record["files_touched"]
+                            and len(record["files_touched"]) < MAX_FILES_TOUCHED):
+                        record["files_touched"].append(_bounded(path, 500))
+        elif kind == "result":
+            record["result"] = {
+                "subtype": _bounded(event.get("subtype"), 100), "is_error": event.get("is_error"),
+                "session_id": event.get("session_id"), "text": _bounded(event.get("result")),
+            }
+            denials = event.get("permission_denials")
+            for denial in denials[:50] if isinstance(denials, list) else ():
+                if isinstance(denial, Mapping):
+                    record["denied_requests"].append({"tool": _bounded(denial.get("tool_name"), 100)})
+        elif kind == "_malformed":
+            record["malformed"] += 1
+
+    def observe(self, run: str | Mapping[str, Any]) -> dict[str, Any]:
+        """Fold new stream events into the run and report state. Completion needs a clean success result."""
+        record = self._run(run)
+        transport = record["transport"]
+        self._observed.pop(record["run_id"], None)
+        for event in transport.drain(MAX_EVENTS_PER_OBSERVE):
+            if isinstance(event, Mapping):
+                self._ingest(record, event)
+        code = transport.returncode()
+        result = record["result"]
+        if record["session_mismatch"]:
+            state = "unknown"
+        elif result is not None:
+            ok = (result["subtype"] == "success" and result["is_error"] is False
+                  and result["session_id"] in (None, record["session_id"]))
+            if not ok:
+                state = "failed"
+            else:
+                state = "completed" if code in (None, 0) else "unknown"
+        elif code is None:
+            state = "running"
+        elif record["cancel_requested"] or code < 0:
+            state = "interrupted"
+        elif code == 0:
+            state = "unknown"  # exited cleanly without a result event
+        else:
+            state = "failed"
+        observation = {
+            "harness": "claude", "version": record.get("version"), "run_id": record["run_id"],
+            "session_id": record["session_id"], "role": record["role"], "state": state,
+            "terminal": state in _TERMINAL_STATES, "native_status": result["subtype"] if result else None,
+            "exit_status": code, "tool_calls": [dict(c) for c in record["tool_calls"]], "child_sessions": [],
+            "denied_requests": [dict(d) for d in record["denied_requests"]],
+            "malformed_events": record["malformed"], "authenticated": False,
+        }
+        self._observed[record["run_id"]] = observation
+        return observation
+
+    def cancel(self, run: str | Mapping[str, Any]) -> dict[str, Any]:
+        """Terminate the run's process group and report only what is read back."""
+        record = self._run(run)
+        record["cancel_requested"] = True
+        group_gone = record["transport"].terminate_group()
+        observation = self.observe(record)
+        state = observation["state"]
+        return {
+            "run_id": record["run_id"], "session_id": record["session_id"], "requested": True,
+            "group_terminated": group_gone, "state": state, "cancelled": state == "interrupted",
+            "already_terminal": state in {"completed", "failed"}, "automatic_replay": False,
+            "observation": observation,
+        }
+
+    def recover(self, run: str | Mapping[str, Any], *, resume_prompt: str | None = None) -> dict[str, Any]:
+        """Report native state. With an explicit ``resume_prompt``, resume the persisted session as a
+        new turn; this never claims replay of earlier work or that it was preserved."""
+        record = self._run(run)
+        state = self.observe(record)["state"]
+        base = {"run_id": record["run_id"], "session_id": record["session_id"], "state": state,
+                "automatic_replay": False, "recovered": False}
+        if state == "running":
+            return {**base, "supported": True, "reason": "run_still_active",
+                    "action": "observe_or_cancel_before_replacement"}
+        if state == "completed":
+            return {**base, "supported": True, "recovered": True, "reason": "native_terminal_state_observed"}
+        if resume_prompt is None:
+            return {**base, "supported": True, "reason": "session_persisted_without_terminal_evidence",
+                    "action": "manual_resume_required"}
+        if not resume_prompt.strip():
+            raise ClaudeAdapterError("empty_context", "resume_prompt must be nonempty", category="CONFIG_ERROR")
+        self._launch(record, resume_prompt, resume=True)
+        return {**base, "supported": True, "state": "running", "resumed": True,
+                "reason": "resume_launched_new_turn", "work_preserved_claimed": False}
+
+    def build_receipt(self, run: str | Mapping[str, Any], *, outcome: str, summary: str = "",
+                      observed: Mapping[str, Any] | None = None,
+                      evidence: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        record = self._run(run)
+        if outcome not in _RECEIPT_OUTCOMES:
+            raise ClaudeAdapterError("invalid_outcome", f"outcome must be one of {sorted(_RECEIPT_OUTCOMES)}",
+                                     category="CONFIG_ERROR")
+        observation = dict(observed) if observed is not None else self.observe(record)
+        body = {
+            "kind": "claude_session_receipt", "harness": "claude", "version": record["version"],
+            "feature_id": record["feature_id"], "milestone_id": record["milestone_id"],
+            "role": record["role"], "run_id": record["run_id"], "lease_id": record["lease_id"],
+            "generation": record.get("generation"), "head_sha": record.get("head_sha"),
+            "session_id": record["session_id"], "outcome": outcome, "summary": summary.strip(),
+            "observed_state": observation.get("state"), "exit_status": observation.get("exit_status"),
+            "tool_calls": list(observation.get("tool_calls") or []),
+            "child_sessions": list(observation.get("child_sessions") or []),
+            "denied_requests": list(observation.get("denied_requests") or []),
+            "output_excerpt": record["excerpt"] if not record["result"] else record["result"]["text"],
+            "files_touched_reported": list(record["files_touched"]),
+            "evidence": [dict(item) for item in (evidence or ())],
+            **({"routing": dict(record["routing"])} if record.get("routing") else {}),
+            "launcher_observed": True, "authenticated": False,
+            "controller_validation_required": True, "observed_at": time.time(),
+        }
+        body["receipt_sha256"] = _sha256(body)
+        return body
+
+    @staticmethod
+    def _validate_receipt(receipt: Mapping[str, Any]) -> None:
+        if not isinstance(receipt, Mapping):
+            raise ClaudeAdapterError("invalid_receipt", "receipt must be a mapping", category="CONFIG_ERROR")
+        required = {"kind", "harness", "version", "feature_id", "milestone_id", "role", "run_id", "lease_id",
+                    "session_id", "outcome", "observed_state", "launcher_observed", "authenticated",
+                    "controller_validation_required"}
+        missing = sorted(required - set(receipt))
+        if missing:
+            raise ClaudeAdapterError("invalid_receipt", f"receipt missing fields: {missing}", category="CONFIG_ERROR")
+        if receipt.get("kind") != "claude_session_receipt" or receipt.get("harness") != "claude":
+            raise ClaudeAdapterError("invalid_receipt", "unexpected receipt kind or harness", category="CONFIG_ERROR")
+        if receipt.get("outcome") not in _RECEIPT_OUTCOMES:
+            raise ClaudeAdapterError("invalid_receipt", "unexpected receipt outcome", category="CONFIG_ERROR")
+        if receipt.get("authenticated") is not False:
+            raise ClaudeAdapterError("unsupported_authentication_claim",
+                                     "Claude receipts are launcher-observed and cannot claim authentication",
+                                     category="SECURITY_INCIDENT")
+        if receipt.get("launcher_observed") is not True or receipt.get("controller_validation_required") is not True:
+            raise ClaudeAdapterError("invalid_receipt",
+                                     "receipt must be launcher-observed and require controller validation",
+                                     category="CONFIG_ERROR")
+        if not isinstance(receipt.get("session_id"), str) or not _SESSION_RE.fullmatch(receipt["session_id"]):
+            raise ClaudeAdapterError("invalid_receipt", "receipt has an invalid session id", category="CONFIG_ERROR")
+        if not isinstance(receipt.get("run_id"), str) or not receipt["run_id"]:
+            raise ClaudeAdapterError("invalid_receipt", "receipt has an invalid run id", category="CONFIG_ERROR")
+        if receipt.get("head_sha") is not None and (
+                not isinstance(receipt["head_sha"], str) or not _SHA_RE.fullmatch(receipt["head_sha"])):
+            raise ClaudeAdapterError("invalid_receipt", "receipt has an invalid head SHA", category="CONFIG_ERROR")
+
+    def submit_result(self, receipt: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate a receipt as a claim. This does not certify completion or review."""
+        self._validate_receipt(receipt)
+        if receipt.get("role") == REVIEWER_ROLE:
+            raise ClaudeAdapterError(
+                "unsupported_reviewer_provenance",
+                "Claude reviewer sessions are not authenticated as a distinct owner; review receipts are refused",
+                category="SECURITY_INCIDENT")
+        run_id = str(receipt["run_id"])
+        record = self._run(run_id)
+        for key in ("feature_id", "milestone_id", "role", "lease_id", "session_id"):
+            if receipt.get(key) != record.get(key):
+                raise ClaudeAdapterError("receipt_binding_mismatch",
+                                         f"receipt {key} does not match the launcher-observed run",
+                                         category="SECURITY_INCIDENT")
+        if receipt.get("head_sha") not in (None, record.get("head_sha")):
+            raise ClaudeAdapterError("receipt_binding_mismatch",
+                                     "receipt head SHA does not match the launcher-observed run",
+                                     category="SECURITY_INCIDENT")
+        digest = receipt.get("receipt_sha256")
+        if digest is not None and digest != _sha256({k: v for k, v in receipt.items() if k != "receipt_sha256"}):
+            raise ClaudeAdapterError("receipt_digest_mismatch", "receipt digest does not match its contents",
+                                     category="SECURITY_INCIDENT")
+        observed = self._observed.get(run_id)
+        if observed is None and receipt.get("outcome") == "completed":
+            raise ClaudeAdapterError("unverified_completion", "no launcher observation exists for this run")
+        if observed is not None and (
+                receipt.get("observed_state") != observed.get("state")
+                or _sha256(receipt.get("tool_calls") or []) != _sha256(observed.get("tool_calls") or [])):
+            raise ClaudeAdapterError("receipt_observation_mismatch",
+                                     "receipt observation does not match the last launcher observation",
+                                     category="SECURITY_INCIDENT")
+        if receipt.get("outcome") == "completed" and observed is not None and observed.get("state") != "completed":
+            raise ClaudeAdapterError("unverified_completion",
+                                     f"launcher observed {observed.get('state')}, not completed")
+        return {"accepted": True, "trusted": False, "claim": True, "controller_validation_required": True,
+                "run_id": run_id, "session_id": receipt["session_id"],
+                "receipt_sha256": receipt.get("receipt_sha256") or _sha256(receipt)}
+
+    def submit_review_receipt(self, receipt: Mapping[str, Any]) -> dict[str, Any]:
+        """Always refuse reviewer receipts until an authenticated boundary exists."""
+        self._validate_receipt(receipt)
+        raise ClaudeAdapterError(
+            "unsupported_reviewer_provenance",
+            "independent review cannot be established from a local headless Claude session",
+            category="SECURITY_INCIDENT")
+
+    def submit_worker_receipt(self, controller: Any, receipt: Mapping[str, Any], *, expected_revision: int,
+                              idempotency_key: str) -> dict[str, Any]:
+        """Validate a completed write-role receipt, then request controller verification."""
+        self.submit_result(receipt)
+        if self._run(str(receipt["run_id"]))["definition"]["access"] != "write":
+            raise ClaudeAdapterError("unsupported_receipt_role",
+                                     "only write-role receipts can request milestone verification",
+                                     category="SECURITY_INCIDENT")
+        if receipt.get("outcome") != "completed":
+            raise ClaudeAdapterError("incomplete_run",
+                                     "only a completed launcher-observed run can request verification",
+                                     retryable=True)
+        state = controller.request_milestone_verification(
+            receipt["feature_id"], receipt["milestone_id"], lease_id=receipt["lease_id"],
+            head_sha=receipt["head_sha"], summary=receipt.get("summary") or "Claude worker run completed",
+            expected_revision=expected_revision, idempotency_key=idempotency_key)
+        return {"controller_state": state, "receipt_sha256": receipt.get("receipt_sha256"),
+                "worker_claim_trusted": False}
+
+
+def assert_distinct_reviewer(*, author_id: str | None, reviewer_id: str | None,
+                             author_session_id: str | None = None,
+                             reviewer_session_id: str | None = None) -> None:
+    """Reject self-review and the same native session before any controller write."""
+    if author_id and reviewer_id and author_id.strip().lower() == reviewer_id.strip().lower():
+        raise ClaudeAdapterError("self_review_rejected", "reviewer must differ from the implementer",
+                                 category="SECURITY_INCIDENT")
+    if author_session_id and reviewer_session_id and author_session_id == reviewer_session_id:
+        raise ClaudeAdapterError("self_review_rejected", "reviewer session must differ from the implementer session",
+                                 category="SECURITY_INCIDENT")

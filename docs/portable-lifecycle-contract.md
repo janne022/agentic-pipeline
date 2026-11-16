@@ -294,6 +294,16 @@ run. No automatic reset of review history or inferred successful cleanup.
   transport (issue #134, PR 1). It is tested only against a fake that replays shapes recorded by the
   probes (`tests/test_codex_adapter.py`, registered in the shared conformance suite); no live run exists.
   Every capability stays `unverified` until the owner runs `scripts/probe_codex_adapter_live.py`.
+- `claude_adapter.py` (#274) drives headless Claude Code (`claude -p`, `--output-format stream-json`) in the
+  lease worktree through an injectable transport (`SubprocessTransport` in its own process group; offline
+  fake `tests/conformance/claude_fake.py`, registered in the shared conformance suite). Roles, tools and
+  access come from `agent_roles_data/manifest.json`; read-only roles run in `plan` mode, delegation tools
+  are disallowed; the model comes from `DispatchRouter` when one is given (routing record in the receipt,
+  refusal with no fallback). Receipts are launcher-observed claims with the session id, exit status, a
+  bounded output excerpt and reported files touched. Unverified until the owner runs
+  `scripts/probe_claude_adapter_live.py --run`: the stream-json event shapes, `--session-id`, `--resume`,
+  `plan`-mode read-only enforcement, `--allowedTools` enforcement, result error subtypes, and group
+  termination with a real `claude`. Unrecognised or inconsistent output resolves to `unknown`.
 - `opencode_adapter.py` implements role-scoped server runs, observation,
   cancellation, persisted-session inspection, launcher-observed receipts, and
   controller verification requests for OpenCode `1.18.10`. It refuses review
@@ -508,7 +518,7 @@ observed in disposable or deterministic evidence, not production-approved.
 | --- | --- | --- | --- | --- | --- |
 | `codex` | supported by the raw app-server probe ([probe test](../tests/test_codex_app_server_probe.py); [findings](portable-harness-delegation.md#codex-app-server-probe)); the adapter's own run is unverified until `scripts/probe_codex_adapter_live.py` is run ([offline tests](../tests/test_codex_adapter.py)) | unverified (adapter implemented, offline fake only; the `turn/interrupt` parameters and failure/in-progress statuses were never recorded) | unverified (adapter reports interrupted state and never replays; offline fake only) | unsupported: subagents inherit the parent sandbox, reviewer receipts are refused ([findings](portable-harness-delegation.md#preliminary-harness-findings)) | unverified |
 | `opencode` | supported ([adapter tests](../tests/test_opencode_adapter.py); [integration doc](opencode-integration.md)) | supported ([adapter tests](../tests/test_opencode_adapter.py)) | supported, no replay: reports completed, interrupted or missing ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: adapter refuses reviewer receipts ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: CI is outside the adapter ([integration doc](opencode-integration.md)) |
-| `claude` | unverified (no authenticated run; [findings](portable-harness-delegation.md#claude-code-availability)) | unverified | unverified | unverified | unverified |
+| `claude` | unverified: adapter implemented over headless `claude -p --output-format stream-json`, offline fake only ([offline tests](../tests/test_claude_adapter.py)); no authenticated run ([findings](portable-harness-delegation.md#claude-code-availability)) | unverified (cancel kills the process group; verified offline only against a stub process and the fake, never against real `claude`) | unverified (resumes a persisted session id as a new turn; never claims replay; offline fake only) | unsupported: reviewer receipts are refused, a local session does not authenticate a separate owner | unverified |
 
 ## Required conformance evidence
 
