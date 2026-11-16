@@ -32,6 +32,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
+from .model_routing import RoutingCeilingReached, RoutingError
+
 TESTED_VERSION = "0.166.0-alpha.5.1"
 SUPPORTED_VERSIONS = frozenset({TESTED_VERSION})
 
@@ -265,7 +267,8 @@ class CodexAdapter:
 
     def __init__(self, *, project_dir: str | Path, transport: CodexTransport, version: str | None = None,
                  executable: str | None = None, reviewer_sandbox: str = "read-only",
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, router: Any = None) -> None:
+        self.router = router
         self.project_dir = Path(project_dir).resolve()
         self.transport = transport
         self.version = version
@@ -408,6 +411,7 @@ class CodexAdapter:
         if head_sha is not None and (not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha)):
             raise CodexAdapterError("invalid_head_sha", "ownership.head_sha must be a full lowercase SHA",
                                     category="CONFIG_ERROR")
+        routing = self._route(task, role)
         definition = role_configuration(role)
         if role == ROLE_REVIEWER:
             if self.reviewer_sandbox not in _READ_ONLY_SANDBOXES:
@@ -443,8 +447,22 @@ class CodexAdapter:
             "started_at": time.time(), "started_monotonic": self._clock(), "authenticated": False,
             "turn_status": None, "cancel_requested": False, "denied_requests": [], "children": [],
         }
+        if routing is not None:
+            record["routing"] = routing
         self._runs[run_id] = record
         return self._public(record)
+
+    def _route(self, task: Mapping[str, Any], role: str) -> dict[str, Any] | None:
+        """Resolve the model before any native request; refuse, never fall back."""
+        if self.router is None:
+            return None
+        stage = "review" if role == ROLE_REVIEWER else "implement"
+        try:
+            return self.router.route(stage, task.get("agent_role"), task.get("routing_override"))
+        except RoutingCeilingReached as exc:
+            raise CodexAdapterError(exc.code, str(exc), category="CHECKPOINT") from exc
+        except RoutingError as exc:
+            raise CodexAdapterError(exc.code, str(exc), category="CONFIG_ERROR") from exc
 
     @staticmethod
     def _public(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -567,6 +585,7 @@ class CodexAdapter:
             "tool_calls": list(observation.get("tool_calls") or []),
             "child_sessions": list(observation.get("child_sessions") or []),
             "evidence": [dict(item) for item in (evidence or ())],
+            **({"routing": dict(record["routing"])} if record.get("routing") else {}),
             "launcher_observed": True, "authenticated": False,
             "controller_validation_required": True, "observed_at": time.time(),
         }
