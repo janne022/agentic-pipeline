@@ -195,7 +195,7 @@ def _hook_argv(target: Path) -> list[str]:
 
 def _run_hook(target: Path, command: str, **env: str):
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(target)}
-    full_env = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}
+    full_env = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}  # g0:allow:secrets #265 env var name, not a credential
     full_env.update(PYTHONPATH=str(SRC), **env)
     return subprocess.run(_hook_argv(target), input=json.dumps(payload), text=True,
                           capture_output=True, cwd=target, env=full_env, timeout=120)
