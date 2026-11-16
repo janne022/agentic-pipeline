@@ -1,0 +1,61 @@
+# Writing requirements the pipeline can check
+
+The pipeline checks a contract, so write one that a machine can check. Run
+`hpipe spec lint <contract.json>` before approval. It is advice: it exits 0
+with findings, 2 for unreadable JSON, and never changes what validation
+accepts. Add `--json` for a stable machine-readable list.
+
+## Five habits
+
+1. **Describe the finished product, not the work.** "A member can save a note and
+   the next read returns it", not "implement the notes table".
+2. **Make acceptance checkable.** Each requirement needs a `scenario` assurance
+   (a named case) or a `gate` assurance (a command). `review` alone is human
+   judgment and lints as `acceptance-not-checkable`.
+3. **Say what is refused.** Every requirement needs a negative case: bad input,
+   forbidden actor, missing record. List it in the milestone `failure_case_ids`.
+4. **State invariants with a method.** "A member never reads another tenant's
+   notes", with `verification` one of the `METHOD_LAYERS` names (unit,
+   integration, property-based, security, review, gate, ...).
+5. **Name the failure mode of every state change.** A requirement or invariant
+   that changes state needs a failure case for when the change cannot complete.
+
+Replace "should", "fast", "robust", "user-friendly" with a number or an exact
+observable result in the same sentence.
+
+## Worked example
+
+`tests/v2/fixtures/spec_lint_clean.json` is a complete contract that passes
+`validate_planning_outputs` and lints clean:
+
+```
+hpipe spec lint tests/v2/fixtures/spec_lint_clean.json
+```
+
+## A bad version, rule by rule
+
+| Change to the example | Rule that fires |
+|---|---|
+| assurance becomes `{"kind": "review", ...}` | `acceptance-not-checkable` |
+| drop `empty-note-is-refused` and the other refusal case | `requirement-no-negative-case` |
+| empty `failure_case_ids` on a `db`/`api` milestone, or text like "can delete a note" on a milestone without one | `transition-no-failure-mode` |
+| description "Reads should be fast." | `vague-term` |
+| invariant `verification` set to something outside the method list | `invariant-no-method` |
+| a milestone `case_ids` entry no coverage row links | `orphan-acceptance-case` |
+
+## How the rules decide
+
+Heuristics are conservative; a finding is a prompt, not a verdict.
+
+- `transition-no-failure-mode` first uses the schema: a milestone with a
+  `db`, `api`, `auth` or `controller` surface marks its requirements and
+  invariants as state changes. As a fallback it matches mutation verbs (create,
+  update, delete, persist, approve, submit, merge, remove) in the text. The
+  message says `schema` or `keyword`.
+- `requirement-no-negative-case` accepts a case that is a milestone failure case
+  or whose id contains reject, deny, forbid, refus, invalid, unauthorized, fail,
+  error, negative or cross-tenant.
+- `vague-term` fires per sentence only when there is no digit, `within`,
+  `at most`, `at least`, `ms`, `seconds` or `%` in that sentence.
+
+Source of truth for the rules: `src/hermes_pipeline/spec_lint.py`.
