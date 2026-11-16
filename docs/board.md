@@ -37,7 +37,31 @@ oldest first, from `GET /api/cards/<id>/history`. The endpoint is read only
 (same loopback `Host` check as other reads; `POST` to it is refused) and
 returns sequence, event type, time, actor role, milestone, run and revision.
 Lease IDs, idempotency keys and event details are not exposed. The board does
-not request lifecycle transitions.
+not request lifecycle transitions through the history endpoint.
+
+## Requesting transitions
+
+For a milestone that has an active run, the details panel offers exactly three
+requests: **Request checkpoint**, **Block on external prerequisite** (needs a
+reason) and **Request verification**. They are `POST
+/api/cards/<id>/actions/checkpoint|block|request-verification` and sit behind
+the same write protections as every other write (loopback `Host`, same-origin
+`Origin`, `X-Board-Token`, 64 KiB body cap, exact key set). The body is
+`milestone_id`, `expected_revision`, `idempotency_key` (plus `reason` for
+`block`). The board looks up the active lease and head itself; the browser
+never holds lease IDs.
+
+The controller remains the authority. A stale revision (409), a milestone
+without an active run, or any other refusal is shown as `Request refused:
+<message>` in a live region, using the controller's code and message only.
+
+A human cannot approve, merge, release or cancel from the board. There is no
+such endpoint (unknown actions return 404) and no such button; tests assert
+both. These stay with the trusted roles in the controller.
+
+The browser tests (`node --test tests/local_board.browser.test.cjs`, manual,
+not in CI) do not yet exercise these buttons; the Python tests in
+`tests/test_local_board.py` cover each action.
 
 ## Stop and restart
 

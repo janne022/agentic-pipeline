@@ -39,6 +39,46 @@ def _validate_create(data: dict) -> None:
         raise ControllerError("invalid_worktree_path", "$.worktree_path", "existing directory", raw)
 
 
+#: The only lifecycle requests a human may make from the board. Approve, merge,
+#: release and cancel are deliberately absent: they stay with trusted roles.
+BOARD_ACTIONS = ("checkpoint", "block", "request-verification")
+_ACTION_PATH = re.compile(r"/api/cards/([^/]+)/actions/([^/]+)")
+_ACTION_KEYS = {"milestone_id", "expected_revision", "idempotency_key"}
+
+
+def _request_transition(controller: Controller, feature_id: str, action: str, data: dict) -> dict:
+    """Ask the controller for one permitted transition; it stays the authority on whether it happens.
+
+    The lease and head are read from the controller here, so the browser never holds lease ids."""
+    keys = _ACTION_KEYS | ({"reason"} if action == "block" else set())
+    if set(data) != keys:
+        raise ValueError
+    milestone_id, revision, key = data["milestone_id"], data["expected_revision"], data["idempotency_key"]
+    if not all(isinstance(v, str) and v.strip() for v in (milestone_id, key)):
+        raise ValueError
+    if type(revision) is not int or (action == "block" and (
+            not isinstance(data["reason"], str) or not data["reason"].strip())):
+        raise ValueError
+    state = controller.get_feature(feature_id)
+    leases = [lease for lease in state["active_leases"] if lease["milestone_id"] == milestone_id]
+    if len(leases) != 1:
+        raise ControllerError("no_active_lease", "$.milestone_id", "milestone with one active run", milestone_id)
+    lease_id, head = leases[0]["lease_id"], state["head_sha"]
+    if action == "checkpoint":
+        return controller.record_checkpoint(
+            feature_id, milestone_id, lease_id=lease_id, head_sha=head, changed_paths=[], tests_run=[],
+            open_criteria=["checkpoint requested from board"], owned_resources=[], next_command=[],
+            expected_revision=revision, idempotency_key=key)
+    if action == "block":
+        reason = data["reason"].strip()
+        return controller.handle_native_compatibility_request(
+            feature_id, milestone_id, native_action="kanban_block", lease_id=lease_id, head_sha=head,
+            reason=reason, external_prerequisite=reason, expected_revision=revision, idempotency_key=key)["state"]
+    return controller.request_milestone_verification(
+        feature_id, milestone_id, lease_id=lease_id, head_sha=head, summary="Verification requested from board",
+        expected_revision=revision, idempotency_key=key)
+
+
 _ERROR_STATUS = {
     "stale_revision": 409,
     "idempotency_payload_conflict": 409,
@@ -188,7 +228,13 @@ class BoardHandler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             if path.endswith("/history"):
                 return self._send(405, {"error": "read_only"})
-            if path == "/api/cards":
+            action_match = _ACTION_PATH.fullmatch(path)
+            if action_match:
+                feature_id, action = unquote(action_match[1]), action_match[2]
+                if action not in BOARD_ACTIONS:
+                    return self._send(404, {"error": "not_found"})
+                state = _request_transition(self.server.controller, feature_id, action, data)
+            elif path == "/api/cards":
                 if set(data) != {"feature_id", "repository", "worktree_path", "branch", "base_sha", "idempotency_key"}:
                     raise ValueError
                 if not all(isinstance(v, str) and v.strip() for v in data.values()):
