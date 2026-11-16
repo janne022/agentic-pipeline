@@ -2060,13 +2060,22 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def _uncleared_failure(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> sqlite3.Row | None:
+        """First unresolved owner decision or oracle failure without a covering approved correction."""
+        corrections = None
+        for row in failure_policy.open_blocking(conn, feature["feature_id"], milestone_id):
+            if row["decision"] != failure_policy.DECISION_TEST_CORRECTION:
+                return row
+            if corrections is None:
+                corrections = self._valid_corrections(conn, feature, Path(feature["canonical_worktree"]))
+            if not failure_policy.covered_by_correction(row, corrections):
+                return row
+        return None
+
     def _require_failure_decision_clear(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> None:
         """Refuse an implementer retry while a typed failure decision is open (#151)."""
-        row = failure_policy.latest_open(conn, feature["feature_id"], milestone_id)
-        if row is None or row["decision"] in failure_policy.RETRYABLE:
-            return
-        if row["decision"] == failure_policy.DECISION_TEST_CORRECTION and failure_policy.covered_by_correction(
-                row, self._valid_corrections(conn, feature, Path(feature["canonical_worktree"]))):
+        row = self._uncleared_failure(conn, feature, milestone_id)
+        if row is None:
             return
         raise ControllerError(
             "failure_decision_open", "$.milestone_id", "no open failure decision", row["decision"],
@@ -2135,13 +2144,13 @@ class Controller:
         cfg = config or failure_policy.PolicyConfig()
         with self._connect() as conn:
             feature = self._require_feature_row(conn, feature_id)
-            row = failure_policy.latest_open(conn, feature_id, milestone_id)
+            blocked = self._uncleared_failure(conn, feature, milestone_id)
+            row = blocked or failure_policy.latest_open(conn, feature_id, milestone_id)
             if row is None:
                 return {"action": "none", "retry": False}
             decision = row["decision"]
-            if decision == failure_policy.DECISION_TEST_CORRECTION and failure_policy.covered_by_correction(
-                    row, self._valid_corrections(conn, feature, Path(feature["canonical_worktree"]))):
-                decision = failure_policy.DECISION_RETRY
+            if blocked is None and decision not in failure_policy.RETRYABLE:
+                decision = failure_policy.DECISION_RETRY  # oracle row cleared by a covering correction
             out: dict[str, Any] = {"action": decision, "attempt": row["attempt_no"],
                                    "classification": row["classification"],
                                    "retry": decision in failure_policy.RETRYABLE}
@@ -2163,10 +2172,11 @@ class Controller:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 self._require_feature_row(conn, feature_id)
-                row = failure_policy.latest_open(conn, feature_id, milestone_id)
-                if row is None or row["decision"] not in failure_policy.BLOCKING_STATE:
+                row = next((r for r in reversed(failure_policy.open_blocking(conn, feature_id, milestone_id))
+                            if r["decision"] in failure_policy.BLOCKING_STATE), None)
+                if row is None:
                     raise ControllerError("no_failure_decision_open", "$.milestone_id", "open owner decision",
-                                          row["decision"] if row else None, category="RUN_PROTOCOL_ERROR", retryable=False)
+                                          None, category="RUN_PROTOCOL_ERROR", retryable=False)
                 workers = {r["worker_id"] for r in conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
                 if decider.strip().casefold() in {w.casefold() for w in workers} | {row["recorded_by"].casefold()}:
                     raise ControllerError("self_resolution_refused", "$.decider", "decider independent of workers and recorder",
@@ -2175,8 +2185,9 @@ class Controller:
                 conn.execute("UPDATE failure_attempts SET budget_reset = 1 WHERE feature_id = ? AND milestone_id = ?",
                              (feature_id, milestone_id))
                 conn.execute("UPDATE failure_attempts SET resolved_by = ?, resolved_at = ?, resolution = ? "
-                             "WHERE feature_id = ? AND milestone_id = ? AND resolved_at IS NULL",
-                             (decider.strip(), now, resolution.strip(), feature_id, milestone_id))
+                             "WHERE feature_id = ? AND milestone_id = ? AND resolved_at IS NULL AND decision IN (?, ?)",
+                             (decider.strip(), now, resolution.strip(), feature_id, milestone_id,
+                              *sorted(failure_policy.BLOCKING_STATE)))
                 conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ? AND milestone_id = ? "
                              "AND state = 'BLOCKED_EXTERNAL'", (feature_id, milestone_id))
                 conn.execute("COMMIT")
