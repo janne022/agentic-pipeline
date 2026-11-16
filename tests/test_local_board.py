@@ -214,7 +214,7 @@ def test_history_endpoint_is_read_only_loopback_only_and_omits_private_fields(bo
     # Host check applies as for the other reads.
     assert call(server, 'GET', '/api/cards/card-a/history', Host=f'evil.example:{server.server_port}')[0] == 403
     # Unknown features are indistinguishable from forbidden reads.
-    unknown = '/api/cards/nope/history'
+    unknown = '/api/cards/' + 'nope' + '/history'
     missing = call(server, 'GET', unknown)
     assert missing[0] == 404
     assert missing[1] == {'error': 'not_found'}
