@@ -40,7 +40,8 @@ ACCESS_VALUES = ("read-only", "write")
 WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "MultiEdit"})
 DELEGATE_TOOLS = frozenset({"Task", "Agent"})
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash"})
-DEV_TOOL_PREFIX = "mcp__hpipe-dev__"
+DEV_TOOL_PREFIX = "dev:"  # manifest shorthand for the hpipe-dev MCP tools
+CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
      "outputs", "model_binding", "claude_model"}
@@ -113,12 +114,18 @@ def _validate(name: str, role: dict[str, Any]) -> None:
             raise RoleError(f"{name}: {key} must be a single-line string")
 
 
+def _claude_tool(tool: str) -> str:
+    if tool.startswith(DEV_TOOL_PREFIX):
+        return CLAUDE_DEV_PREFIX + tool[len(DEV_TOOL_PREFIX):]
+    return tool
+
+
 def render(role: dict[str, Any], body: str) -> str:
     return (
         "---\n"
         f"name: {role['name']}\n"
         f"description: {role['description']}\n"
-        f"tools: {', '.join(role['tools'])}\n"
+        f"tools: {', '.join(_claude_tool(t) for t in role['tools'])}\n"
         f"model: {role['claude_model']}\n"
         "---\n"
         + body
