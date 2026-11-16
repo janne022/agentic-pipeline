@@ -918,6 +918,11 @@ class Controller:
             )
 
     def _require_feature_dependencies(self, conn: sqlite3.Connection, feature_id: str) -> None:
+        # Dependencies can only be set while DRAFT with zero worker attempts, and every
+        # approval path calls this gate, so a feature with dependencies never reaches
+        # milestone verification, checkpoints, recovery or landing. Those methods are
+        # deliberately ungated; add the gate there if dependency edits after approval
+        # are ever allowed.
         dependencies = [r[0] for r in conn.execute(
             "SELECT depends_on_id FROM feature_dependencies WHERE feature_id = ? ORDER BY depends_on_id", (feature_id,)
         )]
@@ -1302,6 +1307,15 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def dependency_add_blocked(self, feature_id: str) -> bool:
+        """True when prior outbox actions forbid adding dependencies to this feature."""
+        with self._connect() as conn:
+            return self._has_outbox_rows(conn, feature_id)
+
+    @staticmethod
+    def _has_outbox_rows(conn: sqlite3.Connection, feature_id: str) -> bool:
+        return conn.execute("SELECT 1 FROM outbox WHERE feature_id = ? LIMIT 1", (feature_id,)).fetchone() is not None
+
     def set_feature_dependencies(self, feature_id: str, *, dependencies: list[str],
                                  expected_revision: int, idempotency_key: str) -> dict[str, Any]:
         """Set acyclic predecessors before work starts; completion trust is not yet available."""
@@ -1325,7 +1339,7 @@ class Controller:
                 if row["feature_state"] != "DRAFT" or row["worker_attempts"] != 0:
                     raise ControllerError("dependency_edit_not_allowed", "$.feature_state", "draft before contract approval",
                                           row["feature_state"], category="ACCEPTANCE_GAP", retryable=False)
-                if wanted and conn.execute("SELECT 1 FROM outbox WHERE feature_id = ? LIMIT 1", (feature_id,)).fetchone():
+                if wanted and self._has_outbox_rows(conn, feature_id):
                     raise ControllerError("dependency_outbox_exists", "$.dependencies", "no prior outbox actions",
                                           wanted, category="ACCEPTANCE_GAP", retryable=False)
                 for dep in wanted:
