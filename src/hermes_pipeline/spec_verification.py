@@ -78,3 +78,22 @@ def conflicting_roles(verifier: str, *, planner: str, approver: str | None, work
     if name in {w.casefold() for w in workers}:
         out.append("implementer")
     return out
+
+
+def asvs_evidence(contract_json: str | None) -> dict[str, Any] | None:
+    """In-scope ASVS categories a contract declares, for the verification record.
+
+    None when the contract declares no ASVS scope. Coverage intent, not
+    certification: the list says what the plan claims to cover, not that it passes.
+    """
+    from . import asvs
+
+    try:
+        decl = json.loads(contract_json or "null").get("asvs")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(decl, dict) or not isinstance(decl.get("in_scope"), list):
+        return None
+    cats = [c for c in decl["in_scope"] if isinstance(c, str)]
+    note = f"ASVS {decl.get('version')} in-scope categories ({asvs.DISCLAIMER}): {', '.join(cats)}"
+    return {"version": decl.get("version"), "in_scope": cats, "note": note}

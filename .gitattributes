@@ -32,3 +32,6 @@ skills/break-ui/** -text
 .claude/skills/break-ui/** -text
 skills/learn-taste/** -text
 .claude/skills/learn-taste/** -text
+
+# Vendored OWASP ASVS data is hashed byte for byte (see VENDORED.md).
+third_party/owasp-asvs-5.0/** -text
