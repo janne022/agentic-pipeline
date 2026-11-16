@@ -242,3 +242,21 @@ does not mutate a live board.
   `evidence` stay caller-supplied claims: the observation has no summary to compare,
   so the summary is bound only by the receipt digest (a changed summary with a
   stale digest is refused) and reaches the controller as an untrusted claim.
+
+## Agent role config (`hpipe agent`)
+
+`hpipe agent init --harness {claude,opencode,codex} [--repo .] [--force]`
+renders the six canonical roles from `src/hermes_pipeline/agent_roles_data/`
+into the harness config: `.claude/agents/<role>.md`, the `agent` section of
+`opencode.json` (merged; unrelated keys and agents are kept), or a marked
+block of `[profiles.<role>]` tables in `.codex/config.toml` (read-only roles
+get `sandbox_mode = "read-only"`). A differing existing file or entry is a
+conflict: the command lists it and exits 1 unless `--force` is given. No model
+names are rendered; the routing policy picks the model by tier.
+
+`hpipe agent doctor --harness ... [--repo .]` prints `missing:`,
+`misconfigured:` and `unknown:` roles and exits 1 unless the config matches the
+manifest (0 when clean, 2 for an unreadable config). Neither command starts a
+harness. Whether the harness enforces the rendered permissions is unverified
+until the owner runs `scripts/probe_agent_permissions_live.py`. The adapters'
+run start does not call the doctor yet.
