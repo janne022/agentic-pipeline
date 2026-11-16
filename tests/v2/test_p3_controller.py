@@ -8,6 +8,7 @@ import subprocess
 import sys
 import pytest
 
+from hermes_pipeline.ci_admission import CIAdmissionAuthority
 from hermes_pipeline.controller import Controller, ControllerError
 
 
@@ -76,6 +77,7 @@ def _init_git_repo(path: Path) -> str:
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+AUTH = CIAdmissionAuthority()
 
 
 def _seed_eligible_qa(ctrl: Controller, feature_id: str, head_sha: str) -> dict:
@@ -85,7 +87,8 @@ def _seed_eligible_qa(ctrl: Controller, feature_id: str, head_sha: str) -> dict:
                      (head_sha, feature_id))
         conn.execute("UPDATE features SET pr_number = 40, feature_state = 'INTEGRATION_READY' WHERE feature_id = ?",
                      (feature_id,))
-    ctrl.process_ci_notification(feature_id, head_sha=head_sha, ci_state="SUCCESS", idempotency_key="seed-ci")
+    ctrl.process_ci_notification(feature_id, head_sha=head_sha, ci_state="SUCCESS", idempotency_key="seed-ci",
+                                 **AUTH.simulated_admission(head_sha))
     state = ctrl.get_feature(feature_id)
     assert state["feature_state"] == "QA_READY" and state["qa_state"] == "ELIGIBLE"
     return state
@@ -95,7 +98,7 @@ def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
-    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
 
     c_state = ctrl.create_feature(
         "feat-ci-wait",
@@ -189,6 +192,7 @@ def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path
         head_sha=head_sha2,
         ci_state="SUCCESS",
         idempotency_key="ci-success-1",
+        **AUTH.simulated_admission(head_sha2),
     )
     feat_ready = ctrl.get_feature("feat-ci-wait")
     assert feat_ready["ci_state"] == "SUCCESS"
@@ -200,7 +204,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
-    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
 
     c_state = ctrl.create_feature(
         "feat-defect-repair",
@@ -277,6 +281,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         head_sha=head_sha1,
         ci_state="SUCCESS",
         idempotency_key="ci-success-1",
+        **AUTH.simulated_admission(head_sha1),
     )
     f_before_qa = ctrl.get_feature("feat-defect-repair")
     assert f_before_qa["counters"]["substantive_qa_reviews"] == 0
@@ -341,7 +346,8 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
             original_reviewer="qa-judge", passed=True, idempotency_key="targeted-before-ci")
     assert pending_review.value.code == "review_ci_not_ready"
     ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
-                                 ci_state="SUCCESS", idempotency_key="ci-before-reverification")
+                                 ci_state="SUCCESS", idempotency_key="ci-before-reverification",
+                                 **AUTH.simulated_admission(head_sha2))
     with pytest.raises(ControllerError) as unverified:
         ctrl.record_targeted_verification(
             "feat-defect-repair", head_sha=head_sha2, reviewer="qa-judge",
@@ -361,7 +367,8 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
         expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="verify-repaired-m1")
     ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
-                                 ci_state="SUCCESS", idempotency_key="ci-success-repair")
+                                 ci_state="SUCCESS", idempotency_key="ci-success-repair",
+                                 **AUTH.simulated_admission(head_sha2))
     f_after_repair = ctrl.get_feature("feat-defect-repair")
     assert f_after_repair["qa_state"] == "TARGETED_REVIEW"
 
@@ -435,7 +442,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
 def test_review_approval_cannot_spend_substantive_budget_twice(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
-    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
     state = ctrl.create_feature("feat-review-budget", repository=TEST_REPO, worktree_path=str(repo_dir),
                                 branch="main", base_sha=head_sha, idempotency_key="create")
     ctrl.approve_contract("feat-review-budget", contract=_sample_contract(), approver="planner",
@@ -454,7 +461,7 @@ def test_duplicate_and_unauthorized_review_receipts_rejected(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
-    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
 
     c_state = ctrl.create_feature(
         "feat-receipts",
@@ -567,7 +574,7 @@ def test_visual_and_accessibility_rejection_blocks_merge_eligibility(tmp_path: P
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
-    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
 
     c_state = ctrl.create_feature(
         "feat-visual-block",
@@ -617,7 +624,7 @@ def test_stale_reviewed_head_refuses_merge_race(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_a = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
-    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
 
     c_state = ctrl.create_feature(
         "feat-merge-race",
@@ -680,7 +687,7 @@ def test_stale_reviewed_head_refuses_merge_race(tmp_path: Path):
 def test_release_checks_current_state_inside_submission_transaction(tmp_path: Path, monkeypatch):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
-    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
     state = ctrl.create_feature(
         "feat-release-race", repository=TEST_REPO, worktree_path=str(repo_dir),
         branch="main", base_sha=head_sha, idempotency_key="create",
@@ -713,7 +720,7 @@ def test_release_checks_current_state_inside_submission_transaction(tmp_path: Pa
 
 def test_legacy_submitted_receipt_cannot_bypass_disabled_release(tmp_path: Path):
     head_sha = "a" * 40
-    ctrl = Controller(tmp_path / "controller.db", root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(tmp_path / "controller.db", root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
     state = ctrl.create_feature("feat-legacy-merge", repository=TEST_REPO, worktree_path=str(tmp_path),
                                 branch="main", base_sha=head_sha, idempotency_key="create")
     payload = {"op": "submit_release", "feature_id": "feat-legacy-merge", "expected_head_sha": head_sha}
@@ -747,7 +754,7 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)
     ctrl_db = tmp_path / "ctrl.db"
-    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING)
+    ctrl = Controller(ctrl_db, root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
 
     c_state = ctrl.create_feature(
         "feat-landing",
