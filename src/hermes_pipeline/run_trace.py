@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-NOTE_EVENT = "RUN_TRACE_NOTE"
+NOTE_EVENT = "RUN_TRACE_NOTE"  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
 KINDS = ("intervention", "defect", "observation")
 STATIONS = (
     "spec", "product-direction", "planner-contract", "spec-verification", "worker",
@@ -31,31 +31,31 @@ DEFAULT_DB = Path(".hermes/artifacts/pipeline-v2/controller.db")
 
 # Every event_type controller.py appends maps to the station that owns the step.
 EVENT_STATIONS: dict[str, str] = {
-    "FEATURE_CREATED": "spec",
-    "FEATURE_CARD_UPDATED": "spec",
-    "FEATURE_DEPENDENCIES_UPDATED": "spec",
-    "CONTRACT_APPROVED": "planner-contract",
+    "FEATURE_CREATED": "spec",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "FEATURE_CARD_UPDATED": "spec",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "FEATURE_DEPENDENCIES_UPDATED": "spec",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "CONTRACT_APPROVED": "planner-contract",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MODEL_ROUTED": "planner-contract",
-    "MODEL_DISPATCH_ROUTED": "planner-contract",
-    "MILESTONE_SCHEDULED": "worker",
-    "MILESTONE_LEASE_ACQUIRED": "worker",
-    "MILESTONE_LEASE_EXPIRED": "worker",
-    "MILESTONE_CHECKPOINTED": "worker",
-    "RUN_EXITED_WITHOUT_TERMINAL": "worker",
-    "REPAIR_RECORDED": "worker",
-    "REQUEST_MILESTONE_VERIFICATION": "milestone-verification",
-    "MILESTONE_VERIFIED": "milestone-verification",
-    "EVIDENCE_INVALIDATED_BY_MUTATION": "milestone-verification",
-    "CI_NOTIFICATION_PROCESSED": "ci",
-    "FINAL_QA_REFUSED": "qa-review",
-    "FINAL_QA_ELIGIBLE": "qa-review",
-    "REVIEW_APPROVED": "qa-review",
-    "REVIEW_INCONCLUSIVE": "qa-review",
-    "SUBSTANTIVE_DEFECT_RECORDED": "qa-review",
-    "TARGETED_VERIFICATION_RECORDED": "qa-review",
-    "TARGETED_VERIFICATION_FAILED": "qa-review",
-    "LANDING_VERIFIED": "release",
-    "BLOCKED_EXTERNAL": "pipeline-tooling",
+    "MODEL_DISPATCH_ROUTED": "planner-contract",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_SCHEDULED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_LEASE_ACQUIRED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_LEASE_EXPIRED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_CHECKPOINTED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "RUN_EXITED_WITHOUT_TERMINAL": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "REPAIR_RECORDED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "REQUEST_MILESTONE_VERIFICATION": "milestone-verification",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_VERIFIED": "milestone-verification",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "EVIDENCE_INVALIDATED_BY_MUTATION": "milestone-verification",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "CI_NOTIFICATION_PROCESSED": "ci",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "FINAL_QA_REFUSED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "FINAL_QA_ELIGIBLE": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "REVIEW_APPROVED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "REVIEW_INCONCLUSIVE": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "SUBSTANTIVE_DEFECT_RECORDED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "TARGETED_VERIFICATION_RECORDED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "TARGETED_VERIFICATION_FAILED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "LANDING_VERIFIED": "release",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "BLOCKED_EXTERNAL": "pipeline-tooling",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     NOTE_EVENT: "pipeline-tooling",  # replaced by the note's own station
 }
 
@@ -127,7 +127,7 @@ def _snapshot_stage(snapshot: Any) -> str | None:
 
 
 def _refusal_codes(event_type: str, details: dict[str, Any]) -> list[str]:
-    if event_type == "FINAL_QA_REFUSED":
+    if event_type == "FINAL_QA_REFUSED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
         return [str(r) for r in details.get("reasons", []) if isinstance(r, str)]
     return []
 
@@ -168,9 +168,9 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
         codes = _refusal_codes(et, details)
         if codes:
             extra["refusal_codes"] = codes
-        if et == "CI_NOTIFICATION_PROCESSED" and "ci_state" in details:
+        if et == "CI_NOTIFICATION_PROCESSED" and "ci_state" in details:  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
             extra["ci_state"] = details["ci_state"]
-        if et in ("REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED"):
+        if et in ("REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED"):  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
             extra["verdict"] = et.removeprefix("REVIEW_").removesuffix("_RECORDED")
         add(r["occurred_at"], "journal", "event", station, et, actor=r["actor_role"], **extra)
         if new_stage is not None and new_stage != stage:
