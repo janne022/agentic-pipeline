@@ -23,7 +23,7 @@ EOF
 fi
 
 if [ "${1:-up}" = "down" ]; then
-  exec docker compose -p penpot -f docker-compose.yaml -f docker-compose.override.yaml down
+  exec docker compose -p penpot --project-directory . --env-file .env -f upstream/docker-compose.yaml -f docker-compose.override.yaml down
 fi
-docker compose -p penpot -f docker-compose.yaml -f docker-compose.override.yaml up -d
+docker compose -p penpot --project-directory . --env-file .env -f upstream/docker-compose.yaml -f docker-compose.override.yaml up -d
 echo "Penpot: http://localhost:$(grep -m1 '^PENPOT_HTTP_PORT=' .env | cut -d= -f2) (register the first account there; email verification is off)"
