@@ -287,11 +287,11 @@ def test_board_transition_refuses_stale_revision_and_missing_token(board, tmp_pa
 def test_board_transition_refuses_bad_bodies_and_runless_milestones(board, tmp_path):
     server, controller = board
     state = _leased(controller, tmp_path)
-    path = '/api/cards/card-a/actions/checkpoint'
+    path = '/api/cards/card-a/actions/checkpoint'  # g0:allow:secrets #133 public API path, not a credential
     assert call(server, 'POST', path, _action(state, 'k', lease_id='forged'), **headers(server))[0] == 400
     assert call(server, 'POST', path, _action(state, 'k', ) | {'expected_revision': '1'}, **headers(server))[0] == 400
-    assert call(server, 'POST', '/api/cards/card-a/actions/block', _action(state, 'k'), **headers(server))[0] == 400
-    assert call(server, 'POST', '/api/cards/card-a/actions/block', _action(state, 'k', reason=' '), **headers(server))[0] == 400
+    assert call(server, 'POST', '/api/cards/card-a/actions/block', _action(state, 'k'), **headers(server))[0] == 400  # g0:allow:secrets #133 public API path, not a credential
+    assert call(server, 'POST', '/api/cards/card-a/actions/block', _action(state, 'k', reason=' '), **headers(server))[0] == 400  # g0:allow:secrets #133 public API path, not a credential
     assert call(server, 'POST', path, _action(state, 'k') | {'milestone_id': 'M9'}, **headers(server))[1]['error'] == 'no_active_lease'
     assert controller.get_feature('card-a')['revision'] == state['revision']
     # After a checkpoint the milestone has no active run, so a repeat request is refused by the controller.
