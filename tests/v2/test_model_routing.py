@@ -203,3 +203,142 @@ def test_per_call_provider_and_tier_defaults_warn(key, value):
     with pytest.warns(DeprecationWarning):
         out = narrow_allowlist(copy.deepcopy(DEFAULT_CODEX_ALLOWLIST), {key: value})
     assert out[key] == DEFAULT_CODEX_ALLOWLIST[key]
+
+
+# --- resolver (#145 PR C) ---------------------------------------------------
+
+from hermes_pipeline import model_routing as mr  # noqa: E402
+
+
+def _bound_policy() -> dict:
+    data = _policy()
+    data["tiers"] = {
+        "strong": {"provider": "openai-codex", "model": "gpt-6.1-sol"},
+        "standard": {"provider": "openai-codex", "model": "gpt-6-luna"},
+        "cheap": {"provider": "codex", "model": "gpt-6-mini"},
+    }
+    return validate_model_policy(data)
+
+
+def test_global_default_route_and_layer_recorded():
+    res = mr.resolve_route(_bound_policy(), "plan")
+    assert (res.tier, res.model, res.route_layer, res.binding_layer) == ("strong", "gpt-6.1-sol", "global", "project")
+
+
+def test_precedence_run_over_harness_over_project_over_global():
+    policy = _bound_policy()
+    assert mr.resolve_route(policy, "implement").route_layer == "global"
+    policy["routes"] = {"implement": "cheap"}
+    res = mr.resolve_route(policy, "implement")
+    assert (res.tier, res.route_layer) == ("cheap", "project")
+    policy["harnesses"] = {"claude": {"routes": {"implement:backend-worker": "strong"}, "tiers": {}}}
+    res = mr.resolve_route(policy, "implement", "backend-worker", "claude")
+    assert (res.tier, res.route_layer) == ("strong", "harness")
+    assert mr.resolve_route(policy, "implement", "backend-worker", "other").route_layer == "project"
+    res = mr.resolve_route(policy, "implement", "backend-worker", "claude", {"tier": "standard"})
+    assert (res.tier, res.route_layer) == ("standard", "run")
+
+
+def test_harness_tier_binding_recorded():
+    policy = _bound_policy()
+    policy["harnesses"] = {"claude": {"routes": {}, "tiers": {"strong": {"provider": "codex", "model": "gpt-6"}}}}
+    res = mr.resolve_route(policy, "plan", harness="claude")
+    assert (res.model, res.binding_layer) == ("gpt-6", "harness")
+
+
+def test_unknown_stage_role_and_tier_are_typed_errors():
+    policy = _bound_policy()
+    with pytest.raises(mr.UnknownStageError):
+        mr.resolve_route(policy, "deploy")
+    with pytest.raises(mr.UnknownRoleError):
+        mr.resolve_route(policy, "plan", "janitor")
+    with pytest.raises(mr.UnknownTierError):
+        mr.resolve_route(policy, "plan", run_override={"tier": "ultra"})
+
+
+def test_unconfigured_tier_is_refused_without_fallback():
+    policy = _bound_policy()
+    policy["tiers"]["strong"] = {"provider": "", "model": ""}
+    with pytest.raises(mr.ModelUnconfiguredError) as exc:
+        mr.resolve_route(policy, "plan")
+    assert exc.value.code == "model_unconfigured"
+    with pytest.raises(mr.ModelUnconfiguredError):
+        mr.resolve_route(load_model_policy(REPO_ROOT), "implement")
+
+
+def test_empty_harness_binding_does_not_fall_back_to_project():
+    policy = _bound_policy()
+    policy["harnesses"] = {"h": {"routes": {}, "tiers": {"strong": {"provider": "", "model": ""}}}}
+    with pytest.raises(mr.ModelUnconfiguredError):
+        mr.resolve_route(policy, "plan", harness="h")
+
+
+def test_allowlist_refusal_and_run_narrowing_only():
+    policy = _bound_policy()
+    with pytest.raises(mr.ModelRefusedError) as exc:
+        mr.resolve_route(policy, "plan", run_override={"allowlist": {"allowed_models": ["gpt-6-luna"]}})
+    assert exc.value.code == "model_refused"
+    wide = {"allowed_models": ["gpt-6.1-sol", "wide"], "allowed_providers": ["openai-codex", "wide"]}
+    assert mr.resolve_route(policy, "plan", run_override={"allowlist": wide}).model == "gpt-6.1-sol"
+    policy["allowlist"]["allowed_models"] = ["gpt-6-luna"]
+    with pytest.raises(mr.ModelRefusedError):
+        mr.resolve_route(policy, "plan", run_override={"allowlist": wide})
+
+
+def test_resolver_policy_schema_version_mismatch_and_bad_routes():
+    data = _policy()
+    data["schema_version"] = 2
+    with pytest.raises(ModelPolicyVersionError):
+        validate_model_policy(data)
+    for mutate in (
+        lambda d: d.update(routes={"deploy": "strong"}),
+        lambda d: d.update(routes={"plan": "ultra"}),
+        lambda d: d.update(harnesses={"h": {"extra": {}}}),
+        lambda d: d.update(harnesses={"h": {"tiers": {"strong": {"provider": "x", "model": "y"}}}}),
+    ):
+        data = _policy()
+        mutate(data)
+        with pytest.raises(ModelPolicyError):
+            validate_model_policy(data)
+
+
+def test_policy_root_scrubs_git_env_and_uses_dash_c(tmp_path, monkeypatch):
+    import subprocess
+
+    seen = {}
+    real = subprocess.run
+
+    def spy(cmd, **kw):
+        seen["cmd"], seen["env"] = cmd, kw.get("env")
+        return real(cmd, **kw)
+
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q")
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    for var in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+        monkeypatch.setenv(var, str(other / ".git"))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.setattr(mr.subprocess, "run", spy)
+    assert mr.policy_root(main) == main.resolve()
+    assert seen["cmd"][:3] == ["git", "-C", str(main.resolve())]
+    assert not any(k.startswith("GIT_") for k in seen["env"])
+
+
+def test_policy_root_fails_closed_when_git_fails(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("no git")
+
+    monkeypatch.setattr(mr.subprocess, "run", boom)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert mr.policy_root(plain) is None
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    assert mr.policy_root(checkout) == checkout.resolve()
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+    assert mr.policy_root(linked) is None
