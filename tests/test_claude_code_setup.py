@@ -255,7 +255,7 @@ def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:
     assert matched, "no tracked file carries a userToken= reference; the scan is vacuous"
 
 
-PENPOT_2_19_1_COMMIT = "5e5722dfe7f2f92c5b9a10d74ef7030bd641b2b7"  # tag 2.19.1 of penpot/penpot
+PENPOT_2_19_1_COMMIT = "5e5722dfe7f2f92c5b9a10d74ef7030bd641b2b7"  # g0:allow:secrets #193 public git commit sha of penpot tag 2.19.1, not a credential
 
 
 def test_penpot_compose_has_vendored_provenance() -> None:
