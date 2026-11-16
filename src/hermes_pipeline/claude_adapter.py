@@ -114,7 +114,7 @@ class SubprocessTransport:
             if os.name == "posix":
                 kwargs["start_new_session"] = True
             else:
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # g0:allow:secrets #274 flag name, not a secret
             self._process = subprocess.Popen(
                 list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, **kwargs)
