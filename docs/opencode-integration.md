@@ -229,13 +229,16 @@ does not mutate a live board.
   not submit or authorize a release.
 - A failed, missing, or unreadable native observation is a hold, never a
   successful completion.
-- A native HTTP 404 on the session reads as state `missing` (terminal, never a
+- A native HTTP 404 on the status or message read maps to state `missing` (terminal, never a
   completion); recovery reports `native_session_missing` and holds. Other read
   failures raise.
 - A session with no assistant message yet and no status entry is `running` for
-  5 seconds after `start()`, then `interrupted`.
+  5 seconds after `start()` (measured on a monotonic clock, injectable as
+  `clock=` for tests), then `interrupted`.
 - `cancel()` reports `cancelled` only for a native abort. An `interrupted` run
   is returned as `interrupted` with `cancelled: false`.
 - `submit_result` compares the receipt's `observed_state`, `tool_calls` and
   `child_sessions` to the last launcher observation; the receipt `summary` and
-  `evidence` stay caller-supplied claims.
+  `evidence` stay caller-supplied claims: the observation has no summary to compare,
+  so the summary is bound only by the receipt digest (a changed summary with a
+  stale digest is refused) and reaches the controller as an untrusted claim.
