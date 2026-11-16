@@ -122,9 +122,8 @@ def test_import_has_no_side_effects(tmp_path):
     home.mkdir()
     work.mkdir()
     env = {"HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(SRC.parent)}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
     proc = subprocess.run(
-        [sys.executable, "-W", "error", "-c", "import hermes_pipeline.controller"],
+        [sys.executable, "-B", "-W", "error", "-c", "import hermes_pipeline.controller"],
         cwd=work, env=env, capture_output=True, text=True, timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
