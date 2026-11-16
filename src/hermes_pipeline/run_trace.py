@@ -1,0 +1,366 @@
+"""run_trace: per-feature run trace, intervention log and station attribution report (#265 phase 0b).
+
+The trace is a read model over data the controller already keeps (journal events,
+spec-verification verdicts, the failure ledger) plus one append-only journal event,
+``RUN_TRACE_NOTE``, that a person or an orchestrating session writes with
+``hpipe run-trace note``. Nothing here writes outside that one event.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import re
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+NOTE_EVENT = "RUN_TRACE_NOTE"
+KINDS = ("intervention", "defect", "observation")
+STATIONS = (
+    "spec", "product-direction", "planner-contract", "spec-verification", "worker",
+    "milestone-verification", "ci", "qa-review", "release", "gate", "pipeline-tooling",
+)
+UNKNOWN_STATION = "unknown"
+_GATE_RE = re.compile(r"gate:[a-z0-9][a-z0-9_-]{0,63}")
+_CODE_RE = re.compile(r"[a-z][a-z0-9_]{1,80}")
+DEFAULT_DB = Path(".hermes/artifacts/pipeline-v2/controller.db")
+
+# Every event_type controller.py appends maps to the station that owns the step.
+EVENT_STATIONS: dict[str, str] = {
+    "FEATURE_CREATED": "spec",
+    "FEATURE_CARD_UPDATED": "spec",
+    "FEATURE_DEPENDENCIES_UPDATED": "spec",
+    "CONTRACT_APPROVED": "planner-contract",
+    "MODEL_ROUTED": "planner-contract",
+    "MODEL_DISPATCH_ROUTED": "planner-contract",
+    "MILESTONE_SCHEDULED": "worker",
+    "MILESTONE_LEASE_ACQUIRED": "worker",
+    "MILESTONE_LEASE_EXPIRED": "worker",
+    "MILESTONE_CHECKPOINTED": "worker",
+    "RUN_EXITED_WITHOUT_TERMINAL": "worker",
+    "REPAIR_RECORDED": "worker",
+    "REQUEST_MILESTONE_VERIFICATION": "milestone-verification",
+    "MILESTONE_VERIFIED": "milestone-verification",
+    "EVIDENCE_INVALIDATED_BY_MUTATION": "milestone-verification",
+    "CI_NOTIFICATION_PROCESSED": "ci",
+    "FINAL_QA_REFUSED": "qa-review",
+    "FINAL_QA_ELIGIBLE": "qa-review",
+    "REVIEW_APPROVED": "qa-review",
+    "REVIEW_INCONCLUSIVE": "qa-review",
+    "SUBSTANTIVE_DEFECT_RECORDED": "qa-review",
+    "TARGETED_VERIFICATION_RECORDED": "qa-review",
+    "TARGETED_VERIFICATION_FAILED": "qa-review",
+    "LANDING_VERIFIED": "release",
+    "BLOCKED_EXTERNAL": "pipeline-tooling",
+    NOTE_EVENT: "pipeline-tooling",  # replaced by the note's own station
+}
+
+
+class RunTraceError(ValueError):
+    pass
+
+
+def station_for_event(event_type: str) -> str:
+    return EVENT_STATIONS.get(event_type, UNKNOWN_STATION)
+
+
+def valid_station(value: Any) -> bool:
+    return isinstance(value, str) and (value in STATIONS or bool(_GATE_RE.fullmatch(value)))
+
+
+def base_station(value: str) -> str:
+    return "gate" if value.startswith("gate:") else value
+
+
+def normalize_note(*, kind: str, station: str, reason: str, found_at: str | None = None,
+                   ref: str | None = None, code: str | None = None,
+                   recorded_by: str = "operator") -> dict[str, Any]:
+    """Validate a note and return its canonical, hashable payload."""
+    if kind not in KINDS:
+        raise RunTraceError(f"kind must be one of {', '.join(KINDS)}: {kind!r}")
+    if not valid_station(station):
+        raise RunTraceError(f"station must be one of {', '.join(STATIONS)} (gate may be gate:<name>): {station!r}")
+    if found_at is not None and not valid_station(found_at):
+        raise RunTraceError(f"found-at must be a station: {found_at!r}")
+    if not isinstance(reason, str) or not reason.strip():
+        raise RunTraceError("reason must be a nonempty string")
+    if code is not None and not _CODE_RE.fullmatch(code):
+        raise RunTraceError(f"code must be a lowercase refusal code: {code!r}")
+    if not isinstance(recorded_by, str) or not recorded_by.strip():
+        raise RunTraceError("recorded-by must be a nonempty string")
+    return {"kind": kind, "station": station, "found_at": found_at, "reason": reason.strip(),
+            "ref": ref.strip() if isinstance(ref, str) and ref.strip() else None, "code": code,
+            "recorded_by": recorded_by.strip()}
+
+
+def default_idempotency_key(feature_id: str, note: dict[str, Any]) -> str:
+    """Content-derived key: recording the identical note again is a replay, not a second record.
+
+    Pass an explicit key to record the same words twice on purpose.
+    """
+    digest = hashlib.sha256(json.dumps([feature_id, note], sort_keys=True).encode()).hexdigest()
+    return f"run-trace-note-{digest[:32]}"
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def _json(text: str | None, default: Any) -> Any:
+    try:
+        return json.loads(text) if text else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _snapshot_stage(snapshot: Any) -> str | None:
+    if not isinstance(snapshot, dict):
+        return None
+    stage = snapshot.get("feature_state")
+    if stage is None and isinstance(snapshot.get("state"), dict):
+        stage = snapshot["state"].get("feature_state")
+    return stage if isinstance(stage, str) else None
+
+
+def _refusal_codes(event_type: str, details: dict[str, Any]) -> list[str]:
+    if event_type == "FINAL_QA_REFUSED":
+        return [str(r) for r in details.get("reasons", []) if isinstance(r, str)]
+    return []
+
+
+def defined_refusal_codes(source: Path | None = None) -> list[str]:
+    """Refusal codes written as literal first arguments of ``ControllerError(`` in controller.py."""
+    path = source or Path(__file__).with_name("controller.py")
+    text = path.read_text(encoding="utf-8")
+    return sorted(set(re.findall(r'ControllerError\(\s*"([a-z][a-z0-9_]+)"', text)))
+
+
+def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
+    """Build one feature's timeline and summary from an open (read-only) connection."""
+    entries: list[dict[str, Any]] = []
+    order = 0
+
+    def add(at: str, source: str, kind: str, station: str, label: str, **extra: Any) -> None:
+        nonlocal order
+        order += 1
+        entries.append({"at": at, "source": source, "kind": kind, "station": station, "label": label,
+                        "_o": order, **extra})
+
+    stage: str | None = None
+    rows = conn.execute("SELECT * FROM journal_events WHERE feature_id = ? ORDER BY seq", (feature_id,)).fetchall()
+    for r in rows:
+        et = r["event_type"]
+        details = _json(r["details_json"], {})
+        details = details if isinstance(details, dict) else {}
+        if et == NOTE_EVENT:
+            kind = details.get("kind", "observation")
+            add(r["occurred_at"], "journal", kind, details.get("station") or UNKNOWN_STATION, et,
+                reason=details.get("reason"), found_at=details.get("found_at"), ref=details.get("ref"),
+                code=details.get("code"), recorded_by=details.get("recorded_by"))
+            continue
+        station = station_for_event(et)
+        new_stage = _snapshot_stage(_json(r["result_snapshot_json"], {}))
+        extra: dict[str, Any] = {}
+        codes = _refusal_codes(et, details)
+        if codes:
+            extra["refusal_codes"] = codes
+        if et == "CI_NOTIFICATION_PROCESSED" and "ci_state" in details:
+            extra["ci_state"] = details["ci_state"]
+        if et in ("REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED"):
+            extra["verdict"] = et.removeprefix("REVIEW_").removesuffix("_RECORDED")
+        add(r["occurred_at"], "journal", "event", station, et, actor=r["actor_role"], **extra)
+        if new_stage is not None and new_stage != stage:
+            add(r["occurred_at"], "journal", "stage", station, f"{stage or '-'} -> {new_stage}")
+            stage = new_stage
+    if _table_exists(conn, "spec_verifications"):
+        for r in conn.execute("SELECT * FROM spec_verifications WHERE feature_id = ? ORDER BY rowid", (feature_id,)):
+            add(r["recorded_at"], "spec_verifications", "verdict", "spec-verification", f"spec verification {r['verdict']}",
+                verdict=r["verdict"], actor=r["verifier"])
+    if _table_exists(conn, "failure_attempts"):
+        for r in conn.execute("SELECT * FROM failure_attempts WHERE feature_id = ? ORDER BY attempt_id", (feature_id,)):
+            add(r["created_at"], "failure_attempts", "failure_attempt", "worker",
+                f"{r['milestone_id']} attempt {r['attempt_no']}", classification=r["classification"],
+                decision=r["decision"], actor=r["recorded_by"])
+    entries.sort(key=lambda e: (e["at"], e["_o"]))
+    for i, e in enumerate(entries, 1):
+        e["n"] = i
+        del e["_o"]
+    return {"feature_id": feature_id, "timeline": entries, "summary": _summarize(entries)}
+
+
+def _bump(table: dict[str, int], key: str, by: int = 1) -> None:
+    table[key] = table.get(key, 0) + by
+
+
+def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    interventions: dict[str, int] = {}
+    escapes: dict[str, int] = {}
+    found: dict[str, int] = {}
+    found_late = 0
+    refusals: dict[str, int] = {}
+    failures: dict[str, int] = {}
+    unknown: dict[str, int] = {}
+    fired: dict[str, int] = {}
+    order = {s: i for i, s in enumerate(STATIONS)}
+    for e in entries:
+        kind = e["kind"]
+        if kind == "intervention":
+            _bump(interventions, e["station"])
+        elif kind == "defect":
+            _bump(escapes, e["station"])
+            where = e.get("found_at") or "unspecified"
+            _bump(found, where)
+            if e.get("found_at") and valid_station(e["found_at"]) and valid_station(e["station"]) \
+                    and order[base_station(e["found_at"])] > order[base_station(e["station"])]:
+                found_late += 1
+        elif kind == "failure_attempt":
+            _bump(failures, e["classification"])
+        if e["station"] == UNKNOWN_STATION and kind == "event":
+            _bump(unknown, e["label"])
+        for code in e.get("refusal_codes", []):
+            _bump(refusals, code)
+        if kind in KINDS and e.get("code"):
+            _bump(refusals, e["code"])
+        if e["station"].startswith("gate:"):
+            _bump(fired, e["station"])
+    return {
+        "interventions_by_station": dict(sorted(interventions.items())),
+        "defects_by_escaping_station": dict(sorted(escapes.items())),
+        "defects_by_found_at": dict(sorted(found.items())),
+        "defects_found_late": found_late,
+        "refusals_by_code": dict(sorted(refusals.items())),
+        "failure_attempts_by_classification": dict(sorted(failures.items())),
+        "gates_recorded": dict(sorted(fired.items())),
+        "unmapped_event_types": dict(sorted(unknown.items())),
+    }
+
+
+def _open(db: Path) -> sqlite3.Connection:
+    if not Path(db).is_file():
+        raise RunTraceError(f"controller database not found: {db}")
+    conn = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def build_report(db: Path, feature_id: str) -> dict[str, Any]:
+    with contextlib.closing(_open(db)) as conn:
+        if conn.execute("SELECT 1 FROM features WHERE feature_id = ?", (feature_id,)).fetchone() is None:
+            raise RunTraceError(f"feature not found: {feature_id}")
+        return feature_trace(conn, feature_id)
+
+
+def build_aggregate(db: Path, *, source: Path | None = None) -> dict[str, Any]:
+    with contextlib.closing(_open(db)) as conn:
+        ids = [r[0] for r in conn.execute("SELECT feature_id FROM features ORDER BY feature_id")]
+        traces = [feature_trace(conn, f) for f in ids]
+    total: dict[str, Any] = {}
+    for t in traces:
+        for key, val in t["summary"].items():
+            if isinstance(val, dict):
+                bucket = total.setdefault(key, {})
+                for k, v in val.items():
+                    _bump(bucket, k, v)
+            else:
+                total[key] = total.get(key, 0) + val
+    total = {k: (dict(sorted(v.items())) if isinstance(v, dict) else v) for k, v in sorted(total.items())}
+    seen = set(total.get("refusals_by_code", {}))
+    never = [c for c in defined_refusal_codes(source) if c not in seen]
+    return {"features": ids, "summary": total, "refusal_codes_never_recorded": never}
+
+
+def _fmt_counts(table: dict[str, int]) -> str:
+    return ", ".join(f"{k}={v}" for k, v in table.items()) if table else "none"
+
+
+def _summary_lines(summary: dict[str, Any]) -> list[str]:
+    labels = (
+        ("interventions_by_station", "interventions by station"),
+        ("defects_by_escaping_station", "defects by escaping station"),
+        ("defects_by_found_at", "defects by where found"),
+        ("refusals_by_code", "refusals by code"),
+        ("failure_attempts_by_classification", "failure attempts by classification"),
+        ("gates_recorded", "gate results recorded"),
+        ("unmapped_event_types", "unmapped event types"),
+    )
+    lines = [f"  {text}: {_fmt_counts(summary.get(key, {}))}" for key, text in labels]
+    lines.insert(3, f"  defects found late: {summary.get('defects_found_late', 0)}")
+    return lines
+
+
+def render_text(report: dict[str, Any]) -> str:
+    out = [f"run trace: {report['feature_id']}", "timeline:"]
+    for e in report["timeline"]:
+        bits = [f"{e['n']:>3}", e["at"], f"[{e['station']}]", e["kind"], e["label"]]
+        for key in ("actor", "verdict", "ci_state", "classification", "decision", "found_at", "code", "ref", "recorded_by"):
+            if e.get(key):
+                bits.append(f"{key}={e[key]}")
+        if e.get("refusal_codes"):
+            bits.append("refusals=" + ",".join(e["refusal_codes"]))
+        if e.get("reason"):
+            bits.append(f"reason={e['reason']}")
+        out.append("  " + " ".join(bits))
+    out.append("summary:")
+    out.extend(_summary_lines(report["summary"]))
+    return "\n".join(out)
+
+
+def render_aggregate_text(agg: dict[str, Any]) -> str:
+    out = [f"run trace: all features ({len(agg['features'])}): {', '.join(agg['features']) or 'none'}", "summary:"]
+    out.extend(_summary_lines(agg["summary"]))
+    never = agg["refusal_codes_never_recorded"]
+    out.append(f"  refusal codes defined but never recorded: {len(never)}")
+    out.extend(f"    {c}" for c in never)
+    out.append("  note: controller refusals are returned to the caller, not journaled; only codes recorded "
+               "via `note --code` or journaled reasons are counted.")
+    return "\n".join(out)
+
+
+def run_trace_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="hpipe run-trace")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="path to controller SQLite database")
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+    p_note = sub.add_parser("note", help="append an intervention, defect or observation to the trace")
+    p_note.add_argument("--feature", required=True)
+    p_note.add_argument("--kind", required=True, choices=KINDS)
+    p_note.add_argument("--station", required=True, help="station that acted, or for a defect should have caught it")
+    p_note.add_argument("--reason", required=True)
+    p_note.add_argument("--found-at", default=None, help="station where a defect was actually found")
+    p_note.add_argument("--ref", default=None, help="PR, commit or URL")
+    p_note.add_argument("--code", default=None, help="refusal code observed, if any")
+    p_note.add_argument("--recorded-by", default="operator")
+    p_note.add_argument("--idempotency-key", default=None,
+                        help="default derives from the content; pass one to record identical text twice")
+    p_rep = sub.add_parser("report", help="print the run trace and station attribution summary")
+    group = p_rep.add_mutually_exclusive_group(required=True)
+    group.add_argument("--feature")
+    group.add_argument("--all", action="store_true", dest="all_features")
+    p_rep.add_argument("--json", action="store_true", dest="as_json")
+    args = parser.parse_args(argv)
+    try:
+        if args.subcommand == "note":
+            from .controller import Controller, ControllerError
+            note = normalize_note(kind=args.kind, station=args.station, reason=args.reason, found_at=args.found_at,
+                                  ref=args.ref, code=args.code, recorded_by=args.recorded_by)
+            key = args.idempotency_key or default_idempotency_key(args.feature, note)
+            try:
+                out = Controller(args.db).record_run_trace_note(args.feature, note=note, idempotency_key=key)
+            except ControllerError as exc:
+                print(json.dumps({"ok": False, "error": exc.to_dict()}, sort_keys=True), file=sys.stderr)
+                return 1
+            print(json.dumps(out, sort_keys=True))
+            return 0
+        if args.all_features:
+            agg = build_aggregate(args.db)
+            print(json.dumps(agg, sort_keys=True, indent=2) if args.as_json else render_aggregate_text(agg))
+        else:
+            rep = build_report(args.db, args.feature)
+            print(json.dumps(rep, sort_keys=True, indent=2) if args.as_json else render_text(rep))
+        return 0
+    except RunTraceError as exc:
+        print(f"hpipe run-trace: {exc}", file=sys.stderr)
+        return 2
