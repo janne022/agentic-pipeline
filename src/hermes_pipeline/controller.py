@@ -1927,6 +1927,9 @@ class Controller:
                     raise ControllerError("spec_verifier_not_independent", "$.verifier", "verifier independent of planner, "
                                           "contract approver and implementers", {"verifier": verifier, "also": roles},
                                           category="RUN_PROTOCOL_ERROR", retryable=False)
+                scope = spec_verification.asvs_evidence(feature["contract_json"])
+                if scope is not None:
+                    findings = [*findings, scope["note"]]
                 now = _now_iso()
                 conn.execute(
                     "INSERT INTO spec_verifications (feature_id, contract_hash, schema_version, contract_version, verifier, "
@@ -1936,7 +1939,8 @@ class Controller:
                 conn.execute("COMMIT")
                 return {"feature_id": feature_id, "contract_hash": contract_hash, "schema_version": version,
                         "contract_version": feature["contract_version"], "verifier": verifier, "planner": planner,
-                        "verdict": verdict, "findings": list(findings), "recorded_at": now}
+                        "verdict": verdict, "findings": list(findings), "recorded_at": now,
+                        **({"asvs": scope} if scope is not None else {})}
             except Exception:
                 conn.execute("ROLLBACK")
                 raise

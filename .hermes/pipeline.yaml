@@ -65,3 +65,4 @@ vendored:
   - .claude/skills/break-ui
   - skills/learn-taste
   - .claude/skills/learn-taste
+  - third_party/owasp-asvs-5.0
