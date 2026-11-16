@@ -1,0 +1,38 @@
+# Install the Claude Code mode on another repo
+
+```bash
+cd <hermes-pipeline checkout>
+uv run hpipe install claude --repo /path/to/target --dry-run   # print the plan
+uv run hpipe install claude --repo /path/to/target
+uv run hpipe install doctor --harness claude --repo /path/to/target
+```
+
+## What it writes in the target
+
+| File | Content |
+| --- | --- |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|NotebookEdit`) running `uv run --project <checkout> python -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
+| `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project <checkout> ...`. Other servers are kept. |
+| `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
+| `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
+| `.hermes/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.hermes/pipeline.yaml`; the installer never writes that file. |
+| `.github/workflows/pipeline.yml` | Generated (as `hpipe ci-template`) once `.hermes/pipeline.yaml` exists; re-run the installer after committing it. |
+| `CLAUDE.md` | A rules block between `<!-- hpipe:claude-rules begin ... -->` and `<!-- hpipe:claude-rules end -->`. Text outside the markers is never touched. |
+
+## The guard
+
+The hook runs the same adapter and rules as this repo's own
+`.claude/hooks/pipeline_guard.py`; nothing is copied into the target, so it
+cannot drift. Push gates run the target's own `.hermes/pipeline/run_gate.py`.
+`PIPELINE_GUARD_DISABLE=1` bypasses it as before. The hook needs `uv` on `PATH`.
+It loads the guard from the hermes-pipeline source checkout (or editable
+install) the command was installed from; if that checkout moves, the hook
+fails closed (exit 2) and `doctor` reports it. Re-run the installer from the
+new location with `--force`.
+
+## Overwrite rules
+
+Differing existing content (a changed guard entry, an `hpipe`/`hpipe-dev` server,
+a gate file, an agent role, the generated workflow, the rules block) stops the
+install with exit 1 and a list of conflicts; nothing is written. `--force`
+replaces exactly those entries. Unreadable or invalid files exit 2.
