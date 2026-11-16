@@ -153,6 +153,17 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - [`CLAUDE.md`](CLAUDE.md) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
 
+### Claude Code mode on another repo
+
+`hpipe install claude --repo <target>` installs the Claude Code mode into a
+target repository: the guard hook in `.claude/settings.json` (run from this
+checkout, no copy), `.mcp.json` entries for `hpipe` and `hpipe-dev`, the agent
+roles, the gate ladder, a proposed manifest and a marked rules block in
+`CLAUDE.md`. It refuses to overwrite differing content without `--force`, and
+`--dry-run` prints the plan. `hpipe install doctor --harness claude --repo
+<target>` checks it (exit 0 clean, 1 findings, 2 unreadable). See
+[docs/install-claude.md](docs/install-claude.md).
+
 ### Hermes worker profiles
 
 **You get.** The repo's skills and the `pipeline-guard` plugin, installed into

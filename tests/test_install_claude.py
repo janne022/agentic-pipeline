@@ -1,0 +1,216 @@
+"""`hpipe install claude` / `hpipe install doctor` on a throwaway target repo."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline import guard_hook, install_claude
+from hermes_pipeline.cli import main
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+@pytest.fixture
+def target(tmp_path: Path) -> Path:
+    repo = tmp_path / "target"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
+
+
+def run(*args: str) -> int:
+    return main(list(args))
+
+
+def install(target: Path, *extra: str) -> int:
+    return run("install", "claude", "--repo", str(target), *extra)
+
+
+def doctor(target: Path) -> int:
+    return run("install", "doctor", "--harness", "claude", "--repo", str(target))
+
+
+def commit_manifest(target: Path) -> None:
+    proposed = target / ".hermes" / "pipeline.yaml.proposed"
+    (target / ".hermes" / "pipeline.yaml").write_text(
+        proposed.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def test_install_into_empty_repo_writes_everything(target, capsys):
+    assert install(target) == 0
+    out = capsys.readouterr().out
+    assert "hpipe install doctor" in out
+    assert "review it and commit as .hermes/pipeline.yaml" in out
+    settings = json.loads((target / ".claude" / "settings.json").read_text())
+    entry = settings["hooks"]["PreToolUse"][0]
+    assert entry["matcher"] == "Bash|PowerShell|Write|Edit|NotebookEdit"
+    assert "hermes_pipeline.guard_hook" in entry["hooks"][0]["command"]
+    assert str(guard_hook.pipeline_root()) in entry["hooks"][0]["command"]
+    mcp = json.loads((target / ".mcp.json").read_text())
+    assert set(mcp["mcpServers"]) == {"hpipe", "hpipe-dev"}
+    assert (target / ".claude" / "agents" / "qa-judge.md").is_file()
+    assert (target / ".hermes" / "pipeline" / "run_gate.py").is_file()
+    assert (target / ".hermes" / "pipeline.yaml.proposed").is_file()
+    assert not (target / ".hermes" / "pipeline.yaml").exists()
+    md = (target / "CLAUDE.md").read_text()
+    assert install_claude.BLOCK_BEGIN in md and install_claude.BLOCK_END in md
+    for banned in ("WSL", "jev-decide", "Penpot", "hermes-d-wsl"):
+        assert banned not in md
+
+
+def test_dry_run_writes_nothing(target, capsys):
+    assert install(target, "--dry-run") == 0
+    assert "would write" in capsys.readouterr().out
+    assert not (target / ".claude").exists()
+    assert not (target / "CLAUDE.md").exists()
+    assert not (target / ".hermes").exists()
+
+
+def test_second_run_is_idempotent_and_ci_follows_manifest(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    assert install(target) == 0
+    assert (target / ".github" / "workflows" / "pipeline.yml").is_file()
+    before = {p: p.read_bytes() for p in target.rglob("*") if p.is_file() and ".git" not in p.parts}
+    capsys.readouterr()
+    assert install(target) == 0
+    assert "wrote" not in capsys.readouterr().out.replace("would write", "")
+    after = {p: p.read_bytes() for p in target.rglob("*") if p.is_file() and ".git" not in p.parts}
+    assert before == after
+    assert doctor(target) == 0
+
+
+def test_refuses_differing_content_without_force(target, capsys):
+    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"hpipe": {"command": "x"}}}))
+    assert install(target) == 1
+    assert "mcpServers.hpipe differs" in capsys.readouterr().err
+    assert not (target / "CLAUDE.md").exists()  # nothing was written
+    assert install(target, "--force") == 0
+    mcp = json.loads((target / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["hpipe"]["command"] == "uv"
+
+
+def test_refuses_differing_guard_entry_gate_and_role(target):
+    assert install(target) == 0
+    path = target / ".claude" / "settings.json"
+    settings = json.loads(path.read_text())
+    settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 5
+    path.write_text(json.dumps(settings))
+    assert install(target) == 1
+    assert install(target, "--force") == 0
+    assert json.loads(path.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] == 1200
+    (target / ".hermes" / "pipeline" / "run_gate.py").write_text("# local edit\n")
+    assert install(target) == 1
+    (target / ".claude" / "agents" / "planner.md").write_text("mine\n")
+    assert install(target, "--force") == 0
+    assert doctor(target) == 1  # only the missing pipeline.yaml remains
+    commit_manifest(target)
+    assert doctor(target) == 0
+
+
+def test_merge_preserves_unrelated_keys(target):
+    (target / ".claude").mkdir()
+    (target / ".claude" / "settings.json").write_text(json.dumps({
+        "env": {"A": "1"},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo"}]}],
+                  "PreToolUse": [{"matcher": "Read", "hooks": [{"type": "command", "command": "mine"}]}]},
+    }))
+    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"other": {"command": "o"}}, "x": 1}))
+    assert install(target) == 0
+    settings = json.loads((target / ".claude" / "settings.json").read_text())
+    assert settings["env"] == {"A": "1"} and "Stop" in settings["hooks"]
+    pre = settings["hooks"]["PreToolUse"]
+    assert pre[0]["matcher"] == "Read" and len(pre) == 2
+    mcp = json.loads((target / ".mcp.json").read_text())
+    assert mcp["x"] == 1 and mcp["mcpServers"]["other"] == {"command": "o"}
+    assert "hpipe-dev" in mcp["mcpServers"]
+
+
+def test_claude_md_block_replaced_only_between_markers(target):
+    (target / "CLAUDE.md").write_text("# Mine\n\nkeep this\n")
+    assert install(target) == 0
+    path = target / "CLAUDE.md"
+    text = path.read_text()
+    assert text.startswith("# Mine\n\nkeep this\n")
+    path.write_text(text.replace("One change, one branch", "EDITED") + "\ntrailer\n")
+    assert install(target) == 1
+    assert install(target, "--force") == 0
+    new = path.read_text()
+    assert "EDITED" not in new and "One change, one branch" in new
+    assert new.startswith("# Mine\n\nkeep this\n") and new.endswith("\ntrailer\n")
+    assert new.count(install_claude.BLOCK_BEGIN) == 1
+
+
+def test_unreadable_files_exit_2(target, capsys):
+    (target / ".mcp.json").write_text("{not json")
+    assert install(target) == 2
+    assert doctor(target) == 2
+    assert run("install", "claude", "--repo", str(target / "missing")) == 2
+
+
+def test_doctor_reports_each_finding(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    assert doctor(target) == 0
+    capsys.readouterr()
+
+    (target / "CLAUDE.md").unlink()
+    (target / ".claude" / "agents" / "qa-judge.md").unlink()
+    (target / ".hermes" / "pipeline" / "run_gate.py").unlink()
+    (target / ".hermes" / "pipeline.yaml").unlink()
+    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"hpipe": {"command": "x"}}}))
+    settings_path = target / ".claude" / "settings.json"
+    settings_path.write_text(json.dumps({"hooks": {}}))
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    for expected in ("guard hook entry missing", "mcpServers.hpipe differs",
+                     "mcpServers.hpipe-dev missing", "agent role missing: qa-judge",
+                     "gate ladder file missing", "pipeline.yaml missing",
+                     "CLAUDE.md rules block missing"):
+        assert expected in out
+
+
+def test_doctor_flags_hook_pointing_at_a_missing_checkout(target, capsys):
+    assert install(target) == 0
+    path = target / ".claude" / "settings.json"
+    path.write_text(path.read_text().replace(str(guard_hook.pipeline_root()).replace("\\", "\\\\"),
+                                              str(target / "gone").replace("\\", "\\\\")))
+    assert doctor(target) == 1
+    assert "which lacks" in capsys.readouterr().out
+
+
+def _hook_argv(target: Path) -> list[str]:
+    command = json.loads((target / ".claude" / "settings.json").read_text())[
+        "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    # Same module the installed command runs; `uv run --project` only supplies the env.
+    assert command.endswith("python -m hermes_pipeline.guard_hook")
+    return [sys.executable, "-m", "hermes_pipeline.guard_hook"]
+
+
+def _run_hook(target: Path, command: str, **env: str):
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(target)}
+    full_env = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}
+    full_env.update(PYTHONPATH=str(SRC), **env)
+    return subprocess.run(_hook_argv(target), input=json.dumps(payload), text=True,
+                          capture_output=True, cwd=target, env=full_env, timeout=120)
+
+
+def test_installed_hook_blocks_push_to_main_and_allows_harmless(target):
+    assert install(target) == 0
+    blocked = _run_hook(target, "git push origin main")
+    assert blocked.returncode == 2, blocked.stderr
+    assert blocked.stderr.strip()
+    assert _run_hook(target, "ls").returncode == 0
+    assert _run_hook(target, "git push origin main", PIPELINE_GUARD_DISABLE="1").returncode == 0
+
+
+def test_guard_hook_fails_closed_without_the_guard(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(guard_hook, "pipeline_root", lambda: tmp_path)
+    assert guard_hook.main() == 2
+    assert "fail-closed" in capsys.readouterr().err
