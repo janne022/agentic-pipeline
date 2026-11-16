@@ -103,8 +103,11 @@ export function InvoicesScreen({ service }: { service: InvoiceService }) {
   Set these only in the owner's own environment, never in committed config.
 - The `designer` subagent has only Read, Grep, Glob, Write and Edit: no Bash and
   no WebFetch, so it cannot run commands or reach the network. Its write scope
-  (`design/`, `PRODUCT.md`, `DESIGN.md`) is a prompt rule, not enforced; review
-  its diff for paths outside that scope.
+  (`design/`, `PRODUCT.md`, `DESIGN.md`) is also enforced by the pipeline-guard
+  hook: Claude Code puts `agent_type` in the hook input of a call made inside a
+  subagent, and the hook refuses a Write/Edit by `designer` outside that scope.
+  A main session or another agent carries no such `agent_type` and is not
+  restricted by this rule. Still review its diff.
 - Hooks (`.claude/settings.json`) run the engine on SessionStart, after every
   Edit/Write (5 s timeout) and on Stop (30 s deep pass). They never block an
   edit. Disable with `.impeccable/config.json` `hook.enabled: false`.
@@ -116,9 +119,12 @@ export function InvoicesScreen({ service }: { service: InvoiceService }) {
   screenshots, and regenerate it if it leaks. Because Penpot takes it as a
   `userToken=` query parameter, never paste a resolved URL into a file, issue,
   PR or transcript; only the `${PENPOT_MCP_KEY}` placeholder may be committed
-  (a test enforces this for `.mcp.json` and `.claude/`).
+  (a test enforces this for every tracked json, yaml and md file).
 - Vendored skills (`skills/impeccable`, Emil Kowalski's) are third-party content
   pinned by commit (see each `VENDORED.md`); re-vendor to update, never edit.
+  Penpot's upstream compose file is vendored the same way in
+  `tools/penpot/upstream/`, which holds only that file; `up.sh` and the local
+  override stay in `tools/penpot/`.
 
 ## Planned pipeline gates (not implemented yet)
 

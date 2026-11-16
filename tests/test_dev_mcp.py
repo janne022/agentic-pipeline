@@ -137,9 +137,28 @@ def test_last_verdict_takes_the_newest_and_compares_the_head() -> None:
         {"author": {"login": "c"}, "createdAt": "2026-11-15T12:00:00Z", "body": "thanks"},
     ]
     verdict = dev_mcp.last_verdict(items, "abc1234def")
-    assert verdict == {"verdict": "APPROVE", "head": "abc1234", "head_matches": True,
-                       "author": "b", "at": "2026-11-15T11:00:00Z"}
+    assert verdict == {"verdict": "APPROVE", "round": None, "head": "abc1234",
+                       "head_matches": True, "author": "b", "at": "2026-11-15T11:00:00Z"}
     assert dev_mcp.last_verdict([{"body": "lgtm"}], "abc") is None
+
+
+def test_last_verdict_parses_heading_comments_across_rounds() -> None:
+    items = [
+        {"author": {"login": "o"}, "createdAt": "2026-11-16T08:00:00Z",
+         "body": "## qa-judge (Sonnet), round 1 (`1111111`): REQUEST_CHANGES\n\n"
+                 "FINDINGS:\n- [blocking] x.py:1 bug\n"},
+        {"author": {"login": "o"}, "createdAt": "2026-11-16T09:00:00Z",
+         "body": "## qa-judge (Sonnet), round 2 (`2673bbd`): APPROVE\n\nEVIDENCE: ok\n\n"
+                 "Orchestrator note: posted by the session."},
+        {"author": {"login": "o"}, "createdAt": "2026-11-16T10:00:00Z",
+         "body": "Asked qa-judge to re-run; VERDICT pending, will post."},
+    ]
+    verdict = dev_mcp.last_verdict(items, "2673bbdcafe")
+    assert verdict["verdict"] == "APPROVE" and verdict["round"] == 2
+    assert verdict["head"] == "2673bbd" and verdict["head_matches"] is True
+    assert dev_mcp.last_verdict(items, "9999999")["head_matches"] is False
+    assert dev_mcp.last_verdict(items[:1], "1111111aa")["verdict"] == "REQUEST_CHANGES"
+    assert dev_mcp.last_verdict(items[2:], "1111111aa") is None
 
 
 CHECKS = json.loads("""[

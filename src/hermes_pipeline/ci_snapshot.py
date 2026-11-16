@@ -106,6 +106,9 @@ def diagnose(repo: str, number: int, *, expected_head: str, expected_base: str) 
         matches = head == before.head_sha and base == before.base_ref
     if not matches:
         raise SourceError("CI observation does not match PR snapshot")
+    if state in {"pending", "auth_error", "transient_error"} and (head == "" or base == ""):
+        # The identity is verified against the stable snapshot above, so echo it where the receipt lacks it.
+        result = {**result, "head": head or before.head_sha, "base": base or before.base_ref}
     return {"authoritative": False, "snapshot": asdict(before), "ci": result,
             "required_checks": observation.get("required_checks", [])}
 

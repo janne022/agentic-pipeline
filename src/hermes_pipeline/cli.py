@@ -11,6 +11,18 @@ import sys
 from pathlib import Path
 
 
+def _trace_cmd(args) -> int:
+    import json
+    from .traceability import TraceError, build_ledger, render_text
+    try:
+        ledger = build_ledger(args.db, args.feature)
+    except TraceError as exc:
+        print(f"hpipe trace: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(ledger, sort_keys=True, indent=2) if args.as_json else render_text(ledger))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # The console script calls main() with no argv; read the real command
     # line before anything else looks at it.
@@ -291,6 +303,15 @@ def main(argv: list[str] | None = None) -> int:
     p_impact.add_argument("targets", nargs="+",
                           help="changed file paths or symbol ids/names")
 
+    p_trace = sub.add_parser(
+        "trace",
+        help="read-only requirement-to-evidence ledger for a controller feature",
+    )
+    p_trace.add_argument("feature")
+    p_trace.add_argument("--db", type=Path, default=Path(".hermes/artifacts/pipeline-v2/controller.db"),
+                         help="controller database (opened read-only)")
+    p_trace.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
@@ -324,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "probe":
         return _probe(args)
+    if args.command == "trace":
+        return _trace_cmd(args)
 
     repo: Path = args.repo.resolve()
     if args.command == "check":

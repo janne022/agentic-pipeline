@@ -311,7 +311,7 @@ These requirements are not implemented. They are tracked by issues #145 through 
 | FR-CI-006 | Merge evidence reads MUST be live and MUST name blocked outcomes instead of guessing. | Implemented |
 | FR-CI-007 | A merge decision MUST require exact-head required checks, a non-author review naming the head, a clean PR snapshot, a green ladder and the required PR body sections. | Implemented |
 | FR-CI-008 | Landing verification MUST confirm expected content and deletions on the intended target branch. | Partial: readback checks the requested branch, but the controller has no independently configured target. |
-| FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Partial: controller `submit_release` can invoke a caller-supplied provider without a cutover control; the CLI uses a simulated acknowledgement. |
+| FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Partial: controller `submit_release` can invoke a caller-supplied provider without a cutover control. |
 | FR-CI-010 | No worker or board value may authorize review, merge or release. | Partial: controller review and CI inputs are caller-supplied and do not establish independent authority. |
 | FR-CI-011 | Merge execution MUST be idempotent, record provenance, and refuse a verdict whose reviewed head moved. | Implemented |
 | FR-CI-012 | Merge freshness and repair rules MUST refuse a stale or unrepaired candidate. | Implemented |
