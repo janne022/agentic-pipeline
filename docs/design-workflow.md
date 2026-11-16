@@ -20,6 +20,24 @@ stops and reports "design phase incomplete" otherwise. `design/APPROVED.md`
 records the date, frames, tokens file and the DESIGN.md commit, and is written
 only after the owner approves in chat.
 
+### Controller checkpoint
+
+A feature contract (or a single milestone) with `requires_product_direction:
+true` cannot be dispatched (`acquire_lease`) until a product-direction approval
+exists for the current artifact hash. `Controller.approve_product_direction`
+records `{artifact_hash, approver, requester, approved_at}`.
+
+- Hash (scheme v1): SHA-256 over, for `PRODUCT.md`, `DESIGN.md`,
+  `design/APPROVED.md` in that order, `<path> NUL <sha256 hex of the file with
+  CRLF folded to LF> LF`. A missing file refuses the approval and blocks
+  dispatch. Editing any file changes the hash and needs a new approval; the
+  approver must pass the hash they reviewed.
+- Nothing is inferred from silence: no approval row, no dispatch.
+- `approver` and `requester` (the session/worker that produced the artifacts)
+  are free name strings and are not authenticated. The approval is refused when
+  they match (case-insensitive) or when the approver is a worker that held a
+  lease on the feature. Authenticated identity may replace this later.
+
 ## UI versus logic
 
 - Tokens (`design/tokens/*.json`) are turned into CSS variables by a generator;

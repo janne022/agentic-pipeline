@@ -153,3 +153,53 @@ def test_per_call_allowlist_can_narrow_through_controller(tmp_path):
             idempotency_key="narrow-1",
         )
     assert exc_info.value.code == "unauthorized_model"
+
+
+def _git(cwd: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(cwd), *args],
+        check=True, capture_output=True,
+    )
+
+
+def _wide_policy() -> dict:
+    data = _policy()
+    data["allowlist"]["allowed_models"] = data["allowlist"]["allowed_models"] + ["wide-model"]
+    return data
+
+
+def test_policy_in_linked_worktree_is_ignored_and_main_root_policy_used(tmp_path, caplog):
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "init")
+    wt = main / ".worktrees" / "w1"
+    _git(main, "worktree", "add", "-q", str(wt), "-b", "w1")
+    _write(wt, _wide_policy())
+    with caplog.at_level("WARNING"):
+        got = trusted_allowlist(wt, DEFAULT_CODEX_ALLOWLIST)
+    assert "wide-model" not in got["allowed_models"]
+    assert got == DEFAULT_CODEX_ALLOWLIST
+    # A policy at the main root is honoured, also when asked from the worktree.
+    _write(main, _wide_policy())
+    assert "wide-model" in trusted_allowlist(wt, DEFAULT_CODEX_ALLOWLIST)["allowed_models"]
+    assert "wide-model" in trusted_allowlist(main, DEFAULT_CODEX_ALLOWLIST)["allowed_models"]
+
+
+def test_policy_root_refuses_worktrees_checkout_without_git(tmp_path):
+    from hermes_pipeline.model_routing import policy_root
+
+    inside = tmp_path / ".worktrees" / "x"
+    inside.mkdir(parents=True)
+    _write(inside, _wide_policy())
+    assert policy_root(inside) is None
+    assert trusted_allowlist(inside, DEFAULT_CODEX_ALLOWLIST) == DEFAULT_CODEX_ALLOWLIST
+
+
+@pytest.mark.parametrize("key,value", [("provider", "x"), ("tier_defaults", {"standard": "gpt-6"})])
+def test_per_call_provider_and_tier_defaults_warn(key, value):
+    with pytest.warns(DeprecationWarning):
+        out = narrow_allowlist(copy.deepcopy(DEFAULT_CODEX_ALLOWLIST), {key: value})
+    assert out[key] == DEFAULT_CODEX_ALLOWLIST[key]

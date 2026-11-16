@@ -47,6 +47,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return board_main(list(argv[1:]))
 
+    if argv and argv[0] == "capabilities":
+        from .capabilities import main as capabilities_main
+
+        return capabilities_main(list(argv[1:]))
+
     if argv and argv[0] == "opencode":
         from .opencode_adapter import opencode_cli_main
 
@@ -57,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("board", help="start the experimental local controller board")
     sub.add_parser("harnesses", help="report installed agent harness versions")
+    sub.add_parser("capabilities", help="report per-harness capabilities from the lifecycle contract table")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
     p_check.add_argument("--repo", default=".", type=Path)
