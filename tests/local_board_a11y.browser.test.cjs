@@ -86,7 +86,7 @@ c.create_feature(feature_id='kbd-feature', repository='example/repo', worktree_p
     await page.waitForFunction(() => document.activeElement.dataset.featureId === 'kbd-feature');
   } finally {
     if (browser) await browser.close();
-    if (child.exitCode === null) { child.kill(); await once(child, 'exit').catch(() => {}); }
+    if (child.exitCode === null) { child.kill(); await once(child, 'exit').catch(() => null); }
     if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('hpipe-board-browser-')) throw new Error('unsafe scratch path');
     await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

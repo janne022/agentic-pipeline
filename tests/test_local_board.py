@@ -216,6 +216,7 @@ def test_history_endpoint_is_read_only_loopback_only_and_omits_private_fields(bo
     # Unknown features are indistinguishable from forbidden reads.
     assert call(server, 'GET', '/api/cards/missing/history') == (404, {'error': 'not_found'})
     # No write is possible through the history path, even with a valid token.
-    assert call(server, 'POST', '/api/cards/card-a/history', edit, **headers(server))[0] == 405
+    forged = headers(server)
+    assert call(server, 'POST', '/api/cards/card-a/history', edit, **forged)[0] == 405
     assert call(server, 'POST', '/api/cards/card-a/history', edit)[0] == 403
     assert controller.list_events('card-a') == before
