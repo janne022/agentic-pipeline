@@ -8,17 +8,24 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 POLICY_RELATIVE_PATH = ".hermes/model-policy.json"
 SUPPORTED_SCHEMA_VERSION = 1
 TIER_NAMES = ("strong", "standard", "cheap")
+STAGES = ("plan", "implement", "review", "research")
+ROLES = ("planner", "researcher", "spec-verifier", "backend-worker", "frontend-worker", "qa-judge")
+# Global layer: shipped defaults. Tier -> provider/model stays empty until the owner fills it in.
+SHIPPED_ROUTES: dict[str, str] = {"plan": "strong", "implement": "standard", "review": "strong", "research": "cheap"}
 
 _log = logging.getLogger(__name__)
-_TOP_KEYS = {"schema_version", "tiers", "allowlist"}
+_TOP_KEYS = {"schema_version", "tiers", "allowlist", "routes", "harnesses"}
+_HARNESS_KEYS = {"routes", "tiers"}
 _ALLOWLIST_KEYS = {"provider", "allowed_providers", "allowed_models", "tier_defaults"}
 
 
@@ -34,6 +41,31 @@ def _str_list(value: Any, where: str) -> list[str]:
     if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
         raise ModelPolicyError(f"{where} must be a non-empty list of non-empty strings")
     return list(value)
+
+
+def _check_tier_entry(entry: Any, where: str, providers: list[str], models: list[str]) -> None:
+    if not isinstance(entry, dict) or set(entry) != {"provider", "model"}:
+        raise ModelPolicyError(f"{where} must have exactly provider and model")
+    t_provider, t_model = entry["provider"], entry["model"]
+    if not isinstance(t_provider, str) or not isinstance(t_model, str):
+        raise ModelPolicyError(f"{where} provider/model must be strings")
+    if t_provider and t_provider not in providers:
+        raise ModelPolicyError(f"{where}.provider {t_provider!r} is not allowed")
+    if t_model and t_model not in models:
+        raise ModelPolicyError(f"{where}.model {t_model!r} is not allowed")
+
+
+def _validate_routes(routes: Any, where: str) -> dict[str, str]:
+    """Route keys are ``stage`` or ``stage:role``; values are tier names."""
+    if not isinstance(routes, dict):
+        raise ModelPolicyError(f"{where} must be an object")
+    for key, tier in routes.items():
+        stage, _, role = key.partition(":")
+        if stage not in STAGES or (":" in key and role not in ROLES):
+            raise ModelPolicyError(f"{where} key {key!r} is not a known stage or stage:role")
+        if tier not in TIER_NAMES:
+            raise ModelPolicyError(f"{where}[{key!r}] must be one of {list(TIER_NAMES)}")
+    return dict(routes)
 
 
 def validate_model_policy(data: Any) -> dict[str, Any]:
@@ -69,17 +101,28 @@ def validate_model_policy(data: Any) -> dict[str, Any]:
     if not isinstance(tiers, dict) or set(tiers) != set(TIER_NAMES):
         raise ModelPolicyError(f"tiers must define exactly {list(TIER_NAMES)}")
     for name, entry in tiers.items():
-        if not isinstance(entry, dict) or set(entry) != {"provider", "model"}:
-            raise ModelPolicyError(f"tiers.{name} must have exactly provider and model")
-        t_provider, t_model = entry["provider"], entry["model"]
-        if not isinstance(t_provider, str) or not isinstance(t_model, str):
-            raise ModelPolicyError(f"tiers.{name} provider/model must be strings")
-        if t_provider and t_provider not in providers:
-            raise ModelPolicyError(f"tiers.{name}.provider {t_provider!r} is not allowed")
-        if t_model and t_model not in models:
-            raise ModelPolicyError(f"tiers.{name}.model {t_model!r} is not allowed")
+        _check_tier_entry(entry, f"tiers.{name}", providers, models)
+    routes = _validate_routes(data.get("routes", {}), "routes")
+    harnesses = data.get("harnesses", {})
+    if not isinstance(harnesses, dict):
+        raise ModelPolicyError("harnesses must be an object")
+    clean_harnesses: dict[str, Any] = {}
+    for hname, section in harnesses.items():
+        if not isinstance(section, dict) or set(section) - _HARNESS_KEYS:
+            raise ModelPolicyError(f"harnesses.{hname} may only contain {sorted(_HARNESS_KEYS)}")
+        h_tiers = section.get("tiers", {})
+        if not isinstance(h_tiers, dict) or set(h_tiers) - set(TIER_NAMES):
+            raise ModelPolicyError(f"harnesses.{hname}.tiers may only define {list(TIER_NAMES)}")
+        for tname, entry in h_tiers.items():
+            _check_tier_entry(entry, f"harnesses.{hname}.tiers.{tname}", providers, models)
+        clean_harnesses[hname] = {
+            "routes": _validate_routes(section.get("routes", {}), f"harnesses.{hname}.routes"),
+            "tiers": {k: dict(v) for k, v in h_tiers.items()},
+        }
     return {
         "schema_version": SUPPORTED_SCHEMA_VERSION,
+        "routes": routes,
+        "harnesses": clean_harnesses,
         "tiers": {k: dict(v) for k, v in tiers.items()},
         "allowlist": {
             "provider": provider,
@@ -113,17 +156,22 @@ def policy_root(root: Path) -> Path | None:
     """
     start = Path(root).resolve()
     main = start
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         cmd = ["git", "-C", str(start), "rev-parse"]
         cmd += ["--path-format=absolute", "--git-common-dir"]  # g0:allow:secrets git flags, not a secret
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=10, check=True, env=env
+        ).stdout.strip()
         common = Path(out)
         if common.name == ".git":
             main = common.parent
         else:
             return None
     except (OSError, subprocess.SubprocessError):
-        main = start
+        # Fail closed: without git's answer only a plain checkout root is trusted.
+        if not (start / ".git").is_dir():
+            return None
     if ".worktrees" in main.parts or (main / ".git").is_file():
         return None
     return main
@@ -171,3 +219,92 @@ def narrow_allowlist(trusted: dict[str, Any], per_call: dict[str, Any] | None) -
         keep = set(asked) if isinstance(asked, (list, tuple, set)) and all(isinstance(v, str) for v in asked) else set()
         result[key] = [v for v in result[key] if v in keep]
     return result
+
+
+class RoutingError(ValueError):
+    """Stage routing refused; ``code`` is a stable machine-readable reason."""
+
+    code = "routing_error"
+
+
+class UnknownStageError(RoutingError):
+    code = "unknown_stage"
+
+
+class UnknownRoleError(RoutingError):
+    code = "unknown_role"
+
+
+class UnknownTierError(RoutingError):
+    code = "unknown_tier"
+
+
+class ModelUnconfiguredError(RoutingError):
+    code = "model_unconfigured"
+
+
+class ModelRefusedError(RoutingError):
+    code = "model_refused"
+
+
+@dataclass(frozen=True)
+class Resolution:
+    stage: str
+    role: str | None
+    harness: str | None
+    tier: str
+    provider: str
+    model: str
+    route_layer: str  # layer that chose the tier: run | harness | project | global
+    binding_layer: str  # layer that bound the tier to provider/model: harness | project
+
+
+def _pick(routes: dict[str, str], stage: str, role: str | None) -> str | None:
+    if role and f"{stage}:{role}" in routes:
+        return routes[f"{stage}:{role}"]
+    return routes.get(stage)
+
+
+def resolve_route(
+    policy: dict[str, Any],
+    stage: str,
+    role: str | None = None,
+    harness: str | None = None,
+    run_override: dict[str, Any] | None = None,
+) -> Resolution:
+    """Resolve (stage, role, harness) to a provider/model; precedence run > harness > project > global.
+
+    ``run_override`` may carry ``tier`` (picks a tier for this run) and
+    ``allowlist`` (narrowed against the policy allowlist, never widened). There
+    is no fallback: an unconfigured or disallowed result raises.
+    """
+    if stage not in STAGES:
+        raise UnknownStageError(f"unknown stage {stage!r}; expected one of {list(STAGES)}")
+    if role is not None and role not in ROLES:
+        raise UnknownRoleError(f"unknown role {role!r}; expected one of {list(ROLES)}")
+    h_section = (policy.get("harnesses") or {}).get(harness or "", {})
+    layers = [
+        ("run", {stage: run_override["tier"]} if run_override and "tier" in run_override else {}),
+        ("harness", h_section.get("routes", {})),
+        ("project", policy.get("routes", {})),
+        ("global", SHIPPED_ROUTES),
+    ]
+    tier, route_layer = None, ""
+    for name, routes in layers:
+        tier = _pick(routes, stage, role)
+        if tier is not None:
+            route_layer = name
+            break
+    if tier not in TIER_NAMES:
+        raise UnknownTierError(f"tier {tier!r} is not one of {list(TIER_NAMES)}")
+    if tier in h_section.get("tiers", {}):
+        entry, binding_layer = h_section["tiers"][tier], "harness"
+    else:
+        entry, binding_layer = policy["tiers"][tier], "project"
+    provider, model = entry["provider"], entry["model"]
+    if not provider or not model:
+        raise ModelUnconfiguredError(f"tier {tier!r} has no provider/model configured ({binding_layer} layer)")
+    allow = narrow_allowlist(policy["allowlist"], (run_override or {}).get("allowlist"))
+    if provider not in allow["allowed_providers"] or model not in allow["allowed_models"]:
+        raise ModelRefusedError(f"{provider}/{model} for tier {tier!r} is outside the allowlist")
+    return Resolution(stage, role, harness, tier, provider, model, route_layer, binding_layer)
