@@ -84,11 +84,11 @@ def test_diff_findings_reads_git(tmp_path):
 def test_controller_refuses_weakened_worker_output(tmp_path):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_a.py").write_text("def test_a():
+    assert 1
+")
     base = _init_git_repo(repo)
-    (repo / "tests").mkdir()
-    (repo / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "tests")
     ctrl = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
     state = ctrl.create_feature("feat-ps", repository=TEST_REPO, worktree_path=str(repo), branch="main",
                                 base_sha=base, idempotency_key="create")
