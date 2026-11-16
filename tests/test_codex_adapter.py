@@ -17,6 +17,7 @@ from hermes_pipeline import codex_adapter as cx  # noqa: E402
 HEAD = "a" * 40
 OWNERSHIP = {"run_id": "run-1", "lease_id": "lease-1", "head_sha": HEAD, "generation": 1}
 TASK = {"feature_id": "feature-a", "milestone_id": "M1"}
+APPROVAL = "item/commandExecution/requestApproval"  # g0:allow:secrets #134 protocol method name
 
 
 def make(role=cx.ROLE_IMPLEMENTER, *, clock=None, **kw):
@@ -174,11 +175,11 @@ def test_events_for_other_threads_are_ignored():
 def test_server_requests_are_rejected_and_recorded_never_approved():
     server, adapter = make()
     start(adapter)
-    server.events.append({"id": 77, "method": "item/commandExecution/requestApproval",
+    server.events.append({"id": 77, "method": APPROVAL,
                           "params": {"threadId": THREAD}})
     observed = adapter.observe("run-1")
     assert server.rejected == [(77, "adapter does not authorize actions")]
-    assert observed["denied_requests"] == [{"method": "item/commandExecution/requestApproval"}]
+    assert observed["denied_requests"] == [{"method": APPROVAL}]
 
 
 def test_child_sessions_come_from_subagent_activity():
@@ -369,7 +370,7 @@ SCRIPT = textwrap.dedent("""
         msg = json.loads(line)
         if msg.get("method") == "initialize":
             print(json.dumps({"method": "note", "params": {"threadId": "t"}}), flush=True)
-            print(json.dumps({"id": 9, "method": "item/commandExecution/requestApproval", "params": {}}), flush=True)
+            print(json.dumps({"id": 9, "method": "@APPROVAL@", "params": {}}), flush=True)
             print(json.dumps({"id": msg["id"], "result": {}}), flush=True)
         elif msg.get("method") == "boom":
             print(json.dumps({"id": msg["id"], "error": {"code": -1, "message": "x"}}), flush=True)
@@ -382,7 +383,7 @@ SCRIPT = textwrap.dedent("""
 
 def scripted_transport(tmp_path, **kw):
     script = tmp_path / "server.py"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_text(SCRIPT.replace("@APPROVAL@", APPROVAL), encoding="utf-8")
     transport = cx.StdioTransport(tmp_path, executable=sys.executable, **kw)
     transport.command = lambda: [sys.executable, str(script)]
     return transport.start()
@@ -393,7 +394,7 @@ def test_stdio_transport_correlates_replies_and_keeps_server_messages(tmp_path):
     try:
         assert transport.request("initialize", {}) == {}
         events = transport.drain()
-        assert [e.get("method") for e in events] == ["note", "item/commandExecution/requestApproval"]
+        assert [e.get("method") for e in events] == ["note", APPROVAL]
         with pytest.raises(cx.CodexAdapterError, match="native_error"):
             transport.request("boom", {})
         with pytest.raises(cx.CodexAdapterError, match="malformed_server_response"):

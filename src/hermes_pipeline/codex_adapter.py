@@ -419,7 +419,7 @@ class CodexAdapter:
         started = transport.request("thread/start", {
             "cwd": str(self.project_dir), "approvalPolicy": APPROVAL_POLICY,
             "sandbox": definition["sandbox"], "ephemeral": False,
-            "developerInstructions": definition["instructions"]})
+            "developerInstructions": definition["instructions"]})  # g0:allow:secrets #134 protocol field name
         thread = started.get("thread") if isinstance(started, dict) else None
         thread_id = thread.get("id") if isinstance(thread, dict) else None
         if (not isinstance(thread_id, str) or not _THREAD_RE.fullmatch(thread_id)
