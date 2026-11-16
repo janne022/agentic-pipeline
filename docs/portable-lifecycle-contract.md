@@ -107,8 +107,13 @@ Candidate worker recovery records a logical lease fence and historical
 observations, not proof of worker termination or preserved, quiescent files.
 Caller-registered resource identifiers are not trusted authority to signal a
 process or delete a resource; historical cleanup records are unverified too.
-Recovery does not yet quarantine the worktree or make a replacement worker
-safe.
+Recovery does hold the worktree: after recovery, expiry, checkpoint,
+verification request or block, overlapping worktrees stay held (fail closed,
+`worktree_writer_unverified`) until a `TrustedSupervisor` attests that the prior
+writer terminated, and the hold survives a controller restart (see
+`tests/test_worktree_quarantine.py`). That hold is a cooperative same-database
+guard. It does not quarantine file contents or make a replacement worker safe
+against unmanaged writers, other databases or filesystem aliases.
 
 ### Trusted process supervision (Linux)
 
@@ -381,6 +386,71 @@ result is not permission to advance review or release. When the observer
 returns `pending`, `auth_error` or `transient_error` before any CI receipt
 exists, the result reports `head` and `base` as empty strings; the PR identity
 is in the `snapshot` field.
+
+## State-transition, error and capability tables
+
+These tables describe the current candidate controller and adapters. They are
+provisional like the rest of this document; the owner decides when a version is
+frozen as v1.
+
+### Feature state transitions
+
+Source of truth: `FEATURE_TRANSITIONS` in `src/hermes_pipeline/controller.py`;
+`tests/test_lifecycle_contract_doc.py` fails if this table drifts from it. A
+transition outside the table is refused. Milestone states
+(`MILESTONE_TRANSITIONS`) are scoped to their feature and follow the lease
+rules above.
+
+| From | Allowed next states |
+| --- | --- |
+| `DRAFT` | `CONTRACT_APPROVED`, `CANCELLED` |
+| `CONTRACT_APPROVED` | `READY`, `PAUSED`, `CANCELLED`, `SUPERSEDED` |
+| `READY` | `ACTIVE`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED`, `SUPERSEDED` |
+| `ACTIVE` | `READY`, `ACTIVE`, `INTEGRATION_READY`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED`, `SUPERSEDED` |
+| `INTEGRATION_READY` | `ACTIVE`, `CI_WAIT`, `QA_READY`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED` |
+| `CI_WAIT` | `ACTIVE`, `CI_WAIT`, `QA_READY`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED` |
+| `QA_READY` | `ACTIVE`, `CI_WAIT`, `QA_DEFECTS`, `QA_APPROVED`, `PAUSED`, `BLOCKED_EXTERNAL` |
+| `QA_DEFECTS` | `ACTIVE`, `CI_WAIT`, `QA_READY`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED` |
+| `QA_APPROVED` | `ACTIVE`, `CI_WAIT`, `MERGE_READY`, `PAUSED`, `BLOCKED_EXTERNAL` |
+| `MERGE_READY` | `ACTIVE`, `CI_WAIT`, `MERGING`, `PAUSED`, `BLOCKED_EXTERNAL` |
+| `MERGING` | `ACTIVE`, `MERGE_RETRY`, `LANDED_VERIFIED`, `BLOCKED_EXTERNAL` |
+| `MERGE_RETRY` | `ACTIVE`, `CI_WAIT`, `MERGING`, `BLOCKED_EXTERNAL` |
+| `LANDED_VERIFIED` | none (terminal) |
+| `PAUSED` | `READY`, `ACTIVE`, `INTEGRATION_READY`, `CI_WAIT`, `QA_READY`, `CANCELLED` |
+| `BLOCKED_EXTERNAL` | `READY`, `ACTIVE`, `CI_WAIT`, `QA_READY`, `CANCELLED` |
+| `CANCELLED` | none (terminal) |
+| `SUPERSEDED` | none (terminal) |
+
+### Error classes
+
+Each class says what the caller must do. Codes are those raised by the
+controller (`ControllerError`) or reported by the CI observers; none is
+silently retried into success.
+
+| Class | Examples | Meaning | Caller action |
+| --- | --- | --- | --- |
+| Stale or fenced | `stale_or_fenced_lease`, `stale_lease_receipt`, `stale_schedule_receipt`, `stale_worker_receipt`, `stale_review_receipt`, `stale_verification_head` | Receipt or lease predates the current revision, head or owner generation. | Re-read state, decide again with a new idempotency key. Never replay the old receipt. |
+| Idempotency conflict | `idempotency_payload_conflict`, `missing_idempotency_key` | Same key with a different payload, or no key. | Fix the request. A same-payload replay returns the original result. |
+| Contention or hold | `worktree_lease_busy`, `worktree_writer_unverified`, `worktree_history_unknown`, `verification_lease_active` | Another lease, unverified prior writer or unknown history holds the worktree. | Wait for a trusted supervisor attestation or isolate the worktree. Hold stays on restart. |
+| Unsupported capability | `process_supervision_unavailable`, `verification_supervision_unsupported`, `outbox_supervision_unsupported`, `release_disabled` | The boundary needed is not provided. | Fail closed; do not fall back to weaker approval. |
+| Ineligible stage | `review_not_eligible`, `review_ci_not_ready`, `repair_not_eligible`, `milestone_dependency_unsatisfied`, `invalid_ci_state` | Request is valid but the feature is not in the stage that allows it. | Advance prerequisites first. |
+| Evidence failure | `artifact_verification_failed`, `verification_source_changed`, `repair_evidence_not_current`, `stale_landing_evidence`, `landing_readback_unverified` | Evidence does not match the current source or readback. | Return actual evidence to the implementer; do not mark success. |
+| CI retrievable | `pending`, `auth_error`, `transient_error` (CI observers) | Not a source failure. | Safe retryable wait or actionable diagnostic; consumes no review or repair budget. |
+| CI failed | failed required check (`ci_verdict.py`) | Required check failed on the exact head. | Return evidence to the implementation flow. |
+| Permission denied | adapter permission-evidence refusals (`opencode_adapter.py`) | Role configuration lacks or loosens required permission evidence. | Refuse to start the run; report. |
+
+### Per-harness capability table
+
+Rows cover every entry in `harness_inventory.HARNESSES`. A cell may say
+`supported` only with a link to a test or document that evidences it;
+otherwise it must say `unverified` or `unsupported`. "Supported" here means
+observed in disposable or deterministic evidence, not production-approved.
+
+| Harness | Delegated run | Observe / cancel | Recover | Independent reviewer provenance | Exact-head CI binding |
+| --- | --- | --- | --- | --- | --- |
+| `codex` | supported ([app-server probe test](../tests/test_codex_app_server_probe.py); [findings](portable-harness-delegation.md#codex-app-server-probe)) | unverified | unverified | unsupported: subagents inherit the parent sandbox ([findings](portable-harness-delegation.md#preliminary-harness-findings)) | unverified |
+| `opencode` | supported ([adapter tests](../tests/test_opencode_adapter.py); [integration doc](opencode-integration.md)) | supported ([adapter tests](../tests/test_opencode_adapter.py)) | supported, no replay: reports completed, interrupted or missing ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: adapter refuses reviewer receipts ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: CI is outside the adapter ([integration doc](opencode-integration.md)) |
+| `claude` | unverified (no authenticated run; [findings](portable-harness-delegation.md#claude-code-availability)) | unverified | unverified | unverified | unverified |
 
 ## Required conformance evidence
 

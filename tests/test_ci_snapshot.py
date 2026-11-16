@@ -54,6 +54,18 @@ def test_early_ci_failure_preserves_diagnostic_without_claiming_authority(monkey
     assert result["authoritative"] is False
     assert result["ci"]["state"] == state
     assert result["ci"]["diagnostic"] == "provider unavailable"
+    assert result["ci"]["head"] == HEAD and result["ci"]["base"] == "main"
+
+
+def test_pending_without_receipt_echoes_verified_head_and_base(monkeypatch):
+    monkeypatch.setattr(ci_snapshot.mergeauth, "gh_api", lambda endpoint: pull())
+    monkeypatch.setattr(ci_snapshot.portable_ci, "observe_ci", lambda repo, number, **kwargs: {
+        "state": "pending", "ci": None, "diagnostic": "waiting", "required_checks": [],
+    })
+    result = ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
+    assert result["ci"]["state"] == "pending" and result["ci"]["diagnostic"] == "waiting"
+    assert result["ci"]["head"] == HEAD and result["ci"]["base"] == "main"
+    assert result["authoritative"] is False
 
 
 def test_real_ci_verdict_early_auth_error_keeps_its_classification(monkeypatch):
@@ -64,7 +76,7 @@ def test_real_ci_verdict_early_auth_error_keeps_its_classification(monkeypatch):
     result = ci_snapshot.diagnose("acme/project", 7, expected_head=HEAD, expected_base="main")
     assert result["authoritative"] is False
     assert result["ci"]["state"] == "auth_error"
-    assert result["ci"]["head"] == result["ci"]["base"] == ""
+    assert result["ci"]["head"] == HEAD and result["ci"]["base"] == "main"
 
 
 def test_diagnostic_refuses_policy_change_in_portable_observer(monkeypatch):
