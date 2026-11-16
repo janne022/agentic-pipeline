@@ -40,22 +40,24 @@ def _receipt_state(row: sqlite3.Row, feature: sqlite3.Row, milestones: set[str])
         return "unsupported", "artifacts_json is not JSON"
     if not isinstance(artifacts, list) or not artifacts:
         return "unsupported", "no artifacts recorded"
-    try:
-        verify_artifacts(Path(feature["canonical_worktree"]), artifacts)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return "unsupported", f"artifact digest check failed: {exc}"
     if row["milestone_id"] not in milestones:
         return "unsupported", "receipt milestone does not own this requirement"
     if row["repository"] != feature["repository"]:
         return "unsupported", "repository differs"
     if row["dirty"] or row["exit_code"] != 0:
         return "unsupported", "receipt is dirty or not a success"
+    # Moved head/contract is checked before the digests: a later run legitimately
+    # overwrites the old artifacts, which makes the old receipt stale, not forged.
     if row["head_sha"] != feature["head_sha"]:
         return "stale", "recorded head moved"
     if row["contract_sha256"] != feature["contract_sha256"]:
         return "stale", "contract version moved"
     if not row["valid"]:
         return "stale", "receipt invalidated"
+    try:
+        verify_artifacts(Path(feature["canonical_worktree"]), artifacts)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return "unsupported", f"artifact digest check failed: {exc}"
     return "verified", ""
 
 
@@ -66,6 +68,14 @@ def build_ledger(db_path: str | Path, feature_id: str) -> dict[str, Any]:
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        return ledger_from_connection(conn, feature_id)
+    finally:
+        conn.close()
+
+
+def ledger_from_connection(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
+    """Build the ledger from an open connection (``row_factory = sqlite3.Row``); only SELECTs."""
+    try:
         feature = conn.execute("SELECT * FROM features WHERE feature_id = ?", (feature_id,)).fetchone()
         if feature is None:
             raise TraceError(f"unknown feature: {feature_id}")
@@ -75,8 +85,6 @@ def build_ledger(db_path: str | Path, feature_id: str) -> dict[str, Any]:
         if isinstance(exc, TraceError):
             raise
         raise TraceError(f"cannot read controller database: {exc}") from exc
-    finally:
-        conn.close()
     cases_of: dict[str, list[str]] = {}
     for row in contract.get("coverage", []):
         known = cases_of.setdefault(row["requirement_id"], [])
@@ -121,3 +129,10 @@ def render_text(ledger: dict[str, Any]) -> str:
             lines.append("  (no acceptance case)")
     lines.append("summary " + " ".join(f"{s}={ledger['summary'][s]}" for s in STATES))
     return "\n".join(lines)
+
+
+
+def unverified_requirements(ledger: dict[str, Any], limit: int = 20) -> list[str]:
+    """``"<id>:<state>"`` for requirements that are not verified; bounded to ``limit`` plus a count marker."""
+    bad = [f"{r['requirement_id']}:{r['state']}" for r in ledger["requirements"] if r["state"] != "verified"]
+    return bad[:limit] + ([f"...+{len(bad) - limit} more"] if len(bad) > limit else [])
