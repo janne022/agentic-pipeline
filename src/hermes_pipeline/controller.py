@@ -308,6 +308,11 @@ def validate_milestone_dag(contract: dict[str, Any]) -> list[str]:
         raise ControllerError("invalid_contract", "$.milestones", "nonempty milestone list", contract)
 
     base_copy = dict(contract)
+    if "requires_product_direction" in base_copy:
+        if type(base_copy["requires_product_direction"]) is not bool:
+            raise ControllerError("invalid_requires_product_direction", "$.requires_product_direction", "boolean",
+                                  base_copy["requires_product_direction"])
+        del base_copy["requires_product_direction"]
     stripped_milestones = []
     deps_by_id: dict[str, list[str]] = {}
     meta_by_id: dict[str, dict[str, Any]] = {}
@@ -320,6 +325,9 @@ def validate_milestone_dag(contract: dict[str, Any]) -> list[str]:
             raise ControllerError("invalid_milestone_id", f"$.milestones[{idx}].id", ID, mid)
         if mid in deps_by_id:
             raise ControllerError("duplicate_milestone_id", f"$.milestones[{idx}].id", "unique milestone id", mid)
+        if "requires_product_direction" in m and type(m["requires_product_direction"]) is not bool:
+            raise ControllerError("invalid_requires_product_direction", f"$.milestones[{idx}].requires_product_direction",
+                                  "boolean", m["requires_product_direction"])
         deps = m.get("depends_on", [])
         if type(deps) is not list or any(type(d) is not str or not re.fullmatch(ID, d) for d in deps):
             raise ControllerError("invalid_depends_on", f"$.milestones[{idx}].depends_on", "list of milestone IDs", deps)
@@ -639,7 +647,53 @@ CREATE TABLE IF NOT EXISTS telemetry_events (
     dedup_key TEXT UNIQUE NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS product_direction_approvals (
+    artifact_hash TEXT NOT NULL,
+    approver TEXT NOT NULL,
+    requester TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_hash, approver)
+);
 """
+
+PRODUCT_DIRECTION_FILES = ("PRODUCT.md", "DESIGN.md", "design/APPROVED.md")
+
+
+def product_direction_hash(root: str | Path) -> str:
+    """Hash of the product-direction artifact set under ``root`` (#152).
+
+    Scheme v1: SHA-256 over, for each of ``PRODUCT_DIRECTION_FILES`` in that
+    fixed order, ``<path> NUL <sha256 hex of the file bytes with CRLF folded to
+    LF> LF``. A missing or unreadable file raises ``product_direction_artifacts_missing``.
+    """
+    base = Path(root)
+    outer = hashlib.sha256()
+    for rel in PRODUCT_DIRECTION_FILES:
+        path = base / rel
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise ControllerError("product_direction_artifacts_missing", f"$.{rel}", "readable artifact file", rel,
+                                  required_action="create the file, then record a product-direction approval") from exc
+        inner = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+        outer.update(rel.encode() + b"\0" + inner.encode() + b"\n")
+    return outer.hexdigest()
+
+
+def _contract_requires_product_direction(contract_json: str | None, milestone_id: str) -> bool:
+    """True when the contract or this milestone sets ``requires_product_direction``."""
+    try:
+        contract = json.loads(contract_json or "{}")
+    except ValueError:
+        return False
+    # Fail closed: any truthy value gates, not only a literal True.
+    if contract.get("requires_product_direction"):
+        return True
+    for m in contract.get("milestones", []):
+        if isinstance(m, dict) and m.get("id") == milestone_id:
+            return bool(m.get("requires_product_direction"))
+    return False
 
 DEFAULT_CODEX_ALLOWLIST: dict[str, Any] = {
     "provider": "openai-codex",
@@ -1646,7 +1700,56 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
-    def _earliest_ready_milestone(self, conn: sqlite3.Connection, feature_id: str) -> str | None:
+    def _require_product_direction(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> None:
+        """Refuse dispatch of flagged UI work without approval of the CURRENT artifact hash (#152)."""
+        if not _contract_requires_product_direction(feature["contract_json"], milestone_id):
+            return
+        current = product_direction_hash(feature["canonical_worktree"])
+        row = conn.execute("SELECT 1 FROM product_direction_approvals WHERE artifact_hash = ?", (current,)).fetchone()
+        if row is None:
+            raise ControllerError(
+                "product_direction_unapproved", "$.product_direction", f"approval for artifact hash {current}", None,
+                category="RUN_PROTOCOL_ERROR", retryable=False,
+                required_action="record an independent product-direction approval for the current artifact hash",
+            )
+
+    def approve_product_direction(
+        self, feature_id: str, *, approver: str, requester: str, artifact_hash: str
+    ) -> dict[str, Any]:
+        """Record a product-direction approval (name string, NOT authenticated).
+
+        ``requester`` is the session/worker that produced the artifacts. The
+        approver must differ from it and from every worker that held a lease on
+        this feature, and must name the hash it reviewed; a hash that no longer
+        matches the files is refused, so changed artifacts need re-approval.
+        """
+        for label, value in (("approver", approver), ("requester", requester)):
+            if not isinstance(value, str) or not value.strip():
+                raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
+        approver, requester = approver.strip(), requester.strip()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                workers = {r["worker_id"].casefold() for r in conn.execute(
+                    "SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
+                if approver.casefold() == requester.casefold() or approver.casefold() in workers:
+                    raise ControllerError("self_approval_refused", "$.approver", "approver independent of requester and workers",
+                                          approver, category="RUN_PROTOCOL_ERROR", retryable=False)
+                current = product_direction_hash(feature["canonical_worktree"])
+                if artifact_hash != current:
+                    raise ControllerError("product_direction_hash_mismatch", "$.artifact_hash", current, artifact_hash,
+                                          category="RUN_PROTOCOL_ERROR", required_action="review the current artifacts and approve their hash")
+                now = _now_iso()
+                conn.execute("INSERT OR IGNORE INTO product_direction_approvals VALUES (?, ?, ?, ?)",
+                             (current, approver, requester, now))
+                conn.execute("COMMIT")
+                return {"artifact_hash": current, "approver": approver, "requester": requester, "approved_at": now}
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
         feature = self._require_feature_row(conn, feature_id)
         rows = conn.execute(
             "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
@@ -1870,6 +1973,7 @@ class Controller:
                     )
                 self._require_verified_dependencies(conn, feature_id, m_row)
                 self._require_dependency_worktree_current(conn, f_row, m_row)
+                self._require_product_direction(conn, f_row, milestone_id)
                 now = time.time()
                 lease_id = "lease-" + str(uuid.uuid4())
                 try:
