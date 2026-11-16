@@ -600,3 +600,27 @@ def test_truthy_non_bool_never_attests_supervised_dispatch(tmp_path):
     with pytest.raises(ControllerError) as dispatch:
         ctrl._require_outbox_supervision("a")
     assert dispatch.value.code == "outbox_supervision_unsupported"
+
+
+def test_active_lease_on_legacy_history_cannot_submit_worker_transitions(tmp_path):
+    # #168 bypass: a lease that was ACTIVE before the history marker existed must
+    # not keep acting as a trusted writer once the database history is unknown.
+    ctrl = Controller(tmp_path / "controller.db")
+    state = ready(ctrl, "old", tmp_path)
+    lease = ctrl.acquire_lease("old", "M1", worker_id="worker", run_id="run", expected_revision=state["revision"], idempotency_key="lease")
+    lease_id = lease["lease"]["lease_id"]
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE controller_verifier_history SET initialized_without_legacy_schema = 0")
+    revision = ctrl.get_feature("old")["revision"]
+    operations = [
+        lambda: ctrl.record_checkpoint("old", "M1", lease_id=lease_id, head_sha="a" * 40, changed_paths=[], tests_run=[],
+                                       open_criteria=[], owned_resources=[], next_command=[],
+                                       expected_revision=revision, idempotency_key="cp"),
+        lambda: ctrl.request_milestone_verification("old", "M1", lease_id=lease_id, head_sha="a" * 40, summary="done",
+                                                   expected_revision=revision, idempotency_key="done"),
+        lambda: ctrl.register_owned_resource("old", "M1", lease_id=lease_id, resource_type="process", resource_id="1"),
+    ]
+    for operation in operations:
+        with pytest.raises(ControllerError) as denied:
+            operation()
+        assert denied.value.code == "worktree_history_unknown"
