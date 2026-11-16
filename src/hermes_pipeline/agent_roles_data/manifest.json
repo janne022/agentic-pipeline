@@ -67,11 +67,11 @@
         "Edit",
         "Write",
         "Bash",
-        "mcp__hpipe-dev__wsl_pytest",
-        "mcp__hpipe-dev__pr_state",
-        "mcp__hpipe-dev__ci_failure",
-        "mcp__hpipe-dev__run_gates",
-        "mcp__hpipe-dev__diff_summary"
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary"
       ],
       "may_delegate": false,
       "outputs": [
@@ -92,11 +92,11 @@
         "Edit",
         "Write",
         "Bash",
-        "mcp__hpipe-dev__wsl_pytest",
-        "mcp__hpipe-dev__pr_state",
-        "mcp__hpipe-dev__ci_failure",
-        "mcp__hpipe-dev__run_gates",
-        "mcp__hpipe-dev__diff_summary"
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary"
       ],
       "may_delegate": false,
       "outputs": [
@@ -115,11 +115,11 @@
         "Grep",
         "Glob",
         "Bash",
-        "mcp__hpipe-dev__wsl_pytest",
-        "mcp__hpipe-dev__pr_state",
-        "mcp__hpipe-dev__ci_failure",
-        "mcp__hpipe-dev__run_gates",
-        "mcp__hpipe-dev__diff_summary"
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary"
       ],
       "may_delegate": false,
       "outputs": [
