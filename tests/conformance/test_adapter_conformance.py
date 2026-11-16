@@ -191,11 +191,15 @@ def test_interrupted_run_checkpoints(driver, leased):
 
 def test_stale_ci_does_not_admit(driver, leased):
     controller, _ = leased
-    with pytest.raises(ControllerError) as stale:
-        controller.process_ci_notification("feature-a", head_sha="c" * 40, ci_state="SUCCESS",
-                                           idempotency_key="ci-stale")
-    assert stale.value.code == "stale_ci_head"
-    failed = controller.process_ci_notification("feature-a", head_sha=HEAD, ci_state="FAILED",
+    # A notification for a head that is not the feature's current head is
+    # recorded and ignored (owner decision 2026-11-16, PR #233): it never
+    # admits the feature or changes its state.
+    stale = controller.process_ci_notification("feature-a", head_sha="c" * 40, ci_state="SUCCESS",
+                                               idempotency_key="ci-stale")
+    assert stale["ignored"] is True
+    assert stale["ignored_reason"] == "stale_ci_head"
+    assert stale["qa_state"] != "ELIGIBLE"
+    failed =controller.process_ci_notification("feature-a", head_sha=HEAD, ci_state="FAILED",
                                                 idempotency_key="ci-failed")
     assert failed["qa_state"] != "ELIGIBLE"
     assert failed["state"]["counters"]["substantive_qa_reviews"] == 0
