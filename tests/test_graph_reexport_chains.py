@@ -134,11 +134,11 @@ def test_python_init_reexport_resolves_to_the_defining_symbol(tmp_path, init):
     assert not _consumed_by(_key(rows, "decoy.py#chained_job"), "use.py")
 
 
-def test_python_reexport_with_alias(tmp_path):
+def test_python_reexport_renamed_along_the_chain(tmp_path):
     rows = _rows(tmp_path, {
-        "pkg/__init__.py": "from .impl import chained_job as run_it\n", "pkg/impl.py": PY_IMPL,
-        "other/decoy.py": PY_DECOY,
-        "use.py": "from pkg import run_it\n\n\ndef invoke_chain():\n    return run_it()\n",
+        "pkg/__init__.py": "from .mid import renamed_job as chained_job\n", "pkg/impl.py": PY_IMPL,
+        "pkg/mid.py": "from .impl import chained_job as renamed_job\n",
+        "other/decoy.py": PY_DECOY, "use.py": PY_USE,
     })
     assert _consumed_by(_key(rows, "impl.py#chained_job"), "use.py")
 
