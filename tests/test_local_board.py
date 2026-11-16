@@ -364,3 +364,34 @@ def test_worker_calls_stay_worker_and_invalid_or_mismatched_actor_is_refused(boa
         controller.record_checkpoint('card-a', 'M1', changed_paths=[], tests_run=[], open_criteria=[],
                                      owned_resources=[], next_command=[], actor_role='human-board', **kw)
     assert err.value.code == 'idempotency_payload_conflict'
+
+
+def test_board_shows_product_direction_state_and_approver(board, tmp_path):
+    from hermes_pipeline.controller import product_direction_hash
+    server, controller = board
+    (tmp_path / 'design').mkdir()
+    for name in ('PRODUCT.md', 'DESIGN.md', 'design/APPROVED.md'):
+        (tmp_path / name).write_text(name + '\n')
+    state = controller.create_feature('card-a', repository='owner/repo', worktree_path=str(tmp_path), branch='main',
+                                      base_sha='a' * 40, idempotency_key='create-a')
+    contract = dict(_contract(), requires_product_direction=True)
+    controller.approve_contract('card-a', contract=contract, expected_revision=state['revision'],
+                                approver='planner', idempotency_key='approve-a')
+
+    def shown():
+        code, data = call(server, 'GET', '/api/cards/card-a')
+        assert code == 200
+        return data['feature']['product_direction']
+
+    assert shown()['state'] == 'pending' and shown()['approver'] is None
+    old = product_direction_hash(tmp_path)
+    controller.approve_product_direction('card-a', approver='owner-jane', requester='designer', artifact_hash=old)
+    pd = shown()
+    assert pd['state'] == 'approved' and pd['approver'] == 'owner-jane' and pd['approved_artifact_hash'] == old
+    assert set(pd) == {'required', 'state', 'current_artifact_hash', 'approved_artifact_hash', 'approver', 'approved_at'}
+    (tmp_path / 'DESIGN.md').write_text('changed\n')
+    pd = shown()
+    assert pd['state'] == 'stale' and pd['approved_artifact_hash'] == old
+    assert pd['current_artifact_hash'] != old
+    page = call(server, 'GET', '/')[1].decode()
+    assert 'Product direction' in page and 'not authenticated' in page and 're-approval' in page
