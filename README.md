@@ -181,8 +181,8 @@ It prints the ref it certified.
 
 **Caveats.**
 
-- Destinations come from `.hermes/skills-to-profiles.tsv` and
-  `plugins-to-profiles.tsv`. A skill or plugin with no row is an error.
+- Destinations come from `.hermes/skills-to-profiles.tsv` and, at the
+  repository root (not under `.hermes/`), `plugins-to-profiles.tsv`. A skill or plugin with no row is an error.
 - Installed copies are output, not an edit surface. Rule G-D refuses writes
   into a profile's `skills/` or `plugins/`. Change `skills/<name>/`, then sync.
   See [Skills on the worker profiles](#skills-on-the-worker-profiles).
