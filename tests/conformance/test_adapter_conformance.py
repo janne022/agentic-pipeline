@@ -21,8 +21,11 @@ from pathlib import Path
 
 import pytest
 
+from hermes_pipeline import codex_adapter as cx
 from hermes_pipeline import opencode_adapter as oc
 from hermes_pipeline.controller import Controller, ControllerError
+
+from codex_fake import FakeAppServer
 
 HEAD = "a" * 40
 SESSION = "ses_conformance1"
@@ -108,8 +111,50 @@ class OpenCodeDriver:
         return self.client.created_sessions
 
 
-# Register further adapters here, e.g. pytest.param(CodexDriver, id="codex").
-DRIVERS = [pytest.param(OpenCodeDriver, id="opencode")]
+class CodexDriver:
+    """Offline Codex driver over a fake app-server replaying recorded shapes (#134 PR 1)."""
+
+    name = "codex"
+    expected_duplicate_run = "duplicate_run"
+    expected_unsafe_reviewer = "unsafe_reviewer_permissions"
+    expected_reviewer_receipt = "unsupported_reviewer_provenance"
+    expected_self_review = "self_review_rejected"
+    expected_incomplete = "incomplete_run"
+
+    def __init__(self, monkeypatch):
+        self.server = FakeAppServer()
+        self.reviewer_sandbox = "read-only"
+        self.implementer_role = cx.ROLE_IMPLEMENTER
+        self.reviewer_role = cx.ROLE_REVIEWER
+        self._monkeypatch = monkeypatch
+        self.adapter = self._build()
+
+    def _build(self):
+        return cx.CodexAdapter(project_dir=Path.cwd(), transport=self.server, version=cx.TESTED_VERSION,
+                               reviewer_sandbox=self.reviewer_sandbox)
+
+    def start(self, role, run_id, lease_id):
+        return self.adapter.start(
+            {"feature_id": "feature-a", "milestone_id": "M1"}, role, "Do the bounded task and stop.",
+            {"run_id": run_id, "lease_id": lease_id, "head_sha": HEAD, "generation": 1})
+
+    def complete(self):
+        self.server.complete()
+
+    def interrupt(self):
+        self.server.interrupt()
+
+    def permissive_reviewer(self):
+        self.adapter.reviewer_sandbox = "workspace-write"
+
+    def assert_distinct_reviewer(self, author_id, reviewer_id):
+        cx.assert_distinct_reviewer(author_id=author_id, reviewer_id=reviewer_id)
+
+    def sessions_created(self):
+        return self.server.threads_started
+
+
+DRIVERS = [pytest.param(OpenCodeDriver, id="opencode"), pytest.param(CodexDriver, id="codex")]
 
 
 @pytest.fixture(params=DRIVERS)
