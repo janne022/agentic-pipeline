@@ -159,7 +159,7 @@ def test_reopening_an_existing_database_does_not_rewrite_state(tmp_path):
 def test_head_change_invalidates_prior_success_even_before_a_new_notification(tmp_path):
     ctrl = controller_with_feature(tmp_path)
     contract = {
-        "id": "f", "version": 1, "contract_sha256": "c" * 64,
+        "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "c" * 64,
         "requirements": [{"id": "REQ-1", "description": "x",
                           "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
         "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],

@@ -85,3 +85,81 @@ def test_staged_testing_skills_install_and_detect_drift(tmp_path):
     assert receipt['install_exit'] == 0 and receipt['check_exit'] == 0
     assert receipt['drift_exit'] == 1 and receipt['repair_check_exit'] == 0
     assert len(receipt['testing_skills']) == 8
+
+
+# --- planning outputs: schema_version, risk, invariants, failure paths (issue #147) ---
+
+class _Attesting:
+    def attests_writers_terminated(self, worktree, lease_id):
+        return True
+
+    def attests_verifier_isolation(self, feature_id, milestone_id):
+        return True
+
+    def attests_supervised_dispatch(self, feature_id):
+        return True
+
+
+def planned():
+    return {'id': 'fixture', 'version': 1, 'schema_version': 2, 'contract_sha256': 'a' * 64,
+            'architecture_notes': ['single sqlite writer'],
+            'invariants': [{'id': 'INV-1', 'statement': 'tenants never read each other', 'verification': 'test',
+                            'milestone_ids': ['M1'], 'case_ids': ['isolated']}],
+            'requirements': [{'id': 'REQ-1', 'description': 'Persist safely', 'assurance': [{'kind': 'scenario', 'reference': 'persists'}]}],
+            'coverage': [{'requirement_id': 'REQ-1', 'case_ids': ['persists', 'isolated', 'rejects-bad-write'], 'layer': 'integration'}],
+            'milestones': [{'id': 'M1', 'depends_on': [], 'requirements': ['REQ-1'],
+                            'case_ids': ['persists', 'isolated', 'rejects-bad-write'], 'failure_case_ids': ['rejects-bad-write'],
+                            'surfaces': ['db'], 'risk': 'high', 'architecture': 'served-postgresql', 'visible_behavior': False}]}
+
+
+def _approve(tmp_path, contract):
+    import subprocess
+    from hermes_pipeline.controller import Controller
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    for cmd in (['init', '-q', '-b', 'main'], ['config', 'user.name', 't'], ['config', 'user.email', 't@example.invalid']):
+        subprocess.run(['git', *cmd], cwd=repo, check=True)
+    (repo / 'a.txt').write_text('x\n')
+    subprocess.run(['git', 'add', '.'], cwd=repo, check=True)
+    subprocess.run(['git', 'commit', '-q', '-m', 'i'], cwd=repo, check=True)
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+    ctrl = Controller(tmp_path / 'c.db', supervisor=_Attesting())
+    state = ctrl.create_feature('fixture', repository='o/r', worktree_path=str(repo), branch='f', base_sha=head, idempotency_key='c')
+    return ctrl.approve_contract('fixture', contract=contract, expected_revision=state['revision'], approver='planner', idempotency_key='a')
+
+
+def test_valid_planned_contract_is_approved(tmp_path):
+    assert _approve(tmp_path, planned())['feature_state'] == 'READY'
+
+
+@pytest.mark.parametrize('mutation,code', [
+    (lambda d: d.pop('schema_version'), 'missing_schema_version'),
+    (lambda d: d.update(schema_version=1), 'unsupported_schema_version'),
+    (lambda d: d.update(schema_version=3), 'unsupported_schema_version'),
+    (lambda d: d.update(schema_version=True), 'unsupported_schema_version'),
+    (lambda d: d.update(schema_version='2'), 'unsupported_schema_version'),
+    (lambda d: d['invariants'][0].update(case_ids=[]), 'invariant_uncovered'),
+    (lambda d: d['invariants'][0].update(case_ids=['not-assigned']), 'invariant_uncovered'),
+    (lambda d: d['invariants'][0].update(milestone_ids=['M9']), 'unknown_milestone'),
+    (lambda d: d['invariants'][0].update(verification='vibes'), 'invalid_field'),
+    (lambda d: d.pop('invariants'), 'high_risk_no_invariant'),
+    (lambda d: d['milestones'][0].pop('failure_case_ids'), 'no_failure_path_case'),
+    (lambda d: d['milestones'][0].update(failure_case_ids=['elsewhere']), 'failure_case_unassigned'),
+])
+def test_planning_output_refusals_at_contract_approval(tmp_path, mutation, code):
+    from hermes_pipeline.controller import ControllerError
+    data = planned()
+    mutation(data)
+    with pytest.raises(ControllerError) as failure:
+        _approve(tmp_path, data)
+    assert failure.value.code == code.upper()
+    assert failure.value.category == 'TOOL_SCHEMA_ERROR'
+
+
+def test_low_risk_read_only_milestone_needs_neither_invariant_nor_failure_case():
+    from hermes_pipeline.testing_contracts import validate_planning_outputs
+    data = planned()
+    data.pop('invariants')
+    data['milestones'][0].update(risk='low', surfaces=['domain'])
+    data['milestones'][0].pop('failure_case_ids')
+    validate_planning_outputs(data)
