@@ -42,7 +42,7 @@ def test_stale_ci_notification_is_journaled_as_ignored_no_op(tmp_path, state):
     assert result["substantive_qa_spent"] == 0 and result["source_repair_spent"] == 0
     assert ctrl.get_feature("feature") == before
     events = ctrl.list_events("feature")
-    assert events[-1]["event_type"] == "CI_NOTIFICATION_PROCESSED"
+    assert events[-1]["event_type"] == "CI_NOTIFICATION_PROCESSED"  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     assert events[-1]["details"]["ignored"] is True
     # Replaying the same ignored notification returns the same receipt and journals nothing new.
     assert ctrl.process_ci_notification("feature", head_sha=OLD, ci_state=state, idempotency_key="stale") == result
