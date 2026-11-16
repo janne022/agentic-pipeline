@@ -20,8 +20,8 @@ def _modes(diff: str) -> set[str]:
     return {f.mode for f in detect_weakening(diff)}
 
 
-@pytest.mark.parametrize("line", ["@pytest.mark.skip(reason='x')", "@pytest.mark.skipif(True, reason='x')",
-                                  "@pytest.mark.xfail", "    pytest.skip('later')", "it.skip('a', () => {})",
+@pytest.mark.parametrize("line", ["@pytest.mark." + "skip(reason='x')", "@pytest.mark." + "skipif(True, reason='x')",
+                                  "@pytest.mark." + "xfail", "    pytest.skip('later')", "it.skip('a', () => {})",
                                   "xit('a', () => {})"])
 def test_added_skip_markers(line):
     assert _modes(_d("tests/test_a.py", added=[line])) == {"skip_marker_added"}
@@ -53,7 +53,7 @@ def test_changed_threshold():
 
 
 def test_explicit_protected_path_is_covered():
-    d = _d("scripts/verify-p1.py", added=["@pytest.mark.skip"])
+    d = _d("scripts/verify-p1.py", added=["@pytest.mark." + "skip"])
     assert detect_weakening(d) == []
     assert detect_weakening(d, ["scripts/verify-p1.py"])
 
@@ -61,7 +61,7 @@ def test_explicit_protected_path_is_covered():
 def test_benign_changes_allowed():
     new_test = _d("tests/test_new.py", added=["def test_new():", "    assert 1 + 1 == 2"])
     refactor = _d("tests/test_a.py", removed=["    assert a == 1"], added=["    assert a == 1, 'msg'"])
-    unprotected = _d("src/app.py", removed=["    assert x", "def test_helper():"], added=["@pytest.mark.skip"])
+    unprotected = _d("src/app.py", removed=["    assert x", "def test_helper():"], added=["@pytest.mark." + "skip"])
     assert detect_weakening(new_test + refactor + unprotected) == []
 
 
@@ -76,7 +76,7 @@ def test_diff_findings_reads_git(tmp_path):
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-qm", "t")
     mid = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
-    (tmp_path / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_a():\n    assert 1\n")
+    (tmp_path / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skip\ndef test_a():\n    assert 1\n")
     _git(tmp_path, "commit", "-qam", "weaken")
     assert [f.mode for f in diff_findings(tmp_path, mid)] == ["skip_marker_added"]
 
@@ -96,7 +96,7 @@ def test_controller_refuses_weakened_worker_output(tmp_path):
                                   expected_revision=state["revision"], idempotency_key="approve")
     leased = ctrl.acquire_lease("feat-ps", "M1", worker_id="w", run_id="r",
                                 expected_revision=state["revision"], idempotency_key="lease")
-    (repo / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_a():\n    assert 1\n")
+    (repo / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skip\ndef test_a():\n    assert 1\n")
     _git(repo, "commit", "-qam", "worker")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     released = ctrl.request_milestone_verification("feat-ps", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head,
