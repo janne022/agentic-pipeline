@@ -107,3 +107,45 @@ def test_controller_refuses_weakened_worker_output(tmp_path):
             "feat-ps", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
             layer="unit", environment="python-unit", expected_revision=released["revision"], idempotency_key="v")
     assert exc.value.code == "protected_set_weakened"
+
+
+def _commit_all(repo, msg):
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", msg)
+
+
+def test_new_test_file_with_markers_is_allowed(tmp_path):
+    base = _init_git_repo(tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_new.py").write_text("import pytest\n@pytest.mark." + "skipif(True, reason='win')\n"
+                                                    "@pytest.mark." + "xfail\ndef test_n():\n    assert 1\n")
+    (tmp_path / "web.test.ts").write_text("it.only('a', () => {})\n")
+    _commit_all(tmp_path, "new")
+    assert diff_findings(tmp_path, base) == []
+
+
+def test_existing_protected_file_gets_skipif(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
+    base = _init_git_repo(tmp_path)
+    _commit_all(tmp_path, "t")
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    (tmp_path / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skipif(True, reason='x')\ndef test_a():\n    assert 1\n")
+    _commit_all(tmp_path, "weaken")
+    assert [f.mode for f in diff_findings(tmp_path, base)] == ["skip_marker_added"]
+
+
+def test_rename_of_protected_file_is_a_finding(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
+    _init_git_repo(tmp_path)
+    _commit_all(tmp_path, "t")
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    _git(tmp_path, "mv", "tests/test_a.py", "misc_a.py")
+    _commit_all(tmp_path, "rename")
+    assert [f.mode for f in diff_findings(tmp_path, base)] == ["deleted_protected_file"]
+
+
+def test_option_like_base_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        diff_findings(tmp_path, "--output=x")
