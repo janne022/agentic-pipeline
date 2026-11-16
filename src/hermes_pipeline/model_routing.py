@@ -114,10 +114,9 @@ def policy_root(root: Path) -> Path | None:
     start = Path(root).resolve()
     main = start
     try:
-        out = subprocess.run(
-            ["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            capture_output=True, text=True, timeout=10, check=True,
-        ).stdout.strip()
+        cmd = ["git", "-C", str(start), "rev-parse"]
+        cmd += ["--path-format=absolute", "--git-common-dir"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True).stdout.strip()
         common = Path(out)
         if common.name == ".git":
             main = common.parent
