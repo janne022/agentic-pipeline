@@ -98,3 +98,63 @@ def test_concurrent_overlapping_claims_have_only_one_winner(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(claim, ("parent", "child")))
     assert sorted(outcomes) == ["accepted", "worktree_lease_busy"]
+
+
+def _ready_feature(ctrl, name, path):
+    state = ctrl.create_feature(name, repository="example/repo", worktree_path=str(path), branch="main",
+                                base_sha="a" * 40, idempotency_key="create-" + name)
+    return ctrl.approve_contract(name, contract=CONTRACT, approver="planner",
+                                 expected_revision=state["revision"], idempotency_key="approve-" + name)
+
+
+def _claim(ctrl, name, state):
+    return ctrl.acquire_lease(name, "M1", worker_id="worker", run_id="run-" + name,
+                              expected_revision=state["revision"], idempotency_key="lease-" + name)
+
+
+def test_shared_worktree_across_features(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    first = _ready_feature(ctrl, "first", shared)
+    second = _ready_feature(ctrl, "second", shared)
+    _claim(ctrl, "first", first)
+    with pytest.raises(ControllerError) as exc:
+        _claim(ctrl, "second", second)
+    assert exc.value.code == "worktree_lease_busy"
+
+
+def test_path_alias_claim_refused(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    target = tmp_path / "target"
+    target.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable")
+    owner = _ready_feature(ctrl, "owner", target)
+    via_alias = _ready_feature(ctrl, "via-alias", alias)
+    _claim(ctrl, "owner", owner)
+    with pytest.raises(ControllerError) as exc:
+        _claim(ctrl, "via-alias", via_alias)
+    assert exc.value.code == "worktree_lease_busy"
+
+
+def test_case_variant_claim_refused(tmp_path, monkeypatch):
+    # Simulates a case-insensitive filesystem's normcase on every OS; the real-Windows
+    # variant is covered by test_active_writer_blocks_overlapping_paths_but_not_siblings.
+    ctrl = Controller(tmp_path / "controller.db")
+    repo = tmp_path / "Repo"
+    variant = tmp_path / "REPO"
+    repo.mkdir()
+    variant.mkdir()
+    if repo.samefile(variant):
+        pytest.skip("case-insensitive filesystem cannot hold both spellings")
+    monkeypatch.setattr(os.path, "normcase", lambda path: str(path).lower())
+    owner = _ready_feature(ctrl, "owner", repo)
+    other = _ready_feature(ctrl, "other", variant)
+    _claim(ctrl, "owner", owner)
+    with pytest.raises(ControllerError) as exc:
+        _claim(ctrl, "other", other)
+    assert exc.value.code == "worktree_lease_busy"
