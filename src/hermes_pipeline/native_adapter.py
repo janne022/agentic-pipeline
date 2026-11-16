@@ -413,6 +413,12 @@ def create_disposable_native_board(db_path: Path) -> NativeBoardAdapter:
     return NativeBoardAdapter(db_path)
 
 
+def _record_sim_spec_verdict(ctrl: Any, feature_id: str, contract: dict[str, Any], contract_hash: str | None = None) -> None:
+    """Simulated runs dispatch v2 contracts, so each needs an independent ACCEPTED verdict (#148)."""
+    ctrl.record_spec_verification(feature_id, verifier="sim-spec-verifier", planner="sim-planner",
+                                  contract_hash=contract_hash or contract["contract_sha256"], verdict="ACCEPTED", findings=[])
+
+
 def run_shadow_comparison(board: NativeBoardAdapter, controller: Any) -> dict[str, Any]:
     """Execute shadow mode comparison: replaying native board state against controller without mutating legacy."""
     before_snap = board.snapshot_board()
@@ -805,6 +811,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         idempotency_key="sim-create-1",
     )
     st = ctrl.approve_contract(fid, contract=contract, expected_revision=st["revision"], approver="planner", idempotency_key="sim-app-1")
+    _record_sim_spec_verdict(ctrl, fid, contract)
     l1 = ctrl.acquire_lease(fid, "M1", worker_id="w1", run_id="r1", expected_revision=st["revision"], idempotency_key="sim-l1")
     rv1 = ctrl.request_milestone_verification(fid, "M1", lease_id=l1["lease"]["lease_id"], head_sha=base_sha, summary="M1 done", expected_revision=l1["state"]["revision"], idempotency_key="sim-rv1")
     v1 = ctrl.run_independent_milestone_verification(fid, "M1", command_argv=[sys.executable, "-m", "pytest", "test_sim.py", "-q"], case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=rv1["revision"], idempotency_key="sim-v1")
@@ -906,6 +913,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         expected_revision=tar_ver["state"]["revision"],
         idempotency_key="sim-scope-change",
     )
+    # The scope change made the verdict stale; re-dispatch below needs a verdict on the new hash.
+    _record_sim_spec_verdict(ctrl, fid, contract, contract_hash="c" * 64)
     scenarios["scope_change_rebaseline"] = {
         "ok": inv["evidence_invalidated"] is True and inv["milestones"]["M1"]["state"] == "QUEUED",
         "executed": True,
@@ -994,6 +1003,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     )
     st_v = ctrl.approve_contract(fid_vis, contract=contract, expected_revision=st_v["revision"],
                                  approver="planner", idempotency_key="sim-app-vis")
+    _record_sim_spec_verdict(ctrl, fid_vis, contract)
     for milestone, cases in (("M1", ["public-page;renders"]), ("M2", ["themes;tenant-isolated"])):
         lease = ctrl.acquire_lease(fid_vis, milestone, worker_id=f"vis-{milestone}", run_id=f"vis-{milestone}",
                                    expected_revision=st_v["revision"], idempotency_key=f"sim-lease-vis-{milestone}")
@@ -1131,6 +1141,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             idempotency_key=f"c-create-{idx}",
         )
         st = ctrl.approve_contract(fid, contract=contract, expected_revision=st["revision"], approver="planner", idempotency_key=f"c-app-{idx}")
+        _record_sim_spec_verdict(ctrl, fid, contract)
 
         # Lease M1 and spawn owned process, then interrupt and recover
         l1 = ctrl.acquire_lease(fid, "M1", worker_id=f"w1-{idx}", run_id=f"r1-{idx}", expected_revision=st["revision"], idempotency_key=f"c-l1-{idx}")

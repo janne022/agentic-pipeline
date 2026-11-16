@@ -23,6 +23,7 @@ import warnings
 from . import ci_admission
 from .model_routing import narrow_allowlist, trusted_allowlist
 from .process_supervisor import ProcessSupervisor
+from . import spec_verification
 from .protected_set import diff_findings
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
@@ -672,7 +673,7 @@ CREATE TABLE IF NOT EXISTS product_direction_approvals (
     approved_at TEXT NOT NULL,
     PRIMARY KEY (artifact_hash, approver)
 );
-"""
+""" + spec_verification.SCHEMA
 
 PRODUCT_DIRECTION_FILES = ("PRODUCT.md", "DESIGN.md", "design/APPROVED.md")
 
@@ -1842,6 +1843,85 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def _require_spec_verification(self, conn: sqlite3.Connection, feature: sqlite3.Row, worker_id: str) -> None:
+        """Refuse dispatch of a v2 contract without an ACCEPTED verdict for its CURRENT hash (#148)."""
+        if not spec_verification.requires_verdict(feature["contract_json"]):
+            return
+        latest = conn.execute(
+            "SELECT verdict, verifier FROM spec_verifications WHERE feature_id = ? AND contract_hash = ? "
+            "AND contract_version = ? ORDER BY verification_id DESC LIMIT 1",
+            (feature["feature_id"], feature["contract_sha256"], feature["contract_version"]),
+        ).fetchone()
+        found = latest["verdict"] if latest else None
+        if found != "ACCEPTED":
+            raise ControllerError(
+                "spec_verification_required", "$.spec_verification", "ACCEPTED verdict for the current contract hash",
+                found or "missing", category="RUN_PROTOCOL_ERROR", retryable=False,
+                required_action="record an independent ACCEPTED spec-verification verdict for the current contract hash",
+            )
+        if worker_id.casefold() == latest["verifier"].casefold():
+            raise ControllerError(
+                "spec_verifier_not_independent", "$.worker_id", "implementer other than the spec verifier", worker_id,
+                category="RUN_PROTOCOL_ERROR", retryable=False)
+
+    def record_spec_verification(
+        self, feature_id: str, *, verifier: str, planner: str, contract_hash: str, verdict: str, findings: list[str],
+    ) -> dict[str, Any]:
+        """Record a spec-verification verdict (verifier name is NOT authenticated, owner decision D1).
+
+        ``contract_hash`` is the hash the verifier reviewed; if it is no longer the
+        feature's current hash the record is refused as stale. The verifier must
+        differ from the planner, the session that approved the contract and every
+        worker that has held a lease on the feature.
+        """
+        for label, value in (("verifier", verifier), ("planner", planner)):
+            if spec_verification.clean_name(value) is None:
+                raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
+        verifier, planner = verifier.strip(), planner.strip()
+        problem = spec_verification.validate_verdict(verdict, findings)
+        if problem is not None:
+            raise ControllerError(problem, "$.verdict", "ACCEPTED|REJECTED|INCONCLUSIVE with findings list of strings",
+                                  {"verdict": verdict, "findings": findings})
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                if not feature["contract_sha256"]:
+                    raise ControllerError("contract_not_approved", "$.contract_hash", "approved contract", None,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+                if contract_hash != feature["contract_sha256"]:
+                    raise ControllerError("stale_spec_verification", "$.contract_hash", feature["contract_sha256"], contract_hash,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False,
+                                          required_action="review the current contract and record the verdict against its hash")
+                version = spec_verification.contract_schema_version(feature["contract_json"])
+                if version != spec_verification.GATED_SCHEMA_VERSION:
+                    raise ControllerError("spec_verification_not_applicable", "$.schema_version",
+                                          spec_verification.GATED_SCHEMA_VERSION, version,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+                approver_row = conn.execute(
+                    "SELECT actor_role FROM journal_events WHERE feature_id = ? AND event_type = 'CONTRACT_APPROVED' "
+                    "AND contract_hash = ? ORDER BY seq DESC LIMIT 1", (feature_id, contract_hash)).fetchone()
+                workers = {r["worker_id"] for r in conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
+                roles = spec_verification.conflicting_roles(
+                    verifier, planner=planner, approver=approver_row["actor_role"] if approver_row else None, workers=workers)
+                if roles:
+                    raise ControllerError("spec_verifier_not_independent", "$.verifier", "verifier independent of planner, "
+                                          "contract approver and implementers", {"verifier": verifier, "also": roles},
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+                now = _now_iso()
+                conn.execute(
+                    "INSERT INTO spec_verifications (feature_id, contract_hash, schema_version, contract_version, verifier, "
+                    "planner, verdict, findings_json, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (feature_id, contract_hash, version, feature["contract_version"], verifier, planner, verdict,
+                     json.dumps(findings), now))
+                conn.execute("COMMIT")
+                return {"feature_id": feature_id, "contract_hash": contract_hash, "schema_version": version,
+                        "contract_version": feature["contract_version"], "verifier": verifier, "planner": planner,
+                        "verdict": verdict, "findings": list(findings), "recorded_at": now}
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
     def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
         feature = self._require_feature_row(conn, feature_id)
         rows = conn.execute(
@@ -2068,6 +2148,7 @@ class Controller:
                 self._require_verified_dependencies(conn, feature_id, m_row)
                 self._require_dependency_worktree_current(conn, f_row, m_row)
                 self._require_product_direction(conn, f_row, milestone_id)
+                self._require_spec_verification(conn, f_row, worker_id.strip())
                 now = time.time()
                 lease_id = "lease-" + str(uuid.uuid4())
                 try:
@@ -5208,6 +5289,14 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_app.add_argument("--approver", default="planner")
     p_app.add_argument("--idempotency-key", required=True)
 
+    p_sv = sub.add_parser("record-spec-verification", help="record an independent spec-verification verdict (name is not authenticated)")
+    p_sv.add_argument("--feature", required=True)
+    p_sv.add_argument("--verifier", required=True)
+    p_sv.add_argument("--planner", required=True)
+    p_sv.add_argument("--contract-hash", required=True)
+    p_sv.add_argument("--verdict", required=True, choices=list(spec_verification.VERDICTS))
+    p_sv.add_argument("--finding", action="append", dest="findings", default=[])
+
     p_status = sub.add_parser("status", help="get current feature state and journal replay check")
     p_status.add_argument("--feature", required=True)
 
@@ -5418,6 +5507,9 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             out = ctrl.set_feature_dependencies(args.feature, dependencies=args.depends_on,
                                                 expected_revision=args.expected_revision,
                                                 idempotency_key=args.idempotency_key)
+        elif args.subcommand == "record-spec-verification":
+            out = ctrl.record_spec_verification(args.feature, verifier=args.verifier, planner=args.planner,
+                                                contract_hash=args.contract_hash, verdict=args.verdict, findings=args.findings)
         elif args.subcommand == "approve-contract":
             contract_data = yaml.safe_load(args.contract_file.read_text(encoding="utf-8"))
             out = ctrl.approve_contract(
