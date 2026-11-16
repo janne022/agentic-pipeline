@@ -56,6 +56,6 @@ Heuristics are conservative; a finding is a prompt, not a verdict.
   or whose id contains reject, deny, forbid, refus, invalid, unauthorized, fail,
   error, negative or cross-tenant.
 - `vague-term` fires per sentence only when there is no digit, `within`,
-  `at most`, `at least`, `ms`, `seconds` or `%` in that sentence.
+  `at most`, `at least`, `p95`-style percentiles, `percent`, `ms`, `second(s)`, `minute(s)` or `%` in that sentence.
 
 Source of truth for the rules: `src/hermes_pipeline/spec_lint.py`.

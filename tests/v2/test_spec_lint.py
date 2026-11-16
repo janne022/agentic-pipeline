@@ -126,3 +126,54 @@ def test_unreadable_or_invalid_input_exits_two(tmp_path, content, capsys):
         p.write_text(content, encoding='utf-8')
     assert cli.main(['spec', 'lint', str(p)]) == 2
     assert 'hpipe spec lint' in capsys.readouterr().err
+
+
+def _unhashable(d):
+    d['coverage'][0]['requirement_id'] = ['x']
+
+
+def _kind_list(d):
+    d['requirements'][0]['assurance'][0]['kind'] = ['scenario']
+
+
+def _milestone_ids_list(d):
+    d['invariants'][0]['milestone_ids'] = [['M1']]
+    d['milestones'][0]['id'] = ['M1']
+    d['milestones'][0]['requirements'] = [['REQ-1']]
+
+
+def _dict_for_list(d):
+    d['coverage'] = {'a': 1}
+    d['milestones'][0]['case_ids'] = {'a': 1}
+    d['invariants'] = {'a': 1}
+
+
+@pytest.mark.parametrize('mutate', [_unhashable, _kind_list, _milestone_ids_list, _dict_for_list])
+def test_unhashable_or_wrong_shaped_values_do_not_traceback(mutate, tmp_path, capsys):
+    d = clean()
+    mutate(d)
+    p = tmp_path / 'c.json'
+    p.write_text(json.dumps(d), encoding='utf-8')
+    assert cli.main(['spec', 'lint', str(p), '--json']) == 0
+    assert 'Traceback' not in capsys.readouterr().err
+
+
+def test_run_backstop_maps_unexpected_type_errors_to_exit_two(tmp_path, monkeypatch, capsys):
+    p = tmp_path / 'c.json'
+    p.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(spec_lint, 'lint', lambda c: {}[[]])
+    assert cli.main(['spec', 'lint', str(p)]) == 2
+    assert 'hpipe spec lint' in capsys.readouterr().err
+
+
+def test_keyword_path_fires_without_a_write_surface_and_not_with_a_failure_case():
+    d = clean()
+    d['milestones'][0]['surfaces'] = ['ui']
+    d['requirements'][0]['description'] = 'A member can delete a note.'
+    assert 'transition-no-failure-mode' not in rules(d)  # failure cases still linked
+    d['coverage'][0]['case_ids'] = ['note-is-saved-and-read-back']
+    d['milestones'][0]['case_ids'] = ['note-is-saved-and-read-back']
+    d['milestones'][0]['failure_case_ids'] = []
+    d['invariants'][0]['case_ids'] = ['note-is-saved-and-read-back']
+    found = [f for f in spec_lint.lint(d) if f['rule'] == 'transition-no-failure-mode']
+    assert found and all('keyword' in f['message'] for f in found)
