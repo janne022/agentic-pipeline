@@ -90,7 +90,7 @@ Example for a worker starting attempt 3 after two product failures
     "handoff": {
       "classification": "product",
       "action": "escalate",
-      "head_sha": "3f9c2b7d1e4a5c6b7d8e9f00112233445566778a",
+      "head_sha": "3f9c2b7d1e4a (full 40-hex sha in practice)",
       "contract_version": "c0ffee1234567890",
       "attempt": 2,
       "source_repair_attempts_used": 2,
