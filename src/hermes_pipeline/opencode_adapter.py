@@ -472,9 +472,11 @@ class OpenCodeAdapter:
         server: OpenCodeServer | None = None,
         client: OpenCodeClient | None = None,
         model: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.project_dir = Path(project_dir).resolve()
         self.executable = executable
+        self._clock = clock
         self.model = model
         self.server = server
         self.client = client or (server.client if server is not None else None)
@@ -760,6 +762,7 @@ class OpenCodeAdapter:
             "session_id": session_id,
             "project_dir": str(self.project_dir),
             "started_at": time.time(),
+            "started_monotonic": self._clock(),
             "authenticated": False,
         }
         self._runs[run_id] = record
@@ -822,7 +825,12 @@ class OpenCodeAdapter:
         session_id = record["session_id"]
         client = self._require_client()
         self._observed.pop(record["run_id"], None)
-        status_payload = client.get("/session/status")
+        try:
+            status_payload = client.get("/session/status")
+        except OpenCodeAdapterError as exc:
+            if exc.http_status == 404:
+                return self._observation(record, "missing", [], [], "not_found", 0)
+            raise
         if not isinstance(status_payload, dict) or (session_id in status_payload
                 and self._normalize_status(status_payload, session_id) not in {"idle", "busy", "running", "retry"}):
             return self._observation(record, "unknown", [], [], "invalid_native_status", 0)
@@ -856,7 +864,7 @@ class OpenCodeAdapter:
             state = "completed"
         elif (status is None and not any(isinstance(m.get("info"), dict) and m["info"].get("role") == "assistant"
                                          for m in messages)
-              and time.time() - record.get("started_at", 0) < _START_GRACE_SECONDS):
+              and self._clock() - record.get("started_monotonic", float("-inf")) < _START_GRACE_SECONDS):
             # Just started: the server has not produced an assistant message yet.
             state = "running"
         elif status in {"idle", None}:
@@ -1064,7 +1072,12 @@ class OpenCodeAdapter:
             raise OpenCodeAdapterError("invalid_receipt", "receipt has an invalid head SHA", category="CONFIG_ERROR")
 
     def submit_result(self, receipt: Mapping[str, Any]) -> dict[str, Any]:
-        """Validate a receipt as a claim. This does not certify completion or review."""
+        """Validate a receipt as a claim. This does not certify completion or review.
+
+        ``summary`` is launcher-authored free text with no native counterpart in the
+        observation, so it is not compared to one; it is bound only by the receipt
+        digest and reaches the controller as an untrusted claim.
+        """
         self._validate_receipt(receipt)
         if receipt.get("role") == ROLE_REVIEWER:
             raise OpenCodeAdapterError(
