@@ -15,7 +15,7 @@ CLASSIFICATIONS = ("product", "oracle", "infrastructure", "flaky", "spec-ambigui
 ACTION_REPAIR = "repair"
 ACTION_ESCALATE = "escalate"
 # Classes that consume the source-repair budget when they fail an attempt.
-_BUDGET_CLASSES = frozenset({"product", "oracle", "flaky", "spec-ambiguity"})
+_BUDGET_CLASSES = frozenset({"product"})
 _LINE_MAX = 1000
 _ID_MAX = 128
 _FIELD_MAX = 64
