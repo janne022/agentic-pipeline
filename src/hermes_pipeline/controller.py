@@ -324,6 +324,9 @@ def validate_milestone_dag(contract: dict[str, Any]) -> list[str]:
             raise ControllerError("invalid_milestone_id", f"$.milestones[{idx}].id", ID, mid)
         if mid in deps_by_id:
             raise ControllerError("duplicate_milestone_id", f"$.milestones[{idx}].id", "unique milestone id", mid)
+        if "requires_product_direction" in m and type(m["requires_product_direction"]) is not bool:
+            raise ControllerError("invalid_requires_product_direction", f"$.milestones[{idx}].requires_product_direction",
+                                  "boolean", m["requires_product_direction"])
         deps = m.get("depends_on", [])
         if type(deps) is not list or any(type(d) is not str or not re.fullmatch(ID, d) for d in deps):
             raise ControllerError("invalid_depends_on", f"$.milestones[{idx}].depends_on", "list of milestone IDs", deps)
@@ -683,11 +686,12 @@ def _contract_requires_product_direction(contract_json: str | None, milestone_id
         contract = json.loads(contract_json or "{}")
     except ValueError:
         return False
-    if contract.get("requires_product_direction") is True:
+    # Fail closed: any truthy value gates, not only a literal True.
+    if contract.get("requires_product_direction"):
         return True
     for m in contract.get("milestones", []):
         if isinstance(m, dict) and m.get("id") == milestone_id:
-            return m.get("requires_product_direction") is True
+            return bool(m.get("requires_product_direction"))
     return False
 
 DEFAULT_CODEX_ALLOWLIST: dict[str, Any] = {
