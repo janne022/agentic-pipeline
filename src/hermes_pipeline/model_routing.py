@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -102,10 +104,40 @@ def load_model_policy(root: Path) -> dict[str, Any]:
     return validate_model_policy(data)
 
 
+def policy_root(root: Path) -> Path | None:
+    """The main project root that owns the policy, or None when it is untrusted.
+
+    A linked worktree is worker-editable, so the policy is read from the git
+    common dir's parent instead. A resolved root inside ``.worktrees/`` or that
+    is itself a linked worktree (``.git`` is a file) is refused.
+    """
+    start = Path(root).resolve()
+    main = start
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout.strip()
+        common = Path(out)
+        if common.name == ".git":
+            main = common.parent
+        else:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        main = start
+    if ".worktrees" in main.parts or (main / ".git").is_file():
+        return None
+    return main
+
+
 def trusted_allowlist(root: Path, shipped_default: dict[str, Any]) -> dict[str, Any]:
     """The configured allowlist, or the shipped default when the file is missing or invalid."""
+    resolved = policy_root(root)
+    if resolved is None:
+        _log.warning("model policy root %s is a linked worktree, using shipped default", root)
+        return shipped_default
     try:
-        return load_model_policy(root)["allowlist"]
+        return load_model_policy(resolved)["allowlist"]
     except ModelPolicyError as exc:
         _log.warning("model policy unavailable, using shipped default: %s", exc)
         return shipped_default
@@ -118,6 +150,13 @@ def narrow_allowlist(trusted: dict[str, Any], per_call: dict[str, Any] | None) -
     A per-call list that is absent leaves that dimension unchanged; a present
     one that is not a list of strings narrows it to nothing.
     """
+    if per_call and ("provider" in per_call or "tier_defaults" in per_call):
+        warnings.warn(
+            "per-call allowlist 'provider' and 'tier_defaults' are ignored; "
+            "they come from the trusted policy",
+            DeprecationWarning,
+            stacklevel=2,
+        )
     result = {
         "provider": trusted["provider"],
         "allowed_providers": list(trusted["allowed_providers"]),
