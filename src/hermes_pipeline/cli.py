@@ -327,6 +327,14 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--check", action="store_true",
                          help="exit 1 when any requirement is not verified")
 
+    p_find = sub.add_parser(
+        "findings",
+        help="pattern report over the harvested qa-judge review findings",
+    )
+    p_find.add_argument("action", choices=["report"])
+    p_find.add_argument("--data", type=Path, default=Path("data/review-findings"))
+    p_find.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
@@ -362,6 +370,9 @@ def main(argv: list[str] | None = None) -> int:
         return _probe(args)
     if args.command == "trace":
         return _trace_cmd(args)
+    if args.command == "findings":
+        from .review_findings import report_main
+        return report_main(args.data, args.as_json)
 
     repo: Path = args.repo.resolve()
     if args.command == "check":

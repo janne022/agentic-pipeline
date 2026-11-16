@@ -1,0 +1,169 @@
+# Review findings: schema, harvest and first pattern report
+
+Part of #265 (Phase 0e). Source framing: `NORTH-STAR.md` (#268): when an output
+is wrong, name the station that let it through and fix the station.
+
+**What this is.** A structured, committed dataset of the qa-judge review record
+of this repository (PRs #120 to #268, harvested from PR comments), one-time
+labels for each finding, and a first pattern report.
+
+**What it is not.** It is development-of-this-repo data, not trial data. The
+labels are one reviewer's judgment (the session that built this dataset), made
+once, from the review text alone. They were not cross-checked by a second
+labeller. Treat the counts as a hypothesis generator for station fixes, not as
+a measurement. Advisory findings in particular are mostly reviewer notes, not
+confirmed defects.
+
+## Files
+
+| File | Content | Produced by |
+|---|---|---|
+| `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `round`, `head`, `verdict`, `url`, `created_at`, `n_findings` | harvest |
+| `data/review-findings/raw.jsonl` | one line per finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text`, `refs` (file:line), `url` | harvest |
+| `data/review-findings/followups.jsonl` | issue comments "Follow-ups from the qa-judge review of #N", with their items (cross-check) | harvest |
+| `data/review-findings/unparsed.jsonl` | verdicts the parser could not read a blocking finding from | harvest |
+| `data/review-findings/manual.jsonl` | findings that are not in a verdict comment (CI-caught breakages on main) | hand-written |
+| `data/review-findings/labels.jsonl` | label per finding id | one-time labelling pass |
+
+Labels are kept apart from raw data so they can be revised without a re-harvest.
+The text is copied from this repository's public PR and issue comments only.
+
+## Schema (also the 0d schema qa-judge emits going forward)
+
+A finding, as labelled:
+
+| Field | Values |
+|---|---|
+| `id` | stable id |
+| `severity` | `blocking` or `advisory` |
+| `class` | `spec-gap`, `spec-ambiguity`, `missing-negative-test`, `test-weakening`, `logic-bug`, `integration-regression`, `security`, `fail-open`, `docs-drift`, `tooling-infra`, `scope-creep`, `other` |
+| `escaped_from` | the station that should have caught it |
+| `found_at` | the station that found it |
+| `disposition` | `sent-back`, `follow-up`, `owner-decision`, `repaired-in-qa`, and for the harvest only `not-actioned` (advisory text with no issue logged) |
+| `rationale` | one line |
+| `post_merge` | optional bool: found by CI on main after merge |
+| evidence | `file:line` refs, taken from the text |
+
+Stations (the run-trace vocabulary of PR #267): `spec`, `product-direction`,
+`planner-contract`, `spec-verification`, `worker`, `milestone-verification`,
+`ci`, `qa-review`, `release`, `gate:<name>`, `pipeline-tooling`. The list is
+duplicated in `src/hermes_pipeline/review_findings.py` until #267 lands; unify
+with `run_trace.STATIONS` then. Pipeline order for "found late" is spec,
+product-direction, planner-contract, spec-verification, worker, gate,
+milestone-verification, ci, qa-review, release. `pipeline-tooling` is unordered.
+A finding is "found late" when `escaped_from` comes before `found_at` in that
+order, or when `post_merge` is true.
+
+Label rules used in this pass:
+
+- `disposition` is derived: blocking is `sent-back`; advisory is `follow-up`
+  when an issue comment for that PR logged follow-ups, else `not-actioned`.
+  One override: the unauthenticated verifier/planner name note on #250 is
+  `owner-decision` (owner decision D1). No finding is `repaired-in-qa`: qa-judge
+  does not repair today.
+- `found_at` is `qa-review` for everything harvested from a verdict. The two
+  hand-added CI breakages use `ci` with `post_merge`.
+- `escaped_from` is `worker` unless the text says the requirement itself was
+  unclear (`spec`, `planner-contract`). "Pre-existing" gaps are labelled by
+  what would have prevented them, which is again usually the worker.
+
+The validator (`hermes_pipeline.review_findings.validate_label`) rejects an
+unknown class, station or disposition, and a label for an unknown finding.
+
+## Re-running
+
+```
+python scripts/harvest_review_findings.py                    # needs gh auth, read-only
+python scripts/harvest_review_findings.py --offline comments.jsonl   # no network
+hpipe findings report [--json] [--data data/review-findings]
+```
+
+The harvest calls `gh api --paginate repos/<repo>/issues/comments` (it never
+writes to GitHub), keeps comments on PRs `--min-pr` to `--max-pr` (default 120 to
+268) whose heading carries a qa-judge verdict, and rewrites the harvest files
+deterministically (ordered by PR, then comment time). The parser tolerates the
+formats seen so far (`## qa-judge (Sonnet), round N (<sha>): VERDICT`,
+`## Independent review, round N: VERDICT at <sha>`, `**[blocking] ...**`,
+`Blocking: none.` plus inline `Follow-ups: a; b`, single-line verdicts). A
+`REQUEST_CHANGES` with no blocking finding is listed in `unparsed.jsonl`. Finding
+ids depend on parse order: after a re-harvest that changes the parser, re-check
+`labels.jsonl` (`hpipe findings report` refuses a label for a missing id).
+
+## First pattern report (harvest of 2026-11-17)
+
+Dataset: 139 verdict comments on 93 PRs, 316 findings from comments plus 2 hand-added
+CI-caught breakages = 318 labelled findings (37 blocking, 281 advisory). 26
+issue follow-up comments were harvested as a cross-check; 1 verdict is
+unparsed (#154 round 3, `REQUEST_CHANGES` with "no blocking findings"). The
+oldest verdicts (#120 to #126, October format) are free text and yield coarse
+findings; #120 alone has 12 verdicts of receipt-only churn.
+
+| Class | Total | Blocking | Advisory |
+|---|---|---|---|
+| logic-bug | 59 | 6 | 53 |
+| fail-open | 50 | 13 | 37 |
+| missing-negative-test | 36 | 0 | 36 |
+| other | 34 | 0 | 34 |
+| tooling-infra | 34 | 3 | 31 |
+| docs-drift | 32 | 4 | 28 |
+| security | 25 | 4 | 21 |
+| spec-gap | 18 | 2 | 16 |
+| spec-ambiguity | 14 | 0 | 14 |
+| test-weakening | 8 | 0 | 8 |
+| integration-regression | 5 | 2 | 3 |
+| scope-creep | 3 | 3 | 0 |
+
+Escaped from: worker 297, planner-contract 14, spec 5, pipeline-tooling 1,
+qa-review 1. Almost every finding is "found late" by the order above, because
+qa-review is the only detecting station in this record; the informative cut is
+which station a finding points at, not the late count. Rounds: 81 of 93 PRs
+(87.1%) were approved in round 1; 6 needed 2 rounds, 3 needed 3, one 4, and #177
+needed 10.
+
+### Observations and suggested station fixes
+
+1. **Fail-open checks escaped from the worker: 50 findings on 21 PRs, 13
+   blocking.** 11 of the 13 blocking ones are the guard parser rewrite #177
+   (10 rounds, each round found another bypass spelling); the others are #240
+   (a non-bool `requires_product_direction` accepted, so the gate never fires)
+   and #262 (a later infra row hides an earlier open oracle decision).
+   Station: `worker`, and `planner-contract` for not listing the bad inputs.
+   Fix: the contract for any refusal or gate lists the hostile inputs (wrong
+   type, newest-versus-older row, replay, duplicate), each with a negative test
+   row; for a security-sensitive parser, run the differential probe against
+   `origin/main` from round 1 (what qa-judge did in #177 rounds 5 to 10).
+2. **Missing negative tests: 36 findings on 30 PRs, none blocking.** qa-judge
+   notices them every time and, under the merge bar, never blocks. They escape
+   from the worker. Fix: a check that each new refusal code or `raise` in the
+   diff has a test that triggers it (a gate, not a reviewer note), so they stop
+   being advisory repeats. Evidence this is cheap to miss: #240 had the
+   contract-level flag tested and the milestone-level flag not.
+3. **Scope creep is always blocking and always caught at review (3 findings:
+   #120 twice, #235).** The worker changed files outside the card. Station:
+   `worker` (and `planner-contract` for not stating allowed paths). Fix: a diff
+   versus contract-paths check at lease or checkpoint time, so it is refused
+   before QA. The protected-set work of #236 is the nearest existing part.
+4. **Spec gaps and ambiguities: 32 findings on 24 PRs, all but 2 advisory;
+   19 point at `spec` or `planner-contract`.** Typical: replay and stale-state
+   semantics unstated (#155, #163, #165), contract versus milestone precedence
+   (#240), board uses recorded head (#253). Fix: spec-verification asks a fixed
+   question set (replay, stale input, unauthenticated actor, precedence) of
+   each contract and records the answer.
+5. **The same unauthenticated-actor note recurs on 4 PRs (#160, #250, #262,
+   #263).** It is a known owner decision (D1), reported again each time.
+   Fix: record it once as an accepted decision and teach qa-judge to cite it
+   instead of re-reporting (less noise in the dataset and in reviews).
+6. **Security parsers regress when changed: 4 blocking security findings, 3 of
+   them regressions versus main (#185 vendored path parsing, #215 and #230
+   redaction).** Fix: for any change to a redaction, path or token parser the
+   worker adds a regression corpus (strings main handled) before editing.
+7. **Two CI-caught breakages on main were not seen by review.** Main went red
+   after #232 and #233 landed (each green alone; fixed by #238), and after #248
+   (graph node cap sized to the exact count; fixed by #258). Station:
+   `qa-review` and `worker`, found at `ci` post-merge. Fix: run CI on the merge
+   result before merge (rebase or merge queue), and derive caps from counts with
+   headroom instead of a literal.
+
+Caveats: one labeller; labels set from text only; October-format verdicts are
+coarser; the parser misses some findings and is the only source for ids; counts
+are findings, not defects, and one defect can appear in several rounds.
