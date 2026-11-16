@@ -23,6 +23,22 @@ header, and writes also need the matching `Origin` and a per-process
 `X-Board-Token`, which is regenerated on every start and embedded in the served
 page.
 
+## Keyboard use and history
+
+Every action is reachable with the keyboard: Tab moves between controls, Enter
+or Space activates a card or button, and Escape closes the open panel (new
+feature or feature details) and returns focus to the control that opened it.
+Opening a card moves focus to its heading. Save and error messages are announced
+through polite live regions.
+
+The feature details panel has an "Event history" section. It lists the latest
+events, and "Load full history" fetches every journal event for the feature,
+oldest first, from `GET /api/cards/<id>/history`. The endpoint is read only
+(same loopback `Host` check as other reads; `POST` to it is refused) and
+returns sequence, event type, time, actor role, milestone, run and revision.
+Lease IDs, idempotency keys and event details are not exposed. The board does
+not request lifecycle transitions.
+
 ## Stop and restart
 
 The board runs in the foreground. Stop it with Ctrl-C (or terminate the
