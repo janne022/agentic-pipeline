@@ -79,6 +79,13 @@ def board_feature(state, controller):
     return feature
 
 
+def board_event(event):
+    """Return the read-only history fields; lease ids, idempotency keys and details stay private."""
+    return {key: event[key] for key in (
+        "seq", "event_type", "occurred_at", "actor_role", "milestone_id", "run_id", "new_revision"
+    )}
+
+
 def is_controller_database(path: Path) -> bool:
     """Inspect existing schema without initializing or altering another database."""
     try:
@@ -143,6 +150,14 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/cards":
             return self._send(200, {"cards": self.server.controller.list_feature_cards()})
+        if path.startswith("/api/cards/") and path.endswith("/history"):
+            feature = unquote(path.removeprefix("/api/cards/").removesuffix("/history"))
+            try:
+                self.server.controller.get_feature(feature)
+                events = self.server.controller.list_events(feature)
+            except ControllerError as exc:
+                return self._send(*board_error_reply(exc, read=True))
+            return self._send(200, {"events": [board_event(e) for e in events]})
         if path.startswith("/api/cards/"):
             feature = unquote(path.removeprefix("/api/cards/"))
             try:
@@ -171,6 +186,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError
             path = urlsplit(self.path).path
+            if path.endswith("/history"):
+                return self._send(405, {"error": "read_only"})
             if path == "/api/cards":
                 if set(data) != {"feature_id", "repository", "worktree_path", "branch", "base_sha", "idempotency_key"}:
                     raise ValueError
