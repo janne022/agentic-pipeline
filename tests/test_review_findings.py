@@ -24,7 +24,7 @@ STRUCTURED = """## qa-judge (Sonnet), round 1 (`dd1b907`): REQUEST_CHANGES
 """
 BRACKET = """## qa-judge (Sonnet): REQUEST_CHANGES
 
-**Head:** `ef020f94e3710260f505c1b1b8353da0b8add663`
+**Head:** `ef020f94e371`
 
 **[blocking] `strip_vendored` path parsing**
 - **Where:** `src/hermes_pipeline/g0.py:12`
@@ -77,7 +77,7 @@ def test_bracket_blocking_is_one_finding_and_probe_section_is_skipped():
     assert [f["severity"] for f in p["findings"]] == ["blocking", "advisory"]
     assert "Fix" in p["findings"][0]["text"]
     assert p["findings"][0]["refs"] == ["src/hermes_pipeline/g0.py:12"]
-    assert p["head"] == "ef020f94e3710260f505c1b1b8353da0b8add663"
+    assert p["head"] == "ef020f94e371"
 
 
 def test_format_drift_parenthetical_header_and_nested_bullets():

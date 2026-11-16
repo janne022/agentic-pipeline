@@ -127,6 +127,17 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+MAX_TEXT = 480
+
+
+def _trim(text: str) -> str:
+    """Stored finding text is capped; the comment url holds the full text. `refs`
+    come from the stored text."""
+    if len(text) <= MAX_TEXT:
+        return text
+    return text[:MAX_TEXT].rsplit(" ", 1)[0] + " …"
+
+
 def _refs(text: str) -> list[str]:
     out: list[str] = []
     for m in _REF.finditer(text):
@@ -156,7 +167,7 @@ def _split_items(lines: list[str]) -> list[str]:
         if not (m and open_group):
             open_group = items[-1][-1].rstrip().endswith(":")
     texts = (_clean(" ".join(i)) for i in items)
-    return [t[:1500] for t in texts if len(t) >= 20 and not t.startswith(("*(Posted", "(minor", "(added"))]
+    return [_trim(t) for t in texts if len(t) >= 20 and not t.startswith(("*(Posted", "(minor", "(added"))]
 
 
 def parse_comment(body: str) -> dict | None:
@@ -206,7 +217,7 @@ def parse_comment(body: str) -> dict | None:
             cur[1].append(ln)
     findings = []
     for sev, lines, single in sections:
-        texts = [_clean(" ".join(ln.lstrip("- ") for ln in lines))[:1500]] if single else _split_items(lines)
+        texts = [_trim(_clean(" ".join(ln.lstrip("- ") for ln in lines)))] if single else _split_items(lines)
         for text in texts:
             if _NONE.match(text):
                 continue
@@ -215,7 +226,7 @@ def parse_comment(body: str) -> dict | None:
         lines = body.strip().splitlines()
         rest = _clean(_META.sub("", "\n".join(lines[1:] if len(lines) > 1 else lines)))
         if rest and not _NONE.match(rest):
-            findings.append({"severity": "blocking", "text": rest[:1500], "refs": _refs(rest)})
+            findings.append({"severity": "blocking", "text": _trim(rest), "refs": _refs(rest)})
     return {"verdict": verdict, "round": int(rm.group(1)) if rm else None,
             "head": head, "findings": findings}
 
@@ -255,7 +266,7 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
             vid = f"{pr}.{ordinal}"
             verdicts.append({"id": vid, "pr": pr, "ordinal": ordinal,
                              "round": p["round"] if p["round"] is not None else ordinal,
-                             "head": p["head"], "verdict": p["verdict"], "url": p["url"],
+                             "head": p["head"][:12] if p["head"] else None, "verdict": p["verdict"], "url": p["url"],
                              "created_at": p["created_at"], "n_findings": len(p["findings"])})
             if p["verdict"] == "REQUEST_CHANGES" and not any(
                     f["severity"] == "blocking" for f in p["findings"]):
