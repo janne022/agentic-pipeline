@@ -127,8 +127,7 @@ def test_new_test_file_with_markers_is_allowed(tmp_path):
 def test_existing_protected_file_gets_skipif(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
-    base = _init_git_repo(tmp_path)
-    _commit_all(tmp_path, "t")
+    _init_git_repo(tmp_path)
     base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
     (tmp_path / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skipif(True, reason='x')\ndef test_a():\n    assert 1\n")
     _commit_all(tmp_path, "weaken")
@@ -139,7 +138,6 @@ def test_rename_of_protected_file_is_a_finding(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
     _init_git_repo(tmp_path)
-    _commit_all(tmp_path, "t")
     base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
     _git(tmp_path, "mv", "tests/test_a.py", "misc_a.py")
     _commit_all(tmp_path, "rename")
