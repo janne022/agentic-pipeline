@@ -62,7 +62,8 @@ def test_forward_reference_only_from_function_body(tmp_path, source, matched):
     ("def load(p):\n    return p\n", "from pkg import load\n\ndef run():\n    return load(1)\n", True),
     ("def load(p):\n    return p\n", "def run():\n    from pkg import load\n    return load(1)\n", True),
     ("def load(p):\n    return p\n", "from pkg import load as ld\n\ndef run():\n    return ld(1)\n", False),
-    ("from .impl import load\n", "from pkg import load\n\ndef run():\n    return load(1)\n", False),
+    # A re-export in ``__init__`` is followed to the definition in ``impl.py``.
+    ("from .impl import load\n", "from pkg import load\n\ndef run():\n    return load(1)\n", True),
     ("def __getattr__(n):\n    return None\ndef load(p):\n    return p\n",
      "from pkg import load\n\ndef run():\n    return load(1)\n", False),
     ("def load(p):\n    return p\nload = something\n", "from pkg import load\n\ndef run():\n    return load(1)\n", False),
@@ -74,6 +75,9 @@ def test_from_import_of_function_binds_definition(tmp_path, init, consumer, matc
     if "from .impl" not in init:
         # The re-export row is also reached by its own import edge.
         assert row["matched"] is matched
+    else:
+        assert row["matched"] is matched
+        assert any(c.split("#")[0].endswith("/caller.py") for c in row["consumers"])
     if not matched and "ld(" not in consumer:
         assert row["ambiguous_call_count"] >= 1
 
