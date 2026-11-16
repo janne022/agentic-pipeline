@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from hermes_pipeline.controller import Controller
+from hermes_pipeline.controller import Controller, ControllerError
 from hermes_pipeline.local_board import BoardServer, init_controller_database, is_controller_database, main
 
 
@@ -320,3 +320,47 @@ def test_board_page_offers_only_the_three_permitted_requests():
     assert not [t for _, t in labels if re.search(r'approve|merge|release|cancel', t)]
     for banned in ('approve contract', 'cancel feature', 'merge feature', 'release lease'):
         assert banned not in page
+
+
+def _worker_kwargs(state, key):
+    return dict(lease_id=state['active_leases'][0]['lease_id'], head_sha=state['head_sha'],
+                expected_revision=state['revision'], idempotency_key=key)
+
+
+@pytest.mark.parametrize('action,extra', [('checkpoint', {}), ('request-verification', {}),
+                                          ('block', {'reason': 'waiting on upstream'})])
+def test_board_request_is_journaled_and_shown_as_human_board(board, tmp_path, action, extra):
+    server, controller = board
+    state = _leased(controller, tmp_path)
+    code, _ = call(server, 'POST', f'/api/cards/card-a/actions/{action}', _action(state, 'k1', **extra),
+                   **headers(server))
+    assert code == 200
+    assert controller.list_events('card-a')[-1]['actor_role'] == 'human-board'
+    code, history = call(server, 'GET', '/api/cards/card-a/history')
+    assert code == 200 and history['events'][-1]['actor_role'] == 'human-board'
+    assert controller.verify_journal_replay('card-a')
+
+
+def test_worker_calls_stay_worker_and_invalid_or_mismatched_actor_is_refused(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    kw = _worker_kwargs(state, 'w1')
+    for bad in ('controller', '', 'Worker', None):
+        with pytest.raises(ControllerError) as err:
+            controller.record_checkpoint('card-a', 'M1', changed_paths=[], tests_run=[], open_criteria=[],
+                                         owned_resources=[], next_command=[], actor_role=bad, **kw)
+        assert err.value.code == 'invalid_actor_role'
+    with pytest.raises(ControllerError):
+        controller.request_milestone_verification('card-a', 'M1', summary='s', actor_role='x', **kw)
+    with pytest.raises(ControllerError):
+        controller.handle_native_compatibility_request('card-a', 'M1', native_action='kanban_block',
+                                                        reason='r', external_prerequisite='r', actor_role='x', **kw)
+    assert controller.get_feature('card-a')['revision'] == state['revision']
+    controller.record_checkpoint('card-a', 'M1', changed_paths=[], tests_run=[], open_criteria=[],
+                                 owned_resources=[], next_command=[], **kw)
+    assert controller.list_events('card-a')[-1]['actor_role'] == 'worker'
+    # A replay of the same key under another actor is a payload conflict, not the other actor's receipt.
+    with pytest.raises(ControllerError) as err:
+        controller.record_checkpoint('card-a', 'M1', changed_paths=[], tests_run=[], open_criteria=[],
+                                     owned_resources=[], next_command=[], actor_role='human-board', **kw)
+    assert err.value.code == 'idempotency_payload_conflict'

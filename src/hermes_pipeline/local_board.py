@@ -68,15 +68,16 @@ def _request_transition(controller: Controller, feature_id: str, action: str, da
         return controller.record_checkpoint(
             feature_id, milestone_id, lease_id=lease_id, head_sha=head, changed_paths=[], tests_run=[],
             open_criteria=["checkpoint requested from board"], owned_resources=[], next_command=[],
-            expected_revision=revision, idempotency_key=key)
+            expected_revision=revision, idempotency_key=key, actor_role="human-board")
     if action == "block":
         reason = data["reason"].strip()
         return controller.handle_native_compatibility_request(
             feature_id, milestone_id, native_action="kanban_block", lease_id=lease_id, head_sha=head,
-            reason=reason, external_prerequisite=reason, expected_revision=revision, idempotency_key=key)["state"]
+            reason=reason, external_prerequisite=reason, expected_revision=revision, idempotency_key=key,
+            actor_role="human-board")["state"]
     return controller.request_milestone_verification(
         feature_id, milestone_id, lease_id=lease_id, head_sha=head, summary="Verification requested from board",
-        expected_revision=revision, idempotency_key=key)
+        expected_revision=revision, idempotency_key=key, actor_role="human-board")
 
 
 _ERROR_STATUS = {
