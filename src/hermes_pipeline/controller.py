@@ -23,7 +23,7 @@ import warnings
 from . import ci_admission
 from .model_routing import narrow_allowlist, trusted_allowlist
 from .process_supervisor import ProcessSupervisor
-from . import spec_verification
+from . import spec_verification, test_correction
 from .protected_set import diff_findings
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
@@ -673,7 +673,7 @@ CREATE TABLE IF NOT EXISTS product_direction_approvals (
     approved_at TEXT NOT NULL,
     PRIMARY KEY (artifact_hash, approver)
 );
-""" + spec_verification.SCHEMA
+""" + spec_verification.SCHEMA + test_correction.SCHEMA
 
 PRODUCT_DIRECTION_FILES = ("PRODUCT.md", "DESIGN.md", "design/APPROVED.md")
 
@@ -1922,6 +1922,125 @@ class Controller:
                 conn.execute("ROLLBACK")
                 raise
 
+    def _valid_corrections(self, conn: sqlite3.Connection, feature: sqlite3.Row, worktree: Path) -> list[sqlite3.Row]:
+        """Approved corrections still bound to the current contract hash and diff hash."""
+        out = []
+        for row in conn.execute("SELECT * FROM test_corrections WHERE feature_id = ? AND status = 'APPROVED' "
+                                "AND contract_hash = ?", (feature["feature_id"], feature["contract_sha256"])):
+            try:
+                current = test_correction.correction_diff_hash(worktree, feature["base_sha"], json.loads(row["paths_json"]))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if current == row["diff_hash"]:
+                out.append(row)
+        return out
+
+    @staticmethod
+    def _correction_hash(feature: sqlite3.Row, paths: list[str]) -> str:
+        try:
+            return test_correction.correction_diff_hash(Path(feature["canonical_worktree"]), feature["base_sha"], paths)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ControllerError("invalid_correction_scope", "$.paths", "diffable paths", str(exc)) from exc
+
+    def request_test_correction(
+        self, feature_id: str, *, requester: str, reason: str, paths: list[str], case_ids: list[str] | None = None,
+        diff_hash: str,
+    ) -> dict[str, Any]:
+        """File a correction request for protected tests (requester name is NOT authenticated).
+
+        ``diff_hash`` must be the hash of the current diff of ``paths`` (see
+        ``test_correction.correction_diff_hash``), so the approver reviews exactly it.
+        """
+        for label, value in (("requester", requester), ("reason", reason)):
+            if spec_verification.clean_name(value) is None:
+                raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
+        clean_paths, clean_cases = test_correction.clean_strings(paths), test_correction.clean_strings(case_ids or [])
+        if not clean_paths or clean_cases is None:
+            raise ControllerError("invalid_correction_scope", "$.paths", "nonempty list of paths, list of case ids",
+                                  {"paths": paths, "case_ids": case_ids})
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                if not feature["contract_sha256"]:
+                    raise ControllerError("contract_not_approved", "$.contract_hash", "approved contract", None,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+                current = self._correction_hash(feature, clean_paths)
+                if diff_hash != current:
+                    raise ControllerError("stale_test_correction", "$.diff_hash", current, diff_hash,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+                cur = conn.execute(
+                    "INSERT INTO test_corrections (feature_id, requester, reason, paths_json, case_ids_json, diff_hash, "
+                    "contract_hash, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?)",
+                    (feature_id, requester.strip(), reason.strip(), json.dumps(clean_paths), json.dumps(clean_cases),
+                     current, feature["contract_sha256"], _now_iso()))
+                conn.execute("COMMIT")
+                return {"correction_id": cur.lastrowid, "status": "REQUESTED", "paths": clean_paths, "case_ids": clean_cases,
+                        "diff_hash": current, "contract_hash": feature["contract_sha256"]}
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def approve_test_correction(
+        self, feature_id: str, correction_id: int, *, approver: str, diff_hash: str, contract_hash: str,
+    ) -> dict[str, Any]:
+        """Approve a correction (approver name is NOT authenticated, owner decision D1).
+
+        The approver must differ from the requester, the session that approved
+        the contract and every worker that leased the feature, and must name the
+        diff hash and contract hash it reviewed; either no longer matching is
+        refused as stale. Approval invalidates evidence of the affected milestones.
+        """
+        if spec_verification.clean_name(approver) is None:
+            raise ControllerError("invalid_approver", "$.approver", "nonempty string", approver)
+        approver = approver.strip()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                row = conn.execute("SELECT * FROM test_corrections WHERE correction_id = ? AND feature_id = ?",
+                                   (correction_id, feature_id)).fetchone()
+                if row is None or row["status"] != "REQUESTED":
+                    raise ControllerError("correction_not_pending", "$.correction_id", "pending correction request",
+                                          row["status"] if row else None, category="RUN_PROTOCOL_ERROR", retryable=False)
+                current = self._correction_hash(feature, json.loads(row["paths_json"]))
+                if (contract_hash != feature["contract_sha256"] or row["contract_hash"] != feature["contract_sha256"]
+                        or diff_hash != current or row["diff_hash"] != current):
+                    raise ControllerError("stale_test_correction", "$.diff_hash", [current, feature["contract_sha256"]],
+                                          [diff_hash, contract_hash], category="RUN_PROTOCOL_ERROR", retryable=False,
+                                          required_action="review the current diff and contract and approve their hashes")
+                approver_row = conn.execute(
+                    "SELECT actor_role FROM journal_events WHERE feature_id = ? AND event_type = 'CONTRACT_APPROVED' "
+                    "AND contract_hash = ? ORDER BY seq DESC LIMIT 1", (feature_id, contract_hash)).fetchone()
+                workers = {r["worker_id"] for r in conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
+                roles = spec_verification.conflicting_roles(
+                    approver, planner=row["requester"], approver=approver_row["actor_role"] if approver_row else None,
+                    workers=workers)
+                if roles:
+                    raise ControllerError("self_approval_refused", "$.approver", "approver independent of requester, "
+                                          "contract approver and workers", {"approver": approver, "also": roles},
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+                now = _now_iso()
+                conn.execute("UPDATE test_corrections SET status = 'APPROVED', approver = ?, approved_at = ? "
+                             "WHERE correction_id = ?", (approver, now, correction_id))
+                wanted = set(json.loads(row["case_ids_json"]))
+                affected = [m["milestone_id"] for m in conn.execute(
+                    "SELECT milestone_id, case_ids_json FROM milestones WHERE feature_id = ?", (feature_id,)).fetchall()
+                    if not wanted or wanted & set(json.loads(m["case_ids_json"]))]
+                for mid in affected:
+                    conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ? AND milestone_id = ?",
+                                 (feature_id, mid))
+                    conn.execute(
+                        "UPDATE milestones SET state = 'QUEUED', verified_head_sha = NULL, verified_contract_sha256 = NULL, "
+                        "verified_evidence_id = NULL WHERE feature_id = ? AND milestone_id = ? AND state = 'VERIFIED'",
+                        (feature_id, mid))
+                conn.execute("COMMIT")
+                return {"correction_id": correction_id, "status": "APPROVED", "approver": approver,
+                        "invalidated_milestones": affected, "approved_at": now}
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
     def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
         feature = self._require_feature_row(conn, feature_id)
         rows = conn.execute(
@@ -3107,7 +3226,9 @@ class Controller:
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
-            weakened = diff_findings(worktree, f_row["base_sha"], baseline)
+            weakened = test_correction.uncovered(
+                diff_findings(worktree, f_row["base_sha"], baseline),
+                self._valid_corrections(conn, f_row, worktree))
             if weakened:
                 raise ControllerError(
                     "protected_set_weakened",
