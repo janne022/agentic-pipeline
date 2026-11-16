@@ -31,9 +31,9 @@ def fetch(repo: str) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--repo", default="janne022/hermes-pipeline")
+    ap.add_argument("--repo", default="janne022/hermes-pipeline")  # g0:allow:secrets #265 repo slug, not a credential
     ap.add_argument("--offline", type=Path, help="JSONL of comments instead of calling gh")
-    ap.add_argument("--out", type=Path, default=ROOT / "data" / "review" "-findings")
+    ap.add_argument("--out", type=Path, default=ROOT / "data" / "review-findings")  # g0:allow:secrets #265 repo path, not a credential
     ap.add_argument("--min-pr", type=int, default=120)
     ap.add_argument("--max-pr", type=int, default=268)
     args = ap.parse_args(argv)
