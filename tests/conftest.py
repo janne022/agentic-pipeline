@@ -11,6 +11,45 @@ from hermes_pipeline import graph_view as _graph_view
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+# --- Spec verification (#148) -------------------------------------------------
+#
+# Dispatch (acquire_lease) of a schema_version 2 contract needs an ACCEPTED
+# spec-verification verdict for the current contract hash. Most controller tests
+# exercise what happens AFTER dispatch, so by default every successful
+# ``Controller.approve_contract`` here is followed by an independent ACCEPTED
+# verdict (verifier "auto-spec-verifier", planner "auto-planner"). Tests that
+# exercise the gate itself opt out with ``@pytest.mark.real_spec_verification``
+# (tests/v2/test_spec_verification.py does so for the whole module). New tests
+# that dispatch contracts need nothing: the default applies. Code that builds a
+# Controller outside pytest-collected tests must call
+# ``record_spec_verification`` itself (see native_adapter._record_sim_spec_verdict).
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_spec_verification: do not auto-record a spec-verification verdict")
+
+
+@pytest.fixture(autouse=True)
+def _auto_spec_verdict(request, monkeypatch):
+    if request.node.get_closest_marker("real_spec_verification"):
+        return
+    from hermes_pipeline import controller as _controller
+
+    original = _controller.Controller.approve_contract
+
+    def approve_and_verify(self, feature_id, *, contract, **kwargs):
+        state = original(self, feature_id, contract=contract, **kwargs)
+        try:
+            self.record_spec_verification(
+                feature_id, verifier="auto-spec-verifier", planner="auto-planner",
+                contract_hash=contract["contract_sha256"], verdict="ACCEPTED", findings=[])
+        except _controller.ControllerError:
+            pass
+        return state
+
+    monkeypatch.setattr(_controller.Controller, "approve_contract", approve_and_verify)
+
+
 @pytest.fixture
 def make_git_repo(tmp_path):
     """Create a small git repo with a remote and one commit; return its path."""
