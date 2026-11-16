@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import types
@@ -401,6 +402,65 @@ class TestWorkspaceEscape:
         assert result["message"].startswith("[G-B3]")
         assert str(inside) in result["message"]
         assert str(outside) in result["message"]
+
+    @pytest.mark.parametrize(
+        ("target", "windows", "expected"),
+        [
+            ("/c/Users/x", True, "C:/Users/x"),
+            ("/D/work", True, "D:/work"),
+            ("/c", True, "C:/"),
+            ("/c/Users/x", False, "/c/Users/x"),
+            ("/cc/x", True, "/cc/x"),
+            ("C:/Users/x", True, "C:/Users/x"),
+            ("/c/../d/x", True, "C:/../d/x"),
+        ],
+    )
+    def test_msys_drive_paths_are_normalised_on_windows_only(self, guard, target, windows, expected):
+        assert guard._msys_drive_path(target, windows) == expected
+
+    @pytest.mark.skipif(os.name != "nt", reason="MSYS drive paths only exist on Windows")
+    @pytest.mark.parametrize(
+        "template",
+        ["cd {p} && git status", "git -C {p} status", 'git -C "{p}" status'],
+    )
+    def test_allows_msys_spelling_of_a_workspace_path(self, guard, workspace_repos, template):
+        inside, _outside = workspace_repos
+        msys = "/" + inside.drive[0].lower() + inside.as_posix()[2:]
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": template.format(p=msys)}
+        ) is None
+
+    @pytest.mark.skipif(os.name != "nt", reason="MSYS drive paths only exist on Windows")
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "cd {p} && git status",
+            "git -C {p} status",
+            "git -C {p}/../elsewhere status",
+            "git -C /{other}/definitely/not/here status",
+        ],
+    )
+    def test_blocks_msys_spelling_of_a_path_outside(self, guard, workspace_repos, template):
+        inside, outside = workspace_repos
+        letter = inside.drive[0].lower()
+        other = "d" if letter != "d" else "e"
+        p = "/" + letter + outside.as_posix()[2:]
+        if "{other}" in template:
+            command = template.format(other=other)
+        else:
+            command = template.format(p=p if "elsewhere" not in template else "/" + letter + inside.as_posix()[2:])
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    def test_linux_slash_c_is_still_an_ordinary_path(self, guard, workspace_repos, monkeypatch):
+        """Off Windows `/c/x` is a real path outside the workspace and stays refused."""
+        if os.name == "nt":
+            pytest.skip("POSIX semantics")
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "git -C /c/definitely/not/here status"}
+        )
+        assert result["action"] == "block"
 
     def test_blocks_push_to_a_remote_outside_the_workspace(self, guard, workspace_repos):
         _inside, outside = workspace_repos
