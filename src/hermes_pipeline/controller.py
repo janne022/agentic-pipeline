@@ -20,6 +20,7 @@ from typing import Any, Callable, Protocol
 import uuid
 
 from .process_supervisor import ProcessSupervisor
+from .protected_set import diff_findings
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
 from .mergeauth import SourceError
@@ -2796,6 +2797,18 @@ class Controller:
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
+            weakened = diff_findings(worktree, f_row["base_sha"], baseline)
+            if weakened:
+                raise ControllerError(
+                    "protected_set_weakened",
+                    "$.protected_set",
+                    "no skipped, deleted or loosened protected checks",
+                    [f"{w.mode}:{w.path}:{w.detail}" for w in weakened[:20]],
+                    category="SECURITY_INCIDENT",
+                    retryable=False,
+                    required_action="restore the weakened tests; a test correction needs independent approval",
+                )
+
             prior_receipts = self._owned_receipt_paths(conn, f_row)
             if not _git_source_is_current(worktree, head_sha, prior_receipts):
                 raise ControllerError(
