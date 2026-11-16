@@ -34,13 +34,85 @@ def test_controller_connection_closes_after_success_and_rollback(tmp_path):
 
 
 @pytest.mark.parametrize("state", ["SUCCESS", "FAILED", "PENDING"])
-def test_stale_ci_notification_does_not_change_feature_or_budget(tmp_path, state):
+def test_stale_ci_notification_is_journaled_as_ignored_no_op(tmp_path, state):
     ctrl = controller_with_feature(tmp_path)
     before = ctrl.get_feature("feature")
-    with pytest.raises(ControllerError) as exc:
-        ctrl.process_ci_notification("feature", head_sha=OLD, ci_state=state, idempotency_key="stale")
-    assert exc.value.code == "stale_ci_head"
+    result = ctrl.process_ci_notification("feature", head_sha=OLD, ci_state=state, idempotency_key="stale")
+    assert result["ignored"] is True and result["ignored_reason"] == "stale_ci_head"
+    assert result["substantive_qa_spent"] == 0 and result["source_repair_spent"] == 0
     assert ctrl.get_feature("feature") == before
+    events = ctrl.list_events("feature")
+    assert events[-1]["event_type"] == "CI_NOTIFICATION_PROCESSED"
+    assert events[-1]["details"]["ignored"] is True
+    # Replaying the same ignored notification returns the same receipt and journals nothing new.
+    assert ctrl.process_ci_notification("feature", head_sha=OLD, ci_state=state, idempotency_key="stale") == result
+    assert len(ctrl.list_events("feature")) == len(events)
+
+
+def test_ignored_stale_receipt_is_not_reusable_once_that_head_is_current(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    ctrl.process_ci_notification("feature", head_sha=OLD, ci_state="SUCCESS", idempotency_key="stale")
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = ?", (OLD, "feature"))
+    with pytest.raises(ControllerError) as exc:
+        ctrl.process_ci_notification("feature", head_sha=OLD, ci_state="SUCCESS", idempotency_key="stale")
+    assert exc.value.code == "stale_ci_receipt"
+
+
+def test_final_qa_returns_to_eligible_after_failed_then_successful_current_head_ci(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET contract_version = 1, pr_number = 1, ci_state = 'FAILED' WHERE feature_id = 'feature'")
+    refused = ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state=None,
+                                    expected_revision=ctrl.get_feature("feature")["revision"], idempotency_key="qa-1")
+    assert not refused["admitted"] and "CI_NOT_SUCCESS" in refused["reasons"]
+    # A stale notification for another head must not unblock it.
+    ctrl.process_ci_notification("feature", head_sha=OLD, ci_state="SUCCESS", idempotency_key="stale-success")
+    assert ctrl.get_feature("feature")["ci_state"] == "FAILED"
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="SUCCESS", idempotency_key="current-success")
+    admitted = ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state=None,
+                                     expected_revision=ctrl.get_feature("feature")["revision"], idempotency_key="qa-2")
+    assert admitted["admitted"]
+    state = ctrl.get_feature("feature")
+    assert (state["feature_state"], state["qa_state"], state["ci_state"]) == ("QA_READY", "ELIGIBLE", "SUCCESS")
+
+
+def test_record_repair_budget_exhausted_only_when_defective_stage_and_rounds_spent(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    args = dict(old_head_sha=HEAD, new_head_sha=OLD, repair_diff="fix",
+                affected_paths=["file"], cited_defects=["D1"])
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET source_repair_rounds = 2 WHERE feature_id = 'feature'")
+    # Not in the defect stage: eligibility is reported first, whatever the round count.
+    with pytest.raises(ControllerError) as not_eligible:
+        ctrl.record_repair("feature", idempotency_key="r1", **args)
+    assert not_eligible.value.code == "repair_not_eligible"
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_DEFECTS', qa_state = 'DEFECTS_FOUND' WHERE feature_id = 'feature'")
+    with pytest.raises(ControllerError) as exhausted:
+        ctrl.record_repair("feature", idempotency_key="r2", **args)
+    assert exhausted.value.code == "repair_budget_exhausted"
+    # One spent round is still within budget (it proceeds to the defect-reference check).
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET source_repair_rounds = 1 WHERE feature_id = 'feature'")
+    with pytest.raises(ControllerError) as within:
+        ctrl.record_repair("feature", idempotency_key="r3", **args)
+    assert within.value.code == "unknown_repair_defect"
+
+
+def test_original_reviewer_argument_is_deprecated_and_not_required(tmp_path):
+    ctrl = controller_with_feature(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'TARGETED_REVIEW', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
+    with pytest.warns(DeprecationWarning, match="original_reviewer"):
+        with pytest.raises(ControllerError) as mismatch:
+            ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="a", original_reviewer="b",
+                                              passed=True, idempotency_key="t1")
+    assert mismatch.value.code == "original_reviewer_mismatch"
+    # Omitted: no warning, and the journaled receipt (absent here) decides.
+    with pytest.raises(ControllerError) as absent:
+        ctrl.record_targeted_verification("feature", head_sha=HEAD, reviewer="a", passed=True, idempotency_key="t2")
+    assert absent.value.code == "repair_evidence_not_current"
 
 
 def test_replay_of_previously_current_notification_is_refused_after_head_changes(tmp_path):
@@ -269,3 +341,19 @@ def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
     with pytest.raises(ControllerError) as exc:
         ctrl.record_repair("feature", **args)
     assert exc.value.code == "stale_repair_receipt"
+
+
+def test_cli_submit_release_reports_release_disabled_without_a_provider(tmp_path, capsys, monkeypatch):
+    from hermes_pipeline.cli import main
+    ctrl = controller_with_feature(tmp_path)
+    argv = ["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", "feature",
+            "--expected-head-sha", HEAD]
+    # Ineligible work is refused for eligibility.
+    assert main(argv + ["--idempotency-key", "rel-1"]) == 1
+    assert "release_not_eligible" in capsys.readouterr().err
+    # Even when eligible, the CLI gives the controller's shadow-mode refusal, never an acknowledgement.
+    monkeypatch.setattr(Controller, "_evaluate_release",
+                        lambda self, conn, feature_id, head, snap, shadow: {"eligible": True, "reasons": []})
+    assert main(argv + ["--idempotency-key", "rel-2"]) == 1
+    err = capsys.readouterr().err
+    assert "release_disabled" in err and "acknowledged" not in err
