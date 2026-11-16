@@ -59,6 +59,11 @@ def _dicts(value):
     return [x for x in _list(value) if isinstance(x, dict)]
 
 
+def _key(value):
+    """A hashable id, or None: lint skips values it cannot hash instead of failing."""
+    return value if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+
+
 def _str(value):
     return value if isinstance(value, str) else ''
 
@@ -75,29 +80,29 @@ def lint(contract: dict) -> list[dict]:
     coverage = _dicts(contract.get('coverage'))
     cases_of: dict = {}
     for row in coverage:
-        cases_of.setdefault(row.get('requirement_id'), set()).update(c for c in _list(row.get('case_ids')) if isinstance(c, str))
+        cases_of.setdefault(_key(row.get('requirement_id')), set()).update(c for c in _list(row.get('case_ids')) if isinstance(c, str))
     covered = set().union(*cases_of.values()) if cases_of else set()
-    failure_of_ms = {m.get('id'): {c for c in _list(m.get('failure_case_ids')) if isinstance(c, str)} for m in milestones}
+    failure_of_ms = {_key(m.get('id')): {c for c in _list(m.get('failure_case_ids')) if isinstance(c, str)} for m in milestones}
     ms_of_req: dict = {}
     for m in milestones:
         for rid in _list(m.get('requirements')):
-            ms_of_req.setdefault(rid, []).append(m)
+            ms_of_req.setdefault(_key(rid), []).append(m)
 
     def mutation(text, ms):
-        if any(set(_list(m.get('surfaces'))) & WRITE_SURFACES for m in ms):
+        if any({x for x in _list(m.get('surfaces')) if isinstance(x, str)} & WRITE_SURFACES for m in ms):
             return 'schema'
         return 'keyword' if MUTATION_WORD.search(text) else None
 
     for i, req in enumerate(_dicts(contract.get('requirements'))):
         path, rid, text = f'$.requirements[{i}]', req.get('id'), _str(req.get('description'))
-        kinds = {a.get('kind') for a in _dicts(req.get('assurance'))}
+        kinds = {_key(a.get('kind')) for a in _dicts(req.get('assurance'))}
         if not kinds & {'scenario', 'gate'}:
             out.append(_finding('acceptance-not-checkable', 'warn', f'{path}.assurance',
                                 f'{rid}: no scenario or gate assurance, only review or none',
                                 'add a scenario (case id) or gate (command) assurance that a machine can run'))
-        ms = ms_of_req.get(rid, [])
-        cases = cases_of.get(rid, set())
-        failures = set().union(*[failure_of_ms.get(m.get('id'), set()) for m in ms]) if ms else set()
+        ms = ms_of_req.get(_key(rid), [])
+        cases = cases_of.get(_key(rid), set())
+        failures = set().union(*[failure_of_ms.get(_key(m.get('id')), set()) for m in ms]) if ms else set()
         negative = any(c in failures or NEGATIVE_WORD.search(c) for c in cases)
         if not negative:
             out.append(_finding('requirement-no-negative-case', 'warn', path,
@@ -112,13 +117,13 @@ def lint(contract: dict) -> list[dict]:
 
     for i, inv in enumerate(_dicts(contract.get('invariants'))):
         path, iid, text = f'$.invariants[{i}]', inv.get('id'), _str(inv.get('statement'))
-        if inv.get('verification') not in METHOD_LAYERS:
+        if _key(inv.get('verification')) not in METHOD_LAYERS:
             out.append(_finding('invariant-no-method', 'warn', f'{path}.verification',
                                 f'{iid}: no known verification method',
                                 f'set verification to one of: {", ".join(sorted(METHOD_LAYERS))}'))
         ms = [m for m in milestones if m.get('id') in _list(inv.get('milestone_ids'))]
         source = mutation(text, ms)
-        failures = set().union(*[failure_of_ms.get(m.get('id'), set()) for m in ms]) if ms else set()
+        failures = set().union(*[failure_of_ms.get(_key(m.get('id')), set()) for m in ms]) if ms else set()
         if source and not failures:
             out.append(_finding('transition-no-failure-mode', 'warn', path,
                                 f'{iid}: constrains a state change (detected by {source}) but its milestones have no failure case',
@@ -156,7 +161,7 @@ def run(path: Path, as_json: bool) -> tuple[int, str]:
     try:
         contract = json.loads(Path(path).read_text(encoding='utf-8'))
         findings = lint(contract)
-    except (OSError, ValueError) as exc:  # LintError and JSONDecodeError are ValueErrors
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:  # backstop; LintError and JSONDecodeError are ValueErrors
         return 2, f'hpipe spec lint: {exc}'
     if as_json:
         return 0, json.dumps({'findings': findings, 'count': len(findings)}, sort_keys=True, indent=2)
