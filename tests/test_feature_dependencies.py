@@ -99,8 +99,11 @@ def test_dependencies_block_outbox_and_prior_actions_block_new_hold(tmp_path):
     ctrl = Controller(tmp_path / "controller.db")
     a = create(ctrl, tmp_path, "a")
     create(ctrl, tmp_path, "b")
+    assert ctrl.dependency_add_blocked("a") is False
     queued = ctrl.enqueue_outbox("a", action_type="native_review_handoff", target_id="task",
                                  payload={}, idempotency_key="outbox")
+    assert ctrl.dependency_add_blocked("a") is True
+    assert ctrl.dependency_add_blocked("b") is False
     with pytest.raises(ControllerError) as conflict:
         ctrl.set_feature_dependencies("a", dependencies=["b"], expected_revision=a["revision"], idempotency_key="deps")
     assert conflict.value.code == "dependency_outbox_exists"

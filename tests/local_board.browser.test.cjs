@@ -99,6 +99,16 @@ Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_rev
     assert.equal(await page.getByLabel('Title').inputValue(), 'Newer unsaved edit');
     await page.unroute('**/api/cards/browser-test');
 
+    // A dirty dependency field must not make a details save report unsaved newer edits.
+    await page.getByLabel('Title').fill('Browser test feature');
+    await page.getByLabel('Description').fill('Saved with dependency dirty');
+    await page.getByLabel('Feature dependencies').fill('browser-parent');
+    await page.getByRole('button', { name: 'Save details' }).click();
+    await page.waitForFunction(() => document.querySelector('#edit-status').textContent === 'Saved.', null, { timeout: 5000 })
+      .catch(async () => { throw new Error(`edit status with dirty dependencies: ${await page.locator('#edit-status').textContent()}`); });
+    assert.equal(await page.getByLabel('Feature dependencies').inputValue(), 'browser-parent');
+    await page.getByLabel('Feature dependencies').fill('');
+
     const other = await context.newPage();
     await other.goto(url);
     await other.getByRole('button', { name: /Browser test feature/ }).click();
