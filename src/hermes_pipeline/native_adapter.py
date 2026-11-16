@@ -15,6 +15,8 @@ import sys
 import time
 from typing import Any, Callable, Optional
 
+from .ci_admission import CIAdmissionAuthority
+
 
 def probe_native_environment() -> dict[str, Any]:
     """Probe the native runtime via `hermes --print-runtime-command` and check supported APIs."""
@@ -724,6 +726,10 @@ def _supervised_recovery_probe(
     return facts, rec
 
 
+# In-process simulation authority: simulated runs mint their own credentials; no real CI is observed.
+_SIM_CI_AUTHORITY = CIAdmissionAuthority()
+
+
 class _SimulationOnlySupervisor:
     """Attests everything so fault-matrix simulations can exercise verification over a throwaway database.
 
@@ -766,7 +772,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
 
     ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2],
-                      supervisor=_SimulationOnlySupervisor())
+                      supervisor=_SimulationOnlySupervisor(), ci_admission_authority=_SIM_CI_AUTHORITY)
     contract = {
         "id": "participant-appearance",
         "version": 1,
@@ -816,7 +822,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     v2 = ctrl.run_independent_milestone_verification(fid, "M2", command_argv=[sys.executable, "-m", "pytest", "test_sim.py", "-q"], case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit", expected_revision=rv2["revision"], idempotency_key="sim-v2")
     qa_pend = ctrl.request_final_qa(fid, head_sha=base_sha, pr_number=40, ci_state="PENDING", expected_revision=v2["revision"], idempotency_key="sim-qa-pend")
     ctrl.process_ci_notification(fid, head_sha=base_sha, ci_state="PENDING", idempotency_key="sim-ci-p1")
-    ci_succ = ctrl.process_ci_notification(fid, head_sha=base_sha, ci_state="SUCCESS", idempotency_key="sim-ci-s1")
+    ci_succ = ctrl.process_ci_notification(fid, head_sha=base_sha, ci_state="SUCCESS", idempotency_key="sim-ci-s1",
+                                      **_SIM_CI_AUTHORITY.simulated_admission(base_sha))
     scenarios["ci_only_wait"] = {
         "ok": qa_pend["admitted"] is False and ci_succ["qa_state"] == "ELIGIBLE" and ci_succ["state"]["counters"]["substantive_qa_reviews"] == 0,
         "executed": True,
@@ -852,7 +859,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
             case_ids=cases, layer="unit", environment="python-unit",
             expected_revision=ctrl.get_feature(fid)["revision"], idempotency_key=f"sim-reverify-{mid}")
     repaired_ci = ctrl.process_ci_notification(fid, head_sha=repaired_sha, ci_state="SUCCESS",
-                                               idempotency_key="sim-ci-repair")
+                                               idempotency_key="sim-ci-repair",
+                                               **_SIM_CI_AUTHORITY.simulated_admission(repaired_sha))
     tar_ver = ctrl.record_targeted_verification(
         fid,
         head_sha=repaired_sha,
@@ -999,7 +1007,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
             idempotency_key=f"sim-verify-vis-{milestone}")
     pending_vis = ctrl.request_final_qa(fid_vis, head_sha=vis_sha, pr_number=41, ci_state="PENDING",
                                         expected_revision=st_v["revision"], idempotency_key="sim-pending-vis")
-    ctrl.process_ci_notification(fid_vis, head_sha=vis_sha, ci_state="SUCCESS", idempotency_key="sim-ci-vis")
+    ctrl.process_ci_notification(fid_vis, head_sha=vis_sha, ci_state="SUCCESS", idempotency_key="sim-ci-vis",
+                               **_SIM_CI_AUTHORITY.simulated_admission(vis_sha))
     st_v = ctrl.get_feature(fid_vis)
     vis_rev = ctrl.record_review_verdict(
         fid_vis,
@@ -1111,7 +1120,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
 
         ctrl = Controller(t_dir / "chaos.db", root=Path(__file__).resolve().parents[2],
-                          supervisor=_SimulationOnlySupervisor())
+                          supervisor=_SimulationOnlySupervisor(), ci_admission_authority=_SIM_CI_AUTHORITY)
         fid = f"chaos-f-{idx}"
         st = ctrl.create_feature(
             fid,
@@ -1166,7 +1175,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             # Duplicate webhook delivery with same idempotency_key must be a no-op
             ctrl.process_ci_notification(fid, head_sha=head_sha, ci_state="PENDING", idempotency_key=f"c-ci-pend-{idx}-{tick}")
 
-        ci_succ = ctrl.process_ci_notification(fid, head_sha=head_sha, ci_state="SUCCESS", idempotency_key=f"c-ci-succ-{idx}")
+        ci_succ = ctrl.process_ci_notification(fid, head_sha=head_sha, ci_state="SUCCESS", idempotency_key=f"c-ci-succ-{idx}",
+                                          **_SIM_CI_AUTHORITY.simulated_admission(head_sha))
         post_attempts = ci_succ["state"]["counters"]["worker_attempts"]
         if post_attempts != pre_attempts:
             ci_wait_model_calls += (post_attempts - pre_attempts)

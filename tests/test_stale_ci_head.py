@@ -2,15 +2,21 @@ import sqlite3
 
 import pytest
 
+from hermes_pipeline.ci_admission import CIAdmissionAuthority
 from hermes_pipeline.controller import Controller, ControllerError
 
 
 HEAD = "a" * 40
 OLD = "b" * 40
+AUTH = CIAdmissionAuthority()
+
+
+def adm(state):
+    return AUTH.simulated_admission(HEAD) if state == "SUCCESS" else {}
 
 
 def controller_with_feature(tmp_path):
-    ctrl = Controller(tmp_path / "controller.db")
+    ctrl = Controller(tmp_path / "controller.db", ci_admission_authority=AUTH)
     ctrl.create_feature("feature", repository="example/repo", worktree_path=str(tmp_path),
                         branch="feature", base_sha=HEAD, idempotency_key="create")
     return ctrl
@@ -69,7 +75,8 @@ def test_final_qa_returns_to_eligible_after_failed_then_successful_current_head_
     # A stale notification for another head must not unblock it.
     ctrl.process_ci_notification("feature", head_sha=OLD, ci_state="SUCCESS", idempotency_key="stale-success")
     assert ctrl.get_feature("feature")["ci_state"] == "FAILED"
-    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="SUCCESS", idempotency_key="current-success")
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="SUCCESS", idempotency_key="current-success",
+                                 **AUTH.simulated_admission(HEAD))
     admitted = ctrl.request_final_qa("feature", head_sha=HEAD, pr_number=1, ci_state=None,
                                      expected_revision=ctrl.get_feature("feature")["revision"], idempotency_key="qa-2")
     assert admitted["admitted"]
@@ -130,12 +137,12 @@ def test_replay_of_previously_current_notification_is_refused_after_head_changes
 @pytest.mark.parametrize("first,second", [("PENDING", "SUCCESS"), ("SUCCESS", "FAILED")])
 def test_old_ci_notification_replay_does_not_return_an_outdated_state(tmp_path, first, second):
     ctrl = controller_with_feature(tmp_path)
-    event = ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first")
-    assert ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first") == event
-    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=second, idempotency_key="second")
+    event = ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first", **adm(first))
+    assert ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first", **adm(first)) == event
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=second, idempotency_key="second", **adm(second))
     before = ctrl.get_feature("feature")
     with pytest.raises(ControllerError) as exc:
-        ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first")
+        ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state=first, idempotency_key="first", **adm(first))
     assert exc.value.code == "stale_ci_receipt"
     assert ctrl.get_feature("feature") == before
 
@@ -170,7 +177,8 @@ def test_head_change_invalidates_prior_success_even_before_a_new_notification(tm
     feature = ctrl.get_feature("feature")
     ctrl.approve_contract("feature", contract=contract, approver="planner",
                           expected_revision=feature["revision"], idempotency_key="approve")
-    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="SUCCESS", idempotency_key="success")
+    ctrl.process_ci_notification("feature", head_sha=HEAD, ci_state="SUCCESS", idempotency_key="success",
+                                 **AUTH.simulated_admission(HEAD))
     leased = ctrl.acquire_lease("feature", "M1", worker_id="worker", run_id="run",
                                 expected_revision=ctrl.get_feature("feature")["revision"], idempotency_key="lease")
     updated = ctrl.request_milestone_verification(
