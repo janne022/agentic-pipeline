@@ -54,6 +54,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return capabilities_main(list(argv[1:]))
 
+    if argv and argv[0] == "agent":
+        from .agent_render import agent_cli_main
+
+        return agent_cli_main(list(argv[1:]))
+
     if argv and argv[0] == "opencode":
         from .opencode_adapter import opencode_cli_main
 
