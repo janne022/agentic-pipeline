@@ -224,6 +224,14 @@ class ProcessSupervisorAttestation:
         return False
 
 
+REQUEST_ACTOR_ROLES = frozenset({"worker", "human-board"})
+
+
+def _require_request_actor(actor_role: str) -> None:
+    if actor_role not in REQUEST_ACTOR_ROLES:
+        raise ControllerError("invalid_actor_role", "$.actor_role", sorted(REQUEST_ACTOR_ROLES), actor_role)
+
+
 class ControllerError(ValueError):
     """Structured error with RFC 7.4 recovery contract."""
 
@@ -2487,7 +2495,9 @@ class Controller:
         next_command: list[str],
         expected_revision: int,
         idempotency_key: str,
+        actor_role: str = "worker",
     ) -> dict[str, Any]:
+        _require_request_actor(actor_role)
         if not isinstance(head_sha, str) or not re.fullmatch(SHA, head_sha):
             raise ControllerError("invalid_head_sha", "$.head_sha", SHA, head_sha)
         ckpt = {
@@ -2506,6 +2516,8 @@ class Controller:
             "lease_id": lease_id,
             "checkpoint": {key: value for key, value in ckpt.items() if key != "recorded_at"},
         }
+        if actor_role != "worker":
+            idem_payload["actor_role"] = actor_role
         self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
                                               expected_revision=expected_revision)
         with self._connect() as conn:
@@ -2553,7 +2565,7 @@ class Controller:
                     feature_id=feature_id,
                     milestone_id=milestone_id,
                     event_type="MILESTONE_CHECKPOINTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
-                    actor_role="worker",
+                    actor_role=actor_role,
                     run_id=l_row["run_id"],
                     lease_id=lease_id,
                     expected_revision=expected_revision,
@@ -3014,8 +3026,10 @@ class Controller:
         worker_claim: dict[str, Any] | None = None,
         expected_revision: int,
         idempotency_key: str,
+        actor_role: str = "worker",
     ) -> dict[str, Any]:
         """Translate worker completion (e.g. kanban_complete) to REQUEST_MILESTONE_VERIFICATION."""
+        _require_request_actor(actor_role)
         if not isinstance(head_sha, str) or not re.fullmatch(SHA, head_sha):
             raise ControllerError("invalid_head_sha", "$.head_sha", SHA, head_sha)
         if not isinstance(summary, str) or not summary.strip():
@@ -3028,6 +3042,8 @@ class Controller:
             "head_sha": head_sha,
             "summary": summary.strip(),
         }
+        if actor_role != "worker":
+            idem_payload["actor_role"] = actor_role
         self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
                                               expected_revision=expected_revision)
         with self._connect() as conn:
@@ -3062,7 +3078,7 @@ class Controller:
                     feature_id=feature_id,
                     milestone_id=milestone_id,
                     event_type="REQUEST_MILESTONE_VERIFICATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
-                    actor_role="worker",
+                    actor_role=actor_role,
                     run_id=l_row["run_id"],
                     lease_id=lease_id,
                     expected_revision=expected_revision,
@@ -4776,8 +4792,10 @@ class Controller:
         metadata: dict[str, Any] | None = None,
         expected_revision: int,
         idempotency_key: str,
+        actor_role: str = "worker",
     ) -> dict[str, Any]:
         """Translate native worker tool requests (kanban_complete, kanban_request_review, kanban_block) into controller transitions."""
+        _require_request_actor(actor_role)
         if native_action == "kanban_complete":
             state = self.request_milestone_verification(
                 feature_id,
@@ -4788,6 +4806,7 @@ class Controller:
                 worker_claim=metadata,
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
+                actor_role=actor_role,
             )
             return {
                 "translated_action": "REQUEST_MILESTONE_VERIFICATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
@@ -4846,7 +4865,7 @@ class Controller:
                             feature_id=feature_id,
                             milestone_id=milestone_id,
                             event_type="BLOCKED_EXTERNAL",
-                            actor_role="worker",
+                            actor_role=actor_role,
                             run_id=l_row["run_id"],
                             lease_id=lease_id,
                             expected_revision=expected_revision,
@@ -4860,6 +4879,7 @@ class Controller:
                                 "feature_id": feature_id,
                                 "milestone_id": milestone_id,
                                 "external_prerequisite": str(external_prerequisite).strip(),
+                                **({} if actor_role == "worker" else {"actor_role": actor_role}),
                             },
                             details=out,
                             result_snapshot=out,
