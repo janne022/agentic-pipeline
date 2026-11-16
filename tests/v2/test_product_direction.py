@@ -117,3 +117,20 @@ def test_non_boolean_flag_rejected():
     with pytest.raises(ctl.ControllerError) as e:
         ctl.validate_milestone_dag(contract)
     assert e.value.code == "invalid_requires_product_direction"
+
+
+@pytest.mark.parametrize("bad", ["true", 1, "yes"])
+def test_non_boolean_milestone_flag_rejected(bad):
+    contract = _sample_contract()
+    contract["milestones"][0]["requires_product_direction"] = bad
+    with pytest.raises(ctl.ControllerError) as e:
+        ctl.validate_milestone_dag(contract)
+    assert e.value.code == "invalid_requires_product_direction"
+
+
+@pytest.mark.parametrize("bad", ["true", 1, "yes"])
+def test_gate_fails_closed_on_truthy_non_bool(bad):
+    import json
+    milestone = json.dumps({"milestones": [{"id": "M1", "requires_product_direction": bad}]})
+    assert ctl._contract_requires_product_direction(milestone, "M1") is True
+    assert ctl._contract_requires_product_direction(json.dumps({"requires_product_direction": bad}), "M1") is True
