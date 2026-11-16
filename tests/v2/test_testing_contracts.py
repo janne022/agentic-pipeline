@@ -50,7 +50,7 @@ def test_strategy_resolves_and_loads_source_skills_for_each_required_layer():
     assert callable(getattr(contracts, 'resolve_strategy', None)), 'planner strategy resolver is missing'
     from pathlib import Path
     strategy, skills = contracts.resolve_strategy(Path(__file__).resolve().parents[2], 'P1', ['db', 'ui', 'bdd'], 'high', 'served-postgresql', True)
-    assert {c['layer'] for c in strategy['checks']} == set(contracts.LAYERS)
+    assert {c['layer'] for c in strategy['checks']} == set(contracts.CORE_LAYERS)
     assert len(skills) == 8 and all('Forbidden shortcuts' in text for text in skills.values())
     assert all(not case.startswith('P1:') for check in strategy['checks'] for case in check['case_ids'])
     assert reports.validate_contract('strategy', strategy) == strategy
@@ -163,3 +163,77 @@ def test_low_risk_read_only_milestone_needs_neither_invariant_nor_failure_case()
     data['milestones'][0].update(risk='low', surfaces=['domain'])
     data['milestones'][0].pop('failure_case_ids')
     validate_planning_outputs(data)
+
+
+# --- resolve_strategy consumes invariant verification methods (issue #147 part 2) ---
+
+def _root():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2]
+
+
+def _examples():
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / 'fixtures' / 'invariant_examples.json').read_text(encoding='utf-8'))
+
+
+def _resolve(example, invariants=None):
+    from hermes_pipeline import testing_contracts as contracts
+    return contracts.resolve_strategy(_root(), example['milestone'], example['surfaces'], example['risk'], 'served-postgresql', False,
+                                      example['invariants'] if invariants is None else invariants)
+
+
+@pytest.mark.parametrize('name', sorted(_examples()))
+def test_example_contracts_produce_expected_layers_and_invariant_evidence(name):
+    example = _examples()[name]
+    strategy, skills = _resolve(example)
+    layers = sorted(c['layer'] for c in strategy['checks'])
+    assert layers == example['expected_layers'] and set(skills) == set(layers) | {'foundations'}
+    linked = {c['layer']: c['invariant_ids'] for c in strategy['checks'] if 'invariant_ids' in c}
+    assert linked == example['expected_invariant_ids']
+    assert reports.validate_contract('strategy', strategy) == strategy
+    from hermes_pipeline import testing_contracts as contracts
+    for layer, ids in linked.items():
+        if layer not in contracts.INVARIANT_LAYERS:
+            continue
+        cases = next(c['case_ids'] for c in strategy['checks'] if c['layer'] == layer)
+        assert cases == sorted(c for i in example['invariants'] if i['id'] in ids for c in i['case_ids'])
+
+
+def test_low_risk_contract_with_concurrency_invariant_requires_concurrency_layer():
+    example = _examples()['concurrent-lease']
+    without, _ = _resolve(example, invariants=[])
+    with_inv, _ = _resolve(example)
+    assert 'concurrency' not in {c['layer'] for c in without['checks']}
+    assert 'concurrency' in {c['layer'] for c in with_inv['checks']}
+
+
+def test_invariant_layers_union_with_risk_and_surface_layers_never_drop_them():
+    from hermes_pipeline import testing_contracts as contracts
+    inv = [{'id': 'INV-1', 'statement': 's', 'verification': 'concurrency', 'milestone_ids': ['P1'], 'case_ids': ['c']}]
+    base, _ = contracts.resolve_strategy(_root(), 'P1', ['db', 'ui', 'bdd'], 'high', 'served-postgresql', True)
+    both, _ = contracts.resolve_strategy(_root(), 'P1', ['db', 'ui', 'bdd'], 'high', 'served-postgresql', True, inv)
+    base_layers = {c['layer'] for c in base['checks']}
+    assert base_layers | {'concurrency'} == {c['layer'] for c in both['checks']}
+    assert all('invariant_ids' not in c for c in base['checks'])
+    for c in base['checks']:
+        assert c in both['checks']
+
+
+@pytest.mark.parametrize('method', ['vibes', 'Concurrency', '', None])
+def test_unknown_invariant_method_is_rejected_by_strategy(method):
+    from hermes_pipeline import testing_contracts as contracts
+    example = _examples()['concurrent-lease']
+    bad = copy.deepcopy(example['invariants'])
+    bad[0]['verification'] = method
+    with pytest.raises(contracts.ContractError) as failure:
+        _resolve(example, invariants=bad)
+    assert failure.value.code == 'INVALID_FIELD'
+
+
+def test_every_method_maps_to_a_known_layer_or_none():
+    from hermes_pipeline import testing_contracts as contracts
+    assert set(contracts.INVARIANT_METHODS) == set(contracts.METHOD_LAYERS)
+    assert all(layer is None or layer in contracts.LAYERS for layer in contracts.METHOD_LAYERS.values())
+    assert set(contracts.INVARIANT_LAYERS) <= set(contracts.METHOD_LAYERS.values())
