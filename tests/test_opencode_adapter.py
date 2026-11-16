@@ -90,12 +90,13 @@ def aborted_message():
     }]
 
 
-def make_adapter(version=oc.TESTED_VERSION, *, model=None):
+def make_adapter(version=oc.TESTED_VERSION, *, model=None, clock=None):
     client = FakeClient()
     server = oc.OpenCodeServer(Path.cwd(), executable="opencode")
     server._process = type("Process", (), {"poll": lambda self: None})()
     server.client = client
-    return oc.OpenCodeAdapter(project_dir=Path.cwd(), version=version, server=server, model=model), client
+    return oc.OpenCodeAdapter(project_dir=Path.cwd(), version=version, server=server, model=model,
+                              **({"clock": clock} if clock else {})), client
 
 
 def start_run(adapter, *, role=oc.ROLE_IMPLEMENTER, run_id="run-1", lease_id="lease-1"):
@@ -517,18 +518,50 @@ def test_observe_maps_a_deleted_session_to_missing_and_recover_holds():
 
 
 def test_observe_right_after_start_is_running_until_the_grace_period_ends():
-    adapter, client = make_adapter()
+    now = [1000.0]
+    adapter, client = make_adapter(clock=lambda: now[0])
     start_run(adapter)
     client.messages = []
     assert adapter.observe("run-1")["state"] == "running"
     client.messages = [{"info": {"role": "user", "sessionID": SESSION}, "parts": []}]
     assert adapter.observe("run-1")["state"] == "running"
-    adapter._runs["run-1"]["started_at"] -= oc._START_GRACE_SECONDS + 1
+    now[0] += oc._START_GRACE_SECONDS + 1
     assert adapter.observe("run-1")["state"] == "interrupted"
     # An assistant message without completion is interrupted even inside the grace period.
-    adapter._runs["run-1"]["started_at"] = oc.time.time()
+    now[0] = 1000.0
     client.messages = interrupted_message()
     assert adapter.observe("run-1")["state"] == "interrupted"
+
+
+def test_observe_maps_a_404_on_the_status_read_to_missing():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.missing_paths = {"/session/status"}
+    observation = adapter.observe("run-1")
+    assert observation["state"] == "missing"
+    assert observation["terminal"] is True
+    receipt = adapter.build_receipt("run-1", outcome="completed")
+    with pytest.raises(oc.OpenCodeAdapterError, match="unverified_completion"):
+        adapter.submit_result(receipt)
+
+
+def test_observe_status_read_non_404_error_still_raises():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.error_paths = {"/session/status"}
+    with pytest.raises(oc.OpenCodeAdapterError, match="server_http_error"):
+        adapter.observe("run-1")
+
+
+def test_submit_result_rejects_a_summary_changed_after_the_digest():
+    adapter, client = make_adapter()
+    start_run(adapter)
+    client.messages = completed_message()
+    adapter.observe("run-1")
+    receipt = adapter.build_receipt("run-1", outcome="completed", summary="did the task")
+    assert adapter.submit_result(receipt)["accepted"] is True
+    with pytest.raises(oc.OpenCodeAdapterError, match="receipt_digest_mismatch"):
+        adapter.submit_result({**receipt, "summary": "something else"})
 
 
 def test_cancel_of_an_interrupted_run_is_not_reported_as_cancelled():
