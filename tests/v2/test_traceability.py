@@ -124,3 +124,85 @@ def test_cli_distinguishes_four_states_and_is_read_only(tmp_path, capsys):
         assert word in text
     assert db.read_bytes() == before
     assert main(["trace", "nope", "--db", str(db)]) == 2
+
+
+def test_older_head_receipt_with_changed_artifacts_is_stale_not_unsupported(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "case-1"})
+    _evidence(db, work, "ev-1", "case-1", head="2" * 40, tamper=True)
+    assert _states(db) == {"R1": "stale"}
+
+
+def test_symlinked_artifact_path_is_unsupported(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "case-1"})
+    _evidence(db, work, "ev-1", "case-1")
+    real = work / "ev-1.json"
+    moved = tmp_path / "outside.json"
+    real.rename(moved)
+    try:
+        real.symlink_to(moved)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert _states(db) == {"R1": "unsupported"}
+
+
+def test_receipt_from_another_feature_does_not_count(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "case-1"})
+    _evidence(db, work, "ev-1", "case-1")
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE evidence_records SET feature_id = 'other-feature'")
+    assert _states(db) == {"R1": "missing"}
+
+
+def test_check_flag_exits_nonzero_unless_all_verified(tmp_path, capsys):
+    db, work = _seed(tmp_path, {"R1": "c1", "R2": "c2"})
+    _evidence(db, work, "ev-1", "c1")
+    assert main(["trace", FEATURE, "--db", str(db), "--check"]) == 1
+    _evidence(db, work, "ev-2", "c2")
+    assert main(["trace", FEATURE, "--db", str(db), "--check"]) == 0
+    capsys.readouterr()
+
+
+# --- enforcement at final-QA admission and release evaluation (#150 PR 2) ---
+
+def _final_qa(db: Path):
+    ctrl = Controller(db)
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        rev = conn.execute("SELECT revision FROM features WHERE feature_id = ?", (FEATURE,)).fetchone()[0]
+    return ctrl, ctrl.request_final_qa(FEATURE, head_sha=HEAD, pr_number=1, expected_revision=rev,
+                                       idempotency_key="fq-1")
+
+
+def _trace_reasons(reasons: list[str]) -> list[str]:
+    return [r for r in reasons if r.startswith("TRACEABILITY_")]
+
+
+def test_feature_with_missing_link_cannot_be_reported_complete(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "case-1", "R2": "case-2"})
+    _evidence(db, work, "ev-1", "case-1")
+    ctrl, res = _final_qa(db)
+    assert res["admitted"] is False
+    assert _trace_reasons(res["reasons"]) == ["TRACEABILITY_INCOMPLETE:R2:missing"]
+    rel = ctrl.evaluate_release(FEATURE, expected_head_sha=HEAD)
+    assert rel["eligible"] is False
+    assert _trace_reasons(rel["reasons"]) == ["TRACEABILITY_INCOMPLETE:R2:missing"]
+
+
+def test_stale_head_and_unsupported_block_completion(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "c1", "R2": "c2"})
+    _evidence(db, work, "ev-1", "c1", head="2" * 40)
+    _evidence(db, work, "ev-2", "c2", tamper=True)
+    _, res = _final_qa(db)
+    assert _trace_reasons(res["reasons"]) == ["TRACEABILITY_INCOMPLETE:R1:stale,R2:unsupported"]
+
+
+def test_all_verified_has_no_traceability_refusal_and_list_is_bounded(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "c1"})
+    _evidence(db, work, "ev-1", "c1")
+    ctrl, res = _final_qa(db)
+    assert _trace_reasons(res["reasons"]) == []
+    assert _trace_reasons(ctrl.evaluate_release(FEATURE, expected_head_sha=HEAD)["reasons"]) == []
+    many = {f"R{i}": f"c{i}" for i in range(30)}
+    from hermes_pipeline.traceability import unverified_requirements
+    ledger = {"requirements": [{"requirement_id": r, "state": "missing"} for r in many]}
+    out = unverified_requirements(ledger)
+    assert len(out) == 21 and out[-1] == "...+10 more"
