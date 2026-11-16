@@ -6,6 +6,8 @@ An agent pipeline toolkit. A repository declares its checks in
 Around that core sit a read-only MCP server, a durable workflow controller, and
 the setup that makes several agent harnesses work under the same rules.
 
+Why it exists and how we decide what to build: [`NORTH-STAR.md`](NORTH-STAR.md).
+
 Design source: the original kanban cards (t_57ad76a2 core, t_6a10096c schema,
 t_0b7d66f8 field reference and the G0 algorithm, t_3b27eacf binding resolutions
 C1-C10 and D1-D9). Specs are in [`docs/srs.md`](docs/srs.md) and
