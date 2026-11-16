@@ -1,0 +1,112 @@
+# Run trace and intervention log
+
+Part of #265 (phase 0b). When output is wrong, name the station that let it
+through and fix that station. The run trace is the instrument: it lists what
+happened to one feature and attributes interventions and defects to stations.
+
+The CLI is `hpipe run-trace`. (`hpipe trace` is the separate requirement to
+evidence ledger and is unchanged.) Both read the controller database
+(`--db`, default `.hermes/artifacts/pipeline-v2/controller.db`). Everything works
+when the controller is driven by hand; no provider is needed.
+
+## Stations
+
+A closed vocabulary. `gate` may carry a name as `gate:<name>` (for example
+`gate:secrets`).
+
+| Station | What it covers |
+| --- | --- |
+| `spec` | owner requirements, feature card, dependencies |
+| `product-direction` | product direction approval |
+| `planner-contract` | planner output, contract approval, model routing |
+| `spec-verification` | independent spec-verification verdict |
+| `worker` | implementation: schedule, lease, checkpoint, repair, failure attempts |
+| `milestone-verification` | milestone verification requests and evidence |
+| `ci` | CI notifications |
+| `qa-review` | final QA admission, review verdicts, QA defects |
+| `release` | landing and merge |
+| `gate` | a diff gate (`gate:<name>`) |
+| `pipeline-tooling` | the pipeline itself (bugs, blocked external) |
+
+Each journal event type maps to a station in `run_trace.EVENT_STATIONS`. A test
+fails if `controller.py` emits an event type that is not in that table. An event
+type unknown to the table is shown under station `unknown` and listed under
+"unmapped event types" in the report; it is never dropped.
+
+## Recording during a trial
+
+```
+hpipe run-trace note --feature F --kind intervention --station worker \
+    --reason "fixed the failing import by hand" --ref <pr/commit/url>
+hpipe run-trace note --feature F --kind defect --station spec-verification \
+    --found-at qa-review --reason "ambiguous requirement shipped" --ref PR#9
+hpipe run-trace note --feature F --kind observation --station ci \
+    --reason "runner was offline" --code ci_admission_not_configured
+```
+
+- `intervention`: a person did something a station should have done. `--station`
+  is the station whose job it was.
+- `defect`: `--station` is the station that SHOULD have caught it; `--found-at`
+  is where it was actually found. Found later in the pipeline than it should
+  have been is counted as "found late".
+- `observation`: anything worth keeping that is neither.
+- `--code` records a refusal code that you saw. Controller refusals are returned
+  to the caller and not journaled, so this is how they reach the report.
+
+A note is a journal event `RUN_TRACE_NOTE`. It is append-only, does not change
+the feature or its revision (so it never makes anyone's `--expected-revision`
+stale), and journal replay still verifies. Recording the identical note twice is
+a replay of the first (the idempotency key is derived from the content). To
+record the same words twice on purpose, pass `--idempotency-key`. Reusing a key
+for different content is refused with `idempotency_payload_conflict`.
+
+## Reading the report
+
+```
+hpipe run-trace report --feature F [--json]
+hpipe run-trace report --all [--json]
+```
+
+The timeline is ordered by time and journal sequence and is deterministic. It
+merges journal events (with stage changes `A -> B` taken from the recorded
+feature state), spec-verification verdicts, failure-ledger attempts with their
+classification and decision, and notes. The summary gives interventions per
+station, defects by escaping station and by where they were found, the
+found-late count, refusals per code, failure attempts per classification, and
+gate results recorded.
+
+`--all` sums the summaries and lists refusal codes defined in `controller.py`
+that were never recorded. Because refusals are only recorded when someone adds
+`--code` or when the journal keeps the reason (final QA refusals), treat that list as
+"never seen in the trace", not as proof a rule is dead.
+
+Not yet included: product-direction approvals and test corrections (their tables
+are not read yet), gate results unless noted, CI run details beyond the CI state.
+
+## Worked example
+
+```
+$ hpipe run-trace note --feature checkout --kind defect --station spec-verification \
+    --found-at qa-review --reason "refund rule missing from requirements" --ref PR#9
+$ hpipe run-trace note --feature checkout --kind intervention --station worker \
+    --reason "hand-fixed rounding"
+$ hpipe run-trace report --feature checkout
+run trace: checkout
+timeline:
+    1 2026-11-17T09:00:00+00:00 [spec] event FEATURE_CREATED actor=controller
+    2 2026-11-17T09:00:00+00:00 [spec] stage - -> DRAFT
+    3 2026-11-17T10:30:00+00:00 [spec-verification] defect RUN_TRACE_NOTE found_at=qa-review ref=PR#9 recorded_by=operator reason=refund rule missing from requirements
+    4 2026-11-17T10:31:00+00:00 [worker] intervention RUN_TRACE_NOTE recorded_by=operator reason=hand-fixed rounding
+summary:
+  interventions by station: worker=1
+  defects by escaping station: spec-verification=1
+  defects by where found: qa-review=1
+  defects found late: 1
+  refusals by code: none
+  failure attempts by classification: none
+  gate results recorded: none
+  unmapped event types: none
+```
+
+Reading it: the refund rule escaped spec verification and was found at QA review,
+so the fix is to the spec-verification station (what it checks), not to the output.

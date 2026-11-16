@@ -44,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return controller_cli_main(list(argv[1:]))
 
+    if argv and argv[0] == "run-trace":
+        from .run_trace import run_trace_main
+
+        return run_trace_main(list(argv[1:]))
+
     if argv and argv[0] == "board":
         from .local_board import main as board_main
 
