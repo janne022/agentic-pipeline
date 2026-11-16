@@ -818,6 +818,14 @@ def _generated_receipt_paths(milestone_id: str, artifact_rows: list[dict[str, st
     return set()
 
 
+def _require_safe_receipt_path(worktree: Path, rec_path: Path) -> None:
+    """Refuse a receipt path that escapes the worktree or crosses a symlink."""
+    if (not rec_path.resolve().is_relative_to(worktree.resolve())
+            or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
+        raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
+                              None, category="SECURITY_INCIDENT", retryable=False)
+
+
 class _ClosingConnection(sqlite3.Connection):
     """Close after the transaction context commits or rolls back."""
 
@@ -1014,7 +1022,11 @@ class Controller:
 
     def _owned_receipt_paths(self, conn: sqlite3.Connection, feature: sqlite3.Row) -> set[str]:
         entries = conn.execute(
-            "SELECT milestone_id, details_json FROM journal_events WHERE feature_id = ? AND event_type = 'MILESTONE_VERIFIED'",
+            "SELECT j.milestone_id AS milestone_id, j.details_json AS details_json, e.artifacts_json AS artifacts_json "
+            "FROM journal_events j LEFT JOIN evidence_records e ON e.feature_id = j.feature_id "
+            "AND e.milestone_id = j.milestone_id AND e.evidence_id = "
+            "CASE WHEN json_valid(j.details_json) THEN json_extract(j.details_json, '$.evidence_id') END "
+            "WHERE j.feature_id = ? AND j.event_type = 'MILESTONE_VERIFIED' ORDER BY j.seq",
             (feature["feature_id"],),
         ).fetchall()
         paths: set[str] = set()
@@ -1022,11 +1034,7 @@ class Controller:
             try:
                 details = json.loads(entry["details_json"])
                 marker = details.get("controller_generated_artifacts")
-                evidence = conn.execute(
-                    "SELECT artifacts_json FROM evidence_records WHERE feature_id = ? AND milestone_id = ? AND evidence_id = ?",
-                    (feature["feature_id"], entry["milestone_id"], details.get("evidence_id")),
-                ).fetchone()
-                if evidence is None or not isinstance(marker, list) or marker != json.loads(evidence["artifacts_json"]):
+                if entry["artifacts_json"] is None or not isinstance(marker, list) or marker != json.loads(entry["artifacts_json"]):
                     continue
                 generated = _generated_receipt_paths(entry["milestone_id"], marker, None)
                 if generated:
@@ -2834,15 +2842,9 @@ class Controller:
             if not artifact_rows:
                 art_dir = worktree / ".hermes" / "artifacts" / "controller"
                 rec_path = art_dir / f"{milestone_id}-{uuid.uuid4()}.json"
-                if (not rec_path.resolve().is_relative_to(worktree.resolve())
-                        or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
-                    raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
-                                          None, category="SECURITY_INCIDENT", retryable=False)
+                _require_safe_receipt_path(worktree, rec_path)
                 art_dir.mkdir(parents=True, exist_ok=True)
-                if (not rec_path.resolve().is_relative_to(worktree.resolve())
-                        or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
-                    raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
-                                          None, category="SECURITY_INCIDENT", retryable=False)
+                _require_safe_receipt_path(worktree, rec_path)
                 rec_bytes = json.dumps({"milestone_id": milestone_id, "head_sha": head_sha}, sort_keys=True).encode()
                 with rec_path.open("xb") as receipt:
                     receipt.write(rec_bytes)
