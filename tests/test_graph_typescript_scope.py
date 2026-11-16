@@ -108,12 +108,12 @@ REAL_TS = "export function worker() {}\n"
 
 
 @pytest.mark.parametrize("candidate,attributed,unattributed", [
-    # (a) A re-export is not followed, and a same-named method is not the export.
+    # (a) A re-export is followed to its definition, and a same-named method is not the export.
     ("export { worker } from './real';\nexport class Svc { worker() {} }\n",
-     None, ["candidate.ts#Svc.worker", "real.ts#worker"]),
-    # (b) A nested function is not the file's top-level export.
+     "real.ts#worker", ["candidate.ts#Svc.worker"]),
+    # (b) A nested function is not the file's top-level export; the re-export is.
     ("export { worker } from './real';\nexport function setup() {\n  function worker() {}\n}\n",
-     None, ["candidate.ts#worker", "real.ts#worker"]),
+     "real.ts#worker", ["candidate.ts#worker"]),
     # (c) ``export { other as worker }`` exports ``other``, not the local worker.
     ("function worker() {}\nfunction other() { return 1; }\nexport { other as worker };\n",
      "candidate.ts#other", ["candidate.ts#worker", "real.ts#worker"]),

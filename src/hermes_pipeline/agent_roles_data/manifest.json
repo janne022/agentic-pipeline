@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "name": "planner",
+      "purpose": "Turn an issue into a scoped plan with requirements, acceptance criteria, risks and cited decisions.",
+      "description": "Read-only planner. Turns an issue into a scoped plan with requirements, acceptance criteria, risks and the decisions it must cite. Use before starting non-trivial pipeline work.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "WebFetch"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a plan suitable for a PR body"
+      ],
+      "model_binding": "",
+      "claude_model": "inherit"
+    },
+    {
+      "name": "researcher",
+      "purpose": "Report how external tools, APIs and prior art actually behave, with sources.",
+      "description": "Read-only researcher for documentation, upstream behaviour and prior art. Use when a pipeline decision depends on how an external tool or API actually behaves.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "sourced findings with unverified items listed"
+      ],
+      "model_binding": "",
+      "claude_model": "inherit"
+    },
+    {
+      "name": "spec-verifier",
+      "purpose": "Verify a requirement or PR description before implementation.",
+      "description": "Read-only verifier of a requirement, issue or PR description before implementation. Finds contradictions, missing failure paths, authorization gaps and untestable acceptance criteria.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "findings on contradictions, missing failure paths and untestable acceptance"
+      ],
+      "model_binding": "",
+      "claude_model": "inherit"
+    },
+    {
+      "name": "backend-worker",
+      "purpose": "Implement one scoped backend change in its own worktree.",
+      "description": "Implementer for a scoped backend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.",
+      "access": "write",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Edit",
+        "Write",
+        "Bash",
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a pushed feature branch and a report"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    },
+    {
+      "name": "frontend-worker",
+      "purpose": "Implement one scoped frontend change in its own worktree.",
+      "description": "Implementer for a scoped frontend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.",
+      "access": "write",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Edit",
+        "Write",
+        "Bash",
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a pushed feature branch and a report"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    },
+    {
+      "name": "qa-judge",
+      "purpose": "Independently verify a PR's acceptance criteria against its exact head SHA.",
+      "description": "Independent reviewer for a pipeline PR or change. Use after implementation, before merge, to verify acceptance criteria against the exact head. Must not be the agent that wrote the change. Read-only.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a VERDICT report; never writes to GitHub"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    }
+  ]
+}

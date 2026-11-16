@@ -2,3 +2,4 @@
 # g0-laziness and db-guard diff gates skip, so changes to it need the owner.
 # The gates also print a `note:` line when a diff changes that list.
 /.hermes/pipeline.yaml @janne022
+/.hermes/model-policy.json @janne022

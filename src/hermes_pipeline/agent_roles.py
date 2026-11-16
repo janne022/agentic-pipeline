@@ -1,0 +1,186 @@
+"""Canonical agent roles: one manifest, rendered into `.claude/agents/<role>.md`.
+
+`agent_roles_data/manifest.json` is the source of truth for the six required
+roles; `agent_roles_data/<role>.md` holds each role's instruction body. The
+renderer fails closed: a missing role, an unknown access value, a tool outside
+the known vocabulary, a read-only role holding a write tool, or a delegating
+role is refused rather than rendered.
+
+`model_binding` is deliberately empty here. It will name a stage/role key of
+the model-routing policy (#145); model names do not belong in this manifest.
+`claude_model` is only the Claude Code frontmatter value the checked-in files
+already carry (`inherit` or an alias).
+
+Agents outside the required set (`designer`, `impeccable-*`) are never read,
+written or flagged by the renderer.
+
+Usage:
+    python -m hermes_pipeline.agent_roles          # write .claude/agents
+    python -m hermes_pipeline.agent_roles --check  # exit 1 if out of date
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+DATA = Path(__file__).resolve().parent / "agent_roles_data"
+REQUIRED_ROLES = (
+    "planner",
+    "researcher",
+    "spec-verifier",
+    "backend-worker",
+    "frontend-worker",
+    "qa-judge",
+)
+ACCESS_VALUES = ("read-only", "write")
+WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "MultiEdit"})
+DELEGATE_TOOLS = frozenset({"Task", "Agent"})
+READ_TOOLS = frozenset({"Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash"})
+DEV_TOOL_PREFIX = "dev:"  # manifest shorthand for the hpipe-dev MCP tools
+CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
+ROLE_KEYS = frozenset(
+    {"name", "purpose", "description", "access", "tools", "may_delegate",
+     "outputs", "model_binding", "claude_model"}
+)
+
+
+class RoleError(ValueError):
+    """The manifest cannot be rendered safely."""
+
+
+def _known_tool(tool: str) -> bool:
+    return tool in WRITE_TOOLS or tool in READ_TOOLS or (
+        tool.startswith(DEV_TOOL_PREFIX) and len(tool) > len(DEV_TOOL_PREFIX)
+    )
+
+
+def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Return the validated roles by name, or raise RoleError."""
+    source = path or DATA / "manifest.json"
+    try:
+        raw = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RoleError(f"cannot read manifest {source}: {exc}") from exc
+    entries = raw.get("roles") if isinstance(raw, dict) else None
+    if not isinstance(entries, list):
+        raise RoleError("manifest has no 'roles' list")
+    roles: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise RoleError("role entry without a string 'name'")
+        name = entry["name"]
+        if name in roles:
+            raise RoleError(f"duplicate role {name!r}")
+        _validate(name, entry)
+        roles[name] = entry
+    missing = [r for r in REQUIRED_ROLES if r not in roles]
+    if missing:
+        raise RoleError(f"missing required role(s): {', '.join(missing)}")
+    return roles
+
+
+def _validate(name: str, role: dict[str, Any]) -> None:
+    unknown = set(role) - ROLE_KEYS
+    absent = ROLE_KEYS - set(role)
+    if unknown or absent:
+        raise RoleError(f"{name}: unexpected keys {sorted(unknown)} / missing {sorted(absent)}")
+    if role["access"] not in ACCESS_VALUES:
+        raise RoleError(f"{name}: access {role['access']!r} is not one of {ACCESS_VALUES}")
+    tools = role["tools"]
+    if not isinstance(tools, list) or not tools or not all(isinstance(t, str) for t in tools):
+        raise RoleError(f"{name}: tools must be a non-empty list of strings")
+    for tool in tools:
+        if not _known_tool(tool):
+            raise RoleError(f"{name}: tool {tool!r} cannot be represented")
+        if "," in tool or "\n" in tool:
+            raise RoleError(f"{name}: tool {tool!r} cannot be represented")
+    if role["may_delegate"] is not False:
+        raise RoleError(f"{name}: may_delegate must be false")
+    if DELEGATE_TOOLS & set(tools):
+        raise RoleError(f"{name}: delegation tool granted")
+    if role["access"] == "read-only" and WRITE_TOOLS & set(tools):
+        raise RoleError(f"{name}: read-only role holds a write tool")
+    if role["access"] == "write" and not WRITE_TOOLS & set(tools):
+        raise RoleError(f"{name}: write role holds no write tool")
+    if role["model_binding"] != "":
+        raise RoleError(f"{name}: model_binding must stay empty until #145 defines keys")
+    for key in ("description", "claude_model", "purpose"):
+        value = role[key]
+        if not isinstance(value, str) or not value or "\n" in value:
+            raise RoleError(f"{name}: {key} must be a single-line string")
+
+
+def _claude_tool(tool: str) -> str:
+    if tool.startswith(DEV_TOOL_PREFIX):
+        return CLAUDE_DEV_PREFIX + tool[len(DEV_TOOL_PREFIX):]
+    return tool
+
+
+def render(role: dict[str, Any], body: str) -> str:
+    return (
+        "---\n"
+        f"name: {role['name']}\n"
+        f"description: {role['description']}\n"
+        f"tools: {', '.join(_claude_tool(t) for t in role['tools'])}\n"
+        f"model: {role['claude_model']}\n"
+        "---\n"
+        + body
+    )
+
+
+def render_all(manifest: Path | None = None) -> dict[str, str]:
+    roles = load_manifest(manifest)
+    base = (manifest.parent if manifest else DATA)
+    out: dict[str, str] = {}
+    for name in REQUIRED_ROLES:
+        body_file = base / f"{name}.md"
+        try:
+            body = body_file.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        except OSError as exc:
+            raise RoleError(f"{name}: cannot read body {body_file}: {exc}") from exc
+        out[name] = render(roles[name], body)
+    return out
+
+
+def _normalized(path: Path) -> str | None:
+    try:
+        return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except OSError:
+        return None
+
+
+def drift(target: Path, manifest: Path | None = None) -> list[str]:
+    return [
+        f"{name}.md"
+        for name, text in render_all(manifest).items()
+        if _normalized(target / f"{name}.md") != text
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="exit 1 if files drift")
+    parser.add_argument("--target", type=Path, default=None, help="agents directory")
+    args = parser.parse_args(argv)
+    target = args.target or Path(__file__).resolve().parents[2] / ".claude" / "agents"
+    try:
+        if args.check:
+            stale = drift(target)
+            for name in stale:
+                print(f"out of date: {target / name}", file=sys.stderr)
+            return 1 if stale else 0
+        target.mkdir(parents=True, exist_ok=True)
+        for name, text in render_all().items():
+            (target / f"{name}.md").write_bytes(text.encode("utf-8"))
+    except RoleError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

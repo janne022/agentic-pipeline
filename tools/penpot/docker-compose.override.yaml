@@ -1,4 +1,4 @@
-# Local hardening over Penpot's official compose file (docker-compose.yaml,
+# Local hardening over Penpot's official compose file (upstream/docker-compose.yaml,
 # fetched verbatim from penpot/penpot tag 2.19.1). Values come from .env,
 # which tools/penpot/up.sh generates with random secrets and git ignores.
 #

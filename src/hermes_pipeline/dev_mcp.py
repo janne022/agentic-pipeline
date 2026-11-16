@@ -325,6 +325,12 @@ def acceptance_counts(body: str) -> dict[str, int]:
 
 _VERDICT = re.compile(r"^\W*VERDICT:\W*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)\b", re.M)
 _HEAD_LINE = re.compile(r"^\W*HEAD:\W*([0-9a-f]{7,40})\b", re.M)
+# Heading form posted on PRs: "## qa-judge (Sonnet), round 1 (`2673bbd`): APPROVE"
+_VERDICT_HEADING = re.compile(
+    r"^#{1,6}[ \t]*qa-judge\b(?P<rest>[^\n]*?)[ \t]*:[ \t]*\W*"
+    r"(?P<verdict>APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)\b[^\n]*$", re.M)
+_ROUND = re.compile(r"\bround[ \t]+(\d+)", re.I)
+_SHORT_SHA = re.compile(r"\b([0-9a-f]{7,40})\b")
 
 
 def last_verdict(items: list[dict[str, Any]], head_sha: str) -> dict[str, Any] | None:
@@ -333,12 +339,22 @@ def last_verdict(items: list[dict[str, Any]], head_sha: str) -> dict[str, Any] |
     for item in sorted(items, key=lambda i: i.get("createdAt") or i.get("submittedAt") or ""):
         body = item.get("body") or ""
         verdicts = _VERDICT.findall(body)
-        if not verdicts:
-            continue
+        round_no = None
         head = _HEAD_LINE.search(body)
         judged = head.group(1) if head else None
+        if not verdicts:
+            heading = _VERDICT_HEADING.search(body)
+            if not heading:
+                continue
+            verdicts = [heading.group("verdict")]
+            rest = heading.group("rest")
+            rnd = _ROUND.search(rest)
+            round_no = int(rnd.group(1)) if rnd else None
+            sha = _SHORT_SHA.search(rest)
+            judged = sha.group(1) if sha else judged
         found = {
             "verdict": verdicts[-1],
+            "round": round_no,
             "head": judged,
             "head_matches": bool(judged) and head_sha.startswith(judged),
             "author": (item.get("author") or {}).get("login"),

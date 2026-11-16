@@ -183,3 +183,16 @@ def test_create_rejects_unsafe_worktree_path_or_repository(board, tmp_path, fiel
     assert status == 400
     assert result['error'] in {'invalid_worktree_path', 'invalid_repository'}
     assert call(server, 'GET', '/api/cards')[1]['cards'] == []
+
+
+@pytest.mark.parametrize("code,status", [
+    ("stale_revision", 409), ("idempotency_payload_conflict", 409), ("feature_already_exists", 409),
+    ("invalid_repository", 400), ("anything_else", 400),
+])
+def test_board_error_table_maps_write_errors_and_hides_read_causes(code, status):
+    from hermes_pipeline.controller import ControllerError
+    from hermes_pipeline.local_board import board_error_reply
+    exc = ControllerError(code, "$.x", "expected", "actual")
+    assert board_error_reply(exc, read=False)[0] == status
+    assert board_error_reply(exc, read=False)[1]["error"] == code
+    assert board_error_reply(exc, read=True) == (404, {"error": "not_found"})

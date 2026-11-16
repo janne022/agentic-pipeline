@@ -18,7 +18,9 @@ import subprocess
 import time
 from typing import Any, Callable, Protocol
 import uuid
+import warnings
 
+from .model_routing import narrow_allowlist, trusted_allowlist
 from .process_supervisor import ProcessSupervisor
 from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen, rebaseline
 from .landing import verify_github_landing
@@ -818,6 +820,14 @@ def _generated_receipt_paths(milestone_id: str, artifact_rows: list[dict[str, st
     return set()
 
 
+def _require_safe_receipt_path(worktree: Path, rec_path: Path) -> None:
+    """Refuse a receipt path that escapes the worktree or crosses a symlink."""
+    if (not rec_path.resolve().is_relative_to(worktree.resolve())
+            or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
+        raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
+                              None, category="SECURITY_INCIDENT", retryable=False)
+
+
 class _ClosingConnection(sqlite3.Connection):
     """Close after the transaction context commits or rolls back."""
 
@@ -1019,7 +1029,11 @@ class Controller:
 
     def _owned_receipt_paths(self, conn: sqlite3.Connection, feature: sqlite3.Row) -> set[str]:
         entries = conn.execute(
-            "SELECT milestone_id, details_json FROM journal_events WHERE feature_id = ? AND event_type = 'MILESTONE_VERIFIED'",
+            "SELECT j.milestone_id AS milestone_id, j.details_json AS details_json, e.artifacts_json AS artifacts_json "
+            "FROM journal_events j LEFT JOIN evidence_records e ON e.feature_id = j.feature_id "
+            "AND e.milestone_id = j.milestone_id AND e.evidence_id = "
+            "CASE WHEN json_valid(j.details_json) THEN json_extract(j.details_json, '$.evidence_id') END "
+            "WHERE j.feature_id = ? AND j.event_type = 'MILESTONE_VERIFIED' ORDER BY j.seq",
             (feature["feature_id"],),
         ).fetchall()
         paths: set[str] = set()
@@ -1027,11 +1041,7 @@ class Controller:
             try:
                 details = json.loads(entry["details_json"])
                 marker = details.get("controller_generated_artifacts")
-                evidence = conn.execute(
-                    "SELECT artifacts_json FROM evidence_records WHERE feature_id = ? AND milestone_id = ? AND evidence_id = ?",
-                    (feature["feature_id"], entry["milestone_id"], details.get("evidence_id")),
-                ).fetchone()
-                if evidence is None or not isinstance(marker, list) or marker != json.loads(evidence["artifacts_json"]):
+                if entry["artifacts_json"] is None or not isinstance(marker, list) or marker != json.loads(entry["artifacts_json"]):
                     continue
                 generated = _generated_receipt_paths(entry["milestone_id"], marker, None)
                 if generated:
@@ -2848,15 +2858,9 @@ class Controller:
             if not artifact_rows:
                 art_dir = worktree / ".hermes" / "artifacts" / "controller"
                 rec_path = art_dir / f"{milestone_id}-{uuid.uuid4()}.json"
-                if (not rec_path.resolve().is_relative_to(worktree.resolve())
-                        or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
-                    raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
-                                          None, category="SECURITY_INCIDENT", retryable=False)
+                _require_safe_receipt_path(worktree, rec_path)
                 art_dir.mkdir(parents=True, exist_ok=True)
-                if (not rec_path.resolve().is_relative_to(worktree.resolve())
-                        or any(p.is_symlink() for p in [rec_path, *rec_path.parents] if p != worktree.parent)):
-                    raise ControllerError("artifact_verification_failed", "$.artifacts", "safe controller receipt path",
-                                          None, category="SECURITY_INCIDENT", retryable=False)
+                _require_safe_receipt_path(worktree, rec_path)
                 rec_bytes = json.dumps({"milestone_id": milestone_id, "head_sha": head_sha}, sort_keys=True).encode()
                 with rec_path.open("xb") as receipt:
                     receipt.write(rec_bytes)
@@ -3281,17 +3285,57 @@ class Controller:
                 if ci_state == "SUCCESS":
                     self._require_feature_dependencies(conn, feature_id)
                 f_row = self._require_feature_row(conn, feature_id)
-                if ci_state == "SUCCESS":
-                    self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 if head_sha != f_row["head_sha"]:
+                    # A notification for an old head is journaled as a no-op: no state, budget or revision change.
+                    cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                    if cached is None:
+                        res = {
+                            "feature_id": feature_id,
+                            "head_sha": head_sha,
+                            "ci_state": ci_state,
+                            "ignored": True,
+                            "ignored_reason": "stale_ci_head",
+                            "current_head_sha": f_row["head_sha"],
+                            "feature_state": f_row["feature_state"],
+                            "qa_state": f_row["qa_state"],
+                            "substantive_qa_spent": 0,
+                            "source_repair_spent": 0,
+                            "state": self._serialize_feature(conn, feature_id),
+                        }
+                        self._append_journal(
+                            conn,
+                            feature_id=feature_id,
+                            milestone_id=None,
+                            event_type="CI_NOTIFICATION_PROCESSED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                            actor_role="ci",
+                            run_id=None,
+                            lease_id=None,
+                            expected_revision=f_row["revision"],
+                            new_revision=f_row["revision"],
+                            source_head_sha=head_sha,
+                            contract_hash=f_row["contract_sha256"],
+                            evidence_ids=[],
+                            idempotency_key=idempotency_key,
+                            payload_for_idempotency=idem_payload,
+                            details={"ci_state": ci_state, "details": details or {}, "ignored": True,
+                                     "ignored_reason": "stale_ci_head"},
+                            result_snapshot=res,
+                        )
+                        conn.execute("COMMIT")
+                        return res
+                    if cached.get("ignored"):
+                        conn.execute("COMMIT")
+                        return cached
                     raise ControllerError(
                         "stale_ci_head", "$.head_sha", f"current feature head {f_row['head_sha']}",
                         head_sha, category="ACCEPTANCE_GAP", retryable=False,
                     )
+                if ci_state == "SUCCESS":
+                    self._require_worktree_available(conn, f_row["canonical_worktree"], owner=feature_id)
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
                     previous = cached.get("state") or {}
-                    if f_row["revision"] != previous.get("revision"):
+                    if cached.get("ignored") or f_row["revision"] != previous.get("revision"):
                         raise ControllerError(
                             "stale_ci_receipt", "$.idempotency_key", "current CI notification",
                             idempotency_key, category="ACCEPTANCE_GAP", retryable=False,
@@ -3618,6 +3662,15 @@ class Controller:
                 if f_row["feature_state"] != "QA_DEFECTS" or f_row["qa_state"] != "DEFECTS_FOUND":
                     raise ControllerError("repair_not_eligible", "$.qa_state", "recorded substantive defects",
                                           f_row["qa_state"], category="ACCEPTANCE_GAP", retryable=False)
+                if f_row["source_repair_rounds"] > 1:
+                    raise ControllerError(
+                        "repair_budget_exhausted",
+                        "$.source_repair_rounds",
+                        "at most 1 bounded repair round",
+                        f_row["source_repair_rounds"],
+                        category="ACCEPTANCE_GAP",
+                        retryable=False,
+                    )
                 if old_head_sha != f_row["head_sha"] or new_head_sha == old_head_sha:
                     raise ControllerError("invalid_repair_heads", "$.old_head_sha", "current head and a different new head",
                                           old_head_sha, category="ACCEPTANCE_GAP", retryable=False)
@@ -3637,16 +3690,6 @@ class Controller:
                 if not set(item.strip() for item in cited_defects).issubset(references):
                     raise ControllerError("unknown_repair_defect", "$.cited_defects", "recorded defect references",
                                           cited_defects, category="ACCEPTANCE_GAP", retryable=False)
-
-                if f_row["source_repair_rounds"] > 1:
-                    raise ControllerError(
-                        "repair_budget_exhausted",
-                        "$.source_repair_rounds",
-                        "at most 1 bounded repair round",
-                        f_row["source_repair_rounds"],
-                        category="ACCEPTANCE_GAP",
-                        retryable=False,
-                    )
 
                 new_rev = int(f_row["revision"]) + 1
                 conn.execute(
@@ -3707,22 +3750,32 @@ class Controller:
         *,
         head_sha: str,
         reviewer: str,
-        original_reviewer: str,
         passed: bool,
+        original_reviewer: str | None = None,
         metadata: dict[str, Any] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Record targeted verification of a repaired candidate by the original reviewer."""
-        if reviewer.strip().lower() != original_reviewer.strip().lower():
-            raise ControllerError(
-                "original_reviewer_mismatch",
-                "$.reviewer",
-                f"original reviewer {original_reviewer}",
-                reviewer,
-                category="SECURITY_INCIDENT",
-                retryable=False,
+        """Record targeted verification of a repaired candidate by the original reviewer.
+
+        The original reviewer is read from the journaled defect receipt. The caller-supplied
+        ``original_reviewer`` is deprecated and never used as authority; it is only checked
+        for consistency with ``reviewer`` when given (fail closed), and warns.
+        """
+        if original_reviewer is not None:
+            warnings.warn(
+                "original_reviewer is deprecated: the original reviewer is taken from the journaled defect receipt",
+                DeprecationWarning, stacklevel=2,
             )
+            if reviewer.strip().lower() != original_reviewer.strip().lower():
+                raise ControllerError(
+                    "original_reviewer_mismatch",
+                    "$.reviewer",
+                    f"original reviewer {original_reviewer}",
+                    reviewer,
+                    category="SECURITY_INCIDENT",
+                    retryable=False,
+                )
         if metadata is not None:
             validate_native_review_metadata(metadata, phase="targeted_verification")
 
@@ -3731,9 +3784,10 @@ class Controller:
             "feature_id": feature_id,
             "head_sha": head_sha,
             "reviewer": reviewer.strip(),
-            "original_reviewer": original_reviewer.strip(),
             "passed": passed,
         }
+        if original_reviewer is not None:
+            idem_payload["original_reviewer"] = original_reviewer.strip()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -3822,11 +3876,12 @@ class Controller:
                     "feature_id": feature_id,
                     "head_sha": head_sha,
                     "reviewer": reviewer,
-                    "original_reviewer": original_reviewer,
                     "passed": passed,
                     "targeted_qa_verifications_spent": tar_debit,
                     "state": state,
                 }
+                if original_reviewer is not None:
+                    res["original_reviewer"] = original_reviewer
                 self._append_journal(
                     conn,
                     feature_id=feature_id,
@@ -3915,11 +3970,13 @@ class Controller:
         feature_id: str,
         *,
         expected_head_sha: str,
-        provider_adapter_fn: Callable[[dict[str, Any]], dict[str, Any]],
+        provider_adapter_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Refuse provider submission until the authenticated release boundary exists."""
+        """Refuse provider submission until the authenticated release boundary exists.
+
+        ``provider_adapter_fn`` is accepted for compatibility and is never called."""
         idem_payload = {
             "op": "submit_release",
             "feature_id": feature_id,
@@ -4336,7 +4393,9 @@ class Controller:
     ) -> dict[str, Any]:
         with self._connect() as conn:
             feat = self._require_feature_row(conn, feature_id)
-            eff_allowlist = allowlist or DEFAULT_CODEX_ALLOWLIST
+            eff_allowlist = narrow_allowlist(
+                trusted_allowlist(self.root, DEFAULT_CODEX_ALLOWLIST), allowlist
+            )
             allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
             allowed_models = eff_allowlist.get("allowed_models", ["gpt-6-luna", "gpt-6.1-sol"])
             tier_defaults = eff_allowlist.get(
@@ -4964,7 +5023,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rtar.add_argument("--feature", required=True)
     p_rtar.add_argument("--head-sha", required=True)
     p_rtar.add_argument("--reviewer", required=True)
-    p_rtar.add_argument("--original-reviewer", required=True)
+    p_rtar.add_argument("--original-reviewer", default=None, help="deprecated; ignored as authority")
     p_rtar.add_argument("--passed", action="store_true", default=False)
     p_rtar.add_argument("--metadata-json", default=None)
     p_rtar.add_argument("--expected-revision", type=int, default=None)
@@ -4975,7 +5034,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--expected-head-sha", required=True)
     p_eval.add_argument("--pr-json", default=None)
 
-    p_srel = sub.add_parser("submit-release", help="submit release to provider adapter")
+    p_srel = sub.add_parser("submit-release", help="refused with release_disabled until an authenticated release boundary exists")
     p_srel.add_argument("--feature", required=True)
     p_srel.add_argument("--expected-head-sha", required=True)
     p_srel.add_argument("--expected-revision", type=int, default=None)
@@ -5230,7 +5289,6 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             out = ctrl.submit_release(
                 args.feature,
                 expected_head_sha=args.expected_head_sha,
-                provider_adapter_fn=lambda p: {"status": "acknowledged", "merge_acknowledged": True, "landed": False},
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
             )

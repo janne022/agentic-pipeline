@@ -104,6 +104,36 @@ def parser_for(language: Any) -> Any:
 _LOG = logging.getLogger(__name__)
 
 
+#: Per-repo memo of `vendored_dirs`, keyed on the resolved repo path. Each entry
+#: holds the stat signature of the manifest and of every listed `VENDORED.md`,
+#: so a long-lived process (the MCP server) re-reads after either changes.
+_VENDORED_CACHE: dict[Path, tuple[Any, ...]] = {}
+#: (repo, directory-or-"", reason) triples already warned about this process.
+_VENDORED_WARNED: set[tuple[Path, str, str]] = set()
+
+
+def clear_vendored_cache() -> None:
+    """Drop the `vendored_dirs` memo and the warn-once record (tests, reload)."""
+    _VENDORED_CACHE.clear()
+    _VENDORED_WARNED.clear()
+
+
+def _file_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _warn_once(repo: Path, entry: str, reason: str, message: str, *args: object) -> None:
+    key = (repo, entry, reason)
+    if key in _VENDORED_WARNED:
+        return
+    _VENDORED_WARNED.add(key)
+    _LOG.warning(message, *args)
+
+
 def vendored_dirs(repo: Path) -> tuple[tuple[str, ...], ...]:
     """The owner-listed `vendored:` directories of `.hermes/pipeline.yaml`.
 
@@ -115,11 +145,41 @@ def vendored_dirs(repo: Path) -> tuple[tuple[str, ...], ...]:
     gates require: a manifest edit alone cannot hide a tree from the graph. A
     missing, unreadable or invalid manifest yields no exclusions, so the graph
     errs toward indexing more; a manifest that is present but yields none (or
-    drops an entry) logs a warning saying why.
+    drops an entry) logs a warning saying why, once per process per reason.
+
+    The result is cached per repository and re-derived when the manifest or
+    any listed `VENDORED.md` changes (mtime_ns or size).
     """
     manifest_path = repo / ".hermes" / "pipeline.yaml"
-    if not manifest_path.is_file():
+    key = repo.resolve()
+    manifest_sig = _file_signature(manifest_path)
+    if manifest_sig is None:
+        _VENDORED_CACHE.pop(key, None)
         return ()
+    cached = _VENDORED_CACHE.get(key)
+    if cached is not None and cached[0] == manifest_sig:
+        _, listed_sigs, result = cached
+        if all(
+            _file_signature(repo / entry / "VENDORED.md") == sig
+            for entry, sig in listed_sigs
+        ):
+            return result
+    listed, result = _derive_vendored(repo, key, manifest_path)
+    if listed is not None:
+        _VENDORED_CACHE[key] = (
+            manifest_sig,
+            tuple((e, _file_signature(repo / e / "VENDORED.md")) for e in listed),
+            result,
+        )
+    else:
+        _VENDORED_CACHE.pop(key, None)
+    return result
+
+
+def _derive_vendored(
+    repo: Path, key: Path, manifest_path: Path
+) -> tuple[list[str] | None, tuple[tuple[str, ...], ...]]:
+    """Read the manifest; return (listed entries or None if uncacheable, kept)."""
     try:
         import yaml
 
@@ -128,37 +188,44 @@ def vendored_dirs(repo: Path) -> tuple[tuple[str, ...], ...]:
 
         raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     except Exception as exc:
-        _LOG.warning(
+        _warn_once(
+            key, "", "unreadable",
             "vendored: list ignored, cannot read %s (%s: %s); nothing is excluded",
             manifest_path, type(exc).__name__, exc,
         )
-        return ()
+        return None, ()
     if not isinstance(raw, dict):
-        _LOG.warning(
+        _warn_once(
+            key, "", "not-mapping",
             "vendored: list ignored, %s is not a mapping; nothing is excluded",
             manifest_path,
         )
-        return ()
+        return [], ()
     errors: list[str] = []
     listed = _validate_vendored(raw.get("vendored"), errors)
     if errors:
-        _LOG.warning(
+        _warn_once(
+            key, "", "invalid:" + "; ".join(errors),
             "vendored: list ignored, invalid entries (%s); nothing is excluded",
             "; ".join(errors),
         )
-        return ()
+        return [], ()
     kept: list[str] = []
     for entry in listed:
         problem = _provenance_problem(repo, entry)
         if problem:
-            _LOG.warning(
-                "vendored: %s is still indexed by the graph: %s", entry, problem
+            _warn_once(
+                key, entry, problem,
+                "vendored: %s is still indexed by the graph: %s", entry, problem,
             )
         else:
             kept.append(entry)
     if listed and not kept:
-        _LOG.warning("vendored: list names %d directories but none is excluded", len(listed))
-    return tuple(tuple(entry.split("/")) for entry in kept)
+        _warn_once(
+            key, "", "none-excluded",
+            "vendored: list names %d directories but none is excluded", len(listed),
+        )
+    return list(listed), tuple(tuple(entry.split("/")) for entry in kept)
 
 
 def discover_files(repo: Path) -> list[str]:
