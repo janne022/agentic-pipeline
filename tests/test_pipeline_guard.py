@@ -506,6 +506,58 @@ class TestWorkspaceEscape:
         assert result["action"] == "block"
         assert result["message"].startswith("[G-B3]")
 
+    def test_backslash_reading_keeps_path_separators(self, guard):
+        """The Windows reading of a command leaves backslashes in a path token (any OS)."""
+        assert guard._command_segments(r"git -C C:\other\repo status", escapes=False) == [
+            ["git", "-C", r"C:\other\repo", "status"]
+        ]
+        assert guard._command_segments(r'git -C "C:\other repo\x" status', escapes=False) == [
+            ["git", "-C", r"C:\other repo\x", "status"]
+        ]
+        assert guard._command_segments(r"git -C \\srv\share\r status", escapes=False) == [
+            ["git", "-C", r"\\srv\share\r", "status"]
+        ]
+
+    @pytest.mark.skipif(os.name != "nt", reason="backslash paths are Windows paths")
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git -C {p} status",
+            'git -C "{p}" status',
+            "git -C '{p}' status",
+            "cd {p} && git status",
+            'cd "{p}" && git status',
+            "git push {p} HEAD:refs/heads/feat/x",
+            r"git -C {inside}\..\elsewhere status",
+            r"git -C ..\elsewhere status",
+            r"git -C \\server\share\repo status",
+            r"git -C Z:\other\repo status",
+            r"cd Z:\ && git status",
+        ],
+    )
+    def test_blocks_backslash_paths_outside_the_workspace(self, guard, workspace_repos, template):
+        inside, outside = workspace_repos
+        command = template.format(p=str(outside), inside=str(inside))
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    @pytest.mark.skipif(os.name != "nt", reason="backslash paths are Windows paths")
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git -C {p} status",
+            'git -C "{p}" status',
+            "cd {p} && git status",
+            r"git -C {p}\sub\.. status",
+            r"git -C .\sub status",
+        ],
+    )
+    def test_allows_backslash_paths_inside_the_workspace(self, guard, workspace_repos, template):
+        inside, _outside = workspace_repos
+        (inside / "sub").mkdir(exist_ok=True)
+        command = template.format(p=str(inside))
+        assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None, command
+
     def test_does_not_block_non_git_commands(self, guard, workspace_repos):
         assert guard._on_pre_tool_call(
             tool_name="terminal", args={"command": "ls -la ../elsewhere"}
