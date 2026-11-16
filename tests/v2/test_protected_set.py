@@ -85,9 +85,7 @@ def test_controller_refuses_weakened_worker_output(tmp_path):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
-    (repo / "tests" / "test_a.py").write_text("def test_a():
-    assert 1
-")
+    (repo / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
     base = _init_git_repo(repo)
     ctrl = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
     state = ctrl.create_feature("feat-ps", repository=TEST_REPO, worktree_path=str(repo), branch="main",
