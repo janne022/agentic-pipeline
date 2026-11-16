@@ -332,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         help="pattern report over the harvested qa-judge review findings",
     )
     p_find.add_argument("action", choices=["report"])
-    p_find.add_argument("--data", type=Path, default=Path("data") / "review" "-findings")
+    p_find.add_argument("--data", type=Path, default=Path("data/review-findings"))  # g0:allow:secrets #265 repo path, not a credential
     p_find.add_argument("--json", action="store_true", dest="as_json")
 
     sub.add_parser(
