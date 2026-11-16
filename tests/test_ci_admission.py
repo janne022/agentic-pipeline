@@ -137,3 +137,56 @@ def test_windows_refuses_with_unsupported_code(tmp_path, monkeypatch):
                                     expected_revision=rev, idempotency_key="qa-win",
                                     **auth.simulated_admission(HEAD))
     assert "CI_ADMISSION_REFUSED:ci_admission_unsupported_platform" in refused["reasons"]
+
+
+def test_mac_encoding_does_not_alias_separator_in_run_id():
+    auth = CIAdmissionAuthority()
+    credential = auth.issue("run", HEAD)
+    assert auth.verify("run", HEAD, credential)
+    assert not auth.verify("run|" + HEAD, HEAD, credential)
+    assert not auth.verify("run", "not-a-sha", credential)
+    with pytest.raises(ValueError):
+        auth.issue("run", "short")
+
+
+def test_non_ascii_digit_expiry_is_invalid_not_an_error():
+    auth = CIAdmissionAuthority()
+    assert auth.verify("run", HEAD, "\u0661\u0662." + "a" * 64) is False
+    assert auth.verify("run", HEAD, "12.\u00e9") is False
+
+
+@linux_only
+def test_observe_ci_admits_passed_receipt_for_exact_head(tmp_path):
+    ctrl = make(tmp_path, None)
+    seen = []
+
+    def observer(repo, number):
+        seen.append((repo, number))
+        return receipt(HEAD)
+
+    out = ctrl.observe_ci("feature", pr_number=1, observer=observer)
+    assert out["admitted"] is True and seen == [("example/repo", 1)]
+    assert ctrl.get_feature("feature")["ci_state"] == "SUCCESS"
+    assert "ci_credential" not in str(out)
+
+
+@linux_only
+def test_observe_ci_refuses_other_head_failure_and_observer_error(tmp_path):
+    ctrl = make(tmp_path, None)
+    other = ctrl.observe_ci("feature", pr_number=1, observer=lambda r, n: receipt(OTHER))
+    assert other["admitted"] is False and other["result"]["ignored"] is True
+    failed = ctrl.observe_ci("feature", pr_number=1, observer=lambda r, n: receipt(HEAD, state="failed"))
+    assert failed["admitted"] is False
+    assert ctrl.get_feature("feature")["ci_state"] == "FAILED"
+    for bad in ({"state": "auth_error", "head": ""}, {"state": "transient_error", "head": HEAD}, {}):
+        out = ctrl.observe_ci("feature", pr_number=1, observer=lambda r, n, bad=bad: bad)
+        assert out["admitted"] is False
+    assert ctrl.get_feature("feature")["ci_state"] == "FAILED"
+
+
+def test_observe_ci_windows_refuses(tmp_path, monkeypatch):
+    ctrl = make(tmp_path, None)
+    monkeypatch.setattr(ci_admission.sys, "platform", "win32")
+    with pytest.raises(ControllerError) as exc:
+        ctrl.observe_ci("feature", pr_number=1, observer=lambda r, n: receipt(HEAD))
+    assert exc.value.code == "ci_admission_unsupported_platform"

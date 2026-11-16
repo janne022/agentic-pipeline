@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import re
 import secrets
 import sys
 import time
@@ -24,6 +26,7 @@ from typing import Any, Callable
 
 UNSUPPORTED_CODE = "ci_admission_unsupported_platform"
 DEFAULT_TTL_SECONDS = 900
+_HEAD = re.compile(r"[0-9a-f]{40}")
 
 
 def platform_supported() -> bool:
@@ -40,18 +43,23 @@ class CIAdmissionAuthority:
         self._clock = clock
 
     def _mac(self, run_id: str, head: str, expiry: int) -> str:
-        message = f"{run_id}|{head}|{expiry}".encode()
+        # JSON encoding is injective, so a separator inside run_id cannot alias another tuple.
+        message = json.dumps([run_id, head, expiry], separators=(",", ":")).encode()
         return hmac.new(self._secret, message, hashlib.sha256).hexdigest()
 
     def issue(self, run_id: str, head: str, *, ttl: int = DEFAULT_TTL_SECONDS) -> str:
+        if not _HEAD.fullmatch(head):
+            raise ValueError("head must be a 40-hex SHA")
         expiry = int(self._clock()) + int(ttl)
         return f"{expiry}.{self._mac(run_id, head, expiry)}"
 
     def verify(self, run_id: str, head: str, credential: object) -> bool:
         if not isinstance(credential, str) or not isinstance(run_id, str) or not run_id:
             return False
+        if not isinstance(head, str) or not _HEAD.fullmatch(head):
+            return False
         expiry_text, _, mac = credential.partition(".")
-        if not expiry_text.isdigit() or not mac:
+        if not (expiry_text.isascii() and expiry_text.isdigit()) or not mac or not mac.isascii():
             return False
         expiry = int(expiry_text)
         if not hmac.compare_digest(mac, self._mac(run_id, head, expiry)):
