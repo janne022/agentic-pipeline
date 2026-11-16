@@ -13,6 +13,16 @@ import re
 from pathlib import Path
 from typing import Any, Mapping
 
+
+def unquote(text: str) -> str:
+    """Percent-decode a ``file:`` URL part (stdlib ``urllib`` is not imported here)."""
+    raw = re.sub(
+        rb"%([0-9A-Fa-f]{2})",
+        lambda m: bytes([int(m.group(1), 16)]),
+        text.encode("utf-8", "surrogateescape"),
+    )
+    return raw.decode("utf-8", "surrogateescape")
+
 logger = logging.getLogger(__name__)
 
 _RULE_COMPLETION = "G-B2"
@@ -227,7 +237,7 @@ _GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"
 _PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
                             "--recurse-submodules"}
 _PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
-_GIT_NAMES = {"git", "git.exe"}
+_GIT_NAMES = {"git", "git.exe", "git.cmd"}
 _MAX_NESTING = 3
 # The flag after which a shell takes its script as one word. Only that word is
 # parsed again: other quoted text (a commit message) is data, not a command.
@@ -250,7 +260,8 @@ def _push_arguments(segment: list[str]) -> list[str] | None:
     spaces in it, so it never matches here.
     """
     for start, word in enumerate(segment):
-        if not word.lower().endswith(("git", "git.exe", "git\"", "git'", "git.exe\"", "git.exe'")):
+        if not word.lower().endswith(("git", "git.exe", "git.cmd", "git\"", "git'",
+                                      "git.exe\"", "git.exe'", "git.cmd\"", "git.cmd'")):
             continue  # cheap pre-filter before the path check
         if Path(word.strip("\"'")).name.lower() not in _GIT_NAMES:
             continue
@@ -314,7 +325,7 @@ _RAW_JOINERS_RE = re.compile(r"""["'\\]""")
 _RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
 
 
-_GLUED_GIT_RE = re.compile(r"(?:^|[^a-z0-9])git(?:\.exe)?$")
+_GLUED_GIT_RE = re.compile(r"(?:^|[^a-z0-9])git(?:\.exe|\.cmd)?$")
 
 
 def _is_git_word(raw: str) -> bool:
@@ -493,7 +504,12 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 def _looks_like_path(token: str) -> bool:
     """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
+    # Accepted gap: a remote spelled `o:x` is read as a drive path here. Windows git
+    # reads a one-letter `X:` prefix as a drive too, so the rare false positive only
+    # affects a remote name git itself cannot use.
     if os.name == "nt" and ("\\" in token or _DRIVE_RE.match(token)):
+        return True
+    if token.lower().startswith("file:"):
         return True
     return token.startswith(("/", "./", "../", "~")) or "/" in token
 
@@ -562,7 +578,9 @@ def _shorten_long_words(command: str) -> str:
     return _LONG_WORD_RE.sub(lambda m: _shorten_run(m.group(0)), command)
 
 
-def _command_segments(command: str, escapes: bool = True) -> list[list[str]]:
+def _command_segments(
+    command: str, escapes: bool = True, strict: bool = False
+) -> list[list[str]]:
     """Split a command line into one token list per command.
 
     Quoting has to be resolved before a word can be called a command word: a
@@ -593,6 +611,8 @@ def _command_segments(command: str, escapes: bool = True) -> list[list[str]]:
                 tokens.extend(line_tokens)
                 tokens.append("\n")
     except ValueError:
+        if strict:
+            raise
         # Unbalanced quotes: one opaque segment, so a later real target still counts.
         return [_shell_tokens(command, escapes)]
     segments: list[list[str]] = []
@@ -633,11 +653,33 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
     seen: set[tuple[str, str]] = set()
     targets: list[tuple[str, str]] = []
     for escapes in readings:
-        for found in _git_targets_of(_command_segments(command, escapes)):
+        try:
+            segments = _command_segments(command, escapes, strict=True)
+            broken = False
+        except ValueError:
+            segments = _command_segments(command, escapes)
+            broken = True
+        for condition, target in _git_targets_of(segments):
+            # An unbalanced quote leaves a target half-tokenized (`git -C "/out`
+            # reads as the relative `"/out`), so a target that still carries a
+            # quote character cannot be resolved: it is refused, not guessed.
+            if broken and _QUOTE_RE.search(target):
+                condition = _UNBALANCED_CONDITION
+            found = (condition, target)
             if found not in seen:
                 seen.add(found)
                 targets.append(found)
     return targets
+
+
+_QUOTE_RE = re.compile(r"""["']""")
+_UNBALANCED_CONDITION = "git target with an unbalanced quote"
+_GIT_COMMAND_NAMES = frozenset({"git", "git.exe", "git.cmd"})
+
+
+def _is_git_command(word: str) -> bool:
+    """``git``, ``git.exe`` or ``git.cmd``, with or without a path prefix (either separator)."""
+    return re.split(r"[\\/]", word.lower())[-1] in _GIT_COMMAND_NAMES
 
 
 def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
@@ -649,7 +691,7 @@ def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
     words = [segment[index].lower() for index, segment in commands]
     targets: list[tuple[str, str]] = []
     for (index, segment), word in zip(commands, words):
-        if word == "git":
+        if _is_git_command(word):
             arguments = segment[index + 1 :]
             for position, token in enumerate(arguments):
                 if token == "-C" and position + 1 < len(arguments):
@@ -662,7 +704,11 @@ def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
                     if _looks_like_path(token):
                         targets.append(("git push destination", token))
                     break
-        elif word == "cd" and "git" in words:
+        elif word == "cd" and (
+            any(_is_git_command(w) for w in words)
+            # The unbalanced-quote fallback is one opaque segment: `cd "x && git status`.
+            or any(_is_git_command(t) for t in segment)
+        ):
             target = next((t for t in segment[index + 1 :] if _looks_like_path(t)), "")
             if target:
                 targets.append(("git after cd", target))
@@ -686,7 +732,29 @@ def _msys_drive_path(target: str, windows: bool) -> str:
     return f"{match.group(1).upper()}:/{target[match.end():].lstrip('/')}"
 
 
+def _file_url_path(target: str, windows: bool) -> str:
+    """The filesystem path a ``file:`` URL names; any other target is returned as is.
+
+    ``file:///x`` and ``file://localhost/x`` are ``/x`` (``file:///C:/x`` is
+    ``C:/x`` on Windows). Any other host names a network share (``//host/x``),
+    which is outside every workspace. ``file:x`` and ``file:/x`` are plain paths.
+    """
+    if target[:5].lower() != "file:":
+        return target
+    rest = target[5:]
+    if not rest.startswith("//"):
+        return unquote(rest)
+    authority, slash, tail = rest[2:].partition("/")
+    path = unquote(slash + tail)
+    if authority.lower() in ("", "localhost"):
+        if windows and re.match(r"^/[A-Za-z]:", path):
+            path = path[1:]
+        return path
+    return "//" + unquote(authority) + path
+
+
 def _resolve_target(workspace: Path, target: str) -> Path:
+    target = _file_url_path(target, os.name == "nt")
     path = Path(os.path.expanduser(_msys_drive_path(target, os.name == "nt")))
     return path if path.is_absolute() else workspace / path
 
@@ -707,6 +775,12 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
         return None
     inside = root.resolve()
     for condition, target in _git_targets(command):
+        if condition == _UNBALANCED_CONDITION:
+            return _block(
+                _RULE_WORKSPACE_ESCAPE,
+                f"refused {target!r}: the command has an unbalanced quote, so the git target "
+                "cannot be resolved against the worker workspace. Quote the path completely.",
+            )
         resolved = _resolve_target(inside, target).resolve()
         if not resolved.is_relative_to(inside):
             return _block(

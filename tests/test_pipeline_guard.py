@@ -616,6 +616,102 @@ class TestWorkspaceEscape:
         assert result["action"] == "block"
         assert result["message"].startswith("[G-B3]")
 
+    @pytest.mark.parametrize(
+        "template",
+        [
+            'git -C "{outside} status',
+            "git -C '{outside} status",
+            'cd "{outside} && git status',
+            'git push "{outside} HEAD:refs/heads/feat/x',
+        ],
+    )
+    def test_blocks_an_unbalanced_quote_on_a_target(self, guard, workspace_repos, template):
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": template.format(outside=outside)}
+        )
+        assert result is not None and result["message"].startswith("[G-B3]")
+
+    def test_allows_an_unbalanced_quote_outside_a_target(self, guard, workspace_repos):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "git status && echo don't"}
+        ) is None
+
+    @pytest.mark.parametrize(
+        "launcher",
+        [
+            "git.exe", "GIT.EXE", "git.cmd", "Git.Cmd",
+            "/usr/bin/git", "/mingw64/bin/git.exe",
+            "C:/Program Files/Git/cmd/git.exe",
+            r"C:\Program Files\Git\cmd\git.exe",
+        ],
+    )
+    @pytest.mark.parametrize("template", ["{git} -C {outside} status", "cd {outside} && {git} status"])
+    def test_blocks_escape_through_a_git_executable_name(
+        self, guard, workspace_repos, launcher, template
+    ):
+        if "\\" in launcher and os.name != "nt":
+            pytest.skip("backslash launcher paths are a Windows spelling")
+        _inside, outside = workspace_repos
+        git = f'"{launcher}"' if " " in launcher else launcher
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": template.format(git=git, outside=outside)}
+        )
+        assert result is not None and result["message"].startswith("[G-B3]")
+
+    @pytest.mark.parametrize("name", ["git.exe", "git.cmd", "GIT.EXE"])
+    def test_default_branch_push_is_refused_for_every_git_name(self, guard, name):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": f"{name} push origin main"}
+        )
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-A]")
+
+    @pytest.mark.parametrize(
+        ("target", "windows", "expected"),
+        [
+            ("file:///tmp/x", False, "/tmp/x"),
+            ("FILE:///tmp/x", False, "/tmp/x"),
+            ("file://localhost/tmp/x", False, "/tmp/x"),
+            ("file:///C:/x", True, "C:/x"),
+            ("file:///C:/x", False, "/C:/x"),
+            ("file:///a%20b", False, "/a b"),
+            ("file://host/share/x", False, "//host/share/x"),
+            ("file:rel/x", False, "rel/x"),
+            ("origin", False, "origin"),
+        ],
+    )
+    def test_file_url_path(self, guard, target, windows, expected):
+        assert guard._file_url_path(target, windows) == expected
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git push {url} HEAD:refs/heads/feat/x",
+            "git -C {url} status",
+            "git push file://localhost{path} HEAD:refs/heads/feat/x",
+            "git push file://remotehost/share/x HEAD:refs/heads/feat/x",
+            "git push file://../elsewhere HEAD:refs/heads/feat/x",
+        ],
+    )
+    def test_blocks_file_url_push_targets_outside(self, guard, workspace_repos, template):
+        _inside, outside = workspace_repos
+        path = outside.as_posix()
+        url = "file:///" + path.lstrip("/")
+        result = guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": template.format(url=url, path="/" + path.lstrip("/"))},
+        )
+        assert result is not None and result["message"].startswith("[G-B3]")
+
+    def test_allows_a_file_url_push_target_inside(self, guard, workspace_repos):
+        inside, _outside = workspace_repos
+        url = "file:///" + inside.as_posix().lstrip("/")
+        assert guard._on_pre_tool_call(
+            tool_name="terminal",
+            args={"command": f"git push {url} HEAD:refs/heads/feat/x"},
+        ) is None
+
     def test_blocks_escape_after_unbalanced_quotes(self, guard, workspace_repos):
         """A broken quote must not swallow the rest of the line into data."""
         _inside, outside = workspace_repos
