@@ -656,10 +656,12 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
         try:
             segments = _command_segments(command, escapes, strict=True)
             broken = False
+            extra: list[tuple[str, str]] = []
         except ValueError:
             segments = _command_segments(command, escapes)
             broken = True
-        for condition, target in _git_targets_of(segments):
+            extra = [] if _quotes_balance(command, escapes) else _piece_targets(command, escapes)
+        for condition, target in [*_git_targets_of(segments, escapes), *extra]:
             # An unbalanced quote leaves a target half-tokenized (`git -C "/out`
             # reads as the relative `"/out`), so a target that still carries a
             # quote character cannot be resolved: it is refused, not guessed.
@@ -672,6 +674,49 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
     return targets
 
 
+def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
+    """Targets of a command whose quotes do not balance, read piece by piece.
+
+    An unbalanced quote earlier in the line swallows a later git segment
+    (``echo " ; git -C /out status``). The text is cut at every separator
+    character, quoted or not, and each piece is read on its own: a piece that
+    reads is checked as usual, and a piece that names git but cannot be read is
+    refused. A piece without git (``echo don't``) is harmless data. Only used
+    when the whole text does not balance; a quote spanning lines does.
+    """
+    targets: list[tuple[str, str]] = []
+    text = _strip_heredoc_bodies(_join_continuations(command))
+    for piece in re.split(r"[;&|\n]+", text):
+        try:
+            inner = _command_segments(piece, escapes, strict=True)
+        except ValueError:
+            if _GIT_BOUNDARY_RE.search(piece):
+                targets.append((_UNBALANCED_CONDITION, piece.strip()[:80]))
+            continue
+        targets.extend(_git_targets_of(inner, escapes))
+    return targets
+
+
+def _quotes_balance(command: str, escapes: bool) -> bool:
+    """True when the whole text (newlines as plain whitespace) tokenizes."""
+    import shlex
+
+    lexer = shlex.shlex(_strip_heredoc_bodies(_shorten_long_words(command)), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = "#"
+    if not escapes:
+        lexer.escape = ""
+        lexer.escapedquotes = ""
+    try:
+        list(lexer)
+    except ValueError:
+        return False
+    return True
+
+
+_GIT_BOUNDARY_RE = re.compile(
+    r"(?<![A-Za-z0-9])git(?:\.exe|\.cmd)?(?![A-Za-z0-9])", re.IGNORECASE
+)
 _QUOTE_RE = re.compile(r"""["']""")
 _UNBALANCED_CONDITION = "git target with an unbalanced quote"
 _GIT_COMMAND_NAMES = frozenset({"git", "git.exe", "git.cmd"})
@@ -682,7 +727,23 @@ def _is_git_command(word: str) -> bool:
     return re.split(r"[\\/]", word.lower())[-1] in _GIT_COMMAND_NAMES
 
 
-def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
+_SCRIPT_FLAG_RE = re.compile(r"^-[A-Za-z]*c$")
+_SCRIPT_WORDS = {"-command", "/c", "/k", "/r", "eval", "iex", "invoke-expression"}
+_GIT_WORD_RE = re.compile(r"git", re.IGNORECASE)
+
+
+def _script_tokens(segment: list[str]) -> list[str]:
+    """Words a shell, ``cmd`` or PowerShell will parse again as a command line."""
+    return [
+        token
+        for previous, token in zip(segment, segment[1:])
+        if previous.lower() in _SCRIPT_WORDS or _SCRIPT_FLAG_RE.match(previous)
+    ]
+
+
+def _git_targets_of(
+    segments: list[list[str]], escapes: bool = True, depth: int = 0
+) -> list[tuple[str, str]]:
     commands = [
         (index, segment)
         for segment in segments
@@ -690,21 +751,28 @@ def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
     ]
     words = [segment[index].lower() for index, segment in commands]
     targets: list[tuple[str, str]] = []
+    for segment in segments:
+        # A launcher (`call`, `start "" git`, `cmd /c`, `xargs`, `sudo`, ...) can sit
+        # before git, and listing launchers fails open on the next one, so git is
+        # looked for at any position in the segment.
+        for position, word in enumerate(segment):
+            if _is_git_command(word):
+                targets.extend(_git_arguments_targets(segment[position + 1 :]))
+        # A script word handed to a shell is a command line of its own.
+        for script in _script_tokens(segment):
+            if not _GIT_WORD_RE.search(script):
+                continue
+            if depth >= _MAX_NESTING:
+                targets.append((_UNBALANCED_CONDITION, script))
+                continue
+            try:
+                inner = _command_segments(script, escapes, strict=True)
+            except ValueError:
+                targets.append((_UNBALANCED_CONDITION, script))
+                continue
+            targets.extend(_git_targets_of(inner, escapes, depth + 1))
     for (index, segment), word in zip(commands, words):
-        if _is_git_command(word):
-            arguments = segment[index + 1 :]
-            for position, token in enumerate(arguments):
-                if token == "-C" and position + 1 < len(arguments):
-                    targets.append(("git -C", arguments[position + 1]))
-            push = next((i for i, token in enumerate(arguments) if token == "push"), None)
-            if push is not None:
-                for token in arguments[push + 1 :]:
-                    if token.startswith("-"):
-                        continue
-                    if _looks_like_path(token):
-                        targets.append(("git push destination", token))
-                    break
-        elif word == "cd" and (
+        if word == "cd" and (
             any(_is_git_command(w) for w in words)
             # The unbalanced-quote fallback is one opaque segment: `cd "x && git status`.
             or any(_is_git_command(t) for t in segment)
@@ -712,6 +780,22 @@ def _git_targets_of(segments: list[list[str]]) -> list[tuple[str, str]]:
             target = next((t for t in segment[index + 1 :] if _looks_like_path(t)), "")
             if target:
                 targets.append(("git after cd", target))
+    return targets
+
+
+def _git_arguments_targets(arguments: list[str]) -> list[tuple[str, str]]:
+    targets: list[tuple[str, str]] = []
+    for position, token in enumerate(arguments):
+        if token == "-C" and position + 1 < len(arguments):
+            targets.append(("git -C", arguments[position + 1]))
+    verb = next((i for i, token in enumerate(arguments) if token == "push"), None)
+    if verb is not None:
+        for token in arguments[verb + 1 :]:
+            if token.startswith("-"):
+                continue
+            if _looks_like_path(token):
+                targets.append(("git push destination", token))
+            break
     return targets
 
 
@@ -778,8 +862,9 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
         if condition == _UNBALANCED_CONDITION:
             return _block(
                 _RULE_WORKSPACE_ESCAPE,
-                f"refused {target!r}: the command has an unbalanced quote, so the git target "
-                "cannot be resolved against the worker workspace. Quote the path completely.",
+                f"refused {target!r}: the command has an unbalanced quote or a script nested "
+                "too deeply to read, so the git target cannot be resolved against the "
+                "worker workspace. Quote the path completely.",
             )
         resolved = _resolve_target(inside, target).resolve()
         if not resolved.is_relative_to(inside):
