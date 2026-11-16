@@ -44,6 +44,39 @@ def _safe_error(error: BaseException) -> str:
     return re.sub(r"(?i)\bbearer[ \t]+[^\s,;]+", "Bearer [redacted]", text)[:1200]
 
 
+_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})|(?i:bearer)[ \t]+[^ \t,;]+")
+_PREFIX = re.compile(r"base '[A-Za-z0-9_./-]+' required checks at head [0-9a-f]{12}: ")
+_ENUM = r"(?:'[a-z_]+'|None)"
+_DETAIL = re.compile(r"never run or missing required app|commit status '[a-z_]+'|"
+                     + re.escape("[") + r"(?:[(]" + _ENUM + ", " + _ENUM + r"[)](?:, )?)*" + re.escape("]"))
+
+
+def _safe_evidence(evidence: str, required) -> str:
+    """Redact CI evidence built by mergedecide._check_contexts without hiding check names.
+
+    Only text that exactly matches the shapes that function builds from policy check
+    names and GitHub status enums keeps its names. Anything else is redacted like any
+    provider error (fail closed), so a keyword-named check cannot shield other text.
+    """
+    names = {str(item[0] if isinstance(item, tuple) else item) for item in required}
+    ordered = ", ".join(str(item[0] if isinstance(item, tuple) else item) for item in required)
+    done = re.fullmatch(r"(.*): completed/success at head [0-9a-f]{12}", evidence, re.S)
+    if done and ordered and done.group(1) == ordered:
+        return _NAME_TOKEN.sub("[redacted]", evidence)[:1200]
+    prefix = _PREFIX.match(evidence)
+    if prefix:
+        pieces = evidence[prefix.end():].split("; ")
+        kept = True
+        for piece in pieces:
+            name, sep, detail = piece.partition(": ")
+            if not sep or name not in names or not _DETAIL.fullmatch(detail):
+                kept = False
+                break
+        if kept:
+            return _NAME_TOKEN.sub("[redacted]", evidence)[:1200]
+    return _safe_error(Exception(evidence))
+
+
 def _profile_error(message: str) -> str:
     profile = Path(os.environ.get("HERMES_HOME", "default")).name or "current"
     return f"profile {profile}: {message}"
@@ -112,7 +145,7 @@ def verdict(repo: str, number: int) -> dict:
             receipt = CIVerdict("pending", head, base, diagnostic="Required-check policy is empty; review cannot be authorized")
         elif condition.met:
             receipt = CIVerdict("passed", head, base, references, run_refs, failed_jobs,
-                                _safe_error(Exception(condition.evidence)))
+                                _safe_evidence(condition.evidence, required))
         else:
             terminal_failure = any(f"'{outcome}'" in condition.evidence for outcome in (
                 "failure", "error", "cancelled", "timed_out", "action_required", "startup_failure",
@@ -120,7 +153,7 @@ def verdict(repo: str, number: int) -> dict:
             ))
             state = "failed" if terminal_failure else "pending"
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
-                                _safe_error(Exception(condition.evidence)),
+                                _safe_evidence(condition.evidence, required),
                                 60 if state == "pending" else None)
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):
