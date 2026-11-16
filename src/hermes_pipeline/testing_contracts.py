@@ -141,17 +141,17 @@ def validate_asvs_scope(contract: dict) -> list[str] | None:
     if type(decl) is not dict or set(decl) != {'version', 'in_scope', 'mappings'}:
         raise ContractError('INVALID_FIELD', '$.asvs', 'object with exactly version, in_scope, mappings', decl)
     if decl['version'] != _asvs.PINNED_VERSION:
-        raise ContractError('ASVS_VERSION_MISMATCH', '$.asvs.version', f'pinned ASVS version {_asvs.PINNED_VERSION}', decl['version'])
+        raise ContractError('ASVS_VERSION_MISMATCH', '$.asvs.version', f'pinned ASVS version {_asvs.PINNED_VERSION}', decl['version'])  # g0:allow:secrets #148 public refusal code, not a credential
     try:
         known, known_ids = _asvs.categories(), _asvs.requirement_ids()
     except _asvs.AsvsError as exc:
-        raise ContractError('ASVS_DATA_UNVERIFIED', '$.asvs', f'verified pinned ASVS data ({exc})', None) from exc
+        raise ContractError('ASVS_DATA_UNVERIFIED', '$.asvs', f'verified pinned ASVS data ({exc})', None) from exc  # g0:allow:secrets #148 public refusal code, not a credential
     scope = _id_list(decl['in_scope'], '$.asvs.in_scope')
     if not scope:
         raise ContractError('INVALID_FIELD', '$.asvs.in_scope', 'nonempty list of ASVS categories', scope)
     for cat in scope:
         if cat not in known:
-            raise ContractError('ASVS_UNKNOWN_CATEGORY', '$.asvs.in_scope', 'category of pinned ASVS 5.0.0', cat)
+            raise ContractError('ASVS_UNKNOWN_CATEGORY', '$.asvs.in_scope', 'category of pinned ASVS 5.0.0', cat)  # g0:allow:secrets #148 public refusal code, not a credential
     if type(decl['mappings']) is not list:
         raise ContractError('INVALID_FIELD', '$.asvs.mappings', 'list of mappings', decl['mappings'])
     req_ids = {r['id'] for r in contract.get('requirements', []) if type(r) is dict and 'id' in r}
@@ -162,9 +162,9 @@ def validate_asvs_scope(contract: dict) -> list[str] | None:
         if type(row) is not dict or set(row) != {'category', 'requirement_ids', 'invariant_ids', 'asvs_ids'}:
             raise ContractError('INVALID_FIELD', path, 'object with exactly category, requirement_ids, invariant_ids, asvs_ids', row)
         if row['category'] not in known:
-            raise ContractError('ASVS_UNKNOWN_CATEGORY', f'{path}.category', 'category of pinned ASVS 5.0.0', row['category'])
+            raise ContractError('ASVS_UNKNOWN_CATEGORY', f'{path}.category', 'category of pinned ASVS 5.0.0', row['category'])  # g0:allow:secrets #148 public refusal code, not a credential
         if row['category'] not in scope:
-            raise ContractError('ASVS_OUT_OF_SCOPE', f'{path}.category', 'a category listed in asvs.in_scope', row['category'])
+            raise ContractError('ASVS_OUT_OF_SCOPE', f'{path}.category', 'a category listed in asvs.in_scope', row['category'])  # g0:allow:secrets #148 public refusal code, not a credential
         reqs = _id_list(row['requirement_ids'], f'{path}.requirement_ids')
         invs = _id_list(row['invariant_ids'], f'{path}.invariant_ids')
         for rid in reqs:
@@ -175,15 +175,15 @@ def validate_asvs_scope(contract: dict) -> list[str] | None:
                 raise ContractError('UNKNOWN_INVARIANT', f'{path}.invariant_ids', 'declared invariant ids', iid)
         for aid in _id_list(row['asvs_ids'], f'{path}.asvs_ids'):
             if aid not in known_ids:
-                raise ContractError('ASVS_UNKNOWN_ID', f'{path}.asvs_ids', 'requirement id of pinned ASVS 5.0.0', aid)
+                raise ContractError('ASVS_UNKNOWN_ID', f'{path}.asvs_ids', 'requirement id of pinned ASVS 5.0.0', aid)  # g0:allow:secrets #148 public refusal code, not a credential
             if aid != row['category'] and not aid.startswith(row['category'] + '.'):
-                raise ContractError('ASVS_ID_OUTSIDE_CATEGORY', f'{path}.asvs_ids', f'id under {row["category"]}', aid)
+                raise ContractError('ASVS_ID_OUTSIDE_CATEGORY', f'{path}.asvs_ids', f'id under {row["category"]}', aid)  # g0:allow:secrets #148 public refusal code, not a credential
         if reqs or invs:
             mapped.add(row['category'])
     for cat in scope:
         # a mapped section also covers its chapter, never the reverse
         if cat not in mapped and not any(m.startswith(cat + '.') for m in mapped):
-            raise ContractError('ASVS_UNMAPPED_CATEGORY', '$.asvs.in_scope', 'unmapped in-scope ASVS category: map a requirement or invariant to it', cat)
+            raise ContractError('ASVS_UNMAPPED_CATEGORY', '$.asvs.in_scope', 'unmapped in-scope ASVS category: map a requirement or invariant to it', cat)  # g0:allow:secrets #148 public refusal code, not a credential
     return list(scope)
 
 
