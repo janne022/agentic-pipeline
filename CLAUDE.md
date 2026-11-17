@@ -19,10 +19,13 @@ traceable, move checks to where defects start, remove rules that never fire.
   - no git command aimed outside the session's workspace;
   - no destructive database command against a name that is not test/CI-only;
   - no hand writes to an installed profile's skill copies;
-  - no writes (tool or shell) to the files that configure the guard:
-    `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
-    `.claude/hooks/**` and `.claude/agents/**`. The owner changes them, or
-    `hpipe install claude` run outside the session; agents here cannot;
+  - no writes to the files that configure the guard (`.claude/settings.json`,
+    `.claude/settings.local.json`, `.mcp.json`, `.claude/hooks/**`,
+    `.claude/agents/**`) that it can recognise in tool calls and command text.
+    It is a pattern guard, not a sandbox: see "The guard protects its own
+    configuration" in `docs/install-claude.md` for what it misses. The owner
+    changes these files, or `hpipe install claude` run outside the session;
+    agents here cannot;
   - no shell command over 256 KiB (it is refused rather than checked; write
     large content with the Write tool or to a file first).
 

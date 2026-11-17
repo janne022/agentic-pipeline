@@ -38,11 +38,15 @@ new location with `--force`.
 ## The guard protects its own configuration
 
 Rule G-E refuses `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and shell
-commands that write, move or delete (`>`, `>>`, `tee`, `cp`, `mv`, `rm`,
-`install`, `ln`, `sed -i`, `perl -i`, `dd of=`, PowerShell
-`Set-Content`/`Remove-Item` and kin, and `python -c`/`node -e` one-liners or
-heredoc scripts that name the path), when the target is, inside the session's
-workspace:
+commands that write, move or delete a protected path and that it can recognise
+in the command text: redirects (`>`, `>>`, also glued as `x>f`), `tee`, `cp`, `mv`,
+`rm`, `install`, `ln`, `sed -i`, `perl -i`, `awk -i inplace`, `dd of=`, `curl -o`,
+`wget -O`, `rsync` (destination), `ex`/`vim` with commands, `find -delete` or
+`-exec rm|mv...` on a protected start path, `git rm|mv|restore|checkout|stash|reset|clean`
+naming a protected path, PowerShell `Set-Content`/`Remove-Item` and kin, behind
+wrappers such as `sudo`, `env X=1`, `xargs` or `nice`, and `python -c`/`node -e`/
+`sh -c`/`bash -c` one-liners or heredoc scripts that name the path. The target
+must be, inside the session's workspace:
 
 - `.claude/settings.json` and `.claude/settings.local.json`;
 - `.mcp.json`;
@@ -60,8 +64,10 @@ bypass. This applies to this repository's own agents too.
 Not protected (accepted gaps): user- and enterprise-level Claude Code settings
 (outside the repo); a script written first and run later; paths assembled at run
 time (variables, `os.path.join`); `cd .claude && echo > settings.json`; a symlink
-created and written through in one shell command; `git checkout`/`git apply`
-rewriting the files; Windows 8.3 names and alternate data streams. A read-only
+created and written through in one shell command; bulk git operations that never name the path
+(`git checkout .`, `git restore .`, `git apply`, `git am`, `git reset --hard`, a
+merge or pull that changes the files); `find . -name settings.json -delete`
+(the name is not a start path); `rsync --remove-source-files` sources; Windows 8.3 names and alternate data streams. A read-only
 interpreter one-liner that names a protected path is refused too, because it
 cannot be proven read-only.
 
