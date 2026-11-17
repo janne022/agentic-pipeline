@@ -12,17 +12,15 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import run_trace
+from .run_trace import STATIONS  # noqa: F401  (re-exported vocabulary)
+
 CLASSES = (
     "spec-gap", "spec-ambiguity", "missing-negative-test", "test-weakening",
     "logic-bug", "integration-regression", "security", "fail-open", "docs-drift",
     "tooling-infra", "scope-creep", "other",
 )
-# Station vocabulary of the run trace (PR #267, run_trace.STATIONS). Duplicated here
-# until #267 lands; unify with run_trace.STATIONS afterwards.
-STATIONS = (
-    "spec", "product-direction", "planner-contract", "spec-verification", "worker",
-    "milestone-verification", "ci", "qa-review", "release", "gate", "pipeline-tooling",
-)
+# Station vocabulary: single source is run_trace (PR #267).
 PIPELINE_ORDER = (
     "spec", "product-direction", "planner-contract", "spec-verification", "worker",
     "gate", "milestone-verification", "ci", "qa-review", "release",
@@ -30,15 +28,13 @@ PIPELINE_ORDER = (
 SEVERITIES = ("blocking", "advisory")
 # "not-actioned" is an addition for the harvest: advisory text with no issue logged.
 DISPOSITIONS = ("repaired-in-qa", "sent-back", "follow-up", "owner-decision", "not-actioned")
-_GATE_RE = re.compile(r"gate:[a-z0-9][a-z0-9_-]{0,63}")
 
 
 class FindingsError(ValueError):
     pass
 
 
-def valid_station(value: Any) -> bool:
-    return isinstance(value, str) and (value in STATIONS or bool(_GATE_RE.fullmatch(value)))
+valid_station = run_trace.valid_station
 
 
 def _rank(station: str) -> int | None:

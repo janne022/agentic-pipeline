@@ -46,9 +46,8 @@ A finding, as labelled:
 
 Stations (the run-trace vocabulary of PR #267): `spec`, `product-direction`,
 `planner-contract`, `spec-verification`, `worker`, `milestone-verification`,
-`ci`, `qa-review`, `release`, `gate:<name>`, `pipeline-tooling`. The list is
-duplicated in `src/hermes_pipeline/review_findings.py` until #267 lands; unify
-with `run_trace.STATIONS` then. Pipeline order for "found late" is spec,
+`ci`, `qa-review`, `release`, `gate:<name>`, `pipeline-tooling`. The list and
+`valid_station` are imported from `hermes_pipeline.run_trace`. Pipeline order for "found late" is spec,
 product-direction, planner-contract, spec-verification, worker, gate,
 milestone-verification, ci, qa-review, release. `pipeline-tooling` is unordered.
 A finding is "found late" when `escaped_from` comes before `found_at` in that
