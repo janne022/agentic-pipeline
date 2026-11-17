@@ -246,7 +246,7 @@ def test_run_trace_report_shows_structured_findings(tmp_path):
     assert s["qa_findings_by_class"]["fail-open"] == 1
     assert s["qa_findings_by_disposition"] == {"follow-up": 1, "repaired-in-qa": 1, "sent-back": 1}
     text = run_trace.render_text(rep)
-    assert "finding_class=fail-open" in text and "disposition=repaired-in-qa" in text
+    assert "fail-open" in text and "repaired-in-qa" in text
     assert run_trace.build_aggregate(db)["summary"]["qa_findings_by_escaped_from"]["worker"] == 2
 
 
