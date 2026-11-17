@@ -51,8 +51,8 @@ evaluate_release expire_leases failure_attempts get_feature get_product_directio
 get_telemetry handle_native_compatibility_request list_events list_feature_cards
 observe_ci plan_retry process_ci_notification reconcile_outbox record_checkpoint
 record_dispatch_routing record_failed_attempt record_repair record_review_verdict
-record_spec_verification record_targeted_verification record_telemetry
-recover_interrupted_worker register_owned_resource request_final_qa
+record_run_trace_note record_spec_verification record_targeted_verification
+record_telemetry recover_interrupted_worker register_owned_resource request_final_qa
 request_milestone_verification request_test_correction resolve_failure_decision
 resolve_milestone_routing run_independent_milestone_verification schedule_next_milestone
 set_feature_dependencies spawn_supervised_process submit_release update_feature_card
@@ -60,7 +60,7 @@ verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "6251a49aeacf0f6f7c85a023a170176b7fa2d187bf91e533a41aef3f708339ae"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 36
+BEGIN_IMMEDIATE_COUNT = 37
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
