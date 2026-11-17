@@ -1,0 +1,236 @@
+[
+ [
+  "index",
+  "idx_active_worktree_lease",
+  "leases",
+  "CREATE UNIQUE INDEX idx_active_worktree_lease\nON leases (canonical_worktree)\nWHERE status = 'ACTIVE'"
+ ],
+ [
+  "index",
+  "sqlite_autoindex_evidence_records_1",
+  "evidence_records",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_failure_attempts_1",
+  "failure_attempts",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_failure_attempts_2",
+  "failure_attempts",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_feature_card_metadata_1",
+  "feature_card_metadata",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_feature_dependencies_1",
+  "feature_dependencies",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_features_1",
+  "features",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_journal_events_1",
+  "journal_events",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_journal_events_2",
+  "journal_events",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_leases_1",
+  "leases",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_milestones_1",
+  "milestones",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_model_selections_1",
+  "model_selections",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_outbox_1",
+  "outbox",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_outbox_2",
+  "outbox",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_owned_resources_1",
+  "owned_resources",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_product_direction_approvals_1",
+  "product_direction_approvals",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_telemetry_events_1",
+  "telemetry_events",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_telemetry_events_2",
+  "telemetry_events",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_verification_reservations_1",
+  "verification_reservations",
+  null
+ ],
+ [
+  "table",
+  "controller_verifier_history",
+  "controller_verifier_history",
+  "CREATE TABLE controller_verifier_history (\n                    id INTEGER PRIMARY KEY CHECK (id = 1),\n                    initialized_without_legacy_schema INTEGER NOT NULL\n                )"
+ ],
+ [
+  "table",
+  "evidence_records",
+  "evidence_records",
+  "CREATE TABLE evidence_records (\n    evidence_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    repository TEXT NOT NULL,\n    head_sha TEXT NOT NULL,\n    dirty INTEGER NOT NULL,\n    contract_sha256 TEXT NOT NULL,\n    harness_sha256 TEXT NOT NULL,\n    fixture_sha256 TEXT NOT NULL,\n    runner_sha256 TEXT NOT NULL,\n    skill_sha256 TEXT NOT NULL,\n    run_id TEXT NOT NULL,\n    layer TEXT NOT NULL,\n    environment TEXT NOT NULL,\n    command_argv_json TEXT NOT NULL,\n    case_ids_json TEXT NOT NULL,\n    exit_code INTEGER NOT NULL,\n    artifacts_json TEXT NOT NULL,\n    valid INTEGER NOT NULL DEFAULT 1,\n    created_at TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "failure_attempts",
+  "failure_attempts",
+  "CREATE TABLE failure_attempts (\n    attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    attempt_no INTEGER NOT NULL,\n    classification TEXT NOT NULL,\n    decision TEXT NOT NULL,\n    consumed_budget INTEGER NOT NULL,\n    product_streak INTEGER NOT NULL,\n    head_sha TEXT NOT NULL,\n    contract_hash TEXT NOT NULL,\n    failing_ids_json TEXT NOT NULL,\n    handoff_json TEXT NOT NULL,\n    recorded_by TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    budget_reset INTEGER NOT NULL DEFAULT 0,\n    resolved_by TEXT,\n    resolved_at TEXT,\n    resolution TEXT,\n    UNIQUE (feature_id, milestone_id, attempt_no),\n    UNIQUE (feature_id, idempotency_key)\n)"
+ ],
+ [
+  "table",
+  "feature_card_metadata",
+  "feature_card_metadata",
+  "CREATE TABLE feature_card_metadata (\n    feature_id TEXT PRIMARY KEY REFERENCES features(feature_id),\n    title TEXT NOT NULL,\n    description TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "feature_dependencies",
+  "feature_dependencies",
+  "CREATE TABLE feature_dependencies (\n    feature_id TEXT NOT NULL REFERENCES features(feature_id),\n    depends_on_id TEXT NOT NULL REFERENCES features(feature_id),\n    PRIMARY KEY (feature_id, depends_on_id),\n    CHECK (feature_id != depends_on_id)\n)"
+ ],
+ [
+  "table",
+  "features",
+  "features",
+  "CREATE TABLE features (\n    feature_id TEXT PRIMARY KEY,\n    repository TEXT NOT NULL,\n    worktree_path TEXT NOT NULL,\n    canonical_worktree TEXT NOT NULL,\n    branch TEXT NOT NULL,\n    base_sha TEXT NOT NULL,\n    head_sha TEXT NOT NULL,\n    feature_state TEXT NOT NULL,\n    qa_state TEXT NOT NULL,\n    ci_state TEXT NOT NULL,\n    contract_version INTEGER NOT NULL DEFAULT 0,\n    contract_sha256 TEXT NOT NULL DEFAULT '',\n    contract_json TEXT NOT NULL DEFAULT '{}',\n    harness_baseline_json TEXT NOT NULL DEFAULT '{}',\n    harness_sha256 TEXT NOT NULL DEFAULT '',\n    pr_number INTEGER,\n    revision INTEGER NOT NULL DEFAULT 1,\n    substantive_qa_reviews INTEGER NOT NULL DEFAULT 0,\n    source_repair_rounds INTEGER NOT NULL DEFAULT 0,\n    targeted_qa_verifications INTEGER NOT NULL DEFAULT 0,\n    administrative_retries INTEGER NOT NULL DEFAULT 0,\n    worker_attempts INTEGER NOT NULL DEFAULT 0,\n    runtime_continuations INTEGER NOT NULL DEFAULT 0,\n    landing_sha TEXT,\n    landing_verified INTEGER NOT NULL DEFAULT 0,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "journal_events",
+  "journal_events",
+  "CREATE TABLE journal_events (\n    seq INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_id TEXT UNIQUE NOT NULL,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT,\n    event_type TEXT NOT NULL,\n    occurred_at TEXT NOT NULL,\n    actor_role TEXT NOT NULL,\n    run_id TEXT,\n    lease_id TEXT,\n    expected_revision INTEGER NOT NULL,\n    new_revision INTEGER NOT NULL,\n    source_head_sha TEXT,\n    contract_hash TEXT,\n    evidence_ids_json TEXT NOT NULL,\n    idempotency_key TEXT UNIQUE NOT NULL,\n    payload_sha256 TEXT NOT NULL,\n    details_json TEXT NOT NULL,\n    result_snapshot_json TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "leases",
+  "leases",
+  "CREATE TABLE leases (\n    lease_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    canonical_worktree TEXT NOT NULL,\n    worker_id TEXT NOT NULL,\n    run_id TEXT NOT NULL,\n    status TEXT NOT NULL,\n    acquired_at REAL NOT NULL,\n    expires_at REAL NOT NULL,\n    fenced_reason TEXT,\n    lease_seq INTEGER NOT NULL DEFAULT 0\n)"
+ ],
+ [
+  "table",
+  "milestones",
+  "milestones",
+  "CREATE TABLE milestones (\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    ordinal INTEGER NOT NULL,\n    state TEXT NOT NULL,\n    depends_on_json TEXT NOT NULL,\n    requirements_json TEXT NOT NULL,\n    case_ids_json TEXT NOT NULL,\n    surfaces_json TEXT NOT NULL,\n    risk TEXT NOT NULL,\n    architecture TEXT NOT NULL,\n    visible_behavior INTEGER NOT NULL,\n    active_lease_id TEXT,\n    verified_head_sha TEXT,\n    verified_contract_sha256 TEXT,\n    verified_evidence_id TEXT,\n    checkpoint_json TEXT,\n    open_defects_json TEXT NOT NULL DEFAULT '[]',\n    PRIMARY KEY (feature_id, milestone_id)\n)"
+ ],
+ [
+  "table",
+  "model_selections",
+  "model_selections",
+  "CREATE TABLE model_selections (\n    selection_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    routing_policy_version INTEGER NOT NULL DEFAULT 1,\n    risk_json TEXT NOT NULL DEFAULT '{}',\n    requested_tier TEXT NOT NULL,\n    requested_model TEXT NOT NULL,\n    requested_provider TEXT NOT NULL,\n    resolved_model TEXT NOT NULL,\n    resolved_provider TEXT NOT NULL,\n    rationale TEXT NOT NULL,\n    user_override INTEGER NOT NULL DEFAULT 0,\n    retry_policy_json TEXT NOT NULL DEFAULT '{}',\n    created_at TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "outbox",
+  "outbox",
+  "CREATE TABLE outbox (\n    outbox_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    action_type TEXT NOT NULL,\n    target_id TEXT NOT NULL,\n    payload_json TEXT NOT NULL,\n    payload_sha256 TEXT NOT NULL,\n    idempotency_key TEXT UNIQUE NOT NULL,\n    status TEXT NOT NULL,\n    receipt_json TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "owned_resources",
+  "owned_resources",
+  "CREATE TABLE owned_resources (\n    resource_key TEXT PRIMARY KEY,\n    lease_id TEXT NOT NULL,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    resource_type TEXT NOT NULL,\n    resource_id TEXT NOT NULL,\n    metadata_json TEXT NOT NULL,\n    status TEXT NOT NULL,\n    created_at REAL NOT NULL,\n    cleaned_at REAL\n)"
+ ],
+ [
+  "table",
+  "product_direction_approvals",
+  "product_direction_approvals",
+  "CREATE TABLE product_direction_approvals (\n    artifact_hash TEXT NOT NULL,\n    approver TEXT NOT NULL,\n    requester TEXT NOT NULL,\n    approved_at TEXT NOT NULL,\n    feature_id TEXT,\n    PRIMARY KEY (artifact_hash, approver)\n)"
+ ],
+ [
+  "table",
+  "refusals",
+  "refusals",
+  "CREATE TABLE refusals (\n    refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    occurred_at TEXT NOT NULL,\n    code TEXT NOT NULL,\n    field_path TEXT NOT NULL,\n    category TEXT NOT NULL,\n    retryable INTEGER NOT NULL,\n    method TEXT NOT NULL,\n    feature_id TEXT,\n    milestone_id TEXT,\n    actor TEXT\n)"
+ ],
+ [
+  "table",
+  "spec_verifications",
+  "spec_verifications",
+  "CREATE TABLE spec_verifications (\n    verification_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    feature_id TEXT NOT NULL,\n    contract_hash TEXT NOT NULL,\n    schema_version INTEGER NOT NULL,\n    contract_version INTEGER NOT NULL,\n    verifier TEXT NOT NULL,\n    planner TEXT NOT NULL,\n    verdict TEXT NOT NULL,\n    findings_json TEXT NOT NULL,\n    recorded_at TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "sqlite_sequence",
+  "sqlite_sequence",
+  "CREATE TABLE sqlite_sequence(name,seq)"
+ ],
+ [
+  "table",
+  "telemetry_events",
+  "telemetry_events",
+  "CREATE TABLE telemetry_events (\n    event_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT,\n    model TEXT NOT NULL,\n    provider TEXT NOT NULL,\n    calls INTEGER NOT NULL DEFAULT 1,\n    prompt_tokens INTEGER NOT NULL DEFAULT 0,\n    completion_tokens INTEGER NOT NULL DEFAULT 0,\n    total_tokens INTEGER NOT NULL DEFAULT 0,\n    wall_time_seconds REAL NOT NULL DEFAULT 0.0,\n    cost TEXT NOT NULL DEFAULT 'NOT_MEASURED',\n    retries_administrative INTEGER NOT NULL DEFAULT 0,\n    retries_substantive INTEGER NOT NULL DEFAULT 0,\n    human_interventions INTEGER NOT NULL DEFAULT 0,\n    first_pass_verified INTEGER,\n    first_pass_qa INTEGER,\n    escaped_defects INTEGER NOT NULL DEFAULT 0,\n    landed_outcome INTEGER NOT NULL DEFAULT 0,\n    dedup_key TEXT UNIQUE NOT NULL,\n    created_at TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
+  "test_corrections",
+  "test_corrections",
+  "CREATE TABLE test_corrections (\n    correction_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    feature_id TEXT NOT NULL,\n    requester TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    paths_json TEXT NOT NULL,\n    case_ids_json TEXT NOT NULL,\n    diff_hash TEXT NOT NULL,\n    contract_hash TEXT NOT NULL,\n    status TEXT NOT NULL,\n    approver TEXT,\n    requested_at TEXT NOT NULL,\n    approved_at TEXT\n)"
+ ],
+ [
+  "table",
+  "verification_reservations",
+  "verification_reservations",
+  "CREATE TABLE verification_reservations (\n    reservation_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    canonical_worktree TEXT NOT NULL,\n    reserved_at REAL NOT NULL,\n    expires_at REAL NOT NULL\n)"
+ ],
+ [
+  "trigger",
+  "invalidate_ci_on_identity_change",
+  "features",
+  "CREATE TRIGGER invalidate_ci_on_identity_change\nAFTER UPDATE OF head_sha, pr_number ON features\nWHEN (OLD.head_sha IS NOT NEW.head_sha OR OLD.pr_number IS NOT NEW.pr_number)\n     AND NEW.ci_state = 'SUCCESS'\nBEGIN\n    UPDATE features SET ci_state = 'STALE' WHERE feature_id = NEW.feature_id;\nEND"
+ ]
+]
