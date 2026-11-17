@@ -60,6 +60,13 @@ class GateSpec:
     workdir: str = "."
     timeout_minutes: int = 15
     env: dict[str, str] = field(default_factory=dict)
+    # CI environment for the command: None = detect, "node" = JS toolchain
+    # and dependency install, "none" = checkout only.
+    setup: str | None = None
+
+
+# Closed set for `gates.<name>.setup`.
+GATE_SETUP_VALUES = ("node", "none")
 
 
 @dataclass
@@ -476,6 +483,7 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
             "env": dict(getattr(spec, "env", {}) or {}),
             "timeout_minutes": getattr(spec, "timeout_minutes", 15),
             "required": True,
+            "setup": getattr(spec, "setup", None),
         }
         if key == "contract_drift":
             entry["spec"] = spec.spec
@@ -612,7 +620,14 @@ def _validate_gate(
         isinstance(k, str) and isinstance(v2, str) for k, v2 in env.items()
     ):
         _err(errors, f"gates.{key}.env: must be a mapping of strings")
-    return GateSpec(cmd, workdir, timeout_minutes, env)
+    setup = val.get("setup")
+    if setup is not None and setup not in GATE_SETUP_VALUES:
+        _err(
+            errors,
+            f"gates.{key}.setup: must be one of {', '.join(GATE_SETUP_VALUES)}",
+        )
+        setup = None
+    return GateSpec(cmd, workdir, timeout_minutes, env, setup)
 
 
 def _validate_doc_claims(val: dict[str, Any], errors: list[str]) -> DocClaimsSpec:

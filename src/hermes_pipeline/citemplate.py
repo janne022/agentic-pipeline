@@ -272,6 +272,120 @@ def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[di
     return [setup, {"uses": node_action, "with": node}]
 
 
+# First words of a gate command that mean "this runs on the JS toolchain".
+_JS_COMMAND_WORDS = frozenset(
+    {"pnpm", "npm", "yarn", "npx", "node", "tsc", "next", "eslint", "vitest", "jest"}
+)
+_JS_LOCK_TO_PM = (
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("package-lock.json", "npm"),
+)
+_JS_INSTALL = {
+    "pnpm": "pnpm install --frozen-lockfile",
+    "npm": "npm ci",
+    "yarn": "yarn install --immutable",
+}
+
+
+def _gate_wants_node(gate: dict[str, Any], repo_root: Path | None) -> bool:
+    """Whether a command gate needs the JS toolchain installed first.
+
+    An explicit `setup:` wins. Otherwise a gate is JS when its command starts
+    with a JS tool and the repo has a package.json: a Python gate in a repo
+    that merely carries a docs package.json must not grow a Node install.
+    """
+    setup = gate.get("setup")
+    if setup is not None:
+        return setup == "node"
+    words = (gate.get("cmd") or "").split()
+    if not words or words[0] not in _JS_COMMAND_WORDS or repo_root is None:
+        return False
+    return _gate_manifest_dir(gate, Path(repo_root)) is not None
+
+
+def _gate_manifest_dir(gate: dict[str, Any], root: Path) -> Path | None:
+    here = root / (gate.get("workdir") or ".")
+    if (here / "package.json").exists():
+        return here
+    return _node_manifest_dir(root)
+
+
+def _js_gate_steps(
+    gate: dict[str, Any], repo_root: Path | None, majors: dict[str, int]
+) -> list[dict[str, Any]]:
+    """Package-manager setup, setup-node and a frozen install for a JS gate."""
+    root = Path(repo_root) if repo_root is not None else None
+    mdir = _gate_manifest_dir(gate, root) if root is not None else None
+    pkg: dict[str, Any] = {}
+    rel = ""
+    if root is not None and mdir is not None:
+        try:
+            loaded = json.loads((mdir / "package.json").read_text(encoding="utf-8"))
+            pkg = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            pkg = {}
+        if mdir != root:
+            rel = mdir.relative_to(root).as_posix() + "/"
+    base = mdir if mdir is not None else root
+
+    declared = pkg.get("packageManager")
+    manager = None
+    if isinstance(declared, str):
+        name = declared.split("@")[0]
+        manager = name if name in _JS_INSTALL else None
+    if manager is None and base is not None:
+        for lockfile, candidate in _JS_LOCK_TO_PM:
+            if (base / lockfile).exists():
+                manager = candidate
+                break
+    manager = manager or "npm"
+    lock = None
+    if base is not None:
+        lock = next(
+            (lf for lf, pm in _JS_LOCK_TO_PM if pm == manager and (base / lf).exists()),
+            None,
+        )
+
+    steps: list[dict[str, Any]] = []
+    if manager == "pnpm":
+        pnpm: dict[str, Any] = {"uses": _uses("pnpm", majors)}
+        with_: dict[str, Any] = {}
+        if rel:
+            with_["package_json_file"] = f"{rel}package.json"
+        if not isinstance(declared, str):
+            # action-setup reads the version from packageManager; without it
+            # the action fails, so name a major instead.
+            with_["version"] = 10
+        if with_:
+            pnpm["with"] = with_
+        steps.append(pnpm)
+    elif manager == "yarn":
+        steps.append({"name": "Enable corepack", "run": "corepack enable"})
+
+    node: dict[str, Any] = {}
+    if base is not None and (base / ".nvmrc").exists():
+        node["node-version-file"] = f"{rel}.nvmrc"
+    else:
+        engines = pkg.get("engines")
+        engine = engines.get("node") if isinstance(engines, dict) else None
+        node["node-version"] = engine if isinstance(engine, str) and engine else 22
+    if lock is not None:
+        node["cache"] = manager
+        if rel:
+            node["cache-dependency-path"] = f"{rel}{lock}"
+    steps.append({"uses": _uses("node", majors), "with": node})
+
+    install: dict[str, Any] = {
+        "name": "Install dependencies (frozen lockfile)",
+        "run": _JS_INSTALL[manager] if lock else f"{manager} install",
+    }
+    if rel:
+        install["working-directory"] = rel.rstrip("/")
+    steps.append(install)
+    return steps
+
+
 def _setup_steps(
     stacks: list[str],
     repo_root: Path | None = None,
@@ -461,9 +575,15 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             gate["kind"] == "generic"
             or name in ("doc-claims", "contract-orphans")
         )
+        js_gate = not needs_history and _gate_wants_node(gate, repo_root)
         steps: list[dict[str, Any]] = _setup_steps(
-            stacks, repo_root, full_history=needs_history, self_hosted=self_hosted
+            [s for s in stacks if not (js_gate and s == "node")],
+            repo_root,
+            full_history=needs_history,
+            self_hosted=self_hosted,
         )
+        if js_gate:
+            steps += _js_gate_steps(gate, repo_root, _repo_actions(repo_root)[0])
         if needs_history:
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
