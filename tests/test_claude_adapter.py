@@ -67,10 +67,10 @@ def test_reviewer_tools_are_restricted_not_just_preapproved(tmp_path):
 
 def test_prompt_goes_after_separator_and_mcp_config_is_pinned(tmp_path):
     fake, adapter = make(tmp_path, mcp_config=tmp_path / "mcp.json", max_turns=7)
-    adapter.start(TASK, "backend-worker", "--dangerously-skip-permissions", OWN)
+    adapter.start(TASK, "backend-worker", "--dangerously-skip-permissions", OWN)  # g0:allow:secrets #274 test string, not a secret
     argv = fake.last.argv
-    assert argv[-2:] == ["--", "--dangerously-skip-permissions"]
-    assert argv.count("--dangerously-skip-permissions") == 1
+    assert argv[-2:] == ["--", "--dangerously-skip-permissions"]  # g0:allow:secrets #274 test string, not a secret
+    assert argv.count("--dangerously-skip-permissions") == 1  # g0:allow:secrets #274 test string, not a secret
     assert flag(argv, "--mcp-config") == str(tmp_path / "mcp.json") and flag(argv, "--max-turns") == "7"
 
 
