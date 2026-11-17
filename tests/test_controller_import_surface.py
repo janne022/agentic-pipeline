@@ -102,22 +102,69 @@ PATCHED_GLOBALS = ["freeze", "verify_github_landing", "SCHEMA_SQL", "_git_source
                    "_milestone_evidence_current"]  # g0:allow:secrets public helper name patched by tests
 
 
+def _controller_classes():
+    """Controller plus every mixin whose methods it inherits (a split moves methods into mixins)."""
+    return [c for c in ctl.Controller.__mro__ if c is not object]
+
+
 @pytest.mark.parametrize("seam", PATCHED_GLOBALS)
 def test_patch_seam_is_read_from_the_hub_module(seam, monkeypatch):
     users = []
-    for name, member in vars(ctl.Controller).items():
-        if not isinstance(member, types.FunctionType):
-            continue
-        for fn in _functions(member):
-            if seam in _code_names(fn.__code__):
-                users.append(name)
-                # A patch on hermes_pipeline.controller only takes effect if the
-                # method resolves globals in that very module namespace.
-                assert fn.__globals__ is vars(ctl), name
+    for cls in _controller_classes():
+        for name, member in vars(cls).items():
+            if not isinstance(member, types.FunctionType):
+                continue
+            for fn in _functions(member):
+                if seam in _code_names(fn.__code__):
+                    users.append(name)
+                    # A patch on hermes_pipeline.controller only takes effect if the method
+                    # resolves the name in that module namespace: either its globals are the
+                    # hub's, or it reads it as an attribute of a call-time hub import and the
+                    # name is not a global of its own module.
+                    if fn.__globals__ is vars(ctl):
+                        continue
+                    assert "_hub" in fn.__code__.co_varnames and seam not in fn.__globals__, (cls.__name__, name)
     assert users, f"no Controller method uses {seam}"
     sentinel = object()
     monkeypatch.setattr(ctl, seam, sentinel)
     assert vars(ctl)[seam] is sentinel
+
+
+def test_no_method_name_is_defined_twice_across_controller_classes():
+    seen: dict[str, str] = {}
+    for cls in _controller_classes():
+        for name, member in vars(cls).items():
+            if name.startswith("__") or not callable(getattr(member, "__func__", member)):
+                continue
+            assert name not in seen, f"{name} defined on both {seen[name]} and {cls.__name__}"
+            seen[name] = cls.__name__
+
+
+def test_core_mixin_holds_the_core_methods():
+    core = {n for n in vars(ctl._CoreMixin) if not n.startswith("__")}
+    assert {"_connect", "_append_journal", "_serialize_feature", "list_events", "verify_journal_replay",
+            "_check_idempotency", "_migrate_lease_sequence"} <= core
+
+
+def _has_refusal_wrapper(fn) -> bool:
+    return any(f.__code__.co_name == "wrapper" and f.__code__.co_filename == ctl.__file__ for f in _functions(fn))
+
+
+def test_every_public_method_is_wrapped_by_the_refusal_journal():
+    # The pre-split set: every public method of Controller, including those now inherited from a mixin.
+    public = sorted(n for n in CONTROLLER_METHODS if not n.startswith("_"))
+    unwrapped = [n for n in public if not _has_refusal_wrapper(getattr(ctl.Controller, n))]
+    assert unwrapped == []
+
+
+def test_refusal_wrapper_is_applied_once_per_method():
+    for cls in _controller_classes():
+        for name, member in vars(cls).items():
+            if name.startswith("_") or not isinstance(member, types.FunctionType):
+                continue
+            wrappers = [f for f in _functions(member) if f.__code__.co_name == "wrapper"
+                        and f.__code__.co_filename == ctl.__file__]
+            assert len(wrappers) <= 1, name
 
 
 def test_import_has_no_side_effects(tmp_path):
