@@ -152,9 +152,13 @@ def _refusal_codes(event_type: str, details: dict[str, Any]) -> list[str]:
 
 
 def defined_refusal_codes(source: Path | None = None) -> list[str]:
-    """Refusal codes written as literal first arguments of ``ControllerError(`` in controller.py."""
-    path = source or Path(__file__).with_name("controller.py")
-    text = path.read_text(encoding="utf-8")
+    """Refusal codes written as literal first arguments of ``ControllerError(`` in controller.py and its _controller_*.py modules."""
+    if source is not None:
+        paths = [source]
+    else:
+        here = Path(__file__).parent
+        paths = [here / "controller.py", *sorted(here.glob("_controller_*.py"))]
+    text = "\n".join(p.read_text(encoding="utf-8") for p in paths)
     return sorted(set(re.findall(r'ControllerError\(\s*"([a-z][a-z0-9_]+)"', text)))
 
 
