@@ -1,0 +1,68 @@
+[
+ {
+  "actor_role": "controller",
+  "contract_hash": null,
+  "details": {
+   "branch": "b",
+   "canonical_worktree": "C:\\Users\\user\\AppData\\Local\\Temp\\tmpxnjqxecv\\wt",
+   "repository": "r"
+  },
+  "event_id": "evt-9d387339-dfed-428b-8734-9d9ef7e817ce",
+  "event_type": "FEATURE_CREATED",
+  "evidence_ids": [],
+  "expected_revision": 0,
+  "feature_id": "feat-rec",
+  "idempotency_key": "create-rec",
+  "lease_id": null,
+  "milestone_id": null,
+  "new_revision": 1,
+  "occurred_at": "2026-11-17T02:49:08.704507+00:00",
+  "run_id": null,
+  "seq": 1,
+  "source_head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ {
+  "actor_role": "controller",
+  "contract_hash": "",
+  "details": {
+   "description": "desc",
+   "title": "Title"
+  },
+  "event_id": "evt-0e3bf5b4-c691-4c97-ae0e-0158934b367f",
+  "event_type": "FEATURE_CARD_UPDATED",
+  "evidence_ids": [],
+  "expected_revision": 1,
+  "feature_id": "feat-rec",
+  "idempotency_key": "card-1",
+  "lease_id": null,
+  "milestone_id": null,
+  "new_revision": 2,
+  "occurred_at": "2026-11-17T02:49:08.752450+00:00",
+  "run_id": null,
+  "seq": 2,
+  "source_head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ {
+  "actor_role": "tester",
+  "contract_hash": "",
+  "details": {
+   "kind": "observation",
+   "reason": "r",
+   "recorded_by": "tester",
+   "station": "ci"
+  },
+  "event_id": "evt-0d8e8c7f-87e1-475e-b037-5b15252296ce",
+  "event_type": "RUN_TRACE_NOTE",
+  "evidence_ids": [],
+  "expected_revision": 2,
+  "feature_id": "feat-rec",
+  "idempotency_key": "note-1",
+  "lease_id": null,
+  "milestone_id": null,
+  "new_revision": 2,
+  "occurred_at": "2026-11-17T02:49:08.799940+00:00",
+  "run_id": null,
+  "seq": 3,
+  "source_head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ }
+]
