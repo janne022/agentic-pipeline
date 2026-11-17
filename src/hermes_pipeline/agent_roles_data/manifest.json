@@ -127,6 +127,25 @@
       ],
       "model_binding": "",
       "claude_model": "sonnet"
+    },
+    {
+      "name": "designer",
+      "purpose": "Run design phases 1-3: product context, Penpot exploration and critique; write design artifacts only.",
+      "description": "Design phases 1-3 for a UI change - product context, visual exploration in Penpot, critique. Produces PRODUCT.md, DESIGN.md and files under design/. Never writes application code.",
+      "access": "write",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "PRODUCT.md, DESIGN.md and files under design/"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
     }
   ]
 }

@@ -11,8 +11,10 @@ the model-routing policy (#145); model names do not belong in this manifest.
 `claude_model` is only the Claude Code frontmatter value the checked-in files
 already carry (`inherit` or an alias).
 
-Agents outside the required set (`designer`, `impeccable-*`) are never read,
-written or flagged by the renderer.
+`designer` is an optional role: it is in the manifest but is rendered only on
+request (`render_all(optional=True)`, used by `hpipe install claude --design`).
+Other agents outside the required set (`impeccable-*`) are never read, written
+or flagged by the renderer.
 
 Usage:
     python -m hermes_pipeline.agent_roles          # write .claude/agents
@@ -36,6 +38,7 @@ REQUIRED_ROLES = (
     "frontend-worker",
     "qa-judge",
 )
+OPTIONAL_ROLES = ("designer",)
 ACCESS_VALUES = ("read-only", "write")
 WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "MultiEdit"})
 DELEGATE_TOOLS = frozenset({"Task", "Agent"})
@@ -132,11 +135,14 @@ def render(role: dict[str, Any], body: str) -> str:
     )
 
 
-def render_all(manifest: Path | None = None) -> dict[str, str]:
+def render_all(manifest: Path | None = None, *, optional: bool = False) -> dict[str, str]:
     roles = load_manifest(manifest)
+    names = REQUIRED_ROLES + (OPTIONAL_ROLES if optional else ())
     base = (manifest.parent if manifest else DATA)
     out: dict[str, str] = {}
-    for name in REQUIRED_ROLES:
+    for name in names:
+        if name not in roles:
+            raise RoleError(f"missing role {name!r}")
         body_file = base / f"{name}.md"
         try:
             body = body_file.read_bytes().decode("utf-8").replace("\r\n", "\n")
