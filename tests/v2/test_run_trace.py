@@ -177,7 +177,7 @@ def test_aggregate_across_features_and_never_recorded_codes(tmp_path, capsys):
     assert "idempotency_payload_conflict" in agg["refusal_codes_never_recorded"]
     capsys.readouterr()
     assert main(["run-trace", "--db", str(db), "report", "--all"]) == 0
-    assert "refusal codes defined but never recorded" in capsys.readouterr().out
+    assert "never fired in recorded features (not proof the rule is dead)" in capsys.readouterr().out
 
 
 def test_report_errors(tmp_path, capsys):
