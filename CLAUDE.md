@@ -25,7 +25,9 @@ traceable, move checks to where defects start, remove rules that never fire.
   On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
   gates against `origin/<PR base or main>...HEAD` (override the base with
   `HPIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
-  hook needs `uv` on `PATH`; without it, the hook errors and does not block.
+  hook needs `uv` on `PATH`; without it, or if the guard cannot start or
+  crashes, the hook command exits 2 and blocks (any status other than 0 or 2
+  is mapped to 2, because Claude Code only blocks on 2).
 - **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
   `backend-worker`, `frontend-worker`, `qa-judge`. The canonical roles are
   defined in #146.
