@@ -4,6 +4,10 @@ This repository is the Hermes pipeline. Claude Code sessions here work under
 the same pipeline: the guard hook, the gates and the role split below are
 enforced or expected, not optional.
 
+Read [`NORTH-STAR.md`](NORTH-STAR.md) first. It says what the pipeline is for
+and which changes are worth making: close the loop, make station defects
+traceable, move checks to where defects start, remove rules that never fire.
+
 ## What is wired in (`.claude/`, `.mcp.json`)
 
 - **Guard hook** (`.claude/hooks/pipeline_guard.py`, `PreToolUse` on shell and
