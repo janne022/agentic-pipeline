@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -31,7 +32,16 @@ HOOK_TIMEOUT = 1200
 MCP_SERVERS = {"hpipe": "hpipe-mcp", "hpipe-dev": "hpipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- hpipe:claude-rules begin (managed by `hpipe install claude`) -->"
 BLOCK_END = "<!-- hpipe:claude-rules end -->"
-_PROJECT_RE = re.compile(r'--project "([^"]+)"')
+HOME_VAR = "HPIPE_HOME"
+GUARD_SOURCE = "src/hermes_pipeline/guard_hook.py"
+# Refuse before uv runs: an empty or unset HPIPE_HOME would make `uv --project`
+# fall back to the target's own project, so the target could supply the guard.
+HOME_PREAMBLE = (
+    '[ -n "$HPIPE_HOME" ] && [ -f "$HPIPE_HOME/src/hermes_pipeline/guard_hook.py" ] || '
+    '{ echo "pipeline-guard: HPIPE_HOME not set to a hermes-pipeline checkout; blocking" >&2; '
+    'exit 2; }; '
+)
+_ABS_PROJECT_RE = re.compile(r'--project"?,?\s*"?(?!\$\{?HPIPE_HOME)([^"\s,]+)')
 
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
@@ -77,21 +87,20 @@ def rules_block() -> str:
     return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
 
 
-def hook_command(root: Path | None = None) -> str:
-    root = root or guard_hook.pipeline_root()
+def hook_command() -> str:
+    """Machine-independent: the checkout comes from $HPIPE_HOME at run time."""
     return guard_hook.fail_closed_command(
-        f'uv run --quiet --project "{root}" python -P -m {HOOK_MODULE}')
+        HOME_PREAMBLE + f'uv run --quiet --project "$HPIPE_HOME" python -P -m {HOOK_MODULE}')
 
 
-def hook_entry(root: Path | None = None) -> dict[str, Any]:
+def hook_entry() -> dict[str, Any]:
     return {"matcher": HOOK_MATCHER,
-            "hooks": [{"type": "command", "command": hook_command(root),
+            "hooks": [{"type": "command", "command": hook_command(),
                        "timeout": HOOK_TIMEOUT}]}
 
 
-def mcp_entry(script: str, root: Path | None = None) -> dict[str, Any]:
-    root = root or guard_hook.pipeline_root()
-    return {"command": "uv", "args": ["run", "--quiet", "--project", str(root), script]}
+def mcp_entry(script: str) -> dict[str, Any]:
+    return {"command": "uv", "args": ["run", "--quiet", "--project", "${HPIPE_HOME}", script]}
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -132,10 +141,10 @@ def _is_our_hook(entry: Any) -> bool:
     return any(isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")) for h in inner)
 
 
-def merge_settings(data: dict[str, Any], root: Path | None, force: bool
+def merge_settings(data: dict[str, Any], force: bool
                    ) -> tuple[dict[str, Any], list[str]]:
     """Return (merged settings, conflicts)."""
-    want = hook_entry(root)
+    want = hook_entry()
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise InstallError("settings.json: 'hooks' must be an object")
@@ -154,14 +163,14 @@ def merge_settings(data: dict[str, Any], root: Path | None, force: bool
     return data, []
 
 
-def merge_mcp(data: dict[str, Any], root: Path | None, force: bool
+def merge_mcp(data: dict[str, Any], force: bool
               ) -> tuple[dict[str, Any], list[str]]:
     servers = data.setdefault("mcpServers", {})
     if not isinstance(servers, dict):
         raise InstallError(".mcp.json: 'mcpServers' must be an object")
     conflicts = []
     for name, script in MCP_SERVERS.items():
-        want = mcp_entry(script, root)
+        want = mcp_entry(script)
         if name in servers and servers[name] != want and not force:
             conflicts.append(f".mcp.json: mcpServers.{name} differs")
             continue
@@ -229,8 +238,8 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
     mcp_path = target / ".mcp.json"
     try:
         settings_before, mcp_before = _read_json(settings_path), _read_json(mcp_path)
-        settings, c1 = merge_settings(_read_json(settings_path), root, force)
-        mcp, c2 = merge_mcp(_read_json(mcp_path), root, force)
+        settings, c1 = merge_settings(_read_json(settings_path), force)
+        mcp, c2 = merge_mcp(_read_json(mcp_path), force)
         md_before = _read_text(target / "CLAUDE.md")
         claude_md, c3 = apply_block(md_before, force)
         roles = agent_render.validate("claude", target)
@@ -313,6 +322,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print("next: review it and commit as .hermes/pipeline.yaml, then run "
               "`hpipe ci-template --repo .` (or re-run `hpipe install claude`)")
     if not dry_run:
+        print(f"next: set {HOME_VAR} to this hermes-pipeline checkout in the shell profile of "
+              f"every user of the target (the committed files hold no path):\n"
+              f"  export {HOME_VAR}={root}")
         print("next: `hpipe install doctor --harness claude --repo .` checks the install")
     return 0
 
@@ -343,7 +355,6 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     else:
         command = next(h["command"] for h in ours[0]["hooks"]
                        if isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")))
-        found = _PROJECT_RE.search(command)
         if not command.endswith(guard_hook.FAIL_CLOSED_TAIL):
             findings.append("guard hook command fails open (a missing uv or a guard crash "
                             "does not block the call); re-run with --force")
@@ -352,16 +363,10 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
                             "directory could shadow the guard; re-run with --force")
         if ours[0].get("matcher") != HOOK_MATCHER:
             findings.append(f"guard hook matcher is not {HOOK_MATCHER!r}")
-        if not found:
-            findings.append("guard hook command has no --project <hermes-pipeline> path")
-        else:
-            hook_root = Path(found.group(1))
-            gone = guard_hook.missing_parts(hook_root)
-            if not (hook_root / "src" / "hermes_pipeline" / "guard_hook.py").is_file():
-                gone.append("src/hermes_pipeline/guard_hook.py")
-            if gone:
-                findings.append(f"guard hook points at {hook_root}, which lacks {', '.join(gone)}")
-        if command != hook_command(root):
+        if "$HPIPE_HOME" not in command or not command.startswith(HOME_PREAMBLE):
+            findings.append("guard hook command does not take the checkout from $HPIPE_HOME "
+                            "(old absolute-path form?); re-run with --force")
+        if command != hook_command():
             findings.append("guard hook command differs from the installed form; "
                             "re-run with --force unless the change is yours")
     for label, data in ((".claude/settings.json", settings),
@@ -370,13 +375,25 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         if isinstance(env, dict) and "HPIPE_HOME" in env:
             findings.append(f"{label} sets env.HPIPE_HOME: it can point the guard at "
                             "a different checkout; remove it")
+    home = os.environ.get(HOME_VAR, "")
+    if not home:
+        findings.append(f"{HOME_VAR} is not set: the guard hook blocks every call and the "
+                        "MCP servers cannot start")
+    elif guard_hook.missing_parts(Path(home)) or not (Path(home) / GUARD_SOURCE).is_file():
+        findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout")
+    for rel in (".claude/settings.json", ".mcp.json"):
+        text = _read_text(target / rel) or ""
+        old = _ABS_PROJECT_RE.search(text.replace('\\"', '"'))
+        if old:
+            findings.append(f"{rel} still contains an absolute pipeline path "
+                            f"({old.group(1)}); re-run with --force to migrate")
     if shutil.which("uv") is None:
         findings.append("uv is not on PATH: the guard hook and MCP servers run through it")
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
     for name, script in MCP_SERVERS.items():
         if name not in servers:
             findings.append(f".mcp.json: mcpServers.{name} missing")
-        elif servers[name] != mcp_entry(script, root):
+        elif servers[name] != mcp_entry(script):
             findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
     for n in roles["missing"]:
         findings.append(f"agent role missing: {n}")
