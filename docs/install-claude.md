@@ -35,6 +35,20 @@ install) the command was installed from; if that checkout moves, the hook
 fails closed (exit 2) and `doctor` reports it. Re-run the installer from the
 new location with `--force`.
 
+## How command gates get their environment
+
+`hpipe init` proposes JS/TS gates from the target's `package.json` scripts
+(`typecheck`, `lint`, `test`, `build`), run through the declared package
+manager (`packageManager` field, else the lockfile). `hpipe ci-template` renders
+a JS command gate (a `pnpm`/`npm`/`yarn`/`npx`/`tsc`/... command in a repo with
+a `package.json`) as: checkout, package-manager setup (`pnpm/action-setup`, or
+`corepack enable` for yarn), `actions/setup-node` (`node-version-file: .nvmrc`,
+else `engines.node`, with the package-manager cache), a frozen-lockfile install
+(`pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`), then
+the command. A gate can override detection with `setup: node` or `setup: none`
+(checkout only) in `.hermes/pipeline.yaml`; any other value is rejected.
+Python gates and the diff gates are unchanged.
+
 ## Overwrite rules
 
 Differing existing content (a changed guard entry, an `hpipe`/`hpipe-dev` server,
