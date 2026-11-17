@@ -60,6 +60,7 @@ from ._controller_base import (  # noqa: F401  (re-exported: tests and callers i
     ProcessSupervisorAttestation,
     REQUEST_ACTOR_ROLES,
     _require_request_actor,
+    _require_valid_findings,
     ControllerError,
     canonical_worktree_path,
     VERIFICATION_RESERVATION_TTL,
@@ -2935,6 +2936,7 @@ class Controller(_CoreMixin):
             raise ControllerError("invalid_verdict", "$.verdict", f"one of {valid_verdicts}", verdict)
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise ControllerError("invalid_reviewer", "$.reviewer", "nonempty string", reviewer)
+        _require_valid_findings(defects, "$.defects")
         if author is not None and reviewer.strip().lower() == author.strip().lower():
             raise ControllerError(
                 "self_review_rejected",
@@ -3109,10 +3111,14 @@ class Controller(_CoreMixin):
         repair_diff: str,
         affected_paths: list[str],
         cited_defects: list[str],
+        defects: list[dict[str, Any]] | list[str] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Record bounded legitimate source repair after cited defects."""
+        """Record bounded legitimate source repair after cited defects.
+
+        `defects` optionally carries structured findings (e.g. disposition repaired-in-qa)."""
+        _require_valid_findings(defects, "$.defects")
         if not re.fullmatch(SHA, new_head_sha):
             raise ControllerError("invalid_head_sha", "$.new_head_sha", "40-char lowercase hex SHA", new_head_sha)
         if not isinstance(repair_diff, str) or not repair_diff.strip():
@@ -3132,6 +3138,7 @@ class Controller(_CoreMixin):
             "repair_diff": repair_diff,
             "affected_paths": affected_paths,
             "cited_defects": cited_defects,
+            **({"defects": defects} if defects else {}),
         }
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -3171,13 +3178,13 @@ class Controller(_CoreMixin):
                     "AND contract_hash = ? AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
                     "ORDER BY seq DESC LIMIT 1", (feature_id, old_head_sha, f_row["contract_sha256"]),
                 ).fetchone()
-                defects = json.loads(defect_row["details_json"]).get("defects", []) if defect_row else []
+                recorded_defects = json.loads(defect_row["details_json"]).get("defects", []) if defect_row else []
                 references = set()
-                for defect in defects:
+                for defect in recorded_defects:
                     if isinstance(defect, str):
                         references.add(defect.strip())
                     elif isinstance(defect, dict):
-                        references.update(value.strip() for key in ("defect_id", "description")
+                        references.update(value.strip() for key in ("defect_id", "description", "id", "summary")
                                           if isinstance((value := defect.get(key)), str) and value.strip())
                 if not set(item.strip() for item in cited_defects).issubset(references):
                     raise ControllerError("unknown_repair_defect", "$.cited_defects", "recorded defect references",
@@ -3210,6 +3217,7 @@ class Controller(_CoreMixin):
                     "new_head_sha": new_head_sha,
                     "affected_paths": affected_paths,
                     "cited_defects": cited_defects,
+                    **({"defects": defects} if defects else {}),
                     "state": state,
                 }
                 self._append_journal(
@@ -4651,6 +4659,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rrep.add_argument("--repair-diff", required=True)
     p_rrep.add_argument("--affected-path", action="append", dest="affected_paths", required=True)
     p_rrep.add_argument("--cited-defect", action="append", dest="cited_defects", required=True)
+    p_rrep.add_argument("--defects-json", default=None, help="structured findings (list) for this repair")
     p_rrep.add_argument("--expected-revision", type=int, default=None)
     p_rrep.add_argument("--idempotency-key", required=True)
 
@@ -4913,6 +4922,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 repair_diff=args.repair_diff,
                 affected_paths=args.affected_paths,
                 cited_defects=args.cited_defects,
+                defects=json.loads(args.defects_json) if args.defects_json else None,
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
             )

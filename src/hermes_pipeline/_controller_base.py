@@ -214,6 +214,15 @@ def _require_request_actor(actor_role: str) -> None:
         raise ControllerError("invalid_actor_role", "$.actor_role", sorted(REQUEST_ACTOR_ROLES), actor_role)
 
 
+def _require_valid_findings(defects: Any, field_path: str) -> None:
+    """Reject structured defect dicts that break the review_findings schema (legacy entries pass)."""
+    from .review_findings import validate_defects
+    problems = validate_defects(defects)
+    if problems:
+        raise ControllerError("invalid_finding", field_path, "list of strings, legacy dicts or structured findings "
+                              "(see docs/review-findings.md): " + "; ".join(problems[:5]), defects)
+
+
 class ControllerError(ValueError):
     """Structured error with RFC 7.4 recovery contract."""
 
