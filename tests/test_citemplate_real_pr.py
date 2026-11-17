@@ -233,9 +233,12 @@ class TestNodeSetupFollowsTheManifest:
         wf = yaml.safe_load(generate_workflow(manifest, repo_root=tmp_path))
         steps = wf["jobs"]["g0-laziness"]["steps"]
 
-        # root-shaped, with no `with:` on pnpm; the majors are the floor of
-        # t_e14ae0d5, this fixture declaring no workflow of its own.
-        assert _step(steps, "pnpm/action-setup") == {"uses": "pnpm/action-setup@v6"}
+        # root-shaped, `with:` carries only the per-job dest (#299); the majors
+        # are the floor of t_e14ae0d5, this fixture declaring no workflow of its own.
+        assert _step(steps, "pnpm/action-setup") == {
+            "uses": "pnpm/action-setup@v6",
+            "with": {"dest": "${{ runner.temp }}/setup-pnpm"},
+        }
         assert _step(steps, "actions/setup-node") == {
             "uses": "actions/setup-node@v7",
             "with": {"node-version": 22, "cache": "pnpm"},
