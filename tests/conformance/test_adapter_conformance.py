@@ -21,10 +21,12 @@ from pathlib import Path
 
 import pytest
 
+from hermes_pipeline import claude_adapter as ca
 from hermes_pipeline import codex_adapter as cx
 from hermes_pipeline import opencode_adapter as oc
 from hermes_pipeline.controller import Controller, ControllerError
 
+from claude_fake import FakeClaude
 from codex_fake import FakeAppServer
 
 HEAD = "a" * 40
@@ -154,7 +156,45 @@ class CodexDriver:
         return self.server.threads_started
 
 
-DRIVERS = [pytest.param(OpenCodeDriver, id="opencode"), pytest.param(CodexDriver, id="codex")]
+class ClaudeDriver:
+    """Offline Claude Code driver over a fake headless transport (#274)."""
+
+    name = "claude"
+    expected_duplicate_run = "duplicate_run"
+    expected_unsafe_reviewer = "unsafe_reviewer_permissions"
+    expected_reviewer_receipt = "unsupported_reviewer_provenance"
+    expected_self_review = "self_review_rejected"
+    expected_incomplete = "incomplete_run"
+
+    def __init__(self, monkeypatch):
+        self.fake = FakeClaude()
+        self.implementer_role = "backend-worker"
+        self.reviewer_role = ca.REVIEWER_ROLE
+        self.adapter = ca.ClaudeAdapter(project_dir=Path.cwd(), transport_factory=self.fake, executable="claude")
+
+    def start(self, role, run_id, lease_id):
+        return self.adapter.start(
+            {"feature_id": "feature-a", "milestone_id": "M1"}, role, "Do the bounded task and stop.",
+            {"run_id": run_id, "lease_id": lease_id, "head_sha": HEAD, "generation": 1})
+
+    def complete(self):
+        self.fake.complete()
+
+    def interrupt(self):
+        self.fake.interrupt()
+
+    def permissive_reviewer(self):
+        self.adapter.read_only_permission_mode = "acceptEdits"
+
+    def assert_distinct_reviewer(self, author_id, reviewer_id):
+        ca.assert_distinct_reviewer(author_id=author_id, reviewer_id=reviewer_id)
+
+    def sessions_created(self):
+        return self.fake.launches
+
+
+DRIVERS = [pytest.param(OpenCodeDriver, id="opencode"), pytest.param(CodexDriver, id="codex"),
+           pytest.param(ClaudeDriver, id="claude")]
 
 
 @pytest.fixture(params=DRIVERS)
