@@ -581,6 +581,19 @@ CREATE TABLE IF NOT EXISTS evidence_records (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS refusals (
+    refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    occurred_at TEXT NOT NULL,
+    code TEXT NOT NULL,
+    field_path TEXT NOT NULL,
+    category TEXT NOT NULL,
+    retryable INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    feature_id TEXT,
+    milestone_id TEXT,
+    actor TEXT
+);
+
 CREATE TABLE IF NOT EXISTS journal_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id TEXT UNIQUE NOT NULL,

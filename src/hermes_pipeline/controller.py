@@ -7,11 +7,15 @@ Model text and worker-supplied verified flags are never transition authorities.
 """
 from __future__ import annotations
 
+import functools
+import inspect
 import json
+import logging
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 from typing import Any, Callable
 import uuid
@@ -35,6 +39,7 @@ from .testing_contracts import (
     validate_contract,
     validate_planning_outputs,
 )
+
 
 from ._controller_base import (  # noqa: F401  (re-exported: tests and callers import these from .controller)
     FEATURE_STATES,
@@ -4811,6 +4816,75 @@ class Controller:
             "resolved_model": DEFAULT_CODEX_ALLOWLIST["tier_defaults"].get(requested_tier, "gpt-6-luna"),
             "resolved_provider": DEFAULT_CODEX_ALLOWLIST["provider"],
         }
+
+
+_REFUSAL_LOG = logging.getLogger(__name__)
+_REFUSAL_CALL_DEPTH = threading.local()
+_REFUSAL_ACTOR_PARAMS = ("actor_role", "reviewer_role", "reviewer", "approver", "decider", "verifier", "recorded_by")
+
+
+def _refusal_call_context(signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, str | None]:
+    """feature_id, milestone_id and actor from a call's arguments; never any other value."""
+    try:
+        bound = signature.bind(*args, **kwargs).arguments
+    except TypeError:
+        return {"feature_id": None, "milestone_id": None, "actor": None}
+
+    def text(name: str) -> str | None:
+        value = bound.get(name)
+        return value[:200] if isinstance(value, str) and value else None
+
+    actor = next((found for found in (text(n) for n in _REFUSAL_ACTOR_PARAMS) if found), None)
+    return {"feature_id": text("feature_id"), "milestone_id": text("milestone_id"), "actor": actor}
+
+
+def _journal_refusal(controller: "Controller", method: str, exc: ControllerError, context: dict[str, str | None]) -> None:
+    """Record one refusal in the ``refusals`` side table, in its own short transaction.
+
+    Runs after the method's transaction rolled back. It stores the code, path, category,
+    retryable flag, method name, feature, milestone and actor, never ``provided`` or any
+    payload value. A failure here is logged and swallowed so the original error survives.
+    """
+    try:
+        with controller._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO refusals (occurred_at, code, field_path, category, retryable, method,"
+                    " feature_id, milestone_id, actor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (_now_iso(), exc.code, exc.field_path, exc.category, int(exc.retryable), method,
+                     context["feature_id"], context["milestone_id"], context["actor"]))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+    except Exception:
+        _REFUSAL_LOG.warning("could not journal refusal %s from %s", exc.code, method, exc_info=True)
+
+
+def _with_refusal_journal(func: Callable[..., Any]) -> Callable[..., Any]:
+    signature = inspect.signature(func)
+
+    @functools.wraps(func)
+    def wrapper(self: "Controller", *args: Any, **kwargs: Any) -> Any:
+        depth = getattr(_REFUSAL_CALL_DEPTH, "value", 0)
+        _REFUSAL_CALL_DEPTH.value = depth + 1
+        try:
+            return func(self, *args, **kwargs)
+        except ControllerError as exc:
+            if depth == 0:  # only the outermost public call records, so nested calls count once
+                _journal_refusal(self, func.__name__, exc, _refusal_call_context(signature, (self, *args), kwargs))
+            raise
+        finally:
+            _REFUSAL_CALL_DEPTH.value = depth
+
+    return wrapper
+
+
+for _name, _member in list(vars(Controller).items()):
+    if not _name.startswith("_") and inspect.isfunction(_member):
+        setattr(Controller, _name, _with_refusal_journal(_member))
+del _name, _member
 
 
 def controller_cli_main(argv: list[str] | None = None) -> int:
