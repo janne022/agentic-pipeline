@@ -25,6 +25,24 @@ HOOK_RELATIVE = Path(".claude") / "hooks" / "pipeline_guard.py"
 PLUGIN_RELATIVE = Path("plugins") / "pipeline-guard" / "__init__.py"
 
 
+FAIL_CLOSED_TAIL = (
+    '; s=$?; [ "$s" = 0 ] || [ "$s" = 2 ] || '
+    '{ echo "pipeline-guard: guard could not start (exit $s); blocking" >&2; exit 2; }; '
+    'exit "$s"'
+)
+
+
+def fail_closed_command(core: str) -> str:
+    """Wrap a shell command so any status other than 0 or 2 becomes exit 2.
+
+    Claude Code blocks a tool call only on exit 2; ``uv`` missing (127), a bad
+    project path or a crash in the guard exit with other codes, which it treats
+    as a non-blocking error. 0 (allow) and 2 (the guard's own block) pass
+    through unchanged. The command runs under POSIX sh (Git Bash on Windows).
+    """
+    return core + FAIL_CLOSED_TAIL
+
+
 def pipeline_root() -> Path:
     """The hermes-pipeline checkout this package is installed from."""
     return Path(__file__).resolve().parents[2]

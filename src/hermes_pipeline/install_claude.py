@@ -79,7 +79,8 @@ def rules_block() -> str:
 
 def hook_command(root: Path | None = None) -> str:
     root = root or guard_hook.pipeline_root()
-    return f'uv run --quiet --project "{root}" python -P -m {HOOK_MODULE}'
+    return guard_hook.fail_closed_command(
+        f'uv run --quiet --project "{root}" python -P -m {HOOK_MODULE}')
 
 
 def hook_entry(root: Path | None = None) -> dict[str, Any]:
@@ -342,6 +343,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         command = next(h["command"] for h in ours[0]["hooks"]
                        if isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")))
         found = _PROJECT_RE.search(command)
+        if not command.endswith(guard_hook.FAIL_CLOSED_TAIL):
+            findings.append("guard hook command fails open (a missing uv or a guard crash "
+                            "does not block the call); re-run with --force")
         if " -P " not in command:
             findings.append("guard hook command lacks `python -P`: the target's working "
                             "directory could shadow the guard; re-run with --force")
