@@ -1,0 +1,363 @@
+# Trial runbook: one feature, supervised, end to end
+
+Part of #265 (phase 0c), for the trial in #273. It describes how to take one
+feature from the owner's draft to a merge on a target repository, with the
+orchestrating Claude Code session driving the controller by hand. Read
+`NORTH-STAR.md` first: when output is wrong, name the station that let it
+through (see `docs/run-trace.md`) and fix the station, not the output.
+
+The worked example is the trial target `janne022/andaluz-casa-nextjs`: a private
+Next.js 16 repo with pnpm and vitest, GitHub Actions CI on `ubuntu-latest`
+(lint, typecheck, test, build) and Vercel deploys from `master`. A merge there
+reaches production. Substitute your own repo, branch and CI as needed.
+
+Every `hpipe` command in the code blocks of this file is checked against the real
+command line by `tests/test_trial_runbook.py`, so a renamed command or flag fails
+the test suite. Placeholders are written `<like-this>`.
+
+## What is automated and what is not
+
+Supervised mode means a person or the orchestrating session performs every
+step below by hand. There is no `hpipe run` loop yet (#275).
+
+| Step | Status in this trial |
+| --- | --- |
+| Install into the target (`hpipe install claude`) | automated command |
+| Owner draft to contract JSON | by hand: the orchestrating session asks the `planner` agent for a plan, then writes the contract file itself (the planner agent is read-only) |
+| `spec lint`, approvals, schedule, lease, verification request, QA admission, review record | controller commands, each run by hand |
+| Implementation | by hand: the orchestrating session starts the `backend-worker` or `frontend-worker` subagent in a worktree; no adapter starts it (#274) |
+| QA | by hand: the session runs `qa-judge` on the exact head and posts the verdict on the PR itself (`qa-judge` never writes to GitHub) |
+| Merge | `merge-decision` and `merge-exec --confirm`, run by hand |
+| `verify-milestone` | refused with `verification_supervision_unsupported` until verifier supervision lands (#276). Do not work around it. Milestone evidence comes from the target's CI instead. |
+| `submit-release` | refused with `release_disabled` until release goes through `merge-exec` (#277). Land with `merge-exec`. |
+| Approver and verifier names | plain strings, not authenticated (#279). The controller catches self-approval by name, not a caller who lies. |
+
+Say plainly in every trace note when you did something by hand that a station
+should have done; that is the point of the trial.
+
+## 1. Pre-flight checklist
+
+Work through this once before the first feature. Tick every line.
+
+- [ ] Host is WSL (Linux). CI admission (`observe-ci`) and process supervision
+  need Linux. The trial checkout is inside the WSL filesystem (for example
+  `~/src/andaluz-casa-nextjs`), not under `/mnt/c`.
+- [ ] `uv --version` works (the guard hook needs `uv` on `PATH`; without it the
+  hook errors and does not block).
+- [ ] `gh auth status` shows an account with access to the private target repo,
+  with `repo` scope. `merge-decision`, `observe-ci` and `merge-exec` use it.
+- [ ] `node --version` and `pnpm --version` match the target's `engines` and
+  `packageManager` fields; `pnpm install --frozen-lockfile` succeeds.
+- [ ] The target's own checks pass on a clean checkout of the default branch:
+  `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` (names as in its
+  `package.json`).
+- [ ] The target's CI runs on pull requests and the required checks are named
+  (for andaluz: lint, typecheck, test, build). `merge-exec` waits for all of them
+  on the exact head.
+- [ ] The hermes-pipeline checkout is in a stable place. The hook loads the
+  guard from it; if it moves, re-run the installer with `--force`.
+- [ ] The merge policy is agreed with the owner. For andaluz: merge on green CI
+  after an independent `qa-judge` APPROVE on the exact head, no per-merge owner
+  approval. If a merge breaks the live site, record a station defect and stop the
+  next feature until it is fixed.
+
+Install, in this order (from the hermes-pipeline checkout):
+
+```bash
+hpipe install claude --repo <target-checkout> --dry-run
+hpipe install claude --repo <target-checkout>
+hpipe install doctor --harness claude --repo <target-checkout>
+```
+
+Show the owner the dry-run plan before the real install. Details and overwrite
+rules are in `docs/install-claude.md`. Review
+`.hermes/pipeline.yaml.proposed` in the target, commit it as
+`.hermes/pipeline.yaml`, then run the installer again so it generates
+`.github/workflows/pipeline.yml`. `doctor` must exit 0 before the first feature.
+Open the install as its own PR on the target.
+
+## 2. Per feature
+
+Conventions used below:
+
+- The controller database is the default `.hermes/artifacts/pipeline-v2/controller.db`
+  under the directory you run from. Pass `--db` to `hpipe controller` and
+  `hpipe run-trace` if you keep it elsewhere. Keep one database per trial.
+- `<f>` is the feature id, for example `andaluz-test-setup`.
+- `--idempotency-key` is any unique string for that call; a retry with the same
+  key replays the first result. `--expected-revision` is the `revision` that
+  `hpipe controller status --feature <f>` printed last; refresh it after each call.
+- Work in a worktree of the target under `.worktrees/<f>`, branch `claude/<f>`.
+
+### Step 1: the owner's draft becomes a contract
+
+The owner writes the requirement in plain words: the finished result, what must
+be true, and what must never happen (see `docs/writing-requirements.md`).
+
+1. The orchestrating session asks the `planner` agent to turn the draft into a
+   plan with requirements, acceptance, risks and failure paths.
+2. The session writes the contract JSON from that plan. The shape is the one in
+   `tests/v2/fixtures/spec_lint_clean.json` (use it as the template).
+3. Lint it. Findings are advice; they never block:
+
+```bash
+hpipe spec lint <contract.json>
+hpipe spec lint <contract.json> --json
+```
+
+4. Hand the findings to the owner. The owner revises the draft or the contract.
+   Repeat until the findings are gone or accepted on purpose.
+
+Record every edit the owner makes after linting as a `spec` note (see "Recording"
+below). That measures how much help requirement writing needs.
+
+### Step 2: create the feature and approve it
+
+Create the feature record. `--base-sha` is the target's default branch head the
+worktree was cut from.
+
+```bash
+hpipe controller create-feature --feature <f> --repository <owner/name> --worktree <abs-worktree-path> --branch claude/<f> --base-sha <sha> --idempotency-key <f>-create
+```
+
+If the feature is UI work (the contract sets `requires_product_direction`), the
+product direction must be approved first. The worktree needs `PRODUCT.md`,
+`DESIGN.md` and `design/APPROVED.md` (see `docs/design-workflow.md`). Read the
+current hash, show the artifacts to the owner, and record the approval with the
+hash the owner reviewed. The approver must differ from the requester and from
+every worker.
+
+```bash
+hpipe controller product-direction-status --feature <f> --json
+hpipe controller approve-product-direction --feature <f> --approver <owner-name> --requester <session-name> --artifact-hash <current-hash>
+```
+
+Approve the contract. The owner is the approver:
+
+```bash
+hpipe controller approve-contract --feature <f> --contract-file <contract.json> --expected-revision <n> --approver <owner-name> --idempotency-key <f>-contract
+```
+
+Record independent spec verification. Run the `spec-verifier` subagent against
+the contract, then record its verdict. The verifier must differ from the
+planner, from whoever approved the contract and from every worker. The contract
+hash is in the `approve-contract` output. Any change to the contract makes the
+verdict stale.
+
+```bash
+hpipe controller record-spec-verification --feature <f> --verifier spec-verifier --planner planner --contract-hash <hash> --verdict ACCEPTED --finding "<one finding per flag>"
+```
+
+A `REJECTED` or `INCONCLUSIVE` verdict goes back to the owner (step 1), not
+forward.
+
+### Step 3: schedule, lease, implement, request verification
+
+```bash
+hpipe controller status --feature <f>
+hpipe controller schedule --feature <f> --expected-revision <n> --idempotency-key <f>-schedule-1
+hpipe controller acquire-lease --feature <f> --milestone <milestone-id> --worker backend-worker --run-id <run-id> --expected-revision <n> --idempotency-key <f>-lease-1
+hpipe controller session-package --feature <f> --milestone <milestone-id>
+```
+
+`schedule` names the next ready milestone. `acquire-lease` is refused until the
+spec verdict is ACCEPTED for the current contract hash. `session-package` prints
+the pinned brief for the worker. Give it to the `backend-worker` (or
+`frontend-worker` for UI) subagent, which works in the lease's worktree. The
+worker never edits the owner's acceptance tests; a wrong test goes through an
+approved test correction.
+
+When the worker has committed, request verification for that head:
+
+```bash
+hpipe controller request-verification --feature <f> --milestone <milestone-id> --lease-id <lease-id> --head-sha <sha> --summary "<what changed>" --expected-revision <n> --idempotency-key <f>-verify-1
+```
+
+`verify-milestone` is the independent re-execution step and is refused on this
+host until #276. Skip it. Instead run the target's own checks in the worktree
+(`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`) and let CI be the
+evidence. If the worker dies, use `hpipe controller recover-worker`
+(see `docs/pipeline-v2/operator-runbook.md`).
+
+### Step 4: CI, then QA
+
+Push the branch and open the PR on the target (`git push origin HEAD:refs/heads/claude/<f>`, then `gh pr create`). The PR body needs `## Requirements`, `## Acceptance` and
+`## Decisions`. The push guard runs the gates.
+
+Let CI finish. On Linux, record it through the observer, which reads the PR's
+exact head and admits only a passed receipt:
+
+```bash
+hpipe controller observe-ci --feature <f> --pr <pr-number>
+hpipe controller request-qa --feature <f> --head-sha <sha> --pr <pr-number> --expected-revision <n> --idempotency-key <f>-qa-1
+```
+
+`process-ci --ci-state SUCCESS` is refused by design; do not try it. A
+refusal from `request-qa` (for example missing milestones, CI not green on this
+head) is a finding: note it with `--code`.
+
+Then run the `qa-judge` subagent on the exact head SHA, in a fresh context that
+did not write the code. `qa-judge` is read-only: the session that asked for the
+review posts the verdict as a PR comment, and records it in the controller. The
+reviewer name must differ from `--author`.
+
+```bash
+hpipe controller record-review --feature <f> --head-sha <sha> --verdict APPROVED --reviewer qa-judge --reviewer-role qa-judge --author backend-worker --review-url <pr-comment-url> --expected-revision <n> --idempotency-key <f>-review-1
+```
+
+Verdicts are `APPROVED`, `DEFECTS_FOUND`, `INCONCLUSIVE`, `REJECTED_VISUAL` and
+`REJECTED_A11Y`. On `DEFECTS_FOUND` (pass the defects with `--defects-json`), the worker repairs, then:
+
+```bash
+hpipe controller record-repair --help
+hpipe controller verify-targeted --help
+```
+
+(use their `--help` for the exact arguments, and see the operator runbook for the
+budget: one substantive review and one source repair round). A push after the
+verdict changes the head: every earlier verdict and CI result is stale, so
+re-run CI, admission and review on the new head.
+
+The repo's merge bar applies: a finding blocks only if it is a regression
+against the base branch or breaks a guarantee the PR states. Everything else
+becomes a follow-up issue.
+
+### Step 5: merge
+
+Check the verdict, then merge. `merge-exec` without `--confirm` only prints the
+verdict. With `--confirm` it merges and targets the exact head.
+
+```bash
+hpipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
+hpipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
+hpipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --confirm
+```
+
+Use `--base origin/master` for andaluz (the default is `origin/main`). A change
+to `.github/workflows/**` or the manifest gates needs
+`--workflows-change-approved`, which records the owner's out-of-band approval;
+do not pass it on your own. Never merge with plain `gh pr merge`.
+
+After the merge, check the deployment on Vercel is healthy and look at the live
+site. Then record the landing, using the merge commit:
+
+```bash
+hpipe controller verify-landing --feature <f> --landing-sha <merge-commit> --target-branch master --idempotency-key <f>-landing
+hpipe controller evaluate-release --feature <f> --expected-head-sha <sha>
+```
+
+`evaluate-release` is read-only evidence. `submit-release` stays disabled (#277);
+`merge-exec` is the release.
+
+## 3. Recording: what to note at each step
+
+Record with `hpipe run-trace note` the moment it happens, not at the end. The
+station vocabulary and event mapping are in `docs/run-trace.md`.
+
+```bash
+hpipe run-trace note --feature <f> --kind intervention --station <station> --reason "<what you did by hand>" --ref <pr-or-commit-or-url>
+hpipe run-trace note --feature <f> --kind defect --station <station-that-should-have-caught-it> --found-at <station-where-found> --reason "<what was wrong>" --ref <pr-or-commit-or-url>
+hpipe run-trace note --feature <f> --kind observation --station <station> --reason "<what you saw>" --code <refusal-code>
+```
+
+- `--kind intervention`: you did something a station should have done. `--station`
+  is the station whose job it was.
+- `--kind defect`: `--station` is the station that SHOULD have caught it,
+  `--found-at` is where it was found. Found later than it should have been is
+  "found late", the number to bring down.
+- `--kind observation`: anything useful that is neither.
+- `--code`: add it every time the controller refused you. Refusals are returned
+  to the caller and not journaled, so this is the only way they reach the report.
+  Use the `code` field of the refusal output, for example
+  `spec_verification_required` or `ci_receipt_required`.
+- `--ref`: the PR, commit or URL that shows it.
+
+| Step | Note when | Station |
+| --- | --- | --- |
+| 1 draft, lint | the owner edits the draft after linting; lint found something it should not have missed, or missed something found later | `spec` |
+| 2 product direction | the owner rejects or changes the direction | `product-direction` |
+| 2 contract | you hand-edit the planner's contract; the contract was ambiguous or incomplete | `planner-contract` |
+| 2 spec verification | a verdict was wrong or missing a gap found later | `spec-verification` |
+| 3 worker | you fixed code or a test by hand; the worker broke an acceptance test; a lease or checkpoint problem | `worker` |
+| 3 verification | you skipped `verify-milestone` (always, until #276) | `milestone-verification` (observation, `--code verification_supervision_unsupported`) |
+| 4 CI | CI failed for a cause the pipeline should have caught earlier, a flaky or offline runner | `ci` |
+| 4 QA | a defect reached `qa-judge`, or QA missed one later found | `qa-review` |
+| 4 gates | a diff gate fired or should have | `gate:<name>` |
+| 5 merge | `merge-decision` blocked unexpectedly; a merge broke production | `release` |
+| any | the pipeline itself misbehaved: a controller bug, a hook error, a missing tool | `pipeline-tooling` |
+
+A defect found in production after a merge is `--found-at release`. The
+station to blame is the earliest one that could have caught it, usually `spec`
+or `qa-review`.
+
+## 4. Reading the report and filing a station defect
+
+```bash
+hpipe run-trace report --feature <f>
+hpipe run-trace report --feature <f> --json
+hpipe run-trace report --all
+```
+
+Read the summary, top down:
+
+1. **interventions by station**: where a person had to step in. The target is
+   fewer per feature over the trial.
+2. **defects by escaping station** and **by where found**: the station that
+   should have caught the defect, against where it surfaced. The gap between the
+   two is the "found late" count.
+3. **refusals by code**: which rules fired. With `--all`, refusal codes defined in
+   the controller but never recorded are "never seen in the trace", not proof a
+   rule is dead.
+4. **failure attempts by classification** and **unmapped event types**: the second
+   should be `none`; anything else is a tooling bug.
+
+One incident is a sample, not a pattern. File a station-defect issue when a
+station escaped the same kind of defect more than once across features, or once
+when the harm is severe (a broken production site, a leaked secret). Otherwise
+keep noting and wait for the next feature.
+
+Issue template (title: `Station defect: <station>: <one line>`):
+
+```
+## Station
+<spec | planner-contract | spec-verification | worker | ci | qa-review | release | gate:<name> | pipeline-tooling>
+
+## What escaped
+<the defect, in one or two sentences, and its class if known (spec-gap,
+missing-negative-test, test-weakening, logic-bug, integration-regression,
+security, docs-drift, tooling)>
+
+## Trace
+- feature(s): <ids>
+- found at: <station>, how late: <n stations later>
+- run-trace report excerpt: <paste the lines for the notes and the summary counts>
+- evidence: <PR, commit, review comment URLs>
+
+## Why the station let it through
+<what the station checks today and what it does not>
+
+## Proposed change to the station
+<a check, a rule or a prompt change in the station, not a correction of the output>
+
+## How we will know
+<an acceptance check: a test that fails without the change, or a trace count that should move>
+
+Part of #265.
+```
+
+Fix the station, not the output. A fix that only corrects one PR is recorded as
+an intervention and does not close the issue.
+
+## 5. Stopping rules
+
+Stop the line and put the finding to the owner when:
+
+- a controller refusal cannot be explained, or the same refusal repeats;
+- the same station escapes a defect on two features in a row;
+- a merge breaks the live site (the next feature does not start until the station
+  defect is fixed);
+- round 3 of review still requests changes (the repo's round limit);
+- you would have to weaken an acceptance test, a gate or a guard to proceed.
+
+Do not bypass the guard (`PIPELINE_GUARD_DISABLE=1`) during the trial. If it
+blocks something legitimate, note it as `pipeline-tooling` and ask the owner.
