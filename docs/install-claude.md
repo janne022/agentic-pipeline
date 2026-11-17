@@ -68,6 +68,17 @@ the command. A gate can override detection with `setup: node` or `setup: none`
 (checkout only) in `.hermes/pipeline.yaml`; any other value is rejected.
 Python gates and the diff gates are unchanged.
 
+### Self-hosted runners
+
+Several self-hosted runners under one OS user share `HOME`, so tools that
+default to a path under `~` collide when jobs run concurrently
+(`pnpm/action-setup` writes `~/setup-pnpm`). Prefer one OS user per runner, or
+a per-runner `HOME` set in the runner's `.env` file. The generator keeps its
+own installs under `runner.temp`: `pnpm/action-setup` gets
+`dest: ${{ runner.temp }}/setup-pnpm`, and the yarn steps set
+`COREPACK_HOME` to `${{ runner.temp }}/corepack`. Anything your own gate
+commands write under `~` is not covered.
+
 ## The guard protects its own configuration
 
 Rule G-E refuses `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and shell
