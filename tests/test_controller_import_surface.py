@@ -99,7 +99,7 @@ def _functions(fn):
 
 
 PATCHED_GLOBALS = ["freeze", "verify_github_landing", "SCHEMA_SQL", "_git_source_is_current",
-                   "_milestone_evidence_current"]
+                   "_milestone_evidence_current"]  # g0:allow:secrets public helper name patched by tests
 
 
 @pytest.mark.parametrize("seam", PATCHED_GLOBALS)
