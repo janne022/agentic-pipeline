@@ -391,10 +391,20 @@ def detect_markers(repo_root: Path) -> dict[str, str]:
         gates["unit"] = "pytest -q"
     elif (repo_root / "package.json").exists():
         pkg = _read_json(repo_root / "package.json")
-        if pkg and "test" in (pkg.get("scripts") or {}):
+        pkg = pkg if isinstance(pkg, dict) else {}
+        scripts = pkg.get("scripts") or {}
+        if "test" in scripts:
             gates["unit"] = _js_unit_gate(repo_root)
+        manager = _js_manager(repo_root, pkg)
+        for script in ("typecheck", "lint", "build"):
+            if script in scripts:
+                gates[script] = (
+                    f"npm run {script}" if manager == "npm" else f"{manager} {script}"
+                )
 
     typecheck = _mypy_command(repo_root)
+    if typecheck is None and "typecheck" in gates:
+        typecheck = gates["typecheck"]
     if typecheck is None and (repo_root / "tsconfig.json").exists():
         typecheck = "tsc --noEmit"
     if typecheck:
@@ -439,6 +449,21 @@ def _is_test_project(csproj: Path) -> bool:
     return ("Microsoft.NET.Test.Sdk" in text
             or re.search(r"<IsTestProject>\s*true\s*</IsTestProject>", text,
                          re.IGNORECASE) is not None)
+
+
+def _js_manager(repo_root: Path, pkg: dict) -> str:
+    """pnpm/yarn/npm: the `packageManager` field, else the lockfile, else npm."""
+    declared = pkg.get("packageManager")
+    if isinstance(declared, str) and declared.split("@")[0] in ("pnpm", "yarn", "npm"):
+        return declared.split("@")[0]
+    for lockfile, manager in (
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+    ):
+        if (repo_root / lockfile).exists():
+            return manager
+    return "npm"
 
 
 def _js_unit_gate(repo_root: Path) -> str:
