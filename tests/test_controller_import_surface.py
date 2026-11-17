@@ -2,7 +2,7 @@
 
 The controller is being split into sibling modules. Everything below must keep
 holding while code moves: importable names, the ``Controller`` method set, the
-schema text, the ``BEGIN IMMEDIATE`` count, the two monkeypatch seams and an
+schema text, the ``BEGIN IMMEDIATE`` count, the monkeypatch seams and an
 import without side effects.
 """
 from __future__ import annotations
@@ -22,10 +22,10 @@ SRC = Path(ctl.__file__).resolve().parent
 IMPORTED_NAMES = """
 Controller ControllerError DEFAULT_CODEX_ALLOWLIST FEATURE_TRANSITIONS
 ProcessSupervisorAttestation SCHEMA_SQL _contract_requires_product_direction
-_generated_receipt_paths _require_safe_receipt_path _worktree_paths_overlap
-controller_cli_main evaluate_risk_rubric product_direction_hash
-read_observed_model_configuration validate_milestone_dag validate_safe_db_target freeze
-verify_github_landing
+_generated_receipt_paths _git_source_is_current _milestone_evidence_current
+_require_safe_receipt_path _worktree_paths_overlap controller_cli_main
+evaluate_risk_rubric freeze product_direction_hash read_observed_model_configuration
+validate_milestone_dag validate_safe_db_target verify_github_landing
 """.split()
 
 CONTROLLER_METHODS = """
@@ -59,8 +59,8 @@ set_feature_dependencies spawn_supervised_process submit_release update_feature_
 verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
-SCHEMA_SQL_SHA256 = "6251a49aeacf0f6f7c85a023a170176b7fa2d187bf91e533a41aef3f708339ae"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 37
+SCHEMA_SQL_SHA256 = "9d45f4cd0303d8b7575f533c121f5f44f9bad85533f72a407291a3985b5cd17e"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
+BEGIN_IMMEDIATE_COUNT = 38
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -98,7 +98,11 @@ def _functions(fn):
             yield from _functions(inner)
 
 
-@pytest.mark.parametrize("seam", ["freeze", "verify_github_landing"])
+PATCHED_GLOBALS = ["freeze", "verify_github_landing", "SCHEMA_SQL", "_git_source_is_current",
+                   "_milestone_evidence_current"]
+
+
+@pytest.mark.parametrize("seam", PATCHED_GLOBALS)
 def test_patch_seam_is_read_from_the_hub_module(seam, monkeypatch):
     users = []
     for name, member in vars(ctl.Controller).items():
