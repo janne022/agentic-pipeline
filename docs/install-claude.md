@@ -121,6 +121,46 @@ cannot be proven read-only.
 sets `env.HPIPE_HOME` (it can point the guard at another checkout) or when the
 hook command differs from the installed form.
 
+## `--design`: the design workflow (opt-in)
+
+`hpipe install claude --design` also installs what `docs/design-workflow.md`
+needs in a target repo. The default install is unchanged without the flag.
+
+- the `designer` role (rendered from the role manifest like the other roles) and
+  the four `impeccable-*` agents, in `.claude/agents/`;
+- the vendored design skills in `.claude/skills/<name>/`: `impeccable` and
+  Emil Kowalski's skills (every skill folder of this checkout that carries a
+  `VENDORED.md`), copied byte for byte with their `VENDORED.md`, launcher
+  executable bit kept;
+- the target's `.hermes/pipeline.yaml` `vendored:` list gains each copied
+  directory (edited in place, the rest of the file untouched), so the
+  `secrets`, `g0-laziness` and `db-guard` gates skip them as vendored. Without a
+  committed manifest the install says so; commit the proposed manifest and
+  re-run `--design`;
+- the `penpot` entry in `.mcp.json`
+  (`http://localhost:9001/mcp/stream?userToken=${PENPOT_MCP_KEY}`; the key is
+  never written, only that reference) and the impeccable hooks
+  (`SessionStart`, `PostToolUse` on `Edit|Write`, `Stop`) plus
+  `env.IMPECCABLE_LIVE_COPY_AGENT`, appended after the guard hook, which stays
+  first.
+
+It is idempotent. `--dry-run` lists the design files and writes nothing.
+Differing existing design files, hooks or the `penpot` entry are conflicts
+(exit 1, nothing written) until `--force`. `hpipe install doctor --harness
+claude` reports a design install that has drifted (missing or differing file,
+`penpot` entry, hook, or `vendored:` entry), and says nothing about design
+when none of it is present.
+
+Prerequisites to use it: export `PENPOT_MCP_KEY` in the environment of the
+session, run a Penpot with the MCP plugin (`tools/penpot/up.sh` lives in the
+hermes-pipeline checkout, not in the target), and keep a Penpot tab open
+connected through File > MCP Server > Connect. The impeccable launcher
+downloads its pinned engine on first use.
+
+Run the install yourself, outside an agent session: it writes
+`.claude/agents/**`, `.claude/settings.json` and `.mcp.json`, which the guard
+(rule G-E, below) refuses an agent to write.
+
 ## Overwrite rules
 
 Differing existing content (a changed guard entry, an `hpipe`/`hpipe-dev` server,
