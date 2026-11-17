@@ -1334,7 +1334,8 @@ def _is_profile_skill_path(candidate: str) -> bool:
 # .claude` (`cd .claude && echo > settings.json`); a symlink created inside
 # the shell and written through in the same command; user- and enterprise-level
 # settings (outside the workspace); Windows 8.3 short names and alternate data
-# streams; `git checkout`/`git apply` that rewrite the files; the `designer`
+# streams; bulk git operations that never name the path (`git checkout .`,
+# `git apply`, merges); `find . -name settings.json -delete`; the `designer`
 # and other agents' environments (`env`) beyond what the doctor warns about.
 _RULE_GUARD_CONFIG = "G-E"
 
@@ -1356,7 +1357,7 @@ _PLAIN_WRITERS = frozenset(
     }
 )
 _INTERPRETER_WORD_RE = re.compile(
-    r"(?<![\w.-])(?:python[\d.]*|pythonw|py|node|nodejs|perl|ruby|php|deno|bun|pwsh|powershell)"
+    r"(?<![\w.-])(?:python[\d.]*|pythonw|py|node|nodejs|perl|ruby|php|deno|bun|pwsh|powershell|sh|bash|zsh|dash|ksh)"
     r"(?:\.exe)?(?![\w-])",
     re.IGNORECASE,
 )
@@ -1392,34 +1393,105 @@ def _check_guard_config_write(
     return None
 
 
+_CONFIG_REDIRECT_RE = re.compile(r"""(?<!<)>{1,2}(?![&(])\s*["']?([^\s"'|;&<>]+)""")
+_LIST_WRITERS = frozenset({"curl", "wget", "rsync", "ex", "vi", "vim", "nvim", "awk", "gawk"})
+_GIT_PATH_VERBS = frozenset({"rm", "mv", "restore", "checkout", "stash", "reset", "clean"})
+
+
+def _flag_values(rest: list[str]) -> list[str]:
+    """Operands, plus the value glued to a flag (`-ofile`, `--output=file`)."""
+    found: list[str] = []
+    for token in rest:
+        if not token.startswith("-"):
+            found.append(token)
+        elif token.startswith("--") and "=" in token:
+            found.append(token.split("=", 1)[1])
+        elif not token.startswith("--") and len(token) > 2:
+            found.append(token[2:])
+    return found
+
+
+def _git_verb_operands(rest: list[str]) -> list[str]:
+    index = 0
+    while index < len(rest) and rest[index].startswith("-"):
+        index += 2 if rest[index] in _GIT_OPTIONS_WITH_VALUE else 1
+    if index >= len(rest) or rest[index] not in _GIT_PATH_VERBS:
+        return []
+    return [token for token in rest[index + 1:] if not token.startswith("-")]
+
+
+def _find_targets(rest: list[str]) -> list[str]:
+    """A `find` that deletes or execs a writer: its start paths are the targets."""
+    lowered = [token.casefold() for token in rest]
+    execs = any(t in ("-exec", "-execdir", "-ok", "-okdir") for t in lowered)
+    if "-delete" not in lowered and not (execs and any(t in _PLAIN_WRITERS or t in ("tee", "cp", "sed") for t in lowered)):
+        return []
+    starts: list[str] = []
+    for token in rest:
+        if token.startswith(("-", "(", "!")):
+            break
+        starts.append(token)
+    return starts
+
+
+_CONFIG_WRITER_NAMES = (
+    _PLAIN_WRITERS | _LIST_WRITERS
+    | {"tee", "sed", "cp", "perl", "dd", "rsync", "find", "git"}
+)
+
+
+def _writer_targets(name: str, tokens: list[str], position: int) -> list[str]:
+    """Destinations the writer at ``tokens[position]`` names in its stage."""
+    rest = tokens[position + 1:]
+    operands = [token for token in rest if not token.startswith("-")]
+    if name in _PLAIN_WRITERS or name == "tee":
+        return operands
+    if name == "sed":
+        return _sed_write_targets(tokens[position:])
+    if name == "cp":
+        return _cp_write_targets(tokens[position:])
+    if name.startswith("perl"):
+        return operands if any(re.match(r"^-[A-Za-z]*i", t) for t in rest) else []
+    if name == "dd":
+        return [token[3:] for token in rest if token.startswith("of=")]
+    if name == "rsync":
+        return operands[-1:]  # the destination; sources are only read
+    if name in ("awk", "gawk"):
+        return _flag_values(rest) if any("inplace" in t for t in rest) else []
+    if name in _LIST_WRITERS:
+        return _flag_values(rest)
+    if name == "find":
+        return _find_targets(rest)
+    return _git_verb_operands(rest)
+
+
 def _guard_config_shell_targets(command: str) -> list[str]:
     targets = list(_shell_write_targets(command))
+    # The skill rule's redirect pattern needs a non-word byte before `>`, so
+    # `echo x>.mcp.json` walks past it; this one does not.
+    targets.extend(m.group(1) for m in _CONFIG_REDIRECT_RE.finditer(command))
     heredoc = "<<" in command
     for stage in _COMMAND_SEPARATORS.split(command):
         tokens = _shell_tokens(stage)
-        tokens = tokens[_command_index(tokens):] if tokens else []
-        if not tokens:
-            continue
-        name = Path(tokens[0]).name.casefold()
-        if name.endswith(".exe"):
-            name = name[:-4]
-        rest = tokens[1:]
-        operands = [token for token in rest if not token.startswith("-")]
-        if name in _PLAIN_WRITERS:
-            targets.extend(operands)
-        elif name.startswith("perl") and any(
-            re.match(r"^-[A-Za-z]*i", token) for token in rest
-        ):
-            targets.extend(operands)
-        elif name == "dd":
-            targets.extend(token[3:] for token in rest if token.startswith("of="))
+        # A writer may sit behind any wrapper (`sudo`, `env X=1`, `xargs -n1`,
+        # `nice`, `find -exec`): look at every position, not just the first.
+        for position, word in enumerate(tokens):
+            name = Path(word).name.casefold()
+            if name.endswith(".exe"):
+                name = name[:-4]
+            if name not in _CONFIG_WRITER_NAMES:
+                continue
+            # The first writer consumes the rest of the stage as its operands,
+            # so stop here: scanning on would be quadratic on hostile input.
+            targets.extend(_writer_targets(name, tokens, position))
+            break
     # Interpreter one-liners and heredoc scripts carry their program as text,
     # and the stage split above is not quote-aware (`;` inside the script
     # would cut it), so the whole command is scanned: any protected path the
-    # command names next to an interpreter's `-c`/`-e` flag, or in a command
-    # with a heredoc, counts as a write target. Over-blocks a read-only
-    # one-liner on purpose; `python x.py` and `python -m json.tool .mcp.json`
-    # carry no script text and stay allowed.
+    # command names next to an interpreter's (or `sh -c`'s) `-c`/`-e` flag, or
+    # in a command with a heredoc, counts as a write target. Over-blocks a
+    # read-only one-liner on purpose; `python x.py` and
+    # `python -m json.tool .mcp.json` carry no script text and stay allowed.
     if _INTERPRETER_FLAG_RE.search(command) or (heredoc and _INTERPRETER_WORD_RE.search(command)):
         targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(command))
     return targets

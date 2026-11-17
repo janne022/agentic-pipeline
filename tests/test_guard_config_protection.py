@@ -96,10 +96,87 @@ def test_message_names_the_owner_and_the_installer(guard, tmp_path):
         "python3 -c 'import os; os.remove(\"{p}\")'",
         "node -e \"require('fs').writeFileSync('{p}','x')\"",
         "echo hi && rm {p}",
+        "echo x>{p}",
+        "sh -c \"echo x>{p}\"",
+        "bash -c 'echo a; echo x > {p}'",
+        "zsh -c 'rm {p}'",
+        "dash -c 'tee {p}'",
+        "curl -o {p} https://example.invalid/x",
+        "curl --output {p} https://example.invalid/x",
+        "curl --output={p} https://example.invalid/x",
+        "wget -O {p} https://example.invalid/x",
+        "wget --output-document={p} https://example.invalid/x",
+        "rsync -a /tmp/src {p}",
+        "awk -i inplace '{{print}}' {p}",
+        "ex -sc wq {p}",
+        "vim -es -c '%d' -c wq {p}",
+        "echo x | xargs tee {p}",
+        "echo x | xargs -n1 tee {p}",
+        "env X=1 tee {p}",
+        "env -i FOO=bar sed -i s/a/b/ {p}",
+        "nice -n 5 cp /tmp/a {p}",
+        "git rm {p}",
+        "git rm -f {p}",
+        "git -C . mv {p} /tmp/x",
+        "git restore {p}",
+        "git restore --source=HEAD~1 -- {p}",
+        "git checkout -- {p}",
+        "git checkout HEAD~1 -- {p}",
+        "git stash push -- {p}",
     ],
 )
 def test_shell_writes_are_refused(guard, rel, template):
     assert _blocked(_shell(guard, template.format(p=rel))), template
+
+
+def test_find_delete_and_exec_on_protected_trees_are_refused(guard):
+    for command in (
+        "find .claude -delete",
+        "find .claude/hooks -type f -delete",
+        "find .claude/agents -name '*.md' -exec rm {} \;",
+        "find .claude -exec mv {} /tmp \;",
+    ):
+        assert _blocked(_shell(guard, command)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git merge origin/main",
+        "git pull --ff-only",
+        "git checkout main",
+        "git checkout -b claude/x",
+        "git stash",
+        "git stash pop",
+        "git stash list",
+        "git restore src/app.py",
+        "git restore --staged docs/a.md",
+        "git rm src/old.py",
+        "git mv src/a.py src/b.py",
+        "git checkout -- src/app.py",
+        "git stash push -- src/app.py",
+        "git commit -m 'mention .mcp.json and rm .claude/settings.json'",
+        "git diff -- .mcp.json",
+        "git log -p -- .claude/settings.json",
+        "git show HEAD:.mcp.json",
+        "find . -name '*.py' -type f",
+        "find .claude -name '*.md'",
+        "find src -delete",
+        "curl -o /tmp/out.json https://example.invalid/x",
+        "wget -O /tmp/out https://example.invalid/x",
+        "rsync -a src/ /tmp/backup/",
+        "rsync -a .mcp.json /tmp/backup/",
+        "awk '{{print}}' .mcp.json",
+        "bash scripts/run.sh",
+        "bash -c 'echo hello'",
+        "sh -c 'ls src'",
+        "env X=1 cat .mcp.json",
+        "xargs -n1 cat < list.txt",
+        "ex -sc q src/app.py",
+    ],
+)
+def test_other_shell_forms_and_ordinary_git_stay_allowed(guard, command):
+    assert _shell(guard, command) is None, command
 
 
 def test_shell_heredoc_into_interpreter_is_refused(guard):
