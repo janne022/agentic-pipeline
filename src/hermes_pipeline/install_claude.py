@@ -23,7 +23,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import agent_render, guard_hook
+from . import agent_render, agent_roles, guard_hook
 from .agent_render import RenderError
 
 HOOK_MODULE = "hermes_pipeline.guard_hook"
@@ -42,6 +42,21 @@ HOME_PREAMBLE = (
     'exit 2; }; '
 )
 _ABS_PROJECT_RE = re.compile(r'--project"?,?\s*"?(?!\$\{?HPIPE_HOME)([^"\s,]+)')
+
+# `--design`: the design workflow (docs/design-workflow.md), opt-in.
+PENPOT_ENTRY = {"type": "http",
+                "url": "http://localhost:9001/mcp/stream?userToken=${PENPOT_MCP_KEY}"}
+IMPECCABLE_HOOK = '"$CLAUDE_PROJECT_DIR"/.claude/skills/impeccable/scripts/impeccable hook'
+IMPECCABLE_MARK = ".claude/skills/impeccable/scripts/impeccable hook"
+DESIGN_HOOKS: dict[str, dict[str, Any]] = {
+    "SessionStart": {"hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 5}]},
+    "PostToolUse": {"matcher": "Edit|Write",
+                    "hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 5}]},
+    "Stop": {"hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 30}]},
+}
+DESIGN_ENV = {"IMPECCABLE_LIVE_COPY_AGENT": "chat"}
+SKILLS_DIR = ".claude/skills"
+AGENTS_DIR = ".claude/agents"
 
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
@@ -178,6 +193,154 @@ def merge_mcp(data: dict[str, Any], force: bool
     return data, conflicts
 
 
+def _hook_is_impeccable(entry: Any) -> bool:
+    inner = entry.get("hooks") if isinstance(entry, dict) else None
+    return isinstance(inner, list) and any(
+        isinstance(h, dict) and IMPECCABLE_MARK in str(h.get("command", "")) for h in inner)
+
+
+def merge_design_settings(data: dict[str, Any], force: bool
+                          ) -> tuple[dict[str, Any], list[str]]:
+    """Add the impeccable hooks after whatever is there (the guard stays first)."""
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise InstallError("settings.json: 'hooks' must be an object")
+    conflicts: list[str] = []
+    for event, want in DESIGN_HOOKS.items():
+        lst = hooks.setdefault(event, [])
+        if not isinstance(lst, list):
+            raise InstallError(f"settings.json: hooks.{event} must be a list")
+        if want in lst:
+            continue
+        for i, entry in enumerate(lst):
+            if _hook_is_impeccable(entry):
+                if not force:
+                    conflicts.append(f"settings.json: hooks.{event} impeccable entry differs")
+                else:
+                    lst[i] = want
+                break
+        else:
+            lst.append(want)
+    env = data.setdefault("env", {})
+    if not isinstance(env, dict):
+        raise InstallError("settings.json: 'env' must be an object")
+    for key, value in DESIGN_ENV.items():
+        if key in env and env[key] != value and not force:
+            conflicts.append(f"settings.json: env.{key} differs")
+        else:
+            env[key] = value
+    return data, conflicts
+
+
+def merge_design_mcp(data: dict[str, Any], force: bool
+                     ) -> tuple[dict[str, Any], list[str]]:
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise InstallError(".mcp.json: 'mcpServers' must be an object")
+    if "penpot" in servers and servers["penpot"] != PENPOT_ENTRY and not force:
+        return data, [".mcp.json: mcpServers.penpot differs"]
+    servers["penpot"] = dict(PENPOT_ENTRY)
+    return data, []
+
+
+def design_files(root: Path) -> dict[str, tuple[bytes, bool]]:
+    """Target-relative path -> (content, compare with line endings normalised).
+
+    The designer comes from the role manifest; the `impeccable-*` agents and the
+    vendored skills (every skill folder with a `VENDORED.md`) are copied byte for
+    byte from the checkout.
+    """
+    files: dict[str, tuple[bytes, bool]] = {}
+    try:
+        designer = agent_roles.render_all(optional=True)["designer"]
+    except agent_roles.RoleError as exc:
+        raise InstallError(f"designer role: {exc}") from exc
+    files[f"{AGENTS_DIR}/designer.md"] = (designer.encode("utf-8"), True)
+    for path in sorted((root / AGENTS_DIR).glob("impeccable-*.md")):
+        files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), False)
+    skills = sorted(p.parent for p in (root / SKILLS_DIR).glob("*/VENDORED.md"))
+    if not any(p.name == "impeccable" for p in skills) or len(files) < 2:
+        raise InstallError(f"{root} lacks the vendored design sources "
+                           f"({SKILLS_DIR}/impeccable, {AGENTS_DIR}/impeccable-*.md)")
+    for skill in skills:
+        for path in sorted(skill.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files[path.relative_to(root).as_posix()] = (path.read_bytes(), False)
+    return files
+
+
+def design_vendored_dirs(files: dict[str, tuple[bytes, bool]]) -> list[str]:
+    prefix = SKILLS_DIR + "/"
+    return sorted({prefix + rel[len(prefix):].split("/", 1)[0]
+                   for rel in files if rel.startswith(prefix)})
+
+
+def _design_file_state(target: Path, files: dict[str, tuple[bytes, bool]]
+                       ) -> tuple[list[str], list[str]]:
+    """(missing, differing) design files in the target."""
+    missing, differing = [], []
+    for rel, (want, norm) in files.items():
+        path = target / rel
+        if not path.is_file():
+            missing.append(rel)
+            continue
+        have = path.read_bytes()
+        if norm:
+            have, want = have.replace(b"\r\n", b"\n"), want.replace(b"\r\n", b"\n")
+        if have != want:
+            differing.append(rel)
+    return missing, differing
+
+
+def _manifest_vendored(text: str) -> list[str] | None:
+    import yaml
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get("vendored") or []
+    return [v for v in val if isinstance(v, str)] if isinstance(val, list) else None
+
+
+def add_vendored(text: str, dirs: list[str]) -> tuple[str, str | None]:
+    """Add `dirs` to the manifest's top-level `vendored:` list, touching nothing else.
+
+    Returns (new text, problem). A shape this cannot edit safely is a problem.
+    """
+    have = _manifest_vendored(text)
+    if have is None:
+        return text, "`vendored:` is not a list of strings; add the design skill dirs by hand"
+    new = [d for d in dirs if d not in have]
+    if not new:
+        return text, None
+    lines = text.split("\n")
+    start = next((i for i, ln in enumerate(lines)
+                  if re.match(r"vendored:\s*(\[\s*\])?\s*(#.*)?$", ln)), None)
+    if start is None and any(ln.startswith("vendored:") for ln in lines):
+        return text, "`vendored:` is written in a form this cannot edit; add the dirs by hand"
+    if start is None:
+        body = text if text.endswith("\n") or not text else text + "\n"
+        out = body + ("\n" if body else "") + "vendored:\n" + "".join(f"  - {d}\n" for d in new)
+    else:
+        last, indent = start, "  "
+        for i in range(start + 1, len(lines)):
+            m = re.match(r"(\s+)-\s", lines[i])
+            if m:
+                last, indent = i, m.group(1)
+            elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                break
+        if "[" in lines[start]:
+            lines[start] = "vendored:"
+        lines[last + 1:last + 1] = [f"{indent}- {d}" for d in new]
+        out = "\n".join(lines)
+    after = _manifest_vendored(out)
+    if after is None or any(d not in after for d in dirs):
+        return text, "could not edit `vendored:` safely; add the design skill dirs by hand"
+    return out, None
+
+
 def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force."""
     block = rules_block()
@@ -218,7 +381,7 @@ def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
 
 
 def install(target: Path, *, force: bool = False, dry_run: bool = False,
-            root: Path | None = None) -> int:
+            root: Path | None = None, design: bool = False) -> int:
     from .citemplate import generate_workflow
     from .init import (ensure_artifacts_gitignored, propose_manifest_yaml,
                        vendor_pipeline, write_pr_template)
@@ -243,11 +406,21 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         md_before = _read_text(target / "CLAUDE.md")
         claude_md, c3 = apply_block(md_before, force)
         roles = agent_render.validate("claude", target)
+        dfiles: dict[str, tuple[bytes, bool]] = {}
+        dmissing: list[str] = []
+        ddiffering: list[str] = []
+        c4: list[str] = []
+        if design:
+            settings, c4a = merge_design_settings(settings, force)
+            mcp, c4b = merge_design_mcp(mcp, force)
+            dfiles = design_files(root)
+            dmissing, ddiffering = _design_file_state(target, dfiles)
+            c4 = c4a + c4b + [f"{r} differs" for r in ddiffering]
     except (InstallError, RenderError) as exc:
         print(f"hpipe install: {exc}", file=sys.stderr)
         return 2
     missing, differing = _ladder_state(target)
-    conflicts = c1 + c2 + c3
+    conflicts = c1 + c2 + c3 + c4
     conflicts += [f".hermes/pipeline/{n} differs" for n in differing]
     conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
     manifest_path = target / ".hermes" / "pipeline.yaml"
@@ -263,6 +436,14 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         have = _read_text(workflow_path)
         if have is not None and have != workflow.replace("\r\n", "\n"):
             conflicts.append(".github/workflows/pipeline.yml differs from the generated workflow")
+    vendored_new: str | None = None
+    manifest_text = _read_text(manifest_path) if design else None
+    if design and manifest_text is not None:
+        edited, problem = add_vendored(manifest_text, design_vendored_dirs(dfiles))
+        if problem:
+            conflicts.append(f".hermes/pipeline.yaml: {problem}")
+        elif edited != manifest_text:
+            vendored_new = edited
     if conflicts and not force:
         print("refusing to overwrite (use --force):", file=sys.stderr)
         for c in conflicts:
@@ -271,8 +452,12 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
 
     verb = "would write" if dry_run else "wrote"
     for before, data, label, path in (
-        (settings_before, settings, ".claude/settings.json (guard hook)", settings_path),
-        (mcp_before, mcp, ".mcp.json (hpipe, hpipe-dev)", mcp_path),
+        (settings_before, settings,
+         ".claude/settings.json (guard hook, impeccable hooks)" if design
+         else ".claude/settings.json (guard hook)", settings_path),
+        (mcp_before, mcp,
+         ".mcp.json (hpipe, hpipe-dev, penpot)" if design else ".mcp.json (hpipe, hpipe-dev)",
+         mcp_path),
     ):
         if before == data and path.exists():
             print(f"unchanged {label}")
@@ -294,6 +479,35 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             agent_render.init("claude", target, force=True)
     else:
         print("unchanged .claude/agents")
+    if design:
+        changed = dmissing + ddiffering
+        if changed:
+            print(f"{verb} design workflow: {len(changed)} of {len(dfiles)} files "
+                  f"(designer, impeccable agents, vendored skills)")
+            for rel in changed:
+                print(f"  {rel}")
+            if not dry_run:
+                for rel in changed:
+                    dest = target / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(dfiles[rel][0])
+                    src = root / rel
+                    if src.is_file() and os.access(src, os.X_OK):
+                        dest.chmod(dest.stat().st_mode | 0o111)
+        else:
+            print("unchanged design workflow files")
+        if manifest_text is None:
+            print("note: no .hermes/pipeline.yaml yet; commit the proposed manifest and "
+                  "re-run `hpipe install claude --design` to list the vendored skill "
+                  "dirs under `vendored:`")
+        elif vendored_new is not None:
+            print(f"{verb} .hermes/pipeline.yaml (vendored: design skill dirs)")
+            if not dry_run:
+                raw = manifest_path.read_bytes()
+                out = vendored_new.replace("\n", "\r\n") if b"\r\n" in raw else vendored_new
+                manifest_path.write_bytes(out.encode("utf-8"))
+        else:
+            print("unchanged .hermes/pipeline.yaml vendored list")
     if missing or differing:
         print(f"{verb} gate ladder: {len(missing) + len(differing)} files in .hermes/pipeline/")
     else:
@@ -325,8 +539,47 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print(f"next: set {HOME_VAR} to this hermes-pipeline checkout in the shell profile of "
               f"every user of the target (the committed files hold no path):\n"
               f"  export {HOME_VAR}={root}")
+        if design:
+            print("next: export PENPOT_MCP_KEY (never written to a file) and open Penpot "
+                  "with File > MCP Server > Connect; see docs/install-claude.md")
         print("next: `hpipe install doctor --harness claude --repo .` checks the install")
     return 0
+
+
+def _design_findings(target: Path, root: Path, settings: dict[str, Any],
+                     mcp: dict[str, Any]) -> list[str]:
+    """Drift of a design install; nothing at all when `--design` was never used."""
+    servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
+    hooks = settings.get("hooks") if isinstance(settings.get("hooks"), dict) else {}
+    present = ("penpot" in servers
+               or (target / AGENTS_DIR / "designer.md").is_file()
+               or (target / SKILLS_DIR / "impeccable").is_dir()
+               or any(_hook_is_impeccable(e) for lst in hooks.values()
+                      if isinstance(lst, list) for e in lst))
+    if not present:
+        return []
+    out: list[str] = []
+    try:
+        files = design_files(root)
+    except InstallError as exc:
+        return [f"design install present but cannot be checked: {exc}"]
+    missing, differing = _design_file_state(target, files)
+    out += [f"design file missing: {r}" for r in missing]
+    out += [f"design file differs: {r}" for r in differing]
+    if "penpot" not in servers:
+        out.append(".mcp.json: mcpServers.penpot missing (design install)")
+    elif servers["penpot"] != PENPOT_ENTRY:
+        out.append(".mcp.json: mcpServers.penpot differs from the installed form")
+    for event, want in DESIGN_HOOKS.items():
+        lst = hooks.get(event)
+        if not isinstance(lst, list) or want not in lst:
+            out.append(f".claude/settings.json: hooks.{event} impeccable hook missing or differs")
+    manifest = _read_text(target / ".hermes" / "pipeline.yaml")
+    if manifest is not None:
+        have = _manifest_vendored(manifest) or []
+        out += [f".hermes/pipeline.yaml: vendored lacks {d}"
+                for d in design_vendored_dirs(files) if d not in have]
+    return out
 
 
 def doctor(target: Path, *, root: Path | None = None) -> int:
@@ -410,6 +663,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("CLAUDE.md rules block missing")
     elif rules_block() not in claude_md:
         findings.append("CLAUDE.md rules block differs from this version")
+    findings += _design_findings(target, root, settings, mcp)
     for f in findings:
         print(f"finding: {f}")
     if findings:
@@ -425,10 +679,12 @@ def install_cli_main(argv: list[str]) -> int:
     p.add_argument("--repo", default=".", type=Path)
     p.add_argument("--force", action="store_true", help="overwrite differing content")
     p.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
+    p.add_argument("--design", action="store_true",
+                   help="also install the design workflow (designer, impeccable, Penpot MCP)")
     d = sub.add_parser("doctor", help="check an install")
     d.add_argument("--harness", required=True, choices=("claude",))
     d.add_argument("--repo", default=".", type=Path)
     args = parser.parse_args(argv)
     if args.install_command == "claude":
-        return install(args.repo, force=args.force, dry_run=args.dry_run)
+        return install(args.repo, force=args.force, dry_run=args.dry_run, design=args.design)
     return doctor(args.repo)
