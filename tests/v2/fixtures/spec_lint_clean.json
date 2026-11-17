@@ -1,0 +1,43 @@
+{
+  "id": "notes",
+  "version": 1,
+  "schema_version": 2,
+  "contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "architecture_notes": ["notes live in one PostgreSQL table keyed by tenant"],
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "description": "A signed-in member can save a note and the next read returns it within 200 ms. An empty note is refused with a 422 and nothing is stored.",
+      "assurance": [{"kind": "scenario", "reference": "note-is-saved-and-read-back"}]
+    }
+  ],
+  "coverage": [
+    {
+      "requirement_id": "REQ-1",
+      "case_ids": ["note-is-saved-and-read-back", "empty-note-is-refused", "other-tenant-read-is-refused"],
+      "layer": "integration"
+    }
+  ],
+  "invariants": [
+    {
+      "id": "INV-1",
+      "statement": "A member never reads another tenant's notes.",
+      "verification": "integration",
+      "milestone_ids": ["M1"],
+      "case_ids": ["other-tenant-read-is-refused"]
+    }
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "depends_on": [],
+      "requirements": ["REQ-1"],
+      "case_ids": ["note-is-saved-and-read-back", "empty-note-is-refused", "other-tenant-read-is-refused"],
+      "failure_case_ids": ["empty-note-is-refused", "other-tenant-read-is-refused"],
+      "surfaces": ["db", "api"],
+      "risk": "high",
+      "architecture": "served-postgresql",
+      "visible_behavior": false
+    }
+  ]
+}
