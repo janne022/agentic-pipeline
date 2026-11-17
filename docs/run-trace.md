@@ -50,8 +50,7 @@ hpipe run-trace note --feature F --kind observation --station ci \
   is where it was actually found. Found later in the pipeline than it should
   have been is counted as "found late".
 - `observation`: anything worth keeping that is neither.
-- `--code` records a refusal code that you saw. Controller refusals are returned
-  to the caller and not journaled, so this is how they reach the report.
+- `--code` records a refusal code that you saw outside the controller.
 
 A note is a journal event `RUN_TRACE_NOTE`. It is append-only, does not change
 the feature or its revision (so it never makes anyone's `--expected-revision`
@@ -76,9 +75,24 @@ found-late count, refusals per code, failure attempts per classification, and
 gate results recorded.
 
 `--all` sums the summaries and lists refusal codes defined in `controller.py`
-that were never recorded. Because refusals are only recorded when someone adds
-`--code` or when the journal keeps the reason (final QA refusals), treat that list as
-"never seen in the trace", not as proof a rule is dead.
+that never fired, next to the codes that did, with counts. Treat that list as
+"never fired in recorded features (not proof the rule is dead)": only refusals
+since the `refusals` table existed are counted, and codes raised with a
+non-literal first argument are not listed.
+
+## Controller refusals
+
+Every `ControllerError` that leaves a public `Controller` method is recorded in
+the `refusals` side table (code, path, category, retryable, method, feature,
+milestone, actor; never `provided` or payload values). It is written in its own
+short transaction after the method's transaction rolled back, so it survives the
+rollback. It is a side table, not a journal event: it changes no feature state or
+revision and `verify_journal_replay` is unaffected. A cached idempotent success
+is not a refusal. A refusal is not cached, so repeating a refused call is
+refused and recorded again: once per call. Only the outermost public call
+records, so a nested call counts once. If recording fails the failure is logged
+and the original error is re-raised. The refusing method maps to a station in
+`run_trace.REFUSAL_METHOD_STATIONS`.
 
 Not yet included: product-direction approvals and test corrections (their tables
 are not read yet), gate results unless noted, CI run details beyond the CI state.
