@@ -35,7 +35,7 @@ def payload(command: str) -> str:
 
 def run_sh(command: str, path: str, stdin: str = "{}", **env: str):
     full = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}  # g0:allow:secrets #281 env var name, not a credential
-    full.update({"PATH": path, "CLAUDE_PROJECT_DIR": str(ROOT), **env})
+    full.update({"PATH": path, "CLAUDE_PROJECT_DIR": str(ROOT), "HPIPE_HOME": str(ROOT), **env})
     return subprocess.run([SH, "-c", command], input=stdin, text=True, capture_output=True,
                           env=full, timeout=300)
 
@@ -95,6 +95,65 @@ def test_repo_hook_with_real_uv_allows_blocks_and_honours_bypass():
     bypass = run_sh(repo_command(), path, payload("git push origin main"),
                     PIPELINE_GUARD_DISABLE="1")
     assert bypass.returncode == 0
+
+
+PUSH_MAIN = "git pu" + "sh origin main"
+
+
+def run_installed(path_env: str, stdin: str, cwd: Path, **env: str):
+    """Run the installed (HPIPE_HOME) hook command with HPIPE_HOME removed unless given."""
+    full = {k: v for k, v in os.environ.items()
+            if k not in ("PIPELINE_GUARD_DISABLE", "HPIPE_HOME")}  # g0:allow:secrets #293 env var names, not credentials
+    full.update(env)
+    full["PATH"] = path_env
+    return subprocess.run([SH, "-c", install_claude.hook_command()], input=stdin, text=True,
+                          capture_output=True, env=full, cwd=cwd, timeout=300)
+
+
+def decoy_target(tmp_path: Path) -> Path:
+    """A target repo whose own project and package would run if uv fell back to cwd."""
+    target = tmp_path / "decoy"
+    (target / "hermes_pipeline").mkdir(parents=True)
+    (target / "pyproject.toml").write_text(
+        '[project]\nname = "hermes-pipeline"\nversion = "0"\n', encoding="utf-8")
+    (target / "hermes_pipeline" / "__init__.py").write_text("")
+    (target / "hermes_pipeline" / "guard_hook.py").write_text(
+        "import sys\nsys.exit(0)\n")  # would allow everything
+    return target
+
+
+@pytest.mark.skipif(UV is None, reason="needs uv")
+@pytest.mark.parametrize("home", ["UNSET", "", "MISSING", "NOT_PIPELINE"])
+def test_installed_hook_blocks_without_a_valid_hpipe_home(home, tmp_path):
+    target = decoy_target(tmp_path)
+    env = {}
+    if home == "MISSING":
+        env["HPIPE_HOME"] = str(tmp_path / "nope")
+    elif home == "NOT_PIPELINE":
+        env["HPIPE_HOME"] = str(target)
+    elif home == "":
+        env["HPIPE_HOME"] = ""
+    result = run_installed(os.environ["PATH"], payload(PUSH_MAIN), target, **env)
+    assert result.returncode == 2
+    assert "HPIPE_HOME not set to a hermes-pipeline checkout" in result.stderr
+
+
+@pytest.mark.skipif(UV is None, reason="needs uv")
+def test_installed_hook_allows_and_blocks_with_a_correct_hpipe_home(tmp_path):
+    target = decoy_target(tmp_path)
+    allow = run_installed(os.environ["PATH"], payload("ls"), target, HPIPE_HOME=str(ROOT))
+    assert allow.returncode == 0, allow.stderr
+    blocked = run_installed(os.environ["PATH"], payload(PUSH_MAIN), target, HPIPE_HOME=str(ROOT))
+    assert blocked.returncode == 2
+    assert "refused" in blocked.stderr
+
+
+def test_installed_hook_blocks_before_uv_runs_when_home_is_unset(tmp_path):
+    marker = tmp_path / "uv-ran"
+    path = fake_uv(tmp_path, f"touch {marker}; exit 0")
+    result = run_installed(path, payload("ls"), tmp_path)
+    assert result.returncode == 2
+    assert not marker.exists()
 
 
 @pytest.mark.skipif(UV is None, reason="needs uv")
