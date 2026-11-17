@@ -1,0 +1,318 @@
+{"class": "scope-creep", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "120.9.1", "rationale": "PR changed an unrelated denylist file beyond the card's one-defect scope"}
+{"class": "scope-creep", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "120.10.1", "rationale": "same unrelated denylist change not removed after the earlier request"}
+{"class": "tooling-infra", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "121.1.1", "rationale": "handed to review with exact-head CI not passing (runner billing outage)"}
+{"class": "docs-drift", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "123.1.1", "rationale": "PR body/receipt claims stale or inconsistent with the head"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "123.2.1", "rationale": "follow-up on merge-runner token path and native-ownership items"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "spec", "found_at": "qa-review", "id": "124.1.1", "rationale": "native runtime semantics question left open"}
+{"class": "spec-gap", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "126.1.1", "rationale": "acceptance evidence (per-test timings, full-suite timing) not delivered"}
+{"class": "spec-gap", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "126.2.1", "rationale": "acceptance evidence (per-test timings, full-suite timing) not delivered"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "126.3.1", "rationale": "compose cleanup flags and landed-base durations pending"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.1.1", "rationale": "evidence redaction keyword rule could swallow or leak after a check name"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.1.2", "rationale": "landing verification fails permanently once a later commit touches same paths"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.1.3", "rationale": "board create accepts arbitrary worktree path from local client"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.1.4", "rationale": "ad hoc HTTP error mapping"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.1.5", "rationale": "pnpm frozen install unverified"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.2.1", "rationale": "duplicate test name shadows the first definition"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "139.2.2", "rationale": "import-order style nit"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.1", "rationale": "implementer permissions not checked before session creation"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.2", "rationale": "dead branch in recover"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.3", "rationale": "observe right after start can return non-terminal interrupted"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.4", "rationale": "receipt fields beyond bound ones are caller-editable"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.5", "rationale": "cancel treats interrupted as cancelled"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.6", "rationale": "native subagent denial and Windows taskkill path not proven by a test"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "142.1.7", "rationale": "native subagent denial and Windows taskkill path not proven by a test"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "153.1.1", "rationale": "doc wording and staleness nits in SRS/STD"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "153.1.2", "rationale": "doc wording and staleness nits in SRS/STD"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "153.1.3", "rationale": "doc wording and staleness nits in SRS/STD"}
+{"class": "logic-bug", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "154.1.1", "rationale": "any import statement in a JS/TS block makes calls uncertain; no test with imports"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.1.2", "rationale": "aliased module imports now ambiguous and hold the gate"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.1.3", "rationale": "stray-reference test passes on a comment mention"}
+{"class": "logic-bug", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "154.2.1", "rationale": "named/namespace imports matched to class methods"}
+{"class": "logic-bug", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "154.2.2", "rationale": "named/namespace imports matched to class methods"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.2.3", "rationale": "pre-existing over-match in graph resolution"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.2.4", "rationale": "pre-existing over-match in graph resolution"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.2.5", "rationale": "runtime attribute assignment cannot be detected statically"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.2.6", "rationale": "barrel re-exports ambiguous creates gate friction"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "154.3.1", "rationale": "fail-closed ambiguity increases gate holds"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "155.1.1", "rationale": "INCONCLUSIVE and stale-CI semantics unclear to callers"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "155.1.2", "rationale": "INCONCLUSIVE and stale-CI semantics unclear to callers"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "156.1.1", "rationale": "decision line generous; redundant caller-supplied reviewer argument"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "156.1.2", "rationale": "decision line generous; redundant caller-supplied reviewer argument"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "158.1.1", "rationale": "dead branch shadowed by another refusal"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "158.1.2", "rationale": "diff and affected paths remain unverified claims"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "159.1.1", "rationale": "untracked files from verify command not caught by source-change check"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "159.1.2", "rationale": "a test branch was removed though coverage exists elsewhere"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "160.1.1", "rationale": "helper trusts unauthenticated local evidence rows (stated limitation)"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "161.1.1", "rationale": "dead CLI submit-release path builds a fake provider"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "161.1.2", "rationale": "legacy-receipt test asserts a different refusal than its name says"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "162.1.1", "rationale": "pending result returns empty head/base strings"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "163.1.1", "rationale": "replay error semantics need doc for callers"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "164.1.1", "rationale": "marker cites doc that names the event only in prose"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "164.1.2", "rationale": "historical expirations not backfilled (stated)"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "165.1.1", "rationale": "replay error semantics need doc for callers"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "166.1.1", "rationale": "multi-milestone verification at different commits stays active"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "166.1.2", "rationale": "verifier can still write untracked files"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "167.1.1", "rationale": "dependency gate missing on several unreachable paths"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "167.1.2", "rationale": "shared dirty flag in board form"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "167.1.3", "rationale": "second DB connection for dependency check"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "169.1.1", "rationale": "linear realpath scan of active leases"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "169.1.2", "rationale": "case-variant test runs only on Windows"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "169.1.3", "rationale": "expiry, recovery and unmanaged writers remain open (stated)"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "170.1.1", "rationale": "lease order by rowid not monotonic sequence"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "170.1.2", "rationale": "recovery frees worktree when termination unverified (stated)"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "174.1.1", "rationale": "follow-up logged as issue 196"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.1", "rationale": "default-branch push rule let force and refspec variants through"}
+{"class": "logic-bug", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.2", "rationale": "workspace taken from raw cwd skipped a check"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.3", "rationale": "git -C path tokenized wrongly"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.4", "rationale": "rendered skills cite files not copied"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.5", "rationale": "worst-case gate time exceeded hook timeout"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.6", "rationale": "push gates diffed HEAD not the pushed ref"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.1.7", "rationale": "CLAUDE.md and qa-judge disagreed on who posts the verdict"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.2.1", "rationale": "guard regression: pushes allowed that the old regex blocked"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.2.2", "rationale": "guard regression: pushes allowed that the old regex blocked"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.2.3", "rationale": "pre-existing guard bypass forms"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.2.4", "rationale": "pre-existing guard bypass forms"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.2.5", "rationale": "pre-existing guard bypass forms"}
+{"class": "integration-regression", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.3.1", "rationale": "interpreter-fed scripts treated as data; main blocked them before"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.3.2", "rationale": "pre-existing parser depth and quoting gaps"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.3.3", "rationale": "pre-existing parser depth and quoting gaps"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.4.1", "rationale": "heredoc scanning let pushes through"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.4.2", "rationale": "quadratic regex could outlast hook timeout"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.4.3", "rationale": "new over-refusal of mentioning a push"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.4.4", "rationale": "pre-existing quote blanking hides eval"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.5.1", "rationale": "quote-joined spellings bypass the scan"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.5.2", "rationale": "over-refusal or non-command edge in guard text scan"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.5.3", "rationale": "large input slow in guard scan"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.5.4", "rationale": "over-refusal or non-command edge in guard text scan"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.6.1", "rationale": "comments not handled in raw scan"}
+{"class": "tooling-infra", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.6.2", "rationale": "quadratic shlex on long word"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.6.3", "rationale": "token or newline handling slip in guard parser"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.6.4", "rationale": "token or newline handling slip in guard parser"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.6.5", "rationale": "pre-existing shell expansion spellings allowed"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.7.1", "rationale": "glued prefix and long-word fallback bypasses"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.7.2", "rationale": "glued prefix and long-word fallback bypasses"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.7.3", "rationale": "probe found no bypass in G-D tokenizing"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.7.4", "rationale": "quadratic or slow worst case in guard parsing"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.7.5", "rationale": "pre-existing bypass also on main"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.8.1", "rationale": "path or flag shortening dropped the escaping part"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.8.2", "rationale": "path or flag shortening dropped the escaping part"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.8.3", "rationale": "quadratic or slow worst case in guard parsing"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "177.9.1", "rationale": "path or flag shortening dropped the escaping part"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.9.2", "rationale": "quadratic or slow worst case in guard parsing"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "177.9.3", "rationale": "pre-existing bypass also on main"}
+{"class": "logic-bug", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.1", "rationale": "process identity checks wrong for zombie leader and pid reuse"}
+{"class": "logic-bug", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.2", "rationale": "process identity checks wrong for zombie leader and pid reuse"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.3", "rationale": "check-then-kill race without pidfd"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.4", "rationale": "reparented descendants hold leases unverified"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.5", "rationale": "termination holds SQLite write lock"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.6", "rationale": "unrelated control shares controller session"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.1.7", "rationale": "recovery releases milestone when termination unverified (deferred)"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.2.1", "rationale": "pre-transaction check does not mirror lease expiry"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.2.2", "rationale": "unverified zombie leader holds lease (documented fail-closed)"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "178.2.3", "rationale": "CI not yet green at review time; reviewer asks to confirm before merge"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "179.1.1", "rationale": "CI not yet green at review time; reviewer asks to confirm before merge"}
+{"class": "security", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "185.1.1", "rationale": "vendored path parsing split on b/ let files bypass secrets gate"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "185.1.2", "rationale": "vendored list lives in a file the same PR can edit"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "185.1.3", "rationale": "local test-harness exec-bit artifact"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "185.2.1", "rationale": "scanner blind spots logged as issues 191/192"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "185.2.2", "rationale": "scanner blind spots logged as issues 191/192"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "190.1.1", "rationale": "designer scope and token hygiene follow-ups"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "195.1.1", "rationale": "stdin-EOF sentinel and wsl cancel limitations"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "195.1.2", "rationale": "stdin-EOF sentinel and wsl cancel limitations"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "197.1.1", "rationale": "token patterns and SQL comment prefix gaps"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "200.1.1", "rationale": "doc evidence wording imprecise"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "200.1.2", "rationale": "doc evidence wording imprecise"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "201.1.1", "rationale": "doc-claims gate exits 2 without result on non-empty diffs"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "201.1.2", "rationale": "legacy token shapes out of scan scope"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "201.1.3", "rationale": "tests lack pythonpath setting"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "203.1.1", "rationale": "run-gate harness and pragma redundancy nits"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "203.1.2", "rationale": "run-gate harness and pragma redundancy nits"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "204.1.1", "rationale": "PR acceptance boxes unticked"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "204.1.2", "rationale": "agreement test lacks compared-count guard"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "204.1.3", "rationale": "part-of issue stays open"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "205.1.1", "rationale": "nested def seen only via other paths"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "205.1.2", "rationale": "no member-call test with renamed import"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "205.1.3", "rationale": "pre-existing ambiguity for static abstract calls"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "206.1.1", "rationale": "token and provenance tests too narrow"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "206.1.2", "rationale": "token and provenance tests too narrow"}
+{"class": "spec-ambiguity", "disposition": "follow-up", "escaped_from": "spec", "found_at": "qa-review", "id": "206.1.3", "rationale": "designer workflow without Bash unclear"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "206.1.4", "rationale": "CI not yet green at review time; reviewer asks to confirm before merge"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "207.1.1", "rationale": "manifest re-read on every graph call"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "207.1.2", "rationale": "warning on every call"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "pipeline-tooling", "found_at": "qa-review", "id": "207.1.3", "rationale": "CODEOWNERS only bites with a ruleset setting"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "209.1.1", "rationale": "probe checks container stop not all descendants"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "209.1.2", "rationale": "container id stored only after format check"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "209.1.3", "rationale": "cosmetic doc wrap"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "209.1.4", "rationale": "real docker run not exercised"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "210.1.1", "rationale": "docstring says non-True refused but gates use truthiness"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "210.1.2", "rationale": "no direct symlink-alias acquire_lease test on Linux"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "211.1.1", "rationale": "README path and claim imprecise"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "211.1.2", "rationale": "README path and claim imprecise"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "213.1.1", "rationale": "grace uses wall clock"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "213.1.2", "rationale": "grace not injectable"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "213.1.3", "rationale": "submit_result ignores summary field"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "213.1.4", "rationale": "404 on status read still raises"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "213.1.5", "rationale": "delegation doc config would fail new check"}
+{"class": "docs-drift", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "214.1.1", "rationale": "doc states a false claim about verifier untracked files or exact event set"}
+{"class": "docs-drift", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "214.1.2", "rationale": "doc states a false claim about verifier untracked files or exact event set"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "214.1.3", "rationale": "doc wording and link nits"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "214.1.4", "rationale": "doc wording and link nits"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "214.1.5", "rationale": "doc wording and link nits"}
+{"class": "docs-drift", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "214.2.1", "rationale": "doc states a false claim about verifier untracked files or exact event set"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "214.2.2", "rationale": "doc wording and link nits"}
+{"class": "security", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "215.1.1", "rationale": "evidence mode stopped redacting token/password colon forms; regression"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "215.1.2", "rationale": "board validation only in HTTP handler"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "215.1.3", "rationale": "path validation does not resolve symlinks or reject UNC"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "215.1.4", "rationale": "path validation does not resolve symlinks or reject UNC"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "215.1.5", "rationale": "no test for colon forms of secrets"}
+{"class": "security", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "215.2.1", "rationale": "keyword-named check shields the secret that follows; regression vs main"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "215.2.2", "rationale": "label match by name only"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "215.3.1", "rationale": "grammar-failing names fully redacted (safe)"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "216.1.1", "rationale": "17 guard tests fail on native Windows (pre-existing)"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "216.1.2", "rationale": "home and var targets unexpanded (documented ceiling)"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "216.1.3", "rationale": "extra path forms not pinned"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "217.1.1", "rationale": "test re-implements the INSERT instead of calling acquire path"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "217.1.2", "rationale": "no unique index on lease_seq"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "219.1.1", "rationale": "browser test not run by any workflow"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "219.1.2", "rationale": "reverse dirty-form browser case untested"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "219.1.3", "rationale": "dependency gate missing on later paths (pre-existing)"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "220.1.1", "rationale": "pre-existing guard bypass forms for git -C"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "220.1.2", "rationale": "pre-existing guard bypass forms for git -C"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "220.1.3", "rationale": "pre-existing guard bypass forms for git -C"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "220.1.4", "rationale": "accepted gap forms for -C attach and cd-like commands"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "220.1.5", "rationale": "drive regex flags refspecs"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "221.1.1", "rationale": "Closes claim overstates what the PR did"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "221.1.2", "rationale": "duplicate evidence_id theoretical difference"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "221.1.3", "rationale": "equivalence test lacks cases"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "223.1.1", "rationale": "parser tested on synthetic comments only"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "223.1.2", "rationale": "parser tested on synthetic comments only"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "225.1.1", "rationale": "agent_type hook field unconfirmed against live payload"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "225.1.2", "rationale": "symlink-escape case has no dedicated test"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "226.1.1", "rationale": "trace exits 0 on missing requirements"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "226.1.2", "rationale": "older-head receipt reports unsupported not stale"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "226.1.3", "rationale": "ro open of WAL db may fail"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "226.1.4", "rationale": "symlink and cross-feature receipt untested"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "227.1.1", "rationale": "role validation and packaging tests missing"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "227.1.2", "rationale": "dev: accepts any suffix"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "227.1.3", "rationale": "role validation and packaging tests missing"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "228.1.1", "rationale": "same-size edit within mtime tick undetected (stated)"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "228.1.2", "rationale": "provenance content covered via stat only"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "229.1.1", "rationale": "capability doc vocabulary and generation claim imprecise"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "229.1.2", "rationale": "capability doc vocabulary and generation claim imprecise"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "229.1.3", "rationale": "capability doc vocabulary and generation claim imprecise"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "230.1.1", "rationale": "tiny caps exceed documented size bound"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "230.1.2", "rationale": "lone surrogates make handoff raise"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "230.1.3", "rationale": "over-redaction after removing word boundary"}
+{"class": "security", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "230.2.1", "rationale": "lookbehind leaked tokens that round 2 redacted; regression"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "230.2.2", "rationale": "no test for NAME_ghp placement"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "230.3.1", "rationale": "glued sk- prefix not redacted (accepted gap)"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "231.1.1", "rationale": "pre-existing command-position gaps in workspace guard"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "231.1.2", "rationale": "pre-existing command-position gaps in workspace guard"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "231.1.3", "rationale": "unquote behaviour not pinned by a test"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "232.1.1", "rationale": "conformance tests take driver fixture but never use it"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "232.1.2", "rationale": "fake duplicated instead of shared"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "232.1.3", "rationale": "test uses cwd as project dir"}
+{"class": "fail-open", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "233.1.1", "rationale": "junk head values can grow the journal"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "233.1.2", "rationale": "ignored flag only in receipt json"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "233.1.3", "rationale": "error precedence untested"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "233.1.4", "rationale": "path named in brief does not exist at head"}
+{"class": "scope-creep", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "235.1.1", "rationale": "PR head contained unrelated adapter change and not the stated regression test"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "235.1.2", "rationale": "mutation check re-run and hung quarantine file"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "235.2.1", "rationale": "mutation check re-run and hung quarantine file"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "235.2.2", "rationale": "cross-database and unmanaged-writer cases unenforced"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "236.1.1", "rationale": "new test files with legitimate skipif counted protected"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "236.1.2", "rationale": "line-based false positives by design"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "236.1.3", "rationale": "line-based false positives by design"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "236.1.4", "rationale": "argv hardening with -- before sha"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "236.2.1", "rationale": "frozen-baseline paths exempt as added files"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "236.2.2", "rationale": "no test for newline and non-UTF8 filenames"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "237.1.1", "rationale": "graph edge cases untested"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "237.1.2", "rationale": "graph edge cases untested"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "238.1.1", "rationale": "stale-CI test too weak: does not compare state before and after"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "238.1.2", "rationale": "stale-CI test too weak: does not compare state before and after"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "238.1.3", "rationale": "style nit"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "239.1.1", "rationale": "git env vars can steer root resolution"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "239.1.2", "rationale": "falls back to given root when git fails"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "239.1.3", "rationale": "case and symlink worktree edge notes"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "239.1.4", "rationale": "case and symlink worktree edge notes"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "240.1.1", "rationale": "non-bool milestone requires_product_direction accepted so gate never fires"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "240.1.2", "rationale": "no milestone-level flag test"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "240.1.3", "rationale": "approval not re-checked at verification (stated gap)"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "240.1.4", "rationale": "later workers not checked against approver (stated)"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "240.1.5", "rationale": "approval row keyed by hash and approver not feature"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "240.1.6", "rationale": "formatting slip"}
+{"class": "spec-ambiguity", "disposition": "follow-up", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "240.2.1", "rationale": "stored contracts and contract-vs-milestone precedence unspecified"}
+{"class": "spec-ambiguity", "disposition": "follow-up", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "240.2.2", "rationale": "stored contracts and contract-vs-milestone precedence unspecified"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "241.1.1", "rationale": "link to missing file counts as evidence"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "241.1.2", "rationale": "short rows and malformed headers drop capabilities silently"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "241.1.3", "rationale": "short rows and malformed headers drop capabilities silently"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "241.1.4", "rationale": "installed wheel reports everything unverified"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "242.1.1", "rationale": "rules not applied to effective defaults"}
+{"class": "test-weakening", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "242.1.2", "rationale": "fixtures reuse the same case id for failure path"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "242.1.3", "rationale": "markers are genuine false positives"}
+{"class": "integration-regression", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "242.1.4", "rationale": "textual conflict with PR 240 in same hunk"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "242.1.5", "rationale": "schema_version 2 note missing for CLI users"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "243.1.1", "rationale": "history endpoint unbounded"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "243.1.2", "rationale": "lockfile pnpm version differs from pinned"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "244.1.1", "rationale": "reservation TTL a literal separate from verify timeout"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "244.1.2", "rationale": "orphaned grandchildren may write after release"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "244.1.3", "rationale": "whitespace nit"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "245.1.1", "rationale": "guard over-refuses some benign git-as-data commands (stated cost)"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "245.1.2", "rationale": "guard over-refuses some benign git-as-data commands (stated cost)"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "245.1.3", "rationale": "guard over-refuses some benign git-as-data commands (stated cost)"}
+{"class": "docs-drift", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "245.1.4", "rationale": "known ceiling documented only in PR body"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "246.1.1", "rationale": "doc next action overridden by controller"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "246.1.2", "rationale": "ended-lease case not named in tests"}
+{"class": "spec-gap", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "247.1.1", "rationale": "launcher wiring for credential missing (stated)"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "247.1.2", "rationale": "non-ASCII digits crash instead of typed refusal"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "247.1.3", "rationale": "MAC message not escaped so run_id with pipe aliases"}
+{"class": "security", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "247.1.4", "rationale": "receipt body unsigned (accepted gap)"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "248.1.1", "rationale": "transport framing not tested"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "248.1.2", "rationale": "unbounded event growth"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "248.1.3", "rationale": "live probe pending"}
+{"class": "security", "disposition": "owner-decision", "escaped_from": "spec", "found_at": "qa-review", "id": "250.1.1", "rationale": "verifier and planner names unauthenticated (owner decision D1)"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "250.1.2", "rationale": "v2-only check location unclear"}
+{"class": "test-weakening", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "250.1.3", "rationale": "sim hardcodes contract hash"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "252.1.1", "rationale": "tier None silently falls through despite no-silent-fallback rule"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "252.1.2", "rationale": "unknown harness silently uses project layer"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "252.1.3", "rationale": "hardcoded stages and roles can drift from manifest"}
+{"class": "integration-regression", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "252.1.4", "rationale": "policy_root behaviour change for callers"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "253.1.1", "rationale": "board requests journaled as actor worker"}
+{"class": "logic-bug", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "253.1.2", "rationale": "board verification releases lease while worker may run"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "253.1.3", "rationale": "board uses recorded head not actual head"}
+{"class": "missing-negative-test", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "253.1.4", "rationale": "browser test misses new buttons"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "254.1.1", "rationale": "malformed evidence rows raise out of final QA"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "254.1.2", "rationale": "head mismatch case untested"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "254.1.3", "rationale": "blank line nit"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "255.1.1", "rationale": "worker ids not stripped"}
+{"class": "spec-ambiguity", "disposition": "follow-up", "escaped_from": "planner-contract", "found_at": "qa-review", "id": "255.1.2", "rationale": "correction coverage path-level for non-case findings"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "255.1.3", "rationale": "CI not yet green at review time; reviewer asks to confirm before merge"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "256.1.1", "rationale": "qa-judge has bash allow in OpenCode, read-only only by convention"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "256.1.2", "rationale": "init rewrite reorders json and may write invalid TOML"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "256.1.3", "rationale": "init rewrite reorders json and may write invalid TOML"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "256.1.4", "rationale": "custom agents fail doctor (documented)"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "257.1.1", "rationale": "actor_role not forwarded in fallback path"}
+{"class": "other", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "257.1.2", "rationale": "validated but unused argument"}
+{"class": "tooling-infra", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "258.1.1", "rationale": "cap headroom will break again"}
+{"class": "other", "disposition": "not-actioned", "escaped_from": "worker", "found_at": "qa-review", "id": "258.1.2", "rationale": "order dependency did not reproduce"}
+{"class": "integration-regression", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "260.1.1", "rationale": "behaviour change for out-of-tree callers"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "260.1.2", "rationale": "raw exceptions from usage callable propagate"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "260.1.3", "rationale": "adapter does not journal routing itself"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "261.1.1", "rationale": "new layers have no wiring, markers or executor yet (stated)"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "261.1.2", "rationale": "new layers have no wiring, markers or executor yet (stated)"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "261.1.3", "rationale": "new layers have no wiring, markers or executor yet (stated)"}
+{"class": "fail-open", "disposition": "sent-back", "escaped_from": "worker", "found_at": "qa-review", "id": "262.1.1", "rationale": "failure gate looks only at newest unresolved row; later infra row hides open oracle decision"}
+{"class": "fail-open", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "262.1.2", "rationale": "empty case_ids on a correction covers all failing cases"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "262.1.3", "rationale": "recorder name unauthenticated"}
+{"class": "spec-gap", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "262.2.1", "rationale": "oracle row with empty failing ids can never be cleared"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "262.2.2", "rationale": "recorder name unauthenticated"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "263.1.1", "rationale": "identical hash shares approval across features"}
+{"class": "logic-bug", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "263.1.2", "rationale": "null feature_id rows show pending not stale"}
+{"class": "security", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "263.1.3", "rationale": "CLI requester and approver unauthenticated (documented)"}
+{"class": "tooling-infra", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "264.1.1", "rationale": "CI not yet green at review time; reviewer asks to confirm before merge"}
+{"class": "docs-drift", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "264.1.2", "rationale": "acceptance boxes unticked"}
+{"class": "missing-negative-test", "disposition": "follow-up", "escaped_from": "worker", "found_at": "qa-review", "id": "264.1.3", "rationale": "full-suite run not done"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "spec", "found_at": "qa-review", "id": "268.1.1", "rationale": "intervention log is a counter not a log"}
+{"class": "spec-ambiguity", "disposition": "not-actioned", "escaped_from": "spec", "found_at": "qa-review", "id": "268.1.2", "rationale": "owner acceptance item open-ended"}
+{"class": "integration-regression", "disposition": "sent-back", "escaped_from": "qa-review", "found_at": "ci", "id": "manual.1", "post_merge": true, "rationale": "two reviewed PRs interacted; CI on each head ran against a base without the other, so only post-merge CI on main saw it"}
+{"class": "tooling-infra", "disposition": "sent-back", "escaped_from": "worker", "found_at": "ci", "id": "manual.2", "post_merge": true, "rationale": "cap sized to the exact current count; repo growth broke tests on main, not caught by the PR that grew it"}
