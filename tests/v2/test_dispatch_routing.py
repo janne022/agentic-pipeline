@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "tests" / "conformance"))
 from codex_fake import FakeAppServer  # noqa: E402
 from hermes_pipeline import codex_adapter as cx  # noqa: E402
 from hermes_pipeline import model_routing as mr  # noqa: E402
-from hermes_pipeline.agent_roles import load_manifest  # noqa: E402
+from hermes_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES, load_manifest  # noqa: E402
 from hermes_pipeline.controller import Controller  # noqa: E402
 
 HEAD = "a" * 40
@@ -128,8 +128,13 @@ def test_unknown_harness_refused_and_policy_harness_accepted():
 
 
 def test_roles_and_stage_keys_match_role_manifest():
-    assert set(mr.ROLES) == set(load_manifest())
-    for role in load_manifest().values():
+    # Routing covers the controller-dispatched (required) roles. Optional roles
+    # (designer: interactive, phases 1-3 of design-workflow) are not dispatched.
+    assert set(mr.ROLES) == set(REQUIRED_ROLES)
+    manifest = load_manifest()
+    assert set(manifest) == set(REQUIRED_ROLES) | set(OPTIONAL_ROLES)
+    assert all(manifest[r]["model_binding"] == "" for r in OPTIONAL_ROLES)  # not routed
+    for role in manifest.values():
         binding = role["model_binding"]
         if binding:
             stage, _, name = binding.partition(":")
