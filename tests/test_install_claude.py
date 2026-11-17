@@ -194,7 +194,8 @@ def _hook_argv(target: Path) -> list[str]:
     command = json.loads((target / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     # Same module the installed command runs; `uv run --project` only supplies the env.
-    assert command.endswith("python -P -m hermes_pipeline.guard_hook")
+    assert command.endswith("python -P -m hermes_pipeline.guard_hook"
+                            + guard_hook.FAIL_CLOSED_TAIL)
     return [sys.executable, "-P", "-m", "hermes_pipeline.guard_hook"]
 
 
@@ -231,6 +232,20 @@ def test_doctor_flags_missing_uv(target, monkeypatch, capsys):
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: None)
     assert doctor(target) == 1
     assert "uv is not on PATH" in capsys.readouterr().out
+
+
+def test_doctor_flags_old_fail_open_hook_and_force_fixes_it(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    path.write_text(path.read_text().replace(
+        guard_hook.FAIL_CLOSED_TAIL.replace('"', '\\"'), ""))
+    assert guard_hook.FAIL_CLOSED_TAIL not in path.read_text()
+    assert doctor(target) == 1
+    assert "fails open" in capsys.readouterr().out
+    assert install(target) == 1  # differing guard entry needs --force
+    assert install(target, "--force") == 0
+    assert doctor(target) == 0
 
 
 def test_doctor_flags_hook_without_isolated_python(target, capsys):

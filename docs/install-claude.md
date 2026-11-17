@@ -25,7 +25,12 @@ The hook runs the same adapter and rules as this repo's own
 `.claude/hooks/pipeline_guard.py`; nothing is copied into the target, so it
 cannot drift. Push gates run the target's own `.hermes/pipeline/run_gate.py`.
 `PIPELINE_GUARD_DISABLE=1` bypasses it as before. The hook needs `uv` on `PATH`.
-It loads the guard from the hermes-pipeline source checkout (or editable
+Claude Code blocks a call only on exit 2, so the command ends in a small sh
+tail that maps every status other than 0 (allow) and 2 (block) to exit 2 and
+prints `pipeline-guard: guard could not start (exit N); blocking`. A missing
+`uv`, a missing checkout or a crash in the guard therefore blocks the call
+instead of letting it through. `doctor` flags a hook installed without that
+tail ("fails open"); re-run the installer with `--force`. It loads the guard from the hermes-pipeline source checkout (or editable
 install) the command was installed from; if that checkout moves, the hook
 fails closed (exit 2) and `doctor` reports it. Re-run the installer from the
 new location with `--force`.
