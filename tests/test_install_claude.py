@@ -54,7 +54,7 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert "review it and commit as .hermes/pipeline.yaml" in out
     settings = json.loads((target / ".claude" / "settings.json").read_text())
     entry = settings["hooks"]["PreToolUse"][0]
-    assert entry["matcher"] == "Bash|PowerShell|Write|Edit|NotebookEdit"
+    assert entry["matcher"] == "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
     assert "hermes_pipeline.guard_hook" in entry["hooks"][0]["command"]
     assert str(guard_hook.pipeline_root()) in entry["hooks"][0]["command"]
     mcp = json.loads((target / ".mcp.json").read_text())
@@ -255,6 +255,58 @@ def test_doctor_flags_hook_without_isolated_python(target, capsys):
     path.write_text(path.read_text().replace("python -P -m", "python -m"))
     assert doctor(target) == 1
     assert "lacks `python -P`" in capsys.readouterr().out
+
+
+def test_doctor_flags_hpipe_home_env_in_project_settings(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    assert doctor(target) == 0
+    capsys.readouterr()
+    path = target / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    data["env"] = {"HPIPE_HOME": str(target / "decoy")}
+    path.write_text(json.dumps(data))
+    assert doctor(target) == 1
+    assert ".claude/settings.json sets env.HPIPE_HOME" in capsys.readouterr().out
+
+
+def test_doctor_flags_hpipe_home_env_in_local_settings(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    (target / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"HPIPE_HOME": "/x"}}))
+    assert doctor(target) == 1
+    assert ".claude/settings.local.json sets env.HPIPE_HOME" in capsys.readouterr().out
+
+
+def test_doctor_flags_hook_command_that_differs_from_installed_form(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    path.write_text(path.read_text().replace("--quiet", "--quiet --no-sync"))
+    assert doctor(target) == 1
+    assert "differs from the installed form" in capsys.readouterr().out
+
+
+def _run_write_hook(target: Path, tool: str, tool_input: dict):
+    payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(target)}
+    full_env = {k: v for k, v in os.environ.items()
+                if k not in ("PIPELINE_GUARD_DISABLE", "HERMES_KANBAN_WORKSPACE")}  # g0:allow:secrets #295 env var names, not credentials
+    full_env.update(PYTHONPATH=str(SRC))
+    return subprocess.run(_hook_argv(target), input=json.dumps(payload), text=True,
+                          capture_output=True, cwd=target, env=full_env, timeout=120)
+
+
+def test_installed_hook_refuses_edits_of_its_own_configuration(target):
+    assert install(target) == 0
+    for tool, key in (("Write", "file_path"), ("Edit", "file_path"),
+                      ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
+        for name in (".claude/settings.json", ".mcp.json"):
+            blocked = _run_write_hook(target, tool, {key: str(target / name)})
+            assert blocked.returncode == 2, (tool, name, blocked.stderr)
+            assert "configures the pipeline guard" in blocked.stderr
+    ok = _run_write_hook(target, "Write", {"file_path": str(target / "src" / "a.py")})
+    assert ok.returncode == 0, ok.stderr
 
 
 def test_guard_hook_fails_closed_without_the_guard(monkeypatch, tmp_path, capsys):

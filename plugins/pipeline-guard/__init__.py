@@ -1138,6 +1138,15 @@ def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
     if not command:
         return []
 
+    return [
+        target
+        for target in dict.fromkeys(_shell_write_targets(command))
+        if _is_profile_skill_path(target)
+    ]
+
+
+def _shell_write_targets(command: str) -> list[str]:
+    """Every destination the shared write detection finds in a shell command."""
     found: list[str] = []
     # The redirect arm runs over the whole command, across every stage: a
     # redirect is not tied to a writer program, so even a read-only stage
@@ -1147,7 +1156,7 @@ def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
             found.extend(_write_targets(match))
     for stage in _COMMAND_SEPARATORS.split(command):
         found.extend(_stage_write_targets(stage))
-    return [target for target in dict.fromkeys(found) if _is_profile_skill_path(target)]
+    return found
 
 
 def _write_targets(match: re.Match[str]) -> list[str]:
@@ -1311,6 +1320,156 @@ def _is_profile_skill_path(candidate: str) -> bool:
     return bool(_PROFILE_SKILL_PATH_RE.search(normalized))
 
 
+# --- G-E: the files that configure the guard ---------------------------------
+#
+# Threat model: an agent in the session's workspace tries to switch off or
+# redirect its own guard by editing the files Claude Code reads it from
+# (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
+# `.claude/hooks/**`) or the installed role definitions (`.claude/agents/**`;
+# editing qa-judge's instructions is the same self-weakening path). The owner,
+# or `hpipe install claude` run outside the session, changes them.
+# Accepted gaps (this is a pattern guard, not a sandbox): a script written
+# first and run later (`python x.py`); a path assembled at run time
+# (`os.path.join`, variables, `$(...)`); a relative path reached after `cd
+# .claude` (`cd .claude && echo > settings.json`); a symlink created inside
+# the shell and written through in the same command; user- and enterprise-level
+# settings (outside the workspace); Windows 8.3 short names and alternate data
+# streams; `git checkout`/`git apply` that rewrite the files; the `designer`
+# and other agents' environments (`env`) beyond what the doctor warns about.
+_RULE_GUARD_CONFIG = "G-E"
+
+_GUARD_CONFIG_PATH_RE = re.compile(
+    r"(?:^|/)(?:\.claude(?:$|/(?:settings(?:\.local)?\.json$|hooks(?:/|$)|agents(?:/|$)))"
+    r"|\.mcp\.json$)"
+)
+_GUARD_CONFIG_TEXT_RE = re.compile(
+    r"[^\s\"'()=,;<>|&]*(?:\.claude[/\\](?:settings(?:\.local)?\.json|hooks|agents)"
+    r"|\.mcp\.json)[^\s\"'()=,;<>|&]*",
+    re.IGNORECASE,
+)
+_PLAIN_WRITERS = frozenset(
+    {
+        "rm", "mv", "install", "ln", "truncate", "unlink", "shred", "rmdir",  # db-guard:allow:db-name-unparseable #295 shell writer name, not SQL
+        "set-content", "add-content", "out-file", "remove-item", "copy-item",
+        "move-item", "new-item", "clear-content", "rename-item", "ri", "del",
+        "erase", "ni", "sc", "ac", "mi", "cpi", "rni", "copy", "move", "ren",
+    }
+)
+_INTERPRETER_WORD_RE = re.compile(
+    r"(?<![\w.-])(?:python[\d.]*|pythonw|py|node|nodejs|perl|ruby|php|deno|bun|pwsh|powershell)"
+    r"(?:\.exe)?(?![\w-])",
+    re.IGNORECASE,
+)
+_INTERPRETER_FLAG_RE = re.compile(
+    _INTERPRETER_WORD_RE.pattern
+    + r"[^\n]*?\s-(?:[a-z]*[cepr]|command|encodedcommand|-eval)(?=[\s'\"]|$)",
+    re.IGNORECASE,
+)
+
+_GUARD_CONFIG_REFUSAL = (
+    "refused a write to {path}: this file configures the pipeline guard "
+    "(`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, "
+    "`.claude/hooks/**` and the installed `.claude/agents/**`), and a "
+    "constraint the agent can write is only a suggestion. The owner changes "
+    "it, or `hpipe install claude` run outside the agent session. Reading is "
+    "allowed. To bypass deliberately, set PIPELINE_GUARD_DISABLE=1."
+)
+
+
+def _check_guard_config_write(
+    *, command: str = "", path: Any = None
+) -> dict[str, str] | None:
+    """Block a write to the files that configure the guard (rule G-E)."""
+    if isinstance(path, str):
+        candidates = [path]
+    elif command:
+        candidates = _guard_config_shell_targets(command)
+    else:
+        return None
+    for candidate in candidates:
+        if _is_guard_config_path(candidate):
+            return _block(_RULE_GUARD_CONFIG, _GUARD_CONFIG_REFUSAL.format(path=candidate))
+    return None
+
+
+def _guard_config_shell_targets(command: str) -> list[str]:
+    targets = list(_shell_write_targets(command))
+    heredoc = "<<" in command
+    for stage in _COMMAND_SEPARATORS.split(command):
+        tokens = _shell_tokens(stage)
+        tokens = tokens[_command_index(tokens):] if tokens else []
+        if not tokens:
+            continue
+        name = Path(tokens[0]).name.casefold()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        rest = tokens[1:]
+        operands = [token for token in rest if not token.startswith("-")]
+        if name in _PLAIN_WRITERS:
+            targets.extend(operands)
+        elif name.startswith("perl") and any(
+            re.match(r"^-[A-Za-z]*i", token) for token in rest
+        ):
+            targets.extend(operands)
+        elif name == "dd":
+            targets.extend(token[3:] for token in rest if token.startswith("of="))
+    # Interpreter one-liners and heredoc scripts carry their program as text,
+    # and the stage split above is not quote-aware (`;` inside the script
+    # would cut it), so the whole command is scanned: any protected path the
+    # command names next to an interpreter's `-c`/`-e` flag, or in a command
+    # with a heredoc, counts as a write target. Over-blocks a read-only
+    # one-liner on purpose; `python x.py` and `python -m json.tool .mcp.json`
+    # carry no script text and stay allowed.
+    if _INTERPRETER_FLAG_RE.search(command) or (heredoc and _INTERPRETER_WORD_RE.search(command)):
+        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(command))
+    return targets
+
+
+def _is_guard_config_path(candidate: str) -> bool:
+    """True when ``candidate`` names a guard configuration file in the workspace.
+
+    Absolute forms (lexical and symlink-resolved, against the workspace and
+    the process cwd) must land inside the workspace. A relative form is also
+    matched by its own suffix, so `../.mcp.json` from a subdirectory is not
+    missed. Comparison is case-insensitive (Windows, macOS) and handles
+    `./`, `..`, `\\`, MSYS `/c/...` and `file:` spellings.
+    """
+    raw = str(candidate).strip().strip("\"'")
+    if not raw:
+        return False
+    windows = os.name == "nt"
+    path = Path(os.path.expanduser(_msys_drive_path(_file_url_path(raw, windows), windows)))
+    if not path.is_absolute() and _GUARD_CONFIG_PATH_RE.search(_config_text(os.path.normpath(path))):
+        return True
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip() or os.getcwd()  # g0:allow:secrets t_f213080e
+    try:
+        inside = _config_text(Path(workspace).resolve()).rstrip("/")
+    except (OSError, RuntimeError):
+        return True  # cannot place the workspace: refuse rather than allow
+    for base in dict.fromkeys([Path(workspace), Path(os.getcwd())]):
+        full = path if path.is_absolute() else base / path
+        forms = [Path(os.path.normpath(full))]
+        try:
+            forms.append(full.resolve())
+        except (OSError, RuntimeError):
+            pass
+        for form in forms:
+            text = _config_text(form)
+            if text == inside or text.startswith(inside + "/"):
+                if _GUARD_CONFIG_PATH_RE.search(text[len(inside):]):
+                    return True
+    return False
+
+
+def _config_text(path: Any) -> str:
+    text = str(path).replace("\\", "/").casefold()
+    while "//" in text:
+        text = text.replace("//", "/")
+    if os.name == "nt":  # Windows ignores trailing dots and spaces in a name
+        text = "/".join(part.rstrip(". ") or part for part in text.split("/"))
+    return text
+
+
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
     """Return a hard block directive, or ``None`` to allow the tool call."""
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":
@@ -1336,11 +1495,14 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_workspace_escape(command)
                 or _check_database(command)
                 or _check_profile_skill_write(command=command)
+                or _check_guard_config_write(command=command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
         if tool_name in _SKILL_WRITE_TOOLS:
-            return _check_profile_skill_write(path=arguments.get("path"))
+            return _check_profile_skill_write(
+                path=arguments.get("path")
+            ) or _check_guard_config_write(path=arguments.get("path"))
         return None
     except Exception:
         logger.warning("pipeline-guard rule raised; failing closed", exc_info=True)

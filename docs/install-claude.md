@@ -11,7 +11,7 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|NotebookEdit`) running `uv run --project <checkout> python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running `uv run --project <checkout> python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
 | `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project <checkout> ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
@@ -34,6 +34,40 @@ tail ("fails open"); re-run the installer with `--force`. It loads the guard fro
 install) the command was installed from; if that checkout moves, the hook
 fails closed (exit 2) and `doctor` reports it. Re-run the installer from the
 new location with `--force`.
+
+## The guard protects its own configuration
+
+Rule G-E refuses `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and shell
+commands that write, move or delete (`>`, `>>`, `tee`, `cp`, `mv`, `rm`,
+`install`, `ln`, `sed -i`, `perl -i`, `dd of=`, PowerShell
+`Set-Content`/`Remove-Item` and kin, and `python -c`/`node -e` one-liners or
+heredoc scripts that name the path), when the target is, inside the session's
+workspace:
+
+- `.claude/settings.json` and `.claude/settings.local.json`;
+- `.mcp.json`;
+- anything under `.claude/hooks/`;
+- anything under `.claude/agents/` (the installed role definitions: editing
+  qa-judge's instructions weakens review as surely as removing the hook).
+
+Paths are compared after normalisation (`./`, `..`, absolute, `\`, case,
+MSYS `/c/...`, `file:` URLs, symlinks for tool writes). Reading stays allowed,
+and so do other `.claude/` files such as `skills/` and `commands/`. These files
+are changed by the owner, or by `hpipe install claude` / `hpipe agent init` run
+outside the agent session; `PIPELINE_GUARD_DISABLE=1` is the owner's deliberate
+bypass. This applies to this repository's own agents too.
+
+Not protected (accepted gaps): user- and enterprise-level Claude Code settings
+(outside the repo); a script written first and run later; paths assembled at run
+time (variables, `os.path.join`); `cd .claude && echo > settings.json`; a symlink
+created and written through in one shell command; `git checkout`/`git apply`
+rewriting the files; Windows 8.3 names and alternate data streams. A read-only
+interpreter one-liner that names a protected path is refused too, because it
+cannot be proven read-only.
+
+`doctor` also warns when `.claude/settings.json` or `.claude/settings.local.json`
+sets `env.HPIPE_HOME` (it can point the guard at another checkout) or when the
+hook command differs from the installed form.
 
 ## Overwrite rules
 
