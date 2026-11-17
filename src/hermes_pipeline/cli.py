@@ -44,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return controller_cli_main(list(argv[1:]))
 
+    if argv and argv[0] == "run-trace":
+        from .run_trace import run_trace_main
+
+        return run_trace_main(list(argv[1:]))
+
     if argv and argv[0] == "board":
         from .local_board import main as board_main
 
@@ -58,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         from .agent_render import agent_cli_main
 
         return agent_cli_main(list(argv[1:]))
+
+    if argv and argv[0] == "install":
+        from .install_claude import install_cli_main
+
+        return install_cli_main(list(argv[1:]))
 
     if argv and argv[0] == "opencode":
         from .opencode_adapter import opencode_cli_main
@@ -327,6 +337,12 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--check", action="store_true",
                          help="exit 1 when any requirement is not verified")
 
+    p_spec = sub.add_parser("spec", help="advice on writing checkable requirements")
+    spec_sub = p_spec.add_subparsers(dest="spec_operation", required=True)
+    p_lint = spec_sub.add_parser("lint", help="advisory findings for a planned contract (never blocks)")
+    p_lint.add_argument("contract", type=Path)
+    p_lint.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
@@ -362,6 +378,11 @@ def main(argv: list[str] | None = None) -> int:
         return _probe(args)
     if args.command == "trace":
         return _trace_cmd(args)
+    if args.command == "spec":
+        from .spec_lint import run as lint_run
+        code, text = lint_run(args.contract, args.as_json)
+        print(text, file=sys.stderr if code else sys.stdout)
+        return code
 
     repo: Path = args.repo.resolve()
     if args.command == "check":

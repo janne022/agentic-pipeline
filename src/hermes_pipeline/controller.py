@@ -781,6 +781,35 @@ class Controller:
                 for r in rows
             ]
 
+    def record_run_trace_note(self, feature_id: str, *, note: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
+        """Append one run-trace note (#265) to the journal without changing feature state or revision.
+
+        The event carries expected_revision == new_revision, so concurrent callers' expected
+        revisions stay valid and journal replay still chains. A replayed key returns the first result.
+        """
+        payload = {"op": "run_trace_note", "feature_id": feature_id, "note": note}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, payload)
+                if cached is not None:
+                    conn.execute("COMMIT")
+                    return cached
+                row = self._require_feature_row(conn, feature_id)
+                result = {"feature_id": feature_id, "recorded": True, "note": note}
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None, event_type="RUN_TRACE_NOTE",
+                    actor_role=note["recorded_by"], run_id=None, lease_id=None,
+                    expected_revision=row["revision"], new_revision=row["revision"],
+                    source_head_sha=row["head_sha"], contract_hash=row["contract_sha256"], evidence_ids=[],
+                    idempotency_key=idempotency_key, payload_for_idempotency=payload,
+                    details=note, result_snapshot=result)
+                conn.execute("COMMIT")
+                return result
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
     def verify_journal_replay(self, feature_id: str) -> bool:
         """Verify materialized revision and state match the append-only journal tail."""
         with self._connect() as conn:
