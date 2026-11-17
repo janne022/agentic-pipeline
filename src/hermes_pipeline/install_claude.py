@@ -1,0 +1,403 @@
+"""`hpipe install claude` / `hpipe install doctor`: the Claude Code mode on a target repo.
+
+Installs into the target: the guard hook entry in `.claude/settings.json`
+(run from this installed package, see `guard_hook`), `hpipe`/`hpipe-dev` entries
+in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
+proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
+block in `CLAUDE.md`.
+
+Nothing differing is overwritten without `--force`. JSON files are merged key
+by key; the CLAUDE.md block is replaced only between its markers. The manifest
+is never written: `init` proposes `.hermes/pipeline.yaml.proposed` for review.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from . import agent_render, guard_hook
+from .agent_render import RenderError
+
+HOOK_MODULE = "hermes_pipeline.guard_hook"
+HOOK_MATCHER = "Bash|PowerShell|Write|Edit|NotebookEdit"
+HOOK_TIMEOUT = 1200
+MCP_SERVERS = {"hpipe": "hpipe-mcp", "hpipe-dev": "hpipe-dev-mcp"}
+BLOCK_BEGIN = "<!-- hpipe:claude-rules begin (managed by `hpipe install claude`) -->"
+BLOCK_END = "<!-- hpipe:claude-rules end -->"
+_PROJECT_RE = re.compile(r'--project "([^"]+)"')
+
+RULES_BODY = """\
+## Pipeline rules (Claude Code mode)
+
+The guard hook and the gates enforce parts of this; the rest is expected.
+
+1. **One change, one branch.** Work in a worktree (for example under
+   `.worktrees/`). Push with `git push origin HEAD:refs/heads/<branch>` and
+   open a PR. Never commit to or push `main`/`master`, and never push without
+   an explicit refspec.
+2. **PR body.** It needs `## Requirements` and `## Acceptance`, and
+   `## Decisions` citing each accepted decision (backticked key) whose scope
+   the diff touches, or `none`.
+3. **Gates.** Run a gate locally with
+   `HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py <gate>`.
+   An intentional finding gets a reviewed inline marker such as
+   `# g0:allow:secrets <ref>`; do not weaken a gate.
+4. **Generated CI.** Edit `.hermes/pipeline.yaml`, then regenerate
+   `.github/workflows/pipeline.yml` with `hpipe ci-template --repo .`. Never
+   hand-edit the generated file.
+5. **Independent review.** The agent that wrote a change does not approve it.
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA; it
+   never writes to GitHub, the requesting session posts the verdict.
+   - **Merge bar.** A finding blocks only if it is a regression against the
+     base branch or breaks a guarantee the PR itself states. Anything else
+     becomes a follow-up issue and the reviewer approves.
+   - **Round limit.** At most 3 review rounds per PR. If round 3 still
+     requests changes, stop and put the remaining findings to the owner.
+6. **Scope.** One concern per PR. Keep refactors of security-sensitive code
+   separate from features.
+7. **Acceptance items must be checkable:** a command, a test or an observable
+   result. Open-ended investigation goes in a follow-up issue.
+8. **Shallow stacks.** Base a PR on the default branch unless it truly needs
+   another unmerged PR.
+"""
+
+
+class InstallError(ValueError):
+    """A target file cannot be read or merged."""
+
+
+def rules_block() -> str:
+    return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
+
+
+def hook_command(root: Path | None = None) -> str:
+    root = root or guard_hook.pipeline_root()
+    return f'uv run --quiet --project "{root}" python -P -m {HOOK_MODULE}'
+
+
+def hook_entry(root: Path | None = None) -> dict[str, Any]:
+    return {"matcher": HOOK_MATCHER,
+            "hooks": [{"type": "command", "command": hook_command(root),
+                       "timeout": HOOK_TIMEOUT}]}
+
+
+def mcp_entry(script: str, root: Path | None = None) -> dict[str, Any]:
+    root = root or guard_hook.pipeline_root()
+    return {"command": "uv", "args": ["run", "--quiet", "--project", str(root), script]}
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"cannot read {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InstallError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InstallError(f"{path} must hold a JSON object")
+    return data
+
+
+def _dump(data: dict[str, Any]) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"cannot read {path}: {exc}") from exc
+
+
+def _is_our_hook(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    inner = entry.get("hooks")
+    if not isinstance(inner, list):
+        return False
+    return any(isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")) for h in inner)
+
+
+def merge_settings(data: dict[str, Any], root: Path | None, force: bool
+                   ) -> tuple[dict[str, Any], list[str]]:
+    """Return (merged settings, conflicts)."""
+    want = hook_entry(root)
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise InstallError("settings.json: 'hooks' must be an object")
+    pre = hooks.setdefault("PreToolUse", [])
+    if not isinstance(pre, list):
+        raise InstallError("settings.json: hooks.PreToolUse must be a list")
+    for i, entry in enumerate(pre):
+        if _is_our_hook(entry):
+            if entry == want:
+                return data, []
+            if not force:
+                return data, ["settings.json: hooks.PreToolUse guard entry differs"]
+            pre[i] = want
+            return data, []
+    pre.append(want)
+    return data, []
+
+
+def merge_mcp(data: dict[str, Any], root: Path | None, force: bool
+              ) -> tuple[dict[str, Any], list[str]]:
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise InstallError(".mcp.json: 'mcpServers' must be an object")
+    conflicts = []
+    for name, script in MCP_SERVERS.items():
+        want = mcp_entry(script, root)
+        if name in servers and servers[name] != want and not force:
+            conflicts.append(f".mcp.json: mcpServers.{name} differs")
+            continue
+        servers[name] = want
+    return data, conflicts
+
+
+def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
+    """Insert or replace the rules block; a differing block needs force."""
+    block = rules_block()
+    text = text or ""
+    start = text.find(BLOCK_BEGIN)
+    end = text.find(BLOCK_END, start + 1) if start != -1 else -1
+    if start == -1 or end == -1:
+        if start != -1 or text.find(BLOCK_END) != -1:
+            return text, ["CLAUDE.md: unbalanced hpipe markers; fix by hand"]
+        sep = ""
+        if text:
+            sep = ("\n" if text.endswith("\n") else "\n\n")
+        return text + sep + block, []
+    end += len(BLOCK_END)
+    if text[end:end + 1] == "\n":
+        end += 1
+    if text[start:end] == block:
+        return text, []
+    if not force:
+        return text, ["CLAUDE.md: managed rules block differs"]
+    return text[:start] + block + text[end:], []
+
+
+def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
+    """(missing, differing) vendored gate files for the target."""
+    from .init import vendor_pipeline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        want = {p.name: p.read_bytes() for p in vendor_pipeline(Path(tmp))}
+    missing, differing = [], []
+    for name, content in want.items():
+        path = target / ".hermes" / "pipeline" / name
+        if not path.is_file():
+            missing.append(name)
+        elif path.read_bytes() != content:
+            differing.append(name)
+    return missing, differing
+
+
+def install(target: Path, *, force: bool = False, dry_run: bool = False,
+            root: Path | None = None) -> int:
+    from .citemplate import generate_workflow
+    from .init import (ensure_artifacts_gitignored, propose_manifest_yaml,
+                       vendor_pipeline, write_pr_template)
+    from .manifest import ManifestError, load_validate
+
+    target = target.resolve()
+    if not target.is_dir():
+        print(f"hpipe install: {target} is not a directory", file=sys.stderr)
+        return 2
+    root = root or guard_hook.pipeline_root()
+    gone = guard_hook.missing_parts(root)
+    if gone:
+        print(f"hpipe install: {root} lacks {', '.join(gone)}; the guard cannot run "
+              "from this package", file=sys.stderr)
+        return 2
+    settings_path = target / ".claude" / "settings.json"
+    mcp_path = target / ".mcp.json"
+    try:
+        settings_before, mcp_before = _read_json(settings_path), _read_json(mcp_path)
+        settings, c1 = merge_settings(_read_json(settings_path), root, force)
+        mcp, c2 = merge_mcp(_read_json(mcp_path), root, force)
+        md_before = _read_text(target / "CLAUDE.md")
+        claude_md, c3 = apply_block(md_before, force)
+        roles = agent_render.validate("claude", target)
+    except (InstallError, RenderError) as exc:
+        print(f"hpipe install: {exc}", file=sys.stderr)
+        return 2
+    missing, differing = _ladder_state(target)
+    conflicts = c1 + c2 + c3
+    conflicts += [f".hermes/pipeline/{n} differs" for n in differing]
+    conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
+    manifest_path = target / ".hermes" / "pipeline.yaml"
+    workflow_path = target / ".github" / "workflows" / "pipeline.yml"
+    workflow = None
+    if manifest_path.is_file():
+        try:
+            workflow = generate_workflow(load_validate(manifest_path), target)
+        except ManifestError as exc:
+            print(f"hpipe install: {manifest_path} is invalid: {'; '.join(exc.errors)}",
+                  file=sys.stderr)
+            return 2
+        have = _read_text(workflow_path)
+        if have is not None and have != workflow.replace("\r\n", "\n"):
+            conflicts.append(".github/workflows/pipeline.yml differs from the generated workflow")
+    if conflicts and not force:
+        print("refusing to overwrite (use --force):", file=sys.stderr)
+        for c in conflicts:
+            print(f"  conflict: {c}", file=sys.stderr)
+        return 1
+
+    verb = "would write" if dry_run else "wrote"
+    for before, data, label, path in (
+        (settings_before, settings, ".claude/settings.json (guard hook)", settings_path),
+        (mcp_before, mcp, ".mcp.json (hpipe, hpipe-dev)", mcp_path),
+    ):
+        if before == data and path.exists():
+            print(f"unchanged {label}")
+            continue
+        print(f"{verb} {label}")
+        if not dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(_dump(data), encoding="utf-8")
+    if md_before == claude_md:
+        print("unchanged CLAUDE.md rules block")
+    else:
+        print(f"{verb} CLAUDE.md rules block")
+        if not dry_run:
+            (target / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
+    changed_roles = len(roles["missing"]) + len(roles["misconfigured"])
+    if changed_roles:
+        print(f"{verb} .claude/agents ({changed_roles} roles)")
+        if not dry_run:
+            agent_render.init("claude", target, force=True)
+    else:
+        print("unchanged .claude/agents")
+    if missing or differing:
+        print(f"{verb} gate ladder: {len(missing) + len(differing)} files in .hermes/pipeline/")
+    else:
+        print("unchanged gate ladder (.hermes/pipeline/)")
+    if not dry_run:
+        if missing or differing:
+            vendor_pipeline(target)
+        ensure_artifacts_gitignored(target)
+        if not (target / ".github" / "pull_request_template.md").exists():
+            write_pr_template(target)
+        if not manifest_path.is_file():
+            proposed = target / ".hermes" / "pipeline.yaml.proposed"
+            proposed.parent.mkdir(parents=True, exist_ok=True)
+            proposed.write_text(propose_manifest_yaml(target), encoding="utf-8")
+    if workflow is not None:
+        if _read_text(workflow_path) == workflow.replace("\r\n", "\n"):
+            print("unchanged .github/workflows/pipeline.yml")
+        else:
+            print(f"{verb} .github/workflows/pipeline.yml")
+            if not dry_run:
+                workflow_path.parent.mkdir(parents=True, exist_ok=True)
+                workflow_path.write_text(workflow, encoding="utf-8")
+    else:
+        print("would propose .hermes/pipeline.yaml.proposed" if dry_run
+              else "proposed manifest: .hermes/pipeline.yaml.proposed")
+        print("next: review it and commit as .hermes/pipeline.yaml, then run "
+              "`hpipe ci-template --repo .` (or re-run `hpipe install claude`)")
+    if not dry_run:
+        print("next: `hpipe install doctor --harness claude --repo .` checks the install")
+    return 0
+
+
+def doctor(target: Path, *, root: Path | None = None) -> int:
+    """Exit 0 clean, 1 findings, 2 unreadable."""
+    target = target.resolve()
+    if not target.is_dir():
+        print(f"hpipe install doctor: {target} is not a directory", file=sys.stderr)
+        return 2
+    root = root or guard_hook.pipeline_root()
+    findings: list[str] = []
+    try:
+        settings = _read_json(target / ".claude" / "settings.json")
+        mcp = _read_json(target / ".mcp.json")
+        claude_md = _read_text(target / "CLAUDE.md")
+        roles = agent_render.validate("claude", target)
+    except (InstallError, RenderError) as exc:
+        print(f"hpipe install doctor: {exc}", file=sys.stderr)
+        return 2
+
+    hooks = settings.get("hooks")
+    pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+    ours = [e for e in pre if _is_our_hook(e)] if isinstance(pre, list) else []
+    if not ours:
+        findings.append("guard hook entry missing from .claude/settings.json")
+    else:
+        command = next(h["command"] for h in ours[0]["hooks"]
+                       if isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")))
+        found = _PROJECT_RE.search(command)
+        if " -P " not in command:
+            findings.append("guard hook command lacks `python -P`: the target's working "
+                            "directory could shadow the guard; re-run with --force")
+        if ours[0].get("matcher") != HOOK_MATCHER:
+            findings.append(f"guard hook matcher is not {HOOK_MATCHER!r}")
+        if not found:
+            findings.append("guard hook command has no --project <hermes-pipeline> path")
+        else:
+            hook_root = Path(found.group(1))
+            gone = guard_hook.missing_parts(hook_root)
+            if not (hook_root / "src" / "hermes_pipeline" / "guard_hook.py").is_file():
+                gone.append("src/hermes_pipeline/guard_hook.py")
+            if gone:
+                findings.append(f"guard hook points at {hook_root}, which lacks {', '.join(gone)}")
+    if shutil.which("uv") is None:
+        findings.append("uv is not on PATH: the guard hook and MCP servers run through it")
+    servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
+    for name, script in MCP_SERVERS.items():
+        if name not in servers:
+            findings.append(f".mcp.json: mcpServers.{name} missing")
+        elif servers[name] != mcp_entry(script, root):
+            findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
+    for n in roles["missing"]:
+        findings.append(f"agent role missing: {n}")
+    for n in roles["misconfigured"]:
+        findings.append(f"agent role misconfigured: {n}")
+    missing, differing = _ladder_state(target)
+    for n in missing:
+        findings.append(f"gate ladder file missing: .hermes/pipeline/{n}")
+    for n in differing:
+        findings.append(f"gate ladder file differs: .hermes/pipeline/{n}")
+    if not (target / ".hermes" / "pipeline.yaml").is_file():
+        findings.append(".hermes/pipeline.yaml missing (review .hermes/pipeline.yaml.proposed)")
+    if claude_md is None or BLOCK_BEGIN not in claude_md or BLOCK_END not in claude_md:
+        findings.append("CLAUDE.md rules block missing")
+    elif rules_block() not in claude_md:
+        findings.append("CLAUDE.md rules block differs from this version")
+    for f in findings:
+        print(f"finding: {f}")
+    if findings:
+        return 1
+    print("ok: Claude Code mode is installed")
+    return 0
+
+
+def install_cli_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="hpipe install")
+    sub = parser.add_subparsers(dest="install_command", required=True)
+    p = sub.add_parser("claude", help="install the Claude Code mode into a target repo")
+    p.add_argument("--repo", default=".", type=Path)
+    p.add_argument("--force", action="store_true", help="overwrite differing content")
+    p.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
+    d = sub.add_parser("doctor", help="check an install")
+    d.add_argument("--harness", required=True, choices=("claude",))
+    d.add_argument("--repo", default=".", type=Path)
+    args = parser.parse_args(argv)
+    if args.install_command == "claude":
+        return install(args.repo, force=args.force, dry_run=args.dry_run)
+    return doctor(args.repo)
