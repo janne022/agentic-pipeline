@@ -1328,15 +1328,16 @@ def _is_profile_skill_path(candidate: str) -> bool:
 # `.claude/hooks/**`) or the installed role definitions (`.claude/agents/**`;
 # editing qa-judge's instructions is the same self-weakening path). The owner,
 # or `hpipe install claude` run outside the session, changes them.
-# Accepted gaps (this is a pattern guard, not a sandbox): a script written
-# first and run later (`python x.py`); a path assembled at run time
-# (`os.path.join`, variables, `$(...)`); a relative path reached after `cd
-# .claude` (`cd .claude && echo > settings.json`); a symlink created inside
-# the shell and written through in the same command; user- and enterprise-level
-# settings (outside the workspace); Windows 8.3 short names and alternate data
-# streams; bulk git operations that never name the path (`git checkout .`,
-# `git apply`, merges); `find . -name settings.json -delete`; the `designer`
-# and other agents' environments (`env`) beyond what the doctor warns about.
+# Accepted gaps (also listed in docs/install-claude.md): user- and
+# enterprise-level Claude Code settings (outside the repo); a script written
+# first and run later; paths assembled at run time (variables,
+# `os.path.join`, `$(...)`); `cd .claude && echo > settings.json`; a symlink
+# created and written through in one shell command; bulk git operations that
+# never name the path (`git checkout .`, `git restore .`, `git apply`,
+# `git am`, `git reset --hard`, a merge or pull that changes the files);
+# `find . -name settings.json -delete` (the name is not a start path);
+# `rsync --remove-source-files` sources; Windows 8.3 names and alternate data
+# streams; an `env` block set anywhere the doctor does not read.
 _RULE_GUARD_CONFIG = "G-E"
 
 _GUARD_CONFIG_PATH_RE = re.compile(
@@ -1436,7 +1437,7 @@ def _find_targets(rest: list[str]) -> list[str]:
 
 _CONFIG_WRITER_NAMES = (
     _PLAIN_WRITERS | _LIST_WRITERS
-    | {"tee", "sed", "cp", "perl", "dd", "rsync", "find", "git"}
+    | {"tee", "sed", "cp", "perl", "dd", "rsync", "find", "git", "sponge", "tar"}
 )
 
 
@@ -1444,8 +1445,12 @@ def _writer_targets(name: str, tokens: list[str], position: int) -> list[str]:
     """Destinations the writer at ``tokens[position]`` names in its stage."""
     rest = tokens[position + 1:]
     operands = [token for token in rest if not token.startswith("-")]
-    if name in _PLAIN_WRITERS or name == "tee":
+    if name in _PLAIN_WRITERS or name in ("tee", "sponge"):
         return operands
+    if name == "tar":
+        extracting = any(re.match(r"^-[A-Za-z]*x", t) or t in ("--extract", "--get") for t in rest)
+        old_style = bool(rest) and re.match(r"^[A-Za-z]*x[A-Za-z]*$", rest[0]) is not None
+        return operands if extracting or old_style else []
     if name == "sed":
         return _sed_write_targets(tokens[position:])
     if name == "cp":

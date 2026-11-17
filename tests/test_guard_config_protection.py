@@ -97,6 +97,10 @@ def test_message_names_the_owner_and_the_installer(guard, tmp_path):
         "node -e \"require('fs').writeFileSync('{p}','x')\"",
         "echo hi && rm {p}",
         "echo x>{p}",
+        "echo x | sponge {p}",
+        "tar -xf /tmp/a.tar {p}",
+        "tar --extract -f /tmp/a.tar -C .claude/hooks",
+        "tar xf /tmp/a.tar {p}",
         "sh -c \"echo x>{p}\"",
         "bash -c 'echo a; echo x > {p}'",
         "zsh -c 'rm {p}'",
@@ -173,6 +177,9 @@ def test_find_delete_and_exec_on_protected_trees_are_refused(guard):
         "env X=1 cat .mcp.json",
         "xargs -n1 cat < list.txt",
         "ex -sc q src/app.py",
+        "tar -tf /tmp/a.tar",
+        "tar -czf /tmp/out.tgz .claude/settings.json",
+        "echo x | sponge /tmp/out",
     ],
 )
 def test_other_shell_forms_and_ordinary_git_stay_allowed(guard, command):

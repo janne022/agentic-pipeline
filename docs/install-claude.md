@@ -11,13 +11,34 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running `uv run --project <checkout> python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
-| `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project <checkout> ...`. Other servers are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running `uv run --project "$HPIPE_HOME" python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
+| `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project ${HPIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
 | `.hermes/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.hermes/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `hpipe ci-template`) once `.hermes/pipeline.yaml` exists; re-run the installer after committing it. |
 | `CLAUDE.md` | A rules block between `<!-- hpipe:claude-rules begin ... -->` and `<!-- hpipe:claude-rules end -->`. Text outside the markers is never touched. |
+
+## HPIPE_HOME
+
+The committed files hold no machine-specific path (a path would trip the
+target's own `secrets` gate and break on every other clone). They name the
+hermes-pipeline checkout through the environment variable `HPIPE_HOME`, which
+every user of the target sets once, for example in the shell profile:
+
+```bash
+export HPIPE_HOME=/path/to/hermes-pipeline
+```
+
+`hpipe install claude` prints that line with this checkout's path. Claude Code
+expands `${VAR}` and `${VAR:-default}` in `.mcp.json`
+(<https://code.claude.com/docs/en/mcp>, "Environment variable expansion in
+.mcp.json"). The hook command first checks that `$HPIPE_HOME` is non-empty and
+holds `src/hermes_pipeline/guard_hook.py`, and otherwise exits 2 (blocks)
+before `uv` runs, so an unset or empty variable can never make `uv` use the
+target's own project. `doctor` reports `HPIPE_HOME` unset or wrong, and any
+installed file that still holds an absolute pipeline path (the old form);
+`--force` migrates it.
 
 ## The guard
 
@@ -30,17 +51,29 @@ tail that maps every status other than 0 (allow) and 2 (block) to exit 2 and
 prints `pipeline-guard: guard could not start (exit N); blocking`. A missing
 `uv`, a missing checkout or a crash in the guard therefore blocks the call
 instead of letting it through. `doctor` flags a hook installed without that
-tail ("fails open"); re-run the installer with `--force`. It loads the guard from the hermes-pipeline source checkout (or editable
-install) the command was installed from; if that checkout moves, the hook
-fails closed (exit 2) and `doctor` reports it. Re-run the installer from the
-new location with `--force`.
+tail ("fails open"); re-run the installer with `--force`. It loads the guard from the checkout `HPIPE_HOME` points at; if that is wrong
+the hook fails closed (exit 2) and `doctor` reports it.
+
+## How command gates get their environment
+
+`hpipe init` proposes JS/TS gates from the target's `package.json` scripts
+(`typecheck`, `lint`, `test`, `build`), run through the declared package
+manager (`packageManager` field, else the lockfile). `hpipe ci-template` renders
+a JS command gate (a `pnpm`/`npm`/`yarn`/`npx`/`tsc`/... command in a repo with
+a `package.json`) as: checkout, package-manager setup (`pnpm/action-setup`, or
+`corepack enable` for yarn), `actions/setup-node` (`node-version-file: .nvmrc`,
+else `engines.node`, with the package-manager cache), a frozen-lockfile install
+(`pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`), then
+the command. A gate can override detection with `setup: node` or `setup: none`
+(checkout only) in `.hermes/pipeline.yaml`; any other value is rejected.
+Python gates and the diff gates are unchanged.
 
 ## The guard protects its own configuration
 
 Rule G-E refuses `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and shell
 commands that write, move or delete a protected path and that it can recognise
 in the command text: redirects (`>`, `>>`, also glued as `x>f`), `tee`, `cp`, `mv`,
-`rm`, `install`, `ln`, `sed -i`, `perl -i`, `awk -i inplace`, `dd of=`, `curl -o`,
+`rm`, `install`, `ln`, `sed -i`, `perl -i`, `awk -i inplace`, `dd of=`, `sponge`, `tar -x`, `curl -o`,
 `wget -O`, `rsync` (destination), `ex`/`vim` with commands, `find -delete` or
 `-exec rm|mv...` on a protected start path, `git rm|mv|restore|checkout|stash|reset|clean`
 naming a protected path, PowerShell `Set-Content`/`Remove-Item` and kin, behind
@@ -63,11 +96,13 @@ bypass. This applies to this repository's own agents too.
 
 Not protected (accepted gaps): user- and enterprise-level Claude Code settings
 (outside the repo); a script written first and run later; paths assembled at run
-time (variables, `os.path.join`); `cd .claude && echo > settings.json`; a symlink
-created and written through in one shell command; bulk git operations that never name the path
-(`git checkout .`, `git restore .`, `git apply`, `git am`, `git reset --hard`, a
-merge or pull that changes the files); `find . -name settings.json -delete`
-(the name is not a start path); `rsync --remove-source-files` sources; Windows 8.3 names and alternate data streams. A read-only
+time (variables, `os.path.join`, `$(...)`); `cd .claude && echo > settings.json`;
+a symlink created and written through in one shell command; bulk git operations
+that never name the path (`git checkout .`, `git restore .`, `git apply`,
+`git am`, `git reset --hard`, a merge or pull that changes the files);
+`find . -name settings.json -delete` (the name is not a start path);
+`rsync --remove-source-files` sources; Windows 8.3 names and alternate data
+streams; an `env` block set anywhere the doctor does not read. A read-only
 interpreter one-liner that names a protected path is refused too, because it
 cannot be proven read-only.
 
