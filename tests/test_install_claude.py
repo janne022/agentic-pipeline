@@ -27,6 +27,7 @@ def target(tmp_path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def _uv_on_path(monkeypatch):
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setenv("HPIPE_HOME", str(guard_hook.pipeline_root()))
 
 
 def run(*args: str) -> int:
@@ -56,8 +57,11 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     entry = settings["hooks"]["PreToolUse"][0]
     assert entry["matcher"] == "Bash|PowerShell|Write|Edit|NotebookEdit"
     assert "hermes_pipeline.guard_hook" in entry["hooks"][0]["command"]
-    assert str(guard_hook.pipeline_root()) in entry["hooks"][0]["command"]
+    assert str(guard_hook.pipeline_root()) not in entry["hooks"][0]["command"]
+    assert '--project "$HPIPE_HOME"' in entry["hooks"][0]["command"]
     mcp = json.loads((target / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["hpipe"]["args"] == [
+        "run", "--quiet", "--project", "${HPIPE_HOME}", "hpipe-mcp"]
     assert set(mcp["mcpServers"]) == {"hpipe", "hpipe-dev"}
     assert (target / ".claude" / "agents" / "qa-judge.md").is_file()
     assert (target / ".hermes" / "pipeline" / "run_gate.py").is_file()
@@ -181,13 +185,77 @@ def test_doctor_reports_each_finding(target, capsys):
         assert expected in out
 
 
-def test_doctor_flags_hook_pointing_at_a_missing_checkout(target, capsys):
+def test_install_prints_how_to_set_hpipe_home(target, capsys):
     assert install(target) == 0
-    path = target / ".claude" / "settings.json"
-    path.write_text(path.read_text().replace(str(guard_hook.pipeline_root()).replace("\\", "\\\\"),
-                                              str(target / "gone").replace("\\", "\\\\")))
+    assert f"export HPIPE_HOME={guard_hook.pipeline_root()}" in capsys.readouterr().out
+
+
+def test_doctor_flags_hpipe_home_unset(target, monkeypatch, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    monkeypatch.delenv("HPIPE_HOME")
     assert doctor(target) == 1
-    assert "which lacks" in capsys.readouterr().out
+    assert "HPIPE_HOME is not set" in capsys.readouterr().out
+
+
+def test_doctor_flags_hpipe_home_not_a_checkout(target, monkeypatch, tmp_path, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    monkeypatch.setenv("HPIPE_HOME", str(tmp_path / "gone"))
+    assert doctor(target) == 1
+    assert "is not a hermes-pipeline checkout" in capsys.readouterr().out
+
+
+def _write_old_form(target: Path) -> str:
+    root = str(guard_hook.pipeline_root())
+    path = target / ".claude" / "settings.json"
+    settings = json.loads(path.read_text())
+    hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]
+    hook["command"] = guard_hook.fail_closed_command(
+        f'uv run --quiet --project "{root}" python -P -m hermes_pipeline.guard_hook')
+    path.write_text(json.dumps(settings))
+    mcp_path = target / ".mcp.json"
+    mcp = json.loads(mcp_path.read_text())
+    for server in mcp["mcpServers"].values():
+        server["args"][3] = root
+    mcp_path.write_text(json.dumps(mcp, indent=2))
+    return root
+
+
+def test_doctor_flags_absolute_path_and_force_migrates(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    root = _write_old_form(target)
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert ".mcp.json still contains an absolute pipeline path" in out
+    assert ".claude/settings.json still contains an absolute pipeline path" in out
+    assert install(target) == 1  # differing entries need --force
+    assert install(target, "--force") == 0
+    for rel in (".claude/settings.json", ".mcp.json"):
+        assert root not in (target / rel).read_text()
+    assert doctor(target) == 0
+
+
+def test_committed_install_passes_the_targets_own_secrets_gate(target):
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=target, check=True, text=True, capture_output=True).stdout.strip()
+
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    assert install(target) == 0
+    git("add", "-A")
+    git("commit", "-q", "-m", "install")
+    root = str(guard_hook.pipeline_root())
+    for name in git("ls-files").splitlines():
+        text = (target / name).read_bytes().decode("utf-8", "replace")
+        assert root not in text and root.replace("\\", "/") not in text, name
+    env = {**os.environ, "HPIPE_DIFF_SOURCE": f"{base}...HEAD", "PYTHONUTF8": "1"}
+    gate = subprocess.run([sys.executable, ".hermes/pipeline/run_gate.py", "secrets"],
+                          cwd=target, env=env, text=True, capture_output=True, timeout=120)
+    assert gate.returncode == 0, gate.stdout + gate.stderr
 
 
 def _hook_argv(target: Path) -> list[str]:
