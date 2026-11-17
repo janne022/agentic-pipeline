@@ -36,10 +36,13 @@ from .agent_roles import RoleError, WRITE_TOOLS, _claude_tool, load_manifest
 from .model_routing import RoutingCeilingReached, RoutingError
 
 REVIEWER_ROLE = "qa-judge"
-READ_ONLY_PERMISSION_MODE = "plan"
+READ_ONLY_PERMISSION_MODE = "dontAsk"
 WRITE_PERMISSION_MODE = "acceptEdits"
-_SAFE_READ_ONLY_MODES = frozenset({READ_ONLY_PERMISSION_MODE})
 DENIED_DELEGATION_TOOLS = ("Task", "Agent")
+READ_ONLY_DENIED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "MultiEdit") + DENIED_DELEGATION_TOOLS
+SETTING_SOURCES = "project,local"
+DEFAULT_MAX_TURNS = 50
+DEFAULT_TIMEOUT_SECONDS = 3600.0
 
 MAX_EVENTS_PER_OBSERVE = 500
 MAX_TOOL_CALLS = 200
@@ -194,6 +197,7 @@ def role_configuration(role: str) -> dict[str, Any]:
     entry = roles[role]
     return {
         "name": role, "access": entry["access"], "tools": [_claude_tool(t) for t in entry["tools"]],
+        "builtin_tools": [t for t in entry["tools"] if not t.startswith("dev:")],
         "claude_model": entry["claude_model"],
         "instructions": (f"Hermes pipeline role {role}: {entry['purpose']} Work only inside the assigned "
                          f"worktree." + (" Read-only: make no edits." if entry["access"] == "read-only" else "")),
@@ -206,6 +210,8 @@ class ClaudeAdapter:
     def __init__(self, *, project_dir: str | Path, transport_factory: Callable[[], ClaudeTransport],
                  version: str | None = None, executable: str | None = None, router: Any = None,
                  read_only_permission_mode: str = READ_ONLY_PERMISSION_MODE,
+                 max_turns: int = DEFAULT_MAX_TURNS, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+                 mcp_config: str | Path | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.project_dir = Path(project_dir).resolve()
         self.transport_factory = transport_factory
@@ -213,6 +219,9 @@ class ClaudeAdapter:
         self.executable = executable
         self.router = router
         self.read_only_permission_mode = read_only_permission_mode
+        self.max_turns = max_turns
+        self.timeout_seconds = timeout_seconds
+        self.mcp_config = str(mcp_config) if mcp_config is not None else None
         self._clock = clock
         self._runs: dict[str, dict[str, Any]] = {}
         self._observed: dict[str, dict[str, Any]] = {}
@@ -239,7 +248,9 @@ class ClaudeAdapter:
             },
             "unverified_protocol": [
                 "stream_json_event_shapes", "session_id_flag", "resume_flag", "permission_mode_plan_read_only",
-                "allowed_tools_enforcement", "result_error_subtypes", "process_group_termination_with_claude",
+                "tools_flag_semantics", "disallowed_tools_semantics", "task_vs_agent_tool_name",
+                "permission_prompts_flag", "dontask_mode_denies_unlisted_tools", "init_error_event_fields",
+                "max_turns_flag", "setting_sources_flag", "result_error_subtypes", "process_group_termination_with_claude",
             ],
             "constraints": {
                 "transport": "headless claude -p over stdout stream-json; stdin closed; no network listener",
@@ -270,17 +281,45 @@ class ClaudeAdapter:
 
     def command(self, definition: Mapping[str, Any], prompt: str, session_id: str, *, resume: bool,
                 model: str | None) -> list[str]:
+        """Build argv. Read-only roles get a restricted tool set (``--tools``), not just pre-approval."""
         exe = self.executable or shutil.which("claude") or "claude"
-        read_only = definition["access"] == "read-only"
-        argv = [exe, "-p", prompt, "--output-format", "stream-json", "--verbose",
+        if definition["access"] == "read-only":
+            builtin = [t for t in definition["builtin_tools"] if t not in READ_ONLY_DENIED_TOOLS]
+            mode, available, allowed = self.read_only_permission_mode, builtin, builtin
+            denied = READ_ONLY_DENIED_TOOLS
+        else:
+            mode, available, allowed = WRITE_PERMISSION_MODE, definition["builtin_tools"], definition["tools"]
+            denied = DENIED_DELEGATION_TOOLS
+        argv = [exe, "-p", "--output-format", "stream-json", "--verbose",
                 "--resume" if resume else "--session-id", session_id,
-                "--permission-mode", self.read_only_permission_mode if read_only else WRITE_PERMISSION_MODE,
-                "--allowedTools", ",".join(definition["tools"]),
-                "--disallowedTools", ",".join(DENIED_DELEGATION_TOOLS),
-                "--append-system-prompt", definition["instructions"]]
+                "--permission-mode", mode, "--permission-prompts", "none",
+                "--tools", ",".join(available), "--allowedTools", ",".join(allowed),
+                "--disallowedTools", ",".join(denied),
+                "--max-turns", str(self.max_turns), "--setting-sources", SETTING_SOURCES,
+                "--strict-mcp-config", "--append-system-prompt", definition["instructions"]]
+        if self.mcp_config:
+            argv += ["--mcp-config", self.mcp_config]
         if model:
             argv += ["--model", model]
-        return argv
+        return argv + ["--", prompt]
+
+    @staticmethod
+    def _check_argv(definition: Mapping[str, Any], argv: Sequence[str]) -> None:
+        """Refuse before spawning when a read-only role's built argv is not restricted."""
+        if definition["access"] != "read-only":
+            return
+
+        def flag(name: str) -> str:
+            return argv[argv.index(name) + 1] if name in argv[:-2] else ""
+
+        tools = set(flag("--tools").split(",")) - {""}
+        bad = (flag("--permission-mode") != READ_ONLY_PERMISSION_MODE or flag("--permission-prompts") != "none"
+               or not tools or tools & set(READ_ONLY_DENIED_TOOLS) or any(t.startswith("mcp__") for t in tools)
+               or not set(READ_ONLY_DENIED_TOOLS) <= set(flag("--disallowedTools").split(",")))
+        if bad:
+            raise ClaudeAdapterError("unsafe_reviewer_permissions",
+                                     "read-only roles need --tools without shell/write tools, dontAsk mode, "
+                                     "no prompts and a deny list", category="SECURITY_INCIDENT")
 
     def _launch(self, record: dict[str, Any], prompt: str, *, resume: bool) -> None:
         definition = record["definition"]
@@ -294,6 +333,7 @@ class ClaudeAdapter:
         record["launches"] += 1
         record["result"] = None
         record["cancel_requested"] = False
+        record["launched_at"] = self._clock()
 
     # --- operations ---
 
@@ -328,10 +368,7 @@ class ClaudeAdapter:
             raise ClaudeAdapterError("invalid_head_sha", "ownership.head_sha must be a full lowercase SHA",
                                      category="CONFIG_ERROR")
         if definition["access"] == "read-only":
-            if self.read_only_permission_mode not in _SAFE_READ_ONLY_MODES or WRITE_TOOLS & set(definition["tools"]):
-                raise ClaudeAdapterError("unsafe_reviewer_permissions",
-                                         "read-only roles must run in plan mode without write tools",
-                                         category="SECURITY_INCIDENT")
+            self._check_argv(definition, self.command(definition, "x", "s", resume=False, model=None))
         routing = self._route(task, role)
         record: dict[str, Any] = {
             "harness": "claude", "version": self.version,
@@ -341,7 +378,7 @@ class ClaudeAdapter:
             "session_id": str(uuid.uuid4()), "project_dir": str(self.project_dir),
             "started_at": time.time(), "authenticated": False,
             "definition": definition, "launches": 0, "transport": None, "result": None,
-            "cancel_requested": False, "init_session_id": None, "session_mismatch": False, "tool_calls": [], "files_touched": [],
+            "cancel_requested": False, "init_errors": [], "timed_out": False, "launched_at": 0.0, "init_session_id": None, "session_mismatch": False, "tool_calls": [], "files_touched": [],
             "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0,
         }
         if routing is not None:
@@ -352,7 +389,7 @@ class ClaudeAdapter:
 
     @staticmethod
     def _public(record: Mapping[str, Any]) -> dict[str, Any]:
-        hidden = {"definition", "transport", "result", "cancel_requested", "init_session_id", "session_mismatch", "tool_calls",
+        hidden = {"definition", "transport", "result", "cancel_requested", "init_errors", "timed_out", "launched_at", "init_session_id", "session_mismatch", "tool_calls",
                   "files_touched", "denied_requests", "excerpt", "malformed", "events_seen", "launches"}
         return {k: v for k, v in record.items() if k not in hidden}
 
@@ -372,6 +409,9 @@ class ClaudeAdapter:
             record["init_session_id"] = sid if isinstance(sid, str) else None
             if sid != record["session_id"]:
                 record["session_mismatch"] = True
+            for key in ("mcp_server_errors", "plugin_errors"):
+                if event.get(key):
+                    record["init_errors"].append(key)
         elif kind == "assistant":
             message = event.get("message")
             blocks = message.get("content") if isinstance(message, Mapping) else None
@@ -393,7 +433,7 @@ class ClaudeAdapter:
         elif kind == "result":
             record["result"] = {
                 "subtype": _bounded(event.get("subtype"), 100), "is_error": event.get("is_error"),
-                "session_id": event.get("session_id"), "text": _bounded(event.get("result")),
+                "session_id": event.get("session_id"), "text": self._result_text(event),
             }
             denials = event.get("permission_denials")
             for denial in denials[:50] if isinstance(denials, list) else ():
@@ -401,6 +441,14 @@ class ClaudeAdapter:
                     record["denied_requests"].append({"tool": _bounded(denial.get("tool_name"), 100)})
         elif kind == "_malformed":
             record["malformed"] += 1
+
+    @staticmethod
+    def _result_text(event: Mapping[str, Any]) -> str:
+        """Success carries ``result``; error subtypes carry ``errors`` instead and ``result`` is never read."""
+        if event.get("subtype") == "success" and event.get("is_error") is False:
+            return _bounded(event.get("result"))
+        errors = event.get("errors")
+        return _bounded("; ".join(str(e) for e in errors[:20])) if isinstance(errors, list) else ""
 
     def observe(self, run: str | Mapping[str, Any]) -> dict[str, Any]:
         """Fold new stream events into the run and report state. Completion needs a clean success result."""
@@ -412,7 +460,20 @@ class ClaudeAdapter:
                 self._ingest(record, event)
         code = transport.returncode()
         result = record["result"]
-        if record["session_mismatch"]:
+        if code is None and result is None and not record["timed_out"]:
+            reason = None
+            if record["init_errors"]:
+                reason = "init_errors:" + ",".join(sorted(set(record["init_errors"])))
+            elif self._clock() - record["launched_at"] > self.timeout_seconds:
+                reason = "wall_clock_timeout"
+            if reason:
+                record["timed_out"] = True
+                record["failure_reason"] = reason
+                transport.terminate_group()
+                code = transport.returncode()
+        if record.get("failure_reason") and result is None:
+            state = "failed"
+        elif record["session_mismatch"]:
             state = "unknown"
         elif result is not None:
             ok = (result["subtype"] == "success" and result["is_error"] is False
@@ -433,7 +494,7 @@ class ClaudeAdapter:
             "harness": "claude", "version": record.get("version"), "run_id": record["run_id"],
             "session_id": record["session_id"], "role": record["role"], "state": state,
             "terminal": state in _TERMINAL_STATES, "native_status": result["subtype"] if result else None,
-            "exit_status": code, "tool_calls": [dict(c) for c in record["tool_calls"]], "child_sessions": [],
+            "exit_status": code, "failure_reason": record.get("failure_reason"), "tool_calls": [dict(c) for c in record["tool_calls"]], "child_sessions": [],
             "denied_requests": [dict(d) for d in record["denied_requests"]],
             "malformed_events": record["malformed"], "authenticated": False,
         }
@@ -490,6 +551,7 @@ class ClaudeAdapter:
             "generation": record.get("generation"), "head_sha": record.get("head_sha"),
             "session_id": record["session_id"], "outcome": outcome, "summary": summary.strip(),
             "observed_state": observation.get("state"), "exit_status": observation.get("exit_status"),
+            "failure_reason": observation.get("failure_reason"),
             "tool_calls": list(observation.get("tool_calls") or []),
             "child_sessions": list(observation.get("child_sessions") or []),
             "denied_requests": list(observation.get("denied_requests") or []),

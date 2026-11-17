@@ -297,12 +297,17 @@ run. No automatic reset of review history or inferred successful cleanup.
 - `claude_adapter.py` (#274) drives headless Claude Code (`claude -p`, `--output-format stream-json`) in the
   lease worktree through an injectable transport (`SubprocessTransport` in its own process group; offline
   fake `tests/conformance/claude_fake.py`, registered in the shared conformance suite). Roles, tools and
-  access come from `agent_roles_data/manifest.json`; read-only roles run in `plan` mode, delegation tools
-  are disallowed; the model comes from `DispatchRouter` when one is given (routing record in the receipt,
+  access come from `agent_roles_data/manifest.json`; read-only roles get `--tools` limited to their read tools (no Bash/MCP), `--disallowedTools` naming
+  shell, write and delegation tools, `dontAsk` mode and `--permission-prompts none`; every run gets
+  `--max-turns`, a wall-clock timeout, `--setting-sources project,local` and `--strict-mcp-config`
+  (never `--bare`); the prompt follows a `--` separator; init `mcp_server_errors`/`plugin_errors` fail the
+  run; the final `result` event is authoritative, not the exit code, and error results are read from
+  `errors`; the model comes from `DispatchRouter` when one is given (routing record in the receipt,
   refusal with no fallback). Receipts are launcher-observed claims with the session id, exit status, a
   bounded output excerpt and reported files touched. Unverified until the owner runs
   `scripts/probe_claude_adapter_live.py --run`: the stream-json event shapes, `--session-id`, `--resume`,
-  `plan`-mode read-only enforcement, `--allowedTools` enforcement, result error subtypes, and group
+  the exact `--tools`/`--disallowedTools`/`dontAsk`/`--permission-prompts` semantics (so read-only enforcement),
+  the `Task` vs `Agent` tool name, the init error field names, result error subtypes, and group
   termination with a real `claude`. Unrecognised or inconsistent output resolves to `unknown`.
 - `opencode_adapter.py` implements role-scoped server runs, observation,
   cancellation, persisted-session inspection, launcher-observed receipts, and

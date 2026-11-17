@@ -31,27 +31,95 @@ def start(adapter, role="backend-worker", **own):
     return adapter.start(TASK, role, "do it", {**OWN, **own})
 
 
+def flag(argv, name):
+    return argv[argv.index(name) + 1]
+
+
 def test_start_runs_in_worktree_with_role_flags(tmp_path):
     fake, adapter = make(tmp_path)
     record = start(adapter)
     argv = fake.last.argv
     assert fake.last.cwd == tmp_path.resolve()
     assert argv[:2] == ["claude", "-p"] and "stream-json" in argv
-    assert argv[argv.index("--session-id") + 1] == record["session_id"]
-    assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
-    tools = argv[argv.index("--allowedTools") + 1].split(",")
-    assert "Edit" in tools
-    assert "mcp__hpipe-dev__wsl_pytest" in tools  # g0:allow:secrets #274 tool name, not a secret
-    assert argv[argv.index("--disallowedTools") + 1] == "Task,Agent"
+    assert flag(argv, "--session-id") == record["session_id"]
+    assert flag(argv, "--permission-mode") == "acceptEdits"
+    assert flag(argv, "--tools") == "Read,Grep,Glob,Edit,Write,Bash"
+    allowed = flag(argv, "--allowedTools").split(",")
+    assert "mcp__hpipe-dev__wsl_pytest" in allowed  # g0:allow:secrets #274 tool name, not a secret
+    assert flag(argv, "--disallowedTools") == "Task,Agent"
+    assert flag(argv, "--max-turns") == "50"
+    assert flag(argv, "--setting-sources") == "project,local"
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv and "--bare" not in argv
     assert "--model" in argv  # manifest claude_model "sonnet" for backend-worker
 
 
-def test_reviewer_is_plan_mode_without_write_tools(tmp_path):
+def test_reviewer_tools_are_restricted_not_just_preapproved(tmp_path):
     fake, adapter = make(tmp_path)
     start(adapter, "qa-judge")
     argv = fake.last.argv
-    assert argv[argv.index("--permission-mode") + 1] == "plan"
-    assert not {"Edit", "Write"} & set(argv[argv.index("--allowedTools") + 1].split(","))
+    assert flag(argv, "--permission-mode") == "dontAsk"
+    assert flag(argv, "--permission-prompts") == "none"
+    assert flag(argv, "--tools") == "Read,Grep,Glob"
+    assert flag(argv, "--allowedTools") == "Read,Grep,Glob"
+    assert flag(argv, "--disallowedTools") == "Bash,Edit,Write,NotebookEdit,MultiEdit,Task,Agent"
+    assert not any(a.startswith("mcp__") for a in argv)
+
+
+def test_prompt_goes_after_separator_and_mcp_config_is_pinned(tmp_path):
+    fake, adapter = make(tmp_path, mcp_config=tmp_path / "mcp.json", max_turns=7)
+    adapter.start(TASK, "backend-worker", "--dangerously-skip-permissions", OWN)
+    argv = fake.last.argv
+    assert argv[-2:] == ["--", "--dangerously-skip-permissions"]
+    assert argv.count("--dangerously-skip-permissions") == 1
+    assert flag(argv, "--mcp-config") == str(tmp_path / "mcp.json") and flag(argv, "--max-turns") == "7"
+
+
+@pytest.mark.parametrize("mode", ["plan", "acceptEdits", "bypassPermissions", "auto"])
+def test_loosened_reviewer_mode_refused(tmp_path, mode):
+    fake, adapter = make(tmp_path, read_only_permission_mode=mode)
+    with pytest.raises(ca.ClaudeAdapterError) as exc:
+        start(adapter, "qa-judge")
+    assert exc.value.code == "unsafe_reviewer_permissions" and fake.launches == 0
+
+
+def test_wall_clock_timeout_terminates_group(tmp_path):
+    now = [0.0]
+    fake, adapter = make(tmp_path, timeout_seconds=10, clock=lambda: now[0])
+    start(adapter)
+    fake.last.init()
+    assert adapter.observe("run-1")["state"] == "running"
+    now[0] = 11.0
+    obs = adapter.observe("run-1")
+    assert obs["state"] == "failed" and obs["failure_reason"] == "wall_clock_timeout"
+    assert fake.last.group_terminated == 1
+
+
+def test_init_errors_fail_fast(tmp_path):
+    fake, adapter = make(tmp_path)
+    start(adapter)
+    fake.last.queue.append({"type": "system", "subtype": "init", "session_id": fake.last.session_id,
+                            "mcp_server_errors": ["boom"]})
+    obs = adapter.observe("run-1")
+    assert obs["state"] == "failed" and obs["failure_reason"] == "init_errors:mcp_server_errors"
+    assert fake.last.group_terminated == 1
+
+
+def test_error_result_reads_errors_not_result(tmp_path):
+    fake, adapter = make(tmp_path)
+    start(adapter)
+    fake.last.queue += [{"type": "result", "subtype": "error_max_turns", "is_error": True,
+                         "session_id": fake.last.session_id, "result": "SHOULD NOT BE READ",
+                         "errors": ["turn limit"]}]
+    fake.last.code = 1
+    obs = adapter.observe("run-1")
+    receipt = adapter.build_receipt("run-1", outcome="failed", observed=obs)
+    assert obs["state"] == "failed" and receipt["output_excerpt"] == "turn limit"
+    fake2, adapter2 = make(tmp_path)
+    start(adapter2)
+    fake2.last.queue.append({"type": "result", "subtype": "success", "is_error": True,
+                             "session_id": fake2.last.session_id, "result": "x"})
+    fake2.last.code = 0
+    assert adapter2.observe("run-1")["state"] == "failed"
 
 
 def test_refusals_start_no_process(tmp_path):
