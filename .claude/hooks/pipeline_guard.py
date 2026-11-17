@@ -8,7 +8,8 @@ rule set rather than two copies that drift:
 - ``Bash`` / ``PowerShell`` -> the plugin's ``terminal`` rules (default-branch
   push, workspace escape, destructive database names, hand writes to installed
   profile skills).
-- ``Write`` / ``Edit`` / ``NotebookEdit`` -> the plugin's skill-write rule.
+- ``Write`` / ``Edit`` / ``MultiEdit`` / ``NotebookEdit`` -> the plugin's
+  skill-write rule and its guard-configuration rule (G-E).
 
 A ``git push`` additionally runs the cheap diff gates (``secrets``,
 ``g0-laziness``, ``db-guard``) through the vendored runner against
@@ -41,7 +42,7 @@ PUSH_GATES = ("secrets", "g0-laziness", "db-guard")
 # .claude/settings.json: a hook that times out does not block the call.
 GATE_TIMEOUT_S = 240
 SHELL_TOOLS = {"Bash", "PowerShell"}
-WRITE_TOOLS = {"Write", "Edit", "NotebookEdit"}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 _GIT_C_PUSH_RE = re.compile(r"""\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)\s+push\b""")
 _LEADING_CD_RE = re.compile(r"""^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)""")
 
@@ -76,7 +77,8 @@ def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str
         )
     elif tool_name in WRITE_TOOLS:
         path = tool_input.get("file_path") or tool_input.get("notebook_path")
-        directive = plugin._check_profile_skill_write(path=path)
+        directive = (plugin._check_profile_skill_write(path=path)
+                     or plugin._check_guard_config_write(path=path))
     else:
         return None
     if directive and directive.get("action") == "block":

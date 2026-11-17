@@ -27,7 +27,7 @@ from . import agent_render, guard_hook
 from .agent_render import RenderError
 
 HOOK_MODULE = "hermes_pipeline.guard_hook"
-HOOK_MATCHER = "Bash|PowerShell|Write|Edit|NotebookEdit"
+HOOK_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
 HOOK_TIMEOUT = 1200
 MCP_SERVERS = {"hpipe": "hpipe-mcp", "hpipe-dev": "hpipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- hpipe:claude-rules begin (managed by `hpipe install claude`) -->"
@@ -339,6 +339,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     findings: list[str] = []
     try:
         settings = _read_json(target / ".claude" / "settings.json")
+        local_settings = _read_json(target / ".claude" / "settings.local.json")
         mcp = _read_json(target / ".mcp.json")
         claude_md = _read_text(target / "CLAUDE.md")
         roles = agent_render.validate("claude", target)
@@ -365,6 +366,15 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         if "$HPIPE_HOME" not in command or not command.startswith(HOME_PREAMBLE):
             findings.append("guard hook command does not take the checkout from $HPIPE_HOME "
                             "(old absolute-path form?); re-run with --force")
+        if command != hook_command():
+            findings.append("guard hook command differs from the installed form; "
+                            "re-run with --force unless the change is yours")
+    for label, data in ((".claude/settings.json", settings),
+                        (".claude/settings.local.json", local_settings)):
+        env = data.get("env")
+        if isinstance(env, dict) and "HPIPE_HOME" in env:
+            findings.append(f"{label} sets env.HPIPE_HOME: it can point the guard at "
+                            "a different checkout; remove it")
     home = os.environ.get(HOME_VAR, "")
     if not home:
         findings.append(f"{HOME_VAR} is not set: the guard hook blocks every call and the "
