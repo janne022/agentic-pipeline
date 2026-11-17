@@ -69,6 +69,31 @@ Label rules used in this pass:
 The validator (`hermes_pipeline.review_findings.validate_label`) rejects an
 unknown class, station or disposition, and a label for an unknown finding.
 
+## Structured findings from qa-judge (#270)
+
+From #270 on, `qa-judge` ends every verdict with a fenced block whose info
+string is `json findings`: a list of findings with `id`, `severity`, `class`,
+`escaped_from`, `found_at`, `disposition`, `summary` and `evidence` (list of
+`file:line`). It uses the vocabularies above. `[]` is allowed. The role text is
+`src/hermes_pipeline/agent_roles_data/qa-judge.md`; `.claude/agents/qa-judge.md`
+is rendered from it (`python -m hermes_pipeline.agent_roles`).
+
+- `review_findings.validate_finding` / `validate_findings` check the schema;
+  `parse_verdict_block(text)` returns `(findings, block_present)` and raises
+  `FindingsError` on invalid JSON or schema; `parse_verdict_findings` returns just
+  the list (`[]` when the block is missing).
+- The harvest prefers the block and falls back to the heuristic parser for old
+  comments. Each verdict row gets `findings_block`: `present`, `missing` or
+  `invalid` (invalid is also listed in `unparsed.jsonl`); the script prints the counts.
+- `record_review_verdict(defects=...)` and `record_repair(defects=...)` validate
+  dict entries that carry any schema key and refuse an unknown class, station,
+  severity or disposition with `invalid_finding`. Strings and legacy dicts
+  (`defect_id`, `description`) are accepted unchanged. Entries are stored as given in the journal.
+- `hpipe findings report --from-controller --db <path>` aggregates the stored
+  structured defects with the same report code (`pr` is the feature id there).
+  `hpipe run-trace report` lists them per feature with class, `escaped_from`
+  and disposition, and counts them in the summary.
+
 ## Re-running
 
 ```

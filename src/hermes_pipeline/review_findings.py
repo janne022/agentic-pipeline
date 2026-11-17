@@ -80,6 +80,125 @@ def validate_dataset(findings: list[dict], labels: list[dict]) -> list[str]:
     return errs
 
 
+# ---------------------------------------------------------------- structured findings
+
+FINDING_KEYS = ("id", "severity", "class", "escaped_from", "found_at", "disposition", "summary", "evidence")
+# A defect dict carrying any of these keys claims the structured schema; dicts with only the
+# legacy keys (defect_id, description, category) stay accepted as they were.
+STRUCTURED_MARKERS = ("class", "escaped_from", "found_at", "disposition", "severity", "evidence", "summary")
+_EVIDENCE = re.compile(r"[^\s:][^:\n]*:\d+(?:[-–]\d+)?")
+
+
+def is_structured(defect: Any) -> bool:
+    return isinstance(defect, dict) and any(k in defect for k in STRUCTURED_MARKERS)
+
+
+def validate_finding(finding: Any) -> list[str]:
+    """Problems with one structured finding (empty when valid)."""
+    if not isinstance(finding, dict):
+        return ["finding is not an object"]
+    errs = []
+    if not isinstance(finding.get("id"), str) or not finding["id"].strip():
+        errs.append("id missing")
+    if finding.get("severity") not in SEVERITIES:
+        errs.append(f"unknown severity {finding.get('severity')!r}")
+    if finding.get("class") not in CLASSES:
+        errs.append(f"unknown class {finding.get('class')!r}")
+    for key in ("escaped_from", "found_at"):
+        if not valid_station(finding.get(key)):
+            errs.append(f"unknown station for {key}: {finding.get(key)!r}")
+    if finding.get("disposition") not in DISPOSITIONS:
+        errs.append(f"unknown disposition {finding.get('disposition')!r}")
+    if not isinstance(finding.get("summary"), str) or not finding["summary"].strip():
+        errs.append("summary missing")
+    ev = finding.get("evidence")
+    if not isinstance(ev, list):
+        errs.append("evidence must be a list of file:line strings")
+    else:
+        for item in ev:
+            if not isinstance(item, str) or not _EVIDENCE.fullmatch(item.strip()):
+                errs.append(f"evidence entry is not file:line: {item!r}")
+    return errs
+
+
+def validate_findings(findings: Any) -> list[str]:
+    """Problems with a list of structured findings, each prefixed with its index."""
+    if not isinstance(findings, list):
+        return ["findings is not a list"]
+    errs: list[str] = []
+    seen: set[str] = set()
+    for i, f in enumerate(findings):
+        errs.extend(f"findings[{i}]: {e}" for e in validate_finding(f))
+        fid = f.get("id") if isinstance(f, dict) else None
+        if isinstance(fid, str) and fid in seen:
+            errs.append(f"findings[{i}]: duplicate id {fid!r}")
+        if isinstance(fid, str):
+            seen.add(fid)
+    return errs
+
+
+_FENCE = re.compile(r"^[ \t]*```[ \t]*([^\n`]*)\n(.*?)^[ \t]*```[ \t]*$", re.S | re.M)
+
+
+def _findings_block(text: str) -> str | None:
+    """Body of the last fenced json block named `findings` (info string or preceding line)."""
+    found = None
+    for m in _FENCE.finditer(text):
+        info = m.group(1).strip().lower()
+        if not info.startswith("json"):
+            continue
+        before = text[:m.start()].rstrip().splitlines()
+        label = before[-1].lower() if before else ""
+        if "findings" in info or "findings" in label:
+            found = m.group(2)
+    return found
+
+
+def parse_verdict_block(text: str) -> tuple[list[dict], bool]:
+    """(findings, block_present). Raises FindingsError on invalid JSON or schema."""
+    body = _findings_block(text)
+    if body is None:
+        return [], False
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise FindingsError(f"findings block is not valid JSON: {exc}") from exc
+    if isinstance(data, dict) and set(data) == {"findings"}:
+        data = data["findings"]
+    errs = validate_findings(data)
+    if errs:
+        raise FindingsError("findings block violates the schema: " + "; ".join(errs))
+    return data, True
+
+
+def parse_verdict_findings(text: str) -> list[dict]:
+    """Validated findings of a verdict comment; [] when the block is missing
+    (use parse_verdict_block to tell that apart from an empty list)."""
+    return parse_verdict_block(text)[0]
+
+
+def validate_defects(defects: Any) -> list[str]:
+    """Problems with the structured entries of a controller `defects` list. Strings and
+    legacy dicts (no schema keys) are accepted unchanged; dicts claiming the schema must be valid."""
+    if defects is None:
+        return []
+    if not isinstance(defects, list):
+        return ["defects is not a list"]
+    structured = [(i, d) for i, d in enumerate(defects) if is_structured(d)]
+    errs: list[str] = []
+    for i, d in structured:
+        errs.extend(f"defects[{i}]: {e}" for e in validate_finding(d))
+    ids = [d["id"] for _, d in structured if isinstance(d.get("id"), str)]
+    errs.extend(f"duplicate finding id {x!r}" for x in sorted({x for x in ids if ids.count(x) > 1}))
+    return errs
+
+
+def finding_label(finding: dict) -> dict:
+    return {"id": finding["id"], "class": finding["class"], "escaped_from": finding["escaped_from"],
+            "found_at": finding["found_at"], "disposition": finding["disposition"],
+            "rationale": finding["summary"]}
+
+
 # ---------------------------------------------------------------- parsing
 
 _VERDICT_HEAD = re.compile(
@@ -223,8 +342,17 @@ def parse_comment(body: str) -> dict | None:
         rest = _clean(_META.sub("", "\n".join(lines[1:] if len(lines) > 1 else lines)))
         if rest and not _NONE.match(rest):
             findings.append({"severity": "blocking", "text": _trim(rest), "refs": _refs(rest)})
+    block = "missing"
+    try:
+        structured, present = parse_verdict_block(body)
+    except FindingsError:
+        structured, present, block = [], False, "invalid"
+    if present:
+        block = "present"
+        findings = [{"severity": f["severity"], "text": _trim(_clean(f["summary"])),
+                     "refs": list(f["evidence"]), "structured": f} for f in structured]
     return {"verdict": verdict, "round": int(rm.group(1)) if rm else None,
-            "head": head, "findings": findings}
+            "head": head, "findings": findings, "findings_block": block}
 
 
 _FOLLOWUP_HEAD = re.compile(r"^follow-ups from (?:the )?(?:qa-judge )?(?:reviews? of )?(?:the )?#(\d+)", re.I)
@@ -263,7 +391,11 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
             verdicts.append({"id": vid, "pr": pr, "ordinal": ordinal,
                              "round": p["round"] if p["round"] is not None else ordinal,
                              "head": p["head"][:12] if p["head"] else None, "verdict": p["verdict"], "url": p["url"],
-                             "created_at": p["created_at"], "n_findings": len(p["findings"])})
+                             "created_at": p["created_at"], "n_findings": len(p["findings"]),
+                             "findings_block": p["findings_block"]})
+            if p["findings_block"] == "invalid":
+                unparsed.append({"verdict": vid, "url": p["url"],
+                                 "reason": "findings block is invalid; fell back to the heuristic parser"})
             if p["verdict"] == "REQUEST_CHANGES" and not any(
                     f["severity"] == "blocking" for f in p["findings"]):
                 unparsed.append({"verdict": vid, "url": p["url"],
@@ -272,7 +404,8 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
                 findings.append({"id": f"{vid}.{idx}", "pr": pr, "verdict": vid,
                                  "round": verdicts[-1]["round"], "index": idx,
                                  "severity": f["severity"], "text": f["text"],
-                                 "refs": f["refs"], "url": p["url"]})
+                                 "refs": f["refs"], "url": p["url"],
+                                 **({"structured": f["structured"]} if "structured" in f else {})})
     followups.sort(key=lambda x: (x["pr"], x["created_at"], x["issue"]))
     return verdicts, findings, followups, unparsed
 
@@ -368,10 +501,62 @@ def render_report(rep: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def controller_dataset(db: Path) -> tuple[list[dict], list[dict], list[dict]]:
+    """(verdicts, findings, labels) from structured defects stored in a controller DB.
+
+    Reads `defects` of the review and repair journal events; legacy string/dict defects are
+    ignored. `pr` carries the feature id."""
+    import contextlib
+    import sqlite3
+    if not Path(db).is_file():
+        raise FindingsError(f"controller database not found: {db}")
+    verdicts: list[dict] = []
+    findings: list[dict] = []
+    labels: list[dict] = []
+    with contextlib.closing(sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            "SELECT feature_id, event_type, details_json, occurred_at FROM journal_events "
+            "WHERE event_type IN ('REVIEW_APPROVED', 'SUBSTANTIVE_DEFECT_RECORDED', 'REPAIR_RECORDED') "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+            "ORDER BY feature_id, seq").fetchall()
+    ordinals: dict[str, int] = defaultdict(int)
+    for feature, et, details_json, at in rows:
+        try:
+            details = json.loads(details_json)
+        except ValueError:
+            continue
+        if not isinstance(details, dict):
+            continue
+        if et != "REPAIR_RECORDED":
+            ordinals[feature] += 1
+            verdicts.append({"id": f"{feature}.{ordinals[feature]}", "pr": feature, "ordinal": ordinals[feature],
+                             "round": ordinals[feature], "head": None,
+                             "verdict": "APPROVE" if et == "REVIEW_APPROVED" else "REQUEST_CHANGES",
+                             "url": "", "created_at": at, "n_findings": 0})
+        vid = f"{feature}.{max(ordinals[feature], 1)}"
+        for d in (details.get("defects") if isinstance(details.get("defects"), list) else []):
+            if not is_structured(d) or validate_finding(d):
+                continue
+            fid = f"{vid}.{d['id']}"
+            findings.append({"id": fid, "pr": feature, "verdict": vid, "severity": d["severity"],
+                             "text": d["summary"], "refs": list(d["evidence"])})
+            labels.append(finding_label(dict(d, id=fid)))
+    return verdicts, findings, labels
+
+
+def report_from_controller(db: Path, as_json: bool) -> int:
+    verdicts, findings, labels = controller_dataset(db)
+    rep = build_report(verdicts, findings, labels)
+    print(json.dumps(rep, sort_keys=True, indent=2) if as_json else render_report(rep), end="" if not as_json else "\n")
+    return 0
+
+
 def report_main(data_dir: Path, as_json: bool) -> int:
     verdicts = read_jsonl(data_dir / "verdicts.jsonl")
     findings = read_jsonl(data_dir / "raw.jsonl") + read_jsonl(data_dir / "manual.jsonl")
     labels = read_jsonl(data_dir / "labels.jsonl")
+    have = {x["id"] for x in labels}
+    labels += [finding_label(dict(f["structured"], id=f["id"])) for f in findings
+               if "structured" in f and f["id"] not in have]
     errs = validate_dataset(findings, labels)
     if errs:
         for e in errs:

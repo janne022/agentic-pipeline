@@ -44,6 +44,46 @@ FOLLOW-UPS:
 - <issue-sized item worth tracking>   (or "none")
 ```
 
+Every verdict ends with one more fenced block, opened with the info string
+`json findings`, after the markdown above. It lists every finding, blocking and advisory, including each
+FOLLOW-UPS item. Use `[]` when there are none. Schema
+(`docs/review-findings.md`, `src/hermes_pipeline/review_findings.py`):
+
+```json findings
+[
+  {
+    "id": "F1",
+    "severity": "blocking",
+    "class": "fail-open",
+    "escaped_from": "worker",
+    "found_at": "qa-review",
+    "disposition": "sent-back",
+    "summary": "<one line: the defect and the failing scenario>",
+    "evidence": ["src/hermes_pipeline/example.py:42"]
+  }
+]
+```
+
+- `severity`: `blocking` or `advisory`.
+- `class`: one of `spec-gap`, `spec-ambiguity`, `missing-negative-test`,
+  `test-weakening`, `logic-bug`, `integration-regression`, `security`,
+  `fail-open`, `docs-drift`, `tooling-infra`, `scope-creep`, `other`.
+- `escaped_from` is the station that should have caught it and `found_at` the
+  station that found it (`qa-review` for you). Stations: `spec`,
+  `product-direction`, `planner-contract`, `spec-verification`, `worker`,
+  `milestone-verification`, `ci`, `qa-review`, `release`, `gate:<name>`,
+  `pipeline-tooling`.
+- `disposition`: `sent-back` for a blocking finding, `follow-up` for a logged
+  advisory item, `owner-decision` when it waits on the owner, `not-actioned`
+  for an advisory note with no issue. Use `repaired-in-qa` only for a defect
+  already repaired in the QA step (you saw the repair in the diff or the caller
+  told you); you still never make the repair yourself.
+- `evidence`: `file:line` strings (a list; may be empty only if no location
+  applies). `id` is unique within the verdict.
+
+The block must be valid JSON. The controller and the harvest reject unknown
+classes, stations and dispositions.
+
 ## Efficient tool use
 
 Output you read is context you pay for. A mining pass over 28 subagent
