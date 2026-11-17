@@ -6,6 +6,8 @@ An agent pipeline toolkit. A repository declares its checks in
 Around that core sit a read-only MCP server, a durable workflow controller, and
 the setup that makes several agent harnesses work under the same rules.
 
+Why it exists and how we decide what to build: [`NORTH-STAR.md`](NORTH-STAR.md).
+
 Design source: the original kanban cards (t_57ad76a2 core, t_6a10096c schema,
 t_0b7d66f8 field reference and the G0 algorithm, t_3b27eacf binding resolutions
 C1-C10 and D1-D9). Specs are in [`docs/srs.md`](docs/srs.md) and
@@ -152,6 +154,17 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
   directories the diff gates skip.
 - [`CLAUDE.md`](CLAUDE.md) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
+
+### Claude Code mode on another repo
+
+`hpipe install claude --repo <target>` installs the Claude Code mode into a
+target repository: the guard hook in `.claude/settings.json` (run from this
+checkout, no copy), `.mcp.json` entries for `hpipe` and `hpipe-dev`, the agent
+roles, the gate ladder, a proposed manifest and a marked rules block in
+`CLAUDE.md`. It refuses to overwrite differing content without `--force`, and
+`--dry-run` prints the plan. `hpipe install doctor --harness claude --repo
+<target>` checks it (exit 0 clean, 1 findings, 2 unreadable). See
+[docs/install-claude.md](docs/install-claude.md).
 
 ### Hermes worker profiles
 
