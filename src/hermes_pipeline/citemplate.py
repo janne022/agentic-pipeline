@@ -229,6 +229,12 @@ def _node_manifest_dir(repo_root: Path | None) -> Path | None:
     return None
 
 
+# Self-hosted runners under one OS user share HOME, and pnpm/action-setup
+# defaults to ~/setup-pnpm; concurrent jobs would clobber each other (#299).
+_PNPM_DEST = "${{ runner.temp }}/setup-pnpm"
+_COREPACK_HOME = "${{ runner.temp }}/corepack"
+
+
 def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[dict[str, Any]]:
     """pnpm + node setup pointed at the repo's manifest, wherever it lives.
 
@@ -244,7 +250,7 @@ def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[di
     node_action = _uses("node", majors)
     if manifest_dir is None or root is None:
         return [
-            {"uses": pnpm},
+            {"uses": pnpm, "with": {"dest": _PNPM_DEST}},
             {"uses": node_action, "with": {
                 "node-version": 22,
                 "cache": "pnpm",
@@ -254,9 +260,9 @@ def _node_setup_steps(repo_root: Path | None, majors: dict[str, int]) -> list[di
     if root != manifest_dir:
         rel = manifest_dir.relative_to(root).as_posix() + "/"
 
-    setup: dict[str, Any] = {"uses": pnpm}
+    setup: dict[str, Any] = {"uses": pnpm, "with": {"dest": _PNPM_DEST}}
     if rel:
-        setup["with"] = {"package_json_file": f"{rel}package.json"}
+        setup["with"]["package_json_file"] = f"{rel}package.json"
     nvmrc = manifest_dir / ".nvmrc"
     node: dict[str, Any] = {
         "node-version": 22,
@@ -350,18 +356,21 @@ def _js_gate_steps(
     steps: list[dict[str, Any]] = []
     if manager == "pnpm":
         pnpm: dict[str, Any] = {"uses": _uses("pnpm", majors)}
-        with_: dict[str, Any] = {}
+        with_: dict[str, Any] = {"dest": _PNPM_DEST}
         if rel:
             with_["package_json_file"] = f"{rel}package.json"
         if not isinstance(declared, str):
             # action-setup reads the version from packageManager; without it
             # the action fails, so name a major instead.
             with_["version"] = 10
-        if with_:
-            pnpm["with"] = with_
+        pnpm["with"] = with_
         steps.append(pnpm)
     elif manager == "yarn":
-        steps.append({"name": "Enable corepack", "run": "corepack enable"})
+        steps.append({
+            "name": "Enable corepack",
+            "run": "corepack enable",
+            "env": {"COREPACK_HOME": _COREPACK_HOME},
+        })
 
     node: dict[str, Any] = {}
     if base is not None and (base / ".nvmrc").exists():
@@ -380,6 +389,8 @@ def _js_gate_steps(
         "name": "Install dependencies (frozen lockfile)",
         "run": _JS_INSTALL[manager] if lock else f"{manager} install",
     }
+    if manager == "yarn":
+        install["env"] = {"COREPACK_HOME": _COREPACK_HOME}
     if rel:
         install["working-directory"] = rel.rstrip("/")
     steps.append(install)
