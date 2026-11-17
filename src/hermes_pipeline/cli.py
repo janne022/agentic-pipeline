@@ -10,7 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 def _trace_cmd(args) -> int:
     import json
     from .traceability import TraceError, build_ledger, render_text
@@ -23,7 +22,6 @@ def _trace_cmd(args) -> int:
     if args.check and any(r["state"] != "verified" for r in ledger["requirements"]):
         return 1
     return 0
-
 
 def main(argv: list[str] | None = None) -> int:
     # The console script calls main() with no argv; read the real command
@@ -44,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return controller_cli_main(list(argv[1:]))
 
+    if argv and argv[0] == "run-trace":
+        from .run_trace import run_trace_main
+
+        return run_trace_main(list(argv[1:]))
+
     if argv and argv[0] == "board":
         from .local_board import main as board_main
 
@@ -58,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
         from .agent_render import agent_cli_main
 
         return agent_cli_main(list(argv[1:]))
+
+    if argv and argv[0] == "install":
+        from .install_claude import install_cli_main
+
+        return install_cli_main(list(argv[1:]))
 
     if argv and argv[0] == "opencode":
         from .opencode_adapter import opencode_cli_main
@@ -335,6 +343,12 @@ def main(argv: list[str] | None = None) -> int:
     p_find.add_argument("--data", type=Path, default=Path("data/review-findings"))  # g0:allow:secrets #265 repo path, not a credential
     p_find.add_argument("--json", action="store_true", dest="as_json")
 
+    p_spec = sub.add_parser("spec", help="advice on writing checkable requirements")
+    spec_sub = p_spec.add_subparsers(dest="spec_operation", required=True)
+    p_lint = spec_sub.add_parser("lint", help="advisory findings for a planned contract (never blocks)")
+    p_lint.add_argument("contract", type=Path)
+    p_lint.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
@@ -374,6 +388,12 @@ def main(argv: list[str] | None = None) -> int:
         from .review_findings import report_main
         return report_main(args.data, args.as_json)
 
+    if args.command == "spec":
+        from .spec_lint import run as lint_run
+        code, text = lint_run(args.contract, args.as_json)
+        print(text, file=sys.stderr if code else sys.stdout)
+        return code
+
     repo: Path = args.repo.resolve()
     if args.command == "check":
         return _check(args.repo.resolve(), args)
@@ -395,7 +415,6 @@ def main(argv: list[str] | None = None) -> int:
         return _ux_report(repo, args)
     return _graph(repo, args)
 
-
 def _conventions(repo: Path) -> int:
     """`hpipe conventions` — advisory report, exit 0/2 (D-V7: no exit 1)."""
     import sys as _sys
@@ -409,7 +428,6 @@ def _conventions(repo: Path) -> int:
         for err in e.errors:
             print(f"config error: {err}", file=_sys.stderr)
         return 2
-
 
 def _decisions(args) -> int:
     from . import decisions as dec
@@ -434,7 +452,6 @@ def _decisions(args) -> int:
         print(f"decision error: {e}", file=sys.stderr)
         return 2
 
-
 def _decisions_list(dec, repo: Path, args) -> int:
     import json
 
@@ -450,7 +467,6 @@ def _decisions_list(dec, repo: Path, args) -> int:
     for record in records:
         print(f"{record.key}\t{record.status}\t{record.scope}\t{record.path}")
     return 0
-
 
 def _decisions_get(dec, repo: Path, args) -> int:
     import json
@@ -476,10 +492,8 @@ def _decisions_get(dec, repo: Path, args) -> int:
         print(f"\n## {section}\n\n{getattr(match, _section_attr(section))}")
     return 0
 
-
 def _section_attr(section: str) -> str:
     return section.lower().replace(" ", "_")
-
 
 def _decisions_set(dec, repo: Path, args) -> int:
     import datetime as dt
@@ -506,7 +520,6 @@ def _decisions_set(dec, repo: Path, args) -> int:
     )
     return 0
 
-
 def _decisions_index(dec, repo: Path, args) -> int:
     import json
 
@@ -528,7 +541,6 @@ def _decisions_index(dec, repo: Path, args) -> int:
     else:
         print(f"index matches the records ({dec.INDEX_REL})")
     return 1 if drift else 0
-
 
 def _decisions_check(dec, repo: Path, args) -> int:
     import json
@@ -560,7 +572,6 @@ def _decisions_check(dec, repo: Path, args) -> int:
         print(f"{len(records)} decision record(s): index matches the files")
     return 0
 
-
 def _impact(repo: Path, args) -> int:
     import json
 
@@ -582,7 +593,6 @@ def _impact(repo: Path, args) -> int:
     print(json.dumps(result, sort_keys=True, default=str))
     return 0
 
-
 def _merge_decision_cmd(args) -> int:
     import json
 
@@ -592,7 +602,6 @@ def _merge_decision_cmd(args) -> int:
                       base=args.base)
     print(json.dumps(verdict.to_dict(), indent=2, sort_keys=True))
     return 0 if verdict.decision == MERGEABLE else 1
-
 
 def _merge_exec_cmd(args) -> int:
     import json
@@ -605,18 +614,15 @@ def _merge_exec_cmd(args) -> int:
     print(json.dumps(outcome, indent=2, sort_keys=True, default=str))
     return 0 if outcome.get("ok") else 3
 
-
 def _decide(repo, number, **kwargs):
     """Test seam; production path is mergedecide.decide."""
     from .mergedecide import decide
     return decide(repo, number, **kwargs)
 
-
 def _merge_exec(repo, number, **kwargs):
     """Test seam; production path is mergedecide.merge_exec."""
     from .mergedecide import merge_exec
     return merge_exec(repo, number, **kwargs)
-
 
 def _deps_scan(repo: Path, args) -> int:
     import sys as _sys
@@ -642,7 +648,6 @@ def _deps_scan(repo: Path, args) -> int:
             print(f"  {v.format()}")
     return result.exit_code
 
-
 def _advise(repo: Path, args) -> int:
     import json
 
@@ -663,7 +668,6 @@ def _advise(repo: Path, args) -> int:
     print(json.dumps(bundle, indent=2, sort_keys=True) if args.json else render_bundle(bundle))
     return 0
 
-
 def _probe(args) -> int:
     """`hpipe probe <sub>` — report, never ask (D6.4)."""
     import json
@@ -683,7 +687,6 @@ def _probe(args) -> int:
     else:
         print(render(facts, args.scope), end="")
     return 0
-
 
 def _graph(repo: Path, args) -> int:
     import json
@@ -721,7 +724,6 @@ def _graph(repo: Path, args) -> int:
         return 2
     return 0
 
-
 def _graph_view(repo: Path, args) -> None:
     """Emit the agent-readable projection as JSON.
 
@@ -755,7 +757,6 @@ def _graph_view(repo: Path, args) -> None:
         )
         return
     print(payload)
-
 
 def _check(repo: Path, args) -> int:
     import json
@@ -821,12 +822,10 @@ def _check(repo: Path, args) -> int:
             print(line)
     return code
 
-
 def _artifact_path(repo: Path):
     path = repo / ".hermes" / "artifacts" / "last-check.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
-
 
 def _write_empty_artifact(repo: Path, receipt) -> None:
     """A receipt is written even when no gate ran, so the artifact never shows
@@ -838,7 +837,6 @@ def _write_empty_artifact(repo: Path, receipt) -> None:
          "diff": receipt.to_dict()},
         indent=2, sort_keys=True,
     ))
-
 
 def _write_failed_diff_artifact(repo: Path, exc) -> None:
     """The diff could not be obtained: record WHY, with no gate results. A
@@ -862,7 +860,6 @@ def _write_failed_diff_artifact(repo: Path, exc) -> None:
         indent=2, sort_keys=True,
     ))
 
-
 def _ci_template(repo: Path) -> int:
     from .citemplate import generate_workflow
     from .manifest import ManifestError, load_validate
@@ -879,7 +876,6 @@ def _ci_template(repo: Path) -> int:
     print(f"wrote {out}")
     return 0
 
-
 def _ux_report(repo: Path, args) -> int:
     """Advisory counts on stdout; 0 even with zero findings (NOT a gate).
 
@@ -894,7 +890,6 @@ def _ux_report(repo: Path, args) -> int:
         return 2
     print(render_json(report) if args.as_json else render_human(report))
     return 0
-
 
 def _init(repo: Path) -> int:
     from .init import init_repo
