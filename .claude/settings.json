@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --quiet --no-project --python 3.12 python \"$CLAUDE_PROJECT_DIR/.claude/hooks/pipeline_guard.py\"",
+            "command": "uv run --quiet --no-project --python 3.12 python \"$CLAUDE_PROJECT_DIR/.claude/hooks/pipeline_guard.py\"; s=$?; [ \"$s\" = 0 ] || [ \"$s\" = 2 ] || { echo \"pipeline-guard: guard could not start (exit $s); blocking\" >&2; exit 2; }; exit \"$s\"",
             "timeout": 1200
           }
         ]

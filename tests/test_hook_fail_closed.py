@@ -1,0 +1,104 @@
+"""The Claude Code hook command exits 2 whenever the guard cannot run (#281).
+
+Claude Code blocks a PreToolUse call only on exit 2; other non-zero statuses
+(127 for a missing `uv`, 1 for a crash) let the call through. These tests run
+the real command strings under POSIX sh.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline import guard_hook, install_claude
+
+ROOT = Path(__file__).resolve().parents[1]
+SH = shutil.which("sh")
+UV = shutil.which("uv")
+pytestmark = pytest.mark.skipif(SH is None, reason="needs POSIX sh")
+
+
+def repo_command() -> str:
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    return settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def payload(command: str) -> str:
+    return json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(ROOT)})
+
+
+def run_sh(command: str, path: str, stdin: str = "{}", **env: str):
+    full = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}  # g0:allow:secrets #281 env var name, not a credential
+    full.update({"PATH": path, "CLAUDE_PROJECT_DIR": str(ROOT), **env})
+    return subprocess.run([SH, "-c", command], input=stdin, text=True, capture_output=True,
+                          env=full, timeout=300)
+
+
+def fake_uv(tmp_path: Path, body: str) -> str:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    uv = bin_dir / "uv"
+    uv.write_text(f"#!{SH}\n{body}\n")
+    uv.chmod(uv.stat().st_mode | stat.S_IXUSR)
+    return str(bin_dir)
+
+
+def test_repo_settings_use_the_fail_closed_form():
+    assert repo_command().endswith(guard_hook.FAIL_CLOSED_TAIL)
+    assert repo_command().startswith("uv run ")
+
+
+def test_installed_command_uses_the_fail_closed_form():
+    assert install_claude.hook_command().endswith(guard_hook.FAIL_CLOSED_TAIL)
+
+
+@pytest.mark.parametrize("command", [repo_command(), install_claude.hook_command()])
+def test_missing_uv_blocks(command, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result = run_sh(command, str(empty))
+    assert result.returncode == 2
+    assert "pipeline-guard: guard could not start" in result.stderr
+    assert "blocking" in result.stderr
+
+
+@pytest.mark.parametrize("status", [1, 3, 127, 137])
+def test_any_status_other_than_0_or_2_blocks(tmp_path, status):
+    path = fake_uv(tmp_path, f"exit {status}")
+    result = run_sh(repo_command(), path)
+    assert result.returncode == 2
+    assert f"(exit {status})" in result.stderr
+
+
+def test_guard_allow_and_block_pass_through_unchanged(tmp_path):
+    allow = run_sh(guard_hook.fail_closed_command("cat >/dev/null"), os.environ["PATH"])
+    assert allow.returncode == 0 and allow.stderr == ""
+    block = run_sh(guard_hook.fail_closed_command("echo 'guard says no' >&2; exit 2"),
+                   os.environ["PATH"])
+    assert block.returncode == 2
+    assert block.stderr.strip() == "guard says no"
+
+
+@pytest.mark.skipif(UV is None, reason="needs uv")
+def test_repo_hook_with_real_uv_allows_blocks_and_honours_bypass():
+    path = os.environ["PATH"]
+    assert run_sh(repo_command(), path, payload("ls")).returncode == 0
+    blocked = run_sh(repo_command(), path, payload("git push origin main"))
+    assert blocked.returncode == 2
+    assert "refused a git push" in blocked.stderr
+    bypass = run_sh(repo_command(), path, payload("git push origin main"),
+                    PIPELINE_GUARD_DISABLE="1")
+    assert bypass.returncode == 0
+
+
+@pytest.mark.skipif(UV is None, reason="needs uv")
+def test_broken_project_path_blocks():
+    result = run_sh(repo_command(), os.environ["PATH"], payload("ls"),
+                    CLAUDE_PROJECT_DIR=str(ROOT / "does-not-exist"))
+    assert result.returncode == 2
