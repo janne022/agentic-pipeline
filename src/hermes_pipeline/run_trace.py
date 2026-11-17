@@ -192,6 +192,12 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
         if et in ("REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED"):  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
             extra["verdict"] = et.removeprefix("REVIEW_").removesuffix("_RECORDED")
         add(r["occurred_at"], "journal", "event", station, et, actor=r["actor_role"], **extra)
+        if et in QA_FINDING_EVENTS:
+            for d in (details.get("defects") if isinstance(details.get("defects"), list) else []):
+                if _structured_finding(d):
+                    add(r["occurred_at"], "journal", "qa_finding", d["escaped_from"], d["id"],
+                        severity=d["severity"], finding_class=d["class"], escaped_from=d["escaped_from"],
+                        found_at=d["found_at"], disposition=d["disposition"], reason=d["summary"])
         if new_stage is not None and new_stage != stage:
             add(r["occurred_at"], "journal", "stage", station, f"{stage or '-'} -> {new_stage}")
             stage = new_stage
@@ -217,6 +223,14 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
     return {"feature_id": feature_id, "timeline": entries, "summary": _summarize(entries)}
 
 
+QA_FINDING_EVENTS = ("SUBSTANTIVE_DEFECT_RECORDED", "REPAIR_RECORDED")  # g0:allow:secrets docs/pipeline-v2/program.md public event enums, not credentials
+
+
+def _structured_finding(defect: Any) -> bool:
+    from . import review_findings
+    return review_findings.is_structured(defect) and not review_findings.validate_finding(defect)
+
+
 def _bump(table: dict[str, int], key: str, by: int = 1) -> None:
     table[key] = table.get(key, 0) + by
 
@@ -232,6 +246,9 @@ def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
     failures: dict[str, int] = {}
     unknown: dict[str, int] = {}
     fired: dict[str, int] = {}
+    qa_class: dict[str, int] = {}
+    qa_escaped: dict[str, int] = {}
+    qa_disp: dict[str, int] = {}
     order = {s: i for i, s in enumerate(STATIONS)}
     for e in entries:
         kind = e["kind"]
@@ -244,6 +261,10 @@ def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
             if e.get("found_at") and valid_station(e["found_at"]) and valid_station(e["station"]) \
                     and order[base_station(e["found_at"])] > order[base_station(e["station"])]:
                 found_late += 1
+        elif kind == "qa_finding":
+            _bump(qa_class, e["finding_class"])
+            _bump(qa_escaped, e["escaped_from"])
+            _bump(qa_disp, e["disposition"])
         elif kind == "refusal":
             _bump(controller_refusals, e["refusal_code"])
             _bump(refusals_by_station, e["station"])
@@ -268,6 +289,9 @@ def _summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "failure_attempts_by_classification": dict(sorted(failures.items())),
         "gates_recorded": dict(sorted(fired.items())),
         "unmapped_event_types": dict(sorted(unknown.items())),
+        "qa_findings_by_class": dict(sorted(qa_class.items())),
+        "qa_findings_by_escaped_from": dict(sorted(qa_escaped.items())),
+        "qa_findings_by_disposition": dict(sorted(qa_disp.items())),
     }
 
 
@@ -332,6 +356,9 @@ def _summary_lines(summary: dict[str, Any]) -> list[str]:
         ("failure_attempts_by_classification", "failure attempts by classification"),
         ("gates_recorded", "gate results recorded"),
         ("unmapped_event_types", "unmapped event types"),
+        ("qa_findings_by_class", "structured QA findings by class"),
+        ("qa_findings_by_escaped_from", "structured QA findings by escaped_from"),
+        ("qa_findings_by_disposition", "structured QA findings by disposition"),
     )
     lines = [f"  {text}: {_fmt_counts(summary.get(key, {}))}" for key, text in labels]
     lines.insert(3, f"  defects found late: {summary.get('defects_found_late', 0)}")
@@ -342,7 +369,7 @@ def render_text(report: dict[str, Any]) -> str:
     out = [f"run trace: {report['feature_id']}", "timeline:"]
     for e in report["timeline"]:
         bits = [f"{e['n']:>3}", e["at"], f"[{e['station']}]", e["kind"], e["label"]]
-        for key in ("actor", "verdict", "ci_state", "classification", "decision", "found_at", "code", "refusal_code", "method", "ref", "recorded_by"):
+        for key in ("actor", "severity", "finding_class", "escaped_from", "disposition", "verdict", "ci_state", "classification", "decision", "found_at", "code", "refusal_code", "method", "ref", "recorded_by"):
             if e.get(key):
                 bits.append(f"{key}={e[key]}")
         if e.get("refusal_codes"):

@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     rf.write_jsonl(args.out / "unparsed.jsonl", unparsed)
     print(f"verdicts={len(verdicts)} findings={len(findings)} followup_comments={len(followups)} "
           f"unparsed={len(unparsed)}")
+    blocks = [v["findings_block"] for v in verdicts]
+    print(f"structured_blocks={blocks.count('present')} missing={blocks.count('missing')} "
+          f"invalid={blocks.count('invalid')} (missing/invalid use the heuristic parser)")
     for u in unparsed:
         print(f"unparsed: {u['verdict']} {u['url']} ({u['reason']})")
     return 0

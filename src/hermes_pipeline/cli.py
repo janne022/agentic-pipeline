@@ -342,6 +342,9 @@ def main(argv: list[str] | None = None) -> int:
     p_find.add_argument("action", choices=["report"])
     p_find.add_argument("--data", type=Path, default=Path("data/review-findings"))  # g0:allow:secrets #265 repo path, not a credential
     p_find.add_argument("--json", action="store_true", dest="as_json")
+    p_find.add_argument("--from-controller", action="store_true",
+                        help="aggregate structured defects stored in a controller database (needs --db)")
+    p_find.add_argument("--db", type=Path, default=None, help="controller SQLite database for --from-controller")
 
     p_spec = sub.add_parser("spec", help="advice on writing checkable requirements")
     spec_sub = p_spec.add_subparsers(dest="spec_operation", required=True)
@@ -385,7 +388,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "trace":
         return _trace_cmd(args)
     if args.command == "findings":
-        from .review_findings import report_main
+        from .review_findings import FindingsError, report_from_controller, report_main
+        if args.from_controller:
+            if args.db is None:
+                print("hpipe findings: --from-controller needs --db <path>", file=sys.stderr)
+                return 2
+            try:
+                return report_from_controller(args.db, args.as_json)
+            except FindingsError as exc:
+                print(f"hpipe findings: {exc}", file=sys.stderr)
+                return 2
         return report_main(args.data, args.as_json)
 
     if args.command == "spec":
