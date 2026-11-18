@@ -1,8 +1,10 @@
 """Pure-local pipeline enforcement for Hermes tool calls.
 
 The plugin deliberately imports only the standard library. Its rules use
-synthetic completion evidence supplied by Hermes; it performs no network or
-subprocess calls and reads only the optional repository manifest.
+synthetic completion evidence supplied by Hermes; they perform no network or
+subprocess calls and read only the optional repository manifest. The one
+exception is ``push_base``, which no rule calls: the Claude Code hook uses it
+to pick a push's diff base and it runs ``gh`` and ``git`` to do so.
 """
 
 from __future__ import annotations
@@ -220,6 +222,86 @@ def _db_guard_pattern() -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return _DEFAULT_DB_PATTERN
+
+
+_BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+
+def _flow_mapping(value: str) -> dict[str, str]:
+    """``{ owner: a, default_branch: b }`` -> its scalar pairs; ``{}`` if not one."""
+    value = _strip_yaml_comment(value)
+    if not (value.startswith("{") and value.endswith("}")):
+        return {}
+    result: dict[str, str] = {}
+    for pair in value[1:-1].split(","):
+        key, separator, raw = pair.partition(":")
+        if separator and key.strip():
+            result[key.strip()] = _scalar(raw.strip())
+    return result
+
+
+def _manifest_default_branch(repo: Path) -> str:
+    """``repo.default_branch`` of ``<repo>/.hermes/pipeline.yaml``, or ``""``."""
+    try:
+        lines = (repo / ".hermes" / "pipeline.yaml").read_text(encoding="utf-8").splitlines()
+        section = _minimal_pipeline_yaml(lines).get("repo")
+    except (OSError, UnicodeDecodeError, TypeError, ValueError):
+        return ""
+    if isinstance(section, str):
+        section = _flow_mapping(section)
+    value = section.get("default_branch") if isinstance(section, Mapping) else None
+    if isinstance(value, str) and _BRANCH_NAME_RE.match(value.strip()):
+        return value.strip()
+    return ""
+
+
+def _origin_head_branch(repo: Path) -> str:
+    """The branch ``refs/remotes/origin/HEAD`` points at, or ``""``."""
+    import subprocess  # push_base only; no rule reaches this
+
+    try:
+        out = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+            cwd=str(repo), capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    ref = out.stdout.strip()
+    if out.returncode != 0 or not ref.startswith("origin/"):
+        return ""
+    branch = ref.removeprefix("origin/")
+    return branch if _BRANCH_NAME_RE.match(branch) else ""
+
+
+def _pr_base_branch(repo: Path) -> str:
+    """The open PR's ``baseRefName`` for the checked-out branch, or ``""``."""
+    import subprocess  # push_base only; no rule reaches this
+
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"],
+            cwd=str(repo), capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    base = out.stdout.strip()
+    return base if out.returncode == 0 and base else ""
+
+
+def push_base(cwd: str) -> str:
+    """The branch a push's diff gates compare against (#307).
+
+    ``HPIPE_PUSH_BASE``, else the open PR's base, else the pushed repository's
+    manifest ``repo.default_branch``, else ``origin/HEAD``, else ``main``. A
+    repository whose default branch is ``master`` has no ``origin/main``, so
+    the first push of a new branch (no PR yet) must not assume one.
+    """
+    explicit = os.environ.get("HPIPE_PUSH_BASE", "").strip()
+    if explicit:
+        return explicit
+    repo = Path(cwd)
+    return (_pr_base_branch(repo) or _manifest_default_branch(repo)
+            or _origin_head_branch(repo) or "main")
 
 
 def _db_name_allowed(name: str, pattern: str) -> bool:
@@ -455,9 +537,267 @@ def _shell_tokens(value: str, escapes: bool = True) -> list[str]:
         return value.split()
 
 
+# G-C reads SQL words in data as if they ran (#308): an issue body passed on a
+# quoted heredoc, or a grep pattern. Such text is set aside only when every
+# command the line runs is in this list of commands that do not execute their
+# input. Anything else (a DB client, a shell, an interpreter, xargs, an unknown
+# script, a line that does not tokenize) keeps the whole text under check.
+_INERT_COMMANDS = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls",
+    "git", "gh", "cat", "echo", "printf", "tee", "head", "tail", "wc", "sort",
+    "uniq", "cut", "tr", "less", "more", "diff", "ls", "cd", "pwd", "true",
+    "false", "jq", "mkdir", "touch", "get-content", "write-output", "set-content",
+    "out-file", "add-content",
+})
+_SEARCH_COMMANDS = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls",
+})
+# Command or process substitution runs whatever it encloses, quoted or not.
+_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
+_HEREDOC_MARKER_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def _line_tokens(line: str) -> list[str]:
+    """One line's shell tokens; raises ``ValueError`` when it does not tokenize."""
+    import shlex
+
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # bash and shlex disagree on `#` inside a word
+    return list(lexer)
+
+
+def _split_heredocs(command: str) -> tuple[str, list[tuple[bool, str]]]:
+    """``(text without heredoc bodies, [(delimiter quoted, body), ...])``.
+
+    A ``<<`` counts only when it is its own token (not inside quotes) and is
+    the only one on its line; anything else raises ``ValueError``. Ending a
+    body on a stripped line ends it no later than bash would.
+    """
+    kept: list[str] = []
+    bodies: list[tuple[bool, str]] = []
+    terminator, quoted, body = "", False, []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                bodies.append((quoted, "\n".join(body)))
+                terminator, body = "", []
+            else:
+                body.append(line)
+            continue
+        kept.append(line)
+        if "<<" not in line:
+            continue
+        operators = [t for t in _line_tokens(_shorten_long_words(line)) if "<<" in t]
+        markers = list(_HEREDOC_MARKER_RE.finditer(line))
+        if operators != ["<<"] or len(markers) != 1:
+            if operators or markers:
+                raise ValueError("heredoc not recognised")
+            continue
+        if line.rstrip().endswith(("\\", "`")):
+            # The command continues on the next line, which bash reads before
+            # the body starts; joining that is not worth getting wrong.
+            raise ValueError("heredoc marker on a continued line")
+        quoted, terminator = bool(markers[0].group(1)), markers[0].group(2)
+    if terminator:  # bash reads an unterminated body to the end of input
+        bodies.append((quoted, "\n".join(body)))
+    return "\n".join(kept), bodies
+
+
+# Search options known not to run anything. Some search options do run a
+# command (`rg --pre`, `rg --hostname-bin`, `git grep -O`), so an option not
+# listed here keeps the whole line under check: an allowlist, not a denylist.
+# Every ASCII letter and digit except the ones some search tool treats as an
+# option that runs a command (`git grep -O`) or that no tool here documents.
+_INERT_SEARCH_SHORT = frozenset(
+    char for char in map(chr, range(48, 123)) if char.isalnum()
+) - frozenset("koDJKOQWXY")
+_INERT_SEARCH_LONG = frozenset({
+    "--",
+    "--line-number",
+    "--ignore-case",
+    "--smart-case",
+    "--case-sensitive",
+    "--fixed-strings",
+    "--word-regexp",
+    "--line-regexp",
+    "--invert-match",
+    "--only-matching",
+    "--count",
+    "--files-with-matches",
+    "--files",
+    "--recursive",
+    "--hidden",
+    "--no-ignore",
+    "--glob",
+    "--iglob",
+    "--type",
+    "--type-not",
+    "--context",
+    "--after-context",
+    "--before-context",
+    "--max-count",
+    "--regexp",
+    "--extended-regexp",
+    "--perl-regexp",
+    "--basic-regexp",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--color",
+    "--colour",
+    "--no-heading",
+    "--heading",
+    "--with-filename",
+    "--no-filename",
+    "--null",
+    "--json",
+    "--multiline",
+    "--max-depth",
+    "--follow",
+    "--text",
+    "--binary",
+    "--no-messages",
+    "--quiet",
+    "--silent",
+    "--cached",
+    "--untracked",
+    "--no-index",
+    "--full-name",
+    "--and",
+    "--or",
+    "--not",
+    "--all-match",
+    "--threads",
+    "--sort",
+    "--max-columns",
+    "--trim",
+    "--vimgrep",
+    "--stats",
+    "-pattern",
+    "-path",
+    "-literalpath",
+    "-simplematch",
+    "-casesensitive",
+    "-context",
+    "-list",
+    "-allmatches",
+    "-notmatch",
+    "-raw",
+    "-quiet",
+    "-encoding",
+    "-include",
+    "-exclude",
+    "-culture",
+    "-noemphasis",
+})
+
+
+def _inert_search_option(word: str) -> bool:
+    name = word.split("=", 1)[0].lower()
+    if name in _INERT_SEARCH_LONG:
+        return True
+    if word.startswith("--") or "=" in word:
+        return False
+    return len(word) > 1 and all(char in _INERT_SEARCH_SHORT for char in word[1:])
+
+
+def _command_name(word: str) -> str:
+    name = re.split(r"[/\\]", word)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(suffix)
+    return name
+
+
+def _git_subcommand(arguments: list[str]) -> str:
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            return word
+    return ""
+
+
+def _executed_segments(text: str) -> list[list[str]]:
+    """Commands of ``text``, with redirect operands removed; ``ValueError`` if untokenizable."""
+    segments: list[list[str]] = []
+    for line in _shorten_long_words(text).splitlines():
+        current: list[str] = []
+        skip_next = False
+        for token in _line_tokens(line):
+            if token and all(char in _SHELL_PUNCTUATION for char in token):
+                if any(char in token for char in ";|()\n") or not any(c in token for c in "<>"):
+                    if current:
+                        segments.append(current)
+                    current, skip_next = [], False
+                else:  # a redirect: its operand is a file name, not a command word
+                    skip_next = True
+                continue
+            if skip_next:
+                skip_next = False
+                continue
+            current.append(token)
+        if current:
+            segments.append(current)
+    return segments
+
+
+def _executed_text(command: str) -> str | None:
+    """The text a database rule should judge, or ``None`` to judge all of it.
+
+    Heredoc bodies (whose delimiter is quoted, or which hold no substitution)
+    and the arguments of a search command are data. They are dropped only when
+    every command on the line is in ``_INERT_COMMANDS``: ``cat <<EOF | psql``
+    or ``grep ... | psql`` still has its SQL judged.
+    """
+    try:
+        outside, bodies = _split_heredocs(command)
+        segments = _executed_segments(_join_continuations(outside))
+    except ValueError:
+        return None
+    pieces: list[str] = []
+    for segment in segments:
+        index = _command_index(segment)
+        if index >= len(segment):
+            pieces.append(" ".join(segment))
+            continue
+        name = _command_name(segment[index])
+        arguments = segment[index + 1:]
+        if name not in _INERT_COMMANDS:
+            return None
+        if name == "git" and any(
+            word == "-c" or word.startswith("--config-env") or word.startswith("--exec-path")
+            for word in arguments
+        ):
+            return None  # `git -c alias.x='!cmd'` runs a shell command
+        search = name in _SEARCH_COMMANDS or (
+            name == "git" and _git_subcommand(arguments) == "grep"
+        )
+        if not search:
+            pieces.append(" ".join(segment))
+            continue
+        if not all(_inert_search_option(word) for word in arguments if word.startswith("-")):
+            return None  # e.g. rg --pre/--hostname-bin, git grep -O run a command
+        kept = [word for word in arguments if _SUBSTITUTION_RE.search(word)]
+        pieces.append(" ".join(segment[: index + 1] + kept))
+    for quoted, body in bodies:
+        if not quoted and _SUBSTITUTION_RE.search(body):
+            pieces.append(body)
+    return "\n".join(pieces)
+
+
 def _check_database(command: str) -> dict[str, str] | None:
     if not (_DESTRUCTIVE_SQL_RE.search(command) or _DESTRUCTIVE_CLI_RE.search(command)):
         return None
+    executed = _executed_text(command)
+    if executed is not None:
+        command = executed
+        if not (_DESTRUCTIVE_SQL_RE.search(command) or _DESTRUCTIVE_CLI_RE.search(command)):
+            return None
     names = [
         match.group(1)
         for pattern in (

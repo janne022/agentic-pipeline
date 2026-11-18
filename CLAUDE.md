@@ -30,8 +30,9 @@ traceable, move checks to where defects start, remove rules that never fire.
     large content with the Write tool or to a file first).
 
   On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
-  gates against `origin/<PR base or main>...HEAD` (override the base with
-  `HPIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
+  gates against `origin/<base>...HEAD`, where the base is the PR base, else
+  the manifest's `repo.default_branch`, else `origin/HEAD`, else `main`
+  (override it with `HPIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
   hook needs `uv` on `PATH`; without it, or if the guard cannot start or
   crashes, the hook command exits 2 and blocks (any status other than 0 or 2
   is mapped to 2, because Claude Code only blocks on 2).
