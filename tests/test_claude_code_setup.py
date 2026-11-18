@@ -188,7 +188,56 @@ def test_push_gates_block_a_branch_that_adds_a_secret(tmp_path: Path) -> None:
         del os.environ["HPIPE_PUSH_BASE"]
     assert any(f.startswith("[secrets]") for f in failures), failures
 
-    # The same push, located from the command rather than the session cwd.
+    # The same push, located from the command rather than the session cwd (below).
+    _assert_push_directory(pipeline_guard, work, tmp_path)
+
+
+def test_first_push_in_a_master_default_repo_diffs_against_master(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#307: no PR and no origin/main; the base is the repo's own default branch."""
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    if subprocess.run(["uv", "--version"], capture_output=True).returncode != 0:
+        pytest.skip("uv is not on PATH")
+    monkeypatch.delenv("HPIPE_PUSH_BASE", raising=False)
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check=True)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", "-b", "master", str(seed)], check=True)
+
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    git(seed, "config", "user.email", "t@example.invalid")
+    git(seed, "config", "user.name", "t")
+    shutil.copytree(ROOT / ".hermes" / "pipeline", seed / ".hermes" / "pipeline",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (seed / ".hermes" / "pipeline.yaml").write_text(
+        "version: 1\nrepo: { owner: o, name: n, default_branch: master }\n", encoding="utf-8")
+    (seed / "README.md").write_text("x\n")
+    git(seed, "add", ".")
+    git(seed, "commit", "-qm", "base")
+    git(seed, "push", "-q", str(origin), "HEAD:refs/heads/master")
+
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True,
+                   capture_output=True)
+    git(work, "config", "user.email", "t@example.invalid")
+    git(work, "config", "user.name", "t")
+    git(work, "checkout", "-qb", "feat")
+    (work / "notes.md").write_text("harmless\n")
+    git(work, "add", ".")
+    git(work, "commit", "-qm", "feat")
+
+    assert pipeline_guard._push_base(str(work)) == "master"
+    assert pipeline_guard.push_gate_failures(str(work)) == []
+
+
+def _assert_push_directory(pipeline_guard: object, work: Path, tmp_path: Path) -> None:
     assert pipeline_guard.push_directory(f'git -C "{work}" push origin feat', "/elsewhere") == str(work)
     assert pipeline_guard.push_directory(f"cd {work} && git push origin feat", "/elsewhere") == str(work)
     assert pipeline_guard.push_directory("git push origin feat", str(work)) == str(work)

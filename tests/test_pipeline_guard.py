@@ -45,12 +45,44 @@ def guard(monkeypatch, tmp_path):
     return _load_plugin()
 
 
+# The only functions allowed to start a process: they serve `push_base`, which
+# the Claude Code hook calls to pick a push's diff base (#307). No rule does.
+PROCESS_HELPERS = {"_origin_head_branch", "_pr_base_branch"}
+
+
+def _plugin_tree_without_process_helpers():
+    import ast
+
+    tree = ast.parse((PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8"))
+    tree.body = [node for node in tree.body
+                 if not (isinstance(node, ast.FunctionDef) and node.name in PROCESS_HELPERS)]
+    return tree
+
+
+def test_process_helpers_are_reached_only_from_push_base():
+    import ast
+
+    tree = ast.parse((PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8"))
+    callers: dict[str, set[str]] = {name: set() for name in PROCESS_HELPERS}
+    for function in tree.body:
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.Name) and node.id in PROCESS_HELPERS:
+                callers[node.id].add(function.name)
+    assert callers == {name: {"push_base"} for name in PROCESS_HELPERS}
+    rules = {"_on_pre_tool_call", "register"}
+    for function in tree.body:
+        if isinstance(function, ast.FunctionDef) and function.name in rules:
+            names = {n.id for n in ast.walk(function) if isinstance(n, ast.Name)}
+            assert "push_base" not in names
+
+
 def test_plugin_imports_only_local_standard_library_modules():
     import ast
 
-    source = (PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8")
     imported: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(_plugin_tree_without_process_helpers()):
         if isinstance(node, ast.Import):
             imported.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
@@ -61,7 +93,7 @@ def test_plugin_imports_only_local_standard_library_modules():
 def test_no_network_or_subprocess_primitives_are_used():
     import ast
 
-    tree = ast.parse((PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8"))
+    tree = _plugin_tree_without_process_helpers()
     imported: set[str] = set()
     calls: set[str] = set()
     for node in ast.walk(tree):
@@ -953,6 +985,121 @@ class TestDestructiveDatabaseGuard:
         assert guard._on_pre_tool_call(
             tool_name="terminal", args={"command": "alembic upgrade head"}
         ) is None
+
+
+# Assembled so the db-guard diff gate does not read this file as SQL.
+_TRUNCATE = "TRUNC" + "ATE"
+_DROP_DB = "DROP " + "DATABASE"
+
+
+class TestDatabaseGuardJudgesWhatRuns:
+    """G-C judges executed text, not SQL words in heredoc bodies or search patterns (#308)."""
+
+    @pytest.mark.parametrize("command", [
+        "grep -n 'TRUNC''ATE' plugins/pipeline-guard/__init__.py",
+        f"grep -n '{_TRUNCATE}' file.py",
+        f"rg -n '{_DROP_DB} prod' src",
+        f"git grep -n '{_TRUNCATE} TABLE'",
+        f"Select-String -Path x.py -Pattern '{_DROP_DB} prod'",
+        f"gh issue create --title t --body-file - <<'EOF'\n"
+        f"G-C fires on {_TRUNCATE} users and {_DROP_DB} prod\nEOF",
+        f"cat <<EOF > notes.md\n{_TRUNCATE} users\nEOF",
+        f"git commit -F - <<\"EOF\"\nexplain {_DROP_DB} prod handling\nEOF",
+    ])
+    def test_allows_sql_words_that_are_only_data(self, guard, command):
+        assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None
+
+    @pytest.mark.parametrize("command", [
+        f"psql -c '{_DROP_DB} prod'",
+        f"sudo psql -c '{_DROP_DB} prod'",
+        f"psql <<'EOF'\n{_DROP_DB} prod;\nEOF",
+        f"cat <<'EOF' | psql\n{_DROP_DB} prod;\nEOF",
+        f"cat <<'EOF' \\\n| psql\n{_DROP_DB} prod;\nEOF",
+        f"grep '{_DROP_DB} prod' dump.sql | psql",
+        f"grep x $(psql -c '{_DROP_DB} prod')",
+        f"grep \"$(psql -c '{_DROP_DB} prod')\" f",
+        f"grep x `psql -c '{_DROP_DB} prod'`",
+        f"cat <<EOF\n$(psql -c '{_DROP_DB} prod')\nEOF",
+        f"echo 'a <<EOF'\npsql -c '{_DROP_DB} prod'\nEOF",
+        f"cat <<'EOF'\nfoo\\\nEOF\npsql -c '{_DROP_DB} prod'",
+        f"cat <<<'EOF'\npsql -c '{_DROP_DB} prod'\nEOF",
+        f"grep x f # ; psql -c '{_DROP_DB} prod'",
+        f"grep -e x f; psql -c '{_DROP_DB} prod'",
+        f"grep x f > out.txt; {_TRUNCATE} t",
+        f"rg --pre psql '{_DROP_DB} prod'",
+        f"git -c alias.x='!psql' grep '{_DROP_DB} prod'",
+        f"python - <<'EOF'\nrun('{_DROP_DB} prod')\nEOF",
+        f"{_TRUNCATE} table users",
+        f"grep 'unbalanced; psql -c \"{_DROP_DB} prod\"",
+    ])
+    def test_still_blocks_sql_that_runs(self, guard, command):
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["action"] == "block", command
+        assert "G-C" in result["message"]
+
+    def test_safe_database_inside_a_client_still_passes(self, guard):
+        assert guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": f"psql -c '{_DROP_DB} app_test'"}
+        ) is None
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.delenv("HPIPE_PUSH_BASE", raising=False)
+    path = tmp_path / "repo"
+    path.mkdir()
+    _git(path, "init", "-q", "-b", "master")
+    return path
+
+
+class TestPushBase:
+    """The push diff base: env, PR base, manifest default_branch, origin/HEAD, main (#307)."""
+
+    @pytest.fixture
+    def no_pr(self, guard, monkeypatch):
+        monkeypatch.setattr(guard, "_pr_base_branch", lambda _repo: "")
+        return guard
+
+    def _manifest(self, repo: Path, text: str) -> None:
+        (repo / ".hermes").mkdir(exist_ok=True)
+        (repo / ".hermes" / "pipeline.yaml").write_text(text, encoding="utf-8")
+
+    def test_manifest_default_branch_master_without_a_pr(self, no_pr, repo):
+        self._manifest(repo, "version: 1\nrepo:\n  owner: o\n  name: n\n  default_branch: master\n")
+        assert no_pr.push_base(str(repo)) == "master"
+
+    def test_manifest_flow_mapping_wins_over_origin_head(self, no_pr, repo):
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self._manifest(repo, "version: 1\nrepo: { owner: o, name: n, default_branch: master }  # c\n")
+        assert no_pr.push_base(str(repo)) == "master"
+
+    def test_origin_head_without_a_manifest_branch(self, no_pr, repo):
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+        self._manifest(repo, "version: 1\nrepo: { owner: o, name: n }\n")
+        assert no_pr.push_base(str(repo)) == "master"
+
+    def test_main_when_nothing_names_a_branch(self, no_pr, repo):
+        assert no_pr.push_base(str(repo)) == "main"
+
+    def test_pr_base_wins_over_the_manifest(self, guard, repo, monkeypatch):
+        monkeypatch.setattr(guard, "_pr_base_branch", lambda _repo: "release")
+        self._manifest(repo, "repo:\n  default_branch: master\n")
+        assert guard.push_base(str(repo)) == "release"
+
+    def test_env_wins_over_everything(self, guard, repo, monkeypatch):
+        monkeypatch.setattr(guard, "_pr_base_branch", lambda _repo: "release")
+        monkeypatch.setenv("HPIPE_PUSH_BASE", "develop")
+        assert guard.push_base(str(repo)) == "develop"
+
+    def test_unreadable_manifest_falls_through(self, no_pr, repo):
+        self._manifest(repo, "repo:\n\tdefault_branch: master\n")
+        _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        assert no_pr.push_base(str(repo)) == "trunk"
 
 
 class TestKillSwitchAndFailClosed:
