@@ -131,6 +131,69 @@ class TestDbGuard:
         assert not res.violations
 
 
+_TRUNC = "TRUNC" + "ATE"
+
+
+class TestDbGuardNonSqlContexts:
+    """#308: a package name is not SQL, and a generated lockfile holds none."""
+
+    # The exact pnpm-lock.yaml shape that failed janne022/andaluz-casa-nextjs.
+    _PNPM_LINES = [
+        "  semver-" + _TRUNC.lower() + "@3.0.0:\n",
+        "    resolution: {integrity: sha512-abc}\n",
+        "    engines: {node: '>=12'}\n",
+    ]
+
+    def test_pnpm_lockfile_line_is_skipped(self):
+        res = scan_db_guard(make_diff([("pnpm-lock.yaml", self._PNPM_LINES, [])]))
+        assert res.violations == []
+        assert any("skipped package-manager lockfile pnpm-lock.yaml" in n for n in res.notes)
+
+    def test_every_listed_lockfile_is_skipped_even_with_sql_text(self):
+        line = _DROP + "prod;\n"
+        for name in sorted(dbguard.LOCKFILES):
+            for path in (name, "apps/web/" + name):
+                res = scan_db_guard(make_diff([(path, [line], [])]))
+                assert res.violations == [], path
+
+    def test_lockfile_lookalike_is_still_scanned(self):
+        for path in ("pnpm-lock.yaml.sql", "migrations/yarn.lock.sql", "my-pnpm-lock.yaml"):
+            res = scan_db_guard(make_diff([(path, [_DROP + "prod;\n"], [])]))
+            assert any(v.rule == "db-name-guard" for v in res.violations), path
+
+    def test_hyphen_or_underscore_joined_identifier_is_not_an_op(self):
+        lines = [
+            '    "semver-' + _TRUNC.lower() + '": "^3.0.0",\n',
+            "import t from '" + _TRUNC.lower() + "-text'\n",
+            "require('lodash." + _TRUNC.lower() + "')\n",
+            "load('" + _TRUNC.lower() + ".js')\n",
+            "def " + _TRUNC.lower() + "_helper(x): pass\n",
+            "def drop_table_helper(x): pass\n",
+            "x = my_" + _TRUNC.lower() + "(s)\n",
+        ]
+        for line in lines:
+            res = scan_db_guard(make_diff([("src/app.py", [line], [])]))
+            assert res.violations == [], line
+
+    def test_real_destructive_sql_is_still_flagged(self):
+        cases = [
+            ("migrations/0002.sql", _TRUNC + " orders;\n", "db-name-guard"),
+            ("migrations/0002.sql", _TRUNC + " TABLE orders;\n", "db-name-guard"),
+            ("migrations/0002.sql", "DROP " + "TABLE users;\n", "db-name-guard"),
+            ("migrations/0002.sql", _DROP + "prod;\n", "db-name-guard"),
+            ("src/db.py", 'cur.execute("' + _TRUNC + ' orders")\n', "db-name-guard"),
+            ("src/db.py", 'cur.execute("' + _DROP + 'prod")\n', "db-name-guard"),
+            ("src/db.ts", "await knex('orders')." + _TRUNC.lower() + "();\n", "db-name-unparseable"),
+            ("src/db.ts", "await db." + _TRUNC.lower() + " ('orders');\n", "db-name-unparseable"),
+            ("scripts/x.sh", "tool --" + _TRUNC.lower() + " orders\n", "db-name-guard"),
+            ("migrations/0002.sql", "-- " + _TRUNC + " orders;\n", "db-name-guard"),
+            ("migrations/0002.sql", "(" + _TRUNC + " orders);\n", "db-name-guard"),
+        ]
+        for path, line, rule in cases:
+            res = scan_db_guard(make_diff([(path, [line], [])]), pattern="test|ci")
+            assert any(v.rule == rule for v in res.violations), (line, res.violations)
+
+
 class TestDbGuardAllowPragma:
     """`db-guard:allow:<rule> <reference>` per added line — g0's escape hatch.
 

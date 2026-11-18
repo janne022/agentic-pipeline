@@ -28,10 +28,42 @@ class DbGuardResult:
         return len(self.violations)
 
 
+# The keyword must stand alone as an SQL word (#308). `\b` already rejects a
+# keyword glued to `_` or alphanumerics; the lookarounds also reject one glued
+# to a single `-` (`semver-truncate`, `truncate-text`; a `--` CLI flag still
+# counts) or followed by `-`/`.` and an
+# identifier character (`truncate.js`). A keyword after `.` counts only when
+# an opening parenthesis follows it, as in a DB client method call, so a
+# dotted package name such as `lodash.truncate` is not an op while a client
+# call still is.
 SQL_OPS = re.compile(
-    r"\b(DROP\s+DATABASE|DROP\s+SCHEMA|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?|CREATE\s+DATABASE)\b\s*(.*?);?\s*$",  # db-guard:allow:db-name-unparseable hpipe-vendor: op regex literal, not a statement
+    r"(?:(?<=--)|(?<!-))(?:(?<=\.)(?=\w+\s*\()|(?<!\.))"
+    r"\b(DROP\s+DATABASE|DROP\s+SCHEMA|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?|CREATE\s+DATABASE)\b"  # db-guard:allow:db-name-unparseable hpipe-vendor: op regex literal, not a statement
+    r"(?![-.]\w)\s*(.*?);?\s*$",
     re.I,
 )
+
+# Package-manager lockfiles are generated: they hold package names and hashes,
+# never SQL, and a reviewed allow marker cannot be kept in them because the
+# package manager rewrites the file (#308). Matched on the file's basename.
+LOCKFILES = frozenset({
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "bun.lock",
+    "uv.lock",
+    "poetry.lock",
+    "Pipfile.lock",
+    "Cargo.lock",
+    "composer.lock",
+    "Gemfile.lock",
+    "go.sum",
+})
+
+
+def _is_lockfile(path: str) -> bool:
+    return path.replace("\\", "/").rsplit("/", 1)[-1] in LOCKFILES
 CLI_OPS = [
     re.compile(r"\bmigrate\s+--down\b", re.I),
     re.compile(r"\bdb\s+drop\b", re.I),
@@ -136,6 +168,10 @@ def scan_db_guard(diff_text: str, pattern: str = _DEFAULT_PATTERN) -> DbGuardRes
     result = DbGuardResult()
     files = parse_diff(diff_text)
     for f in files:
+        if _is_lockfile(f.path):
+            if f.added:
+                result.notes.append(f"db-guard: skipped package-manager lockfile {f.path}")
+            continue
         for line_no, text in f.added:
             stripped = text.strip()
 
