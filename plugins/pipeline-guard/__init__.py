@@ -604,6 +604,38 @@ def _split_heredocs(command: str) -> tuple[str, list[tuple[bool, str]]]:
     return "\n".join(kept), bodies
 
 
+# Search options known not to run anything. Some search options do run a
+# command (`rg --pre`, `rg --hostname-bin`, `git grep -O`), so an option not
+# listed here keeps the whole line under check: an allowlist, not a denylist.
+_INERT_SEARCH_SHORT = frozenset("abcdefghijlmnpqrstuvwxyzABCEFGHILMNPRSTUVZ0123456789")
+_INERT_SEARCH_LONG = frozenset({
+    "--", "--line-number", "--ignore-case", "--smart-case", "--case-sensitive",
+    "--fixed-strings", "--word-regexp", "--line-regexp", "--invert-match",
+    "--only-matching", "--count", "--files-with-matches", "--files-without-match",
+    "--files", "--recursive", "--hidden", "--no-ignore", "--glob", "--iglob", "--type",
+    "--type-not", "--context", "--after-context", "--before-context", "--max-count",
+    "--regexp", "--extended-regexp", "--perl-regexp", "--basic-regexp", "--include",
+    "--exclude", "--exclude-dir", "--color", "--colour", "--no-heading", "--heading",
+    "--with-filename", "--no-filename", "--null", "--json", "--multiline", "--max-depth",
+    "--follow", "--text", "--binary", "--no-messages", "--quiet", "--silent", "--cached",
+    "--untracked", "--no-index", "--full-name", "--and", "--or", "--not", "--all-match",
+    "--threads", "--sort", "--max-columns", "--trim", "--vimgrep", "--stats",
+    # PowerShell Select-String
+    "-pattern", "-path", "-literalpath", "-simplematch", "-casesensitive", "-context",
+    "-list", "-allmatches", "-notmatch", "-raw", "-quiet", "-encoding", "-include",
+    "-exclude", "-culture", "-noemphasis",
+})
+
+
+def _inert_search_option(word: str) -> bool:
+    name = word.split("=", 1)[0].lower()
+    if name in _INERT_SEARCH_LONG:
+        return True
+    if word.startswith("--") or "=" in word:
+        return False
+    return len(word) > 1 and all(char in _INERT_SEARCH_SHORT for char in word[1:])
+
+
 def _command_name(word: str) -> str:
     name = re.split(r"[/\\]", word)[-1].lower()
     for suffix in (".exe", ".cmd", ".bat"):
@@ -682,8 +714,8 @@ def _executed_text(command: str) -> str | None:
         if not search:
             pieces.append(" ".join(segment))
             continue
-        if any(word.startswith("--pre") for word in arguments):
-            return None  # rg --pre runs a command
+        if not all(_inert_search_option(word) for word in arguments if word.startswith("-")):
+            return None  # e.g. rg --pre/--hostname-bin, git grep -O run a command
         kept = [word for word in arguments if _SUBSTITUTION_RE.search(word)]
         pieces.append(" ".join(segment[: index + 1] + kept))
     for quoted, body in bodies:
