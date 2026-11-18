@@ -160,21 +160,8 @@ def pushed_source(command: str) -> str:
 
 
 def _push_base(cwd: str) -> str:
-    """The diff base for a push: ``HPIPE_PUSH_BASE``, else the PR base, else main."""
-    explicit = os.environ.get("HPIPE_PUSH_BASE", "").strip()
-    if explicit:
-        return explicit
-    try:
-        out = subprocess.run(
-            ["gh", "pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"],
-            cwd=cwd, capture_output=True, text=True, timeout=20,
-        )
-        base = out.stdout.strip()
-        if out.returncode == 0 and base:
-            return base
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return "main"
+    """The diff base for a push: the plugin's ``push_base`` order (#307)."""
+    return _load_plugin().push_base(cwd)
 
 
 def push_directory(command: str, cwd: str) -> str:
