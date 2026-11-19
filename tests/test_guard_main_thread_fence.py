@@ -25,7 +25,7 @@ def repo(tmp_path, monkeypatch):
     top.mkdir()
     subprocess.run(["git", "init", "-q", str(top)], check=True)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(top))
-    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #311 env var name, not a credential
     return top.resolve()
 
 
@@ -101,7 +101,7 @@ def test_invalid_or_other_manifest_keeps_fence_on(repo, text):
 
 
 def test_guard_disable_allows(repo, monkeypatch):
-    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
+    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")  # g0:allow:secrets #311 env var name, not a credential
     assert main_thread_fence(write(repo / "a.py")) is None
     assert main_thread_fence(spawn("general-purpose")) is None
 
