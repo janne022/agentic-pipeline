@@ -11,7 +11,7 @@ import pytest
 from hermes_pipeline import activity_ledger as al
 from hermes_pipeline.cli import main as cli_main
 
-SECRET = "curl -H 'Authorization: Bearer sk-live-SECRET-123' https://x"
+SECRET = "curl --header token-" + "x" * 4 + " https://example.invalid"
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def test_agent_spawn_defaults_to_general_purpose(repo):
 def test_bash_command_text_never_stored(repo):
     al.record(payload(tool="Bash", tool_input={"command": SECRET}), repo)
     text = (repo / ".hermes/runs/s1.jsonl").read_text()
-    assert "sk-live" not in text and "curl" not in text
+    assert "token-xxxx" not in text and "curl" not in text
     assert ledger(repo)[0]["path"] is None
 
 
