@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,13 @@ DELEGATE_TOOLS = frozenset({"Task", "Agent"})
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash"})
 DEV_TOOL_PREFIX = "dev:"  # manifest shorthand for the hpipe-dev MCP tools
 CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
+# manifest shorthand -> Claude Code MCP tool name prefix
+MCP_TOOL_PREFIXES = {
+    DEV_TOOL_PREFIX: CLAUDE_DEV_PREFIX,
+    "penpot:": "mcp__penpot__",
+    "browser:": "mcp__Claude_Browser__",
+}
+_MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
      "outputs", "model_binding", "claude_model"}
@@ -55,10 +63,23 @@ class RoleError(ValueError):
     """The manifest cannot be rendered safely."""
 
 
+def _mcp_split(tool: str) -> tuple[str, str] | None:
+    """Return (claude prefix, suffix) for a valid manifest MCP shorthand."""
+    for short, full in MCP_TOOL_PREFIXES.items():
+        if tool.startswith(short):
+            suffix = tool[len(short):]
+            if _MCP_SUFFIX.fullmatch(suffix):
+                return full, suffix
+    return None
+
+
+def is_mcp_tool(tool: str) -> bool:
+    """True for a manifest MCP shorthand (`dev:`, `penpot:`, `browser:`)."""
+    return _mcp_split(tool) is not None
+
+
 def _known_tool(tool: str) -> bool:
-    return tool in WRITE_TOOLS or tool in READ_TOOLS or (
-        tool.startswith(DEV_TOOL_PREFIX) and len(tool) > len(DEV_TOOL_PREFIX)
-    )
+    return tool in WRITE_TOOLS or tool in READ_TOOLS or is_mcp_tool(tool)
 
 
 def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -118,8 +139,9 @@ def _validate(name: str, role: dict[str, Any]) -> None:
 
 
 def _claude_tool(tool: str) -> str:
-    if tool.startswith(DEV_TOOL_PREFIX):
-        return CLAUDE_DEV_PREFIX + tool[len(DEV_TOOL_PREFIX):]
+    split = _mcp_split(tool)
+    if split:
+        return split[0] + split[1]
     return tool
 
 
