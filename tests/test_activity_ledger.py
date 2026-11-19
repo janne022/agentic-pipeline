@@ -11,7 +11,7 @@ import pytest
 from hermes_pipeline import activity_ledger as al
 from hermes_pipeline.cli import main as cli_main
 
-SECRET = "echo marker-command-text-zq"
+CMD_TEXT = "echo marker-command-text-zq"
 
 
 @pytest.fixture
@@ -52,16 +52,16 @@ def test_subagent_edit_is_attributed_to_agent_type(repo):
 
 
 def test_agent_spawn_defaults_to_general_purpose(repo):
-    al.record(payload(tool="Agent", tool_input={"prompt": "SECRET PROMPT"}), repo)
+    al.record(payload(tool="Agent", tool_input={"prompt": "CMD_TEXT PROMPT"}), repo)
     al.record(payload(tool="Task", tool_input={"subagent_type": "qa-judge", "model": "sonnet"}), repo)
     a, b = ledger(repo)
     assert a["spawn"] == "general-purpose" and a["model"] is None
     assert b["spawn"] == "qa-judge" and b["model"] == "sonnet"
-    assert "SECRET PROMPT" not in (repo / ".hermes/runs/s1.jsonl").read_text()
+    assert "CMD_TEXT PROMPT" not in (repo / ".hermes/runs/s1.jsonl").read_text()
 
 
 def test_bash_command_text_never_stored(repo):
-    al.record(payload(tool="Bash", tool_input={"command": SECRET}), repo)
+    al.record(payload(tool="Bash", tool_input={"command": CMD_TEXT}), repo)
     text = (repo / ".hermes/runs/s1.jsonl").read_text()
     assert "marker-command-text" not in text and "echo" not in text
     assert ledger(repo)[0]["path"] is None
