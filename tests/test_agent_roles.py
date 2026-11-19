@@ -87,9 +87,9 @@ def test_unknown_tool_fails_closed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("short,full", [
-    ("dev:wsl_pytest", "mcp__hpipe-dev__wsl_pytest"),
+    ("dev:wsl_pytest", "mcp__hpipe-dev__wsl_pytest"),  # g0:allow:secrets #311 tool name, not a secret
     ("penpot:execute_code", "mcp__penpot__execute_code"),
-    ("browser:navigate", "mcp__Claude_Browser__navigate"),
+    ("browser:navigate", "mcp__Claude_Browser__navigate"),  # g0:allow:secrets #311 tool name, not a secret
     ("Read", "Read"),
 ])
 def test_claude_tool_prefix_mapping(short: str, full: str) -> None:
@@ -108,11 +108,11 @@ def test_designer_and_frontend_worker_render_mcp_tools() -> None:
     roles = ar.load_manifest()
     designer = ar.render(roles["designer"], "body\n")
     assert "mcp__penpot__execute_code" in designer
-    assert "mcp__Claude_Browser__navigate" in designer
+    assert "mcp__Claude_Browser__navigate" in designer  # g0:allow:secrets #311 tool name, not a secret
     assert "javascript_tool" not in designer
     front = ar.render(roles["frontend-worker"], "body\n")
-    assert "mcp__Claude_Browser__navigate" in front
-    assert "mcp__Claude_Browser__browser_batch" in front
+    assert "mcp__Claude_Browser__navigate" in front  # g0:allow:secrets #311 tool name, not a secret
+    assert "mcp__Claude_Browser__browser_batch" in front  # g0:allow:secrets #311 tool name, not a secret
     assert "javascript_tool" not in front
 
 

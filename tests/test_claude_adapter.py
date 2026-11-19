@@ -55,7 +55,7 @@ def test_start_runs_in_worktree_with_role_flags(tmp_path):
 
 def test_mcp_role_tools_are_not_builtin_tools():
     cfg = ca.role_configuration("frontend-worker")
-    assert "mcp__Claude_Browser__navigate" in cfg["tools"]
+    assert "mcp__Claude_Browser__navigate" in cfg["tools"]  # g0:allow:secrets #311 tool name, not a secret
     assert all(":" not in t and not t.startswith("mcp__") for t in cfg["builtin_tools"])
     assert "navigate" not in " ".join(cfg["builtin_tools"])
     designer = ca.role_configuration("designer")
