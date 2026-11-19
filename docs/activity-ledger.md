@@ -6,7 +6,7 @@ status: current
 covers:
   - src/hermes_pipeline/activity_ledger.py
   - tests/test_activity_ledger.py
-fingerprint: sha256:1d1a1f442c1d8744ff7d249dc5c5d904e38f8bd3381e8e0b37f37ec0076b8377
+fingerprint: sha256:fd5d95a3b5b4b5836a4de70e32242417826573476ab3222d818e5161fe9a290a
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
@@ -39,7 +39,7 @@ uv run hpipe report delegation [--repo PATH] [--session ID | --all]
 The report prints one row per actor: calls, writes, calls by tool, spawns. On
 a `Stop` event the hook prints `{"systemMessage": "this turn: main 0 edits ·
 frontend-worker 14 edits · spawned: qa-judge×1"}`, counted since the previous
-Stop (last 5,000 lines read at most).
+Stop (streamed, keeping at most the last 5,000 lines in memory).
 
 ## Behaviour worth knowing
 

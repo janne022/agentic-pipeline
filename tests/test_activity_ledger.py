@@ -185,3 +185,16 @@ def test_cli_report_errors(repo, capsys):
     _write_session(repo, "s", [{"actor": "main", "tool": "Bash"}])
     assert cli_main(["report", "delegation", "--repo", str(repo), "--session", "nope"]) == 2
     assert cli_main(["report", "delegation", "--repo", str(repo), "--session", "../x"]) == 2
+
+
+def test_read_tail_keeps_exactly_last_limit_lines(repo):
+    rows = [{"event": "PostToolUse", "actor": "main", "tool": "Bash", "n": i} for i in range(7000)]
+    rows[6000] = {"event": "Stop", "actor": "main"}
+    rows += [{"event": "PostToolUse", "actor": "main", "tool": "Edit"}] * 2
+    rows.append({"event": "Stop", "actor": "main"})
+    p = _write_session(repo, "big", rows)
+    tail = al.read_tail(p)
+    assert len(tail) == al.MAX_STOP_LINES
+    assert tail[0]["n"] == len(rows) - al.MAX_STOP_LINES
+    assert tail[-1]["event"] == "Stop"
+    assert al.turn_line(al.since_last_stop(tail)) == "this turn: main 2 edits"
