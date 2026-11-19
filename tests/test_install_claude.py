@@ -367,6 +367,11 @@ def _run_write_hook(target: Path, tool: str, tool_input: dict):
 
 def test_installed_hook_refuses_edits_of_its_own_configuration(target):
     assert install(target) == 0
+    # repo writes by the main thread are the main-thread fence's business (#311),
+    # not this test's: opt out so the config-protection rule is what is exercised
+    (target / ".hermes").mkdir(exist_ok=True)
+    (target / ".hermes" / "pipeline.yaml").write_text(
+        "claude:\n  main_thread_writes: allow\n", encoding="utf-8")
     for tool, key in (("Write", "file_path"), ("Edit", "file_path"),
                       ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
         for name in (".claude/settings.json", ".mcp.json"):
