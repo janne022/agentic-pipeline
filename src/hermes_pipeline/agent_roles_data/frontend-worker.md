@@ -32,6 +32,11 @@ Architecture rules for UI (docs/design-workflow.md):
   interaction polish, and run `/impeccable polish` and `/impeccable audit`
   before handing off.
 
+Visual check: after building UI, open the page in the built-in browser (desktop
+app) at phone and desktop widths, check console errors, and report what you
+checked. If the browser tools are absent (CLI), say so in the report instead of
+claiming visual verification.
+
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
 

@@ -96,7 +96,16 @@
         "dev:pr_state",
         "dev:ci_failure",
         "dev:run_gates",
-        "dev:diff_summary"
+        "dev:diff_summary",
+        "browser:preview_start",
+        "browser:navigate",
+        "browser:read_page",
+        "browser:get_page_text",
+        "browser:find",
+        "browser:computer",
+        "browser:resize_window",
+        "browser:read_console_messages",
+        "browser:browser_batch"
       ],
       "may_delegate": false,
       "outputs": [
@@ -138,7 +147,16 @@
         "Grep",
         "Glob",
         "Write",
-        "Edit"
+        "Edit",
+        "penpot:execute_code",
+        "penpot:export_shape",
+        "penpot:high_level_overview",
+        "penpot:penpot_api_info",
+        "browser:navigate",
+        "browser:get_page_text",
+        "browser:read_page",
+        "browser:computer",
+        "browser:resize_window"
       ],
       "may_delegate": false,
       "outputs": [
