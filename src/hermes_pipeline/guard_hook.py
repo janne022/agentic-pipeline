@@ -12,14 +12,49 @@ The push gates still run the *pushed* repository's ``.hermes/pipeline/run_gate.p
 Limit: the guard sources live next to the package (a source checkout or an
 editable install), not inside a built wheel. ``missing_parts`` reports what is
 absent, and the hook fails closed (exit 2) when it cannot load them.
+
+Main-thread fence (#311): before the adapter runs, ``main_thread_fence`` refuses
+(exit 2) a main-session ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` inside
+the project work tree (rule W) and a main-session ``Agent``/``Task`` spawn of
+anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
+(rule S). The main thread is a payload with no ``agent_id`` and an empty or
+``orchestrator`` ``agent_type``; subagent calls are never fenced. The target's
+``.hermes/pipeline.yaml`` ``claude: {main_thread_writes: allow}`` opts out; an
+unreadable manifest keeps the fence on. Rule S only takes effect once the
+installed hook matcher includes ``Agent``.
+
+Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
+scripts) are not fenced; a pattern guard cannot reliably tell a write from a
+read. The fence makes the default path (Edit/Write) delegate; it is not a
+sandbox.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+import yaml
+
+from hermes_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES
+
+WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
+SPAWN_TOOLS = frozenset({"Agent", "Task"})
+ALLOWED_SPAWNS = frozenset(REQUIRED_ROLES + OPTIONAL_ROLES
+                           + ("Explore", "Plan", "claude-code-guide", "web-fetch"))
+WRITE_REFUSAL = (
+    "pipeline-guard: the main session orchestrates and does not edit the repository "
+    "itself. Delegate this change to a frontend-worker or backend-worker subagent "
+    "(Agent tool) with a concrete plan: files, behaviour, tests, verification. "
+    "Writes outside the repository (a scratchpad) are allowed. To turn this off, "
+    "set claude.main_thread_writes: allow in .hermes/pipeline.yaml."
+)
 
 HOOK_RELATIVE = Path(".claude") / "hooks" / "pipeline_guard.py"
 PLUGIN_RELATIVE = Path("plugins") / "pipeline-guard" / "__init__.py"
@@ -64,6 +99,100 @@ def _load_hook(root: Path) -> Any:
     return module
 
 
+def _guard_disabled() -> bool:
+    return os.environ.get("PIPELINE_GUARD_DISABLE") == "1"
+
+
+def _parse_payload(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None  # the adapter decides what an unreadable payload means
+
+
+def is_main_thread(payload: dict[str, Any]) -> bool:
+    if payload.get("agent_id"):
+        return False
+    agent_type = payload.get("agent_type")
+    return not agent_type or agent_type == "orchestrator"
+
+
+def _project_toplevel(payload: dict[str, Any]) -> Path | None:
+    start = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
+    if not isinstance(start, str) or not start:
+        return None
+    try:
+        out = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    top = out.stdout.strip()
+    if out.returncode != 0 or not top:
+        return None
+    return Path(top).resolve()
+
+
+def _fence_opted_out(top: Path) -> bool:
+    manifest = top / ".hermes" / "pipeline.yaml"
+    if not manifest.is_file():
+        return False
+    try:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return False  # unreadable manifest: fence stays on
+    claude = data.get("claude") if isinstance(data, dict) else None
+    return isinstance(claude, dict) and claude.get("main_thread_writes") == "allow"
+
+
+def _inside(path: Path, top: Path) -> bool:
+    try:
+        path.relative_to(top)
+    except ValueError:
+        return False
+    return True
+
+
+def main_thread_fence(payload: Any) -> str | None:
+    """Refusal message for a main-thread call the fence forbids, else None."""
+    if _guard_disabled() or not isinstance(payload, dict) or not is_main_thread(payload):
+        return None
+    tool = payload.get("tool_name")
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    if tool in WRITE_TOOLS:
+        top = _project_toplevel(payload)
+        if top is not None and _fence_opted_out(top):
+            return None
+        raw_path = tool_input.get("file_path", tool_input.get("notebook_path"))
+        if not isinstance(raw_path, str) or not raw_path:
+            return WRITE_REFUSAL
+        if top is None:
+            return None  # not in a git work tree: nothing to protect
+        path = Path(raw_path)
+        if not path.is_absolute():
+            cwd = payload.get("cwd")
+            path = Path(cwd if isinstance(cwd, str) and cwd else top) / path
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            return WRITE_REFUSAL
+        return WRITE_REFUSAL if _inside(resolved, top) else None
+    if tool in SPAWN_TOOLS:
+        top = _project_toplevel(payload)
+        if top is not None and _fence_opted_out(top):
+            return None
+        subagent = tool_input.get("subagent_type")
+        if isinstance(subagent, str) and (subagent in ALLOWED_SPAWNS
+                                          or subagent.startswith("impeccable-")):
+            return None
+        return (f"pipeline-guard: the main session may only spawn {', '.join(sorted(ALLOWED_SPAWNS))} "
+                "or impeccable-* subagents, not "
+                f"{subagent or 'general-purpose'!r}. Implementation goes to a "
+                "frontend-worker or backend-worker subagent with a concrete plan.")
+    return None
+
+
 def main() -> int:
     root = pipeline_root()
     absent = missing_parts(root)
@@ -76,6 +205,13 @@ def main() -> int:
     except Exception as exc:  # fail closed, like the adapter
         print(f"pipeline-guard internal error (fail-closed): {exc!r}", file=sys.stderr)
         return 2
+    raw = sys.stdin.read()
+    if not _guard_disabled():
+        message = main_thread_fence(_parse_payload(raw))
+        if message:
+            print(message, file=sys.stderr)
+            return 2
+    sys.stdin = io.StringIO(raw)
     return int(hook.main())
 
 
