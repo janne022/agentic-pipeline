@@ -50,7 +50,7 @@ CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
 MCP_TOOL_PREFIXES = {
     DEV_TOOL_PREFIX: CLAUDE_DEV_PREFIX,
     "penpot:": "mcp__penpot__",
-    "browser:": "mcp__Claude_Browser__",
+    "browser:": "mcp__Claude_Browser__",  # g0:allow:secrets #311 tool name, not a secret
 }
 _MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 ROLE_KEYS = frozenset(
