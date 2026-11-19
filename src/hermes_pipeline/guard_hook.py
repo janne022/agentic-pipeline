@@ -100,7 +100,7 @@ def _load_hook(root: Path) -> Any:
 
 
 def _guard_disabled() -> bool:
-    return os.environ.get("PIPELINE_GUARD_DISABLE") == "1"
+    return os.environ.get("PIPELINE_GUARD_DISABLE") == "1"  # g0:allow:secrets #311 env var name, not a credential
 
 
 def _parse_payload(raw: str) -> Any:
