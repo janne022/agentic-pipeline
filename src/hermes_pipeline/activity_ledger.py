@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -182,7 +183,7 @@ def since_last_stop(lines: list[dict]) -> list[dict]:
 
 def read_tail(path: Path, limit: int = MAX_STOP_LINES) -> list[dict]:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        tail = fh.readlines()[-limit:]
+        tail = deque(fh, maxlen=limit)  # streams; memory bounded to `limit` lines
     return parse_lines(tail)
 
 
