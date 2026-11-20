@@ -156,7 +156,7 @@ def hook_ids() -> set[str]:
 
 
 def guard_ids() -> set[str]:
-    # TODO(#335): read RULE_IDS from plugins/pipeline-guard once PR 2 adds it.
+    # Deferred (#335, PR 2): read RULE_IDS from plugins/pipeline-guard once it exists.
     return set()
 
 
