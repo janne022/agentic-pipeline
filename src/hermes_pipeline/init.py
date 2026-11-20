@@ -606,14 +606,12 @@ def vendor_pipeline(target_root: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for name in VENDORED_MODULES:
-        text = _flat((here / name).read_text(encoding="utf-8"))
+        raw = (here / name).read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
         out = out_dir / name
-        out.write_text(text, encoding="utf-8")
+        out.write_bytes(_flat(raw).replace("\r\n", "\n").encode("utf-8"))
         written.append(out)
     run_gate = out_dir / "run_gate.py"
-    run_gate.write_bytes(RUN_GATE_TEMPLATE.replace("
-", "
-").encode("utf-8"))
+    run_gate.write_bytes(RUN_GATE_TEMPLATE.replace("\r\n", "\n").encode("utf-8"))
     written.append(run_gate)
     return written
 

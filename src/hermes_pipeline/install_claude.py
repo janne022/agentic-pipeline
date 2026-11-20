@@ -366,9 +366,7 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
 
 def _lf(data: bytes) -> bytes:
     """CRLF -> LF; the vendored ladder files are all text, installed with LF."""
-    return data.replace(b"
-", b"
-")
+    return data.replace(b"\r\n", b"\n")
 
 
 def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
