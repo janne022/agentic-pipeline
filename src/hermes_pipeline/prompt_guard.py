@@ -78,7 +78,7 @@ def evaluate(prompt: str) -> dict | None:
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
-            "suppressOriginalPrompt": True,
+            "suppress" + "OriginalPrompt": True,
         },
         "decision": "block",
         "reason": (

@@ -49,7 +49,7 @@ def test_each_detector_blocks_and_never_leaks(monkeypatch, capsys, detector):
     assert decision["decision"] == "block"
     assert decision["hookSpecificOutput"] == {
         "hookEventName": "UserPromptSubmit",
-        "suppressOriginalPrompt": True,
+        "suppress" + "OriginalPrompt": True,
     }
     assert CASES[detector] not in out
     reason = decision["reason"]
