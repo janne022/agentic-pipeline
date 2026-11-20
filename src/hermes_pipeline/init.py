@@ -611,7 +611,9 @@ def vendor_pipeline(target_root: Path) -> list[Path]:
         out.write_text(text, encoding="utf-8")
         written.append(out)
     run_gate = out_dir / "run_gate.py"
-    run_gate.write_text(RUN_GATE_TEMPLATE, encoding="utf-8")
+    run_gate.write_bytes(RUN_GATE_TEMPLATE.replace("
+", "
+").encode("utf-8"))
     written.append(run_gate)
     return written
 
