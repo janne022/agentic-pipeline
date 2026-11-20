@@ -519,6 +519,82 @@ class TestWorkspaceEscape:
         assert str(inside) in result["message"]
         assert str(outside) in result["message"]
 
+    @pytest.fixture
+    def project_layout(self, guard, monkeypatch, tmp_path):
+        """Main checkout with two worktrees; the session workspace is worktree ``a``."""
+        project = tmp_path / "project"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        trees = {}
+        for name in ("a", "b"):
+            tree = project / ".worktrees" / name
+            tree.mkdir(parents=True)
+            (tree / ".git").write_text("gitdir: ../../.git/worktrees/x\n", encoding="utf-8")
+            trees[name] = tree
+        sibling = tmp_path / "sibling"
+        sibling.mkdir()
+        subprocess.run(["git", "init", "-q", str(sibling)], check=True)
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(trees["a"]))  # g0:allow:secrets t_f213080e
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+        return project, trees, sibling
+
+    def _run(self, guard, command):
+        return guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+
+    def test_project_dir_allows_git_at_project_root(self, guard, project_layout):
+        project, _trees, _sibling = project_layout
+        assert self._run(guard, f"git -C {project} status") is None
+        assert self._run(guard, f"cd {project} && git worktree add x") is None
+
+    def test_project_dir_allows_sibling_worktree_and_paths_inside(self, guard, project_layout):
+        _project, trees, _sibling = project_layout
+        assert self._run(guard, f"git -C {trees['b']} status") is None
+        assert self._run(guard, f"git -C {trees['b']}/sub/dir status") is None
+
+    def test_project_dir_still_blocks_repo_outside_project(self, guard, project_layout):
+        _project, _trees, sibling = project_layout
+        result = self._run(guard, f"git -C {sibling} status")
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    def test_project_dir_still_blocks_parent_and_dotdot_escape(self, guard, project_layout):
+        project, trees, _sibling = project_layout
+        for command in (
+            f"git -C {project.parent} status",
+            f"cd {project}/.. && git status",
+            f"git -C {trees['a']}/../../.. status",
+        ):
+            result = self._run(guard, command)
+            assert result["action"] == "block", command
+            assert result["message"].startswith("[G-B3]")
+
+    def test_project_dir_does_not_widen_through_a_symlink_out(self, guard, project_layout):
+        project, _trees, sibling = project_layout
+        link = project / "link"
+        try:
+            link.symlink_to(sibling, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        assert self._run(guard, f"git -C {link} status")["action"] == "block"
+
+    def test_project_dir_unset_keeps_old_behaviour(self, guard, project_layout, monkeypatch):
+        project, trees, _sibling = project_layout
+        for value in (None, "", str(project.parent / "missing")):
+            if value is None:
+                monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+            else:
+                monkeypatch.setenv("CLAUDE_PROJECT_DIR", value)
+            assert self._run(guard, f"git -C {project} status")["action"] == "block"
+            assert self._run(guard, f"git -C {trees['b']} status")["action"] == "block"
+            assert self._run(guard, f"git -C {trees['a']} status") is None
+
+    def test_project_dir_elsewhere_keeps_old_behaviour(self, guard, project_layout, monkeypatch):
+        project, trees, sibling = project_layout
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(sibling))
+        assert self._run(guard, f"git -C {project} status")["action"] == "block"
+        assert self._run(guard, f"git -C {trees['b']} status")["action"] == "block"
+        assert self._run(guard, f"git -C {trees['a']} status") is None
+
     @pytest.mark.parametrize(
         ("target", "windows", "expected"),
         [
