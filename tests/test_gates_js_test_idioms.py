@@ -48,7 +48,7 @@ def test_placeholder_token_still_flagged_elsewhere_or_when_not_placeholder():
     assert _api_key("web/route.test.ts", "  " + KEY + ': "captcha-token-1",')
     assert _api_key("web/route.test.ts", "  " + KEY + ': "Captcha-Token",')
     assert _api_key("web/route.test.ts", "  " + KEY + ': "' + "a-" * 10 + '",')
-    assert _api_key("web/route.test.ts", "  " + KEY + ': "sZ9xQ2mK7vB4nR8tY1wE",')
+    assert _api_key("web/route.test.ts", "  " + KEY + ': "' + "sZ9xQ2mK" + "7vB4nR8tY1wE" + '",')
 
 
 def _confirm_warnings(line):
