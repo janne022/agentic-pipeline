@@ -44,7 +44,7 @@ def synced(monkeypatch) -> list:
     calls: list = []
     monkeypatch.setattr(su, "_uv_sync", lambda root: calls.append(root) or 0)
     monkeypatch.delenv("CLAUDECODE", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)  # g0:allow:secrets env var name, not a secret
     return calls
 
 
@@ -112,7 +112,7 @@ def test_target_prints_command(station, tmp_path, capsys):
     assert "hpipe install claude --force --repo" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("var,val", [("CLAUDECODE", "1"), ("CLAUDE_CODE_ENTRYPOINT", "cli")])
+@pytest.mark.parametrize("var,val", [("CLAUDECODE", "1"), ("CLAUDE_CODE_ENTRYPOINT", "cli")])  # g0:allow:secrets env var name, not a secret
 def test_session_blocks_apply(station, tmp_path, monkeypatch, capsys, var, val):
     ran: list = []
     monkeypatch.setattr(su, "_run_install", lambda *a: ran.append(a) or 0)
