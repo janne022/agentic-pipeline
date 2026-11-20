@@ -548,6 +548,18 @@ def _literal_when_multiline(dumper, data: str):
 _WorkflowDumper.add_representer(str, _literal_when_multiline)
 
 
+FORK_GUARD_IF = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+def _is_self_hosted(runs_on) -> bool:
+    if isinstance(runs_on, str):
+        return runs_on == "self-hosted"
+    return isinstance(runs_on, list) and "self-hosted" in runs_on
+
+
 def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     """Emit pipeline.yml text from the manifest's gate plan.
 
@@ -561,12 +573,17 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     plan = plan_gates(manifest)
     stacks = manifest.stacks or []
     default_branch = manifest.default_branch or "main"
-    runs_on = (manifest.raw.get("ci") or {}).get("runs_on", "ubuntu-latest")
-    self_hosted = isinstance(runs_on, list) and "self-hosted" in runs_on
+    ci = manifest.raw.get("ci") or {}
+    ci_runs_on = ci.get("runs_on", "ubuntu-latest")
+    allow_fork_prs = ci.get("allow_fork_prs") is True
 
     jobs: dict[str, Any] = {}
     for gate in plan:
         name = gate["name"]
+        # A gate's own `runs_on` (e.g. a heavy-runner label) overrides ci.runs_on.
+        runs_on = gate.get("runs_on") or ci_runs_on
+        self_hosted = _is_self_hosted(runs_on)
+        fork_guard = self_hosted and not allow_fork_prs
         job: dict[str, Any] = {
             "name": name,
             "runs-on": runs_on,
@@ -632,6 +649,13 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
                     "name": "Compose up/down handled by the runner",
                     "run": "true",
                 })
+        if fork_guard:
+            # A fork PR carries its own .hermes/pipeline/ gate code; on a
+            # self-hosted runner that would run on the owner's machine (#298).
+            existing = job.get("if")
+            job["if"] = (
+                f"({FORK_GUARD_IF}) && ({existing})" if existing else FORK_GUARD_IF
+            )
         job["steps"] = steps
         jobs[name] = job
 
