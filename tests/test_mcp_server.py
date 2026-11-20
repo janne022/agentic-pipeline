@@ -474,16 +474,99 @@ class TestBounds:
         assert omitted_bytes == len(raw)
         assert characters <= len(raw)  # a character budget would have kept both
 
-    def test_an_oversized_record_is_truncated_end_to_end(self, tmp_path):
-        repo = _snapshot(tmp_path, record_chars=mcp_server.BOUNDS["decisions_get"]["max_bytes"] * 2)
+    def test_an_oversized_record_is_cut_to_a_marked_excerpt(self, tmp_path):
+        repo = _snapshot(tmp_path, record_chars=200_000)
 
         envelope = mcp_server.call_tool("decisions_get", {"repo": str(repo), "key": "huge-record"})
 
+        limit = 16 * 1024
+        assert envelope["bounds"]["max_bytes"] == limit
+        assert len(mcp_server.render(envelope).encode("utf-8")) <= limit
         assert envelope["truncated"] is True
-        assert envelope["results"] == []
-        assert envelope["omitted"]["rows"] == 1
-        assert envelope["omitted"]["bytes"] > envelope["bounds"]["max_bytes"]
+        assert envelope["omitted"]["bytes"] > 190_000
+        row = envelope["results"][0]
+        assert row["key"] == "huge-record" and row["status"] == "accepted"
+        assert row["truncated"] is True and row["omitted_chars"]["decision"] > 190_000
+        assert "body_chars" in row["hint"] and "max_bytes" in row["hint"]
+        assert "[... truncated," in row["decision"]
         assert "hpipe decisions get huge-record" in envelope["caveat"]
+
+    def test_a_larger_max_bytes_returns_more_and_is_clamped_to_the_cap(self, tmp_path):
+        repo = _snapshot(tmp_path, record_chars=200_000)
+        args = {"repo": str(repo), "key": "huge-record", "body_chars": 10**6}
+
+        more = mcp_server.call_tool("decisions_get", {**args, "max_bytes": 40_000})
+        clamped = mcp_server.call_tool("decisions_get", {**args, "max_bytes": 10**7})
+
+        assert more["bounds"]["max_bytes"] == 40_000
+        assert len(mcp_server.render(more).encode("utf-8")) <= 40_000
+        assert len(more["results"][0]["decision"]) > 1500
+        assert clamped["bounds"]["max_bytes"] == mcp_server.MAX_BYTES
+        assert len(mcp_server.render(clamped).encode("utf-8")) <= mcp_server.MAX_BYTES
+
+    @pytest.mark.parametrize("bad", [0, 10, -5, "big", True, 1.5])
+    def test_an_unusable_max_bytes_is_refused(self, tmp_path, bad):
+        repo = _snapshot(tmp_path)
+
+        with pytest.raises(mcp_server.ToolError, match="max_bytes"):
+            mcp_server.call_tool("decisions_list", {"repo": str(repo), "max_bytes": bad})
+
+    def test_errors_outside_the_rows_cannot_exceed_the_bound(self, tmp_path, monkeypatch):
+        """The cause of the 113 KB answer: one `errors` entry per unreadable
+        decision file, none of it counted against `max_bytes`."""
+        repo = _snapshot(tmp_path)
+        real = mcp_server.decision_records.load_decisions
+
+        def noisy(root):
+            records, errors = real(root)
+            return records, list(errors) + [f"docs/x{i}.md: " + "e" * 220 for i in range(500)]
+
+        monkeypatch.setattr(mcp_server.decision_records, "load_decisions", noisy)
+
+        envelope = mcp_server.call_tool("decisions_get", {"repo": str(repo), "key": "fixture-record"})
+
+        assert len(mcp_server.render(envelope).encode("utf-8")) <= 16 * 1024
+        assert envelope["truncated"] is True
+        assert envelope["errors_omitted"] > 0
+        assert envelope["results"][0]["key"] == "fixture-record"
+
+    def test_the_real_repos_decisions_stay_under_the_bound(self):
+        repo = Path(__file__).resolve().parents[1]
+        records, _ = mcp_server.decision_records.load_decisions(repo)
+        assert records
+        for key in (records[0].key, "deterministic-ci-waits"):
+            if key == "deterministic-ci-waits" and not any(r.key == key for r in records):
+                continue
+            envelope = mcp_server.call_tool("decisions_get", {"repo": str(repo), "key": key})
+            assert len(mcp_server.render(envelope).encode("utf-8")) <= 16 * 1024
+        listing = mcp_server.call_tool("decisions_list", {"repo": str(repo)})
+        assert len(mcp_server.render(listing).encode("utf-8")) <= 16 * 1024
+
+    def test_decisions_list_is_bounded_by_default(self, tmp_path):
+        repo = _snapshot(tmp_path, record_chars=200_000)
+
+        envelope = mcp_server.call_tool("decisions_list", {"repo": str(repo)})
+
+        assert len(mcp_server.render(envelope).encode("utf-8")) <= 16 * 1024
+        assert envelope["truncated"] is True
+
+    @pytest.mark.parametrize("tool", sorted(mcp_server.BOUNDS))
+    def test_every_tool_response_passes_the_total_size_check(self, tool, tmp_path, monkeypatch):
+        repo = _snapshot(tmp_path)
+        budget = mcp_server.BOUNDS[tool]["max_bytes"]
+        big = {"id": "n", "pad": "p" * 2000}
+        monkeypatch.setattr(mcp_server, "query_graph", lambda *a, **k: [dict(big) for _ in range(150)])
+        monkeypatch.setitem(
+            mcp_server._SPECS, "decisions_list",
+            (lambda a, c: ([dict(big) for _ in range(150)], False, ["e" * 300] * 500),
+             *mcp_server._SPECS["decisions_list"][1:]),
+        )
+        args = {"repo": str(repo), "symbol": "greet", "key": "fixture-record"}
+
+        envelope = mcp_server.call_tool(tool, args)
+
+        assert len(mcp_server.render(envelope).encode("utf-8")) <= budget
+        assert envelope["bounds"]["max_bytes"] == budget
 
 
 class TestCancellation:

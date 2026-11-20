@@ -307,6 +307,90 @@ class TestDefaultBranchPush:
         ) is None
 
 
+class TestQuotedNewlines:
+    """A newline inside quotes does not split a command (#311)."""
+
+    TRIAL_1 = (
+        'git add a.md && git commit -q -m "docs(design): record the owner\'s approval\n\n'
+        'Co-Authored-By: C <n@a.com>" && git push -q origin HEAD:refs/heads/hermes/design-approved'
+        ' 2>&1 | tail -3; gh pr create --repo o/r --base master --head hermes/design-approved'
+        ' --title "t" --body-file "C:/x/pr.md"; git rev-parse HEAD'
+    )
+    TRIAL_2 = (
+        'rm -f AGENTS.md; git add -A && git commit -q -m "fix: x\n\nPassed classes now replace'
+        " the variant's own\nbody.\n\nCo-Authored-By: C <n@a.com>\" && git push -q origin "
+        'HEAD:refs/heads/hermes/shadcn-button 2>&1 | grep -v "^remote:"; git rev-parse HEAD'
+    )
+
+    @staticmethod
+    def _run(guard, command):
+        return guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+
+    @pytest.mark.parametrize("command", [TRIAL_1, TRIAL_2])
+    def test_trial_commands_are_allowed(self, guard, command):
+        assert self._run(guard, command) is None
+        structural = [a for a in guard._push_invocations(command)
+                      if a and a[0] == "-q" and a[1:2] == ["origin"]]
+        assert structural
+        assert structural[0][:2] == ["-q", "origin"]
+        assert structural[0][2].startswith("HEAD:refs/heads/hermes/")
+        assert "main" not in structural[0] and "master" not in structural[0]
+
+    @pytest.mark.parametrize("command", [
+        'git commit -m "a\ngit push origin main\nb"',
+        'git commit -m "a\nb" && git push origin main',
+        'git commit -m "a\nb" && git push',
+        'git commit -m "a\n && git push origin main',
+        "# it's a comment\ngit push origin main",
+    ])
+    def test_still_refused(self, guard, command):
+        result = self._run(guard, command)
+        assert result is not None and result["action"] == "block"
+
+    def test_unbalanced_quote_is_still_one_opaque_segment(self, guard):
+        command = 'git commit -m "a\n && git push origin HEAD:refs/heads/x'
+        assert len(guard._command_segments(command)) == 1
+        with pytest.raises(ValueError):
+            guard._command_segments(command, strict=True)
+
+    def test_newline_outside_quotes_still_separates_commands(self, guard):
+        assert guard._command_segments("cd /outside\ngit status") == [
+            ["cd", "/outside"], ["git", "status"]]
+
+    def test_logical_lines_keep_quoted_newline(self, guard):
+        assert guard._logical_lines('a "b\nc" d\ne', True) == ['a "b\nc" d', "e"]
+
+    def test_logical_lines_single_quote_backslash_is_literal(self, guard):
+        assert guard._logical_lines("a 'b\\'\nc", True) == ["a 'b\\'", "c"]
+
+    def test_logical_lines_without_escapes_backslash_is_literal(self, guard):
+        assert guard._logical_lines('a "b\\"\nc', False) == ['a "b\\"', "c"]
+        assert guard._logical_lines('a "b\\"\nc', True) is None
+
+    def test_logical_lines_crlf(self, guard):
+        assert guard._logical_lines("a\r\nb\r\n", True) == ["a", "b"]
+        assert guard._logical_lines('"a\r\nb"\r\nc', True) == ['"a\r\nb"', "c"]
+
+    def test_logical_lines_unterminated_is_none(self, guard):
+        assert guard._logical_lines('a "b\nc', True) is None
+        assert guard._logical_lines("a 'b", False) is None
+
+    def test_logical_lines_comment_ignores_quotes(self, guard):
+        assert guard._logical_lines("# it's\nb", True) == ["# it's", "b"]
+        assert guard._logical_lines("a#b'c\nd'", True) == ["a#b'c\nd'"]
+
+    def test_long_multiline_quote_is_linear(self, guard):
+        import time
+
+        body = "\n".join(f"line {i}" for i in range(20000))
+        command = f'git commit -m "start\n{body}\nend" && git status'
+        assert len(command) > 150_000
+        began = time.monotonic()
+        segments = guard._command_segments(command)
+        assert time.monotonic() - began < 2
+        assert segments[-1] == ["git", "status"]
+
+
 class TestCompletionEvidence:
     @pytest.fixture
     def contract_task(self, guard, monkeypatch, tmp_path):

@@ -14,6 +14,12 @@ cooldown would have to review first; the protocol surface actually used
 (`initialize`, `tools/list`, `tools/call`, `ping`, `notifications/*`) is
 small enough that stdlib is the smaller diff.
 
+The byte bound covers the whole rendered response, not only its rows: `errors`
+(one per unreadable decision file) used to sit outside it, which let
+`decisions_get` return 113 KB. `fit_envelope` is the single check, applied to
+every `call_tool` result before it is rendered. Decision tools default to
+16 KiB; a caller raises `max_bytes` up to 64 KiB.
+
 Bounds (D7.3): every tool declares a row maximum and a UTF-8 byte budget in
 `BOUNDS`, and a result that hits either is returned with an explicit
 `omitted` marker — never silently shortened, never a partial row presented as
@@ -51,15 +57,26 @@ DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 #: rows. Both are part of the tool contract and are echoed in every response.
 MAX_ROWS = 200
 MAX_BYTES = 64 * 1024
+#: Decision tools default lower: a Claude Code tool result is size-limited and a
+#: caller that needs more asks for it with `max_bytes`, up to `MAX_BYTES`.
+DECISIONS_DEFAULT_BYTES = 16 * 1024
+MIN_BYTES = 1024
+#: Default characters of decision body text `decisions_get` returns.
+BODY_CHARS_DEFAULT = 1500
 
 BOUNDS: dict[str, dict[str, int]] = {
     "graph_definition": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
     "graph_references": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
     "graph_imports": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
     "graph_neighbors": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
-    "decisions_list": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
-    "decisions_get": {"max_rows": 1, "max_bytes": MAX_BYTES},
+    "decisions_list": {"max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES},
+    "decisions_get": {"max_rows": 1, "max_bytes": DECISIONS_DEFAULT_BYTES},
 }
+
+#: Tools whose caller may raise `max_bytes` (never above `MAX_BYTES`).
+_SIZED_TOOLS = frozenset({"decisions_list", "decisions_get"})
+
+_BODY_FIELDS = ("decision", "why", "rejected_because", "revisit_when")
 
 _CAVEAT = (
     "navigation evidence, not proof: a record states what was decided, not that "
@@ -71,6 +88,15 @@ _REPO_PROP = {
     "description": (
         "Required. Repository root the snapshot was built from. There is no "
         "default: a tool that guessed would let two agents read each other's half."
+    ),
+}
+_MAX_BYTES_PROP = {
+    "type": "integer",
+    "minimum": MIN_BYTES,
+    "maximum": MAX_BYTES,
+    "description": (
+        f"UTF-8 byte limit of the whole response. Default {DECISIONS_DEFAULT_BYTES}; "
+        f"values above {MAX_BYTES} are clamped to it."
     ),
 }
 _SYMBOL_PROP = {
@@ -124,6 +150,70 @@ def bound_rows(
         kept.append(row)
         used += size
     return kept, sum(_row_bytes(row) for row in rows[stop:]), cancelled
+
+
+def render(envelope: dict[str, Any]) -> str:
+    """The one serialization of a response: what goes on the wire, and what the
+    byte bound is measured against (indent and envelope included)."""
+    return json.dumps(envelope, indent=2, sort_keys=True, ensure_ascii=False)
+
+
+def _size(envelope: dict[str, Any]) -> int:
+    return len(render(envelope).encode("utf-8"))
+
+
+def fit_envelope(envelope: dict[str, Any], max_bytes: int) -> dict[str, Any]:
+    """Make the whole serialized response <= `max_bytes`, cutting whole items.
+
+    Rows are bounded on their compact size before this, but the response also
+    carries an indent, the bounds, a caveat and `errors` (one entry per
+    unreadable decision file, unbounded). This is the check on the rendered
+    response itself: errors are cut to a share of the budget, then rows are
+    dropped from the end, each cut reported, never a split item.
+    """
+    if _size(envelope) <= max_bytes:
+        return envelope
+    envelope["truncated"] = True
+    omitted = envelope.setdefault("omitted", {"rows": 0, "bytes": 0})
+    errors = envelope.get("errors")
+    if errors:
+        share, kept_errors, used = max_bytes // 4, [], 0
+        for entry in errors:
+            cost = len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) + 8
+            if used + cost > share:
+                break
+            kept_errors.append(entry)
+            used += cost
+        dropped = len(errors) - len(kept_errors)
+        if kept_errors:
+            envelope["errors"] = kept_errors
+        else:
+            del envelope["errors"]
+        envelope["errors_omitted"] = dropped
+    results = envelope["results"]
+    while results and _size(envelope) > max_bytes:
+        row = results.pop()
+        if omitted.get("rows") is not None:
+            omitted["rows"] += 1
+        if omitted.get("bytes") is not None:
+            omitted["bytes"] += _row_bytes(row)
+        envelope["rows_returned"] = len(results)
+    if _size(envelope) > max_bytes:
+        # Nothing but the frame is left and it is still over: keep the contract
+        # over the detail.
+        for name in ("caveat", "errors"):
+            envelope.pop(name, None)
+    return envelope
+
+
+def _resolve_max_bytes(name: str, arguments: dict[str, Any]) -> int:
+    default = BOUNDS[name]["max_bytes"]
+    if name not in _SIZED_TOOLS or arguments.get("max_bytes") is None:
+        return default
+    value = arguments["max_bytes"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < MIN_BYTES:
+        raise ToolError(f"max_bytes must be an integer >= {MIN_BYTES} (got {value!r})")
+    return min(value, MAX_BYTES)
 
 
 # --------------------------------------------------------------------------
@@ -198,7 +288,43 @@ def _decisions_get_handler(arguments: dict[str, Any], is_cancelled: Callable[[],
             f"unknown decision key: {key} ({len(records)} record(s) found; "
             f"run `hpipe decisions list`)"
         )
-    return [match.to_json()], False, list(errors) or None
+    max_bytes = _resolve_max_bytes("decisions_get", arguments)
+    chars = arguments.get("body_chars")
+    if chars is None:
+        chars = BODY_CHARS_DEFAULT
+    if isinstance(chars, bool) or not isinstance(chars, int) or chars < 0:
+        raise ToolError(f"body_chars must be a non-negative integer (got {chars!r})")
+    # Never ask for more text than the byte budget could carry.
+    return [_trim_record(match.to_json(), min(chars, max_bytes // 4))], False, list(errors) or None
+
+
+def _trim_record(row: dict[str, Any], budget: int) -> dict[str, Any]:
+    """Cut body sections to `budget` characters in all, marking every cut.
+
+    Identifying fields are never cut. A section is cut as text with an explicit
+    marker, so the JSON stays whole and a reader can see it is partial.
+    """
+    cut: dict[str, int] = {}
+    omitted_bytes = 0
+    for name in _BODY_FIELDS:
+        text = row.get(name) or ""
+        if len(text) <= budget:
+            budget -= len(text)
+            continue
+        dropped = text[budget:]
+        omitted_bytes += len(dropped.encode("utf-8"))
+        cut[name] = len(dropped)
+        row[name] = text[:budget] + f"\n[... truncated, {len(dropped)} more characters]"
+        budget = 0
+    if cut:
+        row["truncated"] = True
+        row["omitted_chars"] = cut
+        row["omitted_bytes"] = omitted_bytes
+        row["hint"] = (
+            "body cut: pass body_chars (characters of body text) together with "
+            f"max_bytes (up to {MAX_BYTES}) to read more, or open `path`"
+        )
+    return row
 
 
 def _list_caveat(_arguments: dict[str, Any]) -> str:
@@ -268,6 +394,7 @@ _TABLE: tuple[tuple[str, str, dict[str, Any], Callable, Callable], ...] = tuple(
                         "CLI's --scope filter, not the repository scope."
                     ),
                 },
+                "max_bytes": _MAX_BYTES_PROP,
             },
             "required": ["repo"],
             "additionalProperties": False,
@@ -277,9 +404,12 @@ _TABLE: tuple[tuple[str, str, dict[str, Any], Callable, Callable], ...] = tuple(
     ),
     (
         "decisions_get",
-        "One decision record, `## Decision` body included, so a reader can act on "
-        "it without opening the file. Same as `hpipe decisions get KEY --repo REPO "
-        "--json`.",
+        "One decision record: identifying fields plus the first body_chars "
+        f"(default {BODY_CHARS_DEFAULT}) characters of its body text, so a reader can "
+        "act on it without opening the file. A cut is marked (`truncated`, "
+        "`omitted_chars`, `hint`). The whole response stays within max_bytes "
+        f"(default {DECISIONS_DEFAULT_BYTES}). Same as `hpipe decisions get KEY "
+        "--repo REPO --json`, bounded.",
         {
             "type": "object",
             "properties": {
@@ -288,6 +418,16 @@ _TABLE: tuple[tuple[str, str, dict[str, Any], Callable, Callable], ...] = tuple(
                     "type": "string",
                     "description": "Decision key (kebab-case), as `decisions_list` reports it.",
                 },
+                "body_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": (
+                        "Characters of body text (decision, why, rejected_because, "
+                        f"revisit_when) to return. Default {BODY_CHARS_DEFAULT}; "
+                        "also limited by max_bytes."
+                    ),
+                },
+                "max_bytes": _MAX_BYTES_PROP,
             },
             "required": ["repo", "key"],
             "additionalProperties": False,
@@ -355,29 +495,42 @@ def call_tool(
         raise ToolError(f"unknown tool: {name}")
     handler, bounds, caveat = spec
     arguments = arguments or {}
+    bounds = {**bounds, "max_bytes": _resolve_max_bytes(name, arguments)}
     check = is_cancelled or (lambda: False)
     repo = _require_repo(arguments)
 
     if check():
-        return _envelope(name, str(repo), [], bounds, truncated=True, cancelled=True,
-                         omitted={"rows": None, "bytes": None}, caveat=caveat(arguments),
-                         errors=None)
+        return fit_envelope(
+            _envelope(name, str(repo), [], bounds, truncated=True, cancelled=True,
+                      omitted={"rows": None, "bytes": None}, caveat=caveat(arguments),
+                      errors=None),
+            bounds["max_bytes"])
 
     rows, cancelled, errors = handler(arguments, check)
     if cancelled:
         # Stopped before the rows were in hand, so there is no count to report.
-        return _envelope(name, str(repo), [], bounds, truncated=True, cancelled=True,
-                         omitted={"rows": None, "bytes": None}, caveat=caveat(arguments),
-                         errors=errors)
+        return fit_envelope(
+            _envelope(name, str(repo), [], bounds, truncated=True, cancelled=True,
+                      omitted={"rows": None, "bytes": None}, caveat=caveat(arguments),
+                      errors=errors),
+            bounds["max_bytes"])
 
     kept, omitted_bytes, cancelled = bound_rows(
         rows, max_rows=bounds["max_rows"], max_bytes=bounds["max_bytes"], is_cancelled=check
     )
-    omitted: dict[str, int | None] = {"rows": len(rows) - len(kept), "bytes": omitted_bytes}
-    return _envelope(
-        name, str(repo), kept, bounds,
-        truncated=bool(omitted["rows"]) or cancelled,
-        cancelled=cancelled, omitted=omitted, caveat=caveat(arguments), errors=errors,
+    # A row a handler cut itself (decisions_get body text) is partial output too.
+    cut_bytes = sum(row.get("omitted_bytes", 0) for row in kept if isinstance(row, dict))
+    cut = any(isinstance(row, dict) and row.get("truncated") for row in kept)
+    omitted: dict[str, int | None] = {
+        "rows": len(rows) - len(kept), "bytes": omitted_bytes + cut_bytes
+    }
+    return fit_envelope(
+        _envelope(
+            name, str(repo), kept, bounds,
+            truncated=bool(omitted["rows"]) or cancelled or cut,
+            cancelled=cancelled, omitted=omitted, caveat=caveat(arguments), errors=errors,
+        ),
+        bounds["max_bytes"],
     )
 
 
@@ -481,7 +634,7 @@ def _tools_call(params: dict[str, Any], is_cancelled: Callable[[], bool]) -> dic
         return _content(str(exc), is_error=True)
     except (GraphError, OSError, ValueError) as exc:
         return _content(f"{name} failed: {exc}", is_error=True)
-    return _content(json.dumps(envelope, indent=2, sort_keys=True, ensure_ascii=False))
+    return _content(render(envelope))
 
 
 def main() -> int:
