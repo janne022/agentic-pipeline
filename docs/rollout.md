@@ -49,3 +49,19 @@ Do not advance a stage while a required check is red on the exact head SHA.
   (contract: "Durable waits and recovery"). Untested end to end.
 - **Skills/plugins in profiles:** revert the repo change and re-run the sync
   described in the README; installed copies are output, never edited by hand.
+
+## Worktree hygiene
+
+```bash
+hpipe worktrees [--repo PATH] [--base main] [--no-fetch] [--prune] [--json]
+```
+
+Lists every non-main worktree of the repo (also when run from inside one) with
+branch, head and a status: `merged` (head is an ancestor of `origin/<base>`, or
+`gh pr view` says the PR is merged; a missing `gh` counts as unknown),
+`dirty` (uncommitted or untracked changes; wins over merged), `prunable` (git
+reports the directory gone) or `active`. `--prune` removes only `merged` and
+`prunable` ones with `git worktree remove` (never `--force`), then
+`git branch -d`; a refused branch delete is reported and the branch kept. The
+main checkout, dirty or active worktrees and the current working directory are
+never touched. Worktrees nested inside another worktree are reported as warnings.
