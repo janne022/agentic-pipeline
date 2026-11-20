@@ -29,6 +29,14 @@ def target(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _no_graph_build(monkeypatch):
+    """Never run a real (minutes-long) graph build from an install test."""
+    calls: list[Path] = []
+    monkeypatch.setattr(install_claude, "build_snapshot", calls.append)
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setenv("HPIPE_HOME", str(guard_hook.pipeline_root()))
