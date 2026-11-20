@@ -29,7 +29,7 @@ _VERSION_RE = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
 
 
 def in_claude_session() -> bool:
-    return os.environ.get("CLAUDECODE") == "1" or bool(os.environ.get("CLAUDE_CODE_ENTRYPOINT"))
+    return os.environ.get("CLAUDECODE") == "1" or bool(os.environ.get("CLAUDE_CODE_ENTRYPOINT"))  # g0:allow:secrets env var name, not a secret
 
 
 def _git(root: Path, *args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
