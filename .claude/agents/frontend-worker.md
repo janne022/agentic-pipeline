@@ -1,7 +1,7 @@
 ---
 name: frontend-worker
 description: Implementer for a scoped frontend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__Claude_Browser__preview_start, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__find, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__Claude_Browser__read_console_messages, mcp__Claude_Browser__browser_batch
 model: sonnet
 ---
 
@@ -37,6 +37,11 @@ Architecture rules for UI (docs/design-workflow.md):
 - Use the Emil Kowalski skills (`emil-design-eng`, `animate`, ...) for motion and
   interaction polish, and run `/impeccable polish` and `/impeccable audit`
   before handing off.
+
+Visual check: after building UI, open the page in the built-in browser (desktop
+app) at phone and desktop widths, check console errors, and report what you
+checked. If the browser tools are absent (CLI), say so in the report instead of
+claiming visual verification.
 
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
