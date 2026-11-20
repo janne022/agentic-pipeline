@@ -79,6 +79,13 @@ ones. A fork needs its own runner, or a changed `ci.runs_on` in
 `.hermes/pipeline.yaml` followed by
 `PYTHONUTF8=1 uv run hpipe ci-template --repo .`.
 
+When `ci.runs_on` contains `self-hosted`, every generated job carries
+`if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
+so a pull request from a fork does not run its own copy of the gate code on
+your machine. `ci.allow_fork_prs: true` removes that guard. This is dangerous:
+fork PRs then execute arbitrary code on the self-hosted runner. Use it only
+for a private repo with trusted contributors.
+
 ### Core
 
 ```bash
