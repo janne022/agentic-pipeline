@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import agent_render, agent_roles, guard_hook
+from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
 from .agent_render import RenderError
 
 HOOK_MODULE = "hermes_pipeline.guard_hook"
@@ -343,25 +344,12 @@ def add_vendored(text: str, dirs: list[str]) -> tuple[str, str | None]:
 
 def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force."""
-    block = rules_block()
-    text = text or ""
-    start = text.find(BLOCK_BEGIN)
-    end = text.find(BLOCK_END, start + 1) if start != -1 else -1
-    if start == -1 or end == -1:
-        if start != -1 or text.find(BLOCK_END) != -1:
-            return text, ["CLAUDE.md: unbalanced hpipe markers; fix by hand"]
-        sep = ""
-        if text:
-            sep = ("\n" if text.endswith("\n") else "\n\n")
-        return text + sep + block, []
-    end += len(BLOCK_END)
-    if text[end:end + 1] == "\n":
-        end += 1
-    if text[start:end] == block:
-        return text, []
-    if not force:
-        return text, ["CLAUDE.md: managed rules block differs"]
-    return text[:start] + block + text[end:], []
+    new, problems = apply_managed_block(text, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
+    wording = {
+        PROBLEM_UNBALANCED: "CLAUDE.md: unbalanced hpipe markers; fix by hand",
+        PROBLEM_DIFFERS: "CLAUDE.md: managed rules block differs",
+    }
+    return new, [wording[p] for p in problems]
 
 
 def _lf(data: bytes) -> bytes:
