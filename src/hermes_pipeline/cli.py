@@ -358,6 +358,16 @@ def main(argv: list[str] | None = None) -> int:
     p_lint.add_argument("contract", type=Path)
     p_lint.add_argument("--json", action="store_true", dest="as_json")
 
+    p_report = sub.add_parser("report", help="reports over recorded activity")
+    report_sub = p_report.add_subparsers(dest="report_operation", required=True)
+    p_deleg = report_sub.add_parser(
+        "delegation", help="which agent made how many tool calls and edits per session")
+    p_deleg.add_argument("--repo", default=".", type=Path)
+    p_deleg_pick = p_deleg.add_mutually_exclusive_group()
+    p_deleg_pick.add_argument("--session", default=None, help="session id (default: most recent)")
+    p_deleg_pick.add_argument("--all", action="store_true", dest="all_sessions",
+                              help="combine every recorded session")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
@@ -411,6 +421,11 @@ def main(argv: list[str] | None = None) -> int:
         code, text = lint_run(args.contract, args.as_json)
         print(text, file=sys.stderr if code else sys.stdout)
         return code
+
+    if args.command == "report":
+        from .activity_ledger import report_main
+
+        return report_main(args.repo.resolve(), args.session, args.all_sessions)
 
     repo: Path = args.repo.resolve()
     if args.command == "check":
