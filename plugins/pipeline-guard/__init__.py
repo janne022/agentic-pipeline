@@ -918,6 +918,56 @@ def _shorten_long_words(command: str) -> str:
     return _LONG_WORD_RE.sub(lambda m: _shorten_run(m.group(0)), command)
 
 
+_LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85  ")
+_COMMENT_STARTS = frozenset(" \t;&|()") | _LINE_BREAKS
+
+
+def _logical_lines(text: str, escapes: bool) -> list[str] | None:
+    """Split ``text`` into lines, but not at a newline inside quotes.
+
+    One linear left-to-right scan. Outside quotes a ``#`` that starts a word
+    begins a comment up to the line break (quotes in it are ignored), and with
+    ``escapes`` a backslash escapes the next character (backslash-newline is a
+    continuation, not a break). Returns ``None`` when the text ends inside a
+    quote, so the caller treats it exactly as unbalanced.
+    """
+    lines: list[str] = []
+    start = 0
+    quote = ""
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif quote == '"':
+            if escapes and char == "\\":
+                index += 1
+            elif char == '"':
+                quote = ""
+        elif escapes and char == "\\":
+            index += 1
+            if text.startswith("\r\n", index):
+                index += 1
+        elif char == "'" or char == '"':
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_STARTS):
+            while index + 1 < size and text[index + 1] not in _LINE_BREAKS:
+                index += 1
+        elif char in _LINE_BREAKS:
+            lines.append(text[start:index])
+            if text.startswith("\r\n", index):
+                index += 1
+            start = index + 1
+        index += 1
+    if quote:
+        return None
+    if start < size:
+        lines.append(text[start:])
+    return lines
+
+
 def _command_segments(
     command: str, escapes: bool = True, strict: bool = False
 ) -> list[list[str]]:
@@ -937,7 +987,10 @@ def _command_segments(
         tokens: list[str] = []
         # A newline is a command separator, but shlex eats it as whitespace:
         # tokenize line by line so `cd /out\n git status` is two commands.
-        for line in _strip_heredoc_bodies(command).splitlines():
+        lines = _logical_lines(_strip_heredoc_bodies(command), escapes)
+        if lines is None:
+            raise ValueError("No closing quotation")
+        for line in lines:
             lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
             # Split on whitespace and shell punctuation only: a word such as
             # `C:/Windows` or `HEAD:main` must stay one token.
