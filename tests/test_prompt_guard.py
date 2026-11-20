@@ -47,6 +47,11 @@ def test_each_detector_blocks_and_never_leaks(monkeypatch, capsys, detector):
     assert code == 0
     decision = json.loads(out)
     assert decision["decision"] == "block"
+    assert decision["hookSpecificOutput"] == {
+        "hookEventName": "UserPromptSubmit",
+        "suppressOriginalPrompt": True,
+    }
+    assert CASES[detector] not in out
     reason = decision["reason"]
     assert detector in reason
     assert ".env" in reason and "environment variable" in reason

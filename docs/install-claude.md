@@ -87,7 +87,10 @@ value. `PIPELINE_GUARD_DISABLE=1` disables it with the rest of the guard.
 
 `hermes_pipeline.prompt_guard` (also `hpipe-prompt-guard`) is a
 `UserPromptSubmit` hook that blocks a prompt containing a pasted credential
-before it reaches the transcript. It reuses the `secrets` gate's detectors
+before it reaches the model. The block message does not echo the prompt
+(`suppressOriginalPrompt`). It does not erase it from disk: a blocked prompt
+can still appear in the session transcript and your prompt history, so rotate
+any secret you did paste. It reuses the `secrets` gate's detectors
 (private key blocks, AWS keys, quoted credential assignments, quoted
 high-entropy strings, GitHub tokens) and adds `sk-`, Slack `xox` and JWT shapes.
 The block reason names the detector and shows a redacted form (first 4
