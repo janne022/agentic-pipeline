@@ -180,6 +180,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 # Claude Code's idle timeout. This server is single-request-at-a-time, so a
 # module-level reporter set by `_tools_call` is enough.
 PROGRESS_EVERY_S = 30.0
+PROGRESS_METHOD = "notifications/progress"
 _progress_state: dict[str, Any] = {"token": None, "n": 0, "last": 0.0}
 
 
@@ -190,9 +191,8 @@ def report_progress(message: str, *, force: bool = False) -> None:
         return
     _progress_state["last"] = now
     _progress_state["n"] += 1
-    _send({"jsonrpc": "2.0", "method": "notifications/progress",
-           "params": {"progressToken": token, "progress": _progress_state["n"],
-                      "message": message}})
+    params = {"progressToken": token, "progress": _progress_state["n"], "message": message}
+    _send({"jsonrpc": "2.0", "method": PROGRESS_METHOD, "params": params})
 
 
 def _worktree(arguments: dict[str, Any]) -> Path:

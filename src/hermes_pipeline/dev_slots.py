@@ -33,6 +33,7 @@ TOTAL_CAP_S = 1700
 MIN_RUN_S = 60
 _LOCK_OFFSET = 1 << 30  # lock byte, far beyond the holder record
 POLL_S = 0.5
+WAIT_ENV = "HPIPE_DEV_SLOT_WAIT_S"
 
 
 def _env_int(name: str, default: int, minimum: int = 0) -> int:
@@ -49,7 +50,8 @@ def slot_count() -> int:
 
 
 def wait_limit_s() -> int:
-    return clamp_wait(_env_int("HPIPE_DEV_SLOT_WAIT_S", DEFAULT_WAIT_S, 0))
+    configured = _env_int(WAIT_ENV, DEFAULT_WAIT_S, 0)
+    return clamp_wait(configured)
 
 
 def run_limit_s() -> int:
