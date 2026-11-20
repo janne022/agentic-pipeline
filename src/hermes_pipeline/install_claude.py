@@ -535,6 +535,18 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
               else "proposed manifest: .hermes/pipeline.yaml.proposed")
         print("next: review it and commit as .hermes/pipeline.yaml, then run "
               "`hpipe ci-template --repo .` (or re-run `hpipe install claude`)")
+    from . import station_update as su
+    rec = su.read_record(target)
+    now = su.station_state(root)
+    short = now["commit"][:su.SHORT] if now["commit"] else None
+    if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel")) == (
+            now["version"], short, now["channel"]):
+        print("unchanged .hermes/station.json")
+    else:
+        print(f"{verb} .hermes/station.json (station {now['version']})")
+        if not dry_run:
+            (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
+            (target / su.STATION_FILE).write_text(su.record_text(root), encoding="utf-8")
     if not dry_run:
         print(f"next: set {HOME_VAR} to this hermes-pipeline checkout in the shell profile of "
               f"every user of the target (the committed files hold no path):\n"
@@ -664,8 +676,13 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     elif rules_block() not in claude_md:
         findings.append("CLAUDE.md rules block differs from this version")
     findings += _design_findings(target, root, settings, mcp)
+    from . import station_update as su
+    sfind, snotes = su.doctor_lines(target, root)
+    findings += sfind
     for f in findings:
         print(f"finding: {f}")
+    for line in snotes:
+        print(line)
     if findings:
         return 1
     print("ok: Claude Code mode is installed")
