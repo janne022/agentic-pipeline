@@ -111,10 +111,10 @@ def parse_lines(raw: list[str]) -> list[dict]:
     return out
 
 
-def summarize(lines: list[dict]) -> dict:
-    """Per actor: tool-call counts by tool, write count, spawns by type."""
+def summarize(entries: list[dict]) -> dict:
+    """Per actor: tool-call tallies by tool, write count, spawns by type."""
     result: dict[str, dict] = {}
-    for e in lines:
+    for e in entries:
         actor = e.get("actor") or "main"
         row = result.setdefault(actor, {"calls": {}, "writes": 0, "spawns": {}})
         tool = e.get("tool")
@@ -127,8 +127,8 @@ def summarize(lines: list[dict]) -> dict:
     return result
 
 
-def _fmt_counts(counts: dict[str, int], sep: str = " ") -> str:
-    return ", ".join(f"{k}{sep}{v}" for k, v in sorted(counts.items())) or "-"
+def _fmt_counts(tallies: dict[str, int], sep: str = " ") -> str:
+    return ", ".join(f"{k}{sep}{v}" for k, v in sorted(tallies.items())) or "-"
 
 
 def format_table(summary: dict) -> str:
@@ -151,9 +151,9 @@ def format_table(summary: dict) -> str:
     )
 
 
-def turn_line(lines: list[dict]) -> str:
+def turn_line(entries: list[dict]) -> str:
     """`this turn: main 0 edits · frontend-worker 14 edits · spawned: qa-judge×1`."""
-    summary = summarize(lines)
+    summary = summarize(entries)
     parts = []
     for actor in sorted(summary, key=lambda a: (a != "main", a)):
         n = summary[actor]["writes"]
@@ -169,21 +169,21 @@ def turn_line(lines: list[dict]) -> str:
     return "this turn: " + " · ".join(parts)
 
 
-def since_last_stop(lines: list[dict]) -> list[dict]:
+def since_last_stop(entries: list[dict]) -> list[dict]:
     """Lines after the previous Stop, excluding the current (final) Stop line."""
-    stops = [i for i, e in enumerate(lines) if e.get("event") == "Stop"]
-    if stops and stops[-1] == len(lines) - 1:
-        end = len(lines) - 1
+    stops = [i for i, e in enumerate(entries) if e.get("event") == "Stop"]
+    if stops and stops[-1] == len(entries) - 1:
+        end = len(entries) - 1
         start = stops[-2] + 1 if len(stops) > 1 else 0
     else:
-        end = len(lines)
+        end = len(entries)
         start = stops[-1] + 1 if stops else 0
-    return lines[start:end]
+    return entries[start:end]
 
 
 def read_tail(path: Path, limit: int = MAX_STOP_LINES) -> list[dict]:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        tail = deque(fh, maxlen=limit)  # streams; memory bounded to `limit` lines
+        tail = deque(fh, maxlen=limit)  # streams; memory bounded to `limit` entries
     return parse_lines(tail)
 
 
@@ -203,8 +203,8 @@ def hook_main(stdin=None, stdout=None, stderr=None) -> int:
         session = payload.get("session_id")
         if payload.get("hook_event_name") == "Stop" and isinstance(session, str) \
                 and _SESSION_RE.fullmatch(session):
-            lines = read_tail(root / ".hermes" / "runs" / f"{session}.jsonl")
-            print(json.dumps({"systemMessage": turn_line(since_last_stop(lines))},
+            entries = read_tail(root / ".hermes" / "runs" / f"{session}.jsonl")
+            print(json.dumps({"systemMessage": turn_line(since_last_stop(entries))},
                              ensure_ascii=False), file=stdout)
     except Exception as exc:  # noqa: BLE001 - never block the session
         print(f"activity-ledger: {type(exc).__name__}: {exc}"[:200], file=stderr)
@@ -228,10 +228,10 @@ def report_main(repo: Path, session: str | None, show_all: bool) -> int:
         return 2
     elif not show_all:
         files = files[-1:]
-    lines: list[dict] = []
+    entries: list[dict] = []
     for f in files:
-        lines.extend(parse_lines(f.read_text(encoding="utf-8", errors="replace").splitlines()))
-    print(format_table(summarize(lines)))
+        entries.extend(parse_lines(f.read_text(encoding="utf-8", errors="replace").splitlines()))
+    print(format_table(summarize(entries)))
     return 0
 
 
