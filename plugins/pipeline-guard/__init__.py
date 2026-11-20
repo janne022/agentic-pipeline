@@ -33,6 +33,18 @@ _RULE_DATABASE = "G-C"
 _RULE_PROFILE_SKILL = "G-D"
 _RULE_WORKSPACE_ESCAPE = "G-B3"
 _RULE_EVIDENCE = "G-B4"
+# Every rule id this plugin can emit, sorted. tests/test_guard_rule_ids.py keeps
+# it equal to the ids assigned to the _RULE_* constants (#335).
+RULE_IDS: tuple[str, ...] = (
+    "G-A",
+    "G-B2",
+    "G-B3",
+    "G-B4",
+    "G-C",
+    "G-D",
+    "G-E",
+    "G-Z",
+)
 _INTERNAL_ERROR = {
     "action": "block",
     "message": "pipeline-guard internal error (fail-closed)",
