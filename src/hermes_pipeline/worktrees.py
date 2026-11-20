@@ -33,10 +33,13 @@ def _inside(child: str, parent: str) -> bool:
 
 def resolve_main(repo: Path) -> Path:
     """Main worktree of the repo that contains ``repo`` (works from a linked worktree)."""
-    res = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)
+    flag = "--git-common-dir"
+    res = _git(["rev-parse", flag], repo)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or "not a git repository")
     common = Path(res.stdout.strip())
+    if not common.is_absolute():
+        common = Path(repo) / common
     return common.parent if common.name == ".git" else common
 
 
