@@ -80,7 +80,7 @@ def test_clamp_math() -> None:
 
 def test_env_overrides(monkeypatch) -> None:
     monkeypatch.setenv("HPIPE_DEV_TEST_SLOTS", "3")
-    monkeypatch.setenv("HPIPE_DEV_SLOT_WAIT_S", "99999")
+    monkeypatch.setenv(dev_slots.WAIT_ENV, "99999")
     monkeypatch.setenv("HPIPE_DEV_TEST_TIMEOUT_S", "bogus")
     assert dev_slots.slot_count() == 3
     assert dev_slots.wait_limit_s() == dev_slots.TOTAL_CAP_S - dev_slots.MIN_RUN_S
@@ -101,7 +101,7 @@ def test_wsl_pytest_reports_busy_when_the_slot_is_held(tmp_path: Path, monkeypat
     locks = tmp_path / "locks"
     monkeypatch.setenv("HPIPE_DEV_LOCK_DIR", str(locks))
     monkeypatch.setenv("HPIPE_DEV_TEST_SLOTS", "1")
-    monkeypatch.setenv("HPIPE_DEV_SLOT_WAIT_S", "0")
+    monkeypatch.setenv(dev_slots.WAIT_ENV, "0")
     wt = tmp_path / "wt-1"
     wt.mkdir()
     held = dev_slots.try_acquire("other-wt", locks, 1)
@@ -123,7 +123,8 @@ def test_progress_notification_is_sent_when_a_token_is_given(monkeypatch) -> Non
                         lambda *a, **k: (dev_mcp.report_progress("x"), {"ok": 1})[1])
     dev_mcp._tools_call({"name": "t", "arguments": {}, "_meta": {"progressToken": "tok"}},
                         lambda: False)
-    assert sent and sent[0]["method"] == "notifications/progress"
+    assert sent
+    assert sent[0]["method"] == dev_mcp.PROGRESS_METHOD
     assert sent[0]["params"]["progressToken"] == "tok"
     sent.clear()
     dev_mcp.report_progress("after")  # token cleared after the call
