@@ -83,6 +83,43 @@ claude:
 A missing key keeps the fence on; so does an unreadable manifest or any other
 value. `PIPELINE_GUARD_DISABLE=1` disables it with the rest of the guard.
 
+## The prompt secret guard (opt-in, not installed yet)
+
+`hermes_pipeline.prompt_guard` (also `hpipe-prompt-guard`) is a
+`UserPromptSubmit` hook that blocks a prompt containing a pasted credential
+before it reaches the transcript. It reuses the `secrets` gate's detectors
+(private key blocks, AWS keys, quoted credential assignments, quoted
+high-entropy strings, GitHub tokens) and adds `sk-`, Slack `xox` and JWT shapes.
+The block reason names the detector and shows a redacted form (first 4
+characters and the length), never the value, and tells you to use an
+environment variable or a gitignored `.env`. Not detected: a bare unquoted
+token with no known prefix.
+
+- A prompt whose first line is exactly `#allow-secret` is passed through. This
+  is deliberate, for false positives.
+- It fails open: on an internal error (bad JSON, crash) it exits 0 and prints
+  one warning line on stderr, so a broken guard cannot lock you out of the chat.
+
+`hpipe install claude` does not write it yet. To enable it, add this to
+`.claude/settings.json` yourself (the guard protects that file from agents):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --project \"$HPIPE_HOME\" python -P -m hermes_pipeline.prompt_guard"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
 ## How command gates get their environment
 
 `hpipe init` proposes JS/TS gates from the target's `package.json` scripts
