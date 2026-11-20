@@ -13,6 +13,7 @@ t_0b7d66f8 field reference and the G0 algorithm, t_3b27eacf binding resolutions
 C1-C10 and D1-D9). Specs are in [`docs/srs.md`](docs/srs.md) and
 [`docs/std.md`](docs/std.md). The Pipeline 2.0 design is in
 [`docs/pipeline-v2/`](docs/pipeline-v2/).
+Releases are described in [`docs/release.md`](docs/release.md).
 
 ## How it fits together
 
