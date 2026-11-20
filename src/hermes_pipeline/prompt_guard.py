@@ -18,7 +18,7 @@ Deliberate choices:
 * ``#allow-secret`` as the exact first line passes the prompt through.
 * Fail open: any internal error exits 0 without blocking, with a one-line
   warning on stderr. A crashed prompt guard must not lock the owner out of chat.
-* The reason shows a redacted form only (first 4 chars, an ellipsis, the length).
+* The reason shows a redacted form only: the known public prefix (if any) plus the length.
 
 Accepted gap: a bare, unquoted opaque token with no known prefix and no
 assignment around it is not detected; the gate's entropy rule needs quotes.
@@ -45,9 +45,24 @@ EXTRA_PATTERNS = [
 ]
 
 
-def redact(value: str) -> str:
-    """First 4 chars, an ellipsis and the length; never the value itself."""
-    return f"{value[:4]}…({len(value)} chars)"
+# Detectors whose value starts with a public, known prefix; only that prefix is
+# ever shown. Every other detector shows no character of the value.
+KNOWN_PREFIXES = {
+    "provider-key": re.compile(r"^sk-(?:ant-|proj-)?"),
+    "github-token": re.compile(r"^(?:gh[pousr]_|github_pat_)"),
+    "slack-token": re.compile(r"^xox[abprs]-"),
+    "aws-key": re.compile(r"^AKIA"),
+    "jwt": re.compile(r"^eyJ"),
+    "private-key": re.compile(r"^-----BEGIN"),
+}
+
+
+def redact(detector: str, value: str) -> str:
+    """Known prefix (if the detector has one) plus the length, never the value."""
+    pattern = KNOWN_PREFIXES.get(detector)
+    m = pattern.match(value) if pattern else None
+    prefix = m.group(0) if m else ""
+    return f"{prefix}…({len(value)} chars)"
 
 
 def find_secret(prompt: str) -> tuple[str, str] | None:
@@ -83,10 +98,10 @@ def evaluate(prompt: str) -> dict | None:
         "decision": "block",
         "reason": (
             f"Prompt blocked: it looks like it contains a secret "
-            f"(detector: {detector}, value: {redact(value)}). It was not sent. "
+            f"(detector: {detector}, value: {redact(detector, value)}). It was not sent. "
             "Put the value in an environment variable or a gitignored .env "
             "file and refer to it by name instead. If this is a false "
-            f"positive, resend with {ALLOW_MARKER} as the first line."
+            f"positive, resend with {ALLOW_MARKER} as the exact first line of the prompt."
         ),
     }
 
