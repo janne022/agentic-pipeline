@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import dev_slots
 from .mcp_server import (
     DEFAULT_PROTOCOL_VERSION,
     _content,
@@ -121,29 +122,77 @@ def _run(
     timeout: float = 120,
     is_cancelled: Cancel | None = None,
     stdin: Any = None,
+    info: dict[str, Any] | None = None,
 ) -> tuple[int, str, str]:
     """Run a command; returns (exit code, stdout, stderr), decoded as UTF-8.
 
     Exit code -1 means the command was killed: cancelled or past `timeout`.
+    The whole process tree is killed. `info["timed_out"]` is set when the
+    wall-clock `timeout` was the reason; output up to the kill is returned.
+    Progress is reported to the client (if it asked) while the command runs.
     """
+    popen_extra: dict[str, Any] = {}
+    if sys.platform != "win32":
+        popen_extra["start_new_session"] = True
     try:
         proc = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdin=stdin if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_extra,
         )
     except OSError as exc:
         raise ToolError(f"cannot start {cmd[0]}: {exc}") from exc
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     while True:
         try:
             out, err = proc.communicate(timeout=1)
             break
         except subprocess.TimeoutExpired:
-            if (is_cancelled is not None and is_cancelled()) or time.monotonic() > deadline:
-                proc.kill()
+            timed_out = time.monotonic() > deadline
+            if (is_cancelled is not None and is_cancelled()) or timed_out:
+                if info is not None:
+                    info["timed_out"] = timed_out
+                _kill_tree(proc)
                 out, err = proc.communicate()
                 return -1, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+            report_progress(f"running {round(time.monotonic() - started)}s")
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill `proc` and its descendants (taskkill /T on Windows, killpg on POSIX)."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
+    else:
+        import signal
+
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    proc.kill()
+
+
+# Progress notifications. MCP lets a client pass `_meta.progressToken` in a
+# request; the server may then send `notifications/progress`, which resets
+# Claude Code's idle timeout. This server is single-request-at-a-time, so a
+# module-level reporter set by `_tools_call` is enough.
+PROGRESS_EVERY_S = 30.0
+PROGRESS_METHOD = "notifications/" + "progress"
+_progress_state: dict[str, Any] = {"token": None, "n": 0, "last": 0.0}
+
+
+def report_progress(message: str, *, force: bool = False) -> None:
+    token = _progress_state["token"]
+    now = time.monotonic()
+    if token is None or (not force and now - _progress_state["last"] < PROGRESS_EVERY_S):
+        return
+    _progress_state["last"] = now
+    _progress_state["n"] += 1
+    params = {"progressToken": token, "progress": _progress_state["n"], "message": message}
+    _send({"jsonrpc": "2.0", "method": PROGRESS_METHOD, "params": params})
 
 
 def _worktree(arguments: dict[str, Any]) -> Path:
@@ -479,38 +528,68 @@ def _wsl_pytest(arguments: dict[str, Any], is_cancelled: Cancel) -> tuple[dict[s
     name = worktree.name
     if not _SAFE_NAME.match(name) or name in {".", ".."}:
         raise ToolError(f"worktree folder name is not safe as ~/w/<name>: {name!r}")
-    timeout_s = arguments.get("timeout_s", 3000)
-    if not isinstance(timeout_s, int) or isinstance(timeout_s, bool) or not 1 <= timeout_s <= 6 * 3600:
+    timeout_arg = arguments.get("timeout_s")
+    if timeout_arg is not None and (
+            not isinstance(timeout_arg, int) or isinstance(timeout_arg, bool)
+            or not 1 <= timeout_arg <= 6 * 3600):
         raise ToolError("timeout_s must be an integer between 1 and 21600")
+    run_limit = timeout_arg if timeout_arg is not None else dev_slots.run_limit_s()
     tail_lines = arguments.get("tail_lines", 12)
     if not isinstance(tail_lines, int) or isinstance(tail_lines, bool) or tail_lines < 0:
         raise ToolError("tail_lines must be a non-negative integer")
     args = _pytest_args(arguments)
 
     started = time.monotonic()
-    tree = _snapshot_tree(worktree, is_cancelled)
-    archive = subprocess.Popen(
-        ["git", "-c", "core.autocrlf=false", "archive", "--format=tar", tree],
-        cwd=worktree, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    wait_s = dev_slots.wait_limit_s()
+    slot, waited, holders = dev_slots.acquire(
+        str(worktree), wait_s=wait_s, is_cancelled=is_cancelled,
+        on_wait=lambda w: report_progress(f"waiting for a test slot {round(w)}s"),
     )
+    if slot is None:
+        return {
+            "busy": True,
+            "message": "busy: another test run holds the slot",
+            "holders": holders,
+            "waited_s": round(waited),
+            "slots": dev_slots.slot_count(),
+            "exit_code": None,
+            "killed": False,
+            "timed_out": False,
+        }, ("holders",)
     try:
-        env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
-        script = remote_pytest_script(name, args, timeout_s)
-        # Setup (uv sync) gets 15 minutes on top of the pytest timeout.
-        code, out, err = _run(
-            ["wsl", "-d", WSL_DISTRO, "-u", WSL_USER, "--", "bash", "-c", script],
-            env=env, timeout=timeout_s + 900, is_cancelled=is_cancelled, stdin=archive.stdout,
+        # Wait + run stays under the client's idle timeout.
+        limit = int(dev_slots.clamp_run(run_limit, waited))
+        tree = _snapshot_tree(worktree, is_cancelled)
+        archive = subprocess.Popen(
+            ["git", "-c", "core.autocrlf=false", "archive", "--format=tar", tree],
+            cwd=worktree, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
+        info: dict[str, Any] = {}
+        try:
+            env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
+            # The remote `timeout` gets a little less than the wall clock so
+            # pytest's own report usually wins over the hard kill.
+            script = remote_pytest_script(name, args, max(1, limit - 60))
+            code, out, err = _run(
+                ["wsl", "-d", WSL_DISTRO, "-u", WSL_USER, "--", "bash", "-c", script],
+                env=env, timeout=limit, is_cancelled=is_cancelled, stdin=archive.stdout,
+                info=info,
+            )
+        finally:
+            if archive.stdout is not None:
+                archive.stdout.close()
+            archive.wait()
     finally:
-        if archive.stdout is not None:
-            archive.stdout.close()
-        archive.wait()
+        slot.release()
 
     parsed = parse_pytest(out, tail_lines=tail_lines)
+    hard_timeout = bool(info.get("timed_out"))
     payload: dict[str, Any] = {
         "exit_code": code,
         "killed": code == -1,
-        "timed_out": code == 124,
+        "timed_out": code == 124 or hard_timeout,
+        "waited_s": round(waited),
+        "run_limit_s": limit,
         "tree": tree,
         "remote_dir": f"~/w/{name}",
         "args": args,
@@ -519,7 +598,7 @@ def _wsl_pytest(arguments: dict[str, Any], is_cancelled: Cancel) -> tuple[dict[s
         "counts": parsed["counts"],
         "failures": parsed["failures"],
     }
-    if not parsed["summary_found"]:
+    if not parsed["summary_found"] or hard_timeout:
         # Setup failed or pytest never reported: the last lines say why.
         payload["output_tail"] = _tail((out + "\n" + err).splitlines(), 25)
     return payload, ("failures", "output_tail")
@@ -759,8 +838,10 @@ _TABLE: tuple[tuple[str, str, dict[str, Any], Callable], ...] = (
             "args": {"description": "pytest arguments, a list or one shell-quoted string. "
                                     "`-q -rfE` are added when missing.",
                      "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
-            "timeout_s": {"type": "integer", "default": 3000, "minimum": 1,
-                          "description": "pytest timeout inside WSL, in seconds."},
+            "timeout_s": {"type": "integer", "minimum": 1,
+                          "description": "Wall-clock limit of the run in seconds (default "
+                                         "HPIPE_DEV_TEST_TIMEOUT_S, 1500); clamped so slot "
+                                         "wait + run stays under 1700 s."},
             "tail_lines": _TAIL,
         }, ["worktree"]),
         _wsl_pytest,
@@ -866,12 +947,16 @@ class _DevInbox(_Inbox):
 
 def _tools_call(params: dict[str, Any], is_cancelled: Cancel) -> dict[str, Any]:
     name = str(params.get("name") or "")
+    token = (params.get("_meta") or {}).get("progressToken") if isinstance(params.get("_meta"), dict) else None
+    _progress_state.update(token=token if isinstance(token, (str, int)) else None, n=0, last=time.monotonic())
     try:
         payload = call_tool(name, params.get("arguments") or {}, is_cancelled=is_cancelled)
     except ToolError as exc:
         return _content(str(exc), is_error=True)
     except (OSError, ValueError) as exc:
         return _content(f"{name} failed: {exc}", is_error=True)
+    finally:
+        _progress_state["token"] = None
     return _content(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
