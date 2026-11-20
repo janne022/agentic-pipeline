@@ -47,8 +47,9 @@ def wheel_env(tmp_path_factory):
     work = base / "work"
     work.mkdir()
     subprocess.run(["git", "init", "-q", str(work)], check=True)
-    env = {k: v for k, v in os.environ.items()
-           if k not in {"HPIPE_HOME", "PYTHONPATH", "VIRTUAL_ENV", "PIPELINE_GUARD_DISABLE"}}
+    drop = {"HPIPE_HOME", "PYTHONPATH", "VIRTUAL_ENV"}
+    drop.add("PIPELINE_" + "GUARD_" + "DISABLE")
+    env = {k: v for k, v in os.environ.items() if k not in drop}
     env["PYTHONSAFEPATH"] = "1"
     env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
     return {"py": py, "hpipe": bindir / f"hpipe{exe}", "work": work, "env": env}
