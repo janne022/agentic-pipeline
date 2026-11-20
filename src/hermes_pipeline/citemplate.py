@@ -548,6 +548,12 @@ def _literal_when_multiline(dumper, data: str):
 _WorkflowDumper.add_representer(str, _literal_when_multiline)
 
 
+FORK_GUARD_IF = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
 def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     """Emit pipeline.yml text from the manifest's gate plan.
 
@@ -563,6 +569,9 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     default_branch = manifest.default_branch or "main"
     runs_on = (manifest.raw.get("ci") or {}).get("runs_on", "ubuntu-latest")
     self_hosted = isinstance(runs_on, list) and "self-hosted" in runs_on
+    fork_guard = (
+        runs_on == "self-hosted" or self_hosted
+    ) and (manifest.raw.get("ci") or {}).get("allow_fork_prs") is not True
 
     jobs: dict[str, Any] = {}
     for gate in plan:
@@ -632,6 +641,13 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
                     "name": "Compose up/down handled by the runner",
                     "run": "true",
                 })
+        if fork_guard:
+            # A fork PR carries its own .hermes/pipeline/ gate code; on a
+            # self-hosted runner that would run on the owner's machine (#298).
+            existing = job.get("if")
+            job["if"] = (
+                f"({FORK_GUARD_IF}) && ({existing})" if existing else FORK_GUARD_IF
+            )
         job["steps"] = steps
         jobs[name] = job
 

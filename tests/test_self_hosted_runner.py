@@ -26,3 +26,44 @@ def test_invalid_runner_labels_fail_closed(tmp_path, value):
     manifest.write_text(f"version: 1\nci:\n  runs_on: {value}\n")
     with pytest.raises(ManifestError, match="ci.runs_on"):
         load_validate(manifest)
+
+
+GUARD = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+def _jobs(tmp_path, ci):
+    manifest = tmp_path / "pipeline.yaml"
+    manifest.write_text(f"version: 1\nstacks: [python]\nci:\n{ci}")
+    return yaml.safe_load(generate_workflow(load_validate(manifest), repo_root=tmp_path))["jobs"]
+
+
+@pytest.mark.parametrize("runs_on", ["[self-hosted, Linux]", "self-hosted"])
+def test_self_hosted_jobs_get_fork_guard(tmp_path, runs_on):
+    jobs = _jobs(tmp_path, f"  runs_on: {runs_on}\n")
+    assert jobs
+    for name, job in jobs.items():
+        if name == "pr-checklist":
+            assert job["if"] == f"({GUARD}) && (github.event_name == 'pull_request')"
+        else:
+            assert job["if"] == GUARD
+
+
+def test_hosted_runner_has_no_fork_guard(tmp_path):
+    jobs = _jobs(tmp_path, "  runs_on: ubuntu-latest\n")
+    assert all(GUARD not in str(job.get("if", "")) for job in jobs.values())
+    assert jobs["pr-checklist"]["if"] == "github.event_name == 'pull_request'"
+
+
+def test_allow_fork_prs_opts_out(tmp_path):
+    jobs = _jobs(tmp_path, "  runs_on: [self-hosted]\n  allow_fork_prs: true\n")
+    assert all(GUARD not in str(job.get("if", "")) for job in jobs.values())
+
+
+def test_allow_fork_prs_must_be_bool(tmp_path):
+    manifest = tmp_path / "pipeline.yaml"
+    manifest.write_text("version: 1\nci:\n  allow_fork_prs: 'yes'\n")
+    with pytest.raises(ManifestError, match="ci.allow_fork_prs"):
+        load_validate(manifest)

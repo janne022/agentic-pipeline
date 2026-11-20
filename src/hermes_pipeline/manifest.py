@@ -224,6 +224,8 @@ def load_validate(path: Path) -> Manifest:
             (isinstance(runs_on, list) and runs_on and
              all(isinstance(label, str) and label.strip() for label in runs_on))):
         _err(errors, "ci.runs_on: must be a non-empty runner label or non-empty list of labels")
+    if "allow_fork_prs" in ci and not isinstance(ci["allow_fork_prs"], bool):
+        _err(errors, "ci.allow_fork_prs: must be a boolean")
     required_checks = ci.get("required_checks") or _default_required_checks(raw, gates)
     canonical = set(CANONICAL_GENERIC) | {"doc-claims"} | {
         k.replace("_", "-") for k in GATE_KEYS
