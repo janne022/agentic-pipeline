@@ -364,18 +364,23 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     return text[:start] + block + text[end:], []
 
 
+def _lf(data: bytes) -> bytes:
+    """CRLF -> LF; the vendored ladder files are all text, installed with LF."""
+    return data.replace(b"\r\n", b"\n")
+
+
 def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
     """(missing, differing) vendored gate files for the target."""
     from .init import vendor_pipeline
 
     with tempfile.TemporaryDirectory() as tmp:
-        want = {p.name: p.read_bytes() for p in vendor_pipeline(Path(tmp))}
+        want = {p.name: _lf(p.read_bytes()) for p in vendor_pipeline(Path(tmp))}
     missing, differing = [], []
     for name, content in want.items():
         path = target / ".hermes" / "pipeline" / name
         if not path.is_file():
             missing.append(name)
-        elif path.read_bytes() != content:
+        elif _lf(path.read_bytes()) != content:
             differing.append(name)
     return missing, differing
 
