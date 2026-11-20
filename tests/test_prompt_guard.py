@@ -107,3 +107,41 @@ def test_large_prompt_is_fast(monkeypatch, capsys):
     code, out, _ = _run(monkeypatch, capsys, _prompt(text))
     assert (code, out) == (0, "")
     assert time.monotonic() - start < 5
+
+
+PREFIXED = {
+    "provider-key": "sk-",
+    "github-token": "ghp_",
+    "slack-token": "xoxb-",
+    "aws-key": "AKIA",
+    "jwt": "eyJ",
+}
+
+
+@pytest.mark.parametrize("detector", sorted(PREFIXED))
+def test_known_prefix_detectors_show_only_prefix_and_length(monkeypatch, capsys, detector):
+    value = CASES[detector]
+    _, out, _ = _run(monkeypatch, capsys, _prompt(f"here: {value}"))
+    reason = json.loads(out)["reason"]
+    assert f"{PREFIXED[detector]}\u2026({len(value)} chars)" in reason
+    assert value[len(PREFIXED[detector]) : len(PREFIXED[detector]) + 4] not in reason
+
+
+@pytest.mark.parametrize("detector", ["api-key", "high-entropy"])
+def test_other_detectors_show_no_characters_of_the_value(monkeypatch, capsys, detector):
+    _, out, _ = _run(monkeypatch, capsys, _prompt(f"x {CASES[detector]}"))
+    reason = json.loads(out)["reason"]
+    assert f"\u2026({len(BODY)} chars)" in reason
+    assert BODY[:4] not in reason
+
+
+def test_short_quoted_credential_is_fully_hidden(monkeypatch, capsys):
+    _, out, _ = _run(monkeypatch, capsys, _prompt("password = 'abcd1234'"))
+    reason = json.loads(out)["reason"]
+    assert "abcd" not in reason and "\u2026(8 chars)" in reason
+
+
+def test_reason_states_exact_first_line_escape_hatch(monkeypatch, capsys):
+    _, out, _ = _run(monkeypatch, capsys, _prompt(CASES["provider-key"]))
+    assert "exact first line" in json.loads(out)["reason"]
+    assert "#allow-secret" in json.loads(out)["reason"]
