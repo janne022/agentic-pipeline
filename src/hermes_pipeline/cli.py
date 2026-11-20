@@ -352,6 +352,16 @@ def main(argv: list[str] | None = None) -> int:
     p_lint.add_argument("contract", type=Path)
     p_lint.add_argument("--json", action="store_true", dest="as_json")
 
+    p_feat = sub.add_parser("features", help="the feature registry")
+    feat_sub = p_feat.add_subparsers(dest="features_operation", required=True)
+    p_feat_readme = feat_sub.add_parser(
+        "readme", help="check or rewrite the generated feature list in README.md"
+    )
+    p_feat_mode = p_feat_readme.add_mutually_exclusive_group()
+    p_feat_mode.add_argument("--check", action="store_true", help="fail if README.md is stale (default)")
+    p_feat_mode.add_argument("--write", action="store_true", help="rewrite the block in README.md")
+    p_feat_readme.add_argument("--repo", type=Path, default=Path("."))
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
@@ -399,6 +409,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"hpipe findings: {exc}", file=sys.stderr)
                 return 2
         return report_main(args.data, args.as_json)
+
+    if args.command == "features":
+        from .features_doc import readme_main
+        return readme_main(args.repo.resolve(), args.write)
 
     if args.command == "spec":
         from .spec_lint import run as lint_run

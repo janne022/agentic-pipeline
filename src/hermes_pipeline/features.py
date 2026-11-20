@@ -67,6 +67,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:decisions list', 'default', 'List decision records.', known_gap='#335'),
     _f('cli:decisions set', 'default', 'Write a decision record beside its feature.', known_gap='#335'),
     _f('cli:deps scan', 'default', 'Verify dependency decision records offline.', known_gap='#335'),
+    _f('cli:features readme', 'checkout-only', 'Check or rewrite the generated feature list in README.md.', used_by=('maintainers',), reason='Reads this repo README and the registry; a target has neither.'),
     _f('cli:findings', 'checkout-only', 'Pattern report over harvested qa-judge review findings.', used_by=('owner',), reason='Reads data/review-findings, which exists only in this checkout.', known_gap='#335'),
     _f('cli:graph build', 'default', 'Build or refresh the local repository graph.', known_gap='#335'),
     _f('cli:graph query', 'default', 'Query the latest graph snapshot.', known_gap='#335'),
