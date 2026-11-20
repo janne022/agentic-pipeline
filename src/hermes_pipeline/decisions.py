@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as _dt
 import fnmatch
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -231,14 +232,28 @@ def parse_record(path: Path, repo_root: Path) -> Decision:
 
 
 def record_paths(repo_root: Path) -> list[Path]:
-    """Every `**/docs/decisions/*.md`, sorted, with ignored trees skipped."""
+    """Every `**/docs/decisions/*.md`, sorted, with ignored trees skipped.
+
+    A directory below the root that is itself a separate work tree (it holds a
+    `.git` file or directory) is not part of this repo's records: sibling
+    worktree copies would otherwise shadow the repo's own record.
+    """
     root = Path(repo_root)
     found: list[Path] = []
-    for path in root.rglob(f"{DECISIONS_DIR}/*.md"):
-        parts = set(path.relative_to(root).parts)
-        if parts & SKIP_DIRS:
-            continue
-        found.append(path)
+    for dirpath, dirnames, _files in os.walk(root):
+        here = Path(dirpath)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in SKIP_DIRS
+            and not (here / d / ".git").exists()
+            and not (here / d).relative_to(root).as_posix().endswith(
+                (".worktrees", ".claude/worktrees")
+            )
+        )
+        rel = here.relative_to(root).as_posix()
+        if rel == DECISIONS_DIR or rel.endswith("/" + DECISIONS_DIR):
+            found.extend(sorted(here.glob("*.md")))
     return sorted(found)
 
 
