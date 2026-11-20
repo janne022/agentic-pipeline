@@ -1,10 +1,13 @@
 """UserPromptSubmit hook: refuse prompts that contain a pasted credential (#314).
 
-A secret typed into the chat lives in the transcript for good. This hook reads
-the Claude Code hook payload on stdin and, when the prompt holds a
-high-confidence token, blocks it with the documented contract: JSON
+This hook reads the Claude Code hook payload on stdin and, when the prompt
+holds a high-confidence token, blocks it with the documented contract: JSON
 ``{"decision": "block", "reason": ...}`` on stdout, exit 0. Claude Code shows
-the reason to the user and erases the prompt from context.
+the reason to the user only and does not add it to the model's context. The
+output also sets ``suppressOriginalPrompt`` so the block message does not echo
+the prompt back. The guard keeps the secret out of the model's context and out
+of that message; it does NOT erase it from disk: a blocked prompt can still
+appear in the session transcript and prompt history, so rotate a pasted secret.
 
 Detection reuses the ``secrets`` gate (`secrets._match_line`): private key
 blocks, AWS keys, quoted credential assignments, quoted high-entropy strings and
@@ -73,6 +76,10 @@ def evaluate(prompt: str) -> dict | None:
         return None
     detector, value = hit
     return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "suppressOriginalPrompt": True,
+        },
         "decision": "block",
         "reason": (
             f"Prompt blocked: it looks like it contains a secret "
