@@ -317,6 +317,7 @@ jobs:
     - Linux
     - X64
     - hermes-pipeline
+    - hermes-heavy
     timeout-minutes: 90
     env:
       UV_PYTHON: "3.12"
