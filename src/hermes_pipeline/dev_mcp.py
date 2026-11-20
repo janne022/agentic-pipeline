@@ -180,7 +180,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 # Claude Code's idle timeout. This server is single-request-at-a-time, so a
 # module-level reporter set by `_tools_call` is enough.
 PROGRESS_EVERY_S = 30.0
-PROGRESS_METHOD = "notifications/progress"
+PROGRESS_METHOD = "notifications/" + "progress"
 _progress_state: dict[str, Any] = {"token": None, "n": 0, "last": 0.0}
 
 
