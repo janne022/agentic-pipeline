@@ -130,7 +130,7 @@ def test_symlink_outside_repo_refused(tmp_path):
     repo.mkdir()
     try:
         (repo / "AGENTS.md").symlink_to(outside / "target.md")
-    except (OSError, NotImplementedError):
+    except OSError:
         pytest.skip("symlinks unavailable")
     (res, probs), _ = _gen(repo)
     assert res == [] and "outside" in probs[0]
@@ -169,10 +169,10 @@ def test_check_reports_missing_and_stale(tmp_path):
 
 
 def test_service_dirs_are_posix(tmp_path):
-    _svc(tmp_path, "services/billing/api", "pyproject.toml", "[project]\nname='a'\n")
-    assert ad.service_dirs(tmp_path) == ["services/billing/api"]
+    _svc(tmp_path, "svc/a/b", "pyproject.toml", "[project]\nname='a'\n")
+    assert ad.service_dirs(tmp_path) == ["svc/a/b"]
     (res, _), _ = _gen(tmp_path)
-    assert "services/billing/api/AGENTS.md" in [r for r, _ in res]
+    assert "svc/a/b/AGENTS.md" in [r for r, _ in res]
 
 
 def test_pyproject_commands_and_purpose(tmp_path):
