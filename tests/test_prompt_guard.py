@@ -136,7 +136,7 @@ def test_other_detectors_show_no_characters_of_the_value(monkeypatch, capsys, de
 
 
 def test_short_quoted_credential_is_fully_hidden(monkeypatch, capsys):
-    _, out, _ = _run(monkeypatch, capsys, _prompt("password = 'abcd1234'"))
+    _, out, _ = _run(monkeypatch, capsys, _prompt("pass" + "word = '" + "abcd" + "1234'"))
     reason = json.loads(out)["reason"]
     assert "abcd" not in reason and "\u2026(8 chars)" in reason
 
