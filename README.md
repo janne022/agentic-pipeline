@@ -86,6 +86,25 @@ your machine. `ci.allow_fork_prs: true` removes that guard. This is dangerous:
 fork PRs then execute arbitrary code on the self-hosted runner. Use it only
 for a private repo with trusted contributors.
 
+To cap how many heavy suites run at once, give a gate its own `runs_on`
+(same rules as `ci.runs_on`: a label or a non-empty list of labels). It
+overrides `ci.runs_on` for that gate's job only; every other job keeps the
+shared set. This repo gives `unit` the extra label `hermes-heavy`:
+
+```yaml
+gates:
+  unit:
+    cmd: "PYTHONPATH=src uv run pytest -q"
+    runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
+```
+
+Only runners carrying that label take the job, so at most that many run at
+once. Add the label to a runner with
+`gh api -X POST repos/<o>/<r>/actions/runners/<id>/labels -f 'labels[]=hermes-heavy'`
+(list ids with `gh api repos/<o>/<r>/actions/runners`). When no labelled
+runner is free the job waits in GitHub's queue; it does not fall back to the
+other runners.
+
 ### Core
 
 ```bash

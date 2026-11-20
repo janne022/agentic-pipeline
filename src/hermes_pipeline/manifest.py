@@ -54,6 +54,12 @@ def _reject_multiline_cmd(errors: list[str], where: str, v: Any) -> None:
         )
 
 
+def _valid_runs_on(runs_on) -> bool:
+    return bool((isinstance(runs_on, str) and runs_on.strip()) or
+                (isinstance(runs_on, list) and runs_on and
+                 all(isinstance(label, str) and label.strip() for label in runs_on)))
+
+
 @dataclass
 class GateSpec:
     cmd: str
@@ -63,6 +69,8 @@ class GateSpec:
     # CI environment for the command: None = detect, "node" = JS toolchain
     # and dependency install, "none" = checkout only.
     setup: str | None = None
+    # Per-gate runner override (same shape as `ci.runs_on`); None = inherit.
+    runs_on: str | list[str] | None = None
 
 
 # Closed set for `gates.<name>.setup`.
@@ -219,10 +227,7 @@ def load_validate(path: Path) -> Manifest:
     provider = ci.get("provider", "github-actions")
     if provider != "github-actions":
         _err(errors, f"ci.provider: unknown provider {provider!r} (v1: github-actions)")
-    runs_on = ci.get("runs_on", "ubuntu-latest")
-    if not ((isinstance(runs_on, str) and runs_on.strip()) or
-            (isinstance(runs_on, list) and runs_on and
-             all(isinstance(label, str) and label.strip() for label in runs_on))):
+    if not _valid_runs_on(ci.get("runs_on", "ubuntu-latest")):
         _err(errors, "ci.runs_on: must be a non-empty runner label or non-empty list of labels")
     if "allow_fork_prs" in ci and not isinstance(ci["allow_fork_prs"], bool):
         _err(errors, "ci.allow_fork_prs: must be a boolean")
@@ -486,6 +491,7 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
             "timeout_minutes": getattr(spec, "timeout_minutes", 15),
             "required": True,
             "setup": getattr(spec, "setup", None),
+            "runs_on": getattr(spec, "runs_on", None),
         }
         if key == "contract_drift":
             entry["spec"] = spec.spec
@@ -629,7 +635,15 @@ def _validate_gate(
             f"gates.{key}.setup: must be one of {', '.join(GATE_SETUP_VALUES)}",
         )
         setup = None
-    return GateSpec(cmd, workdir, timeout_minutes, env, setup)
+    runs_on = val.get("runs_on")
+    if runs_on is not None and not _valid_runs_on(runs_on):
+        _err(
+            errors,
+            f"gates.{key}.runs_on: must be a non-empty runner label or "
+            "non-empty list of labels",
+        )
+        runs_on = None
+    return GateSpec(cmd, workdir, timeout_minutes, env, setup, runs_on)
 
 
 def _validate_doc_claims(val: dict[str, Any], errors: list[str]) -> DocClaimsSpec:
