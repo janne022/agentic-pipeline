@@ -45,6 +45,9 @@ DELEGATE_TOOLS = frozenset({"Task", "Agent"})
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash"})
 DEV_TOOL_PREFIX = "dev:"  # manifest shorthand for the hpipe-dev MCP tools
 CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
+HPIPE_TOOL_PREFIX = "hpipe:"  # manifest shorthand for the read-only hpipe MCP tools
+HPIPE_ALL = "hpipe:*"  # expands to every tool mcp_server.TOOLS publishes
+CLAUDE_HPIPE_PREFIX = "mcp__hpipe__"
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
      "outputs", "model_binding", "claude_model"}
@@ -58,7 +61,26 @@ class RoleError(ValueError):
 def _known_tool(tool: str) -> bool:
     return tool in WRITE_TOOLS or tool in READ_TOOLS or (
         tool.startswith(DEV_TOOL_PREFIX) and len(tool) > len(DEV_TOOL_PREFIX)
-    )
+    ) or (tool.startswith(HPIPE_TOOL_PREFIX) and len(tool) > len(HPIPE_TOOL_PREFIX))
+
+
+def hpipe_tool_names() -> list[str]:
+    """Every tool the read-only hpipe MCP server publishes: the one source of truth."""
+    from .mcp_server import TOOLS
+
+    return [t["name"] for t in TOOLS]
+
+
+def _expand_hpipe(tools: list[Any]) -> list[Any]:
+    """Replace the `hpipe:*` shorthand with one `hpipe:<tool>` per published tool."""
+    out: list[Any] = []
+    for tool in tools:
+        if tool == HPIPE_ALL:
+            out += [HPIPE_TOOL_PREFIX + n for n in hpipe_tool_names()
+                    if HPIPE_TOOL_PREFIX + n not in tools]
+        else:
+            out.append(tool)
+    return out
 
 
 def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -78,6 +100,8 @@ def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
         name = entry["name"]
         if name in roles:
             raise RoleError(f"duplicate role {name!r}")
+        if isinstance(entry.get("tools"), list):
+            entry = {**entry, "tools": _expand_hpipe(entry["tools"])}
         _validate(name, entry)
         roles[name] = entry
     missing = [r for r in REQUIRED_ROLES if r not in roles]
@@ -120,6 +144,8 @@ def _validate(name: str, role: dict[str, Any]) -> None:
 def _claude_tool(tool: str) -> str:
     if tool.startswith(DEV_TOOL_PREFIX):
         return CLAUDE_DEV_PREFIX + tool[len(DEV_TOOL_PREFIX):]
+    if tool.startswith(HPIPE_TOOL_PREFIX):
+        return CLAUDE_HPIPE_PREFIX + tool[len(HPIPE_TOOL_PREFIX):]
     return tool
 
 

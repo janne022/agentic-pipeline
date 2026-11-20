@@ -197,7 +197,7 @@ def role_configuration(role: str) -> dict[str, Any]:
     entry = roles[role]
     return {
         "name": role, "access": entry["access"], "tools": [_claude_tool(t) for t in entry["tools"]],
-        "builtin_tools": [t for t in entry["tools"] if not t.startswith("dev:")],
+        "builtin_tools": [t for t in entry["tools"] if not t.startswith(("dev:", "hpipe:"))],
         "claude_model": entry["claude_model"],
         "instructions": (f"Hermes pipeline role {role}: {entry['purpose']} Work only inside the assigned "
                          f"worktree." + (" Read-only: make no edits." if entry["access"] == "read-only" else "")),
