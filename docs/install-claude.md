@@ -196,3 +196,33 @@ Differing existing content (a changed guard entry, an `hpipe`/`hpipe-dev` server
 a gate file, an agent role, the generated workflow, the rules block) stops the
 install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
+
+## Updating
+
+The station is the checkout `HPIPE_HOME` points to. `hpipe install claude`
+records where a target came from in `.hermes/station.json` (`version`, `commit`,
+`channel`, `installed_at`; commit it with the install). `install doctor`
+compares it with the station: `ok` when they match, a `finding` (exit 1) when
+the station moved, `note: no station.json` for installs that predate the file.
+
+```bash
+hpipe update --check                  # exit 0 up to date, 10 update available
+hpipe update                          # release channel: checkout --detach v<latest>, uv sync
+hpipe update --channel main           # git pull --ff-only on main, uv sync
+hpipe update --target ~/src/andaluz   # also prints the re-install command
+```
+
+`--station PATH` overrides `HPIPE_HOME`; without either, the package's own
+checkout is used if it is a git repo. `--check` fetches tags and reports the
+current version and commit, the latest `v*` release (read with
+`git ls-remote --tags origin`, semver order) and the commits behind
+`origin/main`. An update is available on the release channel when the latest
+tag is newer than the station version, on the main channel when the station is
+behind `origin/main`. An update refuses a dirty tree, a detached HEAD that is
+not a release tag, and (main channel) any branch but `main`; it never resets
+or forces.
+
+Re-installing writes guard-protected files, so run it yourself, outside the
+Claude session: `hpipe install claude --force --repo <repo>`. `--apply` runs
+it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
+(exit 3, command printed instead).

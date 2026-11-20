@@ -67,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return install_cli_main(list(argv[1:]))
 
+    if argv and argv[0] == "update":
+        from .station_update import update_main
+
+        return update_main(list(argv[1:]))
+
     if argv and argv[0] == "opencode":
         from .opencode_adapter import opencode_cli_main
 
