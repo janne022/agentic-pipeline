@@ -27,6 +27,7 @@ from ._controller_base import (
     product_direction_projection,
     validate_milestone_dag,
 )
+from ._controller_approvals import require_signed_approval
 from .acceptance_executor import digest
 from .testing_contracts import ID, SHA, ContractError, validate_planning_outputs
 
@@ -594,8 +595,10 @@ class _FeaturesMixin:
 
     def approve_test_correction(
         self, feature_id: str, correction_id: int, *, approver: str, diff_hash: str, contract_hash: str,
+        signature: str | None = None,
     ) -> dict[str, Any]:
-        """Approve a correction (approver name is NOT authenticated, owner decision D1).
+        """Approve a correction (approver name is NOT authenticated unless ``approvals.require_signature`` lists
+        ``test_correction``; then ``signature`` must be an SSH signature by an allowed signer named ``approver``, #279).
 
         The approver must differ from the requester, the session that approved
         the contract and every worker that leased the feature, and must name the
@@ -620,6 +623,9 @@ class _FeaturesMixin:
                     raise ControllerError("stale_test_correction", "$.diff_hash", [current, feature["contract_sha256"]],
                                           [diff_hash, contract_hash], category="RUN_PROTOCOL_ERROR", retryable=False,
                                           required_action="review the current diff and contract and approve their hashes")
+                signed = require_signed_approval(
+                    self.root, "test_correction", name=approver, signature=signature, feature_id=feature_id,
+                    correction_id=correction_id, diff_hash=diff_hash, contract_hash=contract_hash)
                 approver_row = conn.execute(
                     "SELECT actor_role FROM journal_events WHERE feature_id = ? AND event_type = 'CONTRACT_APPROVED' "
                     "AND contract_hash = ? ORDER BY seq DESC LIMIT 1", (feature_id, contract_hash)).fetchone()
@@ -645,9 +651,25 @@ class _FeaturesMixin:
                         "UPDATE milestones SET state = 'QUEUED', verified_head_sha = NULL, verified_contract_sha256 = NULL, "
                         "verified_evidence_id = NULL WHERE feature_id = ? AND milestone_id = ? AND state = 'VERIFIED'",
                         (feature_id, mid))
+                result = {"correction_id": correction_id, "status": "APPROVED", "approver": approver,
+                          "invalidated_milestones": affected, "approved_at": now}
+                if signed is not None:
+                    result["signed_by"] = signed
+                    # No revision bump: the approval changes no feature state, so replay still chains.
+                    self._append_journal(
+                        conn, feature_id=feature_id, milestone_id=None, event_type="TEST_CORRECTION_APPROVED",
+                        actor_role="signed_approver", run_id=None, lease_id=None,
+                        expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
+                        contract_hash=contract_hash, evidence_ids=[],
+                        idempotency_key=f"approve_test_correction:{feature_id}:{correction_id}",
+                        payload_for_idempotency={"op": "approve_test_correction", "feature_id": feature_id,
+                                                 "correction_id": correction_id, "approver": approver,
+                                                 "diff_hash": diff_hash, "contract_hash": contract_hash,
+                                                 "signature_sha256": signed["signature_sha256"]},
+                        details={"approver": approver, "correction_id": correction_id, "diff_hash": diff_hash, **signed},
+                        result_snapshot=result)
                 conn.execute("COMMIT")
-                return {"correction_id": correction_id, "status": "APPROVED", "approver": approver,
-                        "invalidated_milestones": affected, "approved_at": now}
+                return result
             except Exception:
                 conn.execute("ROLLBACK")
                 raise

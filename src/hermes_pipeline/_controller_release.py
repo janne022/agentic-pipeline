@@ -14,6 +14,7 @@ from typing import Any, Callable
 import uuid
 import warnings
 
+from ._controller_approvals import require_signed_approval, signature_binding
 from .acceptance_executor import verify_artifacts
 from .mergeauth import SourceError
 from .testing_contracts import SHA
@@ -317,8 +318,11 @@ class _ReleaseMixin:
         visual_evidence: dict[str, Any] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
+        signature: str | None = None,
     ) -> dict[str, Any]:
-        """Record a review claim after QA admission; reviewer identity is not authenticated here."""
+        """Record a review claim after QA admission; reviewer identity is not authenticated unless
+        ``approvals.require_signature`` lists ``review_verdict``, then ``signature`` must be an SSH signature
+        by an allowed signer named ``reviewer`` over this head, verdict and findings (#279)."""
         valid_verdicts = {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
         if verdict not in valid_verdicts:
             raise ControllerError("invalid_verdict", "$.verdict", f"one of {valid_verdicts}", verdict)
@@ -353,6 +357,8 @@ class _ReleaseMixin:
             "defects": defects or [],
             "visual_evidence": visual_evidence or {},
         }
+        if signature:
+            idem_payload["signature_sha256"] = signature_binding(signature)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -366,6 +372,9 @@ class _ReleaseMixin:
                     return cached
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
+                signed = require_signed_approval(
+                    self.root, "review_verdict", name=reviewer.strip(), signature=signature, feature_id=feature_id,
+                    head_sha=head_sha, verdict=verdict, findings=defects or [])
 
                 # Reject self-review if reviewer held a worker lease
                 l_workers = conn.execute(
@@ -460,6 +469,8 @@ class _ReleaseMixin:
                     "defects": defects or [],
                     "state": state,
                 }
+                if signed is not None:
+                    res["signed_by"] = signed
                 self._append_journal(
                     conn,
                     feature_id=feature_id,
@@ -481,6 +492,7 @@ class _ReleaseMixin:
                         "review_url": review_url,
                         "defects": defects or [],
                         "visual_evidence": visual_evidence or {},
+                        **({"signed_by": signed} if signed is not None else {}),
                     },
                     result_snapshot=res,
                 )

@@ -28,6 +28,10 @@ def freeze(root: Path) -> dict:
               'src/hermes_pipeline/acceptance_reports.py', 'src/hermes_pipeline/testing_contracts.py',
               'src/hermes_pipeline/acceptance_executor.py', 'src/hermes_pipeline/controller.py',
               'scripts/verify-p1.py', 'scripts/verify-p2.py') if (root / name).is_file()]
+    from .approval_signature import signers_path_for_freeze  # the configured allowed_signers file is part of the harness (#279)
+    signers = signers_path_for_freeze(root)
+    if signers and (root / signers).is_file():
+        paths.append(root / signers)
     return {str(p.relative_to(root)): digest(p.read_bytes()) for p in sorted(paths)}
 
 

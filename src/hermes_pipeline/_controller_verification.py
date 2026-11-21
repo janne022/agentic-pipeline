@@ -18,6 +18,7 @@ import uuid
 
 from . import test_correction
 from .acceptance_executor import digest, verify_artifacts, verify_frozen
+from .approval_signature import signers_path_for_freeze, touched_paths
 from .protected_set import diff_findings
 from .testing_contracts import LAYERS, SHA, validate_contract
 from ._controller_base import (
@@ -429,6 +430,12 @@ class _VerificationMixin:
                         required_action="revert unauthorized test/contract changes or record an approved contract change",
                     ) from exc
 
+            signers_rel = signers_path_for_freeze(self.root)  # trusted root manifest, not the candidate's
+            if signers_rel and touched_paths(worktree, f_row["base_sha"], signers_rel):
+                raise ControllerError(
+                    "approval_signers_modified", "$.approvals.allowed_signers", "allowed_signers unchanged by the candidate",
+                    signers_rel, category="SECURITY_INCIDENT", retryable=False,
+                    required_action="revert the change; only the owner changes who may sign approvals")
             head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,

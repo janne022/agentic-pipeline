@@ -149,6 +149,8 @@ class Manifest:
     doc_claims: DocClaimsSpec | None = None
     vendored: list[str] = field(default_factory=list)
     release_enabled: bool = False
+    approvals_allowed_signers: str | None = None
+    approvals_require_signature: list[str] = field(default_factory=list)
     conventions: Conventions = field(default_factory=Conventions)
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -314,6 +316,9 @@ def load_validate(path: Path) -> Manifest:
                 else:
                     release_enabled = block["enabled"]
 
+    # approvals: block (#279). Opt-in SSH-signed approvals; empty require_signature keeps names unauthenticated.
+    approvals_signers, approvals_required = _validate_approvals(raw.get("approvals"), errors)
+
     if errors:
         raise ManifestError(errors)
 
@@ -342,10 +347,47 @@ def load_validate(path: Path) -> Manifest:
         doc_claims=doc_claims,
         vendored=vendored,
         release_enabled=release_enabled,
+        approvals_allowed_signers=approvals_signers,
+        approvals_require_signature=approvals_required,
         conventions=conventions,
         raw=raw,
         warnings=warnings,
     )
+
+
+APPROVAL_KINDS = ("test_correction", "review_verdict")
+
+
+def _validate_approvals(block: Any, errors: list[str]) -> tuple[str | None, list[str]]:
+    """Validate ``approvals: {allowed_signers: <repo-relative path>, require_signature: [kinds]}``."""
+    if block is None:
+        return None, []
+    if not isinstance(block, dict):
+        _err(errors, "approvals: must be a mapping")
+        return None, []
+    for key in block:
+        if key not in ("allowed_signers", "require_signature"):
+            _err(errors, f"approvals.{key}: unknown key (allowed: allowed_signers, require_signature)")
+    signers = block.get("allowed_signers")
+    if signers is not None:
+        if (not isinstance(signers, str) or not signers.strip() or signers.startswith(("/", "\\"))
+                or re.match(r"^[A-Za-z]:", signers) or ".." in signers.replace("\\", "/").split("/")):
+            _err(errors, "approvals.allowed_signers: must be a non-empty repo-relative path without '..'")
+            signers = None
+    required: list[str] = []
+    if block.get("require_signature") is not None:
+        raw_kinds = block["require_signature"]
+        if not isinstance(raw_kinds, list):
+            _err(errors, "approvals.require_signature: must be a list")
+        else:
+            for kind in raw_kinds:
+                if kind not in APPROVAL_KINDS:
+                    _err(errors, f"approvals.require_signature: unknown kind {kind!r} (allowed: {', '.join(APPROVAL_KINDS)})")
+                elif kind not in required:
+                    required.append(kind)
+    if required and signers is None:
+        _err(errors, "approvals.allowed_signers: required when require_signature is not empty")
+    return (signers.strip() if isinstance(signers, str) else None), required
 
 
 _VENDORED_GLOB_CHARS = frozenset("*?[]{}")
