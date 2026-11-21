@@ -163,10 +163,10 @@ class TestDanglingCitationsCoversTheEdgeArray:
             graph_view.NODE_CAPS.clear()
             graph_view.NODE_CAPS.update(original)
 
-        assert _unresolved(view["truncation"]["nodes"]) > 0, (
-            "a 3-node array cannot resolve this repository's citations, "
-            "including the ones the edge array makes"
-        )
+        # Cited rows are always kept (#259): a tiny cap bounds only uncited
+        # filler, so the edge array's node endpoints still resolve.
+        assert _unresolved(view["truncation"]["nodes"]) == 0
+        assert len(view["nodes"]) > 3
 
 
 class TestATruncatedMarkerExplainsItself:

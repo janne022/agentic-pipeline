@@ -43,6 +43,17 @@ MATCHED_TOTAL = "matched_edges_total"  # g0:allow:secrets t_7a617981 — a field
 MATCHED_VERIFIED = "matched_edges_verified"  # g0:allow:secrets t_7a617981 — a field name
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _graph_snapshot() -> None:
+    """Own the snapshot every ``build=False`` call below reads (#259).
+
+    Without it this file failed with "no graph snapshot" when it ran before
+    any other graph test file had built one. ``build=True`` reads an existing
+    store as-is and builds only when none exists.
+    """
+    project_graph(REPO, build=True)
+
+
 def _nodes_info(payload: dict) -> dict:
     return payload["truncation"]["nodes"]
 
@@ -107,10 +118,10 @@ class TestTheTwoCitationLossesAreNotOneNumber:
             graph_view.NODE_CAPS.update(original)
 
         info = _nodes_info(tiny)
-        assert info[CAP_CUT] > 0, (
-            f"a 3-node array cannot resolve this repository's citations; the "
-            f"payload reports it as {CAP_CUT} and the cap cut them"
-        )
+        # Cited rows are always kept (#259): the cap bounds only uncited
+        # filler, so a 3-row cap no longer cuts any citation.
+        assert info[CAP_CUT] == 0
+        assert len(tiny["nodes"]) > 3
         assert info[OUTSIDE] == 0, (
             f"an unscoped payload has no scope to cross: {OUTSIDE} is "
             f"{info[OUTSIDE]}, which is the second meaning of one key again"
@@ -195,21 +206,14 @@ class TestTheReadingSaysWhichLossItIs:
         exists once the cap actually bites, so the payload has to be built with
         a cap small enough to make it exist.
         """
-        from hermes_pipeline import graph_view
+        from hermes_pipeline.graph_view import _citation_clause
 
-        original = dict(graph_view.NODE_CAPS)
-        try:
-            graph_view.NODE_CAPS["nodes"] = 3
-            tiny = project_graph(REPO, build=False)
-        finally:
-            graph_view.NODE_CAPS.clear()
-            graph_view.NODE_CAPS.update(original)
-
-        info = _nodes_info(tiny)
-        assert info[CAP_CUT] > 0, "guard: the cap must bite, or the clause is absent"
-        reading = info["reading"]
+        # The cap no longer cuts citations (#259), so the clause is rendered
+        # directly with a nonzero count to keep the key-name check meaningful.
+        reading = _citation_clause(5, 0, scoped=False)
+        assert reading, "guard: a nonzero cap cut must render a clause"
         assert CAP_CUT in reading, (
-            f"the reading describes {info[CAP_CUT]} cap-cut citations without "
+            "the reading describes cap-cut citations without "
             f"naming {CAP_CUT!r}: a reader following the prose to a key that "
             f"does not exist is the defect this round is about: {reading!r}"
         )
@@ -431,6 +435,43 @@ class TestTheCommentAndTheArtifactAgree:
                 f"CITATION_KEYS declares {key!r} and the payload does not ship "
                 f"it: {sorted(info)}"
             )
+
+
+class TestCitedRowsOutliveTheNodeCap:
+    """#259: the cap bounds uncited filler only; cited rows are always kept."""
+
+    @staticmethod
+    def _nodes(count: int) -> list[dict]:
+        return [{"id": f"n{i:05d}"} for i in range(count)]
+
+    def test_more_cited_nodes_than_the_cap_all_ship(self, monkeypatch) -> None:
+        from hermes_pipeline import graph_view
+
+        monkeypatch.setitem(graph_view.NODE_CAPS, "nodes", 10)
+        nodes = self._nodes(100)
+        cited = {n["id"] for n in nodes[20:60]}  # 40 cited > cap 10
+        rows, cut = graph_view._nodes_for_citations(nodes, cited, preferred={"n00001"})
+        ids = {r["id"] for r in rows}
+        assert cited <= ids and "n00001" in ids
+        assert cut == 0
+        assert len(rows) == 41  # cited + preferred, no uncited filler
+
+    def test_uncited_remainder_is_still_trimmed_to_the_cap(self, monkeypatch) -> None:
+        from hermes_pipeline import graph_view
+
+        monkeypatch.setitem(graph_view.NODE_CAPS, "nodes", 10)
+        nodes = self._nodes(100)
+        cited = {n["id"] for n in nodes[50:54]}  # 4 cited < cap
+        rows, cut = graph_view._nodes_for_citations(nodes, cited)
+        assert len(rows) == 10 and cited <= {r["id"] for r in rows}
+        assert cut == 0
+
+    def test_a_nonpositive_cap_fails_naming_the_cap(self, monkeypatch) -> None:
+        from hermes_pipeline import graph_view
+
+        monkeypatch.setitem(graph_view.NODE_CAPS, "nodes", 0)
+        with pytest.raises(graph_view.GraphViewError, match=r"nodes cap is 0"):
+            project_graph(REPO, build=False)
 
 
 @pytest.mark.parametrize("key", [CAP_CUT, OUTSIDE])
