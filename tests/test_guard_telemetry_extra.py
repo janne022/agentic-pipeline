@@ -20,7 +20,7 @@ def test_command_shape_edges(command, shape):
 
 
 @pytest.mark.parametrize("command, shape", [
-    ('TOKEN="a hunter2 b" git push', "Bash: git push"),
+    ('TOKEN="a hunter2 b" git push', "Bash: git push"),  # g0:allow:secrets #314 fake value in a shape test
     ('git commit -m "msg; hunter2 stuff"', "Bash: git commit"),
     ('echo "x; hunter2 y"', "Bash: echo"),
     ("echo 'a | hunter2' && ls", "Bash: echo ; ls"),
