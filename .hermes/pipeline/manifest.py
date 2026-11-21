@@ -159,9 +159,6 @@ def load_validate(path: Path) -> Manifest:
     Missing file is valid: implicit version 1, empty manifest (defaults apply).
     Raises ManifestError (exit-2 semantics) on any validation failure.
     """
-    errors: list[str] = []
-    warnings: list[str] = []
-
     if not Path(path).exists():
         return Manifest()
 
@@ -174,6 +171,19 @@ def load_validate(path: Path) -> Manifest:
         return Manifest()
     if not isinstance(raw, dict):
         raise ManifestError(["manifest: top level must be a mapping"])
+
+    return validate_mapping(raw, Path(path))
+
+
+# Sections `hpipe ext validate` checks. This module is vendored into CI with
+# only pyyaml, so it cannot import the loader: it warns and points at it.
+UNWIRED_SECTIONS = ("roles", "flow", "ports", "extensions")
+
+
+def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
+    """Validate an already-parsed manifest mapping (`path` locates the repo)."""
+    errors: list[str] = []
+    warnings: list[str] = []
 
     version = raw.get("version", 1)
     if not isinstance(version, int) or isinstance(version, bool):
@@ -195,6 +205,14 @@ def load_validate(path: Path) -> Manifest:
             _err(errors, "gates: must be a mapping")
         else:
             for key, val in gates_raw.items():
+                if key == "custom":
+                    _err(
+                        errors,
+                        "gates.custom: custom gates are validated by "
+                        "`hpipe ext validate` but not run by this version; "
+                        "refusing rather than skipping a declared gate",
+                    )
+                    continue
                 if key not in GATE_KEYS:
                     _err(
                         errors,
@@ -300,6 +318,13 @@ def load_validate(path: Path) -> Manifest:
         raise ManifestError(errors)
 
     conventions = validate_conventions(raw.get("conventions"), errors, warnings)
+
+    for section in UNWIRED_SECTIONS:
+        if raw.get(section) is not None:
+            warnings.append(
+                f"{section}: declared but not wired in this version (nothing "
+                "reads it yet); run `hpipe ext validate` to check it"
+            )
 
     if errors:
         raise ManifestError(errors)
