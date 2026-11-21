@@ -368,7 +368,11 @@ def test_doctor_flags_hook_without_isolated_python(target, capsys):
     assert install(target) == 0
     commit_manifest(target)
     path = target / ".claude" / "settings.json"
-    path.write_text(path.read_text().replace("python -P -m", "python -m"))
+    data = json.loads(path.read_text())
+    hook = data["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert '"$py" -P -m' in hook["command"]
+    hook["command"] = hook["command"].replace('"$py" -P -m', '"$py" -m')
+    path.write_text(json.dumps(data))
     assert doctor(target) == 1
     assert "lacks `python -P`" in capsys.readouterr().out
 

@@ -158,7 +158,7 @@ def test_main_reads_stdin_once_and_hands_it_to_the_adapter(repo, monkeypatch):
             seen.append(sys.stdin.read())
             return 0
 
-    monkeypatch.setattr(guard_hook, "_load_hook", lambda root: Hook)
+    monkeypatch.setattr(guard_hook.guard_adapter, "main", Hook.main)
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("not json"))
     assert guard_hook.main() == 0
     assert seen == ["not json"]
