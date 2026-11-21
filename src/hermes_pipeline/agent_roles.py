@@ -199,7 +199,7 @@ def _with_newline(text: str) -> str:
     return text if text.endswith("\n") or not text else text + "\n"
 
 
-_PKG_BODY_PREFIX = "hermes_pipeline/agent_roles_data/"
+_PKG_BODY_PREFIX = "hermes_pipeline/agent_roles_data/"  # g0:allow:secrets path, not a secret
 
 
 def _overlay_body(name: str, ref: str, project: Path, base: Path) -> str:
