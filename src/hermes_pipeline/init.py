@@ -648,6 +648,7 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     path.write_text(
         text + ARTIFACTS_GITIGNORE_COMMENT + "\n" + ARTIFACTS_GITIGNORE_ENTRY + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     return path
 
@@ -678,7 +679,7 @@ def write_pr_template(repo_root: Path) -> Path:
         *FRONTEND_UX_CHECKLIST,
         "",
     ]
-    out.write_text("\n".join(lines), encoding="utf-8")
+    out.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     return out
 
 
@@ -687,7 +688,7 @@ def init_repo(repo_root: Path) -> int:
     proposal = propose_manifest_yaml(repo_root)
     proposed_path = repo_root / ".hermes" / "pipeline.yaml.proposed"
     proposed_path.parent.mkdir(parents=True, exist_ok=True)
-    proposed_path.write_text(proposal, encoding="utf-8")
+    proposed_path.write_text(proposal, encoding="utf-8", newline="\n")
 
     vendored = vendor_pipeline(repo_root)
     template = write_pr_template(repo_root)

@@ -905,7 +905,7 @@ def _ci_template(repo: Path) -> int:
         return 2
     out = repo / ".github" / "workflows" / "pipeline.yml"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(generate_workflow(manifest, repo))
+    out.write_text(generate_workflow(manifest, repo), encoding="utf-8", newline="\n")
     print(f"wrote {out}")
     return 0
 
