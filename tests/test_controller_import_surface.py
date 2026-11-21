@@ -8,6 +8,7 @@ import without side effects.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import subprocess
 import sys
 import types
@@ -60,7 +61,7 @@ verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "9d45f4cd0303d8b7575f533c121f5f44f9bad85533f72a407291a3985b5cd17e"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 38
+BEGIN_IMMEDIATE_COUNT = 39  # +1 (#277): _record_release_outcome journals the merge outcome in its own transaction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -204,6 +205,26 @@ def test_ci_mixin_holds_the_ci_methods():
     on_mixin = {n for n in vars(ctl._CIMixin) if not n.startswith("__")}
     assert on_mixin == set(CI_MIXIN_METHODS)
     assert not set(CI_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+RELEASE_MIXIN_METHODS = """
+_require_outbox_supervision request_final_qa record_review_verdict record_repair
+record_targeted_verification evaluate_release _evaluate_release submit_release
+verify_landing enqueue_outbox reconcile_outbox handle_native_compatibility_request
+""".split()
+
+
+def test_release_mixin_holds_the_release_methods():
+    on_mixin = {n for n in vars(ctl._ReleaseMixin) if not n.startswith("__")}
+    assert on_mixin == set(RELEASE_MIXIN_METHODS)
+    assert not set(RELEASE_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+def test_controller_class_defines_no_methods_of_its_own():
+    own = {n for n, v in vars(ctl.Controller).items()
+           if not (n.startswith("__") and n.endswith("__")) and callable(v)}
+    assert own == set()
+    assert not [n for n, v in vars(ctl.Controller).items() if inspect.isfunction(v)]
 
 
 def _has_refusal_wrapper(fn) -> bool:

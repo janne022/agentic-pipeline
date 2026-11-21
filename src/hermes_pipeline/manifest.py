@@ -148,6 +148,7 @@ class Manifest:
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
     vendored: list[str] = field(default_factory=list)
+    release_enabled: bool = False
     conventions: Conventions = field(default_factory=Conventions)
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -310,6 +311,23 @@ def load_validate(path: Path) -> Manifest:
 
     vendored = _validate_vendored(raw.get("vendored"), errors)
 
+    # release: block (#277). Off unless the repo says `release: {enabled: true}`;
+    # submit_release merges through merge-exec only then. Strictly a bool.
+    release_enabled = False
+    if raw.get("release") is not None:
+        block = raw["release"]
+        if not isinstance(block, dict):
+            _err(errors, "release: must be a mapping")
+        else:
+            for key in block:
+                if key != "enabled":
+                    _err(errors, f"release.{key}: unknown key (allowed: enabled)")
+            if "enabled" in block:
+                if not isinstance(block["enabled"], bool):
+                    _err(errors, "release.enabled: must be a boolean")
+                else:
+                    release_enabled = block["enabled"]
+
     if errors:
         raise ManifestError(errors)
 
@@ -337,6 +355,7 @@ def load_validate(path: Path) -> Manifest:
         axe=axe,
         doc_claims=doc_claims,
         vendored=vendored,
+        release_enabled=release_enabled,
         conventions=conventions,
         raw=raw,
         warnings=warnings,
