@@ -236,7 +236,15 @@ def record_paths(repo_root: Path) -> list[Path]:
 
     A directory below the root that is itself a separate work tree (it holds a
     `.git` file or directory) is not part of this repo's records: sibling
-    worktree copies would otherwise shadow the repo's own record.
+    worktree copies would otherwise shadow the repo's own record. This
+    includes a nested git submodule and any directory containing a `.git`
+    file or directory: its records belong to that other work tree and are
+    skipped.
+
+    `.worktrees` and `.claude/worktrees` are skipped by path component: a
+    directory named `.worktrees`, or whose last two components are `.claude`,
+    `worktrees`. Names that merely end in those characters (`foo.worktrees`,
+    `my.claude/worktrees`) are not skipped.
     """
     root = Path(repo_root)
     found: list[Path] = []
@@ -247,9 +255,8 @@ def record_paths(repo_root: Path) -> list[Path]:
             for d in dirnames
             if d not in SKIP_DIRS
             and not (here / d / ".git").exists()
-            and not (here / d).relative_to(root).as_posix().endswith(
-                (".worktrees", ".claude/worktrees")
-            )
+            and d != ".worktrees"
+            and not (d == "worktrees" and here.name == ".claude")
         )
         rel = here.relative_to(root).as_posix()
         if rel == DECISIONS_DIR or rel.endswith("/" + DECISIONS_DIR):
