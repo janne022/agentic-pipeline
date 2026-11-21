@@ -1,8 +1,11 @@
 """Shared fixtures for hermes-pipeline tests."""
 import copy
+import fnmatch
 import json
 import os
 import subprocess
+import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -161,29 +164,72 @@ _graph_view.project_graph = _shared_project_graph
 _GRAPH_VIEW_GLOBALS = dict(vars(_graph_view))
 
 
-# --- One graph build under pytest-xdist ---------------------------------------
+# --- One graph refresh per test run -------------------------------------------
 #
-# Serially, the first test that needs this repository's graph builds the store
-# (about 9 minutes on a fresh checkout) and every later test reads it. Under
-# ``-n`` several workers reach that first test together and each one builds into
-# the same DuckDB file, so they collide. When running as an xdist worker, build
-# the store once up front under an exclusive file lock; the other workers block
-# on the lock, then find the store and read it. A serial run is unchanged.
+# Building this repository's graph takes 10-20 minutes from scratch. Only tests
+# in the graph test files read it, so a run that collects none of them (the CI
+# `unit` job) neither builds nor locks, serially or under xdist.
+#
+# A run that does collect them refreshes the store once, under an exclusive file
+# lock: under ``-n`` every worker reaches the fixture together, the first takes
+# the lock and refreshes, and the others block, then see the run's stamp and
+# skip. The refresh is ``build_graph``, which is incremental by file digest, so
+# it cheaply turns a store restored from a cache (tools/graph_cache.py) or left
+# by an older run into a current one, instead of serving it stale. The stamp is
+# written only after a successful build, so a failed refresh is retried.
+
+_GRAPH_TEST_GLOBS = ("test_graph_*.py", "test_repo_graph*.py")
+_PROCESS_RUN_ID = uuid.uuid4().hex
+
+
+def _needs_real_graph(paths) -> bool:
+    """True if any collected test file is one that reads this repo's graph."""
+    return any(
+        fnmatch.fnmatch(Path(p).name, glob)
+        for p in paths
+        for glob in _GRAPH_TEST_GLOBS
+    )
+
+
+def _refresh_store_once(stamp: Path, run_id: str, build: Callable[[], object]) -> None:
+    """Call ``build`` unless ``stamp`` already records ``run_id``.
+
+    The caller holds the lock. The stamp is written (atomically) only after
+    ``build`` returns; if it raises, nothing is written.
+    """
+    if stamp.is_file() and stamp.read_text(encoding="utf-8") == run_id:
+        return
+    build()
+    tmp = stamp.with_name(stamp.name + ".tmp")
+    tmp.write_text(run_id, encoding="utf-8")
+    os.replace(tmp, stamp)
+
 
 @pytest.fixture(scope="session", autouse=True)
-def _graph_store_built_once():
-    if not os.environ.get("PYTEST_XDIST_WORKER"):
+def _graph_store_built_once(request):
+    if not _needs_real_graph(item.path for item in request.session.items):
         yield
         return
-    import fcntl
-
+    run_id = os.environ.get("PYTEST_XDIST_TESTRUNUID") or _PROCESS_RUN_ID
     graph_dir = _REAL_REPO / ".hermes" / "graph"
     graph_dir.mkdir(parents=True, exist_ok=True)
-    with open(graph_dir / "build.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            if not _graph_view.active_graph_store_path(_REAL_REPO).is_file():
-                _graph_view.build_graph(_REAL_REPO)
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def refresh() -> None:
+        _refresh_store_once(
+            graph_dir / "built-for-run",
+            run_id,
+            lambda: _graph_view.build_graph(_REAL_REPO),
+        )
+
+    try:
+        import fcntl
+    except ImportError:  # Windows: no lock available
+        refresh()
+    else:
+        with open(graph_dir / "build.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                refresh()
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
     yield
