@@ -1,0 +1,399 @@
+"""`hpipe run`: the belt that drives one feature from intake to a merge decision (issue #275).
+
+All ports are fakes (see ``tests/belt_fakes.py``). The fake controller checks
+every call against the real, frozen ``Controller`` API, so these tests also pin
+the belt to the public surface while Group E reworks ``controller.py``.
+"""
+from __future__ import annotations
+
+import collections
+import re
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline import belt
+from belt_fakes import (
+    HEAD_2, Crash, FakeCI, FakeController, FakeMerge, FakeQA, FakeVerifier, FakeWorker,
+)
+
+COUNTED = ("LEASE_ACQUIRED", "DISPATCH_ROUTED", "VERIFICATION_REQUESTED", "MILESTONE_VERIFIED",
+           "CI_ADMITTED", "QA_REQUESTED", "REVIEW_RECORDED")
+
+
+class Rig:
+    def __init__(self, tmp_path: Path, **ctrl_kw):
+        self.tmp_path = tmp_path
+        self.ctrl = FakeController(**ctrl_kw)
+        self.worker = FakeWorker()
+        self.verifier = FakeVerifier()
+        self.ci = FakeCI()
+        self.qa = FakeQA()
+        self.merge = FakeMerge()
+        self.preflight_calls: list[tuple[str, Path]] = []
+        self.preflight_result = {"missing": [], "misconfigured": [], "unknown": []}
+        self.strategy_calls: list[dict] = []
+        self.sleeps: list[float] = []
+
+    def preflight(self, harness, project):
+        self.preflight_calls.append((harness, project))
+        return self.preflight_result
+
+    def strategy(self, root, milestone, surfaces, risk, architecture, visible_behavior, invariants=None):
+        self.strategy_calls.append({"milestone": milestone, "invariants": list(invariants or [])})
+        return {"milestone": milestone, "layers": ["unit"]}, {"why": "fake"}
+
+    def belt(self, **kw) -> "belt.Belt":
+        opts = dict(harness="claude", project=self.tmp_path, state_dir=self.tmp_path / "belt-state",
+                    preflight=self.preflight, strategy=self.strategy, sleep=self.sleeps.append,
+                    max_observe_polls=5, max_ci_polls=3)
+        opts.update(kw)
+        return belt.Belt(controller=self.ctrl, worker=self.worker, verifier=self.verifier, ci=self.ci,
+                         qa=self.qa, merge=self.merge, **opts)
+
+    def run(self, **kw) -> "belt.RunResult":
+        return self.belt(**kw).run("feat")
+
+    def counts(self) -> collections.Counter:
+        return collections.Counter(e["event_type"] for e in self.ctrl.journal)
+
+    def writes(self) -> list[str]:
+        return [n for n, _ in self.ctrl.calls if n not in
+                ("get_feature", "get_product_direction", "list_events", "check_quota_ceilings",
+                 "failure_attempts", "plan_retry", "build_session_package")]
+
+
+def _keys_unique(ctrl: FakeController) -> None:
+    keys = [e["idempotency_key"] for e in ctrl.journal if e["idempotency_key"] is not None]
+    dup = [k for k, n in collections.Counter(keys).items() if n > 1]
+    assert not dup, f"duplicated journal events: {dup}"
+
+
+# -- happy path ---------------------------------------------------------------
+
+def test_end_to_end_intake_to_merge_decision(tmp_path):
+    rig = Rig(tmp_path)
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert res.exit_code == 0
+    assert res.decision is None
+    assert res.merge_verdict["decision"] == "MERGEABLE"
+    assert rig.merge.calls == [(7, HEAD_2)]
+    assert [m["state"] for m in rig.ctrl.feature["milestones"]] == ["VERIFIED", "VERIFIED"]
+    assert rig.ctrl.feature["feature_state"] == "QA_APPROVED"
+    counts = rig.counts()
+    assert {k: counts[k] for k in COUNTED} == {
+        "LEASE_ACQUIRED": 2, "DISPATCH_ROUTED": 2, "VERIFICATION_REQUESTED": 2, "MILESTONE_VERIFIED": 2,
+        "CI_ADMITTED": 1, "QA_REQUESTED": 1, "REVIEW_RECORDED": 1}
+    assert len(rig.worker.starts) == 2
+    _keys_unique(rig.ctrl)
+    assert any("MERGEABLE" in line for line in res.lines())
+
+
+def test_step_order_follows_the_issue(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    order = [n for n in rig.writes()]
+    first_m1 = order[: order.index("run_independent_milestone_verification") + 1]
+    assert first_m1 == ["schedule_next_milestone", "resolve_milestone_routing", "acquire_lease",
+                        "record_dispatch_routing", "request_milestone_verification",
+                        "run_independent_milestone_verification"]
+    tail = [n for n in order if n in ("observe_ci", "request_final_qa", "record_review_verdict")]
+    assert tail == ["observe_ci", "request_final_qa", "record_review_verdict"]
+
+
+def test_dispatch_routing_is_journaled_with_lease_and_run(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    routed = [kw for n, kw in rig.ctrl.calls if n == "record_dispatch_routing"]
+    leases = [kw for n, kw in rig.ctrl.calls if n == "acquire_lease"]
+    assert len(routed) == 2
+    for r, lease in zip(routed, leases):
+        assert r["lease_id"]
+        assert r["run_id"] == lease["run_id"]
+        assert r["idempotency_key"]
+        assert r["_args"][2]["model"] == "fake-model"  # the routing returned by resolve_milestone_routing
+
+
+def test_contract_invariants_reach_resolve_strategy_per_milestone(tmp_path):
+    inv = [{"id": "INV-1", "statement": "s", "verification": "test", "milestone_ids": ["M2"], "case_ids": ["M2;case"]}]
+    rig = Rig(tmp_path, invariants=inv)
+    rig.run()
+    by_m = {c["milestone"]: c["invariants"] for c in rig.strategy_calls}
+    assert by_m["M1"] == []
+    assert [i["id"] for i in by_m["M2"]] == ["INV-1"]
+    assert [m for m, _ in rig.verifier.plans] == ["M1", "M2"]
+
+
+def test_session_package_context_reaches_worker(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    assert all(r["record"]["role"] == "backend-worker" for r in rig.worker.runs.values())
+
+
+# -- preflight ----------------------------------------------------------------
+
+def test_agent_role_preflight_runs_before_any_controller_write(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    assert rig.preflight_calls == [("claude", tmp_path)]
+
+
+@pytest.mark.parametrize("field", ["missing", "misconfigured"])
+def test_preflight_problem_refuses_without_writes(tmp_path, field):
+    rig = Rig(tmp_path)
+    rig.preflight_result = {"missing": [], "misconfigured": [], "unknown": [], field: ["qa-judge"]}
+    with pytest.raises(belt.BeltConfigError) as exc:
+        rig.run()
+    assert exc.value.code == "agent_role_preflight_failed"
+    assert "qa-judge" in str(exc.value)
+    assert rig.writes() == []
+
+
+def test_unknown_roles_are_reported_but_do_not_block(tmp_path):
+    rig = Rig(tmp_path)
+    rig.preflight_result = {"missing": [], "misconfigured": [], "unknown": ["extra-role"]}
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert any("extra-role" in line for line in res.lines())
+
+
+# -- typed decision stops ----------------------------------------------------
+
+def _assert_stop(res, reason, milestone=None):
+    assert belt.STOP_REASONS == ("spec_ambiguity", "budget_exhausted", "oracle_correction",
+                                 "product_direction", "owner_decision")
+    assert res.outcome == "decision", res.lines()
+    assert res.exit_code == 1
+    assert res.decision.reason == reason
+    assert res.decision.reason in belt.STOP_REASONS
+    if milestone is not None:
+        assert res.decision.milestone_id == milestone
+    text = "\n".join(res.lines())
+    assert f"STOP {reason}" in text
+    assert re.search(r"^needed: \S", text, re.M), text
+    assert "resume: hpipe run --feature feat" in text
+
+
+def test_stop_spec_ambiguity(tmp_path):
+    rig = Rig(tmp_path)
+    rig.worker.outcomes = [{"state": "failed", "spec_ambiguous": True, "failing_ids": ["M1;case"],
+                            "output": "which tenant?"}]
+    res = rig.run()
+    _assert_stop(res, "spec_ambiguity", "M1")
+    assert rig.counts()["FAILED_ATTEMPT_RECORDED"] == 1
+
+
+def test_stop_oracle_correction(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"], "oracle_invalid": True}]
+    res = rig.run()
+    _assert_stop(res, "oracle_correction", "M1")
+
+
+def test_stop_budget_exhausted_by_repeated_product_failures(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"]}] * 3
+    res = rig.run()
+    _assert_stop(res, "budget_exhausted", "M1")
+    assert len(rig.worker.starts) == 3  # retry, strong retry, then blocked
+    assert rig.counts()["FAILED_ATTEMPT_RECORDED"] == 3
+
+
+def test_stop_budget_exhausted_by_quota_ceiling(tmp_path):
+    rig = Rig(tmp_path, quota_exceeded=True)
+    res = rig.run()
+    _assert_stop(res, "budget_exhausted", "M1")
+    assert "LEASE_ACQUIRED" not in rig.counts()
+    assert rig.worker.starts == []
+
+
+@pytest.mark.parametrize("state", ["pending", "stale"])
+def test_stop_product_direction(tmp_path, state):
+    rig = Rig(tmp_path, product_direction=state)
+    res = rig.run()
+    _assert_stop(res, "product_direction")
+    assert rig.writes() == []
+
+
+def test_approved_product_direction_does_not_stop(tmp_path):
+    rig = Rig(tmp_path, product_direction="approved")
+    assert rig.run().outcome == "merge_decision"
+
+
+@pytest.mark.parametrize("state", ["PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED"])
+def test_stop_owner_decision_on_parked_feature(tmp_path, state):
+    rig = Rig(tmp_path)
+    rig.ctrl.feature["feature_state"] = state
+    res = rig.run()
+    _assert_stop(res, "owner_decision")
+    assert state in "\n".join(res.lines())
+    assert rig.writes() == []
+
+
+def test_stop_owner_decision_after_three_qa_rounds(tmp_path):
+    rig = Rig(tmp_path)
+    rig.qa.verdicts = ["DEFECTS_FOUND"]
+    res = rig.run()
+    _assert_stop(res, "owner_decision")
+    assert rig.qa.reviews == 3
+    assert rig.merge.calls == []
+
+
+# -- loops that are not stops --------------------------------------------------
+
+def test_one_qa_defect_round_repairs_then_reaches_merge_decision(tmp_path):
+    rig = Rig(tmp_path)
+    rig.qa.verdicts = ["DEFECTS_FOUND", "APPROVED"]
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert rig.qa.reviews == 2
+    assert len(rig.worker.starts) == 3
+
+
+def test_failed_ci_returns_work_to_the_implementer(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ci.states = ["failed", "passed"]
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert len(rig.worker.starts) == 3
+    _keys_unique(rig.ctrl)
+
+
+def test_infrastructure_failure_retries_without_a_stop(tmp_path):
+    rig = Rig(tmp_path)
+    rig.worker.outcomes = [{"state": "failed", "infrastructure_error": True, "failing_ids": [], "output": "429"}]
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert rig.counts()["FAILED_ATTEMPT_RECORDED"] == 1
+
+
+def test_pending_ci_waits_then_resumes(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ci.states = ["pending"]
+    res = rig.run(max_ci_polls=2)
+    assert res.outcome == "waiting"
+    assert res.exit_code == 3
+    assert res.decision is None
+    assert rig.ci.observed == 2
+    assert len(rig.sleeps) == 1
+    assert "resume: hpipe run --feature feat" in "\n".join(res.lines())
+    before = len(rig.worker.starts)
+    rig.ci.states = ["passed"]
+    res2 = rig.run()
+    assert res2.outcome == "merge_decision"
+    assert len(rig.worker.starts) == before
+    _keys_unique(rig.ctrl)
+
+
+def test_worker_still_running_waits_and_resume_does_not_relaunch(tmp_path):
+    rig = Rig(tmp_path)
+    rig.worker.polls_until_done = 4
+    res = rig.run(max_observe_polls=2)
+    assert res.outcome == "waiting"
+    assert res.exit_code == 3
+    assert len(rig.worker.starts) == 1
+    res2 = rig.run(max_observe_polls=5)
+    assert res2.outcome == "merge_decision"
+    assert len(rig.worker.starts) == 2  # M1 observed to completion, then M2: no second M1 launch
+    assert len(set(rig.worker.starts)) == 2
+
+
+# -- crash and resume ----------------------------------------------------------
+
+def _baseline(tmp_path) -> collections.Counter:
+    rig = Rig(tmp_path / "baseline")
+    (tmp_path / "baseline").mkdir()
+    assert rig.run().outcome == "merge_decision"
+    return rig.counts()
+
+
+PER_MILESTONE_OPS = ["schedule_next_milestone", "resolve_milestone_routing", "acquire_lease",
+                     "record_dispatch_routing", "request_milestone_verification",
+                     "run_independent_milestone_verification"]
+ONCE_OPS = ["observe_ci", "request_final_qa", "record_review_verdict"]
+CRASH_POINTS = [(op, nth) for op in PER_MILESTONE_OPS for nth in (1, 2)] + [(op, 1) for op in ONCE_OPS]
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize(("op", "nth"), CRASH_POINTS)
+def test_crash_then_rerun_resumes_without_duplicate_events(tmp_path, op, when, nth):
+    base = _baseline(tmp_path)
+    rig = Rig(tmp_path)
+    getattr(rig.ctrl, f"crash_{when}")[op] = nth
+    with pytest.raises(Crash):
+        rig.run()
+    res = rig.run()
+    assert res.outcome == "merge_decision", res.lines()
+    counts = rig.counts()
+    assert {k: counts[k] for k in COUNTED} == {k: base[k] for k in COUNTED}
+    assert len(rig.worker.starts) == len(set(rig.worker.starts)) == 2
+    _keys_unique(rig.ctrl)
+
+
+def test_crash_after_worker_launch_does_not_launch_twice(tmp_path):
+    rig = Rig(tmp_path)
+    rig.worker.crash_after_start = 1
+    with pytest.raises(Crash):
+        rig.run()
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert len(rig.worker.starts) == 2
+    assert rig.counts()["LEASE_ACQUIRED"] == 2
+
+
+def test_rerun_after_merge_decision_writes_nothing(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    journal = len(rig.ctrl.journal)
+    starts = len(rig.worker.starts)
+    res = rig.run()
+    assert res.outcome == "merge_decision"
+    assert len(rig.ctrl.journal) == journal
+    assert len(rig.worker.starts) == starts
+    assert len(rig.merge.calls) == 2  # merge-decision is read-only and re-evaluated
+
+
+def test_rerun_of_a_stop_repeats_the_same_stop_without_writes(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"], "oracle_invalid": True}]
+    rig.run()
+    journal = len(rig.ctrl.journal)
+    res = rig.run()
+    _assert_stop(res, "oracle_correction", "M1")
+    assert len(rig.ctrl.journal) == journal
+
+
+def test_belt_never_merges(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    names = {n for n, _ in rig.ctrl.calls}
+    assert not names & {"submit_release", "verify_landing", "evaluate_release"}
+
+
+# -- public API only, CLI ------------------------------------------------------
+
+def test_belt_uses_only_the_public_controller_surface():
+    src = Path(belt.__file__).read_text(encoding="utf-8")
+    assert "_controller_" not in src
+    assert not re.search(r"\b(controller|ctrl|self\.controller|self\._controller)\._[a-z]", src)
+    assert not re.search(r"\bsqlite3\b", src)
+
+
+def test_cli_run_help_lists_flags(capsys):
+    from hermes_pipeline import cli
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["run", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    for flag in ("--feature", "--harness", "--db", "--json"):
+        assert flag in out
+
+
+def test_cli_run_refuses_harness_without_adapter(tmp_path, capsys, monkeypatch):
+    from hermes_pipeline import cli
+    monkeypatch.setattr(belt, "ADAPTERS", {})
+    code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db")])
+    assert code == 2
+    assert "harness_adapter_unavailable" in capsys.readouterr().err
+    assert not (tmp_path / "c.db").exists()
