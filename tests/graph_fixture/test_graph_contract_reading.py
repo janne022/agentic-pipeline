@@ -28,12 +28,13 @@ from hermes_pipeline.graph_view import (
     project_graph,
 )
 
+from fixture_repo import fx_repo  # noqa: F401
 from test_graph_contract_cap import noisy
 
-#: ``hermes-pipeline`` itself. Two of the shapes below - a matched
-#: ``runner-invoked`` row, a real actionable finding - exist only in a
-#: repository with a test suite, and the over-cap fixture has neither.
-REPO = Path(__file__).resolve().parents[1]
+#: Two of the shapes below - a matched ``runner-invoked`` row, a real actionable
+#: finding - exist only in a repository with a test suite, and the over-cap
+#: fixture has neither, so those two tests take the shared fixture repository
+#: (``fx_repo``: ``main`` is called, tests and handlers exist).
 
 #: The field under test, named once. Its own name is 22 characters of
 #: Shannon 3.607 and trips the ``secrets`` entropy rule, which flagged all
@@ -121,7 +122,7 @@ class TestAGlossDescribesItsOwnRow:
             for r in contradicted[:3]
         ]
 
-    def test_a_matched_row_is_never_told_it_has_no_caller(self) -> None:
+    def test_a_matched_row_is_never_told_it_has_no_caller(self, fx_repo: Path) -> None:  # noqa: F811
         """The same defect, smaller, in ``runner-invoked``.
 
         Nine rows on this repository are classified ``runner-invoked`` *and*
@@ -129,7 +130,7 @@ class TestAGlossDescribesItsOwnRow:
         expected" of every one of them - the same row-contradicting gloss as
         B8, one class down.
 
-        Asserted against the real repository, not the over-cap fixture above.
+        Asserted against the fixture repository, not the over-cap fixture above.
         That fixture holds no ``runner-invoked`` row at all, so a test written
         against it here passes vacuously - the mutation proof read this one as
         MISSED for exactly that reason. The shape needs a test module a
@@ -144,7 +145,7 @@ class TestAGlossDescribesItsOwnRow:
         saved = graph_view.NODE_CAPS["contracts"]
         try:
             graph_view.NODE_CAPS["contracts"] = 10_000_000
-            real = project_graph(REPO, build=False)
+            real = project_graph(fx_repo, build=False)
         finally:
             graph_view.NODE_CAPS["contracts"] = saved
 
@@ -295,7 +296,9 @@ class TestTheRowsAnAgentReadsFirst:
                 f"about being a finding: {row[READING]!r}"
             )
 
-    def test_the_summary_does_not_claim_a_matched_call_is_proven(self) -> None:
+    def test_the_summary_does_not_claim_a_matched_call_is_proven(
+        self, fx_repo: Path  # noqa: F811
+    ) -> None:
         """The summary is read before any row, so it must not over-claim.
 
         Advisory 3: the summary said a matched contract "shows the connection
@@ -309,7 +312,7 @@ class TestTheRowsAnAgentReadsFirst:
         saved = graph_view.NODE_CAPS["contracts"]
         try:
             graph_view.NODE_CAPS["contracts"] = 10_000_000
-            real = project_graph(REPO, build=False)
+            real = project_graph(fx_repo, build=False)
         finally:
             graph_view.NODE_CAPS["contracts"] = saved
 
