@@ -170,6 +170,20 @@ def test_stable_green_current_head_is_passed(monkeypatch):
     assert result["runs"][0]["html_url"].endswith("/44")
 
 
+def test_empty_required_policy_is_pending_and_echoes_head_and_base(monkeypatch):
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "e" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "release/3")
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": False, "met": True, "evidence": "none required"})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    result = ci_verdict.verdict("acme/project", 44)
+    assert result["state"] == "pending"
+    assert "empty" in result["diagnostic"]
+    assert result["head"] == "e" * 40
+    assert result["base"] == "release/3"
+
+
 def test_policy_change_during_observation_does_not_return_green(monkeypatch):
     monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "e" * 40)
     monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
