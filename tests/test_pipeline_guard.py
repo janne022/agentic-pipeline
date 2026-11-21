@@ -87,7 +87,7 @@ def test_plugin_imports_only_local_standard_library_modules():
             imported.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".", 1)[0])
-    assert imported <= {"__future__", "logging", "os", "re", "pathlib", "typing", "shlex"}
+    assert imported <= {"__future__", "logging", "os", "re", "pathlib", "typing", "shlex", "ntpath"}
 
 
 def test_no_network_or_subprocess_primitives_are_used():
@@ -376,8 +376,21 @@ class TestQuotedNewlines:
         assert guard._logical_lines("a 'b", False) is None
 
     def test_logical_lines_comment_ignores_quotes(self, guard):
-        assert guard._logical_lines("# it's\nb", True) == ["# it's", "b"]
+        assert guard._logical_lines("# it's\nb", True) == ["", "b"]
+        assert guard._logical_lines("a # it's\nb", True) == ["a ", "b"]
         assert guard._logical_lines("a#b'c\nd'", True) == ["a#b'c\nd'"]
+
+    def test_ansi_c_word_is_rewritten_with_bash_escapes(self, guard):
+        assert guard._logical_lines("echo $'a\\'b'; ls", True) == ["echo 'a'\"'\"'b'; ls"]
+        assert guard._logical_lines("cd $'\\x2fout'", True) == ["cd '/out'"]
+        assert guard._logical_lines("cd $'\\x2fout'", False) == ["cd '/out'"]
+        assert guard._logical_lines("echo $'a", True) is None
+        assert guard._logical_lines("echo $'a\\'", True) is None
+        assert guard._logical_lines('echo "$\'" x', True) == ['echo "$\'" x']
+
+    def test_hex_escaped_ansi_c_target_is_refused(self, guard):
+        targets = guard._git_targets("git -C $'\\x2foutside' status")
+        assert any(target == "/outside" for _, target in targets)
 
     def test_long_multiline_quote_is_linear(self, guard):
         import time
@@ -749,6 +762,139 @@ class TestWorkspaceEscape:
         (inside / "sub").mkdir(exist_ok=True)
         command = template.format(p=str(inside))
         assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None, command
+
+    # --- #319: a mid-word `#` and ANSI-C `$'...'` quoting must not hide a target ---
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            # bash reads `a#b` as one word; shlex's commenters="#" cut the line there.
+            "git status a#b; git -C {outside} status",
+            "git log --format=%h#%s && cd {outside} && git status",
+            "echo x#y\ngit -C {outside} status",
+            # In $'...' a backslash escapes the quote, so `$'a\'b'` is one word and
+            # what follows runs. A plain-quote reading pairs the quotes wrongly.
+            "echo $'a\\'b'; cd {outside} && git status",
+            "echo $'a\\'b'; cd {outside} && git status; echo 'x'",
+            "echo $'a\\'b'\ncd {outside} && git status\necho 'x'",
+            "echo $'\\''; git -C {outside} status",
+            # A mid-word `#` followed by a stray quote: bash sees an open quote, so
+            # the line cannot be read; the conservative opaque fallback refuses.
+            "git status a#b'; git -C {outside} status",
+        ],
+    )
+    def test_blocks_target_hidden_by_hash_or_ansi_c_quoting(self, guard, workspace_repos, template):
+        _inside, outside = workspace_repos
+        command = template.format(outside=outside)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status a#b",
+            "git log --format=%h#%s",
+            "echo a#b && git status",
+            "git status # it's a comment",
+            "# it's a comment\ngit status",
+            "git status\n  # don't\n",
+            "echo $'it\\'s' && git status",
+            "printf $'a\\tb\\n' && git status",
+            "echo '$' && git status",
+            "echo \"a#b\" 'c#d' && git status",
+        ],
+    )
+    def test_hash_and_ansi_c_forms_inside_the_workspace_are_allowed(
+        self, guard, workspace_repos, command
+    ):
+        assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None, command
+
+    # --- #218: the Windows reading, forced on any OS through the `_on_windows` seam ---
+    # The cases below are the native-Windows ones above, run everywhere so Linux CI
+    # covers the parse. Native Windows still confirms filesystem semantics
+    # (drive letters, symlinks) with the skipif versions above.
+
+    @pytest.fixture
+    def forced_windows(self, guard, monkeypatch):
+        monkeypatch.setattr(guard, "_on_windows", lambda: True, raising=True)
+        return guard
+
+    def test_on_windows_seam_defaults_to_the_host(self, guard):
+        assert guard._on_windows() is (os.name == "nt")
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git -C {p} status",
+            'git -C "{p}" status',
+            "git -C '{p}' status",
+            "cd {p} && git status",
+            'cd "{p}" && git status',
+            "git push {p} HEAD:refs/heads/feat/x",
+            r"git -C {inside}\..\elsewhere status",
+            r"git -C ..\elsewhere status",
+            r"git -C \\server\share\repo status",
+            r"git -C Z:\other\repo status",
+            r"cd Z:\ && git status",
+            r"git -C C:\Users\other\repo status",
+            r'cd "C:\Users\other\repo" && git status',
+            r"C:\Program Files\Git\cmd\git.exe -C Z:\x status",
+        ],
+    )
+    def test_forced_windows_blocks_backslash_paths_outside(
+        self, forced_windows, workspace_repos, template
+    ):
+        inside, outside = workspace_repos
+        command = template.format(p=str(outside), inside=str(inside))
+        result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git -C {p} status",
+            'git -C "{p}" status',
+            "cd {p} && git status",
+            r"git -C {p}\sub\.. status",
+            r"git -C .\sub status",
+            r"git -C {p}\sub status",
+        ],
+    )
+    def test_forced_windows_allows_backslash_paths_inside(
+        self, forced_windows, workspace_repos, template
+    ):
+        inside, _outside = workspace_repos
+        (inside / "sub").mkdir(exist_ok=True)
+        command = template.format(p=str(inside))
+        assert forced_windows._on_pre_tool_call(
+            tool_name="terminal", args={"command": command}) is None, command
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'git -C "C:\\Users\\other status',   # unbalanced quote around a path
+            "git -C C:\\Users\\other\\'x status",  # stray quote after a backslash
+        ],
+    )
+    def test_forced_windows_unparseable_path_fails_closed(
+        self, forced_windows, workspace_repos, command
+    ):
+        result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    @pytest.mark.parametrize("command", [r"git -C .\. status", r"cd .\. && git status"])
+    def test_forced_windows_dot_backslash_dot_is_not_a_parent_step(
+        self, forced_windows, workspace_repos, command
+    ):
+        # `.\.` is the workspace as typed, but the escape reading `..` is its parent.
+        result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    def test_forced_windows_real_escape_stays_checked(self, forced_windows, workspace_repos):
+        inside, outside = workspace_repos
+        command = f"git -C {outside}\\ x status"  # an escaped space is not a path separator
+        result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
 
     def test_does_not_block_non_git_commands(self, guard, workspace_repos):
         assert guard._on_pre_tool_call(

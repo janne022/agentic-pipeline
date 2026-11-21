@@ -1153,11 +1153,18 @@ SKIP_MARKERS = {
 }
 
 
-_JS_TEST_FILE_RE = re.compile(r"(?:^|/)(?:[^/]+\.(?:test|spec)\.[^/]+|__tests__/.+)$")
+_JS_TEST_FILE_RE = re.compile(
+    r"(?:^|/)(?:[^/]+\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)|__tests__/.+)$"
+)
 
 
 def is_js_test_file(path: str) -> bool:
-    """`*.test.*`, `*.spec.*` or anything under `__tests__/` (#303)."""
+    """`*.test.<ext>` / `*.spec.<ext>` or anything under `__tests__/` (#303, #324).
+
+    `<ext>` is one of js, jsx, ts, tsx, mjs, cjs, mts, cts (lower case) and must
+    end the path, so `foo.test.js.bak` and `x.test.py` do not match. Backslashes
+    are normalised to `/`.
+    """
     return bool(_JS_TEST_FILE_RE.search(path.replace("\\", "/")))
 
 

@@ -749,3 +749,74 @@ class TestArtifactsDirIsIgnored:
         text = (tmp_path / ".gitignore").read_text()
         assert text.startswith(".venv/\n__pycache__/\n"), text
         assert self._check_ignore(tmp_path).returncode == 0
+
+
+def emulate_windows_text_mode(monkeypatch):
+    """`Path.write_text` as on a cp1252 Windows host (#306); see test_citemplate."""
+
+    def write_text(self, data, encoding=None, errors=None, newline=None):
+        if newline is None:
+            data = data.replace("\n", "\r\n")
+        elif newline not in ("", "\n"):
+            data = data.replace("\n", newline)
+        return Path.write_bytes(self, data.encode(encoding or "cp1252", errors or "strict"))
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+class TestInitWritesUtf8Lf:
+    """#306: init's text writers must not depend on the host locale."""
+
+    def test_init_files_are_utf8_and_lf_on_a_cp1252_host(self, tmp_path, monkeypatch):
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+        (tmp_path / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+        emulate_windows_text_mode(monkeypatch)
+        assert main(["init", "--repo", str(tmp_path)]) == 0
+        for rel in (".gitignore", ".github/pull_request_template.md",
+                    ".hermes/pipeline.yaml.proposed"):
+            data = (tmp_path / rel).read_bytes()
+            assert b"\r" not in data, f"{rel} written with CRLF"
+            data.decode("utf-8")
+
+
+PYCACHE_ENTRY = ".hermes/pipeline/__pycache__/"
+NO_BYTECODE_VAR = "PYTHONDONTWRITEBYTECODE"  # g0:allow:secrets #297 env var name, not a credential
+
+
+class TestVendoredBytecodeIsIgnored:
+    """#297: a local vendored gate run must not leave committable bytecode."""
+
+    @staticmethod
+    def _git(repo, *args):
+        return subprocess.run(
+            ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+            cwd=repo, check=True, capture_output=True, text=True,
+        ).stdout
+
+    def test_vendored_gate_run_leaves_no_untracked_pycache(self, tmp_path):
+        import os
+
+        self._git(tmp_path, "init", "-q", "-b", "main")
+        self._git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
+        assert main(["init", "--repo", str(tmp_path)]) == 0
+        self._git(tmp_path, "add", "-A")
+        self._git(tmp_path, "commit", "-q", "-m", "init")
+        run_env = dict(os.environ, HPIPE_DIFF_SOURCE="HEAD~1...HEAD")
+        run_env.pop(NO_BYTECODE_VAR, None)
+        # Run without -B on purpose: the ignore entry is the backstop for a
+        # hand-typed command that omits it.
+        subprocess.run([sys.executable, ".hermes/pipeline/run_gate.py", "secrets"],
+                       cwd=tmp_path, env=run_env, capture_output=True, check=False)
+        assert (tmp_path / ".hermes" / "pipeline" / "__pycache__").is_dir(), (
+            "precondition: the gate run should have written bytecode")
+        porcelain = self._git(tmp_path, "status", "--porcelain", "-uall")
+        assert "__pycache__" not in porcelain, porcelain
+
+    def test_init_twice_adds_the_pycache_entry_once(self, tmp_path):
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+        assert main(["init", "--repo", str(tmp_path)]) == 0
+        assert main(["init", "--repo", str(tmp_path)]) == 0
+        lines = [l.strip() for l in
+                 (tmp_path / ".gitignore").read_text(encoding="utf-8").splitlines()]
+        assert lines.count(PYCACHE_ENTRY) == 1, lines
+        assert lines.count(".hermes/artifacts/") == 1, lines
