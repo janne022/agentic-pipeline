@@ -92,6 +92,13 @@ The guard hook and the gates enforce parts of this; the rest is expected.
    result. Open-ended investigation goes in a follow-up issue.
 8. **Shallow stacks.** Base a PR on the default branch unless it truly needs
    another unmerged PR.
+9. **Use the code graph and decision tools.** The `hpipe` MCP server is
+   read-only. Before changing or reviewing a symbol, use `graph_definition` to
+   locate it and `graph_references` / `graph_neighbors` to find its callers
+   and dependents; use `graph_imports` for module dependencies. Before writing
+   a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted
+   decisions whose scope the diff touches. If a tool reports no snapshot, say
+   so and fall back to Grep (`hpipe graph build --repo .` builds one).
 """
 
 
@@ -157,9 +164,32 @@ def _is_our_hook(entry: Any) -> bool:
     return any(isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")) for h in inner)
 
 
+#: One server-level rule (Claude Code: `mcp__<server>` allows every tool of that server), so
+#: a new tool needs no settings change and no per-tool literal for the secrets gate to flag.
+#: Only the read-only `hpipe` server; never `hpipe-dev`.
+HPIPE_ALLOW = "mcp__hpipe"
+
+
+def hpipe_allow_entries() -> list[str]:
+    return [HPIPE_ALLOW]
+
+
 def merge_settings(data: dict[str, Any], force: bool
                    ) -> tuple[dict[str, Any], list[str]]:
     """Return (merged settings, conflicts)."""
+    data, conflicts = _merge_hook(data, force)
+    perms = data.setdefault("permissions", {})
+    if not isinstance(perms, dict):
+        raise InstallError("settings.json: 'permissions' must be an object")
+    allow = perms.setdefault("allow", [])
+    if not isinstance(allow, list):
+        raise InstallError("settings.json: permissions.allow must be a list")
+    allow += [e for e in hpipe_allow_entries() if e not in allow]
+    return data, conflicts
+
+
+def _merge_hook(data: dict[str, Any], force: bool
+                ) -> tuple[dict[str, Any], list[str]]:
     want = hook_entry()
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
@@ -373,8 +403,21 @@ def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
     return missing, differing
 
 
+def snapshot_exists(target: Path) -> bool:
+    from .repo_graph.service import active_graph_store_path
+
+    return active_graph_store_path(target).is_file()
+
+
+def build_snapshot(target: Path) -> None:
+    """The default (incremental) `hpipe graph build`; a first build takes minutes."""
+    from .repo_graph import build_graph
+
+    build_graph(target, incremental=True)
+
+
 def install(target: Path, *, force: bool = False, dry_run: bool = False,
-            root: Path | None = None, design: bool = False) -> int:
+            root: Path | None = None, design: bool = False, graph: bool = True) -> int:
     from .citemplate import generate_workflow
     from .init import (ensure_artifacts_gitignored, propose_manifest_yaml,
                        vendor_pipeline, write_pr_template)
@@ -536,7 +579,27 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             print("next: export PENPOT_MCP_KEY (never written to a file) and open Penpot "
                   "with File > MCP Server > Connect; see docs/install-claude.md")
         print("next: `hpipe install doctor --harness claude --repo .` checks the install")
+    if graph:
+        _graph_step(target, dry_run)
+    else:
+        print("skipped graph snapshot (--no-graph)")
     return 0
+
+
+def _graph_step(target: Path, dry_run: bool) -> None:
+    """Build the graph snapshot the hpipe MCP tools read. A failure only warns."""
+    if dry_run:
+        print("would build the graph snapshot (`hpipe graph build`; the first build takes minutes)")
+        return
+    print("building the graph snapshot (`hpipe graph build`; the first build takes minutes)")
+    try:
+        build_snapshot(target)
+    except Exception as exc:  # not a safety control: the install stands without it
+        print(f"warning: graph snapshot not built ({type(exc).__name__}: {exc}); the hpipe "
+              f"graph tools will report no snapshot. Run `hpipe graph build --repo {target}`",
+              file=sys.stderr)
+    else:
+        print("built the graph snapshot")
 
 
 def _design_findings(target: Path, root: Path, settings: dict[str, Any],
@@ -641,6 +704,11 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f".mcp.json: mcpServers.{name} missing")
         elif servers[name] != mcp_entry(script):
             findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
+    perms = settings.get("permissions")
+    allow = perms.get("allow") if isinstance(perms, dict) else None
+    if not isinstance(allow, list) or HPIPE_ALLOW not in allow:
+        findings.append(f".claude/settings.json: permissions.allow lacks {HPIPE_ALLOW!r}: agents "
+                        "are prompted on the first hpipe graph/decision call (re-run install)")
     for n in roles["missing"]:
         findings.append(f"agent role missing: {n}")
     for n in roles["misconfigured"]:
@@ -659,6 +727,13 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     findings += _design_findings(target, root, settings, mcp)
     for f in findings:
         print(f"finding: {f}")
+    try:
+        has_snapshot = snapshot_exists(target)
+    except Exception:
+        has_snapshot = False
+    if not has_snapshot:
+        print("note: no graph snapshot: the hpipe graph tools report no snapshot until "
+              f"`hpipe graph build --repo {target}` has run")
     if findings:
         return 1
     print("ok: Claude Code mode is installed")
@@ -674,10 +749,13 @@ def install_cli_main(argv: list[str]) -> int:
     p.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     p.add_argument("--design", action="store_true",
                    help="also install the design workflow (designer, impeccable, Penpot MCP)")
+    p.add_argument("--no-graph", action="store_true",
+                   help="do not build the graph snapshot the hpipe MCP tools read")
     d = sub.add_parser("doctor", help="check an install")
     d.add_argument("--harness", required=True, choices=("claude",))
     d.add_argument("--repo", default=".", type=Path)
     args = parser.parse_args(argv)
     if args.install_command == "claude":
-        return install(args.repo, force=args.force, dry_run=args.dry_run, design=args.design)
+        return install(args.repo, force=args.force, dry_run=args.dry_run, design=args.design,
+                       graph=not args.no_graph)
     return doctor(args.repo)
