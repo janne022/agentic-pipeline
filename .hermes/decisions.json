@@ -27,6 +27,13 @@
       "scope": "*",
       "status": "proposed",
       "supersedes": null
+    },
+    "user-extensions": {
+      "decided_at": "2026-11-21",
+      "path": "docs/decisions/user-extensions.md",
+      "scope": "src/hermes_pipeline",
+      "status": "accepted",
+      "supersedes": null
     }
   },
   "errors": [],
