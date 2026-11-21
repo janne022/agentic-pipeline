@@ -28,7 +28,7 @@ step below by hand. There is no `hpipe run` loop yet (#275).
 | Implementation | by hand: the orchestrating session starts the `backend-worker` or `frontend-worker` subagent in a worktree; no adapter starts it (#274) |
 | QA | by hand: the session runs `qa-judge` on the exact head and posts the verdict on the PR itself (`qa-judge` never writes to GitHub) |
 | Merge | `merge-decision` and `merge-exec --confirm`, run by hand |
-| `verify-milestone` | refused with `verification_supervision_unsupported` until verifier supervision lands (#276). Do not work around it. Milestone evidence comes from the target's CI instead. |
+| `verify-milestone` | on Linux the CLI wires in the `ProcessSupervisor` and runs the command in its own session and process group with a scrubbed environment (no `HPIPE_LEASE*`, `HPIPE_WORKER*`, token, secret, credential, password or API-key variables); the journal records pgid, sid and env names. On Windows and macOS it is still refused with `verification_supervision_unsupported`: do not work around it, take milestone evidence from the target's CI (#276). |
 | `submit-release` | refused with `release_disabled` until release goes through `merge-exec` (#277). Land with `merge-exec`. |
 | Approver and verifier names | plain strings, not authenticated (#279). The controller catches self-approval by name, not a caller who lies. |
 
@@ -279,7 +279,7 @@ hpipe run-trace note --feature <f> --kind observation --station <station> --reas
 | 2 contract | you hand-edit the planner's contract; the contract was ambiguous or incomplete | `planner-contract` |
 | 2 spec verification | a verdict was wrong or missing a gap found later | `spec-verification` |
 | 3 worker | you fixed code or a test by hand; the worker broke an acceptance test; a lease or checkpoint problem | `worker` |
-| 3 verification | you skipped `verify-milestone` (always, until #276) | `milestone-verification` (observation, `--code verification_supervision_unsupported`) |
+| 3 verification | you skipped `verify-milestone` (always, off Linux) | `milestone-verification` (observation, `--code verification_supervision_unsupported`) |
 | 4 CI | CI failed for a cause the pipeline should have caught earlier, a flaky or offline runner | `ci` |
 | 4 QA | a defect reached `qa-judge`, or QA missed one later found | `qa-review` |
 | 4 gates | a diff gate fired or should have | `gate:<name>` |

@@ -91,9 +91,14 @@ supervisor attests that prior writers terminated, that the verifier is isolated,
 or that dispatch is supervised; the attestation is the supervisor's claim, not
 something the controller checks. A `ProcessSupervisor` (Linux) supplied through
 `process_supervisor=` attests writer termination only for leases whose roots
-this controller instance spawned and verified terminated. Verifier isolation and
-supervised outbox dispatch are not attested by any production supervisor, so
-independent verification and outbox dispatch stay refused (#168). After a
+this controller instance spawned and verified terminated. It attests verifier
+isolation (#276) while it is available: `run_isolated` runs the verification
+command in a new session and process group with an allowlisted, credential-scrubbed
+environment (`HPIPE_VERIFIER=1`), kills leftover group members, and the journal
+records pgid, sid and env names (never values). The CLI builds one on Linux only,
+so on Windows and macOS `verify-milestone` stays refused with
+`verification_supervision_unsupported`. Supervised outbox dispatch is not attested
+by any production supervisor, so outbox dispatch stays refused (#168). After a
 controller restart, attestation is unavailable, so worktree holds stay (fail
 closed). A feature's own active lease does not hold its worktree, except against
 acquiring a second lease.
