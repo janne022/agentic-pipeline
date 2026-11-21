@@ -263,7 +263,7 @@ def _record_refusal(raw: str, message: str) -> None:
         shape = activity_ledger.command_shape(payload.get("tool_name"), payload.get("tool_input"))
         activity_ledger.record_refusal(
             payload, activity_ledger.refusal_rule_id(message.lstrip()), shape, root)
-    except BaseException:  # noqa: BLE001 - telemetry must not alter the guard's verdict
+    except Exception:  # noqa: BLE001 - telemetry must not alter the guard's verdict
         return
 
 
