@@ -175,7 +175,6 @@ def test_hpipe_check_refuses_custom_gates_until_they_run(tmp_path):
 
 
 @pytest.mark.parametrize("section, body", [
-    ("roles", "roles:\n  frontend-worker: {remove: true}\n"),
     ("flow", "flow:\n  steps:\n    - {id: s, at: after_ci, run: x}\n"),
     ("ports", "ports:\n  ci: 'a:B'\n"),
     ("extensions", "extensions:\n  - {package: a}\n"),
@@ -186,6 +185,11 @@ def test_manifest_load_warns_for_declared_but_unwired_sections(tmp_path, section
     m = load_validate(manifest(tmp_path, body))
     assert any(w.startswith(section + ":") and "not wired" in w and "hpipe ext validate" in w
                for w in m.warnings)
+
+
+def test_manifest_does_not_warn_about_roles_once_they_are_rendered(tmp_path):
+    m = load_validate(manifest(tmp_path, "roles:\n  frontend-worker: {remove: true}\n"))
+    assert not any(w.startswith("roles:") for w in m.warnings)
 
 
 def test_manifest_stays_importable_without_the_package():
@@ -218,7 +222,7 @@ roles:
     assert db["tools"] == base["tools"]
     assert db["body"] == ".hermes/roles/db.md"
     assert db["skills"] == ["testing-integration"]
-    assert db["wired"] is False
+    assert db["wired"] is True  # rendered since phase 4
 
 
 def test_append_and_remove_on_builtins(tmp_path):
