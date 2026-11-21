@@ -255,7 +255,7 @@ def load_validate(path: Path) -> Manifest:
                     _err(errors, f"ci.cancel_run_on_failure: {c!r} is not a gate job this manifest produces")
 
     db_guard = raw.get("db_guard") or {}
-    db_pattern =db_guard.get("pattern", r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])")
+    db_pattern = db_guard.get("pattern", r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])")
     try:
         re.compile(db_pattern)
     except re.error as e:
