@@ -80,8 +80,14 @@ def population(noisy) -> dict:
 
 
 @pytest.fixture(scope="module")
-def capped(noisy) -> dict:
-    """The same repository at the shipped cap, so the leading rows are real."""
+def capped(noisy, population) -> dict:
+    """The same repository at the shipped cap, so the leading rows are real.
+
+    It reads the snapshot ``population`` builds (``build=False``), so it
+    requests that fixture: under ``pytest -n auto`` a worker can receive only
+    tests that use ``capped``, and without this dependency no snapshot exists
+    in that worker's ``noisy`` repository.
+    """
     from hermes_pipeline import graph_view
 
     original = dict(graph_view.NODE_CAPS)
