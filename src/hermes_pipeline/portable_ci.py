@@ -77,7 +77,9 @@ def observe_ci(repo: str, number: int, *, head: str, base_branch: str, base_sha:
             return {"state": "stale", "diagnostic": "pull request does not match expected open snapshot"}
         policy_before = _required_policy(repo, base_branch)
         if not policy_before:
-            return {"state": "pending", "diagnostic": "required-check policy is empty"}
+            return {"state": "pending", "diagnostic": "required-check policy is empty",
+                    "repository": repo, "number": number, "head": head,
+                    "base_branch": base_branch, "base_sha": base_sha, "required_checks": []}
         receipt = ci_verdict.verdict(repo, number)
         if not isinstance(receipt, dict):
             return {"state": "unavailable", "diagnostic": "invalid CI observation"}

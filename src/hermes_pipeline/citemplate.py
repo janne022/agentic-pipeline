@@ -622,14 +622,14 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
                 steps.append({
                     "name": "Run gate (vendored runner)",
                     "env": {"HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}"},
-                    "run": f"uv run --no-project --python 3.12 --with {PYYAML_PIN} python .hermes/pipeline/run_gate.py {name}",
+                    "run": f"uv run --no-project --python 3.12 --with {PYYAML_PIN} python -B .hermes/pipeline/run_gate.py {name}",
                 })
             else:
                 steps += _pyyaml_install()
                 steps.append({
                     "name": "Run gate (vendored runner)",
                     "env": {"HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}"},
-                    "run": f"python .hermes/pipeline/run_gate.py {name}",
+                    "run": f"python -B .hermes/pipeline/run_gate.py {name}",
                 })
         else:
             workdir = gate.get("workdir", ".")

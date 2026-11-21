@@ -67,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return handoff_main(list(argv[1:]))
 
+    if argv and argv[0] == "labels":
+        from .labels import labels_main
+
+        return labels_main(list(argv[1:]))
+
     if argv and argv[0] == "agent":
         from .agent_render import agent_cli_main
 
@@ -76,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
         from .install_claude import install_cli_main
 
         return install_cli_main(list(argv[1:]))
+
+    if argv and argv[0] == "update":
+        from .station_update import update_main
+
+        return update_main(list(argv[1:]))
 
     if argv and argv[0] == "opencode":
         from .opencode_adapter import opencode_cli_main
@@ -89,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("harnesses", help="report installed agent harness versions")
     sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
     sub.add_parser("handoff", help="print a bounded next-session brief (PRs, issues, worktrees, refusals)")
+    sub.add_parser("labels", help="manage issue/PR labels: list, check, sync, suggest, apply")
     sub.add_parser("capabilities",help="report per-harness capabilities from the lifecycle contract table")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
@@ -911,7 +922,7 @@ def _ci_template(repo: Path) -> int:
         return 2
     out = repo / ".github" / "workflows" / "pipeline.yml"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(generate_workflow(manifest, repo))
+    out.write_text(generate_workflow(manifest, repo), encoding="utf-8", newline="\n")
     print(f"wrote {out}")
     return 0
 
