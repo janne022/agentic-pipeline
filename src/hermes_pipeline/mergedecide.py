@@ -519,6 +519,7 @@ def merge_exec(
     base: str = "origin/main",
     confirm: bool = False,
     workflows_change_approved: bool = False,
+    expected_head_sha: str | None = None,
     sleep: Callable[[float], None] = _fallback_sleep,
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
@@ -537,9 +538,18 @@ def merge_exec(
     immediately before acting — `mergeable` is a moment in time, and a
     conflict discovered after the merge is discovered too late.
 
+    `expected_head_sha` pins the head the caller reviewed (#277): a PR whose
+    live head differs is refused with `head_moved` before anything is merged.
+
     Without `confirm` the command is a verdict-only dry run (safe default).
     """
     out = {"repo": repo, "pr": number, "ok": False, "decision": ""}
+    def _moved(live: str) -> dict:
+        out["refused"] = (f"PR head {live[:12]} is not the pinned head "
+                          f"{expected_head_sha[:12]}; nothing was merged")
+        out["head_moved"] = True
+        return out
+
     try:
         actual_base = mergeauth.pr_base_branch(repo, number)
     except SourceError as exc:
@@ -553,6 +563,8 @@ def merge_exec(
          "evidence": c.evidence}
         for c in verdict.conditions
     ]
+    if expected_head_sha and verdict.head_sha and verdict.head_sha != expected_head_sha:
+        return _moved(verdict.head_sha)
     if not verdict.mergeable:
         out["refused"] = verdict.decision
         out["note"] = (
@@ -571,6 +583,8 @@ def merge_exec(
         out["decision"] = recheck.decision
         return out
     before = recheck.head_sha
+    if expected_head_sha and before != expected_head_sha:
+        return _moved(before)
 
     # D-M2: the enforcement layer is @user's to approve, not the gate's to
     # rubber-stamp. Read from the live file list, never from a claim.

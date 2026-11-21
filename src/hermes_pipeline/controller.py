@@ -351,7 +351,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--expected-head-sha", required=True)
     p_eval.add_argument("--pr-json", default=None)
 
-    p_srel = sub.add_parser("submit-release", help="refused with release_disabled until an authenticated release boundary exists")
+    p_srel = sub.add_parser("submit-release", help="merge via merge-exec when release.enabled is true in .hermes/pipeline.yaml; otherwise refused with release_disabled")
     p_srel.add_argument("--feature", required=True)
     p_srel.add_argument("--expected-head-sha", required=True)
     p_srel.add_argument("--expected-revision", type=int, default=None)

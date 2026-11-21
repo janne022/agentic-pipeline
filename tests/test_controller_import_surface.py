@@ -61,7 +61,7 @@ verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "9d45f4cd0303d8b7575f533c121f5f44f9bad85533f72a407291a3985b5cd17e"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 38
+BEGIN_IMMEDIATE_COUNT = 39  # +1 (#277): _record_release_outcome journals the merge outcome in its own transaction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
