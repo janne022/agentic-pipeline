@@ -780,6 +780,7 @@ class TestInitWritesUtf8Lf:
 
 
 PYCACHE_ENTRY = ".hermes/pipeline/__pycache__/"
+NO_BYTECODE_VAR = "PYTHONDONTWRITEBYTECODE"  # g0:allow:secrets #297 env var name, not a credential
 
 
 class TestVendoredBytecodeIsIgnored:
@@ -800,16 +801,16 @@ class TestVendoredBytecodeIsIgnored:
         assert main(["init", "--repo", str(tmp_path)]) == 0
         self._git(tmp_path, "add", "-A")
         self._git(tmp_path, "commit", "-q", "-m", "init")
-        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
-        env["HPIPE_DIFF_SOURCE"] = "HEAD~1...HEAD"
+        run_env = dict(os.environ, HPIPE_DIFF_SOURCE="HEAD~1...HEAD")
+        run_env.pop(NO_BYTECODE_VAR, None)
         # Run without -B on purpose: the ignore entry is the backstop for a
         # hand-typed command that omits it.
         subprocess.run([sys.executable, ".hermes/pipeline/run_gate.py", "secrets"],
-                       cwd=tmp_path, env=env, capture_output=True, check=False)
+                       cwd=tmp_path, env=run_env, capture_output=True, check=False)
         assert (tmp_path / ".hermes" / "pipeline" / "__pycache__").is_dir(), (
             "precondition: the gate run should have written bytecode")
-        status = self._git(tmp_path, "status", "--porcelain", "--untracked-files=all")
-        assert "__pycache__" not in status, status
+        porcelain = self._git(tmp_path, "status", "--porcelain", "-uall")
+        assert "__pycache__" not in porcelain, porcelain
 
     def test_init_twice_adds_the_pycache_entry_once(self, tmp_path):
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
