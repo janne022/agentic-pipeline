@@ -1236,6 +1236,32 @@ def _resolve_target(workspace: Path, target: str) -> Path:
     return path if path.is_absolute() else workspace / path
 
 
+def _widen_to_project(workspace: Path) -> Path:
+    """Widen a worktree workspace to the project checkout named by CLAUDE_PROJECT_DIR.
+
+    The Claude adapter sets the workspace to the git toplevel of the shell's cwd, so
+    inside ``<project>/.worktrees/x`` the sibling worktrees and the main checkout look
+    like escapes. When the (resolved) workspace lies inside the project toplevel, the
+    project toplevel becomes the boundary; it never grows beyond it. Unset, empty,
+    missing or unrelated: the workspace is returned unchanged. No subprocess: the
+    toplevel is the nearest ancestor of the resolved project dir holding ``.git``.
+    """
+    raw = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+    if not raw:
+        return workspace
+    try:
+        project = Path(os.path.expanduser(_msys_drive_path(raw, os.name == "nt"))).resolve()
+        if not project.is_dir():
+            return workspace
+        for candidate in (project, *project.parents):
+            if (candidate / ".git").exists():
+                project = candidate
+                break
+    except (OSError, RuntimeError, ValueError):
+        return workspace
+    return project if workspace.is_relative_to(project) else workspace
+
+
 def _check_workspace_escape(command: str) -> dict[str, str] | None:
     """Refuse a git command aimed outside the worker's own workspace.
 
@@ -1250,7 +1276,7 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
     if not (root / ".git").exists():
         # Not a clone: there is no repository to escape from (the scratch case).
         return None
-    inside = root.resolve()
+    inside = _widen_to_project(root.resolve())
     for condition, target in _git_targets(command):
         if condition == _UNBALANCED_CONDITION:
             return _block(

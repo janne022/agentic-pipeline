@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .g0 import DiffFile, Violation, parse_diff, PRAGMA_RE
+from .g0 import DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file
 
 
 @dataclass
@@ -218,6 +218,13 @@ def scan_secrets(diff_text: str) -> SecretsResult:
             if rule is None:
                 continue
             if _is_placeholder(value or ""):
+                continue
+            # #303: short lowercase placeholder (`captcha-token`) in a JS test file
+            if (
+                rule == "api-key"
+                and is_js_test_file(f.path)
+                and re.fullmatch(r"[a-z-]{1,19}", value or "")
+            ):
                 continue
             if value in EXEMPT_LITERALS:
                 result.notes.append(
