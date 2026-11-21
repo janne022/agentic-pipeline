@@ -1202,6 +1202,10 @@ def _is_unescaped_path_spelling(target: str, plain: set[str]) -> bool:
     character (``\\ ``, ``\\"`` and other real escapes keep the target checked).
     Native Windows keeps both readings unfiltered.
     """
+    if ".." in re.split(r"[\\/]", target):
+        # Stripping joined `.\.` into a real parent step the typed spelling lacks:
+        # keep the target checked (fail closed).
+        return False
     return any(
         "\\" in raw
         and raw.replace("\\", "") == target

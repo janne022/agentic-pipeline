@@ -882,6 +882,14 @@ class TestWorkspaceEscape:
         result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
         assert result is not None and result["message"].startswith("[G-B3]"), command
 
+    @pytest.mark.parametrize("command", [r"git -C .\. status", r"cd .\. && git status"])
+    def test_forced_windows_dot_backslash_dot_is_not_a_parent_step(
+        self, forced_windows, workspace_repos, command
+    ):
+        # `.\.` is the workspace as typed, but the escape reading `..` is its parent.
+        result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
     def test_forced_windows_real_escape_stays_checked(self, forced_windows, workspace_repos):
         inside, outside = workspace_repos
         command = f"git -C {outside}\\ x status"  # an escaped space is not a path separator
