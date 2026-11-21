@@ -72,6 +72,16 @@ def main(argv: list[str] | None = None) -> int:
 
         return agent_cli_main(list(argv[1:]))
 
+    if argv and argv[0] == "ext":
+        from .extensions import ext_cli_main
+
+        return ext_cli_main(list(argv[1:]))
+
+    if argv and argv[0] == "flow":
+        from .extensions import flow_cli_main
+
+        return flow_cli_main(list(argv[1:]))
+
     if argv and argv[0] == "install":
         from .install_claude import install_cli_main
 
