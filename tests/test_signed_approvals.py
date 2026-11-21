@@ -169,8 +169,9 @@ def test_vendored_manifest_stays_in_sync():
     src = (Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline" / "manifest.py").read_text(encoding="utf-8")
     vendored = (Path(__file__).resolve().parents[1] / ".hermes" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
     assert "_validate_approvals" in vendored
-    assert src.split("def _validate_approvals", 1)[1].split("_VENDORED_GLOB_CHARS", 1)[0] == \
-        vendored.split("def _validate_approvals", 1)[1].split("_VENDORED_GLOB_CHARS", 1)[0]
+    def section(text):
+        return text.split("def _validate_approvals", 1)[1].split("_VENDORED_GLOB_CHARS", 1)[0]
+    assert section(src) == section(vendored)
 
 
 # --- verify() -------------------------------------------------------------------------------------------
@@ -276,7 +277,8 @@ def test_correction_valid_signature_is_accepted_journaled_and_replays_without_ss
     assert out["status"] == "APPROVED" and out["approver"] == "owner"
     assert out["signed_by"]["signer"] == "owner" and out["signed_by"]["key_fingerprint"].startswith("SHA256:")
     assert out["signed_by"]["signature_sha256"] == hashlib.sha256(signature.encode()).hexdigest()
-    event = [ev for ev in e.ctrl.list_events("f") if ev["event_type"] == "TEST_CORRECTION_APPROVED"][0]
+    events = [ev for ev in e.ctrl.list_events("f") if ev["event_type"] == "TEST_CORRECTION_APPROVED"]
+    event = events[0]
     assert event["details"]["signer"] == "owner" and event["details"]["key_fingerprint"] == out["signed_by"]["key_fingerprint"]
     assert signature not in json.dumps(event)
 
