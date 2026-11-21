@@ -28,12 +28,18 @@ gates:
   # context) runs every test except the graph tests, `unit-graph` runs the
   # test_graph_* / test_repo_graph* files (the slow half). Together they cover
   # the same tests; nothing is skipped or removed.
+  # Both jobs go through tools/affected_tests.py: on a pull_request it runs only
+  # the test files the diff can reach (imports, string-named modules, mentioned
+  # paths) and falls back to the whole half on any doubt (push to main, config
+  # or CI changes, parse failure, large diff, >=70% selected, any error). Its
+  # universe is the same file set the old --ignore-glob / explicit paths
+  # selected (tests/test_affected_tests.py checks the parity).
   unit:
-    cmd: "PYTHONPATH=src uv run pytest -q -n auto --durations=25 --ignore-glob='tests/test_graph_*.py' --ignore-glob='tests/test_repo_graph*.py'"
+    cmd: "PYTHONPATH=src uv run python tools/affected_tests.py run --exclude 'tests/test_graph_*.py' --exclude 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25"
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
   unit_graph:
-    cmd: "PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run pytest -q -n auto --durations=25 tests/test_graph_*.py tests/test_repo_graph*.py"
+    cmd: "PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run python tools/affected_tests.py run --universe 'tests/test_graph_*.py' --universe 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25"
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
 

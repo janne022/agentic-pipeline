@@ -4,7 +4,7 @@ A module-qualified call (``storage.load_state(...)``) names its member through
 an alias the importing file binds, so the bare-name index the contract view
 pairs edges with never matches it, the edge lands in a ``name:`` row, and the
 member's row is published ``no-consumer-found`` while the graph's own edge
-store carries the caller. Re-measured on this repository: a known module alias
+store carries the caller. Re-measured on the fixture repository: a known module alias
 can resolve to its member, while a dynamic receiver remains an explicit
 possible call; setup-only pytest fixtures retain parameter evidence.
 
@@ -21,10 +21,14 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from fixture_repo import fx_repo, project_lifted  # noqa: F401
 from hermes_pipeline.graph_view import VERIFICATION
-from test_graph_projection_real_repo import real  # noqa: F401
 
-REPO = Path(__file__).resolve().parents[1]
+
+@pytest.fixture(scope="module")
+def real(fx_repo: Path) -> dict:  # noqa: F811
+    """The fixture repository's projection, contracts cap lifted."""
+    return project_lifted(fx_repo)
 
 #: ``from package import name`` binds the submodule only when the package's
 #: ``__init__`` binds no ``name`` and has no dynamic hook; those rows resolve
@@ -50,9 +54,9 @@ FIXTURE_ROWS: dict[str, str] = {"pr_view_ok": VERIFICATION["parameter"]}
 
 
 @pytest.fixture(scope="module")
-def store_path() -> Path:
-    """The graph store for this repository, if the projection built one."""
-    path = REPO / ".hermes" / "graph" / "repo.duckdb"
+def store_path(fx_repo: Path) -> Path:  # noqa: F811
+    """The graph store for the fixture repository, if the projection built one."""
+    path = fx_repo / ".hermes" / "graph" / "repo.duckdb"
     if not path.is_file():
         pytest.skip(
             "no graph store for this repository; run `hpipe graph build --repo . --full`"

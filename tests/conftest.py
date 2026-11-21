@@ -182,13 +182,20 @@ _GRAPH_VIEW_GLOBALS = dict(vars(_graph_view))
 # written only after a successful build, so a failed refresh is retried.
 
 _GRAPH_TEST_GLOBS = ("test_graph_*.py", "test_repo_graph*.py")
+_TESTS_DIR = Path(__file__).resolve().parent
 _PROCESS_RUN_ID = uuid.uuid4().hex
 
 
 def _needs_real_graph(paths) -> bool:
-    """True if any collected test file is one that reads this repo's graph."""
+    """True if any collected test file is one that reads this repo's graph.
+
+    Only graph test files directly under ``tests/`` do. Those under
+    ``tests/graph_fixture/`` run on small synthetic repos and never need the
+    real store, so collecting only them builds nothing.
+    """
     return any(
-        fnmatch.fnmatch(Path(p).name, glob)
+        Path(p).resolve().parent == _TESTS_DIR
+        and fnmatch.fnmatch(Path(p).name, glob)
         for p in paths
         for glob in _GRAPH_TEST_GLOBS
     )
