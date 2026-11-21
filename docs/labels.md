@@ -7,7 +7,7 @@ covers:
   - src/hermes_pipeline/labels.py
   - .hermes/labels.yaml
   - tests/test_labels.py
-fingerprint: sha256:f890b5caaa505e72874f7f36cb5cfd4f66ad4bbe1628691716ac5ed041e578a2
+fingerprint: sha256:567b1ca1703bfda9fff55a5494c3bc5e5acbb86585362027d6b6cb48fa3da7b6
 ---
 
 `hpipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
