@@ -4,7 +4,7 @@ import pytest
 from hermes_pipeline import graph_view
 
 
-def test_boundary_witness_is_reserved_and_other_citation_loss_is_counted(monkeypatch):
+def test_boundary_witness_is_reserved_and_cited_rows_are_kept(monkeypatch):
     nodes = [
         {"id": "a-symbol", "file": "a.py"},
         {"id": "z-caller", "file": "z.py"},
@@ -21,8 +21,10 @@ def test_boundary_witness_is_reserved_and_other_citation_loss_is_counted(monkeyp
     rows, cut = graph_view._nodes_for_citations(
         nodes, {"a-symbol", "b-other"}, preferred=tree_ids | witnesses,
     )
-    assert {row["id"] for row in rows} == {"a-symbol", "z-caller"}
-    assert cut == 1
+    # #259: cited rows are never dropped by the cap, so b-other stays and no
+    # citation is lost; the boundary witness is still reserved.
+    assert {row["id"] for row in rows} == {"a-symbol", "z-caller", "b-other"}
+    assert cut == 0
 
 
 def test_boundary_witness_reuses_a_consumer_already_in_tree():
