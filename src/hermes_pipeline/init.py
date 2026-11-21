@@ -693,7 +693,19 @@ def init_repo(repo_root: Path) -> int:
     template = write_pr_template(repo_root)
     gitignore = ensure_artifacts_gitignored(repo_root)
 
+    labels_proposed = None
+    if not (repo_root / ".hermes" / "labels.yaml").exists():
+        from .labels import PROPOSED_PATH, propose_labels
+
+        labels_proposed = repo_root / PROPOSED_PATH
+        with open(labels_proposed, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(propose_labels(repo_root))
+
     print(proposal_summary(repo_root))
+    if labels_proposed is not None:
+        print(f"proposed labels: {labels_proposed}")
+        print("review and tailor it, commit as .hermes/labels.yaml, "
+              "then run `hpipe labels sync --apply`")
     print(f"proposed manifest: {proposed_path}")
     print("review it, then commit as .hermes/pipeline.yaml")
     print(f"vendored {len(vendored)} files into .hermes/pipeline/")
