@@ -116,6 +116,10 @@ vendored; do not edit them.
    checklist that gates the merge.
 8. **Shallow stacks.** Base a PR on `main` unless it truly needs another
    unmerged PR. Do not let independent work wait behind an epic-sized base.
+   Issues labelled `triage` are the owner's drafts: agents may expand, review
+   and comment on them when asked, but never plan or implement them as work
+   until the owner removes the label. `uv run hpipe labels work` lists the
+   pickable issues.
 9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
    machine). Only `unit` is a required check on `main`, but every pipeline job
    must pass. A green run counts only for the head SHA it ran on.
