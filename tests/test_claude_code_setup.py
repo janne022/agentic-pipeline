@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -243,6 +245,50 @@ def _assert_push_directory(pipeline_guard: object, work: Path, tmp_path: Path) -
     assert pipeline_guard.push_directory("git push origin feat", str(work)) == str(work)
     # A directory that is not a pipeline repository has no gates to run.
     assert pipeline_guard.push_gate_failures(str(tmp_path)) == []
+
+
+def _import_adapter() -> object:
+    sys.path.insert(0, str(HOOK.parent))
+    try:
+        import pipeline_guard  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+    return pipeline_guard
+
+
+def test_push_directory_falls_back_to_cwd_for_a_missing_target(tmp_path: Path) -> None:
+    """#316: a cd target that does not exist must not crash the hook (a false refusal)."""
+    pipeline_guard = _import_adapter()
+    missing = tmp_path / "does-not-exist"
+    cmd = f"cd {missing.as_posix()} && git push origin HEAD:refs/heads/feat"
+    assert pipeline_guard.push_directory(cmd, str(tmp_path)) == str(tmp_path)
+    assert pipeline_guard.push_directory(f"git -C {missing.as_posix()} push origin feat",
+                                         str(tmp_path)) == str(tmp_path)
+
+
+def test_push_directory_converts_git_bash_drive_paths_on_windows(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#316: on Windows, ``cd /c/...`` names the drive, as G-B3's resolver reads it."""
+    pipeline_guard = _import_adapter()
+    seen = {}
+
+    def fake(target: str, windows: bool) -> str:
+        seen["args"] = (target, windows)
+        return str(tmp_path) if target == "/c/Users/x/repo" else target
+
+    # The adapter loads the plugin afresh on each call, so stub the loader.
+    stub = types.SimpleNamespace(_msys_drive_path=fake)
+    monkeypatch.setattr(pipeline_guard, "_load_plugin", lambda: stub)
+    cmd = "cd /c/Users/x/repo && git push origin HEAD:refs/heads/feat"
+    assert pipeline_guard.push_directory(cmd, "/elsewhere") == str(tmp_path)
+    # The Windows flag is the host's, exactly as G-B3's resolver passes it.
+    assert seen["args"] == ("/c/Users/x/repo", os.name == "nt")
+
+
+def test_msys_drive_path_spelling() -> None:
+    plugin = _import_adapter()._load_plugin()
+    assert plugin._msys_drive_path("/c/Users/x", True) == "C:/Users/x"
+    assert plugin._msys_drive_path("/c/Users/x", False) == "/c/Users/x"
 
 
 def test_settings_wire_the_hook_and_the_mcp_server() -> None:
