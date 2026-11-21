@@ -257,8 +257,22 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         if rc not in canonical:
             _err(errors, f"ci.required_checks: unknown check name {rc!r}")
 
+    if "cancel_run_on_failure" in ci:
+        cancel = ci["cancel_run_on_failure"]
+        produced = set(CANONICAL_GENERIC) | {"doc-claims"} | {
+            k.replace("_", "-") for k in gates
+        }
+        if not isinstance(cancel, list) or not cancel:
+            _err(errors, "ci.cancel_run_on_failure: must be a non-empty list of gate job names")
+        else:
+            for c in cancel:
+                if not isinstance(c, str) or not c.strip():
+                    _err(errors, f"ci.cancel_run_on_failure: entries must be non-empty strings, got {c!r}")
+                elif c not in produced:
+                    _err(errors, f"ci.cancel_run_on_failure: {c!r} is not a gate job this manifest produces")
+
     db_guard = raw.get("db_guard") or {}
-    db_pattern = db_guard.get("pattern", r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])")
+    db_pattern =db_guard.get("pattern", r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])")
     try:
         re.compile(db_pattern)
     except re.error as e:
