@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 hpipe = "hermes_pipeline.cli:main"
+hpipe-prompt-guard = "hermes_pipeline.prompt_guard:main"
 hpipe-mcp = "hermes_pipeline.mcp_server:main"
 hpipe-dev-mcp = "hermes_pipeline.dev_mcp:main"
 
