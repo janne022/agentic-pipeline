@@ -750,6 +750,52 @@ class TestWorkspaceEscape:
         command = template.format(p=str(inside))
         assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None, command
 
+    # --- #319: a mid-word `#` and ANSI-C `$'...'` quoting must not hide a target ---
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            # bash reads `a#b` as one word; shlex's commenters="#" cut the line there.
+            "git status a#b; git -C {outside} status",
+            "git log --format=%h#%s && cd {outside} && git status",
+            "echo x#y\ngit -C {outside} status",
+            # In $'...' a backslash escapes the quote, so `$'a\'b'` is one word and
+            # what follows runs. A plain-quote reading pairs the quotes wrongly.
+            "echo $'a\\'b'; cd {outside} && git status",
+            "echo $'a\\'b'; cd {outside} && git status; echo 'x'",
+            "echo $'a\\'b'\ncd {outside} && git status\necho 'x'",
+            "echo $'\\''; git -C {outside} status",
+            # A mid-word `#` followed by a stray quote: bash sees an open quote, so
+            # the line cannot be read; the conservative opaque fallback refuses.
+            "git status a#b'; git -C {outside} status",
+        ],
+    )
+    def test_blocks_target_hidden_by_hash_or_ansi_c_quoting(self, guard, workspace_repos, template):
+        _inside, outside = workspace_repos
+        command = template.format(outside=outside)
+        result = guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status a#b",
+            "git log --format=%h#%s",
+            "echo a#b && git status",
+            "git status # it's a comment",
+            "# it's a comment\ngit status",
+            "git status\n  # don't\n",
+            "echo $'it\\'s' && git status",
+            "printf $'a\\tb\\n' && git status",
+            "echo '$' && git status",
+            "echo \"a#b\" 'c#d' && git status",
+        ],
+    )
+    def test_hash_and_ansi_c_forms_inside_the_workspace_are_allowed(
+        self, guard, workspace_repos, command
+    ):
+        assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None, command
+
     def test_does_not_block_non_git_commands(self, guard, workspace_repos):
         assert guard._on_pre_tool_call(
             tool_name="terminal", args={"command": "ls -la ../elsewhere"}
