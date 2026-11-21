@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("board", help="start the experimental local controller board")
     sub.add_parser("harnesses", help="report installed agent harness versions")
     sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
-    sub.add_parser("capabilities",help="report per-harness capabilities from the lifecycle contract table")
+    sub.add_parser("capabilities", help="report per-harness capabilities from the lifecycle contract table")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
     p_check.add_argument("--repo", default=".", type=Path)
