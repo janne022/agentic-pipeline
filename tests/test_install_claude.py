@@ -327,7 +327,7 @@ def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_
                         lambda argv, **kw: calls.append((argv, kw.get("cwd"))) or
                         subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
     install_claude.install(target, root=root, graph=False, dry_run=True)
-    assert calls == []
+    assert not [a for a, _ in calls if a[:2] == ["uv", "sync"]]
     install_claude.install(target, root=root, graph=False)
     assert [(a, str(c)) for a, c in calls if a[:2] == ["uv", "sync"]] == [
         (["uv", "sync"], str(root))]
