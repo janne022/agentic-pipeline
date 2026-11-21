@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,14 @@ CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
 HPIPE_TOOL_PREFIX = "hpipe:"  # manifest shorthand for the read-only hpipe MCP tools
 HPIPE_ALL = "hpipe:*"  # expands to every tool mcp_server.TOOLS publishes
 CLAUDE_HPIPE_PREFIX = "mcp__hpipe__"
+# manifest shorthand -> Claude Code MCP tool name prefix
+MCP_TOOL_PREFIXES = {
+    DEV_TOOL_PREFIX: CLAUDE_DEV_PREFIX,
+    "penpot:": "mcp__penpot__",
+    HPIPE_TOOL_PREFIX: CLAUDE_HPIPE_PREFIX,
+    "browser:": "mcp__Claude_Browser__",  # g0:allow:secrets #311 tool name, not a secret
+}
+_MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
      "outputs", "model_binding", "claude_model"}
@@ -58,10 +67,23 @@ class RoleError(ValueError):
     """The manifest cannot be rendered safely."""
 
 
+def _mcp_split(tool: str) -> tuple[str, str] | None:
+    """Return (claude prefix, suffix) for a valid manifest MCP shorthand."""
+    for short, full in MCP_TOOL_PREFIXES.items():
+        if tool.startswith(short):
+            suffix = tool[len(short):]
+            if _MCP_SUFFIX.fullmatch(suffix):
+                return full, suffix
+    return None
+
+
+def is_mcp_tool(tool: str) -> bool:
+    """True for a manifest MCP shorthand (`dev:`, `penpot:`, `browser:`)."""
+    return _mcp_split(tool) is not None
+
+
 def _known_tool(tool: str) -> bool:
-    return tool in WRITE_TOOLS or tool in READ_TOOLS or (
-        tool.startswith(DEV_TOOL_PREFIX) and len(tool) > len(DEV_TOOL_PREFIX)
-    ) or (tool.startswith(HPIPE_TOOL_PREFIX) and len(tool) > len(HPIPE_TOOL_PREFIX))
+    return tool in WRITE_TOOLS or tool in READ_TOOLS or is_mcp_tool(tool)
 
 
 def hpipe_tool_names() -> list[str]:
@@ -142,10 +164,9 @@ def _validate(name: str, role: dict[str, Any]) -> None:
 
 
 def _claude_tool(tool: str) -> str:
-    if tool.startswith(DEV_TOOL_PREFIX):
-        return CLAUDE_DEV_PREFIX + tool[len(DEV_TOOL_PREFIX):]
-    if tool.startswith(HPIPE_TOOL_PREFIX):
-        return CLAUDE_HPIPE_PREFIX + tool[len(HPIPE_TOOL_PREFIX):]
+    split = _mcp_split(tool)
+    if split:
+        return split[0] + split[1]
     return tool
 
 

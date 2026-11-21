@@ -10,6 +10,7 @@ to pick a push's diff base and it runs ``gh`` and ``git`` to do so.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import re
 from pathlib import Path
@@ -538,9 +539,9 @@ def _shell_tokens(value: str, escapes: bool = True) -> list[str]:
     try:
         import shlex
 
-        lexer = shlex.shlex(value, posix=True)
+        lexer = shlex.shlex(_comment_free(value, escapes), posix=True)
         lexer.whitespace_split = True
-        lexer.commenters = "#"
+        lexer.commenters = ""  # comments are cut by _logical_lines, as bash does
         if not escapes:
             lexer.escape = ""
             lexer.escapedquotes = ""
@@ -854,12 +855,22 @@ def _unquote(identifier: str) -> str:
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
+def _on_windows() -> bool:
+    """The platform seam: True when paths and quoting are read the Windows way.
+
+    Called at each decision (never cached) so a test can force the Windows reading
+    on any host.
+    """
+    return os.name == "nt"
+
+
 def _looks_like_path(token: str) -> bool:
     """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
     # Accepted gap: a remote spelled `o:x` is read as a drive path here. Windows git
     # reads a one-letter `X:` prefix as a drive too, so the rare false positive only
     # affects a remote name git itself cannot use.
-    if os.name == "nt" and ("\\" in token or _DRIVE_RE.match(token)):
+    if _on_windows() and ("\\" in token or _DRIVE_RE.match(token) or token in (".", "..")):
+        # A bare `..` is the parent: the escape reading of `.\.` yields exactly that.
         return True
     if token.lower().startswith("file:"):
         return True
@@ -934,16 +945,88 @@ _LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85  ")
 _COMMENT_STARTS = frozenset(" \t;&|()") | _LINE_BREAKS
 
 
+_ANSI_C_SIMPLE = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_HEX_DIGITS = frozenset("0123456789abcdef")
+_OCT_DIGITS = frozenset("01234567")
+
+
+def _ansi_c_word(body: str) -> str:
+    """The body of a ``$'...'`` quote as an equivalent POSIX single-quoted word.
+
+    Escapes are decoded the way bash does, so a target such as ``$'\\x2fout'``
+    reads as ``/out`` and not as a relative path. An escape that is not
+    recognised stays as written, as in bash. A decoded NUL ends the string.
+    """
+    out: list[str] = []
+    index, size = 0, len(body)
+    while index < size:
+        char = body[index]
+        if char != "\\" or index + 1 >= size:
+            out.append(char)
+            index += 1
+            continue
+        nxt = body[index + 1]
+        index += 2
+        if nxt in _ANSI_C_SIMPLE:
+            out.append(_ANSI_C_SIMPLE[nxt])
+        elif nxt in "xuU":
+            limit = {"x": 2, "u": 4, "U": 8}[nxt]
+            end = index
+            while end < size and end - index < limit and body[end].lower() in _HEX_DIGITS:
+                end += 1
+            if end == index:
+                out.append("\\" + nxt)
+            else:
+                value = int(body[index:end], 16)
+                if value > 0x10FFFF:
+                    out.append("\\" + nxt)
+                else:
+                    out.append(chr(value))
+                    index = end
+        elif nxt in _OCT_DIGITS:
+            end = index - 1
+            while end < size and end - (index - 1) < 3 and body[end] in _OCT_DIGITS:
+                end += 1
+            out.append(chr(int(body[index - 1:end], 8) & 0xFF))
+            index = end
+        elif nxt == "c" and index < size:
+            out.append(chr(ord(body[index]) & 0x1F))
+            index += 1
+        else:
+            out.append("\\" + nxt)
+    text = "".join(out)
+    if "\x00" in text:
+        text = text[: text.index("\x00")]
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+# Threat model for the scanner below and everything built on it: the attacker is
+# an agent writing a shell command that bash will run. The guard must not read
+# as data what bash runs as a command (a comment, a quoted word, a `$'...'`
+# word, a `#` inside a word are each decided here exactly as bash decides them,
+# and no lexer is left to decide them differently), and anything ambiguous
+# (an unterminated quote of any kind) refuses.
 def _logical_lines(text: str, escapes: bool) -> list[str] | None:
     """Split ``text`` into lines, but not at a newline inside quotes.
 
     One linear left-to-right scan. Outside quotes a ``#`` that starts a word
-    begins a comment up to the line break (quotes in it are ignored), and with
-    ``escapes`` a backslash escapes the next character (backslash-newline is a
-    continuation, not a break). Returns ``None`` when the text ends inside a
-    quote, so the caller treats it exactly as unbalanced.
+    begins a comment up to the line break (quotes in it are ignored) and the
+    comment text is removed from the returned lines; a ``#`` inside a word is
+    ordinary. With ``escapes`` a backslash escapes the next character
+    (backslash-newline is a continuation, not a break). An unquoted ``$'`` opens
+    an ANSI-C quote, where a backslash escapes the next character and an
+    unescaped ``'`` ends it; each such word is rewritten as a POSIX
+    single-quoted word so shlex reads the same token boundaries as bash. That
+    holds for ``escapes=False`` too: ANSI-C escaping is bash's own, independent
+    of the Windows backslash-as-path reading, and ``$'...'`` is bash-only syntax
+    that a cmd or PowerShell path does not use. Returns ``None`` when the text
+    ends inside a quote, so the caller treats it exactly as unbalanced.
     """
     lines: list[str] = []
+    buf: list[str] = []
     start = 0
     quote = ""
     index = 0
@@ -962,22 +1045,45 @@ def _logical_lines(text: str, escapes: bool) -> list[str] | None:
             index += 1
             if text.startswith("\r\n", index):
                 index += 1
+        elif char == "$" and text.startswith("'", index + 1):
+            end = index + 2
+            while end < size and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            if end >= size:
+                return None
+            buf.append(text[start:index])
+            buf.append(_ansi_c_word(text[index + 2:end]))
+            index = end
+            start = end + 1
         elif char == "'" or char == '"':
             quote = char
         elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_STARTS):
+            buf.append(text[start:index])
             while index + 1 < size and text[index + 1] not in _LINE_BREAKS:
                 index += 1
+            start = index + 1
         elif char in _LINE_BREAKS:
-            lines.append(text[start:index])
+            buf.append(text[start:index])
+            lines.append("".join(buf))
+            buf = []
             if text.startswith("\r\n", index):
                 index += 1
             start = index + 1
         index += 1
     if quote:
         return None
-    if start < size:
-        lines.append(text[start:])
+    tail = "".join(buf) + text[start:]
+    if tail:
+        lines.append(tail)
     return lines
+
+
+def _comment_free(text: str, escapes: bool) -> str:
+    """``text`` with comments cut and ANSI-C words rewritten; ``ValueError`` if unbalanced."""
+    lines = _logical_lines(text, escapes)
+    if lines is None:
+        raise ValueError("No closing quotation")
+    return "\n".join(lines)
 
 
 def _command_segments(
@@ -1007,7 +1113,7 @@ def _command_segments(
             # Split on whitespace and shell punctuation only: a word such as
             # `C:/Windows` or `HEAD:main` must stay one token.
             lexer.whitespace_split = True
-            lexer.commenters = "#"
+            lexer.commenters = ""  # already cut by _logical_lines
             if not escapes:
                 lexer.escape = ""
                 lexer.escapedquotes = ""
@@ -1054,9 +1160,11 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
     # Git Bash, and the command text does not say which shell runs it. Read it both
     # ways and check every target either reading yields: ambiguity refuses (fail
     # closed). The POSIX reading alone is what runs elsewhere.
-    readings = (True, False) if os.name == "nt" else (True,)
+    # The no-escape reading runs first so the escape reading can be compared with it.
+    readings = (False, True) if _on_windows() else (True,)
     seen: set[tuple[str, str]] = set()
     targets: list[tuple[str, str]] = []
+    plain: set[str] = set()  # targets of the no-escape (Windows path) reading
     for escapes in readings:
         try:
             segments = _command_segments(command, escapes, strict=True)
@@ -1072,11 +1180,39 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
             # quote character cannot be resolved: it is refused, not guessed.
             if broken and _QUOTE_RE.search(target):
                 condition = _UNBALANCED_CONDITION
+            if not escapes:
+                plain.add(target)
+            elif _emulating_windows() and _is_unescaped_path_spelling(target, plain):
+                continue
             found = (condition, target)
             if found not in seen:
                 seen.add(found)
                 targets.append(found)
     return targets
+
+
+_PATH_BACKSLASH_RE = re.compile(r"\\(?=[\w.])")
+
+
+def _is_unescaped_path_spelling(target: str, plain: set[str]) -> bool:
+    """True when ``target`` is only the escape reading of a Windows path spelling.
+
+    ``C:\\ws\\sub`` read with escapes is ``C:wssub``, a path nobody typed. On a
+    POSIX host that emulates Windows, such a target is skipped when the no-escape
+    reading already yielded a spelling whose every backslash precedes a name
+    character (``\\ ``, ``\\"`` and other real escapes keep the target checked).
+    Native Windows keeps both readings unfiltered.
+    """
+    if ".." in re.split(r"[\\/]", target):
+        # Stripping joined `.\.` into a real parent step the typed spelling lacks:
+        # keep the target checked (fail closed).
+        return False
+    return any(
+        "\\" in raw
+        and raw.replace("\\", "") == target
+        and len(_PATH_BACKSLASH_RE.findall(raw)) == raw.count("\\")
+        for raw in plain
+    )
 
 
 def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
@@ -1106,13 +1242,16 @@ def _quotes_balance(command: str, escapes: bool) -> bool:
     """True when the whole text (newlines as plain whitespace) tokenizes."""
     import shlex
 
-    lexer = shlex.shlex(_strip_heredoc_bodies(_shorten_long_words(command)), posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = "#"
-    if not escapes:
-        lexer.escape = ""
-        lexer.escapedquotes = ""
     try:
+        lexer = shlex.shlex(
+            _comment_free(_strip_heredoc_bodies(_shorten_long_words(command)), escapes),
+            posix=True,
+        )
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        if not escapes:
+            lexer.escape = ""
+            lexer.escapedquotes = ""
         list(lexer)
     except ValueError:
         return False
@@ -1242,9 +1381,37 @@ def _file_url_path(target: str, windows: bool) -> str:
     return "//" + unquote(authority) + path
 
 
+def _emulating_windows() -> bool:
+    """The Windows reading is forced on a POSIX host (the test seam)."""
+    return _on_windows() and os.name != "nt"
+
+
+def _nt_contains(workspace: Path, target: str) -> tuple[str, bool]:
+    """Resolve ``target`` against ``workspace`` with ntpath rules, on strings.
+
+    Both separators count, a drive or UNC path is absolute, ``..`` is folded and
+    the comparison is case-folded with a component boundary. A POSIX workspace has
+    no drive, so any drive or UNC target is outside. Accepted gap: symlinks are
+    not resolved here; native Windows (os.name == "nt") keeps the real resolve.
+    """
+    raw = _file_url_path(target, True)
+    raw = os.path.expanduser(_msys_drive_path(raw, True))
+    base = str(workspace)
+    drive, rest = ntpath.splitdrive(raw)
+    if drive or rest[:1] in ("\\", "/"):
+        full = raw  # drive-qualified, UNC or rooted: absolute
+    else:
+        full = ntpath.join(base, raw)
+    resolved = ntpath.normpath(full)
+    norm = ntpath.normcase(resolved)
+    root = ntpath.normcase(ntpath.normpath(base))
+    prefix = root if root.endswith("\\") else root + "\\"
+    return resolved, norm == root or norm.startswith(prefix)
+
+
 def _resolve_target(workspace: Path, target: str) -> Path:
-    target = _file_url_path(target, os.name == "nt")
-    path = Path(os.path.expanduser(_msys_drive_path(target, os.name == "nt")))
+    target = _file_url_path(target, _on_windows())
+    path = Path(os.path.expanduser(_msys_drive_path(target, _on_windows())))
     return path if path.is_absolute() else workspace / path
 
 
@@ -1262,7 +1429,7 @@ def _widen_to_project(workspace: Path) -> Path:
     if not raw:
         return workspace
     try:
-        project = Path(os.path.expanduser(_msys_drive_path(raw, os.name == "nt"))).resolve()
+        project = Path(os.path.expanduser(_msys_drive_path(raw, _on_windows()))).resolve()
         if not project.is_dir():
             return workspace
         for candidate in (project, *project.parents):
@@ -1297,8 +1464,12 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
                 "too deeply to read, so the git target cannot be resolved against the "
                 "worker workspace. Quote the path completely.",
             )
-        resolved = _resolve_target(inside, target).resolve()
-        if not resolved.is_relative_to(inside):
+        if _emulating_windows():
+            resolved, within = _nt_contains(inside, target)
+        else:
+            resolved = _resolve_target(inside, target).resolve()
+            within = resolved.is_relative_to(inside)
+        if not within:
             return _block(
                 _RULE_WORKSPACE_ESCAPE,
                 f"refused {condition} {target!r}: it resolves to {resolved}, outside the "
@@ -1306,6 +1477,12 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
                 "planner for a card whose workspace is that directory.",
             )
     # ponytail: known ceilings, all fail-open, none of them observed in practice.
+    #   - not parsed (#218, accepted): `powershell -EncodedCommand`, backticks and
+    #     `$(...)` substitutions, `python -c "os.system(...)"`, shell variables, and
+    #     the `GIT_DIR` / `-c core.worktree` overrides.
+    #   - native-Windows filesystem semantics (symlinks, case, 8.3 short names) are
+    #     only confirmed on a Windows host; the forced reading on POSIX
+    #     (`_on_windows` seam) models the parse and ntpath path arithmetic only.
     #   - a target behind an unexpanded shell variable (`git -C "$DIR"`, `cd "$DIR"`)
     #     resolves as a literal `$DIR`; upgrade with os.path.expandvars/os.environ.
     #   - `-c core.worktree=/outside` and --git-dir/--work-tree/GIT_DIR env overrides
@@ -1314,6 +1491,10 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
     #     is in-workspace: the cd did change where the command runs. Deliberate; keep it
     #     unless a real in-workspace command of that shape shows up.
     #   - a work tree reached through a symlinked parent compares resolved paths only.
+    #   Closed (#319): a mid-word `#` is no longer a comment for any lexer, and
+    #   `$'...'` words are scanned as bash scans them. Still open: an ANSI-C
+    #   escape that decodes differently from bash's locale-dependent handling
+    #   (`\x` bytes above 0x7f are read as code points).
     return None
 
 
@@ -1945,7 +2126,7 @@ def _is_guard_config_path(candidate: str) -> bool:
     raw = str(candidate).strip().strip("\"'")
     if not raw:
         return False
-    windows = os.name == "nt"
+    windows = _on_windows()
     path = Path(os.path.expanduser(_msys_drive_path(_file_url_path(raw, windows), windows)))
     if not path.is_absolute() and _GUARD_CONFIG_PATH_RE.search(_config_text(os.path.normpath(path))):
         return True
@@ -1973,7 +2154,7 @@ def _config_text(path: Any) -> str:
     text = str(path).replace("\\", "/").casefold()
     while "//" in text:
         text = text.replace("//", "/")
-    if os.name == "nt":  # Windows ignores trailing dots and spaces in a name
+    if _on_windows():  # Windows ignores trailing dots and spaces in a name
         text = "/".join(part.rstrip(". ") or part for part in text.split("/"))
     return text
 
