@@ -201,6 +201,24 @@ def test_string_constant_dynamic_import_edge(at, repo):
     assert selected(sel(at, repo, ["src/pkg/lonely.py"])) == {"tests/test_dyn.py"}
 
 
+def test_module_named_inside_a_code_string_is_an_edge(at, repo):
+    # cli-like module reaches `inner` only through a function-local import; the
+    # test runs the cli via a `python -c` code string, never importing it.
+    write(repo, "src/pkg/inner.py", "VALUE = 1\n")
+    write(repo, "src/pkg/climod.py", "def main():\n    from pkg.inner import VALUE\n    return VALUE\n")
+    write(
+        repo,
+        "tests/test_code_string.py",
+        "CODE = ('import sys; from pkg.climod import main; '\n        'sys.exit(main())')\n",
+    )
+    write(repo, "tests/test_dash_m.py", "CMD = 'python -m pkg.lonely --x'\n")
+    write(repo, "tests/test_bare_import.py", "CODE = 'import lonely_bare; print(1)'\n")
+    write(repo, "src/lonely_bare.py", "X = 1\n")
+    assert selected(sel(at, repo, ["src/pkg/inner.py"])) == {"tests/test_code_string.py"}
+    assert selected(sel(at, repo, ["src/pkg/lonely.py"])) == {"tests/test_dash_m.py"}
+    assert selected(sel(at, repo, ["src/lonely_bare.py"])) == {"tests/test_bare_import.py"}
+
+
 def test_console_script_name_edge(at, repo):
     write(repo, "tests/test_cli.py", "import subprocess\nsubprocess.run(['mytool', '--help'])\n")
     assert selected(sel(at, repo, ["src/pkg/cli.py"])) == {"tests/test_cli.py"}
