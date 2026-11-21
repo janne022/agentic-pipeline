@@ -219,7 +219,7 @@ def test_t5_env_scrub():
         "HPIPE_LEASE_TOKEN": "a", "HPIPE_LEASE_ID": "a", "HPIPE_WORKER_ID": "a", "GH_TOKEN": "a", "GITHUB_TOKEN": "a",
         "AWS_SECRET_ACCESS_KEY": "a", "MY_CREDENTIALS": "a", "DB_PASSWORD": "a", "OPENAI_API_KEY": "a",
         "lower_token": "a",  # g0:allow:secrets #276 fake variable name for the scrub test
-        "HERMES_SUPERVISION_TOKEN": "a", "LC_TOKEN": "a", "RANDOM_OTHER": "a",
+        "HERMES_SUPERVISION_TOKEN": "a", "LC_TOKEN": "a", "RANDOM_OTHER": "a",  # g0:allow:secrets #276 fake variable names for the scrub test
     }
     out = scrub_verifier_env(env)
     assert out == {"PATH": "/bin", "HOME": "/h", "LANG": "C", "LC_ALL": "C", "TMPDIR": "/t", "TERM": "xterm",
