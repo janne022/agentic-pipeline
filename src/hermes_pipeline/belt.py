@@ -90,7 +90,7 @@ class WorkerPort(Protocol):
 class Ports:
     """Everything a harness adapter provides to the belt besides the controller."""
 
-    worker: Any
+    implementer: Any
     verifier: Any  # plan(feature, milestone, strategy) -> kwargs of run_independent_milestone_verification
     ci: Any  # observe(repo, pr_number) -> receipt
     qa: Any  # review(feature_id, *, head_sha, pr_number) -> verdict
@@ -129,7 +129,7 @@ class RunResult:
     def exit_code(self) -> int:
         return {"merge_decision": 0, "decision": 1, "waiting": 3}[self.outcome]
 
-    def lines(self) -> list[str]:
+    def render(self) -> list[str]:
         out = [f"note: {n}" for n in self.notes]
         if self.decision is not None:
             d = self.decision
@@ -160,14 +160,14 @@ def check_preflight(preflight: Callable[[str, Path], dict], harness: str, projec
 
 
 class Belt:
-    def __init__(self, controller: Any, worker: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
+    def __init__(self, controller: Any, implementer: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
                  harness: str, project: Path, state_dir: Path,
                  preflight: Callable[[str, Path], dict] = agent_render.validate,
                  strategy: Callable[..., tuple[dict, dict]] = testing_contracts.resolve_strategy,
                  sleep: Callable[[float], None] = time.sleep,
                  max_observe_polls: int = 60, max_ci_polls: int = 60, max_qa_rounds: int = 3) -> None:
         self.ctl = controller
-        self.worker, self.verifier, self.ci, self.qa, self.merge = worker, verifier, ci, qa, merge
+        self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
         self.harness, self.project, self.state_dir = harness, Path(project), Path(state_dir)
         self.preflight, self.strategy, self.sleep = preflight, strategy, sleep
         self.max_observe_polls, self.max_ci_polls, self.max_qa_rounds = max_observe_polls, max_ci_polls, max_qa_rounds
@@ -344,7 +344,7 @@ class Belt:
         task = {"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": d["lease_id"],
                 "case_ids": m["case_ids"], "strategy": strategy, "routing": routing}
         role = "frontend-worker" if "ui" in m["surfaces"] else "backend-worker"
-        d["worker_run"] = self.worker.start(task, role, context, {"surfaces": m["surfaces"]})
+        d["worker_run"] = self.implementer.start(task, role, context, {"surfaces": m["surfaces"]})
         self._save()
         obs = self._poll_worker(d["worker_run"])
         if obs is None:
@@ -370,7 +370,7 @@ class Belt:
 
     def _poll_worker(self, run: dict) -> dict | None:
         for i in range(self.max_observe_polls):
-            obs = self.worker.observe(run)
+            obs = self.implementer.observe(run)
             if obs.get("state") != "running":
                 return obs
             if i + 1 < self.max_observe_polls:
@@ -498,12 +498,12 @@ def run_cli(args: Any) -> int:
         report = agent_render.validate(args.harness, project)
         check_preflight(lambda *_: report, args.harness, project)
         ports = factory(project)
-        belt = Belt(Controller(args.db), ports.worker, ports.verifier, ports.ci, ports.qa, ports.merge,
+        belt = Belt(Controller(args.db), ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=args.db.resolve().parent / "belt",
                     preflight=lambda *_: report)
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"hpipe run: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(result.to_dict(), sort_keys=True) if args.as_json else "\n".join(result.lines()))
+    print(json.dumps(result.to_dict(), sort_keys=True) if args.as_json else "\n".join(result.render()))
     return result.exit_code

@@ -26,7 +26,7 @@ class Rig:
     def __init__(self, tmp_path: Path, **ctrl_kw):
         self.tmp_path = tmp_path
         self.ctrl = FakeController(**ctrl_kw)
-        self.worker = FakeWorker()
+        self.implementer = FakeWorker()
         self.verifier = FakeVerifier()
         self.ci = FakeCI()
         self.qa = FakeQA()
@@ -49,13 +49,13 @@ class Rig:
                     preflight=self.preflight, strategy=self.strategy, sleep=self.sleeps.append,
                     max_observe_polls=5, max_ci_polls=3)
         opts.update(kw)
-        return belt.Belt(controller=self.ctrl, worker=self.worker, verifier=self.verifier, ci=self.ci,
+        return belt.Belt(controller=self.ctrl, implementer=self.implementer, verifier=self.verifier, ci=self.ci,
                          qa=self.qa, merge=self.merge, **opts)
 
     def run(self, **kw) -> "belt.RunResult":
         return self.belt(**kw).run("feat")
 
-    def counts(self) -> collections.Counter:
+    def event_counts(self) -> collections.Counter:
         return collections.Counter(e["event_type"] for e in self.ctrl.journal)
 
     def writes(self) -> list[str]:
@@ -82,13 +82,13 @@ def test_end_to_end_intake_to_merge_decision(tmp_path):
     assert rig.merge.calls == [(7, HEAD_2)]
     assert [m["state"] for m in rig.ctrl.feature["milestones"]] == ["VERIFIED", "VERIFIED"]
     assert rig.ctrl.feature["feature_state"] == "QA_APPROVED"
-    counts = rig.counts()
-    assert {k: counts[k] for k in COUNTED} == {
+    seen = rig.event_counts()
+    assert {k: seen[k] for k in COUNTED} == {
         EV_LEASE: 2, EV_ROUTED: 2, EV_VERIFY_REQUESTED: 2, EV_VERIFIED: 2,
         "CI_ADMITTED": 1, "QA_REQUESTED": 1, "REVIEW_RECORDED": 1}
-    assert len(rig.worker.starts) == 2
+    assert len(rig.implementer.starts) == 2
     _keys_unique(rig.ctrl)
-    assert any("MERGEABLE" in line for line in res.lines())
+    assert any("MERGEABLE" in line for line in res.render())
 
 
 def test_step_order_follows_the_issue(tmp_path):
@@ -129,7 +129,7 @@ def test_contract_invariants_reach_resolve_strategy_per_milestone(tmp_path):
 def test_session_package_context_reaches_worker(tmp_path):
     rig = Rig(tmp_path)
     rig.run()
-    assert all(r["record"]["role"] == "backend-worker" for r in rig.worker.runs.values())
+    assert all(r["record"]["role"] == "backend-worker" for r in rig.implementer.runs.values())
 
 
 # -- preflight ----------------------------------------------------------------
@@ -156,7 +156,7 @@ def test_unknown_roles_are_reported_but_do_not_block(tmp_path):
     rig.preflight_result = {"missing": [], "misconfigured": [], "unknown": ["extra-role"]}
     res = rig.run()
     assert res.outcome == "merge_decision"
-    assert any("extra-role" in line for line in res.lines())
+    assert any("extra-role" in line for line in res.render())
 
 
 # -- typed decision stops ----------------------------------------------------
@@ -164,13 +164,13 @@ def test_unknown_roles_are_reported_but_do_not_block(tmp_path):
 def _assert_stop(res, reason, milestone=None):
     assert belt.STOP_REASONS == ("spec_ambiguity", "budget_exhausted", "oracle_correction",
                                  "product_direction", "owner_decision")
-    assert res.outcome == "decision", res.lines()
+    assert res.outcome == "decision", res.render()
     assert res.exit_code == 1
     assert res.decision.reason == reason
     assert res.decision.reason in belt.STOP_REASONS
     if milestone is not None:
         assert res.decision.milestone_id == milestone
-    text = "\n".join(res.lines())
+    text = "\n".join(res.render())
     assert f"STOP {reason}" in text
     assert re.search(r"^needed: \S", text, re.M), text
     assert "resume: hpipe run --feature feat" in text
@@ -178,11 +178,11 @@ def _assert_stop(res, reason, milestone=None):
 
 def test_stop_spec_ambiguity(tmp_path):
     rig = Rig(tmp_path)
-    rig.worker.outcomes = [{"state": "failed", "spec_ambiguous": True, "failing_ids": ["M1;case"],
+    rig.implementer.outcomes = [{"state": "failed", "spec_ambiguous": True, "failing_ids": ["M1;case"],
                             "output": "which tenant?"}]
     res = rig.run()
     _assert_stop(res, "spec_ambiguity", "M1")
-    assert rig.counts()[EV_FAILED_ATTEMPT] == 1
+    assert rig.event_counts()[EV_FAILED_ATTEMPT] == 1
 
 
 def test_stop_oracle_correction(tmp_path):
@@ -197,16 +197,16 @@ def test_stop_budget_exhausted_by_repeated_product_failures(tmp_path):
     rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"]}] * 3
     res = rig.run()
     _assert_stop(res, "budget_exhausted", "M1")
-    assert len(rig.worker.starts) == 3  # retry, strong retry, then blocked
-    assert rig.counts()[EV_FAILED_ATTEMPT] == 3
+    assert len(rig.implementer.starts) == 3  # retry, strong retry, then blocked
+    assert rig.event_counts()[EV_FAILED_ATTEMPT] == 3
 
 
 def test_stop_budget_exhausted_by_quota_ceiling(tmp_path):
     rig = Rig(tmp_path, quota_exceeded=True)
     res = rig.run()
     _assert_stop(res, "budget_exhausted", "M1")
-    assert "LEASE_ACQUIRED" not in rig.counts()
-    assert rig.worker.starts == []
+    assert "LEASE_ACQUIRED" not in rig.event_counts()
+    assert rig.implementer.starts == []
 
 
 @pytest.mark.parametrize("state", ["pending", "stale"])
@@ -228,7 +228,7 @@ def test_stop_owner_decision_on_parked_feature(tmp_path, state):
     rig.ctrl.feature["feature_state"] = state
     res = rig.run()
     _assert_stop(res, "owner_decision")
-    assert state in "\n".join(res.lines())
+    assert state in "\n".join(res.render())
     assert rig.writes() == []
 
 
@@ -249,7 +249,7 @@ def test_one_qa_defect_round_repairs_then_reaches_merge_decision(tmp_path):
     res = rig.run()
     assert res.outcome == "merge_decision"
     assert rig.qa.reviews == 2
-    assert len(rig.worker.starts) == 3
+    assert len(rig.implementer.starts) == 3
 
 
 def test_failed_ci_returns_work_to_the_implementer(tmp_path):
@@ -257,16 +257,16 @@ def test_failed_ci_returns_work_to_the_implementer(tmp_path):
     rig.ci.states = ["failed", "passed"]
     res = rig.run()
     assert res.outcome == "merge_decision"
-    assert len(rig.worker.starts) == 3
+    assert len(rig.implementer.starts) == 3
     _keys_unique(rig.ctrl)
 
 
 def test_infrastructure_failure_retries_without_a_stop(tmp_path):
     rig = Rig(tmp_path)
-    rig.worker.outcomes = [{"state": "failed", "infrastructure_error": True, "failing_ids": [], "output": "429"}]
+    rig.implementer.outcomes = [{"state": "failed", "infrastructure_error": True, "failing_ids": [], "output": "429"}]
     res = rig.run()
     assert res.outcome == "merge_decision"
-    assert rig.counts()[EV_FAILED_ATTEMPT] == 1
+    assert rig.event_counts()[EV_FAILED_ATTEMPT] == 1
 
 
 def test_pending_ci_waits_then_resumes(tmp_path):
@@ -278,26 +278,26 @@ def test_pending_ci_waits_then_resumes(tmp_path):
     assert res.decision is None
     assert rig.ci.observed == 2
     assert len(rig.sleeps) == 1
-    assert "resume: hpipe run --feature feat" in "\n".join(res.lines())
-    before = len(rig.worker.starts)
+    assert "resume: hpipe run --feature feat" in "\n".join(res.render())
+    before = len(rig.implementer.starts)
     rig.ci.states = ["passed"]
     res2 = rig.run()
     assert res2.outcome == "merge_decision"
-    assert len(rig.worker.starts) == before
+    assert len(rig.implementer.starts) == before
     _keys_unique(rig.ctrl)
 
 
 def test_worker_still_running_waits_and_resume_does_not_relaunch(tmp_path):
     rig = Rig(tmp_path)
-    rig.worker.polls_until_done = 4
+    rig.implementer.polls_until_done = 4
     res = rig.run(max_observe_polls=2)
     assert res.outcome == "waiting"
     assert res.exit_code == 3
-    assert len(rig.worker.starts) == 1
+    assert len(rig.implementer.starts) == 1
     res2 = rig.run(max_observe_polls=5)
     assert res2.outcome == "merge_decision"
-    assert len(rig.worker.starts) == 2  # M1 observed to completion, then M2: no second M1 launch
-    assert len(set(rig.worker.starts)) == 2
+    assert len(rig.implementer.starts) == 2  # M1 observed to completion, then M2: no second M1 launch
+    assert len(set(rig.implementer.starts)) == 2
 
 
 # -- crash and resume ----------------------------------------------------------
@@ -306,7 +306,7 @@ def _baseline(tmp_path) -> collections.Counter:
     rig = Rig(tmp_path / "baseline")
     (tmp_path / "baseline").mkdir()
     assert rig.run().outcome == "merge_decision"
-    return rig.counts()
+    return rig.event_counts()
 
 
 PER_MILESTONE_OPS = ["schedule_next_milestone", "resolve_milestone_routing", "acquire_lease",
@@ -325,33 +325,33 @@ def test_crash_then_rerun_resumes_without_duplicate_events(tmp_path, op, when, n
     with pytest.raises(Crash):
         rig.run()
     res = rig.run()
-    assert res.outcome == "merge_decision", res.lines()
-    counts = rig.counts()
-    assert {k: counts[k] for k in COUNTED} == {k: base[k] for k in COUNTED}
-    assert len(rig.worker.starts) == len(set(rig.worker.starts)) == 2
+    assert res.outcome == "merge_decision", res.render()
+    seen = rig.event_counts()
+    assert {k: seen[k] for k in COUNTED} == {k: base[k] for k in COUNTED}
+    assert len(rig.implementer.starts) == len(set(rig.implementer.starts)) == 2
     _keys_unique(rig.ctrl)
 
 
 def test_crash_after_worker_launch_does_not_launch_twice(tmp_path):
     rig = Rig(tmp_path)
-    rig.worker.crash_after_start = 1
+    rig.implementer.crash_after_start = 1
     with pytest.raises(Crash):
         rig.run()
     res = rig.run()
     assert res.outcome == "merge_decision"
-    assert len(rig.worker.starts) == 2
-    assert rig.counts()["LEASE_ACQUIRED"] == 2
+    assert len(rig.implementer.starts) == 2
+    assert rig.event_counts()["LEASE_ACQUIRED"] == 2
 
 
 def test_rerun_after_merge_decision_writes_nothing(tmp_path):
     rig = Rig(tmp_path)
     rig.run()
     journal = len(rig.ctrl.journal)
-    starts = len(rig.worker.starts)
+    starts = len(rig.implementer.starts)
     res = rig.run()
     assert res.outcome == "merge_decision"
     assert len(rig.ctrl.journal) == journal
-    assert len(rig.worker.starts) == starts
+    assert len(rig.implementer.starts) == starts
     assert len(rig.merge.calls) == 2  # merge-decision is read-only and re-evaluated
 
 
