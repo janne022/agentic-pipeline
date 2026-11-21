@@ -7,6 +7,7 @@ body reads a name that tests patch on ``hermes_pipeline.controller`` (``_git_sou
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -29,6 +30,35 @@ from ._controller_base import (
     _require_safe_receipt_path,
     _worktree_paths_overlap,
 )
+
+
+_VERIFIER_ENV_ALLOW = frozenset({"PATH", "HOME", "LANG", "TMPDIR", "TERM", "PYTHONHASHSEED"})
+_VERIFIER_ENV_DENY_PREFIXES = ("HPIPE_LEASE", "HPIPE_WORKER")
+_VERIFIER_ENV_DENY_PARTS = ("TOKEN", "SECRET", "CREDENTIAL", "PASSWORD", "API_KEY")
+
+
+def scrub_verifier_env(env: dict[str, str]) -> dict[str, str]:
+    """Environment for the isolated verifier (#276). Pure; never mutates ``env``.
+
+    There is no single lease credential variable today: lease ids live in the
+    controller database and are handed to workers by argument. The scrub is
+    therefore an allowlist (PATH, HOME, LANG, LC_*, TMPDIR, TERM) with a
+    deny filter on top: HPIPE_LEASE*/HPIPE_WORKER* and any name containing
+    TOKEN, SECRET, CREDENTIAL, PASSWORD or API_KEY (case-insensitive) are dropped
+    even when allowlisted-looking, so a future lease credential variable cannot
+    leak by default. PYTHON* is dropped (PYTHONPATH, PYTHONSTARTUP and
+    PYTHONHOME inject code into the verifier) except PYTHONHASHSEED, which
+    only fixes hash randomisation. HPIPE_VERIFIER=1 marks the verifier.
+    """
+    out: dict[str, str] = {}
+    for name, value in env.items():
+        upper = name.upper()
+        if upper.startswith(_VERIFIER_ENV_DENY_PREFIXES) or any(p in upper for p in _VERIFIER_ENV_DENY_PARTS):
+            continue
+        if name in _VERIFIER_ENV_ALLOW or name.startswith("LC_"):
+            out[name] = value
+    out["HPIPE_VERIFIER"] = "1"
+    return out
 
 
 class _VerificationMixin:
@@ -454,20 +484,26 @@ class _VerificationMixin:
                     ) from exc
 
             # Execute actual verification command in worktree
-            proc = subprocess.run(
-                command_argv,
-                cwd=worktree,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=300,
-            )
-            if proc.returncode != 0:
+            isolation: dict[str, Any] | None = None
+            if self.process_supervisor is not None:
+                # TimeoutExpired propagates exactly as it does from subprocess.run.
+                returncode, _output, isolation = self.process_supervisor.run_isolated(
+                    command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)), timeout=300)
+            else:
+                returncode = subprocess.run(
+                    command_argv,
+                    cwd=worktree,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=300,
+                ).returncode
+            if returncode != 0:
                 raise ControllerError(
                     "verification_command_failed",
                     "$.exit_code",
                     "exit_code == 0",
-                    proc.returncode,
+                    returncode,
                     category="ACCEPTANCE_GAP",
                 )
 
@@ -615,7 +651,8 @@ class _VerificationMixin:
                     idempotency_key=idempotency_key,
                     payload_for_idempotency=idem_payload,
                     details={"evidence_id": evidence_id, "evidence": evidence_doc,
-                             "controller_generated_artifacts": artifact_rows if not artifacts else []},
+                             "controller_generated_artifacts": artifact_rows if not artifacts else [],
+                             **({"verifier_isolation": isolation} if isolation is not None else {})},
                     result_snapshot=state,
                 )
                 conn.execute("COMMIT")

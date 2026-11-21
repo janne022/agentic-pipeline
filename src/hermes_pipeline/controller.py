@@ -413,7 +413,11 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_ceil.add_argument("--ceilings-json", default=None)
 
     args = parser.parse_args(argv)
-    ctrl = Controller(args.db, root=args.repo)
+    # Linux only: other platforms get no supervisor, so verify-milestone keeps
+    # refusing with verification_supervision_unsupported (#276).
+    from .process_supervisor import ProcessSupervisor
+    supervisor = ProcessSupervisor() if sys.platform.startswith("linux") else None
+    ctrl = Controller(args.db, root=args.repo, process_supervisor=supervisor)
     try:
         if args.subcommand == "create-feature":
             out = ctrl.create_feature(
@@ -696,4 +700,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     except ControllerError as exc:
         print(json.dumps({"ok": False, "error": exc.to_dict()}, sort_keys=True), file=sys.stderr)
         return 1
+    finally:
+        if supervisor is not None:
+            supervisor.close()
 
