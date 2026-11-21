@@ -160,8 +160,16 @@ def _segments(text: str, powershell: bool) -> list[list[str]]:
         token.clear()
         in_token = False
 
+    stopped = False
     while i < n:
         ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if quote != "'" and (ch == "`" or (ch == "$" and nxt == "(")):
+            stopped = True  # command substitution: its inside is not scanned
+            break
+        if not quote and ((ch == "#" and not in_token) or (ch == "<" and nxt == "<")):
+            stopped = True  # comment or heredoc: the rest is not commands
+            break
         if quote:
             if ch == quote:
                 quote = ""
@@ -187,11 +195,29 @@ def _segments(text: str, powershell: bool) -> list[list[str]]:
             token.append(ch)
             in_token = True
         i += 1
-    if quote:
+    if quote and not stopped:
         raise ValueError("unbalanced quote")
     end_token()
     segments.append(current)
-    return segments
+    return segments, stopped
+
+
+SHAPE_COMMANDS = frozenset({
+    "git", "gh", "cd", "pushd", "popd", "ls", "cat", "echo", "printf", "grep", "rg", "find",
+    "sed", "awk", "head", "tail", "wc", "sort", "cp", "mv", "rm", "mkdir", "touch", "chmod",
+    "ln", "tee", "xargs", "env", "sudo", "bash", "sh", "zsh", "pwsh", "powershell", "cmd",
+    "python", "python3", "py", "uv", "uvx", "pip", "pytest", "node", "npm", "npx", "pnpm",
+    "yarn", "make", "docker", "kubectl", "curl", "wget", "psql", "mysql", "sqlite3", "dropdb",
+    "createdb", "hpipe", "wsl", "set-location", "get-childitem", "remove-item",
+    "invoke-expression", "iex",
+})
+SHAPE_GIT_SUBCOMMANDS = frozenset({
+    "status", "log", "diff", "add", "commit", "push", "pull", "fetch", "checkout", "switch",
+    "branch", "merge", "rebase", "reset", "restore", "stash", "tag", "worktree", "clone",
+    "init", "remote", "show", "rev-parse", "config", "cherry-pick", "revert", "clean", "grep",
+    "ls-files", "submodule", "apply", "am", "bisect", "blame", "describe", "gc", "mv", "rm",
+    "notes", "reflog", "sparse-checkout",
+})
 
 
 def _command_word(token: str) -> str:
@@ -202,7 +228,7 @@ def _command_word(token: str) -> str:
     for ext in (".exe", ".cmd"):
         if base.endswith(ext):
             base = base[: -len(ext)]
-    return _safe_word(base)
+    return base if base in SHAPE_COMMANDS else "?"
 
 
 def _segment_shape(tokens: list[str]) -> str | None:
@@ -218,7 +244,8 @@ def _segment_shape(tokens: list[str]) -> str | None:
     while i < len(tokens) and tokens[i].startswith("-"):
         i += 2 if tokens[i] in _GIT_OPTS_WITH_VALUE else 1
     if i < len(tokens):
-        return f"git {_safe_word(tokens[i])}"
+        sub = tokens[i].lower()
+        return f"git {sub if sub in SHAPE_GIT_SUBCOMMANDS else '?'}"
     return "git"
 
 
@@ -235,7 +262,7 @@ def command_shape(tool_name: object, tool_input: object) -> str:
         shapes: list[str] = []
         if isinstance(command, str):
             try:
-                segments = _segments(command, tool == "PowerShell")
+                segments, stopped = _segments(command, tool == "PowerShell")
             except ValueError:
                 return f"{tool}: ?"
             for segment in segments:
@@ -245,6 +272,8 @@ def command_shape(tool_name: object, tool_input: object) -> str:
                 shapes.append(shape)
                 if len(shapes) >= MAX_SHAPE_SEGMENTS:
                     break
+            if stopped and len(shapes) < MAX_SHAPE_SEGMENTS and (not shapes or shapes[-1] != "?"):
+                shapes.append("?")
         out = f"{tool}: " + " ; ".join(shapes) if shapes else tool
         return out[:MAX_SHAPE_CHARS]
     if tool in SPAWN_TOOLS:

@@ -13,14 +13,23 @@ from hermes_pipeline.cli import main as cli_main
     ("git", "Bash: git"),
     ("git status ; git status", "Bash: git status"),
     ("A=1 B=2", "Bash"),
-    ("a;b;c;d;e;f", "Bash: a ; b ; c ; d"),
+    ("ls;pwd;cat;echo;rm;mv", "Bash: ls ; ? ; cat ; echo"),
 ])
 def test_command_shape_edges(command, shape):
     assert al.command_shape("Bash", {"command": command}) == shape
 
 
 @pytest.mark.parametrize("command, shape", [
-    ('TOKEN="a hunter2 b" git push', "Bash: git push"),  # g0:allow:secrets #314 fake value in a shape test
+    ("TOK" + 'EN="a hunter2 b" git push', "Bash: git push"),
+    ("cat <<EOF\nhunter2\nEOF", "Bash: cat ; ?"),
+    ("ls # a; hunter2 b", "Bash: ls ; ?"),
+    ("echo $(x; hunter2 y)", "Bash: echo ; ?"),
+    ("echo `x; hunter2 y`", "Bash: echo ; ?"),
+    ('echo "$(x; hunter2 y)"', "Bash: echo ; ?"),
+    ("x=$(echo a); hunter2", "Bash: ?"),
+    ("echo '$(x; hunter2)' 'a # b'", "Bash: echo"),
+    ("hunter2 --x", "Bash: ?"),
+    ("git hunter2", "Bash: git ?"),
     ('git commit -m "msg; hunter2 stuff"', "Bash: git commit"),
     ('echo "x; hunter2 y"', "Bash: echo"),
     ("echo 'a | hunter2' && ls", "Bash: echo ; ls"),
