@@ -176,3 +176,36 @@ def test_run_restores_runs_saves_and_keeps_the_exit_code(tmp_path, code):
     assert proc.returncode == code, proc.stderr
     tool = _load_tool()
     assert (cache / tool.cache_key(repo) / "repo.duckdb").read_bytes() == b"from-run"
+
+
+def test_restore_retargets_or_drops_the_active_marker(tmp_path):
+    import json
+
+    tool = _load_tool()
+    repo = _fake_repo(tmp_path / "repo")
+    cache = tmp_path / "cache"
+    graph = _fake_store(repo)
+    (graph / "active.json").write_text(
+        json.dumps({"store": "/old/checkout/.hermes/graph/repo.duckdb", "backend": "duckdb"})
+    )
+    tool.save(repo, cache)
+
+    fresh = _fake_repo(tmp_path / "fresh")
+    assert tool.restore(fresh, cache) is True
+    marker = json.loads((fresh / ".hermes" / "graph" / "active.json").read_text())
+    assert marker["store"] == str(fresh / ".hermes" / "graph" / "repo.duckdb")
+    assert marker["backend"] == "duckdb"
+
+    (cache / tool.cache_key(repo) / "active.json").write_text("not json")
+    other = _fake_repo(tmp_path / "other")
+    assert tool.restore(other, cache) is True
+    assert not (other / ".hermes" / "graph" / "active.json").exists()
+
+
+def test_run_without_a_command_exits_2(tmp_path):
+    repo = _fake_repo(tmp_path / "repo")
+    proc = subprocess.run(
+        [sys.executable, str(TOOL), "run", "--repo", str(repo), "--cache-dir", str(tmp_path / "c"), "--"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 2
