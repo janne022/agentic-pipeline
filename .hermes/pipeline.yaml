@@ -24,8 +24,16 @@ gates:
   # cannot run.
   # runs_on: only runners labelled hermes-heavy take the ~25 min suite, so at
   # most that many run at once; the other jobs keep the shared label set.
+  # The suite is split in two jobs that run in parallel: `unit` (required
+  # context) runs every test except the graph tests, `unit-graph` runs the
+  # test_graph_* / test_repo_graph* files (the slow half). Together they cover
+  # the same tests; nothing is skipped or removed.
   unit:
-    cmd: "PYTHONPATH=src uv run pytest -q -n auto --durations=25"
+    cmd: "PYTHONPATH=src uv run pytest -q -n auto --durations=25 --ignore-glob='tests/test_graph_*.py' --ignore-glob='tests/test_repo_graph*.py'"
+    timeout_minutes: 90
+    runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
+  unit_graph:
+    cmd: "PYTHONPATH=src uv run pytest -q -n auto --durations=25 tests/test_graph_*.py tests/test_repo_graph*.py"
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
 
