@@ -11,3 +11,14 @@ Produce, for the requested change:
 - what is out of scope.
 
 Keep it short and concrete; cite file paths.
+
+## Code graph (hpipe MCP tools)
+
+Before you scope a change, use `graph_definition` to locate each symbol it
+touches and `graph_references` / `graph_neighbors` to list callers and
+dependents (the impact); use `graph_imports` for module dependencies. List
+accepted decisions with `decisions_list` (filter by `scope`) and read the
+relevant ones with `decisions_get` for the `## Decisions` section.
+Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
+snapshot, say so in your report and fall back to Grep; do not build one yourself
+unless asked (`hpipe graph build --repo <repo>`).
