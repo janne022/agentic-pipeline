@@ -4,9 +4,15 @@ from pathlib import Path
 
 import pytest
 
+from fixture_repo import fx_repo, project_lifted  # noqa: F401
 from hermes_pipeline.graph_view import project_graph
 from hermes_pipeline.runner import run_checks
-from test_graph_projection_real_repo import real  # noqa: F401
+
+
+@pytest.fixture(scope="module")
+def real(fx_repo: Path) -> dict:  # noqa: F811
+    """The fixture repository's projection (its ``features/support`` TS files)."""
+    return project_lifted(fx_repo)
 
 
 def _commit(repo: Path) -> None:

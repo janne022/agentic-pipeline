@@ -5,8 +5,10 @@ bounded anything - it has printed a number a reader has no way to check. These
 tests assert on array length, which is the only place a cap can actually be
 wrong without the report noticing.
 
-They run against this repository rather than a fixture, because the defect only
-appears when a population exceeds its cap, and a small fixture never does.
+They run against the small fixture repository with ``LOW_CAPS`` (see
+``fixture_repo``): the defect only appears when a population exceeds its cap,
+and lowering the caps makes that true of a small population. The same property
+on this repository's real graph is held by ``test_graph_projection_real_repo``.
 """
 
 from __future__ import annotations
@@ -16,14 +18,21 @@ from pathlib import Path
 
 import pytest
 
+from fixture_repo import fx_repo, project_low  # noqa: F401
 from hermes_pipeline.graph_view import NODE_CAPS, project_graph
 
-REPO = Path(__file__).resolve().parents[1]
+REPO: Path  # bound to the fixture repository by ``_bind_repo``
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _bind_repo(fx_repo: Path) -> None:  # noqa: F811
+    global REPO
+    REPO = fx_repo
 
 
 @pytest.fixture(scope="module")
 def real() -> dict:
-    return project_graph(REPO, build=True)
+    return project_low(REPO, build=True)
 
 
 def interior_rows(view: dict) -> int:
