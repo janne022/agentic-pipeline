@@ -1,6 +1,7 @@
 """Shared fixtures for hermes-pipeline tests."""
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -120,9 +121,69 @@ def _shared_project_graph(repo, *args, **kwargs):
         tuple(sorted(_graph_view.NODE_CAPS.items())),
     )
     if key not in _projections:
-        _projections[key] = _uncached_project_graph(repo, **kwargs)
+        _projections[key] = _cross_worker_projection(key, repo, kwargs)
     return copy.deepcopy(_projections[key])
+
+
+def _cross_worker_projection(key, repo, kwargs):
+    # Serial runs compute in-process. Under xdist each worker has its own
+    # ``_projections``, so without this every worker would pay the 80+ s
+    # projection for the same key; one computes it under a lock and the rest
+    # unpickle it. The key already carries the store's size and mtime.
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        return _uncached_project_graph(repo, **kwargs)
+    import fcntl
+    import hashlib
+    import pickle
+
+    cache_dir = _REAL_REPO / ".hermes" / "graph" / "test-projections"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(repr(key).encode()).hexdigest()
+    entry = cache_dir / f"{name}.pickle"
+    with open(cache_dir / f"{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if entry.is_file():
+                try:
+                    return pickle.loads(entry.read_bytes())
+                except Exception:  # truncated or stale entry: recompute
+                    pass
+            result = _uncached_project_graph(repo, **kwargs)
+            tmp = entry.with_suffix(".tmp")
+            tmp.write_bytes(pickle.dumps(result))
+            tmp.replace(entry)
+            return result
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 _graph_view.project_graph = _shared_project_graph
 _GRAPH_VIEW_GLOBALS = dict(vars(_graph_view))
+
+
+# --- One graph build under pytest-xdist ---------------------------------------
+#
+# Serially, the first test that needs this repository's graph builds the store
+# (about 9 minutes on a fresh checkout) and every later test reads it. Under
+# ``-n`` several workers reach that first test together and each one builds into
+# the same DuckDB file, so they collide. When running as an xdist worker, build
+# the store once up front under an exclusive file lock; the other workers block
+# on the lock, then find the store and read it. A serial run is unchanged.
+
+@pytest.fixture(scope="session", autouse=True)
+def _graph_store_built_once():
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        yield
+        return
+    import fcntl
+
+    graph_dir = _REAL_REPO / ".hermes" / "graph"
+    graph_dir.mkdir(parents=True, exist_ok=True)
+    with open(graph_dir / "build.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if not _graph_view.active_graph_store_path(_REAL_REPO).is_file():
+                _graph_view.build_graph(_REAL_REPO)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    yield

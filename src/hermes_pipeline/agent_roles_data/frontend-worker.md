@@ -19,7 +19,7 @@ Design gate (UI work):
   and a `design/APPROVED.md` entry covering the screen. If any is missing, stop
   and report that the design phase is incomplete; do not invent a design.
 
-Architecture rules for UI (docs/design-workflow.md):
+Architecture rules for UI:
 - Tokens become CSS variables generated from `design/tokens/*.json`; never
   hard-code colours, spacing or fonts.
 - Presentational components live in `src/ui/` (or the project's equivalent) and
@@ -34,6 +34,17 @@ Architecture rules for UI (docs/design-workflow.md):
 
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
+
+## Code graph (hpipe MCP tools)
+
+Before changing a symbol, use `graph_definition` to locate it and
+`graph_references` / `graph_neighbors` to find its callers and dependents; use
+`graph_imports` for module dependencies. Before writing the PR's `## Decisions`,
+run `decisions_list` (filter by `scope`) and `decisions_get` for each accepted
+decision whose scope the diff touches.
+Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
+snapshot, say so in your report and fall back to Grep; do not build one yourself
+unless asked (`hpipe graph build --repo <repo>`).
 
 ## Efficient tool use
 
