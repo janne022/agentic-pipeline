@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import agent_render, agent_roles, guard_hook
+from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
 from .agent_render import RenderError
 
 HOOK_MODULE = "hermes_pipeline.guard_hook"
@@ -373,25 +374,17 @@ def add_vendored(text: str, dirs: list[str]) -> tuple[str, str | None]:
 
 def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force."""
-    block = rules_block()
-    text = text or ""
-    start = text.find(BLOCK_BEGIN)
-    end = text.find(BLOCK_END, start + 1) if start != -1 else -1
-    if start == -1 or end == -1:
-        if start != -1 or text.find(BLOCK_END) != -1:
-            return text, ["CLAUDE.md: unbalanced hpipe markers; fix by hand"]
-        sep = ""
-        if text:
-            sep = ("\n" if text.endswith("\n") else "\n\n")
-        return text + sep + block, []
-    end += len(BLOCK_END)
-    if text[end:end + 1] == "\n":
-        end += 1
-    if text[start:end] == block:
-        return text, []
-    if not force:
-        return text, ["CLAUDE.md: managed rules block differs"]
-    return text[:start] + block + text[end:], []
+    new, problems = apply_managed_block(text, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
+    wording = {
+        PROBLEM_UNBALANCED: "CLAUDE.md: unbalanced hpipe markers; fix by hand",
+        PROBLEM_DIFFERS: "CLAUDE.md: managed rules block differs",
+    }
+    return new, [wording[p] for p in problems]
+
+
+def _lf(data: bytes) -> bytes:
+    """CRLF -> LF; the vendored ladder files are all text, installed with LF."""
+    return data.replace(b"\r\n", b"\n")
 
 
 def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
@@ -399,13 +392,13 @@ def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
     from .init import vendor_pipeline
 
     with tempfile.TemporaryDirectory() as tmp:
-        want = {p.name: p.read_bytes() for p in vendor_pipeline(Path(tmp))}
+        want = {p.name: _lf(p.read_bytes()) for p in vendor_pipeline(Path(tmp))}
     missing, differing = [], []
     for name, content in want.items():
         path = target / ".hermes" / "pipeline" / name
         if not path.is_file():
             missing.append(name)
-        elif path.read_bytes() != content:
+        elif _lf(path.read_bytes()) != content:
             differing.append(name)
     return missing, differing
 
