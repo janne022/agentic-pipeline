@@ -53,6 +53,16 @@ def test_start_runs_in_worktree_with_role_flags(tmp_path):
     assert "--model" in argv  # manifest claude_model "sonnet" for backend-worker
 
 
+def test_mcp_role_tools_are_not_builtin_tools():
+    cfg = ca.role_configuration("frontend-worker")
+    assert "mcp__Claude_Browser__navigate" in cfg["tools"]  # g0:allow:secrets #311 tool name, not a secret
+    assert all(":" not in t and not t.startswith("mcp__") for t in cfg["builtin_tools"])
+    assert "navigate" not in " ".join(cfg["builtin_tools"])
+    designer = ca.role_configuration("designer")
+    assert "mcp__penpot__execute_code" in designer["tools"]
+    assert designer["builtin_tools"] == ["Read", "Grep", "Glob", "Write", "Edit"]
+
+
 def test_reviewer_tools_are_restricted_not_just_preapproved(tmp_path):
     fake, adapter = make(tmp_path)
     start(adapter, "qa-judge")

@@ -325,7 +325,7 @@ def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_
     calls = []
     monkeypatch.setattr(install_claude.subprocess, "run",
                         lambda argv, **kw: calls.append((argv, kw.get("cwd"))) or
-                        subprocess.CompletedProcess(argv, 0))
+                        subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
     install_claude.install(target, root=root, graph=False, dry_run=True)
     assert calls == []
     install_claude.install(target, root=root, graph=False)
@@ -336,7 +336,7 @@ def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_
 def test_install_skips_uv_sync_when_the_venv_exists(target, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(install_claude.subprocess, "run",
-                        lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0))
+                        lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
     assert install_claude.venv_python(guard_hook.pipeline_root()) is not None
     install_claude.install(target, graph=False)
     assert not [a for a in calls if a[:2] == ["uv", "sync"]]

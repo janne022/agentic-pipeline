@@ -26,6 +26,31 @@ def test_harness_freeze_rejects_source_mutation_and_forged_baseline(tmp_path):
         module.verify_frozen(tmp_path, module.freeze(tmp_path), digest)
 
 
+def test_harness_freeze_covers_split_controller_modules(tmp_path):
+    module = executor()
+    pkg = tmp_path / 'src' / 'hermes_pipeline'
+    pkg.mkdir(parents=True)
+    (pkg / 'controller.py').write_text('facade')
+    core = pkg / '_controller_core.py'
+    core.write_text('journal')
+    baseline = module.freeze(tmp_path)
+    assert 'src/hermes_pipeline/_controller_core.py' in baseline
+    assert 'src/hermes_pipeline/controller.py' in baseline
+    digest = module.digest(baseline)
+    module.verify_frozen(tmp_path, baseline, digest)
+    core.write_text('journal weakened')
+    with pytest.raises(ValueError, match='HARNESS_CHANGED'):
+        module.verify_frozen(tmp_path, baseline, digest)
+
+
+def test_harness_freeze_covers_every_real_controller_module():
+    module = executor()
+    repo_root = Path(__file__).resolve().parents[2]
+    existing = {str(p.relative_to(repo_root)) for p in (repo_root / 'src' / 'hermes_pipeline').glob('_controller_*.py') if p.is_file()}
+    assert existing, 'expected at least one _controller_*.py module'
+    assert existing <= set(module.freeze(repo_root))
+
+
 def test_rebaseline_records_reviewed_change_and_invalidates_prior_evidence(tmp_path):
     module = executor()
     assert callable(getattr(module, 'rebaseline', None)), 'reviewed rebaseline event helper is missing'

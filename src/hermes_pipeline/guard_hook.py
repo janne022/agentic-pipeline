@@ -24,7 +24,9 @@ anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
 (rule S). The main thread is a payload with no ``agent_id`` and an empty or
 ``orchestrator`` ``agent_type``; subagent calls are never fenced. The target's
 ``.hermes/pipeline.yaml`` ``claude: {main_thread_writes: allow}`` opts out; an
-unreadable manifest keeps the fence on. Rule S only takes effect once the
+unreadable manifest keeps the fence on. The fence fails closed when git
+cannot answer (missing, timeout, any error other than "not a git repository")
+or stdin cannot be read; "not a git work tree" still allows. Rule S only takes effect once the
 installed hook matcher includes ``Agent``.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
@@ -107,6 +109,7 @@ def is_main_thread(payload: dict[str, Any]) -> bool:
 
 
 def _project_toplevel(payload: dict[str, Any]) -> Path | None:
+    """The work tree root, None if not in a git work tree."""
     start = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
     if not isinstance(start, str) or not start:
         return None
@@ -184,12 +187,15 @@ def main() -> int:
         print("pipeline-guard internal error (fail-closed): hermes-pipeline "
               f"checkout {root} lacks {', '.join(absent)}", file=sys.stderr)
         return 2
-    raw = sys.stdin.read()
-    if not _guard_disabled():
-        message = main_thread_fence(_parse_payload(raw))
-        if message:
-            print(message, file=sys.stderr)
-            return 2
+    try:
+        raw = sys.stdin.read()
+        message = None if _guard_disabled() else main_thread_fence(_parse_payload(raw))
+    except Exception as exc:  # fail closed, like the adapter
+        print(f"pipeline-guard internal error (fail-closed): {exc!r}", file=sys.stderr)
+        return 2
+    if message:
+        print(message, file=sys.stderr)
+        return 2
     sys.stdin = io.StringIO(raw)
     return int(guard_adapter.main())
 
