@@ -20,7 +20,9 @@ anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
 (rule S). The main thread is a payload with no ``agent_id`` and an empty or
 ``orchestrator`` ``agent_type``; subagent calls are never fenced. The target's
 ``.hermes/pipeline.yaml`` ``claude: {main_thread_writes: allow}`` opts out; an
-unreadable manifest keeps the fence on. Rule S only takes effect once the
+unreadable manifest keeps the fence on. The fence fails closed when git
+cannot answer (missing, timeout, any error other than "not a git repository")
+or stdin cannot be read; "not a git work tree" still allows. Rule S only takes effect once the
 installed hook matcher includes ``Agent``.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
@@ -117,18 +119,28 @@ def is_main_thread(payload: dict[str, Any]) -> bool:
     return not agent_type or agent_type == "orchestrator"
 
 
+class _GitUnavailable(Exception):
+    """git could not say whether the start directory is in a work tree."""
+
+
 def _project_toplevel(payload: dict[str, Any]) -> Path | None:
+    """The work tree root, None if not in a git work tree, else _GitUnavailable."""
     start = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
     if not isinstance(start, str) or not start:
         return None
     try:
         out = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"],
                              capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _GitUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
     top = out.stdout.strip()
-    if out.returncode != 0 or not top:
-        return None
+    if out.returncode != 0:
+        err = (out.stderr or "").strip()
+        if "not a git repository" in err.lower():
+            return None
+        raise _GitUnavailable(f"git exit {out.returncode}: {err}"[:200])
+    if not top:
+        raise _GitUnavailable("git returned no toplevel")
     return Path(top).resolve()
 
 
@@ -161,7 +173,12 @@ def main_thread_fence(payload: Any) -> str | None:
     if not isinstance(tool_input, dict):
         tool_input = {}
     if tool in WRITE_TOOLS:
-        top = _project_toplevel(payload)
+        try:
+            top = _project_toplevel(payload)
+        except _GitUnavailable as exc:
+            return ("pipeline-guard (fail-closed): git could not resolve the repository, "
+                    f"so a main-session write cannot be checked ({exc}). "
+                    "Delegate the change to a subagent or fix git.")
         if top is not None and _fence_opted_out(top):
             return None
         raw_path = tool_input.get("file_path", tool_input.get("notebook_path"))
@@ -179,7 +196,10 @@ def main_thread_fence(payload: Any) -> str | None:
             return WRITE_REFUSAL
         return WRITE_REFUSAL if _inside(resolved, top) else None
     if tool in SPAWN_TOOLS:
-        top = _project_toplevel(payload)
+        try:
+            top = _project_toplevel(payload)
+        except _GitUnavailable:
+            top = None  # opt-out unreadable: the fence stays on
         if top is not None and _fence_opted_out(top):
             return None
         subagent = tool_input.get("subagent_type")
@@ -205,12 +225,15 @@ def main() -> int:
     except Exception as exc:  # fail closed, like the adapter
         print(f"pipeline-guard internal error (fail-closed): {exc!r}", file=sys.stderr)
         return 2
-    raw = sys.stdin.read()
-    if not _guard_disabled():
-        message = main_thread_fence(_parse_payload(raw))
-        if message:
-            print(message, file=sys.stderr)
-            return 2
+    try:
+        raw = sys.stdin.read()
+        message = None if _guard_disabled() else main_thread_fence(_parse_payload(raw))
+    except Exception as exc:  # fail closed, like the adapter
+        print(f"pipeline-guard internal error (fail-closed): {exc!r}", file=sys.stderr)
+        return 2
+    if message:
+        print(message, file=sys.stderr)
+        return 2
     sys.stdin = io.StringIO(raw)
     return int(hook.main())
 
