@@ -494,6 +494,12 @@ rules above.
 | `CANCELLED` | none (terminal) |
 | `SUPERSEDED` | none (terminal) |
 
+An `INCONCLUSIVE` review verdict keeps the feature in `QA_READY`, sets
+`qa_state` to `INCONCLUSIVE` and spends no substantive QA budget. A further
+`record_review_verdict` is refused (`review_not_eligible`) until
+`request_final_qa` re-admits the feature, which sets `qa_state` back to
+`ELIGIBLE`.
+
 ### Error classes
 
 Each class says what the caller must do. Codes are those raised by the

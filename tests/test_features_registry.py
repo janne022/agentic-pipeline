@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +14,8 @@ from hermes_pipeline import feature_surfaces as surfaces
 from hermes_pipeline import features
 from hermes_pipeline.features import REGISTRY, Feature, validate
 
-GUARD_NOTE = "guard ids are enumerated in PR 2 of #335 (RULE_IDS in plugins/pipeline-guard)"
+REPO = Path(__file__).resolve().parents[1]
+GUARD_NOTE ="guard ids are enumerated in PR 2 of #335 (RULE_IDS in plugins/pipeline-guard)"
 
 
 def _entry(**over) -> Feature:
@@ -29,7 +31,7 @@ def _problems(entries) -> str:
 def _gaps(kind: str, registry=None) -> tuple[set[str], set[str]]:
     reg = REGISTRY if registry is None else registry
     have = {f.id for f in reg if f.kind == kind}
-    real = surfaces.ENUMERATORS[kind]()
+    real = surfaces.skill_ids(REPO) if kind == "skill" else surfaces.ENUMERATORS[kind]()
     return real - have, have - real
 
 
@@ -107,7 +109,7 @@ def test_empty_purpose_is_rejected():
 
 @pytest.mark.parametrize("kind", ["cli", "mcp", "mcp-dev", "gate", "hook", "role", "skill"])
 def test_registry_matches_surface(kind):
-    if kind == "skill" and not surfaces.skills_dir().is_dir():
+    if kind == "skill" and not surfaces.skills_dir(REPO).is_dir():
         pytest.skip("skills/ exists only in a checkout")
     _assert_complete(kind)
 

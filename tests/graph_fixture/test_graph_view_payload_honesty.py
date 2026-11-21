@@ -5,9 +5,10 @@ the projection that the payload cannot honour. A reader - human or agent - that
 trusts one of these is misled about the repository, and a misleading graph is
 worse than no graph.
 
-They run against this repository rather than a fixture, because every one of
-these defects needs a population larger than its cap to appear, and a small
-fixture never has one.
+They run against the small fixture repository with ``LOW_CAPS`` (see
+``fixture_repo``): every one of these defects needs a population larger than its
+cap to appear, and lowering the caps gives a small population that. The real
+repository's own payload is held by ``test_graph_projection_real_repo``.
 """
 
 from __future__ import annotations
@@ -18,14 +19,15 @@ import subprocess
 
 import pytest
 
+from fixture_repo import G0_FILE, SEED_SYMBOL, fx_repo, project_low  # noqa: F401
 from hermes_pipeline.graph_view import CONNECTIVITY_EDGES, project_graph
 
-REPO = Path(__file__).resolve().parents[1]
+REPO: Path  # bound to the fixture repository by ``_bind_repo``
 
-#: A symbol whose depth-1 neighbourhood is genuinely larger than the seed, so
-#: "depth 0 is not depth 1" is a statement about the traversal and not about
-#: this repository happening to have an isolated seed.
-SEED_SYMBOL = "_budget"
+# ``SEED_SYMBOL`` (imported above) is a symbol whose depth-1 neighbourhood is
+# genuinely larger than the seed, so "depth 0 is not depth 1" is a statement
+# about the traversal and not about the fixture happening to have an isolated
+# seed.
 
 #: A name no extractor turns into a node, so a lookup for it is the "no
 #: recorded match" case. It is a constant rather than a literal at each call
@@ -34,9 +36,15 @@ SEED_SYMBOL = "_budget"
 MISSING_SYMBOL = "no_such_symbol_anywhere"  # g0:allow:secrets t_7a617981 - a test fixture name
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _bind_repo(fx_repo: Path) -> None:  # noqa: F811
+    global REPO
+    REPO = fx_repo
+
+
 @pytest.fixture(scope="module")
 def real() -> dict:
-    return project_graph(REPO, build=True)
+    return project_low(REPO, build=True)
 
 
 def _commit(repo: Path) -> Path:
@@ -362,12 +370,12 @@ class TestDepthZeroIsZero:
 
     def test_depth_zero_still_returns_the_seed_it_was_asked_about(self) -> None:
         view = project_graph(
-            REPO, build=False, file="src/hermes_pipeline/g0.py", depth=0
+            REPO, build=False, file=G0_FILE, depth=0
         )
 
         assert [n["file"] for n in view["nodes"]]
         assert all(
-            n["file"] == "src/hermes_pipeline/g0.py" for n in view["nodes"]
+            n["file"] == G0_FILE for n in view["nodes"]
         ), "depth 0 must not reach past the seed"
 
     def test_the_default_depth_is_still_reported_when_none_was_asked(self) -> None:

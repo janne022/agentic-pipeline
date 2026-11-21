@@ -16,8 +16,6 @@ import inspect
 from pathlib import Path
 from typing import Callable
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-
 # Dispatchers that hand argv to their own parser. Their subcommands are
 # enumerated by letting that parser build itself. `controller` is registered
 # as one feature: its ~30 operations are one subsystem.
@@ -136,16 +134,17 @@ def role_ids() -> set[str]:
     return {f"role:{name}" for name in names | set(REQUIRED_ROLES) | set(OPTIONAL_ROLES)}
 
 
-def skills_dir() -> Path:
-    return _REPO_ROOT / "skills"
+def skills_dir(root: Path | None = None) -> Path:
+    """`skills/` under `root` (default: the current directory, i.e. the checkout)."""
+    return (root if root is not None else Path.cwd()) / "skills"
 
 
-def skill_ids() -> set[str]:
+def skill_ids(root: Path | None = None) -> set[str]:
     """Every folder under `skills/`; empty when not running from a checkout."""
-    root = skills_dir()
-    if not root.is_dir():
+    skills = skills_dir(root)
+    if not skills.is_dir():
         return set()
-    return {f"skill:{d.name}" for d in root.iterdir() if d.is_dir()}
+    return {f"skill:{d.name}" for d in skills.iterdir() if d.is_dir()}
 
 
 def hook_ids() -> set[str]:
