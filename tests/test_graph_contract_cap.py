@@ -104,7 +104,12 @@ def noisy(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 def capped(noisy: Path) -> dict:
-    """The same repository with a contract cap the population exceeds."""
+    """The same repository with a contract cap the population exceeds.
+
+    This is the fixture that builds the snapshot. A test that re-projects
+    ``noisy`` with ``build=False`` requests it too: under ``pytest -n auto`` a
+    worker may run that test without any other test that built the snapshot.
+    """
     from hermes_pipeline import graph_view
 
     original = dict(graph_view.NODE_CAPS)
@@ -216,7 +221,7 @@ class TestACappedContractArrayStillShowsAWorkingContract:
 
 class TestTheCapBoundAssertionIsSwept:
     def test_a_matched_row_is_reachable_at_every_cap_that_can_afford_one(
-        self, noisy: Path
+        self, noisy: Path, capped: dict
     ) -> None:
         """The defect is a property of the cap, so sweep it rather than assert once.
 
@@ -272,7 +277,7 @@ class TestTheCapBoundAssertionIsSwept:
         )
 
     def test_when_states_outnumber_the_cap_the_working_one_survives(
-        self, noisy: Path
+        self, noisy: Path, capped: dict
     ) -> None:
         """The degenerate branch, and the only one where the state order bites.
 
@@ -317,7 +322,7 @@ class TestTheCapBoundAssertionIsSwept:
             )
 
     def test_the_smallest_cap_that_can_afford_every_state_shows_every_state(
-        self, noisy: Path
+        self, noisy: Path, capped: dict
     ) -> None:
         """The boundary, asserted exactly: no state is lost to a crowded cap.
 
