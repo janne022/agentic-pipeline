@@ -332,7 +332,11 @@ def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
 
 def test_designer_has_no_shell_or_network_tools() -> None:
     tools = {t.strip() for t in _frontmatter(AGENTS / "designer.md")["tools"].split(",")}
-    assert tools == {"Read", "Grep", "Glob", "Write", "Edit"}
+    builtin = {t for t in tools if not t.startswith("mcp__")}
+    mcp = tools - builtin
+    assert builtin == {"Read", "Grep", "Glob", "Write", "Edit"}  # no Bash, WebFetch, WebSearch
+    assert mcp, "designer should hold the Penpot tools"
+    assert all(t.startswith("mcp__penpot__") for t in mcp), sorted(mcp)  # no browser/computer/hpipe-dev tools
 
 
 def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:
