@@ -386,3 +386,43 @@ def test_guard_hook_fails_closed_without_the_guard(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(guard_hook, "pipeline_root", lambda: tmp_path)
     assert guard_hook.main() == 2
     assert "fail-closed" in capsys.readouterr().err
+
+
+def _ladder_files(target: Path) -> list[Path]:
+    return sorted((target / ".hermes" / "pipeline").glob("*.py"))
+
+
+def test_doctor_accepts_crlf_ladder_copies(target, capsys):
+    assert install(target) == 0
+    for p in _ladder_files(target):
+        p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+    capsys.readouterr()
+    doctor(target)
+    assert "gate ladder file differs" not in capsys.readouterr().out
+
+
+def test_doctor_still_flags_real_ladder_difference(target, capsys):
+    assert install(target) == 0
+    p = _ladder_files(target)[0]
+    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n") + b"# tampered\r\n")
+    capsys.readouterr()
+    doctor(target)
+    assert f"gate ladder file differs: .hermes/pipeline/{p.name}" in capsys.readouterr().out
+
+
+def test_install_writes_lf_from_a_crlf_station_checkout(target, tmp_path, monkeypatch, capsys):
+    from hermes_pipeline import init
+    station = tmp_path / "station"
+    station.mkdir()
+    for name in init.VENDORED_MODULES:
+        src = (Path(init.__file__).resolve().parent / name).read_bytes()
+        (station / name).write_bytes(src.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(init, "__file__", str(station / "init.py"))
+    monkeypatch.setattr(init, "RUN_GATE_TEMPLATE", init.RUN_GATE_TEMPLATE.replace("\n", "\r\n"))
+    assert install(target) == 0
+    files = _ladder_files(target)
+    assert files
+    assert all(b"\r" not in p.read_bytes() for p in files)
+    capsys.readouterr()
+    doctor(target)
+    assert "gate ladder file differs" not in capsys.readouterr().out
