@@ -335,8 +335,9 @@ def test_designer_has_no_shell_or_network_tools() -> None:
     builtin = {t for t in tools if not t.startswith("mcp__")}
     mcp = tools - builtin
     assert builtin == {"Read", "Grep", "Glob", "Write", "Edit"}  # no Bash, WebFetch, WebSearch
-    assert mcp, "designer should hold the Penpot tools"
-    assert all(t.startswith("mcp__penpot__") for t in mcp), sorted(mcp)  # no browser/computer/hpipe-dev tools
+    browser = {f"mcp__Claude_Browser__{n}" for n in ("navigate", "get_page_text", "read_page", "computer", "resize_window")}  # g0:allow:secrets #311 tool names, not secrets
+    assert any(t.startswith("mcp__penpot__") for t in mcp), "designer should hold Penpot tools"
+    assert all(t.startswith("mcp__penpot__") or t in browser for t in mcp), sorted(mcp)  # nothing else
 
 
 def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:

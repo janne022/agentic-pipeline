@@ -151,7 +151,12 @@
         "penpot:execute_code",
         "penpot:export_shape",
         "penpot:high_level_overview",
-        "penpot:penpot_api_info"
+        "penpot:penpot_api_info",
+        "browser:navigate",
+        "browser:get_page_text",
+        "browser:read_page",
+        "browser:computer",
+        "browser:resize_window"
       ],
       "may_delegate": false,
       "outputs": [
