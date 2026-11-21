@@ -133,7 +133,7 @@ def _payloads(tmp_path: Path) -> list[dict]:
 
 
 def _decide(module, payload, monkeypatch, capsys) -> tuple[int, str]:
-    monkeypatch.delenv("HERMES_KANBAN_WORKSPACE", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_WORKSPACE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
     monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
     monkeypatch.setattr(module, "push_gate_failures", lambda *a, **k: [])
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
