@@ -170,6 +170,10 @@ its own contract. Needs shaping → `triage`; needs a decision → a card blocke
 with `block_kind: needs_input`, naming the missing decision. **Never invent the
 spec to avoid sitting in a lane.**
 
+GitHub issues labelled `triage` are Janne's own drafts: you may expand, review
+and comment on them when asked, but never plan or implement them as work until
+he removes the label (`hpipe labels work` lists the pickable issues).
+
 **D-L2** — pending decisions live in `tenant: janne-decision`, safe only on a
 blocked card: the dispatcher does not filter on `tenant`, so a ready one runs.
 `hermes kanban list --tenant janne-decision` is the queue; there is no

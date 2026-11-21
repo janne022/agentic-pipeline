@@ -27,6 +27,13 @@ Commands (all take ``--repo`` and ``--gh-repo owner/name``, default: origin)::
     hpipe labels suggest --issue N | --pr N [--json]
     hpipe labels apply --issue N | --pr N | --all-open [--apply]
     hpipe labels propose [--github] [--write]   # tailored taxonomy for review
+    hpipe labels work [--json]              # open issues: pickable vs held (read-only)
+
+``hold: [name, ...]`` marks labels that belong to the owner (e.g. ``triage``
+drafts). A hold label must exist in the taxonomy and have no ``match`` rules,
+so ``apply`` never adds it (and never removes anything). ``work`` lists open
+issues without a hold label as work and the rest as held; agents may review
+held items but do not plan or implement them until the owner removes the label.
 
 ``propose`` prints a ``labels.yaml`` built from the repo layout (areas from
 monorepo packages, ``src/<pkg>`` subpackages and top-level directories, at most
@@ -56,7 +63,7 @@ from typing import Callable
 import yaml
 
 CONFIG_PATH = ".hermes/labels.yaml"
-_KEYS = {"version", "extends", "exclusive", "labels", "remove", "max_path_labels"}
+_KEYS = {"version", "extends", "exclusive", "labels", "remove", "max_path_labels", "hold"}
 DEFAULT_MAX_PATH_LABELS = 3
 _HEX6 = re.compile(r"^[0-9a-fA-F]{6}$")
 
@@ -86,6 +93,12 @@ class Taxonomy:
     labels: tuple[Label, ...] = field(default_factory=tuple)
     exclusive: tuple[str, ...] = ()
     max_path_labels: int = DEFAULT_MAX_PATH_LABELS
+    hold: tuple[str, ...] = ()
+
+
+def is_held(tax: Taxonomy, label_names) -> bool:
+    """True when any of ``label_names`` is a hold label (the owner's, never agent work)."""
+    return any(n in tax.hold for n in label_names)
 
 
 def _family(name: str) -> str:
@@ -250,12 +263,25 @@ def load_taxonomy(repo: str | Path) -> Taxonomy:
             continue
         seen.add(lab.name)
         mine.append(lab)
+    hold = data.get("hold", [])
+    if not isinstance(hold, list) or not all(isinstance(h, str) for h in hold):
+        errors.append("hold must be a list of strings")
+        hold = []
     if errors:
         raise LabelConfigError(errors)
     by_name = {lab.name: lab for lab in mine}
     merged = [by_name.pop(lab.name, lab) for lab in base]
     merged.extend(lab for lab in mine if lab.name in by_name)
-    return Taxonomy(tuple(merged), exclusive, max_path)
+    effective = {lab.name: lab for lab in merged}
+    for h in hold:
+        lab = effective.get(h)
+        if lab is None:
+            errors.append(f"hold: {h} is not a label in the taxonomy")
+        elif lab.paths or lab.title:
+            errors.append(f"hold: {h} must have no match rules (apply must never add it)")
+    if errors:
+        raise LabelConfigError(errors)
+    return Taxonomy(tuple(merged), exclusive, max_path, tuple(hold))
 
 
 # --- inference ---------------------------------------------------------------
@@ -446,7 +472,7 @@ def _additions(tax: Taxonomy, item: dict) -> list[str]:
     out = []
     for name in infer_labels(tax, item["title"], item["paths"]):
         fam = _family(name)
-        if name in current or (fam in tax.exclusive and fam in held):
+        if name in current or name in tax.hold or (fam in tax.exclusive and fam in held):
             continue
         out.append(name)
     return out
@@ -487,6 +513,8 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("apply", parents=[common])
     _add_target(s, True)
     s.add_argument("--apply", action="store_true")
+    s = sub.add_parser("work", parents=[common])
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("propose", parents=[common])
     s.add_argument("--github", action="store_true",
                    help="carry over the repo's existing GitHub labels (read-only)")
@@ -627,6 +655,8 @@ def labels_main(argv: list[str], gh: Gh | None = None) -> int:
         slug = args.gh_repo or _origin_slug(args.repo)
         if args.cmd == "sync":
             return _sync(tax, gh, slug, args.apply, args.prune)
+        if args.cmd == "work":
+            return _work(args, tax, gh, slug)
         if args.cmd == "suggest":
             item = _items(args, gh, slug)[0]
             out = {"number": item["number"], "title": item["title"],
@@ -644,6 +674,29 @@ def labels_main(argv: list[str], gh: Gh | None = None) -> int:
     except (GhError, ValueError) as exc:
         print(f"labels: {exc}", file=sys.stderr)
         return 2
+
+
+def _work(args, tax: Taxonomy, gh: Gh, slug: str) -> int:
+    """Open issues split into pickable work and held (hold label) items. Read-only."""
+    work, held = [], []
+    for row in _get_list(gh, f"repos/{slug}/issues?state=open&per_page=100"):
+        if row.get("pull_request"):
+            continue
+        names = [lab["name"] for lab in row.get("labels", [])]
+        entry = {"number": row["number"], "title": row.get("title", ""), "labels": names}
+        hold = [n for n in names if n in tax.hold]
+        if hold:
+            held.append({**entry, "hold": hold})
+        else:
+            work.append(entry)
+    if args.json:
+        print(json.dumps({"work": work, "held": held}))
+    else:
+        for e in work:
+            print(f"#{e['number']} {e['title']}")
+        for e in held:
+            print(f"#{e['number']} {e['title']} [held: {', '.join(e['hold'])}]")
+    return 0
 
 
 def _apply(args, tax: Taxonomy, gh: Gh, slug: str) -> int:
