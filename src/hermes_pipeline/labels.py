@@ -121,8 +121,8 @@ DEFAULT_LABELS: tuple[Label, ...] = (
         title=[r"^chore\b", r"\bbump\b"]),
     _mk("status/blocked", "d9730d", "Waiting on something outside this item"),
     _mk("status/needs-owner", "f0a030", "Needs a decision from the owner"),
-    _mk("status/ready-for-review", "f5c242", "Ready for independent review"),
-    _mk("status/changes-requested", "e0892b", "Review asked for changes"),
+    _mk("status/ready-for-review", "f5c242", "Ready for independent review"),  # g0:allow:secrets labels-taxonomy label name, no credential
+    _mk("status/changes-requested", "e0892b", "Review asked for changes"),  # g0:allow:secrets labels-taxonomy label name, no credential
     _mk("risk/security", "b60205", "Touches the guard, auth, secrets or merge paths",
         paths=_SECURITY_PATHS),
     _mk("risk/breaking", "e11d21", "Breaks an existing interface or behaviour"),
