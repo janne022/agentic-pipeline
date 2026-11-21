@@ -146,6 +146,23 @@ def test_core_mixin_holds_the_core_methods():
             "_check_idempotency", "_migrate_lease_sequence"} <= core
 
 
+FEATURE_MIXIN_METHODS = """
+get_feature _product_direction_state get_product_direction list_feature_cards
+update_feature_card dependency_add_blocked _has_outbox_rows set_feature_dependencies
+record_run_trace_note create_feature approve_contract _require_product_direction
+approve_product_direction _require_spec_verification record_spec_verification
+_valid_corrections _correction_hash request_test_correction approve_test_correction
+_uncleared_failure _require_failure_decision_clear record_failed_attempt plan_retry
+resolve_failure_decision failure_attempts
+""".split()
+
+
+def test_features_mixin_holds_the_feature_methods():
+    on_mixin = {n for n in vars(ctl._FeaturesMixin) if not n.startswith("__")}
+    assert on_mixin == set(FEATURE_MIXIN_METHODS)
+    assert not set(FEATURE_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
 def _has_refusal_wrapper(fn) -> bool:
     return any(f.__code__.co_name == "wrapper" and f.__code__.co_filename == ctl.__file__ for f in _functions(fn))
 

@@ -460,6 +460,42 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     assert ctrl.get_feature("feat-defect-repair") == before_replay
 
 
+def test_inconclusive_review_reenters_only_through_request_final_qa(tmp_path: Path):
+    """Pins current behaviour: INCONCLUSIVE keeps QA_READY, spends no budget, and needs re-admission."""
+    repo_dir = tmp_path / "repo"
+    head_sha = _init_git_repo(repo_dir)
+    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
+    fid = "feat-inconclusive"
+    state = ctrl.create_feature(fid, repository=TEST_REPO, worktree_path=str(repo_dir),
+                                branch="main", base_sha=head_sha, idempotency_key="create")
+    ctrl.approve_contract(fid, contract=_sample_contract(), approver="planner",
+                          expected_revision=state["revision"], idempotency_key="approve")
+    _seed_eligible_qa(ctrl, fid, head_sha)
+    _seed_traceability_evidence(ctrl, fid)
+
+    first = ctrl.record_review_verdict(fid, head_sha=head_sha, verdict="INCONCLUSIVE", reviewer="qa-judge",
+                                       idempotency_key="review-1")
+    assert first["substantive_qa_spent"] == 0
+    after = ctrl.get_feature(fid)
+    assert after["feature_state"] == "QA_READY" and after["qa_state"] == "INCONCLUSIVE"
+
+    with pytest.raises(ControllerError) as refused:
+        ctrl.record_review_verdict(fid, head_sha=head_sha, verdict="INCONCLUSIVE", reviewer="qa-judge",
+                                   idempotency_key="review-2")
+    assert refused.value.code == "review_not_eligible"
+
+    admitted = ctrl.request_final_qa(fid, head_sha=head_sha, pr_number=40, expected_revision=after["revision"],
+                                     idempotency_key="readmit")
+    assert admitted["admitted"] is True
+    readmitted = ctrl.get_feature(fid)
+    assert readmitted["feature_state"] == "QA_READY" and readmitted["qa_state"] == "ELIGIBLE"
+
+    second = ctrl.record_review_verdict(fid, head_sha=head_sha, verdict="APPROVED", reviewer="qa-judge",
+                                        idempotency_key="review-3")
+    assert second["verdict"] == "APPROVED"
+    assert ctrl.get_feature(fid)["qa_state"] == "APPROVED"
+
+
 def test_review_approval_cannot_spend_substantive_budget_twice(tmp_path: Path):
     repo_dir = tmp_path / "repo"
     head_sha = _init_git_repo(repo_dir)

@@ -46,6 +46,9 @@ def _load_tool():
         ([], False),
         (["tests/test_init.py", "tests/test_graph_contract_cap.py"], True),
         (["tests/test_ci_graph_cache.py"], False),
+        (["tests/graph_fixture/test_graph_projection.py"], False),
+        (["tests/graph_fixture/test_repo_graph.py"], False),
+        (["tests/graph_fixture/test_repo_graph.py", "tests/test_graph_view_scope.py"], True),
     ],
 )
 def test_needs_real_graph_only_for_graph_test_files(paths, expected):

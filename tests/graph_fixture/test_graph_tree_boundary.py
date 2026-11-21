@@ -25,15 +25,22 @@ from pathlib import Path
 
 import pytest
 
+from fixture_repo import fx_repo, project_low  # noqa: F401
 from hermes_pipeline import graph_view
 from hermes_pipeline.graph_view import project_graph
 
-REPO = Path(__file__).resolve().parents[1]
+REPO: Path  # bound to the fixture repository by ``_bind_repo``
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _bind_repo(fx_repo: Path) -> None:  # noqa: F811
+    global REPO
+    REPO = fx_repo
 
 
 @pytest.fixture(scope="module")
 def real() -> dict:
-    return project_graph(REPO, build=True)
+    return project_low(REPO, build=True)
 
 
 @pytest.fixture(scope="module")
