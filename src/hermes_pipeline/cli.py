@@ -367,6 +367,10 @@ def main(argv: list[str] | None = None) -> int:
     p_deleg_pick.add_argument("--session", default=None, help="session id (default: most recent)")
     p_deleg_pick.add_argument("--all", action="store_true", dest="all_sessions",
                               help="combine every recorded session")
+    p_guard = report_sub.add_parser(
+        "guard", help="top guard refusals per rule (from the activity ledger)")
+    p_guard.add_argument("--repo", default=".", type=Path)
+    p_guard.add_argument("--session", default=None, help="session id (default: all sessions)")
 
     sub.add_parser(
         "controller",
@@ -423,8 +427,10 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.command == "report":
-        from .activity_ledger import report_main
+        from .activity_ledger import guard_report_main, report_main
 
+        if args.report_operation == "guard":
+            return guard_report_main(args.repo.resolve(), args.session)
         return report_main(args.repo.resolve(), args.session, args.all_sessions)
 
     repo: Path = args.repo.resolve()
