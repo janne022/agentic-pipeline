@@ -56,7 +56,8 @@ from .repo_graph import store as storage
 #: count goes red on the next merged file: at 700 the set was 704 (702 cited
 #: rows plus 2 preferred tree rows, measured on Linux) and four citations
 #: dangled. The cap is 800, about 12% headroom over 704, so ordinary growth does
-#: not turn main red; the cut is still reported, not hidden, if it is exceeded.
+#: not turn main red. Beyond it the cap no longer cuts citations at all: cited
+#: rows are always kept and ``nodes`` bounds only the uncited filler (#259).
 NODE_CAPS: dict[str, int] = {
     "system_tree": 500,
     "nodes": 800,
@@ -755,6 +756,18 @@ def _build_projection(
     edge_truncation = _truncation(
         len(edge_rows), len(edges), NODE_CAPS["edges"], by_type=edge_by_type
     )
+    node_truncation = _truncation(len(node_rows), len(nodes), NODE_CAPS["nodes"])
+    if len(node_rows) > NODE_CAPS["nodes"]:
+        # Cited rows outgrew the cap; they ship anyway and only the uncited
+        # remainder is bound by it, so the marker states the real count.
+        node_truncation["shown"] = len(node_rows)
+        node_truncation["truncated"] = len(node_rows) < len(nodes)
+        node_truncation["limited_by_cap"] = False
+        node_truncation["reading"] = (
+            f"showing {len(node_rows)} of {len(nodes)} (the {len(node_rows)} "
+            f"cited rows exceed the node cap {NODE_CAPS['nodes']}; cited rows "
+            "are always kept, the cap bounds only uncited rows)"
+        )
     return {
         "repo": snapshot.repo,
         "git_sha": snapshot.git_sha,
@@ -776,7 +789,7 @@ def _build_projection(
         "truncation": {
             "system_tree": system_tree["truncation"],
             "nodes": _node_citation_report(
-                _truncation(len(node_rows), len(nodes), NODE_CAPS["nodes"]),
+                node_truncation,
                 cap_cut,
                 outside_scope,
                 scoped=scope is not None,
@@ -4874,7 +4887,11 @@ def _witnessed_system_tree(
 ) -> tuple[dict[str, Any], set[str], set[str]]:
     """Fit tree rows and one witness per boundary into the shared node cap."""
     if NODE_CAPS["system_tree"] < 1 or NODE_CAPS["nodes"] < 1:
-        raise GraphViewError("system tree and node caps must be positive")
+        raise GraphViewError(
+            "system tree and node caps must be positive: "
+            f"system_tree cap is {NODE_CAPS['system_tree']}, "
+            f"nodes cap is {NODE_CAPS['nodes']}"
+        )
     boundary = _boundary_ids(nodes, contract_rows)
     initial_cap = min(NODE_CAPS["system_tree"], NODE_CAPS["nodes"])
     def build(cap: int) -> tuple[dict[str, Any], set[str], set[str]]:
@@ -4937,11 +4954,14 @@ def _nodes_for_citations(
     Count cited IDs actually missing from the result rather than subtracting
     the size of the padded node array from the citation count.
     """
-    cap = NODE_CAPS["nodes"]
     by_id = {node["id"]: node for node in nodes}
     preferred = (preferred or set()) & set(by_id)
     ordered = sorted(preferred) + sorted((cited & set(by_id)) - preferred)
-    kept = [by_id[node_id] for node_id in ordered[:cap]]
+    # Cited rows are always kept: the cap bounds only the uncited filler, so
+    # ordinary growth of the citation set cannot drop a row a view names. Below
+    # the cap the array is padded to ``NODE_CAPS["nodes"]`` exactly as before.
+    cap = max(NODE_CAPS["nodes"], len(ordered))
+    kept = [by_id[node_id] for node_id in ordered]
     seen = {node["id"] for node in kept}
     for node in nodes:
         if len(kept) >= cap:

@@ -306,10 +306,10 @@ class TestTheShippedNodeArrayResolvesEveryCitation:
         # ``dangling_citations`` key used to carry. This payload is unscoped,
         # so the loss belongs to the cap and nothing crosses a scope.
         unresolved = info["cap_cut_citations"] + info["cited_outside_scope"]
-        assert unresolved > 0, (
-            "a node cap smaller than the views' citations cannot resolve them, "
-            "and the payload must say so rather than leave a reader guessing"
-        )
+        # Cited rows are always kept (#259): a cap smaller than the citations
+        # no longer drops any of them, and the count says so.
+        assert unresolved == 0
+        assert len(view["nodes"]) > 3
         ids = {node["id"] for node in view["nodes"]}
         cited: set[str] = set()
         cited.update(

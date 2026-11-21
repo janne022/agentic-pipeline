@@ -25,6 +25,14 @@ def target(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _no_graph_build(monkeypatch):
+    """Never run a real (minutes-long) graph build from an install test."""
+    calls: list[Path] = []
+    monkeypatch.setattr(install_claude, "build_snapshot", calls.append)
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _uv_on_path(monkeypatch):
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setenv("HPIPE_HOME", str(guard_hook.pipeline_root()))
@@ -386,6 +394,108 @@ def test_guard_hook_fails_closed_without_the_guard(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(guard_hook, "pipeline_root", lambda: tmp_path)
     assert guard_hook.main() == 2
     assert "fail-closed" in capsys.readouterr().err
+
+
+# --- hpipe MCP tools by default: allow-list, graph snapshot, doctor note ---
+
+def _allow(target: Path) -> list[str]:
+    return json.loads((target / ".claude" / "settings.json").read_text())["permissions"]["allow"]
+
+
+def test_settings_allow_list_has_read_only_hpipe_tools_once(target):
+    assert install(target) == 0
+    assert install(target) == 0
+    allow = _allow(target)
+    assert allow.count("mcp__hpipe") == 1
+    assert not any("hpipe-dev" in a for a in allow)
+
+
+def test_allow_list_merges_with_existing_entries(target):
+    path = target / ".claude" / "settings.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"permissions": {"allow": ["Bash(ls:*)", "mcp__hpipe"],
+                                                "deny": ["WebFetch"]}}))
+    assert install(target) == 0
+    data = json.loads(path.read_text())
+    assert data["permissions"]["deny"] == ["WebFetch"]
+    allow = data["permissions"]["allow"]
+    assert allow == ["Bash(ls:*)", "mcp__hpipe"]
+
+
+def test_malformed_allow_list_is_refused(target, capsys):
+    path = target / ".claude" / "settings.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"permissions": {"allow": "oops"}}))
+    assert install(target) == 2
+    assert "permissions.allow must be a list" in capsys.readouterr().err
+
+
+def test_install_builds_graph_snapshot_by_default(target, _no_graph_build):
+    assert install(target) == 0
+    assert _no_graph_build == [target.resolve()]
+
+
+def test_no_graph_skips_the_build(target, _no_graph_build, capsys):
+    assert install(target, "--no-graph") == 0
+    assert _no_graph_build == []
+    assert "skipped graph snapshot" in capsys.readouterr().out
+
+
+def test_dry_run_reports_but_does_not_build(target, _no_graph_build, capsys):
+    assert install(target, "--dry-run") == 0
+    assert _no_graph_build == []
+    assert "would build the graph snapshot" in capsys.readouterr().out
+
+
+def test_build_failure_warns_and_install_succeeds(target, monkeypatch, capsys):
+    def boom(_target):
+        raise RuntimeError("index exploded")
+
+    monkeypatch.setattr(install_claude, "build_snapshot", boom)
+    assert install(target) == 0
+    captured = capsys.readouterr()
+    assert "warning: graph snapshot not built" in captured.err
+    assert "index exploded" in captured.err
+    assert (target / ".claude" / "settings.json").is_file()
+
+
+def test_doctor_notes_missing_snapshot_with_build_command(target, monkeypatch, capsys):
+    monkeypatch.setattr(install_claude, "snapshot_exists", lambda _t: False)
+    install(target)
+    commit_manifest(target)
+    capsys.readouterr()
+    rc = doctor(target)
+    out = capsys.readouterr().out
+    assert "note: no graph snapshot" in out
+    assert f"hpipe graph build --repo {target.resolve()}" in out
+    assert rc == 0  # a note, not a finding
+
+
+def test_doctor_silent_when_snapshot_exists(target, monkeypatch, capsys):
+    monkeypatch.setattr(install_claude, "snapshot_exists", lambda _t: True)
+    install(target)
+    commit_manifest(target)
+    capsys.readouterr()
+    doctor(target)
+    assert "no graph snapshot" not in capsys.readouterr().out
+
+
+def test_rules_block_tells_agents_to_use_the_graph_tools():
+    body = install_claude.RULES_BODY
+    for name in ("graph_references", "graph_definition", "graph_imports", "decisions_list"):
+        assert name in body
+
+
+def test_doctor_flags_missing_allow_entry(target, capsys):
+    install(target)
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    data["permissions"]["allow"] = []
+    path.write_text(json.dumps(data))
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "permissions.allow lacks 'mcp__hpipe'" in capsys.readouterr().out
 
 
 def _ladder_files(target: Path) -> list[Path]:
