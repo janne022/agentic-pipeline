@@ -508,7 +508,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print(f"{verb} CLAUDE.md rules block")
         if not dry_run:
             (target / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
-    changed_roles = len(roles["missing"]) + len(roles["misconfigured"])
+    changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
         if not dry_run:
