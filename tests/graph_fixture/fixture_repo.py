@@ -422,23 +422,23 @@ def test_project(seeded):
     assert project_graph(".") is not None
 
 
-def test_explode_is_handed_to_monkeypatch(monkeypatch):
-    def explode(*args, **kwargs):
-        raise RuntimeError("no")
+class TestHelpersHandedToPatchers:
+    def test_explode_is_handed_to_monkeypatch(self, monkeypatch):
+        def explode(*args, **kwargs):
+            raise RuntimeError("no")
 
-    monkeypatch.setattr(storage, "load_state", explode)
+        monkeypatch.setattr(storage, "load_state", explode)
 
+    def test_blocked_import_is_a_side_effect(self):
+        real_import = __import__
 
-def test_blocked_import_is_a_side_effect():
-    real_import = __import__
+        def blocked_import(name, *args, **kwargs):
+            if name == "forbidden":
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
 
-    def blocked_import(name, *args, **kwargs):
-        if name == "forbidden":
-            raise ImportError(name)
-        return real_import(name, *args, **kwargs)
-
-    with patch("builtins.__import__", side_effect=blocked_import):
-        pass
+        with patch("builtins.__import__", side_effect=blocked_import):
+            pass
 
 
 def test_threads():
