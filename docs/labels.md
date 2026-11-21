@@ -7,7 +7,8 @@ covers:
   - src/hermes_pipeline/labels.py
   - .hermes/labels.yaml
   - tests/test_labels.py
-fingerprint: sha256:567b1ca1703bfda9fff55a5494c3bc5e5acbb86585362027d6b6cb48fa3da7b6
+  - tests/test_labels_propose.py
+fingerprint: sha256:405f59cd9c08d0013b558415d5ab879954389c22e1da2a0c06ec2cdaa2f99a65
 ---
 
 `hpipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
@@ -51,6 +52,17 @@ max_path_labels: 3        # a broader diff infers nothing from paths
 ```
 
 A repo label with a built-in name replaces it in place; new labels follow the built-ins. After opening a PR, run `uv run hpipe labels apply --pr <n> --apply`.
+
+## At init
+
+`hpipe init` writes `.hermes/labels.yaml.proposed` unless `.hermes/labels.yaml` exists, and prints `proposed labels: <path>`. It is generated from the repo layout with no network: one `area/<name>` label per monorepo package (children of `packages/`, `apps/`, `services/`, `libs/`), per `src/<pkg>/` subpackage and per other top-level directory (docs, tests, `node_modules`, build output and hidden directories are skipped), capped at 20 with a comment naming what was dropped. Each area matches `<dir>/**` and a title prefix. The init agent assesses it: rename or merge areas, add the team's title prefixes, then commit it as `.hermes/labels.yaml` and run `hpipe labels sync --apply`. `init` never writes `labels.yaml` itself.
+
+```bash
+uv run hpipe labels propose --repo .              # print the proposal
+uv run hpipe labels propose --github --write      # also carry over the repo's own GitHub labels
+```
+
+`--github` reads the repo's labels (REST, read-only) and carries over those that are not GitHub's defaults or built-in names, verbatim and without match rules, so a later `sync --prune` does not delete them. An existing label wins over a detected area of the same name. `--write` writes only `.hermes/labels.yaml.proposed`.
 
 ## Design decisions
 
