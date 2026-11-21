@@ -24,10 +24,14 @@ from pathlib import Path
 
 import pytest
 
+from fixture_repo import A_FILE, fx_repo  # noqa: F401
 from hermes_pipeline.graph_view import project_graph
 
-REPO = Path(__file__).resolve().parents[1]
-A_FILE = "src/hermes_pipeline/graph_view.py"
+#: The graph under test is the fixture repository; the *product's* source is
+#: this checkout, which ``test_the_payload_ships_exactly_the_two_named_keys``
+#: reads as text (no graph involved).
+PRODUCT = Path(__file__).resolve().parents[2]
+REPO: Path  # bound to the fixture repository by ``_graph_snapshot``
 
 #: The two keys B10 conflated. Named once, so a rename is one edit.
 CAP_CUT = "cap_cut_citations"  # g0:allow:secrets t_7a617981 — a field name
@@ -44,13 +48,17 @@ MATCHED_VERIFIED = "matched_edges_verified"  # g0:allow:secrets t_7a617981 — a
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _graph_snapshot() -> None:
+def _graph_snapshot(fx_repo: Path) -> None:  # noqa: F811
     """Own the snapshot every ``build=False`` call below reads (#259).
+
+    Also binds ``REPO`` to the fixture repository.
 
     Without it this file failed with "no graph snapshot" when it ran before
     any other graph test file had built one. ``build=True`` reads an existing
     store as-is and builds only when none exists.
     """
+    global REPO
+    REPO = fx_repo
     project_graph(REPO, build=True)
 
 
@@ -408,7 +416,7 @@ class TestTheCommentAndTheArtifactAgree:
     def test_the_payload_ships_exactly_the_two_named_keys(self) -> None:
         from hermes_pipeline.graph_view import CITATION_KEYS
 
-        source = (REPO / "src" / "hermes_pipeline" / "graph_view.py").read_text(
+        source = (PRODUCT / "src" / "hermes_pipeline" / "graph_view.py").read_text(
             encoding="utf-8"
         )
         payload = project_graph(REPO, build=False, file=A_FILE)
