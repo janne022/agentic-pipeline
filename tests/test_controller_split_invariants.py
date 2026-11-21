@@ -158,31 +158,31 @@ FROZEN_REFUSAL_CODES = [
 
 FROZEN_EVENT_TYPES = [
     "BLOCKED_EXTERNAL",
-    "CI_NOTIFICATION_PROCESSED",
+    "CI_NOTIFICATION_PROCESSED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "CONTRACT_APPROVED",
-    "EVIDENCE_INVALIDATED_BY_MUTATION",
+    "EVIDENCE_INVALIDATED_BY_MUTATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "FEATURE_CARD_UPDATED",
     "FEATURE_CREATED",
     "FEATURE_DEPENDENCIES_UPDATED",
     "FINAL_QA_ELIGIBLE",
     "FINAL_QA_REFUSED",
     "LANDING_VERIFIED",
-    "MILESTONE_CHECKPOINTED",
-    "MILESTONE_LEASE_ACQUIRED",
-    "MILESTONE_LEASE_EXPIRED",
+    "MILESTONE_CHECKPOINTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_LEASE_ACQUIRED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "MILESTONE_LEASE_EXPIRED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MILESTONE_SCHEDULED",
     "MILESTONE_VERIFIED",
-    "MODEL_DISPATCH_ROUTED",
+    "MODEL_DISPATCH_ROUTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MODEL_ROUTED",
     "REPAIR_RECORDED",
-    "REQUEST_MILESTONE_VERIFICATION",
+    "REQUEST_MILESTONE_VERIFICATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "REVIEW_APPROVED",
     "REVIEW_INCONCLUSIVE",
-    "RUN_EXITED_WITHOUT_TERMINAL",
+    "RUN_EXITED_WITHOUT_TERMINAL",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "RUN_TRACE_NOTE",
-    "SUBSTANTIVE_DEFECT_RECORDED",
-    "TARGETED_VERIFICATION_FAILED",
-    "TARGETED_VERIFICATION_RECORDED",
+    "SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "TARGETED_VERIFICATION_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
 ]
 
 
