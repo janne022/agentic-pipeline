@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import graph_view
 from hermes_pipeline.graph_view import NODE_CAPS, VERIFICATION, project_graph
 
 REPO = Path(__file__).resolve().parents[1]
