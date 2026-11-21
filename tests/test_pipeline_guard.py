@@ -87,7 +87,7 @@ def test_plugin_imports_only_local_standard_library_modules():
             imported.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".", 1)[0])
-    assert imported <= {"__future__", "logging", "os", "re", "pathlib", "typing", "shlex"}
+    assert imported <= {"__future__", "logging", "os", "re", "pathlib", "typing", "shlex", "ntpath"}
 
 
 def test_no_network_or_subprocess_primitives_are_used():
@@ -879,6 +879,12 @@ class TestWorkspaceEscape:
     def test_forced_windows_unparseable_path_fails_closed(
         self, forced_windows, workspace_repos, command
     ):
+        result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
+        assert result is not None and result["message"].startswith("[G-B3]"), command
+
+    def test_forced_windows_real_escape_stays_checked(self, forced_windows, workspace_repos):
+        inside, outside = workspace_repos
+        command = f"git -C {outside}\\ x status"  # an escaped space is not a path separator
         result = forced_windows._on_pre_tool_call(tool_name="terminal", args={"command": command})
         assert result is not None and result["message"].startswith("[G-B3]"), command
 
