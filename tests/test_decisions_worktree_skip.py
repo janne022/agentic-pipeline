@@ -75,3 +75,26 @@ def test_record_paths_are_sorted(tmp_path):
     _make_record(repo, "alpha")
     paths = record_paths(repo)
     assert paths == sorted(paths)
+
+
+def test_dir_merely_ending_in_worktrees_is_not_skipped(tmp_path):
+    # #326 / #320: the skip compares path components, so `foo.worktrees`
+    # (and `my.claude/worktrees`) are ordinary directories whose records count.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _make_record(repo, "alpha")
+    for parent, key in (("foo.worktrees", "beta"), ("my.claude/worktrees", "gamma")):
+        (repo / parent).mkdir(parents=True)
+        _make_record(repo / parent, key)
+    paths = [p.relative_to(repo).as_posix() for p in record_paths(repo)]
+    assert any(p.startswith("foo.worktrees/") for p in paths), paths
+    assert any(p.startswith("my.claude/worktrees/") for p in paths), paths
+
+
+def test_vendored_decisions_copy_matches_except_import(tmp_path):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "src" / "hermes_pipeline" / "decisions.py").read_text(encoding="utf-8")
+    vendored = (root / ".hermes" / "pipeline" / "decisions.py").read_text(encoding="utf-8")
+    assert vendored == src.replace("from .g0 import", "from g0 import")
