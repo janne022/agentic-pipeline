@@ -334,7 +334,8 @@ def test_role_body_symlink_escape_is_refused(tmp_path):
     ("x: {slot: helper, extends: planner, description: D, flavour: y}", "flavour"),
     ("planner: {slot: helper}", "planner"),
     ("Bad_Name: {slot: helper, extends: planner, description: D}", "Bad_Name"),
-    ("x: {slot: helper, extends: planner, description: 'a\\nb'}", "description"),
+    # YAML double quotes turn \\n into a real line break.
+    ('x: {slot: helper, extends: planner, description: "a\\nb"}', "description"),
     ("x: {slot: helper, extends: planner, description: D, skills: nope}", "skills"),
 ])
 def test_role_schema_errors(tmp_path, body, needle):

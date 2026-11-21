@@ -347,8 +347,8 @@ def _role_section(repo: Path, raw: dict[str, Any], errs: list[str]
         if desc is None:
             errs.append(f"{where}: new role needs a description")
             bad = True
-        elif not _is_str(desc) or "\n" in desc or "\\" in desc:
-            errs.append(f"{where}.description: must be a single-line string without backslash escapes")
+        elif not _is_str(desc) or "\n" in desc or "\r" in desc:
+            errs.append(f"{where}.description: must be a non-empty single-line string")
             bad = True
         extends = spec.get("extends")
         inherited: dict[str, Any] = {}

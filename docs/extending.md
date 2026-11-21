@@ -5,7 +5,7 @@ title: Extending the pipeline for your repo
 status: current
 covers:
   - src/hermes_pipeline/extensions.py
-fingerprint: sha256:f983b662fb873fa47279f9e8ff23eb967e52db22bc82093030b7aad14463526e
+fingerprint: sha256:b267b193a5fdb5a8d7547864b8d633882f408eb3e3e991afca67f9298648f97e
 ---
 
 # Extending the pipeline for your repo
@@ -124,8 +124,6 @@ Rules the validator enforces:
 - The freeze of extension files, the guard rules for `.hermes/roles/**` and the
   `extension-change` gate arrive in phase 2. Until then an extension change is
   not protected by those checks.
-- Role descriptions may not contain a backslash, so escape sequences cannot
-  hide a line break.
 
 ## Changing it
 
