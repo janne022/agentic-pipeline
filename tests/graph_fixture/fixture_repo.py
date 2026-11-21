@@ -475,8 +475,10 @@ class BodyHandler(BaseHTTPRequestHandler):
         "export async function startFixture(mode = '') {\n  return mode;\n}\n"
     ),
     "features/support/steps.ts": (
+        "import { readFileSync } from 'node:fs';\n"
         "import { startFixture } from './fixture.ts';\n\n"
-        "export function givenARunningFixture() {\n  return startFixture('a');\n}\n"
+        "export function givenARunningFixture() {\n"
+        "  readFileSync('x');\n  return startFixture('a');\n}\n"
     ),
 }
 
