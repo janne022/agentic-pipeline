@@ -108,7 +108,7 @@ def test_designer_and_frontend_worker_render_mcp_tools() -> None:
     roles = ar.load_manifest()
     designer = ar.render(roles["designer"], "body\n")
     assert "mcp__penpot__execute_code" in designer
-    assert "mcp__Claude_Browser__navigate" in designer  # g0:allow:secrets #311 tool name, not a secret
+    assert "mcp__Claude_Browser__" not in designer  # g0:allow:secrets #311 tool name, not a secret
     assert "javascript_tool" not in designer
     front = ar.render(roles["frontend-worker"], "body\n")
     assert "mcp__Claude_Browser__navigate" in front  # g0:allow:secrets #311 tool name, not a secret
