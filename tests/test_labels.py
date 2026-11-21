@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
+from urllib.parse import unquote
 
 from hermes_pipeline import labels as lb
 
@@ -50,7 +51,7 @@ class FakeGh:
             self.labels[body.get("new_name", body.get("name"))] = body
             return json.dumps(body)
         if rest[:1] == ["labels"] and method == "DELETE":
-            self.labels.pop(rest[1], None)
+            self.labels.pop(unquote(rest[1]), None)
             return ""
         if rest[:1] == ["issues"] and len(rest) == 2 and method == "GET":
             item = self.issues[int(rest[1])]
@@ -303,7 +304,9 @@ def test_suggest_pr_uses_title_and_changed_files(tmp_path, capsys):
 
 def test_apply_adds_missing_labels_and_never_removes(tmp_path):
     write_cfg(tmp_path, AREA_CFG)
-    gh = FakeGh(issues={9: {"title": "guard: hook fails open", "labels": ["help wanted"]}})
+    gh = FakeGh(labels=[{"name": n, "color": "000000", "description": ""}
+                        for n in ("area/guard", "type/bug")],
+                issues={9: {"title": "guard: hook fails open", "labels": ["help wanted"]}})
     assert run(tmp_path, gh, "apply", "--issue", "9", "--apply") == 0
     labels = gh.issues[9]["labels"]
     assert "help wanted" in labels
@@ -346,12 +349,12 @@ def test_gh_repo_defaults_to_origin_remote(tmp_path, monkeypatch):
     monkeypatch.setattr(lb, "_origin_slug", lambda repo: "acme/widgets")
     gh = FakeGh()
     assert lb.labels_main(["sync", "--repo", str(tmp_path)], gh=gh) == 0
-    assert any("repos/acme/widgets/labels" in a for c in gh.calls for a in c)
+    assert any("repos/acme/widgets/labels" in a for c in gh.calls for a in c)  # g0:allow:secrets labels-tests synthetic API path
 
 
 @pytest.mark.parametrize("url, slug", [
-    ("https://github.com/janne022/hermes-pipeline", "janne022/hermes-pipeline"),
-    ("https://github.com/janne022/hermes-pipeline.git", "janne022/hermes-pipeline"),
+    ("https://github.com/janne022/hermes-pipeline", "janne022/hermes-pipeline"),  # g0:allow:secrets labels-tests public repo URL
+    ("https://github.com/janne022/hermes-pipeline.git", "janne022/hermes-pipeline"),  # g0:allow:secrets labels-tests public repo URL
     ("git@github.com:acme/widgets.git", "acme/widgets"),
     ("http://127.0.0.1:1234/git/acme/widgets", "acme/widgets"),
 ])
