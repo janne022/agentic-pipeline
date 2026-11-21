@@ -576,6 +576,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     ci = manifest.raw.get("ci") or {}
     ci_runs_on = ci.get("runs_on", "ubuntu-latest")
     allow_fork_prs = ci.get("allow_fork_prs") is True
+    cancel_on_failure = set(ci.get("cancel_run_on_failure") or [])
 
     jobs: dict[str, Any] = {}
     for gate in plan:
@@ -656,6 +657,21 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             job["if"] = (
                 f"({FORK_GUARD_IF}) && ({existing})" if existing else FORK_GUARD_IF
             )
+        if name in cancel_on_failure:
+            # GitHub cannot cancel one sibling job; the failed job cancels the
+            # whole run through the REST API (needs actions: write).
+            job["permissions"] = {"contents": "read", "actions": "write"}
+            steps.append({
+                "name": "Cancel this run (gate failed)",
+                "if": "failure()",
+                "env": {"GH_TOKEN": "${{ github.token }}"},
+                "run": (
+                    'curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" '
+                    '-H "Accept: application/vnd.github+json" '
+                    '"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel" '
+                    '|| echo "::warning::could not cancel the run"'
+                ),
+            })
         job["steps"] = steps
         jobs[name] = job
 
