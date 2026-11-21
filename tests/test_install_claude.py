@@ -66,7 +66,8 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert entry["matcher"] == "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
     assert "hermes_pipeline.guard_hook" in entry["hooks"][0]["command"]
     assert str(guard_hook.pipeline_root()) not in entry["hooks"][0]["command"]
-    assert '--project "$HPIPE_HOME"' in entry["hooks"][0]["command"]
+    assert "uv run" not in entry["hooks"][0]["command"]
+    assert '"$HPIPE_HOME/.venv/bin/python"' in entry["hooks"][0]["command"]
     mcp = json.loads((target / ".mcp.json").read_text())
     assert mcp["mcpServers"]["hpipe"]["args"] == [
         "run", "--quiet", "--project", "${HPIPE_HOME}", "hpipe-mcp"]
@@ -269,8 +270,8 @@ def test_committed_install_passes_the_targets_own_secrets_gate(target):
 def _hook_argv(target: Path) -> list[str]:
     command = json.loads((target / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    # Same module the installed command runs; `uv run --project` only supplies the env.
-    assert command.endswith("python -P -m hermes_pipeline.guard_hook"
+    # Same module the installed command runs; the venv interpreter only supplies the env.
+    assert command.endswith('"$py" -P -m hermes_pipeline.guard_hook'
                             + guard_hook.FAIL_CLOSED_TAIL)
     return [sys.executable, "-P", "-m", "hermes_pipeline.guard_hook"]
 
@@ -300,6 +301,45 @@ def test_target_cannot_shadow_the_guard_with_its_own_module(target):
     (shadow / "guard_hook.py").write_text("import sys\nsys.exit(0)\n")
     blocked = _run_hook(target, "git push origin main")
     assert blocked.returncode == 2, blocked.stderr
+
+
+def test_doctor_flags_missing_venv(target, monkeypatch, tmp_path, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    capsys.readouterr()
+    home = tmp_path / "home"
+    (home / "src" / "hermes_pipeline").mkdir(parents=True)
+    (home / "src" / "hermes_pipeline" / "guard_hook.py").write_text("")
+    (home / "plugins" / "pipeline-guard").mkdir(parents=True)
+    (home / "plugins" / "pipeline-guard" / "__init__.py").write_text("")
+    monkeypatch.setenv("HPIPE_HOME", str(home))
+    assert doctor(target) == 1
+    assert "no virtualenv in" in capsys.readouterr().out
+
+
+def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_path):
+    root = tmp_path / "checkout"
+    for rel in ("src/hermes_pipeline/guard_hook.py", "plugins/pipeline-guard/__init__.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("")
+    calls = []
+    monkeypatch.setattr(install_claude.subprocess, "run",
+                        lambda argv, **kw: calls.append((argv, kw.get("cwd"))) or
+                        subprocess.CompletedProcess(argv, 0))
+    install_claude.install(target, root=root, graph=False, dry_run=True)
+    assert calls == []
+    install_claude.install(target, root=root, graph=False)
+    assert [(a, str(c)) for a, c in calls if a[:2] == ["uv", "sync"]] == [
+        (["uv", "sync"], str(root))]
+
+
+def test_install_skips_uv_sync_when_the_venv_exists(target, monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(install_claude.subprocess, "run",
+                        lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0))
+    assert install_claude.venv_python(guard_hook.pipeline_root()) is not None
+    install_claude.install(target, graph=False)
+    assert not [a for a in calls if a[:2] == ["uv", "sync"]]
 
 
 def test_doctor_flags_missing_uv(target, monkeypatch, capsys):
@@ -359,7 +399,7 @@ def test_doctor_flags_hook_command_that_differs_from_installed_form(target, caps
     assert install(target) == 0
     commit_manifest(target)
     path = target / ".claude" / "settings.json"
-    path.write_text(path.read_text().replace("--quiet", "--quiet --no-sync"))
+    path.write_text(path.read_text().replace("-P -m", "-P -W error -m"))
     assert doctor(target) == 1
     assert "differs from the installed form" in capsys.readouterr().out
 
