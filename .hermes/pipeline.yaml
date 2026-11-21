@@ -33,7 +33,7 @@ gates:
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
   unit_graph:
-    cmd: "PYTHONPATH=src uv run pytest -q -n auto --durations=25 tests/test_graph_*.py tests/test_repo_graph*.py"
+    cmd: "PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run pytest -q -n auto --durations=25 tests/test_graph_*.py tests/test_repo_graph*.py"
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
 
