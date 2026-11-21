@@ -32,6 +32,8 @@ def freeze(root: Path) -> dict:
     signers = signers_path_for_freeze(root)
     if signers and (root / signers).is_file():
         paths.append(root / signers)
+    # controller.py is split into sibling _controller_*.py modules (issue #278); they are harness too.
+    paths += [p for p in sorted((root / 'src' / 'hermes_pipeline').glob('_controller_*.py')) if p.is_file()]
     return {str(p.relative_to(root)): digest(p.read_bytes()) for p in sorted(paths)}
 
 
