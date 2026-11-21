@@ -18,7 +18,7 @@ from hermes_pipeline import handoff
 from hermes_pipeline.cli import main as hpipe_main
 
 SHA_A = "a" * 40
-SHA_B = "0123456789abcdef0123456789abcdef01234567"
+SHA_B = "b" * 40
 
 
 def git(cwd, *args):
