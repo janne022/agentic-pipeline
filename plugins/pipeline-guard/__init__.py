@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import string
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -939,7 +938,7 @@ _ANSI_C_SIMPLE = {
     "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
     "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
 }
-_HEX_DIGITS = frozenset(string.hexdigits)
+_HEX_DIGITS = frozenset("0123456789abcdef")
 _OCT_DIGITS = frozenset("01234567")
 
 
@@ -965,7 +964,7 @@ def _ansi_c_word(body: str) -> str:
         elif nxt in "xuU":
             limit = {"x": 2, "u": 4, "U": 8}[nxt]
             end = index
-            while end < size and end - index < limit and body[end] in _HEX_DIGITS:
+            while end < size and end - index < limit and body[end].lower() in _HEX_DIGITS:
                 end += 1
             if end == index:
                 out.append("\\" + nxt)
