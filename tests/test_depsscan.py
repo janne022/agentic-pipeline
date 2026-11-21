@@ -735,6 +735,7 @@ class TestCheckUntouched:
             ("lint", "declared"),
             ("typecheck", "declared"),
             ("unit", "declared"),
+            ("unit-graph", "declared"),
             ("build", "declared"),
             ("contract-drift", "declared"),
             ("contract-orphans", "declared"),
@@ -745,7 +746,7 @@ class TestCheckUntouched:
             "decision-citation",
         )
         assert GATE_KEYS == (
-            "lint", "typecheck", "unit", "build", "contract_drift",
+            "lint", "typecheck", "unit", "unit_graph", "build", "contract_drift",
             "contract_orphans", "e2e",
         )
         assert GENERIC_ORDER == (
