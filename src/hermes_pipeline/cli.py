@@ -57,6 +57,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return capabilities_main(list(argv[1:]))
 
+    if argv and argv[0] == "worktrees":
+        from .worktrees import worktrees_main
+
+        return worktrees_main(list(argv[1:]))
+
     if argv and argv[0] == "agent":
         from .agent_render import agent_cli_main
 
@@ -77,7 +82,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("board", help="start the experimental local controller board")
     sub.add_parser("harnesses", help="report installed agent harness versions")
-    sub.add_parser("capabilities", help="report per-harness capabilities from the lifecycle contract table")
+    sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
+    sub.add_parser("capabilities",help="report per-harness capabilities from the lifecycle contract table")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
     p_check.add_argument("--repo", default=".", type=Path)
@@ -352,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     p_lint.add_argument("contract", type=Path)
     p_lint.add_argument("--json", action="store_true", dest="as_json")
 
-    p_feat = sub.add_parser("features", help="the feature registry")
+    p_feat =sub.add_parser("features", help="the feature registry")
     feat_sub = p_feat.add_subparsers(dest="features_operation", required=True)
     p_feat_readme = feat_sub.add_parser(
         "readme", help="check or rewrite the generated feature list in README.md"
@@ -361,6 +367,16 @@ def main(argv: list[str] | None = None) -> int:
     p_feat_mode.add_argument("--check", action="store_true", help="fail if README.md is stale (default)")
     p_feat_mode.add_argument("--write", action="store_true", help="rewrite the block in README.md")
     p_feat_readme.add_argument("--repo", type=Path, default=Path("."))
+
+    p_report =sub.add_parser("report", help="reports over recorded activity")
+    report_sub = p_report.add_subparsers(dest="report_operation", required=True)
+    p_deleg = report_sub.add_parser(
+        "delegation", help="which agent made how many tool calls and edits per session")
+    p_deleg.add_argument("--repo", default=".", type=Path)
+    p_deleg_pick = p_deleg.add_mutually_exclusive_group()
+    p_deleg_pick.add_argument("--session", default=None, help="session id (default: most recent)")
+    p_deleg_pick.add_argument("--all", action="store_true", dest="all_sessions",
+                              help="combine every recorded session")
 
     sub.add_parser(
         "controller",
@@ -419,6 +435,11 @@ def main(argv: list[str] | None = None) -> int:
         code, text = lint_run(args.contract, args.as_json)
         print(text, file=sys.stderr if code else sys.stdout)
         return code
+
+    if args.command == "report":
+        from .activity_ledger import report_main
+
+        return report_main(args.repo.resolve(), args.session, args.all_sessions)
 
     repo: Path = args.repo.resolve()
     if args.command == "check":
