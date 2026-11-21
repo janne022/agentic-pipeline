@@ -376,8 +376,21 @@ class TestQuotedNewlines:
         assert guard._logical_lines("a 'b", False) is None
 
     def test_logical_lines_comment_ignores_quotes(self, guard):
-        assert guard._logical_lines("# it's\nb", True) == ["# it's", "b"]
+        assert guard._logical_lines("# it's\nb", True) == ["", "b"]
+        assert guard._logical_lines("a # it's\nb", True) == ["a ", "b"]
         assert guard._logical_lines("a#b'c\nd'", True) == ["a#b'c\nd'"]
+
+    def test_ansi_c_word_is_rewritten_with_bash_escapes(self, guard):
+        assert guard._logical_lines("echo $'a\\'b'; ls", True) == ["echo 'a'\"'\"'b'; ls"]
+        assert guard._logical_lines("cd $'\\x2fout'", True) == ["cd '/out'"]
+        assert guard._logical_lines("cd $'\\x2fout'", False) == ["cd '/out'"]
+        assert guard._logical_lines("echo $'a", True) is None
+        assert guard._logical_lines("echo $'a\\'", True) is None
+        assert guard._logical_lines('echo "$\'" x', True) == ['echo "$\'" x']
+
+    def test_hex_escaped_ansi_c_target_is_refused(self, guard):
+        targets = guard._git_targets("git -C $'\\x2foutside' status")
+        assert any(target == "/outside" for _, target in targets)
 
     def test_long_multiline_quote_is_linear(self, guard):
         import time
