@@ -145,3 +145,45 @@ def test_main_reports_refusal_with_exit_2(tmp_path: Path, monkeypatch: pytest.Mo
     manifest = _mutate(tmp_path, lambda roles: roles.clear())
     monkeypatch.setattr(ar, "DATA", manifest.parent)
     assert ar.main(["--check", "--target", str(tmp_path)]) == 2
+
+
+def test_every_role_holds_every_hpipe_mcp_tool() -> None:
+    from hermes_pipeline.mcp_server import TOOLS
+
+    names = {t["name"] for t in TOOLS}
+    assert {"graph_definition", "graph_references", "decisions_get"} <= names
+    for role_name, role in ar.load_manifest().items():
+        rendered = {ar._claude_tool(t) for t in role["tools"]}
+        missing = {f"mcp__hpipe__{n}" for n in names} - rendered
+        assert not missing, f"{role_name} lacks {sorted(missing)}"
+        assert not any(t.startswith("mcp__hpipe-dev__") and "graph" in t for t in rendered)
+
+
+def test_render_lists_hpipe_tools_in_frontmatter() -> None:
+    text = ar.render_all(optional=True)["planner"]
+    tools_line = next(line for line in text.splitlines() if line.startswith("tools:"))
+    assert "mcp__hpipe__graph_references" in tools_line
+    assert "hpipe:" not in tools_line
+
+
+def test_every_role_prompt_mentions_the_graph_tools() -> None:
+    for name in (*ar.REQUIRED_ROLES, "designer"):
+        body = " ".join((ar.DATA / f"{name}.md").read_text(encoding="utf-8").split())
+        assert "decisions_list" in body, name
+        assert "no snapshot" in body, name
+        if name != "designer" and name != "researcher":
+            assert "graph_references" in body, name
+
+
+def test_unknown_hpipe_shorthand_is_not_expanded_silently(tmp_path: Path) -> None:
+    manifest = _mutate(tmp_path, lambda roles: _role(roles, "planner")["tools"].append("hpipe:"))
+    with pytest.raises(ar.RoleError, match="cannot be represented"):
+        ar.load_manifest(manifest)
+
+
+@pytest.mark.parametrize("name", [*ar.REQUIRED_ROLES, "designer"])
+def test_role_prompts_reference_no_pipeline_repo_only_files(name: str) -> None:
+    """`install claude` copies roles into a target that has no skills/, docs/ or src/hermes_pipeline/."""
+    body = (ar.DATA / f"{name}.md").read_text(encoding="utf-8")
+    for prefix in ("skills/", "docs/", "src/hermes_pipeline/", "plugins/", "scripts/"):
+        assert prefix not in body, f"{name}.md references {prefix}"

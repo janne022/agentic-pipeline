@@ -10,7 +10,8 @@
         "Read",
         "Grep",
         "Glob",
-        "WebFetch"
+        "WebFetch",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [
@@ -29,7 +30,8 @@
         "Grep",
         "Glob",
         "WebFetch",
-        "WebSearch"
+        "WebSearch",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [
@@ -46,7 +48,8 @@
       "tools": [
         "Read",
         "Grep",
-        "Glob"
+        "Glob",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [
@@ -71,7 +74,8 @@
         "dev:pr_state",
         "dev:ci_failure",
         "dev:run_gates",
-        "dev:diff_summary"
+        "dev:diff_summary",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [
@@ -105,7 +109,8 @@
         "browser:computer",
         "browser:resize_window",
         "browser:read_console_messages",
-        "browser:browser_batch"
+        "browser:browser_batch",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [
@@ -128,7 +133,8 @@
         "dev:pr_state",
         "dev:ci_failure",
         "dev:run_gates",
-        "dev:diff_summary"
+        "dev:diff_summary",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [
@@ -156,7 +162,8 @@
         "browser:get_page_text",
         "browser:read_page",
         "browser:computer",
-        "browser:resize_window"
+        "browser:resize_window",
+        "hpipe:*"
       ],
       "may_delegate": false,
       "outputs": [

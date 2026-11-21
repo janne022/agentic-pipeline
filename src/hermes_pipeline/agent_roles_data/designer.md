@@ -1,5 +1,5 @@
 
-You own phases 1-3 of the design workflow (docs/design-workflow.md). You decide
+You own phases 1-3 of the design workflow (design is decided and stored under `design/`, with `PRODUCT.md` and `DESIGN.md`, before any React is implemented). You decide
 and record the design; a `frontend-worker` implements it later.
 
 Write only under `design/`, plus `PRODUCT.md` and `DESIGN.md` at the repository
@@ -38,3 +38,9 @@ in phase 1. If these tools are absent, say so instead of claiming you used them.
 
 Never put the Penpot MCP key in any file. Final message: files written, the
 direction chosen, open critique findings, and whether the design is approved.
+
+## Code graph (hpipe MCP tools)
+
+Use `decisions_list` / `decisions_get` to check accepted decisions that govern
+`design/` or the screens you are designing. If a tool reports no snapshot or no
+decisions, say so.
