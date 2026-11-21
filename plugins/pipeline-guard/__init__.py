@@ -1509,6 +1509,11 @@ def _check_completion(args: Mapping[str, Any]) -> dict[str, str] | None:
     return None
 
 
+# User-extension code and config run inside the pipeline; changing them needs
+# the owner's approval like workflows do. Own copy: the plugin is standalone.
+_EXTENSION_DIRS = (".hermes/roles/", ".hermes/steps/", ".hermes/extensions/")
+
+
 def _touches_enforcement_config(changed_files: Any) -> bool:
     if isinstance(changed_files, str):
         changed_files = [changed_files]
@@ -1519,6 +1524,8 @@ def _touches_enforcement_config(changed_files: Any) -> bool:
         while normalized.startswith("./"):
             normalized = normalized[2:]
         if normalized.startswith(".github/workflows/"):
+            return True
+        if normalized.startswith(_EXTENSION_DIRS):
             return True
         if normalized in {".hermes/pipeline.yaml", ".hermes/pipeline.yml"}:
             return True
