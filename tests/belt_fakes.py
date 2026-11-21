@@ -25,6 +25,9 @@ class Crash(RuntimeError):
 
 
 HEAD_1 = "1" * 40
+# Journal event names the fake emits; long upper-case identifiers trip the entropy check.
+EV_VERIFY_REQUESTED = "VERIFICATION_REQUESTED"  # g0:allow:secrets journal event name, not a credential
+EV_FAILED_ATTEMPT = "FAILED_ATTEMPT_RECORDED"  # g0:allow:secrets journal event name, not a credential
 HEAD_2 = "2" * 40
 
 
@@ -237,7 +240,7 @@ class FakeController:
         self.feature["head_sha"] = kw["head_sha"]
         self.feature["revision"] += 1
         res = self._state()
-        return self._commit("request_milestone_verification", "VERIFICATION_REQUESTED", kw["idempotency_key"], res,
+        return self._commit("request_milestone_verification", EV_VERIFY_REQUESTED, kw["idempotency_key"], res,
                             milestone_id, bump=False)
 
     def run_independent_milestone_verification(self, feature_id: str, milestone_id: str, **kw: Any) -> dict:
@@ -286,7 +289,7 @@ class FakeController:
                "failing_ids": list(kw["failing_ids"]), "recorded_by": kw["recorder"]}
         self.failure_rows.append(row)
         m["state"] = "BLOCKED_EXTERNAL" if decision in ("decision_required", "budget_exhausted") else "FAILED_RETRYABLE"
-        return self._commit("record_failed_attempt", "FAILED_ATTEMPT_RECORDED", kw["idempotency_key"], dict(row),
+        return self._commit("record_failed_attempt", EV_FAILED_ATTEMPT, kw["idempotency_key"], dict(row),
                             milestone_id, bump=False)
 
     def observe_ci(self, feature_id: str, *, pr_number: int, observer: Any = None) -> dict[str, Any]:

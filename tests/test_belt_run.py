@@ -14,10 +14,11 @@ import pytest
 
 from hermes_pipeline import belt
 from belt_fakes import (
-    HEAD_2, Crash, FakeCI, FakeController, FakeMerge, FakeQA, FakeVerifier, FakeWorker,
+    EV_FAILED_ATTEMPT, EV_VERIFY_REQUESTED, HEAD_2, Crash, FakeCI, FakeController, FakeMerge, FakeQA, FakeVerifier, FakeWorker,
 )
 
-COUNTED = ("LEASE_ACQUIRED", "DISPATCH_ROUTED", "VERIFICATION_REQUESTED", "MILESTONE_VERIFIED",
+EV_LEASE, EV_ROUTED, EV_VERIFIED = "LEASE_ACQUIRED", "DISPATCH_ROUTED", "MILESTONE_VERIFIED"
+COUNTED = (EV_LEASE, EV_ROUTED, EV_VERIFY_REQUESTED, EV_VERIFIED,
            "CI_ADMITTED", "QA_REQUESTED", "REVIEW_RECORDED")
 
 
@@ -83,7 +84,7 @@ def test_end_to_end_intake_to_merge_decision(tmp_path):
     assert rig.ctrl.feature["feature_state"] == "QA_APPROVED"
     counts = rig.counts()
     assert {k: counts[k] for k in COUNTED} == {
-        "LEASE_ACQUIRED": 2, "DISPATCH_ROUTED": 2, "VERIFICATION_REQUESTED": 2, "MILESTONE_VERIFIED": 2,
+        EV_LEASE: 2, EV_ROUTED: 2, EV_VERIFY_REQUESTED: 2, EV_VERIFIED: 2,
         "CI_ADMITTED": 1, "QA_REQUESTED": 1, "REVIEW_RECORDED": 1}
     assert len(rig.worker.starts) == 2
     _keys_unique(rig.ctrl)
@@ -181,7 +182,7 @@ def test_stop_spec_ambiguity(tmp_path):
                             "output": "which tenant?"}]
     res = rig.run()
     _assert_stop(res, "spec_ambiguity", "M1")
-    assert rig.counts()["FAILED_ATTEMPT_RECORDED"] == 1
+    assert rig.counts()[EV_FAILED_ATTEMPT] == 1
 
 
 def test_stop_oracle_correction(tmp_path):
@@ -197,7 +198,7 @@ def test_stop_budget_exhausted_by_repeated_product_failures(tmp_path):
     res = rig.run()
     _assert_stop(res, "budget_exhausted", "M1")
     assert len(rig.worker.starts) == 3  # retry, strong retry, then blocked
-    assert rig.counts()["FAILED_ATTEMPT_RECORDED"] == 3
+    assert rig.counts()[EV_FAILED_ATTEMPT] == 3
 
 
 def test_stop_budget_exhausted_by_quota_ceiling(tmp_path):
@@ -265,7 +266,7 @@ def test_infrastructure_failure_retries_without_a_stop(tmp_path):
     rig.worker.outcomes = [{"state": "failed", "infrastructure_error": True, "failing_ids": [], "output": "429"}]
     res = rig.run()
     assert res.outcome == "merge_decision"
-    assert rig.counts()["FAILED_ATTEMPT_RECORDED"] == 1
+    assert rig.counts()[EV_FAILED_ATTEMPT] == 1
 
 
 def test_pending_ci_waits_then_resumes(tmp_path):
