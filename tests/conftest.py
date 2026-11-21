@@ -47,7 +47,10 @@ def _auto_spec_verdict(request, monkeypatch):
             pass
         return state
 
-    monkeypatch.setattr(_controller.Controller, "approve_contract", approve_and_verify)
+    # Patch the class that defines the method (a mixin since #278), so Controller itself
+    # keeps no second definition of approve_contract.
+    owner = next(c for c in _controller.Controller.__mro__ if "approve_contract" in vars(c))
+    monkeypatch.setattr(owner, "approve_contract", approve_and_verify)
 
 
 @pytest.fixture
