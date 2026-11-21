@@ -94,9 +94,19 @@ def resolve_station(explicit: Path | None) -> Path | None:
     elif os.environ.get(HOME_VAR):
         cand = Path(os.environ[HOME_VAR])
     else:
-        cand = Path(__file__).resolve().parents[2]
+        # No fixed climb: search the ancestors of the package for a checkout. An
+        # installed wheel has none, so it resolves to None and asks for HPIPE_HOME.
+        pkg = Path(__file__).resolve().parent
+        for cand in pkg.parents:
+            if _is_station(cand):
+                return cand
+        return None
     cand = cand.resolve()
-    return cand if (cand / ".git").exists() and (cand / "pyproject.toml").is_file() else None
+    return cand if _is_station(cand) else None
+
+
+def _is_station(cand: Path) -> bool:
+    return (cand / ".git").exists() and (cand / "pyproject.toml").is_file()
 
 
 def _label(version: str | None, commit: str | None) -> str:
