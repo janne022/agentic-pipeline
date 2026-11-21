@@ -82,7 +82,12 @@ GLOB_CHARS = frozenset("*?[")
 # A pattern made only of these (`*`, `**`, `*/*`) names no file in particular and
 # would match every changed path, so it is not treated as a mention.
 GLOB_ONLY = frozenset("*?[]!/")
-MAX_STRING = 300  # longer constants (docstrings) only take part in substring checks
+MAX_CODE_STRING = 200_000
+DOTTED_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+IMPORT_TOKEN = re.compile(
+    r"(?:\bimport|\bfrom|(?<![\w-])-m)\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
+)
+MAX_STRING = 300 # longer constants (docstrings) only take part in substring checks
 
 
 @dataclass
@@ -351,12 +356,21 @@ def _select(repo: Path, changed: Sequence[str], universe: Sequence[str]) -> set[
         alias_index |= names_for_path(rel)
     for mod in modules.values():
         for s in mod.raw_strings:
-            if len(s) > MAX_STRING:
+            if len(s) <= MAX_STRING:
+                if s in alias_index:
+                    mod.refs.update(_expand(s))  # dynamic import by name
+                if s in scripts:
+                    mod.refs.update(_expand(scripts[s]))  # console script -> its module
+            if len(s) > MAX_CODE_STRING:
                 continue
-            if s in alias_index:
-                mod.refs.update(_expand(s))  # dynamic import by name
-            if s in scripts:
-                mod.refs.update(_expand(scripts[s]))  # console script -> its module
+            # Code strings (`python -c "from pkg.cli import main"`, `-m pkg.x`):
+            # any dotted token, or a bare name after import/from/-m, that is a
+            # known module name is a dependency.
+            tokens = set(DOTTED_TOKEN.findall(s)) | set(IMPORT_TOKEN.findall(s))
+            for token in tokens:
+                known = [p for p in _expand(token) if p in alias_index]
+                if known:  # `pkg.cli.main` names module pkg.cli
+                    mod.refs.update(_expand(known[-1]))
 
     referencers: dict[str, set[str]] = {}
     for rel, mod in modules.items():
