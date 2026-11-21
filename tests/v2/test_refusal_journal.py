@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import sys
 import sqlite3
 from pathlib import Path
@@ -137,5 +138,7 @@ def test_refusal_before_feature_exists_is_counted_in_aggregate(tmp_path):
 
 
 def test_refusal_method_stations_name_real_methods():
-    assert set(run_trace.REFUSAL_METHOD_STATIONS) <= set(vars(Controller))
+    # dir(), not vars(): since #278 public methods live on mixins in Controller's MRO.
+    public = {n for n in dir(Controller) if not n.startswith("_") and inspect.isfunction(getattr(Controller, n))}
+    assert set(run_trace.REFUSAL_METHOD_STATIONS) <= public
     assert set(run_trace.REFUSAL_METHOD_STATIONS.values()) <= set(run_trace.STATIONS)
