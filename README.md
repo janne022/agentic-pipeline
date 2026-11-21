@@ -796,8 +796,8 @@ the generator's disagree.
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
--> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `build`
--> `contract-drift` -> `contract-orphans` -> `e2e`.
+-> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
+-> `build` -> `contract-drift` -> `contract-orphans` -> `e2e`.
 
 ```mermaid
 flowchart LR
