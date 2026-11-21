@@ -44,6 +44,8 @@ ALLOWLIST: dict[str, str] = {
     "init.py:ROOT = HERE.parent.parent": "inside the template text of the vendored "
     "run_gate script written into a target repo (.hermes/pipeline -> repo root); not "
     "executed from the package; legitimate, remove if the template changes",
+    "station_update.py:cand = pkg.parent.parent": "dev-checkout fallback; identity-checked, "
+    "returns None in an installed wheel (PR #332)",
 }
 
 
