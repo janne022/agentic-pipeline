@@ -170,6 +170,11 @@ def fit_envelope(envelope: dict[str, Any], max_bytes: int) -> dict[str, Any]:
     unreadable decision file, unbounded). This is the check on the rendered
     response itself: errors are cut to a share of the budget, then rows are
     dropped from the end, each cut reported, never a split item.
+
+    Guarantee: for any `max_bytes >= MIN_BYTES` the result is <= `max_bytes`.
+    If the frame alone is still too large (a very long `repo`), a minimal
+    envelope is returned (tool, truncated, cancelled, empty results, omitted
+    counts, `errors_omitted`, `repo` capped with `repo_truncated`, bounds).
     """
     if _size(envelope) <= max_bytes:
         return envelope
@@ -203,7 +208,44 @@ def fit_envelope(envelope: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         # over the detail.
         for name in ("caveat", "errors"):
             envelope.pop(name, None)
+    if _size(envelope) > max_bytes:
+        # Still over (e.g. a very long `repo`): a fixed-shape envelope whose only
+        # free-text fields are capped, so it fits MIN_BYTES for any input.
+        envelope = _minimal_envelope(envelope)
     return envelope
+
+
+_MINIMAL_TEXT_CHARS = 64
+
+
+def _cap_text(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > _MINIMAL_TEXT_CHARS:
+        return value[:_MINIMAL_TEXT_CHARS] + "..."
+    return value
+
+
+def _minimal_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+    omitted = envelope.get("omitted")
+    omitted = omitted if isinstance(omitted, dict) else {}
+    minimal: dict[str, Any] = {
+        "tool": _cap_text(envelope.get("tool")),
+        "truncated": True,
+        "cancelled": bool(envelope.get("cancelled", False)),
+        "results": [],
+        "rows_returned": 0,
+        "omitted": {"rows": omitted.get("rows"), "bytes": omitted.get("bytes")},
+    }
+    if "errors_omitted" in envelope:
+        minimal["errors_omitted"] = envelope["errors_omitted"]
+    if "repo" in envelope:
+        repo = envelope["repo"]
+        capped = _cap_text(repo)
+        minimal["repo"] = capped
+        if capped != repo:
+            minimal["repo_truncated"] = True
+    if "bounds" in envelope:
+        minimal["bounds"] = envelope["bounds"]
+    return minimal
 
 
 def _resolve_max_bytes(name: str, arguments: dict[str, Any]) -> int:
