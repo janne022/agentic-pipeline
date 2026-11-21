@@ -30,6 +30,7 @@ module-name = "hermes_pipeline"
 [dependency-groups]
 dev = [
     "pytest==8.4.2",
+    "pytest-xdist==3.8.0",
 ]
 
 [tool.pytest.ini_options]

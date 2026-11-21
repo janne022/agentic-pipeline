@@ -17,6 +17,17 @@ Rules:
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
 
+## Code graph (hpipe MCP tools)
+
+Before changing a symbol, use `graph_definition` to locate it and
+`graph_references` / `graph_neighbors` to find its callers and dependents; use
+`graph_imports` for module dependencies. Before writing the PR's `## Decisions`,
+run `decisions_list` (filter by `scope`) and `decisions_get` for each accepted
+decision whose scope the diff touches.
+Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
+snapshot, say so in your report and fall back to Grep; do not build one yourself
+unless asked (`hpipe graph build --repo <repo>`).
+
 ## Efficient tool use
 
 Output you read is context you pay for. A mining pass over 28 subagent
