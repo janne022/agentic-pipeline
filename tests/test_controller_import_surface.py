@@ -163,6 +163,24 @@ def test_features_mixin_holds_the_feature_methods():
     assert not set(FEATURE_MIXIN_METHODS) & set(vars(ctl.Controller))
 
 
+DISPATCH_MIXIN_METHODS = """
+_require_dependency_worktree_current _earliest_ready_milestone schedule_next_milestone
+expire_leases acquire_lease _require_active_lease _historical_worker_receipt
+build_session_package _build_session_package record_checkpoint register_owned_resource
+spawn_supervised_process _supervised_row_owned _resolve_resources_for_lease
+_terminate_supervised_before_txn _stop_supervised_writers_for_release
+_cleaned_receipt_matches _has_newer_worktree_lease recover_interrupted_worker
+resolve_milestone_routing record_dispatch_routing record_telemetry get_telemetry
+check_quota_ceilings evaluate_escalation evaluate_demotion
+""".split()
+
+
+def test_dispatch_mixin_holds_the_dispatch_methods():
+    on_mixin = {n for n in vars(ctl._DispatchMixin) if not n.startswith("__")}
+    assert on_mixin == set(DISPATCH_MIXIN_METHODS)
+    assert not set(DISPATCH_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
 def _has_refusal_wrapper(fn) -> bool:
     return any(f.__code__.co_name == "wrapper" and f.__code__.co_filename == ctl.__file__ for f in _functions(fn))
 
