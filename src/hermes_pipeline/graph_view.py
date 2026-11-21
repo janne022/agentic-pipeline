@@ -2084,6 +2084,9 @@ def _call_shadowed_names(
                     args = node.args
                     scope["names"].update(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs))
                     scope["names"].update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
+                    # Parameters are local for the whole body, whatever is
+                    # rebound later, unless declared global/nonlocal.
+                    scope["params"] = set(scope["names"])
                     # A call may occur before a later literal reassignment.
                     scope["uncertain"].update(scope["names"])
                     scope["changed"].update(scope["names"])
@@ -2187,11 +2190,13 @@ def _call_shadowed_names(
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
+                scopes[self.current].setdefault("declared", set()).update(node.names)
                 scopes[0]["changed"].update(node.names)
                 scopes[0]["uncertain"].update(node.names)
 
             def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
+                scopes[self.current].setdefault("declared", set()).update(node.names)
                 # An inner function can replace an enclosing binding before a
                 # later call, so an enclosing literal is not sufficient proof.
                 parent = scopes[self.current]["parent"]
@@ -2353,6 +2358,10 @@ def _call_shadowed_names(
                 if scope["kind"] == "function" and not scope.get("wildcard_import"):
                     safe = scope["safe"] - scope["imports"] - scope["uncertain"]
                     names.update(safe - seen)
+                    # Parameters are proven local bindings (not global/nonlocal).
+                    params = scope.get("params", set()) - scope.get("declared", set())
+                    names.update(params - seen)
+                    safe = safe | params
                 unknown.update((all_names - set(bindings) - safe) - seen)
                 seen.update(all_names)
             nested = ambiguous.get(line, set())
