@@ -537,3 +537,13 @@ def project_low(repo: Path, **kwargs):
     """A projection under ``LOW_CAPS`` (the fixture's stand-in for shipped caps)."""
     with caps(**LOW_CAPS):
         return graph_view.project_graph(repo, **kwargs)
+
+
+def project_lifted(repo: Path):
+    """The projection with the contracts cap lifted, so no row is cut by it.
+
+    The measurement tests count over the whole population: a capped payload
+    does not *contain* the row an assertion is about.
+    """
+    with caps(contracts=100_000):
+        return graph_view.project_graph(repo, build=True)
