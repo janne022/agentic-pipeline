@@ -18,7 +18,10 @@ def git(cwd: Path, *a: str) -> str:
 
 
 def commit(repo: Path, version: str, tag: str | None = None) -> None:
-    (repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+    (repo / "pyproject.toml").write_text(
+        f'[project]\nname = "hermes-pipeline"\nversion = "{version}"\n')
+    (repo / "src" / "hermes_pipeline").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "hermes_pipeline" / "__init__.py").write_text("")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", version)
     if tag:
@@ -60,6 +63,57 @@ def up(*a: str) -> int:
     return main(["update", *a])
 
 
+def fake_repo(root: Path, name: str, with_pkg: bool = True) -> Path:
+    root.mkdir(parents=True)
+    (root / ".git").mkdir()
+    (root / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "1.0.0"\n')
+    if with_pkg:
+        (root / "src" / "hermes_pipeline").mkdir(parents=True)
+        (root / "src" / "hermes_pipeline" / "__init__.py").write_text("")
+    return root
+
+
+def test_wheel_in_other_projects_venv_is_not_a_station(tmp_path, monkeypatch):
+    proj = fake_repo(tmp_path / "proj", "someone-elses-app")
+    pkg = proj / ".venv" / "lib" / "python3.12" / "site-packages" / "hermes_pipeline"
+    pkg.mkdir(parents=True)
+    monkeypatch.delenv("HPIPE_HOME", raising=False)
+    monkeypatch.setattr(su, "__file__", str(pkg / "station_update.py"))
+    root, problem = su.resolve_station(None)
+    assert root is None and "HPIPE_HOME" in problem
+
+
+def test_dev_checkout_fallback_needs_identity(tmp_path, monkeypatch):
+    st = fake_repo(tmp_path / "st", "hermes-pipeline")
+    monkeypatch.delenv("HPIPE_HOME", raising=False)
+    monkeypatch.setattr(su, "__file__", str(st / "src" / "hermes_pipeline" / "station_update.py"))
+    assert su.resolve_station(None) == (st.resolve(), None)
+    other = fake_repo(tmp_path / "o", "not-hermes")
+    monkeypatch.setattr(su, "__file__", str(other / "src" / "hermes_pipeline" / "x.py"))
+    assert su.resolve_station(None)[0] is None
+
+
+def test_explicit_non_hermes_repo_rejected(tmp_path, monkeypatch, capsys):
+    other = fake_repo(tmp_path / "other", "not-hermes")
+    monkeypatch.setenv("HPIPE_HOME", str(other))
+    root, problem = su.resolve_station(None)
+    assert root is None and "not-hermes" in problem
+    assert up("--check") == 2
+    assert "not a hermes-pipeline checkout" in capsys.readouterr().err
+    assert up("--check", "--station", str(other)) == 2
+
+
+def test_station_missing_package_named(tmp_path):
+    bare = fake_repo(tmp_path / "bare", "hermes-pipeline", with_pkg=False)
+    root, problem = su.resolve_station(bare)
+    assert root is None and "src/hermes_pipeline/__init__.py" in problem
+
+
+def test_correct_fake_station_passes(tmp_path):
+    st = fake_repo(tmp_path / "ok", "hermes-pipeline")
+    assert su.resolve_station(st) == (st.resolve(), None)
+
+
 def test_check_reports_and_exits_10(station, capsys):
     assert up("--check", "--station", str(station)) == su.EXIT_UPDATE_AVAILABLE
     out = capsys.readouterr().out
@@ -81,7 +135,7 @@ def test_release_update_moves_to_latest_tag(station, synced):
 
 
 def test_dirty_tree_refused(station, synced, capsys):
-    (station / "pyproject.toml").write_text("dirty")
+    (station / "junk.txt").write_text("dirty")
     assert up("--station", str(station)) == 1
     assert "not clean" in capsys.readouterr().err
     assert git(station, "describe", "--tags", "--exact-match") == "v0.1.0"

@@ -16,6 +16,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -88,25 +89,63 @@ def read_record(target: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def resolve_station(explicit: Path | None) -> Path | None:
+STATION_NAME = "hermes-pipeline"
+
+
+def station_problem(cand: Path) -> str | None:
+    """Why cand is not a hermes-pipeline checkout, or None when it is one."""
+    if not cand.is_dir():
+        return f"{cand} is not a directory"
+    missing = []
+    if not (cand / ".git").exists():
+        missing.append(".git")
+    try:
+        project = tomllib.loads((cand / "pyproject.toml").read_text(encoding="utf-8"))
+        name = project.get("project", {}).get("name")
+    except (OSError, ValueError):
+        missing.append("a readable pyproject.toml")
+        name = None
+    else:
+        if name != STATION_NAME:
+            missing.append(f"pyproject.toml [project] name == {STATION_NAME!r} (found {name!r})")
+    if not (cand / "src" / "hermes_pipeline" / "__init__.py").is_file():
+        missing.append("src/hermes_pipeline/__init__.py")
+    return f"{cand} is not a hermes-pipeline checkout; missing: {', '.join(missing)}" \
+        if missing else None
+
+
+def _is_station(cand: Path) -> bool:
+    return station_problem(cand) is None
+
+
+def _dev_checkout(here: Path) -> Path | None:
+    """The checkout root when `here` is <root>/src/hermes_pipeline/<file>, else None.
+
+    Computed directly, never by scanning ancestors: a wheel installed under some other
+    project's .venv is not inside <cand>/src/hermes_pipeline, so it yields None.
+    """
+    pkg = here.parent
+    if pkg.name != "hermes_pipeline" or pkg.parent.name != "src":
+        return None
+    cand = pkg.parent.parent
+    return cand if _is_station(cand) else None
+
+
+def resolve_station(explicit: Path | None) -> tuple[Path | None, str | None]:
+    """(station, error). explicit / HPIPE_HOME must pass the identity check."""
     if explicit is not None:
         cand = explicit
     elif os.environ.get(HOME_VAR):
         cand = Path(os.environ[HOME_VAR])
     else:
-        # No fixed climb: search the ancestors of the package for a checkout. An
-        # installed wheel has none, so it resolves to None and asks for HPIPE_HOME.
-        pkg = Path(__file__).resolve().parent
-        for cand in pkg.parents:
-            if _is_station(cand):
-                return cand
-        return None
+        root = _dev_checkout(Path(__file__).resolve())
+        if root is None:
+            return None, ("no station checkout (use --station or set HPIPE_HOME to a git "
+                          "checkout of hermes-pipeline)")
+        return root, None
     cand = cand.resolve()
-    return cand if _is_station(cand) else None
-
-
-def _is_station(cand: Path) -> bool:
-    return (cand / ".git").exists() and (cand / "pyproject.toml").is_file()
+    problem = station_problem(cand)
+    return (None, problem) if problem else (cand, None)
 
 
 def _label(version: str | None, commit: str | None) -> str:
@@ -186,10 +225,9 @@ def update_main(argv: list[str]) -> int:
     p.add_argument("--apply", action="store_true",
                    help="with --target: run the install (never inside a Claude Code session)")
     args = p.parse_args(argv)
-    root = resolve_station(args.station)
+    root, problem = resolve_station(args.station)
     if root is None:
-        print("hpipe update: no station checkout (use --station or set HPIPE_HOME to a git "
-              "checkout of hermes-pipeline)", file=sys.stderr)
+        print(f"hpipe update: {problem}", file=sys.stderr)
         return 2
     st, err = _status(root, args.channel)
     if st is None:
