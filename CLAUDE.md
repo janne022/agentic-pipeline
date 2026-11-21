@@ -72,7 +72,7 @@ vendored; do not edit them.
 3. **Gates.** To run any gate locally:
 
    ```bash
-   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py <gate>
+   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py <gate>
    ```
 
    An intentional finding gets a reviewed inline marker, for example
