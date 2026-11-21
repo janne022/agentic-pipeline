@@ -98,6 +98,37 @@ def test_unknown_tool_fails_closed(tmp_path: Path) -> None:
         ar.load_manifest(manifest)
 
 
+@pytest.mark.parametrize("short,full", [
+    ("dev:wsl_pytest", "mcp__hpipe-dev__wsl_pytest"),  # g0:allow:secrets #311 tool name, not a secret
+    ("penpot:execute_code", "mcp__penpot__execute_code"),
+    ("browser:navigate", "mcp__Claude_Browser__navigate"),  # g0:allow:secrets #311 tool name, not a secret
+    ("Read", "Read"),
+])
+def test_claude_tool_prefix_mapping(short: str, full: str) -> None:
+    assert ar._claude_tool(short) == full
+
+
+@pytest.mark.parametrize("bad", ["foo:bar", "penpot:", "browser:", "dev:", "penpot:a-b",
+                                 "browser:a b", "penpot:x:y", "mcp__penpot__x"])
+def test_bad_mcp_shorthand_refused(tmp_path: Path, bad: str) -> None:
+    manifest = _mutate(tmp_path, lambda roles: _role(roles, "designer")["tools"].append(bad))
+    with pytest.raises(ar.RoleError, match="cannot be represented"):
+        ar.load_manifest(manifest)
+
+
+def test_designer_and_frontend_worker_render_mcp_tools() -> None:
+    roles = ar.load_manifest()
+    designer = ar.render(roles["designer"], "body\n")
+    assert "mcp__penpot__execute_code" in designer
+    for name in ("navigate", "get_page_text", "read_page", "computer", "resize_window"):
+        assert f"mcp__Claude_Browser__{name}" in designer  # g0:allow:secrets #311 tool name, not a secret
+    assert "javascript_tool" not in designer
+    front = ar.render(roles["frontend-worker"], "body\n")
+    assert "mcp__Claude_Browser__navigate" in front  # g0:allow:secrets #311 tool name, not a secret
+    assert "mcp__Claude_Browser__browser_batch" in front  # g0:allow:secrets #311 tool name, not a secret
+    assert "javascript_tool" not in front
+
+
 def test_read_only_with_write_tool_refused(tmp_path: Path) -> None:
     manifest = _mutate(tmp_path, lambda roles: _role(roles, "qa-judge")["tools"].append("Edit"))
     with pytest.raises(ar.RoleError, match="write tool"):

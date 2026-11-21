@@ -13,7 +13,8 @@ from hermes_pipeline import run_trace
 from hermes_pipeline.cli import main
 from hermes_pipeline.controller import Controller, ControllerError
 
-SRC = Path(run_trace.__file__).with_name("controller.py")
+_PKG = Path(run_trace.__file__).parent
+SRC_FILES = [_PKG / "controller.py", *sorted(_PKG.glob("_controller_*.py"))]
 HEAD = "a" * 40
 
 
@@ -37,7 +38,7 @@ def _events(db: Path) -> list[sqlite3.Row]:
 
 
 def test_every_emitted_event_type_is_mapped():
-    text = SRC.read_text(encoding="utf-8")
+    text = "\n".join(p.read_text(encoding="utf-8") for p in SRC_FILES)
     emitted = set(re.findall(r'event_type\s*=\s*"([A-Z][A-Z_]+)"', text))
     assert len(emitted) >= 20  # the regex still sees the emit sites
     missing = emitted - set(run_trace.EVENT_STATIONS)
