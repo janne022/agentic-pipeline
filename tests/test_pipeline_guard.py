@@ -307,6 +307,90 @@ class TestDefaultBranchPush:
         ) is None
 
 
+class TestQuotedNewlines:
+    """A newline inside quotes does not split a command (#311)."""
+
+    TRIAL_1 = (
+        'git add a.md && git commit -q -m "docs(design): record the owner\'s approval\n\n'
+        'Co-Authored-By: C <n@a.com>" && git push -q origin HEAD:refs/heads/hermes/design-approved'
+        ' 2>&1 | tail -3; gh pr create --repo o/r --base master --head hermes/design-approved'
+        ' --title "t" --body-file "C:/x/pr.md"; git rev-parse HEAD'
+    )
+    TRIAL_2 = (
+        'rm -f AGENTS.md; git add -A && git commit -q -m "fix: x\n\nPassed classes now replace'
+        " the variant's own\nbody.\n\nCo-Authored-By: C <n@a.com>\" && git push -q origin "
+        'HEAD:refs/heads/hermes/shadcn-button 2>&1 | grep -v "^remote:"; git rev-parse HEAD'
+    )
+
+    @staticmethod
+    def _run(guard, command):
+        return guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+
+    @pytest.mark.parametrize("command", [TRIAL_1, TRIAL_2])
+    def test_trial_commands_are_allowed(self, guard, command):
+        assert self._run(guard, command) is None
+        structural = [a for a in guard._push_invocations(command)
+                      if a and a[0] == "-q" and a[1:2] == ["origin"]]
+        assert structural
+        assert structural[0][:2] == ["-q", "origin"]
+        assert structural[0][2].startswith("HEAD:refs/heads/hermes/")
+        assert "main" not in structural[0] and "master" not in structural[0]
+
+    @pytest.mark.parametrize("command", [
+        'git commit -m "a\ngit push origin main\nb"',
+        'git commit -m "a\nb" && git push origin main',
+        'git commit -m "a\nb" && git push',
+        'git commit -m "a\n && git push origin main',
+        "# it's a comment\ngit push origin main",
+    ])
+    def test_still_refused(self, guard, command):
+        result = self._run(guard, command)
+        assert result is not None and result["action"] == "block"
+
+    def test_unbalanced_quote_is_still_one_opaque_segment(self, guard):
+        command = 'git commit -m "a\n && git push origin HEAD:refs/heads/x'
+        assert len(guard._command_segments(command)) == 1
+        with pytest.raises(ValueError):
+            guard._command_segments(command, strict=True)
+
+    def test_newline_outside_quotes_still_separates_commands(self, guard):
+        assert guard._command_segments("cd /outside\ngit status") == [
+            ["cd", "/outside"], ["git", "status"]]
+
+    def test_logical_lines_keep_quoted_newline(self, guard):
+        assert guard._logical_lines('a "b\nc" d\ne', True) == ['a "b\nc" d', "e"]
+
+    def test_logical_lines_single_quote_backslash_is_literal(self, guard):
+        assert guard._logical_lines("a 'b\\'\nc", True) == ["a 'b\\'", "c"]
+
+    def test_logical_lines_without_escapes_backslash_is_literal(self, guard):
+        assert guard._logical_lines('a "b\\"\nc', False) == ['a "b\\"', "c"]
+        assert guard._logical_lines('a "b\\"\nc', True) is None
+
+    def test_logical_lines_crlf(self, guard):
+        assert guard._logical_lines("a\r\nb\r\n", True) == ["a", "b"]
+        assert guard._logical_lines('"a\r\nb"\r\nc', True) == ['"a\r\nb"', "c"]
+
+    def test_logical_lines_unterminated_is_none(self, guard):
+        assert guard._logical_lines('a "b\nc', True) is None
+        assert guard._logical_lines("a 'b", False) is None
+
+    def test_logical_lines_comment_ignores_quotes(self, guard):
+        assert guard._logical_lines("# it's\nb", True) == ["# it's", "b"]
+        assert guard._logical_lines("a#b'c\nd'", True) == ["a#b'c\nd'"]
+
+    def test_long_multiline_quote_is_linear(self, guard):
+        import time
+
+        body = "\n".join(f"line {i}" for i in range(20000))
+        command = f'git commit -m "start\n{body}\nend" && git status'
+        assert len(command) > 150_000
+        began = time.monotonic()
+        segments = guard._command_segments(command)
+        assert time.monotonic() - began < 2
+        assert segments[-1] == ["git", "status"]
+
+
 class TestCompletionEvidence:
     @pytest.fixture
     def contract_task(self, guard, monkeypatch, tmp_path):
@@ -434,6 +518,82 @@ class TestWorkspaceEscape:
         assert result["message"].startswith("[G-B3]")
         assert str(inside) in result["message"]
         assert str(outside) in result["message"]
+
+    @pytest.fixture
+    def project_layout(self, guard, monkeypatch, tmp_path):
+        """Main checkout with two worktrees; the session workspace is worktree ``a``."""
+        project = tmp_path / "project"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        trees = {}
+        for name in ("a", "b"):
+            tree = project / ".worktrees" / name
+            tree.mkdir(parents=True)
+            (tree / ".git").write_text("gitdir: ../../.git/worktrees/x\n", encoding="utf-8")
+            trees[name] = tree
+        sibling = tmp_path / "sibling"
+        sibling.mkdir()
+        subprocess.run(["git", "init", "-q", str(sibling)], check=True)
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(trees["a"]))  # g0:allow:secrets t_f213080e
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+        return project, trees, sibling
+
+    def _run(self, guard, command):
+        return guard._on_pre_tool_call(tool_name="terminal", args={"command": command})
+
+    def test_project_dir_allows_git_at_project_root(self, guard, project_layout):
+        project, _trees, _sibling = project_layout
+        assert self._run(guard, f"git -C {project} status") is None
+        assert self._run(guard, f"cd {project} && git worktree add x") is None
+
+    def test_project_dir_allows_sibling_worktree_and_paths_inside(self, guard, project_layout):
+        _project, trees, _sibling = project_layout
+        assert self._run(guard, f"git -C {trees['b']} status") is None
+        assert self._run(guard, f"git -C {trees['b']}/sub/dir status") is None
+
+    def test_project_dir_still_blocks_repo_outside_project(self, guard, project_layout):
+        _project, _trees, sibling = project_layout
+        result = self._run(guard, f"git -C {sibling} status")
+        assert result["action"] == "block"
+        assert result["message"].startswith("[G-B3]")
+
+    def test_project_dir_still_blocks_parent_and_dotdot_escape(self, guard, project_layout):
+        project, trees, _sibling = project_layout
+        for command in (
+            f"git -C {project.parent} status",
+            f"cd {project}/.. && git status",
+            f"git -C {trees['a']}/../../.. status",
+        ):
+            result = self._run(guard, command)
+            assert result["action"] == "block", command
+            assert result["message"].startswith("[G-B3]")
+
+    def test_project_dir_does_not_widen_through_a_symlink_out(self, guard, project_layout):
+        project, _trees, sibling = project_layout
+        link = project / "link"
+        try:
+            link.symlink_to(sibling, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        assert self._run(guard, f"git -C {link} status")["action"] == "block"
+
+    def test_project_dir_unset_keeps_old_behaviour(self, guard, project_layout, monkeypatch):
+        project, trees, _sibling = project_layout
+        for value in (None, "", str(project.parent / "missing")):
+            if value is None:
+                monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+            else:
+                monkeypatch.setenv("CLAUDE_PROJECT_DIR", value)
+            assert self._run(guard, f"git -C {project} status")["action"] == "block"
+            assert self._run(guard, f"git -C {trees['b']} status")["action"] == "block"
+            assert self._run(guard, f"git -C {trees['a']} status") is None
+
+    def test_project_dir_elsewhere_keeps_old_behaviour(self, guard, project_layout, monkeypatch):
+        project, trees, sibling = project_layout
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(sibling))
+        assert self._run(guard, f"git -C {project} status")["action"] == "block"
+        assert self._run(guard, f"git -C {trees['b']} status")["action"] == "block"
+        assert self._run(guard, f"git -C {trees['a']} status") is None
 
     @pytest.mark.parametrize(
         ("target", "windows", "expected"),
