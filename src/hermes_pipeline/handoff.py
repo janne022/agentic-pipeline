@@ -148,16 +148,16 @@ def _sections(brief: dict) -> list[tuple[str, list[str], str]]:
 
 
 def _assemble(header: list[str], secs, keep: list[int]) -> str:
-    lines = list(header)
+    out = list(header)
     for (title, items, empty), k in zip(secs, keep):
-        lines += ["", f"## {title}"]
+        out += ["", f"## {title}"]
         if not items:
-            lines.append(empty)
+            out.append(empty)
             continue
-        lines += items[:k]
+        out += items[:k]
         if k < len(items):
-            lines.append(f"... truncated ({len(items) - k} more)")
-    return "\n".join(lines)
+            out.append(f"... truncated ({len(items) - k} more)")
+    return "\n".join(out)
 
 
 def render(brief: dict, max_bytes: int = DEFAULT_MAX_BYTES) -> str:
