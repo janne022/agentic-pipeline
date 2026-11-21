@@ -97,7 +97,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 </details>
 
-<details><summary><b>Gates</b> (14)</summary>
+<details><summary><b>Gates</b> (15)</summary>
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
@@ -115,6 +115,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `supply-chain` | Generic diff gate supply-chain. | default |  |
 | `typecheck` | Declared typecheck gate, proposed by init when markers are found. | default |  |
 | `unit` | Declared unit gate, proposed by init when markers are found. | default |  |
+| `unit-graph` | Declared unit-graph gate, the graph-indexing tests split out of unit. | opt-in (`gates.unit-graph in the manifest`) |  |
 
 </details>
 
