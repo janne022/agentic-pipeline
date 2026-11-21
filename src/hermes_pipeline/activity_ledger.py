@@ -119,7 +119,10 @@ def refusal_rule_id(message: str) -> str:
     return "other"
 
 
-_SEGMENT_SPLIT_RE = re.compile(r"[;&|\n\r]+")
+_SEPARATORS = frozenset(";&|\n\r")
+_MAX_SCAN_CHARS = 8192
+_COMMAND_TOKEN_RE = re.compile(r"[A-Za-z0-9._/\\-]+")
+_DRIVE_RE = re.compile(r"[A-Za-z]:(?=[\\/])")
 _ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _SAFE_WORD_RE = re.compile(r"[a-z0-9._-]+")
 _GIT_OPTS_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace",
@@ -134,7 +137,67 @@ def _safe_word(word: str) -> str:
     return word if _SAFE_WORD_RE.fullmatch(word) else "?"
 
 
+def _segments(text: str, powershell: bool) -> list[list[str]]:
+    """Quote-aware split of `text` into command segments of tokens.
+
+    Only the first _MAX_SCAN_CHARS characters are scanned. Separators inside
+    quotes do not split; a quoted string is part of one token, so words inside
+    it never become command words. Raises ValueError on an unbalanced quote.
+    """
+    segments: list[list[str]] = []
+    current: list[str] = []
+    token: list[str] = []
+    in_token = False
+    quote = ""
+    i = 0
+    text = text[:_MAX_SCAN_CHARS]
+    n = len(text)
+
+    def end_token() -> None:
+        nonlocal in_token
+        if in_token and len(current) < _MAX_SEGMENT_TOKENS:
+            current.append("".join(token))
+        token.clear()
+        in_token = False
+
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"' and not powershell and i + 1 < n:
+                i += 1
+                token.append(text[i])
+            else:
+                token.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            in_token = True
+        elif ch == "\\" and not powershell and i + 1 < n:
+            i += 1
+            token.append(text[i])
+            in_token = True
+        elif ch in _SEPARATORS:
+            end_token()
+            segments.append(current)
+            current = []
+        elif ch.isspace():
+            end_token()
+        else:
+            token.append(ch)
+            in_token = True
+        i += 1
+    if quote:
+        raise ValueError("unbalanced quote")
+    end_token()
+    segments.append(current)
+    return segments
+
+
 def _command_word(token: str) -> str:
+    token = _DRIVE_RE.sub("", token, count=1) if _DRIVE_RE.match(token) else token
+    if not _COMMAND_TOKEN_RE.fullmatch(token):
+        return "?"
     base = re.split(r"[/\\]", token)[-1].lower()
     for ext in (".exe", ".cmd"):
         if base.endswith(ext):
@@ -142,8 +205,7 @@ def _command_word(token: str) -> str:
     return _safe_word(base)
 
 
-def _segment_shape(segment: str) -> str | None:
-    tokens = segment.split(None, _MAX_SEGMENT_TOKENS)
+def _segment_shape(tokens: list[str]) -> str | None:
     i = 0
     while i < len(tokens) and _ASSIGN_RE.match(tokens[i]):
         i += 1
@@ -172,7 +234,11 @@ def command_shape(tool_name: object, tool_input: object) -> str:
         command = tool_input.get("command")
         shapes: list[str] = []
         if isinstance(command, str):
-            for segment in _SEGMENT_SPLIT_RE.split(command):
+            try:
+                segments = _segments(command, tool == "PowerShell")
+            except ValueError:
+                return f"{tool}: ?"
+            for segment in segments:
                 shape = _segment_shape(segment)
                 if shape is None or (shapes and shapes[-1] == shape):
                     continue
