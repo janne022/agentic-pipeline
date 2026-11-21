@@ -44,6 +44,18 @@ def test_workers_cannot_delegate() -> None:
         assert not ar.DELEGATE_TOOLS & set(roles[name]["tools"])
 
 
+@pytest.mark.parametrize("name", ["backend-worker", "frontend-worker"])
+def test_workers_run_focused_tests_before_pushing(name: str) -> None:
+    """Owner rule (2026-11-21): a worker runs and fixes its own focused tests
+    before it pushes; CI's full suite is not the worker's first test run."""
+    body = " ".join((ar.DATA / f"{name}.md").read_text(encoding="utf-8").split())
+    assert "run the focused tests yourself" in body
+    assert "Do not push to let CI find failures" in body
+    assert "exact command and its pass/fail counts" in body
+    rendered = " ".join((AGENTS / f"{name}.md").read_text(encoding="utf-8").split())
+    assert "run the focused tests yourself" in rendered
+
+
 @pytest.mark.parametrize("name", ["spec-verifier", "qa-judge"])
 def test_reviewers_are_read_only(name: str) -> None:
     role = ar.load_manifest()[name]
