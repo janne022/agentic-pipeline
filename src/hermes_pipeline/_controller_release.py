@@ -30,6 +30,67 @@ from ._controller_base import (
 )
 
 
+def _release_enabled(root: Path) -> bool:
+    """Whether the repo turned the release boundary on (``release.enabled`` in ``.hermes/pipeline.yaml``, #277).
+
+    Off unless the manifest says so; an unreadable or invalid manifest fails closed."""
+    from .manifest import ManifestError, load_validate
+    try:
+        return load_validate(root / ".hermes" / "pipeline.yaml").release_enabled
+    except ManifestError as exc:
+        raise ControllerError("release_config_invalid", "$.release.enabled", "boolean in a valid pipeline manifest",
+                              str(exc),
+                              category="ACCEPTANCE_GAP", retryable=False,
+                              required_action="fix .hermes/pipeline.yaml; release stays off until it validates") from exc
+
+
+def _independent_review_on_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> bool:
+    """An approving review recorded for exactly ``head_sha`` by someone who never held a worker lease."""
+    workers = {r["worker_id"].strip().lower() for r in
+               conn.execute("SELECT DISTINCT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
+    for row in conn.execute(
+        "SELECT details_json FROM journal_events WHERE feature_id = ? AND source_head_sha = ? "
+        "AND event_type IN ('REVIEW_APPROVED', 'TARGETED_VERIFICATION_RECORDED')", (feature_id, head_sha),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    ):
+        reviewer = json.loads(row["details_json"]).get("reviewer")
+        if isinstance(reviewer, str) and reviewer.strip() and reviewer.strip().lower() not in workers:
+            return True
+    return False
+
+
+def _prior_release_outcome(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT event_type, result_snapshot_json FROM journal_events WHERE idempotency_key IN (?, ?)",
+        (key + ":merged", key + ":refused"),
+    ).fetchone()
+
+
+def _record_release_outcome(ctrl: Any, feature_id: str, key: str, idem_payload: dict[str, Any], *, event_type: str,
+                            suffix: str, new_state: str | None, head_sha: str, details: dict[str, Any]) -> dict[str, Any]:
+    """Journal how the merge attempt ended, in its own transaction after the external call returned."""
+    with ctrl._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            f_row = ctrl._require_feature_row(conn, feature_id)
+            new_rev = int(f_row["revision"]) + 1
+            conn.execute("UPDATE features SET feature_state = ?, revision = ?, updated_at = ? WHERE feature_id = ?",
+                         (new_state or f_row["feature_state"], new_rev, _now_iso(), feature_id))
+            res = {**details, "feature_id": feature_id, "expected_head_sha": head_sha,
+                   "state": ctrl._serialize_feature(conn, feature_id)}
+            ctrl._append_journal(
+                conn, feature_id=feature_id, milestone_id=None, event_type=event_type, actor_role="controller",
+                run_id=None, lease_id=None, expected_revision=f_row["revision"], new_revision=new_rev,
+                source_head_sha=head_sha, contract_hash=f_row["contract_sha256"], evidence_ids=[],
+                idempotency_key=key + ":" + suffix, payload_for_idempotency={**idem_payload, "outcome": suffix},
+                details=details, result_snapshot=res,
+            )
+            conn.execute("COMMIT")
+            return res
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
 class _ReleaseMixin:
     """QA, review verdict, repair, targeted verification, release, landing, outbox and native-compatibility methods."""
 
@@ -805,23 +866,58 @@ class _ReleaseMixin:
         provider_adapter_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
+        merge_exec_fn: Callable[..., dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Refuse provider submission until the authenticated release boundary exists.
+        """Merge through merge-exec when ``release.enabled`` is on; otherwise refuse with ``release_disabled``.
 
-        ``provider_adapter_fn`` is accepted for compatibility and is never called."""
+        ``provider_adapter_fn`` is accepted for compatibility and is never called. ``merge_exec_fn`` is the
+        injectable merge seam (default ``mergedecide.merge_exec``); it runs with ``confirm=True`` and the reviewed
+        head pinned, after the intent is journalled and committed (#277)."""
         idem_payload = {
             "op": "submit_release",
             "feature_id": feature_id,
             "expected_head_sha": expected_head_sha,
         }
+        enabled = _release_enabled(self.root)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                self._check_idempotency(conn, idempotency_key, idem_payload)
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 f_row = self._require_feature_row(conn, feature_id)
+                if enabled and cached is not None:
+                    prior = _prior_release_outcome(conn, idempotency_key)
+                    conn.execute("COMMIT")
+                    if prior is None:
+                        raise ControllerError(
+                            "release_merge_unresolved", "$.merge", "recorded merge outcome", None,
+                            category="ACCEPTANCE_GAP", retryable=False,
+                            required_action="the merge was requested but its outcome is unknown; read back the PR "
+                                            "and use verify_landing, do not merge again")
+                    snap = json.loads(prior["result_snapshot_json"])
+                    if prior["event_type"] == "RELEASE_MERGE_REFUSED":
+                        raise ControllerError(snap["code"], "$.merge", "merge-exec accepts the pinned head",
+                                              snap.get("refused"), category="ACCEPTANCE_GAP", retryable=False,
+                                              required_action="fix the cause and retry with a fresh idempotency_key")
+                    return snap
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
                 eval_res = self._evaluate_release(conn, feature_id, expected_head_sha, None, True)
+                if enabled:
+                    gaps = eval_res["reasons"]
+                    refusal = None
+                    if f_row["head_sha"] != expected_head_sha:
+                        refusal = ("release_head_moved", "$.expected_head_sha", f"reviewed head {f_row['head_sha']}")
+                    elif "CI_NOT_SUCCESS" in gaps:
+                        refusal = ("release_ci_not_green", "$.ci_state", "SUCCESS on the exact head")
+                    elif any(g.startswith("TRACEABILITY_") for g in gaps):
+                        refusal = ("release_traceability_incomplete", "$.traceability", "every requirement verified on the head")
+                    elif not _independent_review_on_head(conn, feature_id, expected_head_sha):
+                        refusal = ("release_review_missing", "$.review", "approval by a non-author on the exact head")
+                    if refusal is not None:
+                        raise ControllerError(refusal[0], refusal[1], refusal[2], gaps, category="ACCEPTANCE_GAP",
+                                              retryable=False)
+                    for m in conn.execute("SELECT milestone_id FROM milestones WHERE feature_id = ?", (feature_id,)).fetchall():
+                        self._require_failure_decision_clear(conn, f_row, m["milestone_id"])
                 if not eval_res["eligible"]:
                     raise ControllerError(
                         "release_not_eligible",
@@ -832,14 +928,70 @@ class _ReleaseMixin:
                         retryable=False,
                     )
 
-                raise ControllerError(
-                    "release_disabled", "$.provider", "authenticated provider with durable reconciliation",
-                    None, category="ACCEPTANCE_GAP", retryable=False,
-                    required_action="use shadow evaluation until the release boundary is implemented",
+                if not enabled:
+                    raise ControllerError(
+                        "release_disabled", "$.provider", "authenticated provider with durable reconciliation",
+                        None, category="ACCEPTANCE_GAP", retryable=False,
+                        required_action="use shadow evaluation until the release boundary is implemented",
+                    )
+                if not isinstance(f_row["pr_number"], int):
+                    raise ControllerError("release_pr_missing", "$.pr_number", "feature bound to a pull request",
+                                          f_row["pr_number"], category="ACCEPTANCE_GAP", retryable=False)
+
+                # Journal the intent before the external call: a crash after it leaves a visible, unresolved request.
+                new_rev = int(f_row["revision"]) + 1
+                conn.execute("UPDATE features SET feature_state = 'MERGING', revision = ?, updated_at = ? WHERE feature_id = ?",
+                             (new_rev, _now_iso(), feature_id))
+                requested = {"feature_id": feature_id, "expected_head_sha": expected_head_sha,
+                             "status": "merge_requested", "prior_feature_state": f_row["feature_state"],
+                             "state": self._serialize_feature(conn, feature_id)}
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None, event_type="RELEASE_MERGE_REQUESTED",
+                    actor_role="controller", run_id=None, lease_id=None, expected_revision=f_row["revision"],
+                    new_revision=new_rev, source_head_sha=expected_head_sha, contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[], idempotency_key=idempotency_key, payload_for_idempotency=idem_payload,
+                    details=requested, result_snapshot=requested,
                 )
+                conn.execute("COMMIT")
+                repository, pr_number = f_row["repository"], f_row["pr_number"]
+                worktree, prior_state = f_row["canonical_worktree"], f_row["feature_state"]
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
+
+        if merge_exec_fn is None:
+            from .mergedecide import merge_exec as merge_exec_fn
+        try:
+            out = merge_exec_fn(repository, pr_number, repo_path=Path(worktree), confirm=True,
+                                expected_head_sha=expected_head_sha)
+        except Exception as exc:
+            raise ControllerError(
+                "release_merge_unresolved", "$.merge", "merge outcome", type(exc).__name__,
+                category="ACCEPTANCE_GAP", retryable=False,
+                required_action="the merge may or may not have happened; read back the PR and use verify_landing, "
+                                "do not merge again") from exc
+        if out.get("ok") is True:
+            merged = _record_release_outcome(
+                self, feature_id, idempotency_key, idem_payload, event_type="RELEASE_MERGED", suffix="merged",
+                new_state=None, head_sha=expected_head_sha,
+                details={"merged": True, "status": "merged", "land_sha": out.get("land_sha"),
+                         "merge_exec": out})
+            return merged
+        if out.get("land_sha"):  # merged in name, landing unasserted: the PR may be merged, so do not rewind
+            raise ControllerError(
+                "release_merge_unresolved", "$.merge", "asserted landing", out.get("refused"),
+                category="ACCEPTANCE_GAP", retryable=False,
+                required_action="read back the PR and use verify_landing with the landed sha; do not merge again")
+        code = "release_head_moved" if out.get("head_moved") else "release_merge_refused"
+        _record_release_outcome(
+            self, feature_id, idempotency_key, idem_payload, event_type="RELEASE_MERGE_REFUSED", suffix="refused",
+            new_state=prior_state, head_sha=expected_head_sha,
+            details={"merged": False, "status": "refused", "code": code, "refused": out.get("refused"),
+                     "merge_exec": out})
+        raise ControllerError(code, "$.merge", "merge-exec accepts the pinned head", out.get("refused"),
+                              category="ACCEPTANCE_GAP", retryable=False,
+                              required_action="fix the cause and retry with a fresh idempotency_key")
 
     def verify_landing(
         self,

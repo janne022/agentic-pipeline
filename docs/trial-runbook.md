@@ -29,7 +29,7 @@ step below by hand. There is no `hpipe run` loop yet (#275).
 | QA | by hand: the session runs `qa-judge` on the exact head and posts the verdict on the PR itself (`qa-judge` never writes to GitHub) |
 | Merge | `merge-decision` and `merge-exec --confirm`, run by hand |
 | `verify-milestone` | on Linux the CLI wires in the `ProcessSupervisor` and runs the command in its own session and process group with a scrubbed environment (no `HPIPE_LEASE*`, `HPIPE_WORKER*`, token, secret, credential, password or API-key variables); the journal records pgid, sid and env names. On Windows and macOS it is still refused with `verification_supervision_unsupported`: do not work around it, take milestone evidence from the target's CI (#276). |
-| `submit-release` | refused with `release_disabled` until release goes through `merge-exec` (#277). Land with `merge-exec`. |
+| `submit-release` | refused with `release_disabled` unless `release.enabled: true` (#277); then it merges through `merge-exec`. |
 | Approver and verifier names | plain strings, not authenticated (#279). The controller catches self-approval by name, not a caller who lies. |
 
 Say plainly in every trace note when you did something by hand that a station
@@ -246,8 +246,9 @@ hpipe controller verify-landing --feature <f> --landing-sha <merge-commit> --tar
 hpipe controller evaluate-release --feature <f> --expected-head-sha <sha>
 ```
 
-`evaluate-release` is read-only evidence. `submit-release` stays disabled (#277);
-`merge-exec` is the release.
+`evaluate-release` is read-only evidence. `submit-release` is disabled unless
+`release.enabled: true` is set in `.hermes/pipeline.yaml` (README, "Release");
+`merge-exec` stays the manual release path.
 
 ## 3. Recording: what to note at each step
 
