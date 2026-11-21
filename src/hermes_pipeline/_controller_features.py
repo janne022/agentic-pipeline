@@ -2,7 +2,7 @@
 dependencies, contract and product-direction approval, spec verification, test
 correction, and failed-attempt/retry decisions (#278).
 
-A pure move out of ``controller.py``; method bodies are unchanged except where a
+A pure move out of the hub module ``hermes_pipeline.controller``; method bodies are unchanged except where a
 body reads a name that tests patch on ``hermes_pipeline.controller`` (approve_contract
 reads ``freeze`` through a call-time hub import).
 """
