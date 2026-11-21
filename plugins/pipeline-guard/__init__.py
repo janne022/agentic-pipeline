@@ -869,7 +869,8 @@ def _looks_like_path(token: str) -> bool:
     # Accepted gap: a remote spelled `o:x` is read as a drive path here. Windows git
     # reads a one-letter `X:` prefix as a drive too, so the rare false positive only
     # affects a remote name git itself cannot use.
-    if _on_windows() and ("\\" in token or _DRIVE_RE.match(token)):
+    if _on_windows() and ("\\" in token or _DRIVE_RE.match(token) or token in (".", "..")):
+        # A bare `..` is the parent: the escape reading of `.\.` yields exactly that.
         return True
     if token.lower().startswith("file:"):
         return True
