@@ -46,10 +46,14 @@ DELEGATE_TOOLS = frozenset({"Task", "Agent"})
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash"})
 DEV_TOOL_PREFIX = "dev:"  # manifest shorthand for the hpipe-dev MCP tools
 CLAUDE_DEV_PREFIX = "mcp__hpipe-dev__"
+HPIPE_TOOL_PREFIX = "hpipe:"  # manifest shorthand for the read-only hpipe MCP tools
+HPIPE_ALL = "hpipe:*"  # expands to every tool mcp_server.TOOLS publishes
+CLAUDE_HPIPE_PREFIX = "mcp__hpipe__"
 # manifest shorthand -> Claude Code MCP tool name prefix
 MCP_TOOL_PREFIXES = {
     DEV_TOOL_PREFIX: CLAUDE_DEV_PREFIX,
     "penpot:": "mcp__penpot__",
+    HPIPE_TOOL_PREFIX: CLAUDE_HPIPE_PREFIX,
     "browser:": "mcp__Claude_Browser__",  # g0:allow:secrets #311 tool name, not a secret
 }
 _MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
@@ -82,6 +86,25 @@ def _known_tool(tool: str) -> bool:
     return tool in WRITE_TOOLS or tool in READ_TOOLS or is_mcp_tool(tool)
 
 
+def hpipe_tool_names() -> list[str]:
+    """Every tool the read-only hpipe MCP server publishes: the one source of truth."""
+    from .mcp_server import TOOLS
+
+    return [t["name"] for t in TOOLS]
+
+
+def _expand_hpipe(tools: list[Any]) -> list[Any]:
+    """Replace the `hpipe:*` shorthand with one `hpipe:<tool>` per published tool."""
+    out: list[Any] = []
+    for tool in tools:
+        if tool == HPIPE_ALL:
+            out += [HPIPE_TOOL_PREFIX + n for n in hpipe_tool_names()
+                    if HPIPE_TOOL_PREFIX + n not in tools]
+        else:
+            out.append(tool)
+    return out
+
+
 def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Return the validated roles by name, or raise RoleError."""
     source = path or DATA / "manifest.json"
@@ -99,6 +122,8 @@ def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
         name = entry["name"]
         if name in roles:
             raise RoleError(f"duplicate role {name!r}")
+        if isinstance(entry.get("tools"), list):
+            entry = {**entry, "tools": _expand_hpipe(entry["tools"])}
         _validate(name, entry)
         roles[name] = entry
     missing = [r for r in REQUIRED_ROLES if r not in roles]
