@@ -54,6 +54,75 @@ instead of letting it through. `doctor` flags a hook installed without that
 tail ("fails open"); re-run the installer with `--force`. It loads the guard from the checkout `HPIPE_HOME` points at; if that is wrong
 the hook fails closed (exit 2) and `doctor` reports it.
 
+### Main-thread fence
+
+The main session orchestrates; workers implement. Before the other rules, the
+hook refuses (exit 2) a main-session `Write`/`Edit`/`MultiEdit`/`NotebookEdit`
+whose path is inside the project's git work tree (including `.worktrees/**`),
+and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
+`Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
+`general-purpose` spawn is refused). The main session is a call without
+`agent_id` and with an empty or `orchestrator` `agent_type`; subagent calls are
+never affected. Writes outside the repository (a scratchpad) are allowed. The
+spawn rule only fires once the installed hook matcher includes `Agent`.
+
+Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
+scripts) are not fenced, because a pattern guard cannot reliably tell a file
+write from a read. The fence makes the default path delegate and the role
+split visible; it is not a sandbox.
+
+The hook runs from `$HPIPE_HOME`, so the fence applies immediately to every
+installed target repository. To opt out, set in the target's
+`.hermes/pipeline.yaml`:
+
+```yaml
+claude:
+  main_thread_writes: allow
+```
+
+A missing key keeps the fence on; so does an unreadable manifest or any other
+value. `PIPELINE_GUARD_DISABLE=1` disables it with the rest of the guard.
+
+## The prompt secret guard (opt-in, not installed yet)
+
+`hermes_pipeline.prompt_guard` (also `hpipe-prompt-guard`) is a
+`UserPromptSubmit` hook that blocks a prompt containing a pasted credential
+before it reaches the model. The block message does not echo the prompt
+(`suppressOriginalPrompt`). It does not erase it from disk: a blocked prompt
+can still appear in the session transcript and your prompt history, so rotate
+any secret you did paste. It reuses the `secrets` gate's detectors
+(private key blocks, AWS keys, quoted credential assignments, quoted
+high-entropy strings, GitHub tokens) and adds `sk-`, Slack `xox` and JWT shapes.
+The block reason names the detector and shows a redacted form (first 4
+characters and the length), never the value, and tells you to use an
+environment variable or a gitignored `.env`. Not detected: a bare unquoted
+token with no known prefix.
+
+- A prompt whose first line is exactly `#allow-secret` is passed through. This
+  is deliberate, for false positives.
+- It fails open: on an internal error (bad JSON, crash) it exits 0 and prints
+  one warning line on stderr, so a broken guard cannot lock you out of the chat.
+
+`hpipe install claude` does not write it yet. To enable it, add this to
+`.claude/settings.json` yourself (the guard protects that file from agents):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --project \"$HPIPE_HOME\" python -P -m hermes_pipeline.prompt_guard"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
 ## How command gates get their environment
 
 `hpipe init` proposes JS/TS gates from the target's `package.json` scripts
