@@ -14,7 +14,7 @@ Labels live in prefixed families, each with one colour band:
 ``.hermes/labels.yaml`` is optional. Without it the built-in families apply.
 Keys: ``version: 1``, ``extends: default|none``, ``exclusive: [family, ...]``,
 ``labels: [{name, color, description, match: {paths, title}}]`` and
-``remove: [built-in name, ...]``. A repo label with a built-in name replaces
+``remove: [built-in name, ...]`` and ``max_path_labels`` (default 3). A repo label with a built-in name replaces
 it in place; new labels follow the built-ins. ``paths`` are globs (``**`` spans
 segments, ``*`` and ``?`` stay inside one); ``title`` entries are regexes
 searched case-insensitively.
@@ -48,7 +48,8 @@ from typing import Callable
 import yaml
 
 CONFIG_PATH = ".hermes/labels.yaml"
-_KEYS = {"version", "extends", "exclusive", "labels", "remove"}
+_KEYS = {"version", "extends", "exclusive", "labels", "remove", "max_path_labels"}
+DEFAULT_MAX_PATH_LABELS = 3
 _HEX6 = re.compile(r"^[0-9a-fA-F]{6}$")
 
 
@@ -76,6 +77,7 @@ class Label:
 class Taxonomy:
     labels: tuple[Label, ...] = field(default_factory=tuple)
     exclusive: tuple[str, ...] = ()
+    max_path_labels: int = DEFAULT_MAX_PATH_LABELS
 
 
 def _family(name: str) -> str:
@@ -213,6 +215,10 @@ def load_taxonomy(repo: str | Path) -> Taxonomy:
             errors.append("exclusive must be a list of strings")
         else:
             exclusive = tuple(ex)
+    max_path = data.get("max_path_labels", DEFAULT_MAX_PATH_LABELS)
+    if isinstance(max_path, bool) or not isinstance(max_path, int) or max_path < 1:
+        errors.append("max_path_labels must be an integer of at least 1")
+        max_path = DEFAULT_MAX_PATH_LABELS
     remove = data.get("remove", [])
     if not isinstance(remove, list) or not all(isinstance(r, str) for r in remove):
         errors.append("remove must be a list of strings")
@@ -241,7 +247,7 @@ def load_taxonomy(repo: str | Path) -> Taxonomy:
     by_name = {lab.name: lab for lab in mine}
     merged = [by_name.pop(lab.name, lab) for lab in base]
     merged.extend(lab for lab in mine if lab.name in by_name)
-    return Taxonomy(tuple(merged), exclusive)
+    return Taxonomy(tuple(merged), exclusive, max_path)
 
 
 # --- inference ---------------------------------------------------------------
@@ -273,16 +279,35 @@ def _is_doc(path: str) -> bool:
 
 
 def infer_labels(tax: Taxonomy, title: str, paths: list[str] | None) -> list[str]:
+    """Labels for an item, in taxonomy order.
+
+    Per family, title matches win: when any label of a family matches the
+    title, path matches in that family are ignored. Otherwise path matches
+    count, unless the diff is broad: when more than ``max_path_labels`` labels
+    of any one family match by path (before title matches are applied), the
+    diff is too broad (a stale or stacked branch) to say anything, and no
+    path match counts in any family.
+    """
     docs_only = bool(paths) and all(_is_doc(p) for p in paths)
+    by_title: set[str] = set()
+    by_path: dict[str, list[str]] = {}
+    for lab in tax.labels:
+        if any(re.search(rx, title or "", re.I) for rx in lab.title):
+            by_title.add(lab.name)
+        if (paths and any(_glob_re(g).match(p) for g in lab.paths for p in paths)) \
+                or (docs_only and lab.name == "type/docs"):
+            by_path.setdefault(lab.family, []).append(lab.name)
+    if any(len(names) > tax.max_path_labels for names in by_path.values()):
+        by_path = {}
+    title_families = {lab.family for lab in tax.labels if lab.name in by_title}
+    keep = set(by_title)
+    for fam, names in by_path.items():
+        if fam not in title_families:
+            keep.update(names)
     got: list[str] = []
     taken: set[str] = set()
     for lab in tax.labels:
-        hit = any(re.search(rx, title or "", re.I) for rx in lab.title)
-        if not hit and paths:
-            hit = any(_glob_re(g).match(p) for g in lab.paths for p in paths)
-        if not hit and docs_only and lab.name == "type/docs":
-            hit = True
-        if not hit:
+        if lab.name not in keep:
             continue
         if lab.family in tax.exclusive:
             if lab.family in taken:

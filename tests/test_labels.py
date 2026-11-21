@@ -375,3 +375,49 @@ def test_this_repo_config_is_valid_and_labels_known_titles():
     assert "area/guard" in lb.infer_labels(tax, "guard telemetry: record refusals", None)
     assert "area/controller" in lb.infer_labels(
         tax, "x", ["src/hermes_pipeline/_controller_release.py"])
+
+
+# --- noisy diffs ---------------------------------------------------------------
+
+
+def test_a_title_match_wins_over_path_matches_in_the_same_family(tmp_path):
+    write_cfg(tmp_path, AREA_CFG)
+    tax = lb.load_taxonomy(tmp_path)
+    got = lb.infer_labels(tax, "graph: shadowing", ["plugins/pipeline-guard/__init__.py",
+                                                    "src/hermes_pipeline/graph_view.py"])
+    assert "area/graph" in got and "area/guard" not in got
+
+
+def test_a_diff_spanning_too_many_areas_gets_no_path_areas(tmp_path):
+    areas = "".join(
+        f"  - {{name: area/a{i}, color: aaaaaa, description: d, match: {{paths: ['a{i}/**']}}}}\n"
+        for i in range(5))
+    write_cfg(tmp_path, "version: 1\nlabels:\n" + areas)
+    tax = lb.load_taxonomy(tmp_path)
+    assert lb.infer_labels(tax, "x", ["a0/f", "a1/f", "a2/f"]) == ["area/a0", "area/a1", "area/a2"]
+    assert not [g for g in lb.infer_labels(tax, "x", [f"a{i}/f" for i in range(4)])
+                if g.startswith("area/")]
+
+
+def test_max_path_labels_is_configurable_and_validated(tmp_path):
+    write_cfg(tmp_path, "version: 1\nmax_path_labels: 1\nlabels:\n"
+                        "  - {name: area/a, color: aaaaaa, description: d, match: {paths: ['a/**']}}\n"
+                        "  - {name: area/b, color: aaaaaa, description: d, match: {paths: ['b/**']}}\n")
+    tax = lb.load_taxonomy(tmp_path)
+    assert tax.max_path_labels == 1
+    assert lb.infer_labels(tax, "x", ["a/f", "b/f"]) == []
+    write_cfg(tmp_path, "version: 1\nmax_path_labels: 0\n")
+    with pytest.raises(lb.LabelConfigError) as exc:
+        lb.load_taxonomy(tmp_path)
+    assert any("max_path_labels" in e for e in exc.value.errors)
+
+
+def test_a_broad_diff_drops_path_matches_in_every_family(tmp_path):
+    areas = "".join(
+        f"  - {{name: area/a{i}, color: aaaaaa, description: d, match: {{paths: ['a{i}/**']}}}}\n"
+        for i in range(5))
+    write_cfg(tmp_path, "version: 1\nlabels:\n" + areas
+              + "  - {name: risk/x, color: aaaaaa, description: d, match: {paths: ['a0/**']}}\n")
+    tax = lb.load_taxonomy(tmp_path)
+    assert "risk/x" in lb.infer_labels(tax, "x", ["a0/f"])
+    assert lb.infer_labels(tax, "x", [f"a{i}/f" for i in range(5)]) == []
