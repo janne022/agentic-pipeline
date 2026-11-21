@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import string
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -938,7 +939,7 @@ _ANSI_C_SIMPLE = {
     "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
     "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
 }
-_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_HEX_DIGITS = frozenset(string.hexdigits)
 _OCT_DIGITS = frozenset("01234567")
 
 
