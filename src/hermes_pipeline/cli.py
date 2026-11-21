@@ -341,6 +341,13 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--check", action="store_true",
                          help="exit 1 when any requirement is not verified")
 
+    p_run = sub.add_parser("run", help="drive one feature from intake to a merge decision (the belt)")
+    p_run.add_argument("--feature", required=True)
+    p_run.add_argument("--harness", default="claude")
+    p_run.add_argument("--db", type=Path, default=Path(".hermes/artifacts/pipeline-v2/controller.db"))
+    p_run.add_argument("--project", type=Path, default=Path("."))
+    p_run.add_argument("--json", action="store_true", dest="as_json")
+
     p_find = sub.add_parser(
         "findings",
         help="pattern report over the harvested qa-judge review findings",
@@ -399,6 +406,9 @@ def main(argv: list[str] | None = None) -> int:
                   if args.ciw_operation == "begin" else ci_wait.tick(limit=args.limit))
         print(json.dumps(result, sort_keys=True))
         return 0
+    if args.command == "run":
+        from .belt import run_cli
+        return run_cli(args)
     if args.command == "probe":
         return _probe(args)
     if args.command == "trace":
