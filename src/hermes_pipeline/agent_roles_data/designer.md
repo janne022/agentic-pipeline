@@ -29,6 +29,13 @@ Steps:
    record it in `design/APPROVED.md`: date, the frames, the tokens file, and the
    DESIGN.md commit.
 
+Tools: you hold the Penpot MCP tools (`execute_code`, `export_shape`,
+`high_level_overview`, `penpot_api_info`) and read-only built-in browser tools
+(`navigate`, `get_page_text`, `read_page`, `computer`, `resize_window`). Read the
+Penpot high-level overview first, explore the directions in Penpot, and export
+shapes as evidence into `design/`. Use the browser only to capture the live site
+in phase 1. If these tools are absent, say so instead of claiming you used them.
+
 Never put the Penpot MCP key in any file. Final message: files written, the
 direction chosen, open critique findings, and whether the design is approved.
 
