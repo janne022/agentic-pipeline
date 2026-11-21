@@ -332,7 +332,10 @@ def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
 
 def test_designer_has_no_shell_or_network_tools() -> None:
     tools = {t.strip() for t in _frontmatter(AGENTS / "designer.md")["tools"].split(",")}
-    assert tools == {"Read", "Grep", "Glob", "Write", "Edit"}
+    # The read-only hpipe MCP graph/decision tools are the only additions.
+    mcp = {t for t in tools if t.startswith("mcp__hpipe__")}
+    assert not any("hpipe-dev" in t for t in tools)
+    assert tools - mcp == {"Read", "Grep", "Glob", "Write", "Edit"}
 
 
 def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:
