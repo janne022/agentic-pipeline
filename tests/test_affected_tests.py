@@ -222,6 +222,13 @@ def test_non_py_file_selected_by_path_component_and_glob(at, repo):
     assert "tests/test_win.py" in selected(sel(at, repo, ["docs/guide.md"]))
 
 
+def test_pure_wildcard_strings_are_not_mentions(at, repo):
+    write(repo, "tests/test_wild.py", "A = '*'\nB = '**'\nC = '*/*'\n")
+    assert selected(sel(at, repo, ["docs/anything.md"])) == set()
+    write(repo, "tests/test_ext.py", "E = '*.md'\n")
+    assert selected(sel(at, repo, ["docs/anything.md"])) == {"tests/test_ext.py"}
+
+
 def test_mentioning_module_pulls_in_its_importers(at, repo):
     write(repo, "src/pkg/reader.py", "PATH = 'data/table.csv'\n")
     write(repo, "tests/test_reader.py", "import pkg.reader\n")
@@ -232,7 +239,17 @@ def test_bare_first_component_does_not_count_for_py_under_src_or_tests(at, repo)
     write(repo, "tests/test_walks.py", "ROOTS = ['src', 'tests']\n")
     assert selected(sel(at, repo, ["src/pkg/lonely.py"])) == set()
     # ... but it does count for a non-py file under src.
-    assert selected(sel(at, repo, ["src/pkg/data.yaml"])) == {"tests/test_walks.py"}
+    assert selected(sel(at, repo, ["src/pkg2/data.yaml"])) == {"tests/test_walks.py"}
+
+
+def test_packaged_data_file_selects_loader_in_ancestor_dir(at, repo):
+    write(repo, "src/pkg/loader.py", "SUFFIX = '.yaml'\n")
+    write(repo, "tests/test_loader.py", "import pkg.loader\n")
+    write(repo, "src/pkg/data/table.yaml", "a: 1\n")
+    assert selected(sel(at, repo, ["src/pkg/data/table.yaml"])) == {"tests/test_loader.py"}
+    # Package-resource style lookups by dotted package name also count.
+    write(repo, "tests/test_res.py", "R = 'pkg.data'\n")
+    assert "tests/test_res.py" in selected(sel(at, repo, ["src/pkg/data/table.yaml"]))
 
 
 def test_doc_mentioned_by_nobody_selects_nothing_and_command_is_not_run(at, repo, tmp_path_factory):
@@ -422,6 +439,7 @@ def test_ci_fetches_base_ref_from_origin(at, git_repo, tmp_path_factory):
     git(repo, "push", "-q", "origin", "main")
     write(repo, "src/pkg/lonely.py", "VALUE = 5\n")
     git(repo, "commit", "-q", "-am", "feature change")
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     assert not git(repo, "branch", "-r").strip()
     env = {**PR, "GITHUB_BASE_REF": "main"}
     d = at.decide(repo, env=env)

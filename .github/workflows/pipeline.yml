@@ -331,7 +331,7 @@ jobs:
       with:
         version: "0.12.19"
     - name: Run unit
-      run: PYTHONPATH=src uv run pytest -q -n auto --durations=25 --ignore-glob='tests/test_graph_*.py' --ignore-glob='tests/test_repo_graph*.py'
+      run: PYTHONPATH=src uv run python tools/affected_tests.py run --exclude 'tests/test_graph_*.py' --exclude 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25
     - name: Cancel this run (gate failed)
       if: failure()
       env:
@@ -355,4 +355,4 @@ jobs:
       with:
         version: "0.12.19"
     - name: Run unit-graph
-      run: PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run pytest -q -n auto --durations=25 tests/test_graph_*.py tests/test_repo_graph*.py
+      run: PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run python tools/affected_tests.py run --universe 'tests/test_graph_*.py' --universe 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25
