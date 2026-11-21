@@ -40,6 +40,8 @@ gates:
 ci:
   contract: janne022/hermes-pipeline
   runs_on: [self-hosted, Linux, X64, hermes-pipeline]
+  # A failed unit makes the run red anyway; cancel so unit-graph frees its heavy runner.
+  cancel_run_on_failure: [unit]
 
 # Third-party trees vendored byte-for-byte (skills/ source + generated .claude/skills copy).
 # Excluded from the secrets, g0-laziness and db-guard diff gates; each directory

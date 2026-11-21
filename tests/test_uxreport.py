@@ -43,6 +43,7 @@ LADDER_AT_ORIGIN_MAIN = (
     "lint",
     "typecheck",
     "unit",
+    "unit-graph",
     "build",
     "contract-drift",
     "contract-orphans",
