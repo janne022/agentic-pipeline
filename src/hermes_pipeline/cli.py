@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return worktrees_main(list(argv[1:]))
 
+    if argv and argv[0] == "handoff":
+        from .handoff import handoff_main
+
+        return handoff_main(list(argv[1:]))
+
     if argv and argv[0] == "agent":
         from .agent_render import agent_cli_main
 
@@ -83,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("board", help="start the experimental local controller board")
     sub.add_parser("harnesses", help="report installed agent harness versions")
     sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
+    sub.add_parser("handoff", help="print a bounded next-session brief (PRs, issues, worktrees, refusals)")
     sub.add_parser("capabilities",help="report per-harness capabilities from the lifecycle contract table")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
