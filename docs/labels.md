@@ -47,6 +47,7 @@ labels:
       paths: ["plugins/pipeline-guard/**"]   # ** spans segments, * and ? stay in one
       title: ['^guard\b']                    # regex, case-insensitive search
 remove: [type/chore]      # drop built-in labels
+max_path_labels: 3        # a broader diff infers nothing from paths
 ```
 
 A repo label with a built-in name replaces it in place; new labels follow the built-ins. After opening a PR, run `uv run hpipe labels apply --pr <n> --apply`.
@@ -60,7 +61,8 @@ A repo label with a built-in name replaces it in place; new labels follow the bu
 
 - An item that already has a `type/*` label gets no inferred type.
 - `apply --apply` refuses (exit 2) a label the repo does not have yet; run `sync --apply` first. Otherwise GitHub would create it uncoloured.
-- `sync --prune` deletes only labels in a family the taxonomy manages (for example a stray `type/old`), never GitHub's built-ins.
+- `sync --prune` deletes every label in a managed family that the taxonomy does not list, never GitHub's built-ins. **A repo that already uses `area/*` labels missing from its yaml loses them under `--apply --prune`**, so read the dry run first.
+- Per family, a title match wins over path matches. When more than `max_path_labels` labels of one family match by path, the diff is too broad (usually a stale or stacked branch) and no path match counts in any family.
 - Every error exits 2 with a message on stderr. Dry runs are the default for `sync` and `apply`.
 - `docs` is a type, not an area. A PR whose files are all `*.md` or under `docs/` gets `type/docs`.
 
