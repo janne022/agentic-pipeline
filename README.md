@@ -87,6 +87,14 @@ your machine. `ci.allow_fork_prs: true` removes that guard. This is dangerous:
 fork PRs then execute arbitrary code on the self-hosted runner. Use it only
 for a private repo with trusted contributors.
 
+`ci.cancel_run_on_failure: [unit]` lists gate jobs (hyphenated job names, as
+this manifest produces them) that cancel the whole run when they fail. GitHub
+cannot cancel a single sibling job, so each listed job gets
+`permissions: {contents: read, actions: write}` and a last `if: failure()`
+step that calls the run-cancel REST endpoint; if the token is read-only (a
+fork PR) it only prints a warning. Use it so a failed `unit` does not leave a
+long `unit-graph` job holding a runner.
+
 To cap how many heavy suites run at once, give a gate its own `runs_on`
 (same rules as `ci.runs_on`: a label or a non-empty list of labels). It
 overrides `ci.runs_on` for that gate's job only; every other job keeps the
