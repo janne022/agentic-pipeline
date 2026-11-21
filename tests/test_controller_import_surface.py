@@ -181,6 +181,31 @@ def test_dispatch_mixin_holds_the_dispatch_methods():
     assert not set(DISPATCH_MIXIN_METHODS) & set(vars(ctl.Controller))
 
 
+VERIFICATION_MIXIN_METHODS = """
+_worktree_conflict _legacy_verifier_history_unknown _require_known_verifier_history
+_require_worktree_available _require_no_verification_reservation _reserve_verification
+_release_verification _writers_terminated _require_verifier_supervision
+_require_verified_dependencies _owned_receipt_paths request_milestone_verification
+verify_milestone_from_worker_claim run_independent_milestone_verification
+_run_reserved_verification detect_source_or_contract_mutation
+""".split()
+
+
+def test_verification_mixin_holds_the_verification_methods():
+    on_mixin = {n for n in vars(ctl._VerificationMixin) if not n.startswith("__")}
+    assert on_mixin == set(VERIFICATION_MIXIN_METHODS)
+    assert not set(VERIFICATION_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+CI_MIXIN_METHODS = "_require_ci_admission observe_ci process_ci_notification".split()
+
+
+def test_ci_mixin_holds_the_ci_methods():
+    on_mixin = {n for n in vars(ctl._CIMixin) if not n.startswith("__")}
+    assert on_mixin == set(CI_MIXIN_METHODS)
+    assert not set(CI_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
 def _has_refusal_wrapper(fn) -> bool:
     return any(f.__code__.co_name == "wrapper" and f.__code__.co_filename == ctl.__file__ for f in _functions(fn))
 
