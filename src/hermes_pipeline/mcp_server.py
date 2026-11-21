@@ -211,20 +211,32 @@ def fit_envelope(envelope: dict[str, Any], max_bytes: int) -> dict[str, Any]:
     if _size(envelope) > max_bytes:
         # Still over (e.g. a very long `repo`): a fixed-shape envelope whose only
         # free-text fields are capped, so it fits MIN_BYTES for any input.
-        envelope = _minimal_envelope(envelope)
+        envelope = _minimal_envelope(envelope, max_bytes)
     return envelope
 
 
-_MINIMAL_TEXT_CHARS = 64
+_MINIMAL_TEXT_BYTES = 128
+
+
+def _rendered_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
 def _cap_text(value: Any) -> Any:
-    if isinstance(value, str) and len(value) > _MINIMAL_TEXT_CHARS:
-        return value[:_MINIMAL_TEXT_CHARS] + "..."
-    return value
+    """Cut a string on character boundaries until its rendered JSON fits."""
+    if not isinstance(value, str) or _rendered_bytes(value) <= _MINIMAL_TEXT_BYTES:
+        return value
+    lo, hi = 0, len(value)
+    while lo < hi:  # largest prefix whose rendering (with marker) fits
+        mid = (lo + hi + 1) // 2
+        if _rendered_bytes(value[:mid] + "...") <= _MINIMAL_TEXT_BYTES:
+            lo = mid
+        else:
+            hi = mid - 1
+    return value[:lo] + "..."
 
 
-def _minimal_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+def _minimal_envelope(envelope: dict[str, Any], max_bytes: int) -> dict[str, Any]:
     omitted = envelope.get("omitted")
     omitted = omitted if isinstance(omitted, dict) else {}
     minimal: dict[str, Any] = {
@@ -239,12 +251,18 @@ def _minimal_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         minimal["errors_omitted"] = envelope["errors_omitted"]
     if "repo" in envelope:
         repo = envelope["repo"]
-        capped = _cap_text(repo)
-        minimal["repo"] = capped
-        if capped != repo:
+        minimal["repo"] = _cap_text(repo)
+        if minimal["repo"] != repo:
             minimal["repo_truncated"] = True
+    if minimal["tool"] != envelope.get("tool"):
+        minimal["tool_truncated"] = True
     if "bounds" in envelope:
         minimal["bounds"] = envelope["bounds"]
+    # Belt: whatever the inputs, the bound holds.
+    for name in ("repo", "tool", "bounds"):
+        if _size(minimal) <= max_bytes:
+            break
+        minimal.pop(name, None)
     return minimal
 
 

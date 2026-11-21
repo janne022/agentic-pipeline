@@ -46,3 +46,18 @@ def test_a_frame_that_fits_after_dropping_caveat_is_unchanged_in_shape() -> None
     assert _size(out) <= MIN_BYTES
     assert out["tool"] == "decisions_list"
     assert "results" in out and "bounds" in out
+
+
+@pytest.mark.parametrize("max_bytes", [MIN_BYTES, 1500])
+@pytest.mark.parametrize("char", ["\x00", "é", "日", "😀", '"', "\\"])
+def test_minimal_envelope_holds_the_bound_for_any_tool_and_repo(
+    char: str, max_bytes: int
+) -> None:
+    frame = _big_frame(10)
+    frame["tool"] = char * 5000
+    frame["repo"] = char * 5000
+
+    out = fit_envelope(frame, max_bytes)
+
+    assert _size(out) <= max_bytes
+    assert out["truncated"] is True
