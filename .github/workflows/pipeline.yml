@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v7
       with:
@@ -74,6 +75,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v7
       with:
@@ -122,6 +124,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v7
       with:
@@ -170,7 +173,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12"
-    if: github.event_name == 'pull_request'
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'pull_request')
     steps:
     - uses: actions/checkout@v7
       with:
@@ -219,6 +222,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v7
       with:
@@ -267,6 +271,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v7
       with:
@@ -312,9 +317,11 @@ jobs:
     - Linux
     - X64
     - hermes-pipeline
+    - hermes-heavy
     timeout-minutes: 90
     env:
       UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v7
     - uses: astral-sh/setup-uv@v10.2.0

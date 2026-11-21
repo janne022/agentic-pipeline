@@ -656,7 +656,12 @@ def _scan_ui_native_confirm(f: DiffFile, result: G0Result) -> None:
         stripped = text.strip()
         if stripped.startswith(("//", "/*", "*", "<!--")):
             continue
-        if not _NATIVE_DIALOG_RE.search(_strip_comment(text)):
+        code = re.sub(
+            r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`",
+            '""',
+            _strip_comment(text),
+        )
+        if not _NATIVE_DIALOG_RE.search(code):
             continue
         _maybe_allow(
             result,
@@ -1044,7 +1049,10 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                             ),
                         )
             # empty-body (node/ts): empty arrow-function body
-            if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", text):
+            empty_arrow_text = (
+                _MOCK_NOOP_RE.sub("", text) if is_js_test_file(f.path) else text
+            )
+            if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", empty_arrow_text):
                 if not f.path.endswith(".d.ts") and "abstract" not in text:
                     _maybe_allow(
                         result,
@@ -1143,6 +1151,21 @@ SKIP_MARKERS = {
     "java": re.compile(r"@Disabled\b"),
     "java-kotlin": re.compile(r"@Disabled\b"),
 }
+
+
+_JS_TEST_FILE_RE = re.compile(r"(?:^|/)(?:[^/]+\.(?:test|spec)\.[^/]+|__tests__/.+)$")
+
+
+def is_js_test_file(path: str) -> bool:
+    """`*.test.*`, `*.spec.*` or anything under `__tests__/` (#303)."""
+    return bool(_JS_TEST_FILE_RE.search(path.replace("\\", "/")))
+
+
+# An empty arrow passed directly as a mock/spy implementation (#303).
+_MOCK_NOOP_RE = re.compile(
+    r"(?:\.mockImplementation(?:Once)?|\b(?:vi|jest)\.fn)\(\s*(?:async\s+)?"
+    r"(?:\([^()]*\)|\w+)\s*=>\s*\{\s*\}\s*\)"
+)
 
 
 def is_test_path(path: str) -> bool:

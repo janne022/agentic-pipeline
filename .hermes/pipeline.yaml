@@ -22,7 +22,12 @@ gates:
   # which runs this same command through /bin/sh inside a uv venv that has no
   # pip. A gate command that only works in CI is a gate the local ladder
   # cannot run.
-  unit: { cmd: "PYTHONPATH=src uv run pytest -q", timeout_minutes: 90 }
+  # runs_on: only runners labelled hermes-heavy take the ~25 min suite, so at
+  # most that many run at once; the other jobs keep the shared label set.
+  unit:
+    cmd: "PYTHONPATH=src uv run pytest -q"
+    timeout_minutes: 90
+    runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
 
 ci:
   contract: janne022/hermes-pipeline
