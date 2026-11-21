@@ -169,13 +169,18 @@ def push_directory(command: str, cwd: str) -> str:
 
     The hook sees the session's cwd from before the command runs, so a push in
     another worktree is located from the command itself. Anything less direct
-    (variables, subshells) falls back to cwd.
+    (variables, subshells) falls back to cwd. On Windows, Git Bash's ``/c/...``
+    drive spelling is converted as G-B3 does (#316). A target that is not an
+    existing directory also falls back to cwd: the push cannot run there, and
+    crashing on it would be a false refusal.
     """
     for pattern in (_GIT_C_PUSH_RE, _LEADING_CD_RE):
         match = pattern.search(command)
         if match:
-            target = Path(os.path.expanduser(match.group(1).strip("\"'")))
-            return str(target if target.is_absolute() else Path(cwd) / target)
+            spelled = _load_plugin()._msys_drive_path(match.group(1).strip("\"'"), os.name == "nt")
+            target = Path(os.path.expanduser(spelled))
+            resolved = target if target.is_absolute() else Path(cwd) / target
+            return str(resolved) if resolved.is_dir() else cwd
     return cwd
 
 
