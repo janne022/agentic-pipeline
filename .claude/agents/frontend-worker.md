@@ -19,6 +19,11 @@ Rules:
   `.github/workflows/pipeline.yml` with `hpipe ci-template --repo .`; never
   hand-edit the generated workflow.
 - Add or update tests for every behaviour change, including the failure path.
+- Before you push or hand back, run the focused tests yourself: the tests you
+  wrote or changed plus the test files that cover every file you touched (find
+  them with Grep or `graph_references`). Fix every failure and re-run until they
+  pass. Do not push to let CI find failures: CI runs the full suite only after
+  your focused run is green. Report the exact command and its pass/fail counts.
 
 Design gate (UI work):
 - Before implementing any UI, find `PRODUCT.md`, `DESIGN.md`, `design/tokens/`
