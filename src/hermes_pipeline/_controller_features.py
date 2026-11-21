@@ -656,7 +656,7 @@ class _FeaturesMixin:
                 if signed is not None:
                     result["signed_by"] = signed
                     # No revision bump: the approval changes no feature state, so replay still chains.
-                    event = "TEST_CORRECTION_APPROVED"
+                    event = "TEST_CORRECTION_APPROVED"  # g0:allow:secrets docs/authority-inventory.md public event enum, not a credential
                     self._append_journal(
                         conn, feature_id=feature_id, milestone_id=None, event_type=event,
                         actor_role="signed_approver", run_id=None, lease_id=None,

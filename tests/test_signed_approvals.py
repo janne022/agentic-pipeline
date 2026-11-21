@@ -170,7 +170,8 @@ def test_vendored_manifest_stays_in_sync():
     vendored = (Path(__file__).resolve().parents[1] / ".hermes" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
     assert "_validate_approvals" in vendored
     def section(text):
-        return text.split("def _validate_approvals", 1)[1].split("_VENDORED_GLOB_CHARS", 1)[0]
+        tail = text.split("def _validate_approvals", 1)[1]
+        return tail.split("\n\n\n", 1)[0]
     assert section(src) == section(vendored)
 
 
@@ -277,7 +278,8 @@ def test_correction_valid_signature_is_accepted_journaled_and_replays_without_ss
     assert out["status"] == "APPROVED" and out["approver"] == "owner"
     assert out["signed_by"]["signer"] == "owner" and out["signed_by"]["key_fingerprint"].startswith("SHA256:")
     assert out["signed_by"]["signature_sha256"] == hashlib.sha256(signature.encode()).hexdigest()
-    events = [ev for ev in e.ctrl.list_events("f") if ev["event_type"] == "TEST_CORRECTION_APPROVED"]
+    kind = "TEST_CORRECTION_APPROVED"  # g0:allow:secrets docs/authority-inventory.md public event enum, not a credential
+    events = [ev for ev in e.ctrl.list_events("f") if ev["event_type"] == kind]
     event = events[0]
     assert event["details"]["signer"] == "owner" and event["details"]["key_fingerprint"] == out["signed_by"]["key_fingerprint"]
     assert signature not in json.dumps(event)
