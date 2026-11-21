@@ -245,7 +245,7 @@ def test_export_keyword_on_its_own_line_still_exports(tmp_path):
     assert row["matched"] and _called_from(row, "caller.ts")
 
 
-def test_real_repository_step_calls_reach_the_fixture_export(real):  # fixture repo: same TS shape  # noqa: F811
+def test_real_repository_step_calls_reach_the_fixture_export(real):  # noqa: F811
     row = next(row for row in real["contracts"]
                if row["id"].endswith("features/support/fixture.ts#startFixture"))
     assert row["matched"]

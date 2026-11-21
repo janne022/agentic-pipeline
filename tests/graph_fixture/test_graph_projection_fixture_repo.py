@@ -95,6 +95,11 @@ class TestRealRepositoryActionableFindings:
 
         # All four are imported from the standard library or from dataclasses in
         # this repository, so none of them is a missing definition.
+        #
+        # The extractor emits no contract row at all for an imported name that
+        # is only called (the real repository has none either), so there is
+        # nothing to assert presence of: the guard stays rather than inventing
+        # a row the extractor does not produce.
         for name in ("asdict", "dataclass", "field", "Path"):
             row = rows.get(name)
             if row is not None:
@@ -111,6 +116,8 @@ class TestRealRepositoryActionableFindings:
         # ``blocked_import`` is not asserted here either, but it *is* cleared:
         # the nested helper is handed to ``patch(...)`` as a ``side_effect``, so
         # it is held as a value. That is the ``value-reference`` class below.
+        # Like the imported helpers above, no row exists for it on either the
+        # fixture or the real repository, so presence cannot be asserted.
         for name in ("real_import",):
             row = rows.get(name)
             if row is not None:
@@ -124,8 +131,8 @@ class TestRealRepositoryActionableFindings:
         # store.py calls cls(...) from classmethods; the interpreter supplies
         # that first argument, so it is not an undefined symbol.
         row = rows.get("cls")
-        if row is not None:
-            assert row["actionable"] is False
+        assert row is not None, "the fixture's classmethod calls cls(...)"
+        assert row["actionable"] is False
 
     def test_a_callback_parameter_is_not_a_missing_definition(
         self, real: dict
@@ -136,8 +143,8 @@ class TestRealRepositoryActionableFindings:
         # at line 179. The caller's argument supplies it, so the name is bound
         # even though no definition node exists for it.
         row = rows.get("emit")
-        if row is not None:
-            assert row["actionable"] is False
+        assert row is not None, "the fixture's nested emit() must yield a row"
+        assert row["actionable"] is False
 
 
 class TestTheMeasuredCorpus:

@@ -265,7 +265,11 @@ def run(path):
     result = G0Result()
     result.items.extend(lines)
     project_graph(path)
-    return _maybe_allow(str(path), print)
+
+    def emit(line):
+        lines.append(line)
+
+    return _maybe_allow(str(path), emit)
 ''',
     "src/svc/jobs.py": '''\
 """Background work: a function handed to a thread, never called by name."""

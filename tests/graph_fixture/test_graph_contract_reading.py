@@ -125,7 +125,7 @@ class TestAGlossDescribesItsOwnRow:
     def test_a_matched_row_is_never_told_it_has_no_caller(self, fx_repo: Path) -> None:  # noqa: F811
         """The same defect, smaller, in ``runner-invoked``.
 
-        Nine rows on this repository are classified ``runner-invoked`` *and*
+        Rows like these are classified ``runner-invoked`` *and*
         matched, and the class sentence used to say "Having no in-repo caller is
         expected" of every one of them - the same row-contradicting gloss as
         B8, one class down.
