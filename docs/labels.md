@@ -1,0 +1,89 @@
+---
+doc_id: labels
+kind: feature
+title: Issue and PR labels (hpipe labels)
+status: current
+covers:
+  - src/hermes_pipeline/labels.py
+  - .hermes/labels.yaml
+  - tests/test_labels.py
+fingerprint: sha256:f890b5caaa505e72874f7f36cb5cfd4f66ad4bbe1628691716ac5ed041e578a2
+---
+
+`hpipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
+
+# Issue and PR labels
+
+## What it does
+
+Labels come in families, one colour band each: `type/` (bug, feature, refactor, docs, test, ci, chore, epic, follow-up; at most one inferred per item), `status/` (blocked, needs-owner, ready-for-review, changes-requested; set by hand), `risk/` (security, breaking) and `area/` (declared per repo). The type and area are inferred from the title and, for PRs, the changed files. `risk/security` is inferred from paths only.
+
+```bash
+uv run hpipe labels check --repo .                 # validate .hermes/labels.yaml
+uv run hpipe labels sync                           # dry run: create|update|unchanged <name>
+uv run hpipe labels sync --apply                   # write the taxonomy to GitHub
+uv run hpipe labels suggest --pr 12 --json         # {"number","title","current","add"}
+uv run hpipe labels apply --all-open               # dry run over open issues and PRs
+uv run hpipe labels apply --pr 12 --apply          # add the missing labels
+```
+
+## Why it exists
+
+Hand-labelling drifts, and GitHub's defaults do not say which part of the pipeline a change touches. A taxonomy in the repo is reviewable, and inference makes the label a by-product of the title and diff.
+
+## Using it
+
+Optional config in `.hermes/labels.yaml`:
+
+```yaml
+version: 1
+extends: default          # or none
+exclusive: [type]
+labels:
+  - name: area/guard
+    color: 5319e7         # 6 hex digits; quote values like "000000"
+    description: The guard hook and its rules
+    match:
+      paths: ["plugins/pipeline-guard/**"]   # ** spans segments, * and ? stay in one
+      title: ['^guard\b']                    # regex, case-insensitive search
+remove: [type/chore]      # drop built-in labels
+```
+
+A repo label with a built-in name replaces it in place; new labels follow the built-ins. After opening a PR, run `uv run hpipe labels apply --pr <n> --apply`.
+
+## Design decisions
+
+- REST only (`gh api`): GraphQL is unavailable in some sessions.
+- `apply` never removes a label, so a hand-set label is never undone.
+
+## Behaviour worth knowing
+
+- An item that already has a `type/*` label gets no inferred type.
+- `apply --apply` refuses (exit 2) a label the repo does not have yet; run `sync --apply` first. Otherwise GitHub would create it uncoloured.
+- `sync --prune` deletes only labels in a family the taxonomy manages (for example a stray `type/old`), never GitHub's built-ins.
+- Every error exits 2 with a message on stderr. Dry runs are the default for `sync` and `apply`.
+- `docs` is a type, not an area. A PR whose files are all `*.md` or under `docs/` gets `type/docs`.
+
+## Known limitations
+
+- `status/*` labels are never set automatically.
+- Title inference is regex-based and can be wrong; it is a starting point, edit the labels by hand.
+- Nothing runs `apply` in CI yet.
+
+## Changing it
+
+Keep inference deterministic and additive. `tests/test_labels.py` pins the taxonomy, validation errors, glob semantics and the dry-run default. Update this doc when a family or command changes.
+
+## Verification
+
+```bash
+uv run pytest -q tests/test_labels.py
+uv run hpipe labels check --repo .
+scripts/doc-stale.py --stamp docs/labels.md
+```
+
+## Change log
+
+| Date | Change |
+|------|--------|
+| 2026-11-21 | Initial version. |
