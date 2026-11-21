@@ -5,7 +5,7 @@ title: Extending the pipeline for your repo
 status: current
 covers:
   - src/hermes_pipeline/extensions.py
-fingerprint: sha256:b267b193a5fdb5a8d7547864b8d633882f408eb3e3e991afca67f9298648f97e
+fingerprint: sha256:3d649721e288626546ace3403b9e9ad7e54b03cd14b2557e2d2cc3e30e82ed7b
 ---
 
 # Extending the pipeline for your repo
@@ -27,8 +27,9 @@ behave yet. What exists now:
 - `hpipe flow show [--repo DIR] [--json]` prints the effective flow, each
   station tagged `[spine]`, `[builtin]` or `[user]` with its source.
 - `hpipe check` **refuses** a manifest with `gates.custom` (exit 2): a declared
-  gate is never silently skipped. Sections `roles`, `flow`, `ports` and
-  `extensions` load with a warning that they are not wired.
+  gate is never silently skipped. Sections `flow`, `ports` and
+  `extensions` load with a warning that they are not wired. `roles` is wired
+  from phase 4 and no longer warns.
 
 | Section | Validated now | Takes effect in |
 |---|---|---|
@@ -102,6 +103,17 @@ Rules the validator enforces:
   implementer, reviewer and verifier must remain. Body and append files must be
   `.md` files under `.hermes/roles/` that exist and do not escape through a
   symlink.
+  Roles are rendered from phase 4 by `hpipe agent init/doctor`, `hpipe install
+  claude` and the belt preflight, all from the same merged set: removed
+  built-ins are left out, `append` adds the file's text after the built-in body,
+  a new role gets its `description`, tools (inherited from `extends`), model
+  (the extended role's, else `inherit`) and body (the `body` file, else the
+  extended role's), plus a "Skills" section naming declared `skills`. Files are
+  read at render time. A rendered role never holds a write tool when read-only,
+  nor a delegation tool. `validate` also reports `removed`: removed built-ins
+  still on disk, which are not misconfigured; `init` deletes a removed
+  built-in's Claude file only if it is still the untouched built-in rendering,
+  otherwise it is a conflict.
 - **Routing.** Rules are `{when: {surfaces|risk: [..]}, role, tier?}` plus
   exactly one `{default: role}` as the last rule. Targets must be existing
   implementer roles. Without user routing the effective flow shows the rules

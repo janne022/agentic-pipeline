@@ -85,34 +85,45 @@ def opencode_permission(role: dict[str, Any]) -> dict[str, Any]:
     return perm
 
 
-def render_opencode_agents() -> dict[str, dict[str, Any]]:
-    roles = _roles()
+def _merged(project: Path | None) -> dict[str, tuple[dict[str, Any], str]]:
+    """The roles to render (built-ins plus the project's overlay) with final bodies."""
+    try:
+        return agent_roles.merged_roles(project=project)
+    except RoleError as exc:
+        raise RenderError(str(exc)) from exc
+
+
+def _removed(merged: dict[str, Any]) -> list[str]:
+    """Built-in roles the overlay removed."""
+    return [n for n in REQUIRED_ROLES if n not in merged]
+
+
+def render_opencode_agents(project: Path | None = None) -> dict[str, dict[str, Any]]:
     return {
         name: {
-            "description": roles[name]["description"],
+            "description": role["description"],
             "mode": "subagent",
-            "prompt": _body(name),
-            "permission": opencode_permission(roles[name]),
+            "prompt": body,
+            "permission": opencode_permission(role),
         }
-        for name in REQUIRED_ROLES
+        for name, (role, body) in _merged(project).items()
     }
 
 
-def render_codex_profiles() -> dict[str, dict[str, str]]:
-    roles = _roles()
+def render_codex_profiles(project: Path | None = None) -> dict[str, dict[str, str]]:
     return {
         name: {
-            "sandbox_mode": "read-only" if roles[name]["access"] == "read-only" else "workspace-write",
+            "sandbox_mode": "read-only" if role["access"] == "read-only" else "workspace-write",
             "approval_policy": CODEX_APPROVAL,
-            "developer_instructions": _body(name),
+            "developer_instructions": body,
         }
-        for name in REQUIRED_ROLES
+        for name, (role, body) in _merged(project).items()
     }
 
 
-def render_codex_block() -> str:
+def render_codex_block(project: Path | None = None) -> str:
     lines = [CODEX_BEGIN]
-    for name, profile in render_codex_profiles().items():
+    for name, profile in render_codex_profiles(project).items():
         lines.append(f"[profiles.{name}]")
         for key, value in profile.items():
             lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
@@ -171,17 +182,32 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
     With conflicts and no `force`, nothing is written.
     """
     target = _paths(harness, project)
+    merged = _merged(project)
+    removed = _removed(merged)
     if harness == "claude":
-        rendered = agent_roles.render_all()
+        rendered = {n: agent_roles.render(role, body) for n, (role, body) in merged.items()}
         changes = {f"{n}.md": t for n, t in rendered.items()
                    if agent_roles._normalized(target / f"{n}.md") != t}
         conflicts = [f"{target / n}" for n in changes if (target / n).exists()]
+        # A removed built-in's file goes only if it is still the untouched rendering.
+        builtin = agent_roles.render_all()
+        deletions: list[str] = []
+        for n in removed:
+            have = agent_roles._normalized(target / f"{n}.md")
+            if have is None:
+                continue
+            if have == builtin[n] or force:
+                deletions.append(f"{n}.md")
+            else:
+                conflicts.append(f"{target / n}.md: removed role was edited by hand")
         if conflicts and not force:
             return [], conflicts
         target.mkdir(parents=True, exist_ok=True)
         for n, t in changes.items():
             (target / n).write_bytes(t.encode("utf-8"))
-        return [str(target / n) for n in changes], []
+        for n in deletions:
+            (target / n).unlink()
+        return [str(target / n) for n in changes] + [f"{target / n} (removed)" for n in deletions], []
     if harness == "opencode":
         data = _load_json(target)
         agents = data.get("agent")
@@ -189,29 +215,32 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
             agents = {}
         if not isinstance(agents, dict):
             raise RenderError(f"{target}: 'agent' must be an object")
-        wanted = render_opencode_agents()
+        wanted = render_opencode_agents(project)
         changes_o = [n for n, v in wanted.items() if agents.get(n) != v]
         conflicts = [f"{target}: agent.{n}" for n in changes_o if n in agents]
         if conflicts and not force:
             return [], conflicts
-        if not changes_o:
+        drops = [n for n in removed if n in agents]
+        if not changes_o and not drops:
             return [], []
         agents.update({n: wanted[n] for n in changes_o})
+        for n in drops:
+            del agents[n]
         data["agent"] = agents
         data.setdefault("$schema", "https://opencode.ai/config.json")
         target.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
                           encoding="utf-8")
-        return [f"{target}: agent.{n}" for n in changes_o], []
+        return [f"{target}: agent.{n}" for n in changes_o + drops], []
     text = _read(target) or ""
     before, block, after = _codex_split(text)
-    new_block = render_codex_block()
+    new_block = render_codex_block(project)
     if block == new_block:
         return [], []
     if block is not None:
         conflicts = [f"{target}: managed block differs"]
     else:
         existing = (_load_toml(target).get("profiles") or {})
-        conflicts = [f"{target}: profiles.{n}" for n in REQUIRED_ROLES if n in existing]
+        conflicts = [f"{target}: profiles.{n}" for n in merged if n in existing]
     if conflicts and not force:
         return [], conflicts
     if block is None and conflicts:
@@ -229,24 +258,34 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
 
 
 def validate(harness: str, project: Path) -> dict[str, list[str]]:
-    """Report `missing`, `misconfigured` and `unknown` roles for a harness."""
+    """Report `missing`, `misconfigured`, `unknown` and `removed` roles for a harness.
+
+    `removed` lists built-ins the project's overlay removed that are still
+    present; they are not misconfigured.
+    """
     target = _paths(harness, project)
+    merged = _merged(project)
+    gone = _removed(merged)
     missing: list[str] = []
     bad: list[str] = []
     unknown: list[str] = []
+    removed: list[str] = []
+    known = set(merged) | ADAPTER_ROLES | set(gone)
     if harness == "claude":
-        for n in REQUIRED_ROLES:
+        for n, (role, body) in merged.items():
             have = agent_roles._normalized(target / f"{n}.md")
             if have is None:
                 missing.append(n)
-            elif have != agent_roles.render_all()[n]:
+            elif have != agent_roles.render(role, body):
                 bad.append(f"{n}: differs from the manifest rendering")
+        removed = [n for n in gone if (target / f"{n}.md").exists()]
     elif harness == "opencode":
         agents = _load_json(target).get("agent") or {}
         if not isinstance(agents, dict):
             raise RenderError(f"{target}: 'agent' must be an object")
-        wanted = render_opencode_agents()
-        for n in REQUIRED_ROLES:
+        wanted = render_opencode_agents(project)
+        removed = [n for n in gone if n in agents]
+        for n in merged:
             have = agents.get(n)
             if have is None:
                 missing.append(n)
@@ -256,11 +295,12 @@ def validate(harness: str, project: Path) -> dict[str, list[str]]:
                 for key in ("permission", "mode", "prompt", "description"):
                     if have.get(key) != wanted[n][key]:
                         bad.append(f"{n}: {key} differs from the manifest")
-        unknown = sorted(n for n in agents if n not in REQUIRED_ROLES and n not in ADAPTER_ROLES)
+        unknown = sorted(n for n in agents if n not in known)
     else:
         profiles = _load_toml(target).get("profiles") or {}
-        wanted_p = render_codex_profiles()
-        for n in REQUIRED_ROLES:
+        wanted_p = render_codex_profiles(project)
+        removed = [n for n in gone if n in profiles]
+        for n in merged:
             have = profiles.get(n)
             if have is None:
                 missing.append(n)
@@ -268,8 +308,8 @@ def validate(harness: str, project: Path) -> dict[str, list[str]]:
                 for key, value in wanted_p[n].items():
                     if have.get(key) != value:
                         bad.append(f"{n}: {key} differs from the manifest")
-        unknown = sorted(n for n in profiles if n not in REQUIRED_ROLES and n not in ADAPTER_ROLES)
-    return {"missing": missing, "misconfigured": bad, "unknown": unknown}
+        unknown = sorted(n for n in profiles if n not in known)
+    return {"missing": missing, "misconfigured": bad, "unknown": unknown, "removed": removed}
 
 
 def agent_cli_main(argv: list[str]) -> int:
@@ -307,7 +347,9 @@ def agent_cli_main(argv: list[str]) -> int:
         print(f"misconfigured: {n}")
     for n in report["unknown"]:
         print(f"unknown: {n}")
-    if any(report.values()):
+    for n in report["removed"]:
+        print(f"removed by the overlay but still present: {n}")
+    if report["missing"] or report["misconfigured"] or report["unknown"]:
         return 1
     print(f"ok: {args.harness} roles match the manifest")
     return 0
