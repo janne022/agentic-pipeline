@@ -5,7 +5,7 @@ title: Extending the pipeline for your repo
 status: current
 covers:
   - src/hermes_pipeline/extensions.py
-fingerprint: sha256:3d649721e288626546ace3403b9e9ad7e54b03cd14b2557e2d2cc3e30e82ed7b
+fingerprint: sha256:d445413dc99bf336733cf1af8f4478e1b775762ab6af24e4bc3cac784216946b
 ---
 
 # Extending the pipeline for your repo
@@ -133,9 +133,12 @@ Rules the validator enforces:
 
 - Nothing declared here runs yet; see the table above for the phase that wires
   each section. Labels for issues and PRs are a separate thread.
-- The freeze of extension files, the guard rules for `.hermes/roles/**` and the
-  `extension-change` gate arrive in phase 2. Until then an extension change is
-  not protected by those checks.
+- Phase 2a is done: the harness freeze covers every file under
+  `.hermes/roles/`, `.hermes/steps/` and `.hermes/extensions/` plus the
+  manifest's `gates`, `roles`, `flow`, `ports` and `extensions` sections, and
+  the guard and merge decision treat those paths as enforcement config needing
+  the owner's approval. The signed-approval `extension-change` gate waits for
+  #383.
 
 ## Changing it
 
