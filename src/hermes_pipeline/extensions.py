@@ -26,6 +26,7 @@ from typing import Any
 import yaml
 
 from . import agent_roles, manifest as mf
+from .extension_paths import EXTENSION_DIRS, LINE_SECTIONS
 from .model_routing import TIER_NAMES
 
 API_VERSION = 1
