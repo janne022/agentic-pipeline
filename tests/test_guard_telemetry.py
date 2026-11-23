@@ -83,7 +83,7 @@ def test_refusal_rule_id(message, rule):
 
 
 def test_every_plugin_rule_id_is_recognised():
-    plugin = guard_hook._load_hook(guard_hook.pipeline_root())._load_plugin()
+    plugin = guard_hook.guard_adapter._load_plugin()
     for rule in plugin.RULE_IDS:
         assert al.refusal_rule_id(f"[{rule}] x") == rule
 

@@ -1,10 +1,14 @@
 """Claude Code PreToolUse hook entry point for target repositories.
 
-``python -m hermes_pipeline.guard_hook`` runs the hook adapter and the
+``python -m hermes_pipeline.guard_hook`` runs ``guard_adapter`` and the
 pipeline-guard plugin of the hermes-pipeline checkout this package comes from,
 so a repository installed with ``hpipe install claude`` carries no copy of the
 guard that can drift: rules, push gates and the ``PIPELINE_GUARD_DISABLE``
-bypass are exactly those of ``.claude/hooks/pipeline_guard.py``.
+bypass are those of ``guard_adapter`` (the logic behind
+``.claude/hooks/pipeline_guard.py``). The installed command runs the checkout's
+virtualenv interpreter directly, not ``uv run``. The work tree is found by a
+walk up to ``.git`` (no ``git`` subprocess) and ``yaml`` is imported only when
+the target has a manifest.
 
 The push gates still run the *pushed* repository's ``.hermes/pipeline/run_gate.py``
 (written by ``hpipe init``); a repository without one has no gates to run.
@@ -42,17 +46,14 @@ wires it (follow-up; agents cannot edit ``.claude/hooks``).
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from hermes_pipeline import guard_adapter
 from hermes_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES
 
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
@@ -67,7 +68,6 @@ WRITE_REFUSAL = (
     "set claude.main_thread_writes: allow in .hermes/pipeline.yaml."
 )
 
-HOOK_RELATIVE = Path(".claude") / "hooks" / "pipeline_guard.py"
 PLUGIN_RELATIVE = Path("plugins") / "pipeline-guard" / "__init__.py"
 
 
@@ -96,18 +96,7 @@ def pipeline_root() -> Path:
 
 def missing_parts(root: Path) -> list[str]:
     """Files the guard needs under ``root`` that are not there."""
-    return [str(rel) for rel in (HOOK_RELATIVE, PLUGIN_RELATIVE)
-            if not (Path(root) / rel).is_file()]
-
-
-def _load_hook(root: Path) -> Any:
-    path = root / HOOK_RELATIVE
-    spec = importlib.util.spec_from_file_location("hpipe_claude_hook", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return [str(rel) for rel in (PLUGIN_RELATIVE,) if not (Path(root) / rel).is_file()]
 
 
 def _guard_disabled() -> bool:
@@ -128,35 +117,21 @@ def is_main_thread(payload: dict[str, Any]) -> bool:
     return not agent_type or agent_type == "orchestrator"
 
 
-class _GitUnavailable(Exception):
-    """git could not say whether the start directory is in a work tree."""
-
-
 def _project_toplevel(payload: dict[str, Any]) -> Path | None:
-    """The work tree root, None if not in a git work tree, else _GitUnavailable."""
+    """The work tree root, None if not in a git work tree."""
     start = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
     if not isinstance(start, str) or not start:
         return None
-    try:
-        out = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise _GitUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
-    top = out.stdout.strip()
-    if out.returncode != 0:
-        err = (out.stderr or "").strip()
-        if "not a git repository" in err.lower():
-            return None
-        raise _GitUnavailable(f"git exit {out.returncode}: {err}"[:200])
-    if not top:
-        raise _GitUnavailable("git returned no toplevel")
-    return Path(top).resolve()
+    top = guard_adapter.git_toplevel(start)
+    return top.resolve() if top is not None else None
 
 
 def _fence_opted_out(top: Path) -> bool:
     manifest = top / ".hermes" / "pipeline.yaml"
     if not manifest.is_file():
         return False
+    import yaml  # only a target with a manifest pays for it
+
     try:
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, yaml.YAMLError):
@@ -182,12 +157,7 @@ def main_thread_fence(payload: Any) -> str | None:
     if not isinstance(tool_input, dict):
         tool_input = {}
     if tool in WRITE_TOOLS:
-        try:
-            top = _project_toplevel(payload)
-        except _GitUnavailable as exc:
-            return ("pipeline-guard (fail-closed): git could not resolve the repository, "
-                    f"so a main-session write cannot be checked ({exc}). "
-                    "Delegate the change to a subagent or fix git.")
+        top = _project_toplevel(payload)
         if top is not None and _fence_opted_out(top):
             return None
         raw_path = tool_input.get("file_path", tool_input.get("notebook_path"))
@@ -205,10 +175,7 @@ def main_thread_fence(payload: Any) -> str | None:
             return WRITE_REFUSAL
         return WRITE_REFUSAL if _inside(resolved, top) else None
     if tool in SPAWN_TOOLS:
-        try:
-            top = _project_toplevel(payload)
-        except _GitUnavailable:
-            top = None  # opt-out unreadable: the fence stays on
+        top = _project_toplevel(payload)
         if top is not None and _fence_opted_out(top):
             return None
         subagent = tool_input.get("subagent_type")
@@ -275,11 +242,6 @@ def main() -> int:
               f"checkout {root} lacks {', '.join(absent)}", file=sys.stderr)
         return 2
     try:
-        hook = _load_hook(root)
-    except Exception as exc:  # fail closed, like the adapter
-        print(f"pipeline-guard internal error (fail-closed): {exc!r}", file=sys.stderr)
-        return 2
-    try:
         raw = sys.stdin.read()
         message = None if _guard_disabled() else main_thread_fence(_parse_payload(raw))
     except Exception as exc:  # fail closed, like the adapter
@@ -294,7 +256,7 @@ def main() -> int:
     tee = _StderrTee(real_stderr)
     sys.stderr = tee
     try:
-        code = int(hook.main())
+        code = int(guard_adapter.main())
     finally:
         sys.stderr = real_stderr
     if code == 2:
