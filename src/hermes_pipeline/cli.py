@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return worktrees_main(list(argv[1:]))
 
+    if argv and argv[0] == "handoff":
+        from .handoff import handoff_main
+
+        return handoff_main(list(argv[1:]))
+
     if argv and argv[0] == "labels":
         from .labels import labels_main
 
@@ -71,6 +76,16 @@ def main(argv: list[str] | None = None) -> int:
         from .agent_render import agent_cli_main
 
         return agent_cli_main(list(argv[1:]))
+
+    if argv and argv[0] == "ext":
+        from .extensions import ext_cli_main
+
+        return ext_cli_main(list(argv[1:]))
+
+    if argv and argv[0] == "flow":
+        from .extensions import flow_cli_main
+
+        return flow_cli_main(list(argv[1:]))
 
     if argv and argv[0] == "install":
         from .install_claude import install_cli_main
@@ -93,8 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("board", help="start the experimental local controller board")
     sub.add_parser("harnesses", help="report installed agent harness versions")
     sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
+    sub.add_parser("handoff", help="print a bounded next-session brief (PRs, issues, worktrees, refusals)")
     sub.add_parser("labels", help="manage issue/PR labels: list, check, sync, suggest, apply")
-    sub.add_parser("capabilities",help="report per-harness capabilities from the lifecycle contract table")
+    sub.add_parser("capabilities", help="report per-harness capabilities from the lifecycle contract table")
 
     p_check = sub.add_parser("check", help="run the gate ladder")
     p_check.add_argument("--repo", default=".", type=Path)
@@ -352,6 +368,13 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--check", action="store_true",
                          help="exit 1 when any requirement is not verified")
 
+    p_run = sub.add_parser("run", help="drive one feature from intake to a merge decision (the belt)")
+    p_run.add_argument("--feature", required=True)
+    p_run.add_argument("--harness", default="claude")
+    p_run.add_argument("--db", type=Path, default=Path(".hermes/artifacts/pipeline-v2/controller.db"))
+    p_run.add_argument("--project", type=Path, default=Path("."))
+    p_run.add_argument("--json", action="store_true", dest="as_json")
+
     p_find = sub.add_parser(
         "findings",
         help="pattern report over the harvested qa-judge review findings",
@@ -378,6 +401,10 @@ def main(argv: list[str] | None = None) -> int:
     p_deleg_pick.add_argument("--session", default=None, help="session id (default: most recent)")
     p_deleg_pick.add_argument("--all", action="store_true", dest="all_sessions",
                               help="combine every recorded session")
+    p_guard = report_sub.add_parser(
+        "guard", help="top guard refusals per rule (from the activity ledger)")
+    p_guard.add_argument("--repo", default=".", type=Path)
+    p_guard.add_argument("--session", default=None, help="session id (default: all sessions)")
 
     sub.add_parser(
         "controller",
@@ -410,6 +437,9 @@ def main(argv: list[str] | None = None) -> int:
                   if args.ciw_operation == "begin" else ci_wait.tick(limit=args.limit))
         print(json.dumps(result, sort_keys=True))
         return 0
+    if args.command == "run":
+        from .belt import run_cli
+        return run_cli(args)
     if args.command == "probe":
         return _probe(args)
     if args.command == "trace":
@@ -434,8 +464,10 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.command == "report":
-        from .activity_ledger import report_main
+        from .activity_ledger import guard_report_main, report_main
 
+        if args.report_operation == "guard":
+            return guard_report_main(args.repo.resolve(), args.session)
         return report_main(args.repo.resolve(), args.session, args.all_sessions)
 
     repo: Path = args.repo.resolve()

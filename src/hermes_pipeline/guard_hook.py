@@ -33,6 +33,15 @@ Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
 scripts) are not fenced; a pattern guard cannot reliably tell a write from a
 read. The fence makes the default path (Edit/Write) delegate; it is not a
 sandbox.
+
+Telemetry (#314): every refusal this entry point returns (the fence's, the
+adapter's, the push gates') appends a ``guard_refusal`` line (rule id and a
+normalised command shape, never arguments) to ``.hermes/runs/<session>.jsonl``;
+``hpipe report guard`` lists them. Any failure to write it is swallowed. Only
+installed target repos, which run ``python -m hermes_pipeline.guard_hook``,
+record refusals: this repo's own dev hook ``.claude/hooks/pipeline_guard.py``
+does not go through here, so its refusals are not recorded until the owner
+wires it (follow-up; agents cannot edit ``.claude/hooks``).
 """
 
 from __future__ import annotations
@@ -180,6 +189,51 @@ def main_thread_fence(payload: Any) -> str | None:
     return None
 
 
+class _StderrTee:
+    """Write through to the real stderr and keep a bounded copy of the head."""
+
+    LIMIT = 4096
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+        self._buf: list[str] = []
+        self._size = 0
+
+    def write(self, text: str) -> int:
+        if self._size < self.LIMIT:
+            chunk = str(text)[: self.LIMIT - self._size]
+            self._buf.append(chunk)
+            self._size += len(chunk)
+        return self._real.write(text)
+
+    def flush(self) -> None:
+        self._real.flush()
+
+    def text(self) -> str:
+        return "".join(self._buf)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+def _record_refusal(raw: str, message: str) -> None:
+    """Count one refusal in the activity ledger; never raises, never changes the verdict."""
+    try:
+        from hermes_pipeline import activity_ledger
+
+        payload = _parse_payload(raw)
+        if not isinstance(payload, dict):
+            return
+        root = activity_ledger.find_root(payload)
+        if root is None:
+            return
+        shape = activity_ledger.command_shape(payload.get("tool_name"), payload.get("tool_input"))
+        activity_ledger.record_refusal(
+            payload, activity_ledger.refusal_rule_id(message.lstrip()), shape, root)
+    except Exception:  # noqa: BLE001 - telemetry must not alter the guard's verdict
+        return
+
+
 def main() -> int:
     root = pipeline_root()
     absent = missing_parts(root)
@@ -195,9 +249,19 @@ def main() -> int:
         return 2
     if message:
         print(message, file=sys.stderr)
+        _record_refusal(raw, message)
         return 2
     sys.stdin = io.StringIO(raw)
-    return int(guard_adapter.main())
+    real_stderr = sys.stderr
+    tee = _StderrTee(real_stderr)
+    sys.stderr = tee
+    try:
+        code = int(guard_adapter.main())
+    finally:
+        sys.stderr = real_stderr
+    if code == 2:
+        _record_refusal(raw, tee.text())
+    return code
 
 
 if __name__ == "__main__":
