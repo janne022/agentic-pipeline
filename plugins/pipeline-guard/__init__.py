@@ -10,6 +10,7 @@ to pick a push's diff base and it runs ``gh`` and ``git`` to do so.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import re
 from pathlib import Path
@@ -854,12 +855,22 @@ def _unquote(identifier: str) -> str:
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
+def _on_windows() -> bool:
+    """The platform seam: True when paths and quoting are read the Windows way.
+
+    Called at each decision (never cached) so a test can force the Windows reading
+    on any host.
+    """
+    return os.name == "nt"
+
+
 def _looks_like_path(token: str) -> bool:
     """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
     # Accepted gap: a remote spelled `o:x` is read as a drive path here. Windows git
     # reads a one-letter `X:` prefix as a drive too, so the rare false positive only
     # affects a remote name git itself cannot use.
-    if os.name == "nt" and ("\\" in token or _DRIVE_RE.match(token)):
+    if _on_windows() and ("\\" in token or _DRIVE_RE.match(token) or token in (".", "..")):
+        # A bare `..` is the parent: the escape reading of `.\.` yields exactly that.
         return True
     if token.lower().startswith("file:"):
         return True
@@ -1149,9 +1160,11 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
     # Git Bash, and the command text does not say which shell runs it. Read it both
     # ways and check every target either reading yields: ambiguity refuses (fail
     # closed). The POSIX reading alone is what runs elsewhere.
-    readings = (True, False) if os.name == "nt" else (True,)
+    # The no-escape reading runs first so the escape reading can be compared with it.
+    readings = (False, True) if _on_windows() else (True,)
     seen: set[tuple[str, str]] = set()
     targets: list[tuple[str, str]] = []
+    plain: set[str] = set()  # targets of the no-escape (Windows path) reading
     for escapes in readings:
         try:
             segments = _command_segments(command, escapes, strict=True)
@@ -1167,11 +1180,39 @@ def _git_targets(command: str) -> list[tuple[str, str]]:
             # quote character cannot be resolved: it is refused, not guessed.
             if broken and _QUOTE_RE.search(target):
                 condition = _UNBALANCED_CONDITION
+            if not escapes:
+                plain.add(target)
+            elif _emulating_windows() and _is_unescaped_path_spelling(target, plain):
+                continue
             found = (condition, target)
             if found not in seen:
                 seen.add(found)
                 targets.append(found)
     return targets
+
+
+_PATH_BACKSLASH_RE = re.compile(r"\\(?=[\w.])")
+
+
+def _is_unescaped_path_spelling(target: str, plain: set[str]) -> bool:
+    """True when ``target`` is only the escape reading of a Windows path spelling.
+
+    ``C:\\ws\\sub`` read with escapes is ``C:wssub``, a path nobody typed. On a
+    POSIX host that emulates Windows, such a target is skipped when the no-escape
+    reading already yielded a spelling whose every backslash precedes a name
+    character (``\\ ``, ``\\"`` and other real escapes keep the target checked).
+    Native Windows keeps both readings unfiltered.
+    """
+    if ".." in re.split(r"[\\/]", target):
+        # Stripping joined `.\.` into a real parent step the typed spelling lacks:
+        # keep the target checked (fail closed).
+        return False
+    return any(
+        "\\" in raw
+        and raw.replace("\\", "") == target
+        and len(_PATH_BACKSLASH_RE.findall(raw)) == raw.count("\\")
+        for raw in plain
+    )
 
 
 def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
@@ -1340,9 +1381,37 @@ def _file_url_path(target: str, windows: bool) -> str:
     return "//" + unquote(authority) + path
 
 
+def _emulating_windows() -> bool:
+    """The Windows reading is forced on a POSIX host (the test seam)."""
+    return _on_windows() and os.name != "nt"
+
+
+def _nt_contains(workspace: Path, target: str) -> tuple[str, bool]:
+    """Resolve ``target`` against ``workspace`` with ntpath rules, on strings.
+
+    Both separators count, a drive or UNC path is absolute, ``..`` is folded and
+    the comparison is case-folded with a component boundary. A POSIX workspace has
+    no drive, so any drive or UNC target is outside. Accepted gap: symlinks are
+    not resolved here; native Windows (os.name == "nt") keeps the real resolve.
+    """
+    raw = _file_url_path(target, True)
+    raw = os.path.expanduser(_msys_drive_path(raw, True))
+    base = str(workspace)
+    drive, rest = ntpath.splitdrive(raw)
+    if drive or rest[:1] in ("\\", "/"):
+        full = raw  # drive-qualified, UNC or rooted: absolute
+    else:
+        full = ntpath.join(base, raw)
+    resolved = ntpath.normpath(full)
+    norm = ntpath.normcase(resolved)
+    root = ntpath.normcase(ntpath.normpath(base))
+    prefix = root if root.endswith("\\") else root + "\\"
+    return resolved, norm == root or norm.startswith(prefix)
+
+
 def _resolve_target(workspace: Path, target: str) -> Path:
-    target = _file_url_path(target, os.name == "nt")
-    path = Path(os.path.expanduser(_msys_drive_path(target, os.name == "nt")))
+    target = _file_url_path(target, _on_windows())
+    path = Path(os.path.expanduser(_msys_drive_path(target, _on_windows())))
     return path if path.is_absolute() else workspace / path
 
 
@@ -1360,7 +1429,7 @@ def _widen_to_project(workspace: Path) -> Path:
     if not raw:
         return workspace
     try:
-        project = Path(os.path.expanduser(_msys_drive_path(raw, os.name == "nt"))).resolve()
+        project = Path(os.path.expanduser(_msys_drive_path(raw, _on_windows()))).resolve()
         if not project.is_dir():
             return workspace
         for candidate in (project, *project.parents):
@@ -1395,8 +1464,12 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
                 "too deeply to read, so the git target cannot be resolved against the "
                 "worker workspace. Quote the path completely.",
             )
-        resolved = _resolve_target(inside, target).resolve()
-        if not resolved.is_relative_to(inside):
+        if _emulating_windows():
+            resolved, within = _nt_contains(inside, target)
+        else:
+            resolved = _resolve_target(inside, target).resolve()
+            within = resolved.is_relative_to(inside)
+        if not within:
             return _block(
                 _RULE_WORKSPACE_ESCAPE,
                 f"refused {condition} {target!r}: it resolves to {resolved}, outside the "
@@ -1404,6 +1477,12 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
                 "planner for a card whose workspace is that directory.",
             )
     # ponytail: known ceilings, all fail-open, none of them observed in practice.
+    #   - not parsed (#218, accepted): `powershell -EncodedCommand`, backticks and
+    #     `$(...)` substitutions, `python -c "os.system(...)"`, shell variables, and
+    #     the `GIT_DIR` / `-c core.worktree` overrides.
+    #   - native-Windows filesystem semantics (symlinks, case, 8.3 short names) are
+    #     only confirmed on a Windows host; the forced reading on POSIX
+    #     (`_on_windows` seam) models the parse and ntpath path arithmetic only.
     #   - a target behind an unexpanded shell variable (`git -C "$DIR"`, `cd "$DIR"`)
     #     resolves as a literal `$DIR`; upgrade with os.path.expandvars/os.environ.
     #   - `-c core.worktree=/outside` and --git-dir/--work-tree/GIT_DIR env overrides
@@ -2054,7 +2133,7 @@ def _is_guard_config_path(candidate: str) -> bool:
     raw = str(candidate).strip().strip("\"'")
     if not raw:
         return False
-    windows = os.name == "nt"
+    windows = _on_windows()
     path = Path(os.path.expanduser(_msys_drive_path(_file_url_path(raw, windows), windows)))
     if not path.is_absolute() and _GUARD_CONFIG_PATH_RE.search(_config_text(os.path.normpath(path))):
         return True
@@ -2082,7 +2161,7 @@ def _config_text(path: Any) -> str:
     text = str(path).replace("\\", "/").casefold()
     while "//" in text:
         text = text.replace("//", "/")
-    if os.name == "nt":  # Windows ignores trailing dots and spaces in a name
+    if _on_windows():  # Windows ignores trailing dots and spaces in a name
         text = "/".join(part.rstrip(". ") or part for part in text.split("/"))
     return text
 

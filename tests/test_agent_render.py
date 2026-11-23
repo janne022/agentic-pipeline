@@ -79,7 +79,8 @@ def test_overwrite_refused_then_forced(tmp_path, capsys):
     assert "agent.planner" in capsys.readouterr().err
     assert json.loads(path.read_text(encoding="utf-8")) == data
     assert main(["agent", "init", "--harness", "opencode", "--repo", str(tmp_path), "--force"]) == 0
-    assert ar.validate("opencode", tmp_path) == {"missing": [], "misconfigured": [], "unknown": []}
+    assert ar.validate("opencode", tmp_path) == {"missing": [], "misconfigured": [], "unknown": [],
+                                                       "removed": []}
 
 
 def test_claude_overwrite_refused_then_forced(tmp_path):
