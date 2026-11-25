@@ -2,7 +2,7 @@
 
 Claude Code sends one JSON object on stdin (``tool_name``, ``tool_input``,
 ``cwd``). This adapter maps it onto the Hermes plugin's own entry point,
-``plugins/pipeline-guard._on_pre_tool_call``, so the two harnesses enforce one
+``hermes_pipeline.guard_plugin._on_pre_tool_call``, so the two harnesses enforce one
 rule set rather than two copies that drift:
 
 - ``Bash`` / ``PowerShell`` -> the plugin's ``terminal`` rules (default-branch
@@ -36,7 +36,6 @@ environment overrides and bare repositories are not honoured.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import os
@@ -46,7 +45,6 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / "plugins" / "pipeline-guard" / "__init__.py"
 RUN_GATE = Path(".hermes") / "pipeline" / "run_gate.py"  # relative to the pushed repo
 PUSH_GATES = ("secrets", "g0-laziness", "db-guard")
 # Worst case 30 + 20 + 120 + 3 * 240 = 890 s, inside the 1200 s hook timeout in
@@ -65,15 +63,12 @@ def _load_plugin() -> Any:
     global _plugin
     if _plugin is not None:
         return _plugin
-    spec = importlib.util.spec_from_file_location("hpipe_pipeline_guard", PLUGIN)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {PLUGIN}")
-    module = importlib.util.module_from_spec(spec)
+    from hermes_pipeline import guard_plugin
+
     # The plugin logs each block for Hermes; here stderr already carries it.
-    logging.getLogger(spec.name).addHandler(logging.NullHandler())
-    spec.loader.exec_module(module)
-    _plugin = module
-    return module
+    logging.getLogger(guard_plugin.__name__).addHandler(logging.NullHandler())
+    _plugin = guard_plugin
+    return guard_plugin
 
 
 def _block(message: str) -> int:
