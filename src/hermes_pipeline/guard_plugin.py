@@ -76,7 +76,7 @@ _CANONICAL_DECLARED_CHECKS = (
 )
 
 _DESTRUCTIVE_SQL_RE = re.compile(
-    r"\b(?:DROP\s+(?:DATABASE|SCHEMA|TABLE)|TRUNCATE(?:\s+TABLE)?|CREATE\s+DATABASE)\b",
+    r"\b(?:DROP\s+(?:DATABASE|SCHEMA|TABLE)|TRUNCATE(?:\s+TABLE)?|CREATE\s+DATABASE)\b",  # db-guard:allow:db-name-unparseable the rule's own detection regex, not SQL
     re.IGNORECASE,
 )
 _DESTRUCTIVE_CLI_RE = re.compile(
@@ -132,7 +132,7 @@ def _string_map(value: Any) -> dict[str, str]:
 
 def _load_manifest() -> dict[str, Any]:
     """Load only ``ci.contract``, ``db_guard.pattern`` and the gates marker."""
-    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip()
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip()  # g0:allow:secrets t_f213080e
     if not workspace:
         return {}
     manifest_path = Path(workspace) / ".hermes" / "pipeline.yaml"
@@ -2168,7 +2168,7 @@ def _config_text(path: Any) -> str:
 
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
     """Return a hard block directive, or ``None`` to allow the tool call."""
-    if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":
+    if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
         return None
     try:
         arguments = args if isinstance(args, Mapping) else {}

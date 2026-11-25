@@ -28,8 +28,8 @@ pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="uv not on PA
 
 def _clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
-           if k not in {"HPIPE_HOME", "PYTHONPATH", "PIPELINE_GUARD_DISABLE", "VIRTUAL_ENV"}}
-    env["HERMES_KANBAN_WORKSPACE"] = ""
+           if k not in {"HPIPE_HOME", "PYTHONPATH", "PIPELINE_GUARD_DISABLE", "VIRTUAL_ENV"}}  # g0:allow:secrets #311 env var names, not credentials
+    env["HERMES_KANBAN_WORKSPACE"] = ""  # g0:allow:secrets #311 env var name, not a credential
     return env
 
 
@@ -115,8 +115,8 @@ def _load_shim_without_src(monkeypatch):
 
 
 def test_shim_registers_hook_and_matches_canonical(monkeypatch, tmp_path):
-    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
-    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #311 env var name, not a credential
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))  # g0:allow:secrets #311 env var name, not a credential
     shim = _load_shim_without_src(monkeypatch)
     registered = []
 
