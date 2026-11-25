@@ -36,6 +36,7 @@ BLOCK_BEGIN = "<!-- hpipe:claude-rules begin (managed by `hpipe install claude`)
 BLOCK_END = "<!-- hpipe:claude-rules end -->"
 HOME_VAR = "HPIPE_HOME"
 GUARD_SOURCE = "src/hermes_pipeline/guard_hook.py"
+GUARD_PLUGIN_SOURCE = "src/hermes_pipeline/guard_plugin.py"
 # Refuse before uv runs: an empty or unset HPIPE_HOME would make `uv --project`
 # fall back to the target's own project, so the target could supply the guard.
 HOME_PREAMBLE = (
@@ -739,8 +740,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     if not home:
         findings.append(f"{HOME_VAR} is not set: the guard hook blocks every call and the "
                         "MCP servers cannot start")
-    elif guard_hook.missing_parts(Path(home)) or not (Path(home) / GUARD_SOURCE).is_file():
-        findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout")
+    elif not all((Path(home) / rel).is_file() for rel in (GUARD_SOURCE, GUARD_PLUGIN_SOURCE)):
+        findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout "
+                        f"(no {GUARD_SOURCE} or {GUARD_PLUGIN_SOURCE})")
     elif venv_python(Path(home)) is None:
         findings.append(f"no virtualenv in {HOME_VAR}={home}: the guard hook blocks every "
                         "call; run `uv sync` there")

@@ -18,24 +18,13 @@ HEAD_SHA = "a" * 40
 CONTRACT = "janne022/hermes-pipeline"
 
 
+PLUGIN_SRC = Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline" / "guard_plugin.py"
+
+
 def _load_plugin():
-    module_name = "hermes_plugins.pipeline_guard_under_test"
-    package_name = "hermes_plugins"
-    if package_name not in sys.modules:
-        package = types.ModuleType(package_name)
-        package.__path__ = []
-        sys.modules[package_name] = package
-    spec = importlib.util.spec_from_file_location(
-        module_name,
-        PLUGIN_DIR / "__init__.py",
-        submodule_search_locations=[str(PLUGIN_DIR)],
-    )
-    module = importlib.util.module_from_spec(spec)
-    module.__package__ = module_name
-    module.__path__ = [str(PLUGIN_DIR)]
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
+    from hermes_pipeline import guard_plugin
+
+    return guard_plugin
 
 
 @pytest.fixture
@@ -53,8 +42,8 @@ PROCESS_HELPERS = {"_origin_head_branch", "_pr_base_branch"}
 def _plugin_tree_without_process_helpers():
     import ast
 
-    tree = ast.parse((PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8"))
-    tree.body = [node for node in tree.body
+    tree = ast.parse(PLUGIN_SRC.read_text(encoding="utf-8"))
+    tree.body =[node for node in tree.body
                  if not (isinstance(node, ast.FunctionDef) and node.name in PROCESS_HELPERS)]
     return tree
 
@@ -62,7 +51,7 @@ def _plugin_tree_without_process_helpers():
 def test_process_helpers_are_reached_only_from_push_base():
     import ast
 
-    tree = ast.parse((PLUGIN_DIR / "__init__.py").read_text(encoding="utf-8"))
+    tree = ast.parse(PLUGIN_SRC.read_text(encoding="utf-8"))
     callers: dict[str, set[str]] = {name: set() for name in PROCESS_HELPERS}
     for function in tree.body:
         if not isinstance(function, ast.FunctionDef):

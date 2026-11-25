@@ -14,13 +14,12 @@ Exits 0 only if every mutation was actually caught.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN = ROOT / "plugins" / "pipeline-guard" / "__init__.py"
+PLUGIN = ROOT / "src" / "hermes_pipeline" / "guard_plugin.py"
 TEST = ROOT / "tests" / "test_skill_write_guard.py"
 ORIGINAL = PLUGIN.read_text(encoding="utf-8")
 
@@ -37,7 +36,8 @@ def write_guard(text: str) -> None:
     every run read the source that was just written.
     """
     PLUGIN.write_text(text, encoding="utf-8")
-    shutil.rmtree(PLUGIN.parent / "__pycache__", ignore_errors=True)
+    for cached in (PLUGIN.parent / "__pycache__").glob(f"{PLUGIN.stem}.*.pyc"):
+        cached.unlink(missing_ok=True)
 
 
 def run_tests() -> tuple[int, str]:
@@ -169,14 +169,9 @@ def main() -> int:
     restore()
 
     # --- Report the refusal the guard actually emits ------------------------
-    sys.path.insert(0, str(ROOT / "plugins" / "pipeline-guard"))
-    import importlib.util
+    sys.path.insert(0, str(ROOT / "src"))
+    from hermes_pipeline import guard_plugin as module
 
-    spec = importlib.util.spec_from_file_location(
-        "guard_mut", PLUGIN, submodule_search_locations=[str(PLUGIN.parent / "pipeline-guard")]
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     for path in (
         "/home/hermes/.hermes/profiles/planner/skills/software-development"
         "/pipeline-worker/SKILL.md",

@@ -24,23 +24,9 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "pipeline-guard"
 
 
 def _load_plugin():
-    module_name = "hermes_plugins.pipeline_skill_write_guard_under_test"
-    package_name = "hermes_plugins"
-    if package_name not in sys.modules:
-        package = types.ModuleType(package_name)
-        package.__path__ = []
-        sys.modules[package_name] = package
-    spec = importlib.util.spec_from_file_location(
-        module_name,
-        PLUGIN_DIR / "__init__.py",
-        submodule_search_locations=[str(PLUGIN_DIR)],
-    )
-    module = importlib.util.module_from_spec(spec)
-    module.__package__ = module_name
-    module.__path__ = [str(PLUGIN_DIR)]
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
+    from hermes_pipeline import guard_plugin
+
+    return guard_plugin
 
 
 @pytest.fixture
