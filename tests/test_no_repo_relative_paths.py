@@ -28,11 +28,12 @@ ALLOWLIST: dict[str, str] = {
     "agent_roles.py:target = args.target or Path(__file__)": "default --target is the "
     "checkout's .claude/agents; follow-up: require --target or use the cwd repo",
     "guard_hook.py:return Path(__file__).resolve().parents[2]": "pipeline_root() assumes a "
-    "checkout holding .claude/hooks and plugins/pipeline-guard; follow-up: package the guard "
-    "(wheel-smoke xfails: install-claude, install-claude-design, guard-allows-feature-push)",
-    "guard_adapter.py:ROOT = Path(__file__).resolve().parents[2]": "the guard adapter "
-    "loads plugins/pipeline-guard from the checkout; follow-up: package the guard "
-    "(same as guard_hook.pipeline_root)",
+    "checkout holding .claude/hooks; the guard plugin itself now ships in the wheel; "
+    "follow-up: B2 (wheel-smoke xfails: install-claude, install-claude-design, "
+    "guard-allows-feature-push)",
+    "guard_adapter.py:ROOT = Path(__file__).resolve().parents[2]": "the adapter's fallback "
+    "workspace when no cwd is given; the guard plugin itself now ships in the wheel; "
+    "follow-up: B2 (same as guard_hook.pipeline_root)",
     "_controller_core.py:self.root = (root or Path(__file__)": "Controller default root is "
     "the checkout; follow-up: make root explicit or cwd-based",
     "native_adapter.py:matrix_controller.db\", root=Path(__file__)": "simulation harness "
