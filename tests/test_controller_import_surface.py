@@ -8,6 +8,7 @@ import without side effects.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import subprocess
 import sys
 import types
@@ -60,7 +61,7 @@ verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "9d45f4cd0303d8b7575f533c121f5f44f9bad85533f72a407291a3985b5cd17e"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 38
+BEGIN_IMMEDIATE_COUNT = 39  # +1 (#277): _record_release_outcome journals the merge outcome in its own transaction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -161,6 +162,69 @@ def test_features_mixin_holds_the_feature_methods():
     on_mixin = {n for n in vars(ctl._FeaturesMixin) if not n.startswith("__")}
     assert on_mixin == set(FEATURE_MIXIN_METHODS)
     assert not set(FEATURE_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+DISPATCH_MIXIN_METHODS = """
+_require_dependency_worktree_current _earliest_ready_milestone schedule_next_milestone
+expire_leases acquire_lease _require_active_lease _historical_worker_receipt
+build_session_package _build_session_package record_checkpoint register_owned_resource
+spawn_supervised_process _supervised_row_owned _resolve_resources_for_lease
+_terminate_supervised_before_txn _stop_supervised_writers_for_release
+_cleaned_receipt_matches _has_newer_worktree_lease recover_interrupted_worker
+resolve_milestone_routing record_dispatch_routing record_telemetry get_telemetry
+check_quota_ceilings evaluate_escalation evaluate_demotion
+""".split()
+
+
+def test_dispatch_mixin_holds_the_dispatch_methods():
+    on_mixin = {n for n in vars(ctl._DispatchMixin) if not n.startswith("__")}
+    assert on_mixin == set(DISPATCH_MIXIN_METHODS)
+    assert not set(DISPATCH_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+VERIFICATION_MIXIN_METHODS = """
+_worktree_conflict _legacy_verifier_history_unknown _require_known_verifier_history
+_require_worktree_available _require_no_verification_reservation _reserve_verification
+_release_verification _writers_terminated _require_verifier_supervision
+_require_verified_dependencies _owned_receipt_paths request_milestone_verification
+verify_milestone_from_worker_claim run_independent_milestone_verification
+_run_reserved_verification detect_source_or_contract_mutation
+""".split()
+
+
+def test_verification_mixin_holds_the_verification_methods():
+    on_mixin = {n for n in vars(ctl._VerificationMixin) if not n.startswith("__")}
+    assert on_mixin == set(VERIFICATION_MIXIN_METHODS)
+    assert not set(VERIFICATION_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+CI_MIXIN_METHODS = "_require_ci_admission observe_ci process_ci_notification".split()
+
+
+def test_ci_mixin_holds_the_ci_methods():
+    on_mixin = {n for n in vars(ctl._CIMixin) if not n.startswith("__")}
+    assert on_mixin == set(CI_MIXIN_METHODS)
+    assert not set(CI_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+RELEASE_MIXIN_METHODS = """
+_require_outbox_supervision request_final_qa record_review_verdict record_repair
+record_targeted_verification evaluate_release _evaluate_release submit_release
+verify_landing enqueue_outbox reconcile_outbox handle_native_compatibility_request
+""".split()
+
+
+def test_release_mixin_holds_the_release_methods():
+    on_mixin = {n for n in vars(ctl._ReleaseMixin) if not n.startswith("__")}
+    assert on_mixin == set(RELEASE_MIXIN_METHODS)
+    assert not set(RELEASE_MIXIN_METHODS) & set(vars(ctl.Controller))
+
+
+def test_controller_class_defines_no_methods_of_its_own():
+    own = {n for n, v in vars(ctl.Controller).items()
+           if not (n.startswith("__") and n.endswith("__")) and callable(v)}
+    assert own == set()
+    assert not [n for n, v in vars(ctl.Controller).items() if inspect.isfunction(v)]
 
 
 def _has_refusal_wrapper(fn) -> bool:

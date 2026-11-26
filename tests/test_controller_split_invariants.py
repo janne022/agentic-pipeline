@@ -101,8 +101,11 @@ FROZEN_REFUSAL_CODES = [
     "product_direction_unapproved",
     "protected_set_weakened",
     "qa_budget_exhausted",
+    "release_config_invalid",
     "release_disabled",
+    "release_merge_unresolved",
     "release_not_eligible",
+    "release_pr_missing",
     "repair_budget_exhausted",
     "repair_evidence_not_current",
     "repair_not_eligible",
@@ -174,6 +177,9 @@ FROZEN_EVENT_TYPES = [
     "MILESTONE_VERIFIED",
     "MODEL_DISPATCH_ROUTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MODEL_ROUTED",
+    "RELEASE_MERGED",
+    "RELEASE_MERGE_REFUSED",
+    "RELEASE_MERGE_REQUESTED",
     "REPAIR_RECORDED",
     "REQUEST_MILESTONE_VERIFICATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "REVIEW_APPROVED",
