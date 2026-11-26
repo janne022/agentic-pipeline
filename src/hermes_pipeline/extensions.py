@@ -26,6 +26,7 @@ from typing import Any
 import yaml
 
 from . import agent_roles, manifest as mf
+from .extension_paths import EXTENSION_DIRS, LINE_SECTIONS
 from .model_routing import TIER_NAMES
 
 API_VERSION = 1
@@ -416,7 +417,7 @@ def _role_section(repo: Path, raw: dict[str, Any], errs: list[str]
             return None
         return {"slot": slot, "origin": "user", "source": MANIFEST_REL, "access": access,
                 "tools": list(tools), "body": body, "append": None, "skills": list(skills),
-                "description": desc, "extends": extends, "model_binding": mb, "wired": False}
+                "description": desc, "extends": extends, "model_binding": mb, "wired": True}
 
     def resolve_user(name: str) -> dict[str, Any] | None:
         if name in resolved:
@@ -483,7 +484,6 @@ def _role_section(repo: Path, raw: dict[str, Any], errs: list[str]
         extra = touched.get(name)
         if extra:
             view["origin"] = "builtin+user"
-            view["wired"] = False
             if extra.get("append"):
                 view["append"] = extra["append"]
             if "skills" in extra:
@@ -820,8 +820,6 @@ def effective_flow(repo: Path) -> dict[str, Any]:
     not_wired: list[str] = []
     if ext.custom_gates:
         not_wired.append("gates.custom: declared but not wired; custom gates run from phase 3")
-    if ext.roles or ext.removed_roles:
-        not_wired.append("roles: declared but not wired; the overlay is rendered from phase 4")
     if ext.routing:
         not_wired.append("flow.routing: declared but not wired; the belt uses it from phase 5a")
     if ext.steps:

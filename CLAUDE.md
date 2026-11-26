@@ -119,6 +119,10 @@ vendored; do not edit them.
 9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
    machine). Only `unit` is a required check on `main`, but every pipeline job
    must pass. A green run counts only for the head SHA it ran on.
+10. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
+    may expand, review and comment on them when asked, but never plan or
+    implement them as work until the owner removes the label.
+    `uv run hpipe labels work` lists the pickable issues.
 
 ## Tests
 
