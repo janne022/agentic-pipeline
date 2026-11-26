@@ -310,8 +310,7 @@ def test_doctor_flags_missing_venv(target, monkeypatch, tmp_path, capsys):
     home = tmp_path / "home"
     (home / "src" / "hermes_pipeline").mkdir(parents=True)
     (home / "src" / "hermes_pipeline" / "guard_hook.py").write_text("")
-    (home / "plugins" / "pipeline-guard").mkdir(parents=True)
-    (home / "plugins" / "pipeline-guard" / "__init__.py").write_text("")
+    (home / "src" / "hermes_pipeline" / "guard_plugin.py").write_text("")
     monkeypatch.setenv("HPIPE_HOME", str(home))
     assert doctor(target) == 1
     assert "no virtualenv in" in capsys.readouterr().out
@@ -319,7 +318,7 @@ def test_doctor_flags_missing_venv(target, monkeypatch, tmp_path, capsys):
 
 def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_path):
     root = tmp_path / "checkout"
-    for rel in ("src/hermes_pipeline/guard_hook.py", "plugins/pipeline-guard/__init__.py"):
+    for rel in ("src/hermes_pipeline/guard_hook.py", "src/hermes_pipeline/guard_plugin.py"):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text("")
     calls = []
