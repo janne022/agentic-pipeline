@@ -1,7 +1,7 @@
 """Claude Code PreToolUse hook entry point for target repositories.
 
 ``python -m hermes_pipeline.guard_hook`` runs ``guard_adapter`` and the
-pipeline-guard plugin of the hermes-pipeline checkout this package comes from,
+pipeline-guard plugin (``hermes_pipeline.guard_plugin``, part of the package),
 so a repository installed with ``hpipe install claude`` carries no copy of the
 guard that can drift: rules, push gates and the ``PIPELINE_GUARD_DISABLE``
 bypass are those of ``guard_adapter`` (the logic behind
@@ -13,9 +13,8 @@ the target has a manifest.
 The push gates still run the *pushed* repository's ``.hermes/pipeline/run_gate.py``
 (written by ``hpipe init``); a repository without one has no gates to run.
 
-Limit: the guard sources live next to the package (a source checkout or an
-editable install), not inside a built wheel. ``missing_parts`` reports what is
-absent, and the hook fails closed (exit 2) when it cannot load them.
+The guard code ships in the wheel, so an installed package can guard; the hook
+fails closed (exit 2) if it cannot load it. ``missing_parts`` is empty.
 
 Main-thread fence (#311): before the adapter runs, ``main_thread_fence`` refuses
 (exit 2) a main-session ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` inside
@@ -68,7 +67,6 @@ WRITE_REFUSAL = (
     "set claude.main_thread_writes: allow in .hermes/pipeline.yaml."
 )
 
-PLUGIN_RELATIVE = Path("plugins") / "pipeline-guard" / "__init__.py"
 
 
 FAIL_CLOSED_TAIL = (
@@ -95,8 +93,12 @@ def pipeline_root() -> Path:
 
 
 def missing_parts(root: Path) -> list[str]:
-    """Files the guard needs under ``root`` that are not there."""
-    return [str(rel) for rel in (PLUGIN_RELATIVE,) if not (Path(root) / rel).is_file()]
+    """Files the guard needs under ``root`` that are not there.
+
+    The guard plugin is part of the package, so nothing is required from ``root``
+    any more; the list is kept so callers (``install doctor``) stay unchanged.
+    """
+    return []
 
 
 def _guard_disabled() -> bool:

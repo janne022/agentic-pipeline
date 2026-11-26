@@ -81,7 +81,6 @@ def test_asvs_load(wheel_env):
     assert r.returncode == 0, r.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist guard_hook.py:pipeline_root (guard not packaged)")
 def test_install_claude_dry_run(wheel_env):
     r = _hpipe(wheel_env, "install", "claude", "--dry-run", "--repo", wheel_env["work"])
     assert r.returncode == 0, r.stderr
@@ -107,8 +106,6 @@ def test_guard_blocks_push_to_main(wheel_env):
     assert _hook(wheel_env, "git push origin main").returncode == 2
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist guard_hook.py:pipeline_root (guard not "
-                   "packaged, hook fails closed on every command)")
 def test_guard_allows_feature_push(wheel_env):
     r = _hook(wheel_env, "git push origin HEAD:refs/heads/x")
     assert r.returncode == 0, r.stderr
