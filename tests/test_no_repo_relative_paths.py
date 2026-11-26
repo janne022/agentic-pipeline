@@ -29,8 +29,7 @@ ALLOWLIST: dict[str, str] = {
     "checkout's .claude/agents; follow-up: require --target or use the cwd repo",
     "guard_hook.py:return Path(__file__).resolve().parents[2]": "pipeline_root() assumes a "
     "checkout holding .claude/hooks; the guard plugin itself now ships in the wheel; "
-    "follow-up: B2 (wheel-smoke xfails: install-claude, install-claude-design, "
-    "guard-allows-feature-push)",
+    "follow-up: B2 (wheel-smoke xfail: install-claude-design)",
     "guard_adapter.py:ROOT = Path(__file__).resolve().parents[2]": "the adapter's fallback "
     "workspace when no cwd is given; the guard plugin itself now ships in the wheel; "
     "follow-up: B2 (same as guard_hook.pipeline_root)",
