@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
+import importlib.metadata
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import tomllib
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +29,13 @@ STATION_FILE = Path(".hermes") / "station.json"
 EXIT_UPDATE_AVAILABLE = 10
 EXIT_IN_SESSION = 3
 SHORT = 12
+REPO_SLUG = "janne022/agentic-pipeline"
+RELEASES_URL = f"https://api.github.com/repos/{REPO_SLUG}/releases?per_page=30"
+DOWNLOAD_PREFIX = f"https://github.com/{REPO_SLUG}/releases/download/"
+SUMS_NAME = "SHA256SUMS"
+FETCH_TIMEOUT = 60
+_WHEEL_RE = re.compile(r"^hermes_pipeline-(\d+\.\d+\.\d+)-[A-Za-z0-9_.-]+\.whl$")
+_RELEASE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
 _TAG_RE = re.compile(r"^refs/tags/v(\d+)\.(\d+)\.(\d+)$")
 _VERSION_RE = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
 
@@ -65,17 +76,29 @@ def station_channel(root: Path) -> str:
     return "main" if branch == "main" else "dev"
 
 
-def station_state(root: Path) -> dict[str, str | None]:
+def package_version() -> str | None:
+    """The installed package's version (a wheel); None when it is not installed."""
+    try:
+        return importlib.metadata.version(STATION_NAME)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def station_state(root: Path | None) -> dict[str, str | None]:
+    """root None: a release install (a wheel); there is no commit to record."""
+    if root is None:
+        return {"version": package_version(), "commit": None, "channel": "release",
+                "source": "release"}
     return {"version": station_version(root), "commit": station_commit(root),
-            "channel": station_channel(root)}
+            "channel": station_channel(root), "source": "checkout"}
 
 
-def record_text(root: Path, installed_at: str | None = None) -> str:
+def record_text(root: Path | None, installed_at: str | None = None) -> str:
     s = station_state(root)
     # 12 hex chars: a full sha in a committed file trips the target's secrets gate
     short = s["commit"][:SHORT] if s["commit"] else None
     data = {"version": s["version"], "commit": short, "channel": s["channel"],
-            "installed_at": installed_at or dt.datetime.now(dt.timezone.utc)
+            "source": s["source"], "installed_at": installed_at or dt.datetime.now(dt.timezone.utc)
             .strftime("%Y-%m-%dT%H:%M:%SZ")}
     return json.dumps(data, indent=2) + "\n"
 
@@ -131,6 +154,11 @@ def _dev_checkout(here: Path) -> Path | None:
     return cand if _is_station(cand) else None
 
 
+def running_checkout() -> Path | None:
+    """The station checkout the running package comes from, None for a wheel."""
+    return _dev_checkout(Path(__file__).resolve())
+
+
 def resolve_station(explicit: Path | None) -> tuple[Path | None, str | None]:
     """(station, error). explicit / HPIPE_HOME must pass the identity check."""
     if explicit is not None:
@@ -152,15 +180,21 @@ def _label(version: str | None, commit: str | None) -> str:
     return f"{version or '?'}/{(commit or '?')[:10]}"
 
 
-def doctor_lines(target: Path, root: Path) -> tuple[list[str], list[str]]:
-    """(findings, other lines) comparing the target's station.json with the station."""
+def doctor_lines(target: Path, root: Path | None) -> tuple[list[str], list[str]]:
+    """(findings, other lines) comparing the target's station.json with the station.
+
+    root None is a release install: the version alone says whether it is current.
+    """
     rec = read_record(target)
     if rec is None:
         return [], ["note: no station.json (installed before the install record existed)"]
     now = station_state(root)
     have = str(rec.get("commit") or "")
-    same = rec.get("version") == now["version"] and (
-        now["commit"] is None or now["commit"].startswith(have[:SHORT]) and bool(have))
+    if root is None:
+        same = rec.get("version") == now["version"] and rec.get("source") == "release"
+    else:
+        same = rec.get("version") == now["version"] and (
+            now["commit"] is None or now["commit"].startswith(have[:SHORT]) and bool(have))
     if same:
         return [], [f"ok: target installed from the current station "
                     f"{_label(now['version'], now['commit'])}"]
@@ -215,6 +249,118 @@ def _print_status(st: dict[str, Any], channel: str) -> None:
     print(f"update available ({channel} channel): {'yes' if st['available'] else 'no'}")
 
 
+def _fetch(url: str, token: str | None = None) -> bytes:
+    """GET url over https (stdlib, unauthenticated unless a token is given)."""
+    if not url.startswith("https://"):
+        raise OSError(f"refusing a non-https url: {url}")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "hpipe-update"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:  # noqa: S310 - https only
+        return resp.read()
+
+
+def _uv_tool_install(wheel: Path) -> int:
+    return subprocess.run(["uv", "tool", "install", "--force", str(wheel)]).returncode
+
+
+def latest_release_assets(fetch: Any, token: str | None
+                          ) -> tuple[str, dict[str, str]] | None:
+    """(version, {asset name: download url}) of the newest vX.Y.Z release, else None."""
+    listing = json.loads(fetch(RELEASES_URL, token).decode("utf-8"))
+    best: tuple[tuple[int, ...], str, dict[str, str]] | None = None
+    for rel in listing if isinstance(listing, list) else []:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        m = _RELEASE_TAG_RE.match(str(rel.get("tag_name", "")))
+        if not m:
+            continue
+        key = _vtuple(m.group(1))
+        assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])
+                  if isinstance(a, dict) and isinstance(a.get("name"), str)
+                  and isinstance(a.get("browser_download_url"), str)}
+        if best is None or key > best[0]:
+            best = (key, m.group(1), assets)
+    return (best[1], best[2]) if best else None
+
+
+def _parse_sums(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            out[parts[1].strip().lstrip("*")] = parts[0].lower()
+    return out
+
+
+def release_update(args: argparse.Namespace) -> int:
+    """`hpipe update` for a release install: no checkout, the wheel comes from GitHub."""
+    if args.channel != "release":
+        print("hpipe update: channel main needs a station checkout (set HPIPE_HOME or use "
+              "--station); a release install follows the release channel", file=sys.stderr)
+        return 2
+    token = os.environ.get("GITHUB_TOKEN") or None
+    current = package_version()
+    try:
+        found = latest_release_assets(_fetch, token)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"hpipe update: cannot read the releases of {REPO_SLUG}: {exc}", file=sys.stderr)
+        return 2
+    latest = found[0] if found else None
+    available = latest is not None and _vtuple(latest) > _vtuple(current or "")
+    print(f"installed version: {current or '?'}")
+    print(f"latest release: {'v' + latest if latest else 'none'}")
+    print(f"update available (release channel): {'yes' if available else 'no'}")
+    if args.check:
+        return EXIT_UPDATE_AVAILABLE if available else 0
+    if not available or found is None:
+        return 0 if latest else 1
+    if args.apply:
+        print("hpipe update: --apply is not supported for a release install; run the "
+              "printed install command outside the session", file=sys.stderr)
+        return 2
+    _version, assets = found
+    wheels = [n for n in assets if _WHEEL_RE.match(n) and _WHEEL_RE.match(n).group(1) == latest]
+    if SUMS_NAME not in assets or len(wheels) != 1:
+        print(f"hpipe update: release v{latest} lacks {SUMS_NAME} or exactly one wheel",
+              file=sys.stderr)
+        return 1
+    wheel_name = wheels[0]
+    for name in (SUMS_NAME, wheel_name):
+        if not assets[name].startswith(DOWNLOAD_PREFIX):
+            print(f"hpipe update: refusing {name}: not a download of {REPO_SLUG}",
+                  file=sys.stderr)
+            return 1
+    try:
+        sums = _parse_sums(_fetch(assets[SUMS_NAME], token).decode("utf-8"))
+        data = _fetch(assets[wheel_name], token)
+    except (OSError, ValueError) as exc:
+        print(f"hpipe update: download failed: {exc}", file=sys.stderr)
+        return 2
+    want = sums.get(wheel_name)
+    got = hashlib.sha256(data).hexdigest()
+    if want is None or want != got:
+        print(f"hpipe update: sha256 of {wheel_name} does not match {SUMS_NAME} "
+              f"(expected {want or 'no entry'}, got {got}); not installing", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="hpipe-update-") as tmp:
+        wheel = Path(tmp) / wheel_name
+        wheel.write_bytes(data)
+        if _uv_tool_install(wheel) != 0:
+            print("hpipe update: `uv tool install` failed", file=sys.stderr)
+            return 1
+    print(f"installed hermes-pipeline {latest}")
+    if args.target is not None:
+        target = args.target.resolve()
+        print(f"next, outside the Claude session: hpipe install claude --force "
+              f"--repo {shlex.quote(str(target))}")
+    else:
+        print("next, in each target repo, outside the Claude session: "
+              "hpipe install claude --force --repo <target>")
+    return 0
+
+
 def update_main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="hpipe update")
     p.add_argument("--check", action="store_true", help="report only; exit 10 if an update exists")
@@ -225,6 +371,8 @@ def update_main(argv: list[str]) -> int:
     p.add_argument("--apply", action="store_true",
                    help="with --target: run the install (never inside a Claude Code session)")
     args = p.parse_args(argv)
+    if args.station is None and not os.environ.get(HOME_VAR) and running_checkout() is None:
+        return release_update(args)
     root, problem = resolve_station(args.station)
     if root is None:
         print(f"hpipe update: {problem}", file=sys.stderr)
