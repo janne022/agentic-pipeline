@@ -23,7 +23,7 @@ step below by hand. There is no `hpipe run` loop yet (#275).
 | Step | Status in this trial |
 | --- | --- |
 | Install into the target (`hpipe install claude`) | automated command |
-| Owner draft to contract JSON | by hand: the orchestrating session asks the `planner` agent for a plan, then writes the contract file itself (the planner agent is read-only) |
+| Owner draft to contract JSON | by hand: the orchestrating session asks the `planner` agent for a plan, then writes the contract file itself (the planner agent is read-only when spawned as a subagent) |
 | `spec lint`, approvals, schedule, lease, verification request, QA admission, review record | controller commands, each run by hand |
 | Implementation | by hand: the orchestrating session starts the `backend-worker` or `frontend-worker` subagent in a worktree; no adapter starts it (#274) |
 | QA | by hand: the session runs `qa-judge` on the exact head and posts the verdict on the PR itself (`qa-judge` never writes to GitHub) |

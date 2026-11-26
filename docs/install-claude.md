@@ -13,7 +13,7 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 | --- | --- |
 | `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$HPIPE_HOME` virtualenv's `python -P -m hermes_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Other keys and hooks are kept. |
 | `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project ${HPIPE_HOME} ...`. Other servers are kept. |
-| `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
+| `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). The `planner` is the main-session orchestrator: its file also carries Bash, Edit/Write, the hpipe-dev tools and an `Agent(...)` allow-list; as a subagent it stays read-only. |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
 | `.hermes/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.hermes/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `hpipe ci-template`) once `.hermes/pipeline.yaml` exists; re-run the installer after committing it. |
