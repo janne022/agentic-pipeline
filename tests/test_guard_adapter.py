@@ -202,9 +202,9 @@ def test_hook_main_spawns_no_process_for_bash_and_write(repo, monkeypatch, capsy
     assert code == 2 and "main session orchestrates" in err
 
 
-def test_hook_main_needs_only_the_plugin_file():
+def test_hook_main_needs_nothing_outside_the_package():
     assert guard_hook.missing_parts(ROOT) == []
-    assert guard_hook.missing_parts(ROOT / "nope") == [str(guard_hook.PLUGIN_RELATIVE)]
+    assert guard_hook.missing_parts(ROOT / "nope") == []
 
 
 def test_yaml_not_imported_without_a_manifest(repo):

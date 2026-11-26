@@ -2,7 +2,8 @@
 
 Steps broken by a repo-relative path (see ALLOWLIST in
 ``test_no_repo_relative_paths.py``) are strict xfails; fixing the path makes the
-step pass, which fails the xfail and forces its removal.
+step pass, which fails the xfail and forces its removal. With the assets packaged
+(B2) none are left; the release-mode install is exercised end to end below.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -52,7 +54,8 @@ def wheel_env(tmp_path_factory):
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env["PYTHONSAFEPATH"] = "1"
     env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
-    return {"py": py, "hpipe": bindir / f"hpipe{exe}", "work": work, "env": env}
+    return {"py": py, "hpipe": bindir / f"hpipe{exe}", "work": work, "env": env,
+            "wheel": wheels[0], "bindir": bindir, "exe": exe, "base": base}
 
 
 def _hpipe(w, *args):
@@ -65,7 +68,6 @@ def test_hpipe_help(wheel_env):
     assert "capabilities" in r.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist capabilities.py:DOC (contract doc not packaged)")
 def test_capabilities_json(wheel_env):
     r = _hpipe(wheel_env, "capabilities", "--json")
     assert r.returncode == 0, r.stderr
@@ -73,7 +75,6 @@ def test_capabilities_json(wheel_env):
     assert json.loads(r.stdout)["source_readable"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist asvs.py:ASVS_DIR (third_party data not packaged)")
 def test_asvs_load(wheel_env):
     w = wheel_env
     r = _run([w["py"], "-c", "from hermes_pipeline import asvs; d = asvs.load(); "
@@ -81,14 +82,11 @@ def test_asvs_load(wheel_env):
     assert r.returncode == 0, r.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist guard_hook.py:pipeline_root (guard not packaged)")
 def test_install_claude_dry_run(wheel_env):
     r = _hpipe(wheel_env, "install", "claude", "--dry-run", "--repo", wheel_env["work"])
     assert r.returncode == 0, r.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist guard_hook.py:pipeline_root (guard and design "
-                   "files not packaged; install_claude.design_files(root))")
 def test_install_claude_design_dry_run(wheel_env):
     r = _hpipe(wheel_env, "install", "claude", "--design", "--dry-run", "--repo", wheel_env["work"])
     assert r.returncode == 0, r.stderr
@@ -107,8 +105,60 @@ def test_guard_blocks_push_to_main(wheel_env):
     assert _hook(wheel_env, "git push origin main").returncode == 2
 
 
-@pytest.mark.xfail(strict=True, reason="allowlist guard_hook.py:pipeline_root (guard not "
-                   "packaged, hook fails closed on every command)")
 def test_guard_allows_feature_push(wheel_env):
     r = _hook(wheel_env, "git push origin HEAD:refs/heads/x")
     assert r.returncode == 0, r.stderr
+
+
+def test_wheel_lists_the_design_assets_asvs_and_contract_table(wheel_env):
+    with zipfile.ZipFile(wheel_env["wheel"]) as z:
+        names = set(z.namelist())
+    pre = "hermes_pipeline/assets/"
+    for need in (".claude/skills/impeccable/VENDORED.md",
+                 ".claude/skills/impeccable/SKILL.md",
+                 ".claude/agents/impeccable-documenter.md",
+                 "third_party/owasp-asvs-5.0/VENDORED.md",
+                 "third_party/owasp-asvs-5.0/OWASP_Application_Security_Verification_"
+                 "Standard_5.0.0_en.json",
+                 "docs/portable-lifecycle-contract.md"):
+        assert pre + need in names, need
+    assert not any("__pycache__" in n for n in names if n.startswith(pre))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the hook command runs under POSIX sh")
+def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env):
+    w = wheel_env
+    scratch = w["base"] / "scratch"
+    scratch.mkdir()
+    subprocess.run(["git", "init", "-q", str(scratch)], check=True)
+    r = _run([w["hpipe"], "install", "claude", "--no-graph", "--repo", scratch],
+             cwd=w["work"], env=w["env"])
+    assert r.returncode == 0, r.stderr
+    settings = json.loads((scratch / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    guard = w["bindir"] / f"hpipe-guard{w['exe']}"
+    assert guard.is_file()
+    assert guard.as_posix() in command and "HPIPE_HOME" not in command
+
+    def hook(cmd):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": cmd}, "cwd": str(scratch)}
+        return _run(["sh", "-c", command], cwd=scratch, env=w["env"], stdin=json.dumps(payload))
+
+    assert hook("git push origin main").returncode == 2
+    ok = hook("ls")
+    assert ok.returncode == 0, ok.stderr
+    record = json.loads((scratch / ".hermes" / "station.json").read_text(encoding="utf-8"))
+    assert record["source"] == "release" and record["commit"] is None
+    (scratch / ".hermes" / "pipeline.yaml").write_text(
+        (scratch / ".hermes" / "pipeline.yaml.proposed").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    d = _run([w["hpipe"], "install", "doctor", "--harness", "claude", "--repo", scratch],
+             cwd=w["work"], env=w["env"])
+    assert d.returncode == 0, d.stdout + d.stderr
+    # a missing executable blocks (exit 2) instead of failing open
+    guard.rename(guard.with_name("moved"))
+    try:
+        assert hook("ls").returncode == 2
+    finally:
+        guard.with_name("moved").rename(guard)

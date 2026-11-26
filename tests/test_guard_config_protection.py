@@ -22,19 +22,9 @@ PROTECTED = [
 
 
 def _load_plugin():
-    name = "hermes_plugins.pipeline_guard_config_under_test"
-    if "hermes_plugins" not in sys.modules:
-        package = types.ModuleType("hermes_plugins")
-        package.__path__ = []
-        sys.modules["hermes_plugins"] = package
-    spec = importlib.util.spec_from_file_location(
-        name, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
-    module = importlib.util.module_from_spec(spec)
-    module.__package__ = name
-    module.__path__ = [str(PLUGIN_DIR)]
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    from hermes_pipeline import guard_plugin
+
+    return guard_plugin
 
 
 @pytest.fixture

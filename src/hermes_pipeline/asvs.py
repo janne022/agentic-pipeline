@@ -15,9 +15,11 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from . import assets
+
 PINNED_VERSION = "5.0.0"
 DISCLAIMER = "coverage intent, not certification"
-ASVS_DIR = Path(__file__).resolve().parents[2] / "third_party" / "owasp-asvs-5.0"
+ASVS_DIR = assets.path("third_party/owasp-asvs-5.0")
 DATA_NAME = "OWASP_Application_Security_Verification_Standard_5.0.0_en.json"
 
 
