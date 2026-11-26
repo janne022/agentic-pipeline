@@ -211,6 +211,22 @@ class TestExecute:
         assert "--match-head-commit" in seen[0]
         assert HEAD in seen[0]
 
+    def test_expected_head_sha_pins_the_reviewed_head(self, monkeypatch):
+        seen = []
+        _mergeable_script(monkeypatch, run_merge=lambda a, **kw: (
+            seen.append(list(a)), _Res(returncode=0, stdout="Merged"))[1])
+        monkeypatch.setattr(mergedecide, "_run_ladder_in_worktree",
+                            lambda p, f, b: (0, [("unit", "PASS")]))
+        monkeypatch.setattr(mergedecide, "_PULL_FETCH_HEAD",
+                            lambda p, repo, number: HEAD)
+        monkeypatch.setattr(mergedecide, "_OVERRIDE_REPO", REPO)
+        _stub_dm5(monkeypatch)
+        outcome = merge_exec(REPO, 16, repo_path=Path("."), confirm=True,
+                             expected_head_sha=NEW, sleep=lambda s: None)
+        assert outcome.get("ok") is False
+        assert outcome["head_moved"] is True
+        assert not seen, "a PR head other than the pinned one must never be merged"
+
     def test_server_refuses_race_after_preflight_with_verified_head(self, monkeypatch):
         seen = []
         def endpoint(argv):
