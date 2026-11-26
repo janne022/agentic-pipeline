@@ -198,7 +198,8 @@ def target(tmp_path, monkeypatch) -> Path:
 def test_install_writes_station_json_and_doctor_compares(target, station, capsys):
     assert install_claude.install(target, root=REAL_ROOT) == 0
     rec = json.loads((target / ".hermes" / "station.json").read_text())
-    assert list(rec) == ["version", "commit", "channel", "installed_at"]
+    assert list(rec) == ["version", "commit", "channel", "source", "installed_at"]
+    assert rec["source"] == "checkout"
     assert rec["version"] == su.station_version(REAL_ROOT)
     capsys.readouterr()
     install_claude.install(target, root=REAL_ROOT, force=True)
@@ -218,3 +219,170 @@ def test_doctor_prints_finding_on_mismatch(target, station, capsys):
     capsys.readouterr()
     assert install_claude.doctor(target, root=station) == 1
     assert "finding: target installed from station" in capsys.readouterr().out
+
+
+# --- release mode: no station checkout, update from the GitHub release ---
+
+import hashlib
+
+
+API = "https://api.github.com/repos/janne022/agentic-pipeline/releases?per_page=30"
+DL = "https://github.com/janne022/agentic-pipeline/releases/download"
+
+
+class FakeRelease:
+    """A fake release server: URL -> bytes, never the network."""
+
+    def __init__(self, version="0.2.0", wheel=b"fake wheel bytes", sums_hash=None):
+        self.tag = f"v{version}"
+        self.wheel_name = f"hermes_pipeline-{version}-py3-none-any.whl"
+        self.wheel = wheel
+        digest = sums_hash or hashlib.sha256(wheel).hexdigest()
+        self.urls = {
+            f"{DL}/{self.tag}/{self.wheel_name}": wheel,
+            f"{DL}/{self.tag}/SHA256SUMS": f"{digest}  {self.wheel_name}\n".encode(),
+        }
+        assets = [{"name": n.rsplit("/", 1)[1], "browser_download_url": n} for n in self.urls]
+        old = {"tag_name": "v0.1.0", "draft": False, "prerelease": False, "assets": []}
+        junk = {"tag_name": "nightly", "draft": False, "prerelease": False, "assets": []}
+        new = {"tag_name": self.tag, "draft": False, "prerelease": False, "assets": assets}
+        self.urls[API] = json.dumps([old, junk, new]).encode()
+        self.fetched: list[str] = []
+
+    def fetch(self, url, token=None):
+        self.fetched.append(url)
+        if url not in self.urls:
+            raise OSError(f"no such url {url}")
+        return self.urls[url]
+
+
+@pytest.fixture
+def rel(monkeypatch):
+    monkeypatch.delenv("HPIPE_HOME", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.setattr(su, "_dev_checkout", lambda here: None)
+    monkeypatch.setattr(su, "package_version", lambda: "0.1.0")
+    installs: list[Path] = []
+
+    def fake_install(wheel):
+        installs.append(Path(wheel))
+        assert Path(wheel).read_bytes() == b"fake wheel bytes"
+        return 0
+
+    monkeypatch.setattr(su, "_uv_tool_install", fake_install)
+    server = FakeRelease()
+    monkeypatch.setattr(su, "_fetch", server.fetch)
+    return server, installs
+
+
+def test_release_check_prints_versions_and_exits_10(rel, capsys):
+    _server, installs = rel
+    assert up("--check") == 10
+    out = capsys.readouterr().out
+    assert "0.1.0" in out and "v0.2.0" in out
+    assert installs == []
+
+
+def test_release_check_exit_0_when_current(rel, monkeypatch, capsys):
+    monkeypatch.setattr(su, "package_version", lambda: "0.2.0")
+    assert up("--check") == 0
+    assert "no" in capsys.readouterr().out.lower()
+
+
+def test_release_update_verifies_and_installs_the_wheel(rel, capsys):
+    server, installs = rel
+    assert up() == 0
+    assert len(installs) == 1 and installs[0].name == server.wheel_name
+    assert "hpipe install claude --force" in capsys.readouterr().out
+
+
+def test_release_update_refuses_a_sha_mismatch(rel, monkeypatch, capsys):
+    server = FakeRelease(sums_hash="0" * 64)
+    monkeypatch.setattr(su, "_fetch", server.fetch)
+    installs = rel[1]
+    assert up() != 0
+    assert installs == []
+    assert "sha256" in capsys.readouterr().err.lower()
+
+
+def test_release_update_refuses_a_wheel_missing_from_sha256sums(rel, monkeypatch, capsys):
+    server = FakeRelease()
+    sums = f"{DL}/v0.2.0/SHA256SUMS"
+    server.urls[sums] = b"abc123  other-file.whl\n"
+    monkeypatch.setattr(su, "_fetch", server.fetch)
+    assert up() != 0
+    assert rel[1] == []
+
+
+def test_release_update_when_current_installs_nothing(rel, monkeypatch, capsys):
+    monkeypatch.setattr(su, "package_version", lambda: "0.2.0")
+    assert up() == 0
+    assert rel[1] == []
+
+
+def test_release_update_passes_github_token_when_set(rel, monkeypatch):
+    seen = []
+    server = rel[0]
+
+    def fetch(url, token=None):
+        seen.append(token)
+        return server.fetch(url, token)
+
+    monkeypatch.setattr(su, "_fetch", fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    assert up("--check") == 10
+    assert set(seen) == {"tok"}
+
+
+def test_release_update_network_error_exits_nonzero(rel, monkeypatch, capsys):
+    def boom(url, token=None):
+        raise OSError("offline")
+
+    monkeypatch.setattr(su, "_fetch", boom)
+    assert up("--check") == 2
+    assert "offline" in capsys.readouterr().err
+
+
+def test_release_update_refuses_a_foreign_download_url(rel, monkeypatch, capsys):
+    server = FakeRelease()
+    listing = json.loads(server.urls[API])
+    for a in listing[-1]["assets"]:
+        a["browser_download_url"] = "https://evil.example/" + a["name"]
+    server.urls[API] = json.dumps(listing).encode()
+    monkeypatch.setattr(su, "_fetch", server.fetch)
+    assert up() != 0
+    assert rel[1] == []
+
+
+def test_release_update_channel_main_needs_a_checkout(rel, capsys):
+    assert up("--channel", "main") == 2
+    assert "checkout" in capsys.readouterr().err
+
+
+def test_release_update_apply_is_not_supported(rel, tmp_path, capsys):
+    assert up("--target", str(tmp_path), "--apply") == 2
+    assert rel[1] == []
+
+
+def test_release_state_has_no_commit(monkeypatch):
+    monkeypatch.setattr(su, "package_version", lambda: "0.3.0")
+    s = su.station_state(None)
+    assert s == {"version": "0.3.0", "commit": None, "channel": "release", "source": "release"}
+
+
+def test_checkout_state_names_its_source():
+    assert su.station_state(REAL_ROOT)["source"] == "checkout"
+
+
+def test_doctor_lines_compare_a_release_record_with_the_running_version(tmp_path, monkeypatch):
+    rec = {"version": "0.1.0", "commit": None, "channel": "release", "source": "release",
+           "installed_at": "2026-01-01T00:00:00Z"}
+    (tmp_path / ".hermes").mkdir()
+    (tmp_path / ".hermes" / "station.json").write_text(json.dumps(rec))
+    monkeypatch.setattr(su, "package_version", lambda: "0.1.0")
+    findings, notes = su.doctor_lines(tmp_path, None)
+    assert findings == [] and notes[0].startswith("ok:")
+    monkeypatch.setattr(su, "package_version", lambda: "0.2.0")
+    findings, _ = su.doctor_lines(tmp_path, None)
+    assert len(findings) == 1 and "hpipe install claude --force" in findings[0]

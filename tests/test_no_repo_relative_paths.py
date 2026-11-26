@@ -5,7 +5,7 @@ site-packages in an installed wheel. Every such multi-level climb in
 ``src/hermes_pipeline`` is listed in ALLOWLIST with the reason and the follow-up
 that removes it. A new hit fails; an entry that matches nothing also fails, so
 the list only shrinks. ``tests/test_wheel_install.py`` carries one strict xfail
-per user-visible step these entries break.
+per user-visible step these entries break (none are left for the asset steps).
 
 Key format: ``"<path relative to src/hermes_pipeline>:<substring of the line>"``.
 An entry may match several lines in the file (one substring, several hits).
@@ -20,19 +20,11 @@ PKG = Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline"
 HIT = re.compile(r"parents\[|\.parent\.parent")
 
 ALLOWLIST: dict[str, str] = {
-    "asvs.py:ASVS_DIR = Path(__file__)": "third_party/owasp-asvs-5.0 is not packaged; "
-    "follow-up: ship the ASVS data as package data (wheel-smoke xfail: asvs-load)",
-    "capabilities.py:DOC = Path(__file__)": "docs/portable-lifecycle-contract.md is not "
-    "packaged; follow-up: ship the contract table as package data "
-    "(wheel-smoke xfail: capabilities)",
+    "assets.py:here.parents[2]": "the one resolver: identity-checked source layout "
+    "(<root>/src/hermes_pipeline + pyproject.toml), else the packaged data; "
+    "every other module asks assets.path()",
     "agent_roles.py:target = args.target or Path(__file__)": "default --target is the "
     "checkout's .claude/agents; follow-up: require --target or use the cwd repo",
-    "guard_hook.py:return Path(__file__).resolve().parents[2]": "pipeline_root() assumes a "
-    "checkout holding .claude/hooks; the guard plugin itself now ships in the wheel; "
-    "follow-up: B2 (wheel-smoke xfail: install-claude-design)",
-    "guard_adapter.py:ROOT = Path(__file__).resolve().parents[2]": "the adapter's fallback "
-    "workspace when no cwd is given; the guard plugin itself now ships in the wheel; "
-    "follow-up: B2 (same as guard_hook.pipeline_root)",
     "_controller_core.py:self.root = (root or Path(__file__)": "Controller default root is "
     "the checkout; follow-up: make root explicit or cwd-based",
     "native_adapter.py:matrix_controller.db\", root=Path(__file__)": "simulation harness "
