@@ -158,7 +158,50 @@ def test_main_reads_stdin_once_and_hands_it_to_the_adapter(repo, monkeypatch):
             seen.append(sys.stdin.read())
             return 0
 
-    monkeypatch.setattr(guard_hook, "_load_hook", lambda root: Hook)
+    monkeypatch.setattr(guard_hook.guard_adapter, "main", Hook.main)
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("not json"))
     assert guard_hook.main() == 0
     assert seen == ["not json"]
+
+
+# --- #326 / #313: the fence fails closed when git or stdin cannot be read ---
+
+def test_no_git_subprocess_is_spawned(repo, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError('guard must not spawn subprocesses')
+    monkeypatch.setattr('subprocess.run', boom)
+    monkeypatch.setattr('subprocess.Popen', boom)
+    assert main_thread_fence(write(repo / 'a.py'))
+    assert main_thread_fence(spawn('backend-worker')) is None
+
+
+def test_real_non_repo_directory_allows(monkeypatch, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #311 env var name, not a credential
+    assert main_thread_fence(write(plain / "a.py", cwd=str(plain))) is None
+
+
+def test_end_to_end_missing_git_still_blocks_main_write(repo, tmp_path):
+    empty = tmp_path / 'empty-bin'
+    empty.mkdir()
+    stdin = json.dumps(write(repo / 'a.py', cwd=str(repo)))
+    result = run_hook(stdin, repo, PATH=str(empty))
+    assert result.returncode == 2, result.stderr
+
+
+class _BrokenStdin:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def read(self, *args):
+        raise self.exc
+
+
+@pytest.mark.parametrize("exc", [OSError("stdin closed"),
+                                 UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")])
+def test_unreadable_stdin_blocks(monkeypatch, capsys, exc):
+    monkeypatch.setattr(sys, "stdin", _BrokenStdin(exc))
+    assert guard_hook.main() == 2
+    assert "fail-closed" in capsys.readouterr().err

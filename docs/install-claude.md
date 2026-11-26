@@ -11,7 +11,7 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running `uv run --project "$HPIPE_HOME" python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$HPIPE_HOME` virtualenv's `python -P -m hermes_pipeline.guard_hook` (no `uv run`). Other keys and hooks are kept. |
 | `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project ${HPIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
@@ -35,21 +35,34 @@ expands `${VAR}` and `${VAR:-default}` in `.mcp.json`
 (<https://code.claude.com/docs/en/mcp>, "Environment variable expansion in
 .mcp.json"). The hook command first checks that `$HPIPE_HOME` is non-empty and
 holds `src/hermes_pipeline/guard_hook.py`, and otherwise exits 2 (blocks)
-before `uv` runs, so an unset or empty variable can never make `uv` use the
-target's own project. `doctor` reports `HPIPE_HOME` unset or wrong, and any
+before any interpreter runs, so an unset or empty variable can never make the
+hook use the target's own project. `doctor` reports `HPIPE_HOME` unset or wrong, and any
 installed file that still holds an absolute pipeline path (the old form);
 `--force` migrates it.
 
 ## The guard
 
-The hook runs the same adapter and rules as this repo's own
-`.claude/hooks/pipeline_guard.py`; nothing is copied into the target, so it
+The hook runs the same adapter and rules as this repo's own guard
+(`hermes_pipeline.guard_adapter`, the logic behind
+`.claude/hooks/pipeline_guard.py`); nothing is copied into the target, so it
 cannot drift. Push gates run the target's own `.hermes/pipeline/run_gate.py`.
-`PIPELINE_GUARD_DISABLE=1` bypasses it as before. The hook needs `uv` on `PATH`.
+`PIPELINE_GUARD_DISABLE=1` bypasses it as before.
+
+The hook command does not go through `uv run`: it runs the checkout's virtualenv
+interpreter directly, `"$HPIPE_HOME/.venv/Scripts/python.exe"` if that exists,
+else `"$HPIPE_HOME/.venv/bin/python"`, with `-P -m hermes_pipeline.guard_hook`.
+That saves the `uv` start-up on every tool call. The checkout therefore needs a
+virtualenv: `hpipe install claude` runs `uv sync` in it when `.venv` is missing,
+and without one the hook prints `pipeline-guard: no virtualenv in $HPIPE_HOME
+(run uv sync there); blocking` and exits 2. `doctor` reports a missing venv.
+The work tree is found by walking up to `.git` (no `git` subprocess; the
+`GIT_DIR`/`GIT_WORK_TREE` overrides and bare repositories are not honoured), and
+`yaml` is imported only for a target that has a `.hermes/pipeline.yaml`.
+
 Claude Code blocks a call only on exit 2, so the command ends in a small sh
 tail that maps every status other than 0 (allow) and 2 (block) to exit 2 and
 prints `pipeline-guard: guard could not start (exit N); blocking`. A missing
-`uv`, a missing checkout or a crash in the guard therefore blocks the call
+virtualenv, a missing checkout or a crash in the guard therefore blocks the call
 instead of letting it through. `doctor` flags a hook installed without that
 tail ("fails open"); re-run the installer with `--force`. It loads the guard from the checkout `HPIPE_HOME` points at; if that is wrong
 the hook fails closed (exit 2) and `doctor` reports it.
@@ -236,3 +249,33 @@ Differing existing content (a changed guard entry, an `hpipe`/`hpipe-dev` server
 a gate file, an agent role, the generated workflow, the rules block) stops the
 install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
+
+## Updating
+
+The station is the checkout `HPIPE_HOME` points to. `hpipe install claude`
+records where a target came from in `.hermes/station.json` (`version`, `commit`,
+`channel`, `installed_at`; commit it with the install). `install doctor`
+compares it with the station: `ok` when they match, a `finding` (exit 1) when
+the station moved, `note: no station.json` for installs that predate the file.
+
+```bash
+hpipe update --check                  # exit 0 up to date, 10 update available
+hpipe update                          # release channel: checkout --detach v<latest>, uv sync
+hpipe update --channel main           # git pull --ff-only on main, uv sync
+hpipe update --target ~/src/andaluz   # also prints the re-install command
+```
+
+`--station PATH` overrides `HPIPE_HOME`; without either, the package's own
+checkout is used if it is a git repo. `--check` fetches tags and reports the
+current version and commit, the latest `v*` release (read with
+`git ls-remote --tags origin`, semver order) and the commits behind
+`origin/main`. An update is available on the release channel when the latest
+tag is newer than the station version, on the main channel when the station is
+behind `origin/main`. An update refuses a dirty tree, a detached HEAD that is
+not a release tag, and (main channel) any branch but `main`; it never resets
+or forces.
+
+Re-installing writes guard-protected files, so run it yourself, outside the
+Claude session: `hpipe install claude --force --repo <repo>`. `--apply` runs
+it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
+(exit 3, command printed instead).

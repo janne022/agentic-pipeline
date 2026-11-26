@@ -2,10 +2,18 @@
 
 Status per non-main worktree: ``prunable`` (git reports the directory gone),
 ``dirty`` (uncommitted or untracked changes; wins over merged), ``merged``
-(branch head is an ancestor of ``origin/<base>``, or ``gh`` says the branch's
-PR is MERGED; a missing or failing ``gh`` is unknown, never merged) or
-``active``. ``--prune`` removes only ``merged`` and ``prunable`` ones, never
-with ``--force``, never the main checkout or the current working directory.
+(branch head is a proper ancestor of ``origin/<base>``, or ``gh`` says the
+branch's PR is MERGED; a missing or failing ``gh`` is unknown, never merged) or
+``active``. A branch whose head equals the ``origin/<base>`` tip (e.g. freshly
+created) counts as merged only when ``gh`` reports its PR MERGED.
+``--prune`` removes only ``merged`` and ``prunable`` ones, never with
+``--force``, never the main checkout or the current working directory.
+
+Without ``--prune`` the one side effect is ``git fetch origin <base>``; pass
+``--no-fetch`` to skip it. In ``prune()``, when ``git worktree remove`` fails
+for a prunable entry whose directory is gone, the fallback ``git worktree
+prune`` drops every worktree entry whose directory is missing, not only the
+listed ones.
 """
 
 from __future__ import annotations
@@ -85,8 +93,12 @@ def _gh_pr_state(branch: str, cwd: Path) -> str | None:
 
 def _is_merged(entry: dict, main: Path, base: str, use_gh: bool) -> bool:
     ref = f"refs/remotes/origin/{base}"
-    if entry["head"] and _git(["rev-parse", "--verify", "-q", ref], main).returncode == 0:
-        if _git(["merge-base", "--is-ancestor", entry["head"], ref], main).returncode == 0:
+    tip = _git(["rev-parse", "--verify", "-q", ref], main)
+    if entry["head"] and tip.returncode == 0:
+        # A head equal to the base tip is trivially an ancestor (a fresh branch),
+        # so the ancestor check proves nothing there; only gh can say MERGED.
+        at_tip = tip.stdout.strip() == entry["head"]
+        if not at_tip and _git(["merge-base", "--is-ancestor", entry["head"], ref], main).returncode == 0:
             return True
     if use_gh and entry["branch"]:
         return _gh_pr_state(entry["branch"], main) == "MERGED"
