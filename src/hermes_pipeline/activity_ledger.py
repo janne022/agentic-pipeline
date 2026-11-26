@@ -99,6 +99,219 @@ def record(payload: dict, root: Path | None = None) -> None:
         fh.write(data)
 
 
+_RULE_PREFIX_RE = re.compile(r"\[(G-[A-Z0-9]+)\]")
+
+
+def refusal_rule_id(message: str) -> str:
+    """Rule id of a guard refusal message; only the leading text counts."""
+    message = message or ""
+    m = _RULE_PREFIX_RE.match(message)
+    if m:
+        return m.group(1)
+    if message.startswith("pipeline-guard: the main session orchestrates"):
+        return "fence-W"
+    if message.startswith("pipeline-guard: the main session may only spawn"):
+        return "fence-S"
+    if message.startswith("pipeline-guard: the diff gates CI runs would refuse"):
+        return "push-gates"
+    if "internal error (fail-closed)" in message or message.startswith("pipeline-guard (fail-closed)"):
+        return "internal"
+    return "other"
+
+
+_SEPARATORS = frozenset(";&|\n\r")
+_MAX_SCAN_CHARS = 8192
+_COMMAND_TOKEN_RE = re.compile(r"[A-Za-z0-9._/\\-]+")
+_DRIVE_RE = re.compile(r"[A-Za-z]:(?=[\\/])")
+_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_SAFE_WORD_RE = re.compile(r"[a-z0-9._-]+")
+_GIT_OPTS_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace",
+                                  "--exec-path", "--super-prefix", "--config-env"})
+MAX_SHAPE_SEGMENTS = 4
+MAX_SHAPE_CHARS = 200
+_MAX_SEGMENT_TOKENS = 40
+
+
+def _safe_word(word: str) -> str:
+    word = word.lower()
+    return word if _SAFE_WORD_RE.fullmatch(word) else "?"
+
+
+def _segments(text: str, powershell: bool) -> list[list[str]]:
+    """Quote-aware split of `text` into command segments of tokens.
+
+    Only the first _MAX_SCAN_CHARS characters are scanned. Separators inside
+    quotes do not split; a quoted string is part of one token, so words inside
+    it never become command words. Raises ValueError on an unbalanced quote.
+    """
+    segments: list[list[str]] = []
+    current: list[str] = []
+    token: list[str] = []
+    in_token = False
+    quote = ""
+    i = 0
+    text = text[:_MAX_SCAN_CHARS]
+    n = len(text)
+
+    def end_token() -> None:
+        nonlocal in_token
+        if in_token and len(current) < _MAX_SEGMENT_TOKENS:
+            current.append("".join(token))
+        token.clear()
+        in_token = False
+
+    stopped = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if quote != "'" and (ch == "`" or (ch == "$" and nxt == "(")):
+            stopped = True  # command substitution: its inside is not scanned
+            break
+        if not quote and ((ch == "#" and not in_token) or (ch == "<" and nxt == "<")):
+            stopped = True  # comment or heredoc: the rest is not commands
+            break
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"' and not powershell and i + 1 < n:
+                i += 1
+                token.append(text[i])
+            else:
+                token.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            in_token = True
+        elif ch == "\\" and not powershell and i + 1 < n:
+            i += 1
+            token.append(text[i])
+            in_token = True
+        elif ch in _SEPARATORS:
+            end_token()
+            segments.append(current)
+            current = []
+        elif ch.isspace():
+            end_token()
+        else:
+            token.append(ch)
+            in_token = True
+        i += 1
+    if quote and not stopped:
+        raise ValueError("unbalanced quote")
+    end_token()
+    segments.append(current)
+    return segments, stopped
+
+
+SHAPE_COMMANDS = frozenset({
+    "git", "gh", "cd", "pushd", "popd", "ls", "cat", "echo", "printf", "grep", "rg", "find",
+    "sed", "awk", "head", "tail", "wc", "sort", "cp", "mv", "rm", "mkdir", "touch", "chmod",
+    "ln", "tee", "xargs", "env", "sudo", "bash", "sh", "zsh", "pwsh", "powershell", "cmd",
+    "python", "python3", "py", "uv", "uvx", "pip", "pytest", "node", "npm", "npx", "pnpm",
+    "yarn", "make", "docker", "kubectl", "curl", "wget", "psql", "mysql", "sqlite3", "dropdb",
+    "createdb", "hpipe", "wsl", "set-location", "get-childitem", "remove-item",
+    "invoke-expression", "iex",
+})
+SHAPE_GIT_SUBCOMMANDS = frozenset({
+    "status", "log", "diff", "add", "commit", "push", "pull", "fetch", "checkout", "switch",
+    "branch", "merge", "rebase", "reset", "restore", "stash", "tag", "worktree", "clone",
+    "init", "remote", "show", "rev-parse", "config", "cherry-pick", "revert", "clean", "grep",
+    "ls-files", "submodule", "apply", "am", "bisect", "blame", "describe", "gc", "mv", "rm",
+    "notes", "reflog", "sparse-checkout",
+})
+
+
+def _command_word(token: str) -> str:
+    token = _DRIVE_RE.sub("", token, count=1) if _DRIVE_RE.match(token) else token
+    if not _COMMAND_TOKEN_RE.fullmatch(token):
+        return "?"
+    base = re.split(r"[/\\]", token)[-1].lower()
+    for ext in (".exe", ".cmd"):
+        if base.endswith(ext):
+            base = base[: -len(ext)]
+    return base if base in SHAPE_COMMANDS else "?"
+
+
+def _segment_shape(tokens: list[str]) -> str | None:
+    i = 0
+    while i < len(tokens) and _ASSIGN_RE.match(tokens[i]):
+        i += 1
+    if i >= len(tokens):
+        return None
+    word = _command_word(tokens[i])
+    if word != "git":
+        return word
+    i += 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in _GIT_OPTS_WITH_VALUE else 1
+    if i < len(tokens):
+        sub = tokens[i].lower()
+        return f"git {sub if sub in SHAPE_GIT_SUBCOMMANDS else '?'}"
+    return "git"
+
+
+def command_shape(tool_name: object, tool_input: object) -> str:
+    """A normalised, argument-free shape of a tool call, safe to store."""
+    tool = _safe_word(tool_name) if isinstance(tool_name, str) and tool_name else "?"
+    # keep the tool's own capitalisation for readability; it is matched against a known set
+    if isinstance(tool_name, str) and re.fullmatch(r"[A-Za-z0-9._-]+", tool_name):
+        tool = tool_name
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    if tool in ("Bash", "PowerShell"):
+        command = tool_input.get("command")
+        shapes: list[str] = []
+        if isinstance(command, str):
+            try:
+                segments, stopped = _segments(command, tool == "PowerShell")
+            except ValueError:
+                return f"{tool}: ?"
+            for segment in segments:
+                shape = _segment_shape(segment)
+                if shape is None or (shapes and shapes[-1] == shape):
+                    continue
+                shapes.append(shape)
+                if len(shapes) >= MAX_SHAPE_SEGMENTS:
+                    break
+            if stopped and len(shapes) < MAX_SHAPE_SEGMENTS and (not shapes or shapes[-1] != "?"):
+                shapes.append("?")
+        out = f"{tool}: " + " ; ".join(shapes) if shapes else tool
+        return out[:MAX_SHAPE_CHARS]
+    if tool in SPAWN_TOOLS:
+        sub = tool_input.get("subagent_type")
+        sub = _safe_word(sub) if isinstance(sub, str) and sub else "general-purpose"
+        return f"Agent: {sub}"[:MAX_SHAPE_CHARS]
+    return tool[:MAX_SHAPE_CHARS]
+
+
+def record_refusal(payload: dict, rule_id: str, shape: str, root: Path | None = None) -> None:
+    """Append one `guard_refusal` ledger line: rule id and command shape only."""
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not _SESSION_RE.fullmatch(session):
+        return
+    if root is None:
+        root = find_root(payload)
+        if root is None:
+            return
+    base = build_entry(payload)
+    entry = {
+        "ts": base["ts"],
+        "event": "guard_refusal",
+        "actor": base["actor"],
+        "agent_id": base["agent_id"],
+        "tool": base["tool"],
+        "rule_id": str(rule_id)[:64],
+        "shape": str(shape)[:MAX_SHAPE_CHARS],
+    }
+    runs = Path(root) / ".hermes" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    ignore = runs / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    data = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")
+    with open(runs / f"{session}.jsonl", "ab") as fh:
+        fh.write(data)
+
+
 def parse_lines(raw: list[str]) -> list[dict]:
     out = []
     for line in raw:
@@ -115,6 +328,8 @@ def summarize(entries: list[dict]) -> dict:
     """Per actor: tool-call tallies by tool, write count, spawns by type."""
     result: dict[str, dict] = {}
     for e in entries:
+        if e.get("event") == "guard_refusal":
+            continue
         actor = e.get("actor") or "main"
         row = result.setdefault(actor, {"calls": {}, "writes": 0, "spawns": {}})
         tool = e.get("tool")
@@ -232,6 +447,48 @@ def report_main(repo: Path, session: str | None, show_all: bool) -> int:
     for f in files:
         entries.extend(parse_lines(f.read_text(encoding="utf-8", errors="replace").splitlines()))
     print(format_table(summarize(entries)))
+    return 0
+
+
+def guard_report_main(repo: Path, session: str | None) -> int:
+    """`hpipe report guard`: refusals per rule id, with the top command shapes."""
+    runs = Path(repo) / ".hermes" / "runs"
+    if session:
+        if not _SESSION_RE.fullmatch(session):
+            print(f"hpipe report: invalid session id {session!r}", file=sys.stderr)
+            return 2
+        files = [runs / f"{session}.jsonl"]
+        if not files[0].is_file():
+            print(f"hpipe report: no ledger for session {session}", file=sys.stderr)
+            return 2
+    else:
+        files = sorted(runs.glob("*.jsonl")) if runs.is_dir() else []
+        if not files:
+            print(f"hpipe report: no ledger files under {runs}", file=sys.stderr)
+            return 2
+    per_rule: dict[str, dict[str, int]] = {}
+    for f in files:
+        with open(f, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict) or obj.get("event") != "guard_refusal":
+                    continue
+                rule = obj.get("rule_id") if isinstance(obj.get("rule_id"), str) else "other"
+                shape = obj.get("shape") if isinstance(obj.get("shape"), str) else "?"
+                shapes = per_rule.setdefault(rule, {})
+                shapes[shape] = shapes.get(shape, 0) + 1
+    if not per_rule:
+        print("no guard refusals recorded")
+        return 0
+    totals = {rule: sum(shapes.values()) for rule, shapes in per_rule.items()}
+    for rule in sorted(totals, key=lambda r: (-totals[r], r)):
+        print(f"{rule}  {totals[rule]}")
+        top = sorted(per_rule[rule].items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        for shape, count in top:
+            print(f"    {count}  {shape}")
     return 0
 
 
