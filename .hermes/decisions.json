@@ -1,5 +1,12 @@
 {
   "decisions": {
+    "agentic-pipeline-rename": {
+      "decided_at": "2026-11-20",
+      "path": "docs/decisions/agentic-pipeline-rename.md",
+      "scope": "pyproject.toml",
+      "status": "accepted",
+      "supersedes": null
+    },
     "deterministic-ci-waits": {
       "decided_at": "2026-10-10",
       "path": "docs/decisions/deterministic-ci-waits.md",
@@ -26,6 +33,13 @@
       "path": "docs/decisions/iteration-loop.md",
       "scope": "*",
       "status": "proposed",
+      "supersedes": null
+    },
+    "user-extensions": {
+      "decided_at": "2026-11-21",
+      "path": "docs/decisions/user-extensions.md",
+      "scope": "src/hermes_pipeline",
+      "status": "accepted",
       "supersedes": null
     }
   },

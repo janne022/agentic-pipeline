@@ -64,7 +64,8 @@ vendored; do not edit them.
 
 1. **One change, one branch.** Work in a worktree under `.worktrees/`. Push
    with `git push origin HEAD:refs/heads/<branch>` and open a PR. Never commit
-   to `main` directly.
+   to `main` directly. After opening a PR, run
+   `uv run hpipe labels apply --pr <n> --apply` (see `docs/labels.md`).
 2. **PR body.** It needs `## Requirements` and `## Acceptance` (the
    `pr-checklist` gate). It also needs `## Decisions`, citing each accepted
    decision in `.hermes/decisions.json` whose scope the diff touches, or `none`
@@ -72,7 +73,7 @@ vendored; do not edit them.
 3. **Gates.** To run any gate locally:
 
    ```bash
-   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py <gate>
+   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py <gate>
    ```
 
    An intentional finding gets a reviewed inline marker, for example

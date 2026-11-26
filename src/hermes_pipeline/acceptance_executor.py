@@ -13,6 +13,9 @@ import subprocess
 import uuid
 import argparse
 
+import yaml
+
+from .extension_paths import EXTENSION_DIRS, LINE_SECTIONS
 from .acceptance_reports import cucumber_results, ReportError
 from .testing_contracts import HARNESS_CASE, DB_CASE, validate_contract
 
@@ -28,7 +31,43 @@ def freeze(root: Path) -> dict:
               'src/hermes_pipeline/acceptance_reports.py', 'src/hermes_pipeline/testing_contracts.py',
               'src/hermes_pipeline/acceptance_executor.py', 'src/hermes_pipeline/controller.py',
               'scripts/verify-p1.py', 'scripts/verify-p2.py') if (root / name).is_file()]
-    return {str(p.relative_to(root)): digest(p.read_bytes()) for p in sorted(paths)}
+    # controller.py is split into sibling _controller_*.py modules (issue #278); they are harness too.
+    paths += [p for p in sorted((root / 'src' / 'hermes_pipeline').glob('_controller_*.py')) if p.is_file()]
+    out = {str(p.relative_to(root)): digest(p.read_bytes()) for p in sorted(paths)}
+    # User extensions (S4): every file under the extension dirs is harness. A
+    # symlink is recorded by its link text and never followed.
+    for prefix in EXTENSION_DIRS:
+        base = root / prefix.rstrip('/')
+        if base.is_symlink():
+            out[prefix.rstrip('/')] = digest(os.readlink(base).encode())
+            continue
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob('*')):
+            rel = p.relative_to(root).as_posix()
+            if p.is_symlink():
+                out[rel] = digest(os.readlink(p).encode())
+            elif p.is_file():
+                out[rel] = digest(p.read_bytes())
+    manifest = root / '.hermes' / 'pipeline.yaml'
+    if manifest.is_file():
+        out['.hermes/pipeline.yaml#line'] = _line_sections_digest(manifest)
+    return dict(sorted(out.items()))
+
+
+def _line_sections_digest(manifest: Path) -> str:
+    """Digest of the manifest sections that shape the line; fail closed."""
+    try:
+        raw_bytes = manifest.read_bytes()
+    except OSError:
+        return digest(b'unparseable:')
+    try:
+        raw = yaml.safe_load(raw_bytes)
+        if not isinstance(raw, dict):
+            raise ValueError('not a mapping')
+        return digest({s: raw[s] for s in LINE_SECTIONS if s in raw})
+    except Exception:  # noqa: BLE001 - any parse/serialise failure is a sentinel
+        return digest(b'unparseable:' + raw_bytes)
 
 
 def verify_frozen(root: Path, baseline: dict, trusted_digest: str) -> None:

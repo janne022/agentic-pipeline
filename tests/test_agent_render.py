@@ -33,6 +33,14 @@ def test_opencode_permissions_read_only_vs_writer():
     assert a["planner"]["permission"]["bash"] == "deny"
 
 
+def test_opencode_permission_ignores_mcp_tools():
+    role = dict(ROLES["frontend-worker"])
+    base = ar.opencode_permission(role)
+    role["tools"] = [t for t in role["tools"] if ":" not in t]
+    assert ar.opencode_permission(role) == base
+    assert not any(":" in k or "mcp" in k for k in base)
+
+
 def test_codex_render_deterministic_and_sandbox_modes():
     assert ar.render_codex_block() == ar.render_codex_block()
     profiles = tomllib.loads(ar.render_codex_block())["profiles"]
@@ -71,7 +79,8 @@ def test_overwrite_refused_then_forced(tmp_path, capsys):
     assert "agent.planner" in capsys.readouterr().err
     assert json.loads(path.read_text(encoding="utf-8")) == data
     assert main(["agent", "init", "--harness", "opencode", "--repo", str(tmp_path), "--force"]) == 0
-    assert ar.validate("opencode", tmp_path) == {"missing": [], "misconfigured": [], "unknown": []}
+    assert ar.validate("opencode", tmp_path) == {"missing": [], "misconfigured": [], "unknown": [],
+                                                       "removed": []}
 
 
 def test_claude_overwrite_refused_then_forced(tmp_path):

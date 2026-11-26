@@ -120,6 +120,8 @@ export function InvoicesScreen({ service }: { service: InvoiceService }) {
 
 ## Penpot setup
 
+The `designer` role holds the Penpot MCP tools and read-only built-in browser tools (to capture the live site); `frontend-worker` holds browser tools to check a page it built.
+
 1. `tools/penpot/up.sh` starts Penpot (official compose, pinned tag) at
    http://localhost:9001, bound to 127.0.0.1. Secrets are generated into the
    git-ignored `tools/penpot/.env`.
