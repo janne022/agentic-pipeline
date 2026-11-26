@@ -581,6 +581,67 @@ def test_install_writes_lf_from_a_crlf_station_checkout(target, tmp_path, monkey
     assert "gate ladder file differs" not in capsys.readouterr().out
 
 
+# --- main-session agent (`agent` in .claude/settings.json) -------------------
+
+def _settings(target: Path) -> dict:
+    return json.loads((target / ".claude" / "settings.json").read_text())
+
+
+def test_install_sets_the_planner_as_main_session_agent(target):
+    assert install_claude.MAIN_AGENT == "planner"
+    assert install(target) == 0
+    assert _settings(target)["agent"] == "planner"
+    assert (target / ".claude" / "agents" / "planner.md").is_file()
+
+
+def test_main_agent_merge_keeps_other_keys(target):
+    (target / ".claude").mkdir()
+    (target / ".claude" / "settings.json").write_text(json.dumps({"model": "x", "env": {"A": "1"}}))
+    assert install(target) == 0
+    s = _settings(target)
+    assert s["agent"] == "planner" and s["model"] == "x" and s["env"] == {"A": "1"}
+
+
+def test_differing_main_agent_is_a_conflict_until_force(target, capsys):
+    (target / ".claude").mkdir()
+    (target / ".claude" / "settings.json").write_text(json.dumps({"agent": "mine"}))
+    assert install(target) == 1
+    assert "settings.json: agent differs" in capsys.readouterr().err
+    assert _settings(target)["agent"] == "mine"
+    assert install(target, "--force") == 0
+    assert _settings(target)["agent"] == "planner"
+
+
+def test_non_string_main_agent_is_refused(target, capsys):
+    (target / ".claude").mkdir()
+    (target / ".claude" / "settings.json").write_text(json.dumps({"agent": ["planner"]}))
+    assert install(target, "--force") == 2
+    assert "'agent' must be a string" in capsys.readouterr().err
+
+
+def test_doctor_flags_missing_or_differing_main_agent(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    assert install(target) == 0
+    capsys.readouterr()
+    assert doctor(target) == 0
+    path = target / ".claude" / "settings.json"
+    s = _settings(target)
+    del s["agent"]
+    path.write_text(json.dumps(s))
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "agent is not set" in capsys.readouterr().out
+    s["agent"] = "mine"
+    path.write_text(json.dumps(s))
+    assert doctor(target) == 1
+    assert "agent is 'mine', not 'planner'" in capsys.readouterr().out
+
+
+def test_main_agent_is_the_manifest_main_session_role():
+    from hermes_pipeline import agent_roles
+    assert install_claude.MAIN_AGENT == agent_roles.main_session_role()
+
 # --- release mode (installed from a wheel, no station checkout) ---
 
 @pytest.fixture
