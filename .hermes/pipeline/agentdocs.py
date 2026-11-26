@@ -15,6 +15,8 @@ to this file.
 
 from __future__ import annotations
 
+import fnmatch
+import json
 from pathlib import Path
 
 # Service-shaped markers per D-V5: a directory holding one of these is a
@@ -66,7 +68,7 @@ def service_dirs(root: Path, extra_skip: frozenset[str] = frozenset()) -> list[s
             continue
         name = path.name
         if name in SERVICE_MARKERS or name.endswith(SERVICE_MARKER_SUFFIXES):
-            candidates.add(str(path.parent.relative_to(root)))
+            candidates.add(path.parent.relative_to(root).as_posix())
     # Drop candidates strictly nested inside another candidate: the nesting
     # rule is load-bearing (D-V5).
     dirs = sorted(candidates, key=lambda d: (d.count("/"), d))
@@ -101,3 +103,311 @@ def apply_managed_block(
     if not force:
         return text, [PROBLEM_DIFFERS]
     return text[:start] + body + text[stop:], []
+
+
+# --- per-service agent docs generator ---------------------------------------
+
+BEGIN = "<!-- hpipe:agents BEGIN -->"
+END = "<!-- hpipe:agents END -->"
+GRAPH_BEGIN = "<!-- hpipe:agents-graph BEGIN -->"
+GRAPH_END = "<!-- hpipe:agents-graph END -->"
+IMPORT_BEGIN = "<!-- hpipe:agents-import BEGIN -->"
+IMPORT_END = "<!-- hpipe:agents-import END -->"
+FIX_COMMAND = "hpipe docs agents --write"
+EXCLUDED_DIRS = frozenset({".worktrees", ".hermes", ".claude", ".git"})
+IMPORT_LINE = "@AGENTS.md"
+GRAPH_OMITTED = "_Graph summary omitted: no graph snapshot at generation time._"
+_JS_SCRIPTS = ("build", "dev", "lint", "test", "typecheck")
+_DASH = "—"
+
+
+def scope_matches(scope: str, path: str) -> bool:
+    """Same semantics as ``decisions.scope_matches`` (duplicated: no imports)."""
+    if scope == "*":
+        return True
+    candidate = path.replace("\\", "/").lstrip("./")
+    prefix = scope.replace("\\", "/").strip()
+    while prefix.startswith("./"):
+        prefix = prefix[2:]
+    if "*" in prefix:
+        return fnmatch.fnmatch(candidate, prefix) or fnmatch.fnmatch(
+            candidate, prefix.rstrip("/") + "/*")
+    normalised = prefix.rstrip("/")
+    return candidate == normalised or candidate.startswith(normalised + "/")
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _read_toml(path: Path) -> dict:
+    try:
+        import tomllib
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # missing, unreadable, malformed or no tomllib: omit
+        return {}
+
+
+def _readme_purpose(directory: Path) -> str:
+    try:
+        text = (directory / "README.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    para: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", "!", "[!", "<")):
+            if para:
+                break
+            continue
+        para.append(s)
+    return " ".join(para)
+
+
+def _purpose(directory: Path) -> str:
+    purpose = _readme_purpose(directory)
+    if not purpose:
+        d = _read_json(directory / "package.json").get("description")
+        purpose = d if isinstance(d, str) else ""
+    if not purpose:
+        project = _read_toml(directory / "pyproject.toml").get("project")
+        d = project.get("description") if isinstance(project, dict) else None
+        purpose = d if isinstance(d, str) else ""
+    return " ".join(purpose.split())
+
+
+def _str_list(value: object) -> list[str]:
+    return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
+
+
+def _pyproject_names(data: dict) -> set[str]:
+    strings: list[str] = []
+    project = data.get("project")
+    if isinstance(project, dict):
+        strings += _str_list(project.get("dependencies"))
+        opt = project.get("optional-dependencies")
+        if isinstance(opt, dict):
+            for v in opt.values():
+                strings += _str_list(v)
+    groups = data.get("dependency-groups")
+    if isinstance(groups, dict):
+        for v in groups.values():
+            strings += _str_list(v)
+    names: set[str] = set()
+    for item in strings:
+        name = ""
+        for ch in item.strip():
+            if ch.isalnum() or ch in "_.-":
+                name += ch
+            else:
+                break
+        if name:
+            names.add(name.lower())
+    tool = data.get("tool")
+    if isinstance(tool, dict):
+        names |= {str(k).lower() for k in tool}
+    return names
+
+
+def _commands(directory: Path) -> list[str]:
+    cmds: list[str] = []
+    scripts = _read_json(directory / "package.json").get("scripts")
+    if isinstance(scripts, dict):
+        for name in _JS_SCRIPTS:
+            body = scripts.get(name)
+            if isinstance(body, str):
+                cmds.append(f"`npm run {name}` {_DASH} `{body}`")
+    names = _pyproject_names(_read_toml(directory / "pyproject.toml"))
+    if "pytest" in names:
+        cmds.append("`pytest`")
+    if "ruff" in names:
+        cmds.append("`ruff check .`")
+    return sorted(cmds)
+
+
+def render_service_doc(root: Path, rel: str, decisions: list[dict]) -> str:
+    """The checked core block for directory ``rel`` ('.' is the repo root)."""
+    directory = root if rel == "." else root / rel
+    path = "" if rel == "." else rel
+    name = "repository root" if rel == "." else rel.rsplit("/", 1)[-1]
+    lines = [
+        BEGIN,
+        f"<!-- Generated by `{FIX_COMMAND}`; edit outside this block. -->",
+        f"## {name}",
+        "",
+        f"Path: `{rel}`",
+    ]
+    purpose = _purpose(directory)
+    if purpose:
+        lines += ["", f"Purpose: {purpose}"]
+    cmds = _commands(directory)
+    if cmds:
+        lines += ["", "### Commands", ""] + [f"- {c}" for c in cmds]
+    mine = sorted(
+        (d for d in decisions if scope_matches(str(d.get("scope", "")), path)),
+        key=lambda d: (str(d.get("id", "")), str(d.get("scope", ""))),
+    )
+    if mine:
+        lines += ["", "### Accepted decisions", ""]
+        lines += [f"- {d.get('id', '')} {_DASH} {d.get('title', '')} ({d.get('scope', '')})"
+                  for d in mine]
+    lines += [END, ""]
+    return "\n".join(lines)
+
+
+def render_graph_block(summary: dict | None) -> str:
+    """The unchecked graph block. ``summary`` is one directory's entry."""
+    lines = [GRAPH_BEGIN]
+    if not summary:
+        lines.append(GRAPH_OMITTED)
+    else:
+        lines += ["## Code graph", ""]
+        entry = summary.get("entry_points") or []
+        imports = summary.get("imports") or []
+        if entry:
+            lines.append("- Entry points: " + ", ".join(f"`{e}`" for e in entry))
+        if imports:
+            lines.append("- Top imports: " + ", ".join(f"`{i}`" for i in imports))
+        if not entry and not imports:
+            lines.append("- No entry points or imports recorded.")
+    lines += [GRAPH_END, ""]
+    return "\n".join(lines)
+
+
+def _import_block() -> str:
+    return f"{IMPORT_BEGIN}\n{IMPORT_LINE}\n{IMPORT_END}\n"
+
+
+def _has_import_outside_fences(text: str) -> bool:
+    fence = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith(("```", "~~~")):
+            marker = s[:3]
+            if not fence:
+                fence = marker
+            elif fence == marker:
+                fence = ""
+            continue
+        if not fence and s == IMPORT_LINE:
+            return True
+    return False
+
+
+def targets(services: list[str], vendored: list[str] = ()) -> list[str]:
+    """Repo root plus services, minus excluded and vendored directories."""
+    out: set[str] = set()
+    vend = [v.replace("\\", "/").strip("/") for v in vendored]
+    for raw in services:
+        rel = raw.replace("\\", "/").strip("/")
+        if not rel or rel == ".":
+            continue
+        if any(p in EXCLUDED_DIRS for p in rel.split("/")):
+            continue
+        if any(rel == v or rel.startswith(v + "/") for v in vend):
+            continue
+        out.add(rel)
+    return ["."] + sorted(out)
+
+
+def _read(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    return path.read_bytes().decode("utf-8")
+
+
+def _inside(root: Path, path: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _build(root, rel, decisions, graph, with_graph, force):
+    """(files, problems): files are (relpath, new_text, old_text_or_None)."""
+    prefix = "" if rel == "." else rel + "/"
+    files: list = []
+    problems: list[str] = []
+    agents_rel, claude_rel = prefix + "AGENTS.md", prefix + "CLAUDE.md"
+    for fr in (agents_rel, claude_rel):
+        if not _inside(root, root / fr):
+            problems.append(f"{fr}: resolves outside the repository")
+    if problems:
+        return files, problems
+    old = _read(root / agents_rel)
+    text, probs = apply_managed_block(
+        old, BEGIN, END, render_service_doc(root, rel, decisions), force)
+    if with_graph and not probs:
+        text, probs = apply_managed_block(
+            text, GRAPH_BEGIN, GRAPH_END,
+            render_graph_block((graph or {}).get(rel)), True)
+    problems += [f"{agents_rel}: {p}" for p in probs]
+    if not probs:
+        files.append((agents_rel, text, old))
+    old = _read(root / claude_rel)
+    if (old is not None and IMPORT_BEGIN not in old and IMPORT_END not in old
+            and _has_import_outside_fences(old)):
+        text, probs = old, []
+    else:
+        text, probs = apply_managed_block(old, IMPORT_BEGIN, IMPORT_END, _import_block(), force)
+    problems += [f"{claude_rel}: {p}" for p in probs]
+    if not probs:
+        files.append((claude_rel, text, old))
+    return files, problems
+
+
+def _plan(root, services, decisions, graph, vendored, with_graph, force):
+    files: list = []
+    problems: list[str] = []
+    for rel in targets(services, vendored):
+        f, p = _build(root, rel, decisions, graph, with_graph, force)
+        files += f
+        problems += p
+    return files, problems
+
+
+def plan_files(root: Path, services: list[str], decisions: list[dict],
+               graph_summary: dict | None = None,
+               vendored: list[str] = ()) -> list[tuple[str, str]]:
+    """(relpath, full content) for every file `write` would produce."""
+    files, _ = _plan(Path(root), services, decisions, graph_summary, vendored, True, True)
+    return [(rel, text) for rel, text, _old in files]
+
+
+def check(root: Path, services: list[str], decisions: list[dict],
+          vendored: list[str] = ()) -> list[str]:
+    """Problems with the checked blocks; the graph block is not compared."""
+    files, problems = _plan(Path(root), services, decisions, None, vendored, False, False)
+    out = list(problems)
+    for rel, text, old in files:
+        if old is None:
+            out.append(f"{rel}: missing")
+        elif text != old:
+            out.append(f"{rel}: stale")
+    return sorted(out)
+
+
+def write(root: Path, services: list[str], decisions: list[dict],
+          graph_summary: dict | None = None,
+          vendored: list[str] = ()) -> tuple[list[tuple[str, str]], list[str]]:
+    """Write all files; on any problem write nothing. Returns
+    ([(relpath, 'changed' | 'unchanged')], problems)."""
+    root = Path(root)
+    files, problems = _plan(root, services, decisions, graph_summary, vendored, True, True)
+    if problems:
+        return [], sorted(problems)
+    results = []
+    for rel, text, old in files:
+        if text == old:
+            results.append((rel, "unchanged"))
+            continue
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode("utf-8"))
+        results.append((rel, "changed"))
+    return results, []
