@@ -100,6 +100,17 @@ jobs:
         set -euo pipefail
         AUTH="$RUNNER_TEMP/oras-auth"
         cd dist
+        # Resolve the file names first: a glob with a ':<media type>' suffix
+        # matches no file, so bash would pass it through literally.
+        WHEELS=(*.whl)
+        SDISTS=(*.tar.gz)
+        if [ "${#WHEELS[@]}" -ne 1 ] || [ "${#SDISTS[@]}" -ne 1 ] ||
+           [ ! -f "${WHEELS[0]}" ] || [ ! -f "${SDISTS[0]}" ]; then
+          echo "::error::expected exactly one wheel and one sdist in dist/"
+          exit 1
+        fi
+        WHEEL="${WHEELS[0]}"
+        SDIST="${SDISTS[0]}"
         oras push "$OCI_REF:sha-$HEAD_SHA" \
           --registry-config "$AUTH/config.json" \
           --artifact-type application/vnd.hermes-pipeline.dist.v1 \
@@ -107,8 +118,8 @@ jobs:
           --annotation "org.opencontainers.image.revision=$HEAD_SHA" \
           --annotation "org.opencontainers.image.version=$DEV_VERSION" \
           --annotation "org.opencontainers.image.title=hermes-pipeline" \
-          ./*.whl:application/vnd.hermes-pipeline.wheel.v1 \
-          ./*.tar.gz:application/vnd.hermes-pipeline.sdist.v1 \
+          "$WHEEL:application/vnd.hermes-pipeline.wheel.v1" \
+          "$SDIST:application/vnd.hermes-pipeline.sdist.v1" \
           SHA256SUMS:text/plain
     - name: Tag the version and edge
       run: |

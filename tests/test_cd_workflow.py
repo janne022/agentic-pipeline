@@ -1,7 +1,10 @@
 """CD workflow (dev builds on GHCR) structure."""
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -152,3 +155,48 @@ def test_docs_section():
     assert "## Dev builds on GHCR" in doc
     section = doc.split("## Dev builds on GHCR", 1)[1]
     assert "edge" in section and "oras pull" in section
+
+
+def _push_step(cd: dict) -> dict:
+    return next(s for s in _steps(cd) if s.get("name") == "Push the artifact")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_push_step_passes_real_file_names_to_oras(cd, tmp_path):
+    """A '*.whl:<type>' word is not a glob match, so bash would pass it literally."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for name in ("hermes_pipeline-0.1.0.dev7-py3-none-any.whl",
+                 "hermes_pipeline-0.1.0.dev7.tar.gz", "SHA256SUMS"):
+        (dist / name).write_text("x")
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    log = tmp_path / "oras.args"
+    (stub / "oras").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log.as_posix()}"\n')
+    (stub / "oras").chmod(0o755)
+    env = {
+        "PATH": f"{stub}{os.pathsep}{os.environ.get('PATH', '')}",
+        "RUNNER_TEMP": str(tmp_path),
+        "OCI_REF": "ghcr.io/o/r/hermes-pipeline",
+        "HEAD_SHA": "a" * 40,
+        "DEV_VERSION": "0.1.0.dev7",
+        "REPOSITORY": "o/r",
+        "SERVER_URL": "https://github.com",
+    }
+    subprocess.run(["bash", "-c", _push_step(cd)["run"]], cwd=tmp_path, env=env, check=True)
+    args = log.read_text().splitlines()
+    assert "hermes_pipeline-0.1.0.dev7-py3-none-any.whl:application/vnd.hermes-pipeline.wheel.v1" in args
+    assert "hermes_pipeline-0.1.0.dev7.tar.gz:application/vnd.hermes-pipeline.sdist.v1" in args
+    assert "SHA256SUMS:text/plain" in args
+    assert not any("*" in a for a in args)
+
+
+def test_push_step_refuses_a_missing_wheel(cd, tmp_path):
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "hermes_pipeline-0.1.0.dev7.tar.gz").write_text("x")
+    env = {"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(tmp_path),
+           "OCI_REF": "x", "HEAD_SHA": "a" * 40, "DEV_VERSION": "0.1.0.dev7"}
+    res = subprocess.run(["bash", "-c", _push_step(cd)["run"]], cwd=tmp_path, env=env,
+                         capture_output=True, text=True)
+    assert res.returncode != 0
+    assert "exactly one wheel" in res.stdout + res.stderr
