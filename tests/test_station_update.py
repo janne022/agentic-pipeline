@@ -386,3 +386,56 @@ def test_doctor_lines_compare_a_release_record_with_the_running_version(tmp_path
     monkeypatch.setattr(su, "package_version", lambda: "0.2.0")
     findings, _ = su.doctor_lines(tmp_path, None)
     assert len(findings) == 1 and "hpipe install claude --force" in findings[0]
+
+
+def test_downloads_carry_no_token_even_when_github_token_is_set(rel, monkeypatch):
+    server = rel[0]
+    seen = []
+
+    def fetch(url, token=None):
+        seen.append((url, token))
+        return server.fetch(url, token)
+
+    monkeypatch.setattr(su, "_fetch", fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    assert up() == 0
+    api = [t for u, t in seen if u == API]
+    downloads = [t for u, t in seen if u != API]
+    assert api == ["tok"] and len(downloads) == 2 and downloads == [None, None]
+
+
+def test_fetch_sends_the_token_only_to_the_api_host(monkeypatch):
+    sent = {}
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"x"
+
+    class Opener:
+        def open(self, req, timeout=None):
+            sent["auth"] = req.get_header("Authorization")
+            return Resp()
+
+    monkeypatch.setattr(su.urllib.request, "build_opener", lambda *h: Opener())
+    su._fetch(API, "tok")
+    assert sent["auth"] == "Bearer tok"
+    su._fetch(f"{DL}/v0.2.0/SHA256SUMS", "tok")
+    assert sent["auth"] is None
+
+
+def test_redirect_to_another_host_drops_authorization():
+    import urllib.request as ur
+
+    handler = su._DropAuthOnHostChange()
+    req = ur.Request(f"{DL}/v0.2.0/x.whl", headers={"Authorization": "Bearer tok"})
+    cross = handler.redirect_request(req, None, 302, "Found", {},
+                                     "https://objects.githubusercontent.com/x.whl")
+    assert cross is not None and cross.get_header("Authorization") is None
+    same = handler.redirect_request(req, None, 302, "Found", {}, f"{DL}/v0.2.0/y.whl")
+    assert same.get_header("Authorization") == "Bearer tok"

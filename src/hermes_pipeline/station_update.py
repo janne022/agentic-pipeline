@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -249,15 +250,30 @@ def _print_status(st: dict[str, Any], channel: str) -> None:
     print(f"update available ({channel} channel): {'yes' if st['available'] else 'no'}")
 
 
+API_HOST = "api.github.com"
+
+
+class _DropAuthOnHostChange(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never carry Authorization to a different host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc.lower() != \
+                urllib.parse.urlsplit(req.full_url).netloc.lower():
+            new.remove_header("Authorization")
+        return new
+
+
 def _fetch(url: str, token: str | None = None) -> bytes:
-    """GET url over https (stdlib, unauthenticated unless a token is given)."""
+    """GET url over https. The token is sent only to the GitHub API host."""
     if not url.startswith("https://"):
         raise OSError(f"refusing a non-https url: {url}")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "hpipe-update"}
-    if token:
+    if token and urllib.parse.urlsplit(url).netloc.lower() == API_HOST:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:  # noqa: S310 - https only
+    opener = urllib.request.build_opener(_DropAuthOnHostChange)
+    with opener.open(req, timeout=FETCH_TIMEOUT) as resp:  # noqa: S310 - https only
         return resp.read()
 
 
@@ -333,8 +349,8 @@ def release_update(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return 1
     try:
-        sums = _parse_sums(_fetch(assets[SUMS_NAME], token).decode("utf-8"))
-        data = _fetch(assets[wheel_name], token)
+        sums = _parse_sums(_fetch(assets[SUMS_NAME]).decode("utf-8"))
+        data = _fetch(assets[wheel_name])
     except (OSError, ValueError) as exc:
         print(f"hpipe update: download failed: {exc}", file=sys.stderr)
         return 2
