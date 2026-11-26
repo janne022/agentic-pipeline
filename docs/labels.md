@@ -8,7 +8,7 @@ covers:
   - .hermes/labels.yaml
   - tests/test_labels.py
   - tests/test_labels_propose.py
-fingerprint: sha256:405f59cd9c08d0013b558415d5ab879954389c22e1da2a0c06ec2cdaa2f99a65
+fingerprint: sha256:93606f4fcd5fd66b2bfd003edc6403805d9b82086bef5c018f5b8b804cdfeaf7
 ---
 
 `hpipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
@@ -63,6 +63,12 @@ uv run hpipe labels propose --github --write      # also carry over the repo's o
 ```
 
 `--github` reads the repo's labels (REST, read-only) and carries over those that are not GitHub's defaults or built-in names, verbatim and without match rules, so a later `sync --prune` does not delete them. An existing label wins over a detected area of the same name. `--write` writes only `.hermes/labels.yaml.proposed`.
+
+## Hold labels
+
+`hold: [triage]` in `.hermes/labels.yaml` marks labels that belong to the owner. `triage` is the owner's rough issue drafts: agents may expand, review and comment on them when asked, but must not plan or implement them. A hold label must exist in the taxonomy and have no `match` rules, so `apply` never adds it; `apply` never removes it either, and `sync` keeps its colour and description as configured.
+
+`uv run hpipe labels work [--json]` reads open issues (REST, read-only), drops pull requests and splits the rest into `work` (no hold label) and `held` (with the `hold` names). Promotion is manual: the owner removes the label, and the issue then shows up under `work`.
 
 ## Design decisions
 

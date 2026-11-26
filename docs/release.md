@@ -37,3 +37,35 @@ are re-uploaded with `--clobber`, otherwise the release is created.
 
 Semantic versioning. Minor for new commands, rules or behaviour; patch for
 fixes; major for breaking changes to the CLI or manifest formats.
+
+## Dev builds on GHCR
+
+`.github/workflows/cd.yml` (hand-maintained, like `release.yml`) publishes a
+dev build of hermes-pipeline to GHCR after every green push to `main`.
+
+What is published: the wheel, the sdist and `SHA256SUMS`, as one OCI artifact
+(pushed with `oras`) at `ghcr.io/janne022/agentic-pipeline/hermes-pipeline`
+(the lowercased `github.repository`).
+
+Tags:
+
+- `edge`: the newest build; moved only if the commit is still the tip of
+  `origin/main`.
+- `sha-<sha>`: the full 40-hex head SHA, always.
+- `X.Y.Z.devN`: the `pyproject.toml` version plus `N` = `git rev-list --count HEAD`.
+
+It runs only when the `pipeline` workflow completed with `success` on a push
+to `main` of this repository, so it publishes only after the full suite is
+green on that exact SHA. It never creates a `v*` tag or a GitHub release; those
+stay with the release procedure above. After pushing, the job pulls the
+artifact back and checks `SHA256SUMS`.
+
+### Consuming a dev build
+
+The package is private, so log in with a token that has `read:packages`:
+
+```bash
+oras login ghcr.io
+oras pull ghcr.io/janne022/agentic-pipeline/hermes-pipeline:edge
+uv tool install ./hermes_pipeline-*.whl
+```

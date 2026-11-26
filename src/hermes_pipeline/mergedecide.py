@@ -529,8 +529,8 @@ def merge_exec(
     merge it asserts the PR's post-merge state and that the PR's changed
     paths are on the default branch at the landed SHA.
 
-    D-M2: a diff touching `.github/workflows/**` or the manifest `gates:`
-    block needs @user's out-of-band approval
+    D-M2: a diff touching `.github/workflows/**`, the manifest `gates:`
+    block or a user extension (`.hermes/roles|steps|extensions/**`) needs @user's out-of-band approval
     (`workflows_change_approved=True`); without it the executor refuses.
 
     D-M5: the branch's merge is asserted from a throwaway worktree
@@ -705,10 +705,13 @@ def _branch_of(base: str) -> str:
 # satisfied, which is exactly what @user's out-of-band approval is for.
 ENFORCEMENT_PREFIXES = (".github/workflows/",)
 ENFORCEMENT_FILES = (".hermes/pipeline.yaml",)
+# User extensions (roles, steps, extension packages) run inside the line, so a
+# change to them is enforcement-layer too (phase 2a).
+EXTENSION_PREFIXES = (".hermes/roles/", ".hermes/steps/", ".hermes/extensions/")
 
 
 def _is_enforcement_path(path: str) -> bool:
-    if path.startswith(ENFORCEMENT_PREFIXES):
+    if path.startswith(ENFORCEMENT_PREFIXES + EXTENSION_PREFIXES):
         return True
     return path in ENFORCEMENT_FILES
 
