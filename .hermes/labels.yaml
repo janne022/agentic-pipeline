@@ -2,7 +2,11 @@
 # Built-in families (type/, status/, risk/) apply; the areas below are ours.
 version: 1
 extends: default
+hold: [triage]
 labels:
+  - name: triage
+    color: "681679"
+    description: Small plans written by a human that needs to be expanded, reviewed and evaluated by an agent.
   - name: area/guard
     color: 5319e7
     description: The guard hook and its rules

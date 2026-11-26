@@ -164,25 +164,26 @@ posted on the card, and the card stays with the planner.
 
 ### 1d. Route a request to its lane
 
-A request is not a card. One question picks the lane — **D-L1: can I write this
+A request is not a card. One question picks the lane: **D-L1: can I write this
 card's acceptance criteria without asking Janne anything?** Yes → a card with
 its own contract. Needs shaping → `triage`; needs a decision → a card blocked
 with `block_kind: needs_input`, naming the missing decision. **Never invent the
 spec to avoid sitting in a lane.**
 
+`triage` issues are Janne's drafts: expand, review or comment only when asked;
+never plan or implement until he removes the label (pickable: `hpipe labels work`).
+
 **D-L2** — pending decisions live in `tenant: janne-decision`, safe only on a
 blocked card: the dispatcher does not filter on `tenant`, so a ready one runs.
 `hermes kanban list --tenant janne-decision` is the queue; there is no
-`hermes kanban edit --tenant` — set the label at `kanban_create(tenant=...)`.
+`hermes kanban edit --tenant` — set it at `kanban_create(tenant=...)`.
 
-**D-L3** — a decision is not a wall: tag only `needs_input`; `capability` blocks
-and dependency waits are not Janne's decisions.
+**D-L3** — tag only `needs_input`; `capability` blocks and dependency waits are
+not Janne's decisions.
 
-**D-L5** — a shipped capability gets one reference line in the profile souls
-using it; asserted by `tests/skills/test_soul_references.py`.
+**D-L5** — a shipped capability gets one reference line in the souls using it; see `tests/skills/test_soul_references.py`.
 
-Worked examples (request → lane → command), the answered-request rule, and the
-architecture default are in `references/request-lane.md`.
+Worked examples, the answered-request rule and the architecture default: `references/request-lane.md`.
 
 ### 2. Decompose by independently shippable behavior
 
