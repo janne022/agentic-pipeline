@@ -177,7 +177,7 @@ def load_validate(path: Path) -> Manifest:
 
 # Sections `hpipe ext validate` checks. This module is vendored into CI with
 # only pyyaml, so it cannot import the loader: it warns and points at it.
-UNWIRED_SECTIONS = ("roles", "flow", "ports", "extensions")
+UNWIRED_SECTIONS = ("flow", "ports", "extensions")
 
 
 def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
