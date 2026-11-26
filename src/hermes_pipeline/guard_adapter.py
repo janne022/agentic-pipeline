@@ -44,7 +44,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
 RUN_GATE = Path(".hermes") / "pipeline" / "run_gate.py"  # relative to the pushed repo
 PUSH_GATES = ("secrets", "g0-laziness", "db-guard")
 # Worst case 30 + 20 + 120 + 3 * 240 = 890 s, inside the 1200 s hook timeout in
@@ -171,7 +170,7 @@ def workspace_root(cwd: str) -> str:
     top = git_toplevel(cwd or os.getcwd())
     if top is not None:
         return str(top)
-    return os.environ.get("CLAUDE_PROJECT_DIR") or cwd or str(ROOT)
+    return os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()
 
 
 def is_push(command: str) -> bool:
