@@ -591,6 +591,8 @@ def release(monkeypatch, tmp_path):
     exe = scripts / "hpipe-guard"
     exe.write_text("#!/bin/sh\nexit 0\n")
     exe.chmod(0o755)
+    for name in install_claude.MCP_SERVERS.values():
+        (scripts / name).write_text("#!/bin/sh\nexit 0\n")
     monkeypatch.setattr(install_claude, "running_checkout", lambda: None)
     monkeypatch.setattr(install_claude, "scripts_dir", lambda: scripts)
     monkeypatch.delenv("HPIPE_HOME", raising=False)

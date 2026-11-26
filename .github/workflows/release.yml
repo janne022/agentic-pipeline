@@ -113,7 +113,16 @@ jobs:
         BLOCK_RC=$?
         printf '%s' "$ALLOW" | "$SMOKE/venv/bin/python" -P -m hermes_pipeline.guard_hook > /dev/null 2>&1
         ALLOW_RC=$?
+        # The console script a release install writes into the hook command.
+        printf '%s' "$BLOCK" | "$SMOKE/venv/bin/hpipe-guard" > /dev/null 2>&1
+        EXE_BLOCK_RC=$?
+        printf '%s' "$ALLOW" | "$SMOKE/venv/bin/hpipe-guard" > /dev/null 2>&1
+        EXE_ALLOW_RC=$?
         set -e
+        if [ "$EXE_BLOCK_RC" -ne 2 ] || [ "$EXE_ALLOW_RC" -ne 0 ]; then
+          echo "::error::hpipe-guard exited $EXE_BLOCK_RC (push to main, expected 2) and $EXE_ALLOW_RC (ls, expected 0)"
+          exit 1
+        fi
         if [ "$BLOCK_RC" -ne 2 ]; then
           echo "::error::guard hook exited $BLOCK_RC for a push to main, expected 2"
           exit 1

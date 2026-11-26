@@ -254,7 +254,8 @@ replaces exactly those entries. Unreadable or invalid files exit 2.
 
 The station is the checkout `HPIPE_HOME` points to. `hpipe install claude`
 records where a target came from in `.hermes/station.json` (`version`, `commit`,
-`channel`, `installed_at`; commit it with the install). `install doctor`
+`channel`, `source`, `installed_at`; `source` is `checkout` or `release`, and a release
+install has `commit: null`; commit it with the install). `install doctor`
 compares it with the station: `ok` when they match, a `finding` (exit 1) when
 the station moved, `note: no station.json` for installs that predate the file.
 
@@ -279,3 +280,37 @@ Re-installing writes guard-protected files, so run it yourself, outside the
 Claude session: `hpipe install claude --force --repo <repo>`. `--apply` runs
 it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
 (exit 3, command printed instead).
+
+## Install from a release
+
+No checkout and no `HPIPE_HOME` needed. Install the wheel of a release as a uv
+tool, then install into the target repo, outside a Claude Code session:
+
+```bash
+uv tool install https://github.com/janne022/agentic-pipeline/releases/download/v<X.Y.Z>/hermes_pipeline-<X.Y.Z>-py3-none-any.whl
+hpipe install claude --repo <target>
+hpipe install doctor --harness claude --repo <target>
+hpipe update --check                  # exit 0 up to date, 10 update available
+hpipe update                          # download, verify, uv tool install --force
+```
+
+The design files (`--design`), the ASVS data and the contract table ship inside
+the wheel (`hermes_pipeline/assets/`, read through `hermes_pipeline.assets`; a
+checkout reads its own files).
+
+In this mode the hook command and the `hpipe`/`hpipe-dev` MCP entries name the
+`hpipe-guard`, `hpipe-mcp` and `hpipe-dev-mcp` executables next to the
+interpreter that ran the install, as absolute paths. There is no `PATH` lookup
+and nothing comes from the target. A missing `hpipe-guard` blocks the call
+(exit 2); `install doctor` reports it. The paths are those of this machine: each
+user runs the install themselves (the committed files differ per machine, so
+use `hpipe install claude --force` after a pull, or keep the files uncommitted).
+
+`hpipe update` with no station checkout reads the latest `vX.Y.Z` release of
+`janne022/agentic-pipeline` from the GitHub REST API (`GITHUB_TOKEN` is used if
+set), downloads `SHA256SUMS` and the wheel, checks the wheel's sha256 against
+`SHA256SUMS` and only then runs `uv tool install --force <wheel>`. A mismatch
+installs nothing and exits 1. Both files come from the same release, so this
+detects a corrupt or truncated download, not a tampered release. After an update
+re-run `hpipe install claude --force --repo <target>` outside the session
+(`--apply` is refused here). The `main` channel needs a checkout.

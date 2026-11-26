@@ -19,13 +19,39 @@ hpipe = "hermes_pipeline.cli:main"
 hpipe-prompt-guard = "hermes_pipeline.prompt_guard:main"
 hpipe-mcp = "hermes_pipeline.mcp_server:main"
 hpipe-dev-mcp = "hermes_pipeline.dev_mcp:main"
+hpipe-guard = "hermes_pipeline.guard_hook:main"
 
 [build-system]
-requires = ["uv_build>=0.9,<0.10"]
-build-backend = "uv_build"
+# hatchling, not uv_build: uv_build's `data` option maps one directory per wheel
+# data key and cannot place files inside the package, so the repo's design
+# workflow files, ASVS data and contract table could not ship without a second
+# copy in git. hatchling's force-include maps them into hermes_pipeline/assets/.
+requires = ["hatchling==1.32.4"]
+build-backend = "hatchling.build"
 
-[tool.uv.build-backend]
-module-name = "hermes_pipeline"
+[tool.hatch.build.targets.wheel]
+packages = ["src/hermes_pipeline"]
+
+# hatch_build.py maps each listed repo path to hermes_pipeline/assets/<same path>
+# in the wheel (not in editable installs); read it through hermes_pipeline.assets.path(rel).
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel.hooks.custom.assets]
+".claude/skills" = true
+".claude/agents" = true
+"third_party/owasp-asvs-5.0" = true
+"docs/portable-lifecycle-contract.md" = true
+
+# The wheel is built from the sdist (`uv build`), so the sdist carries the same sources.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/.claude/skills",
+    "/.claude/agents",
+    "/third_party/owasp-asvs-5.0",
+    "/docs/portable-lifecycle-contract.md",
+]
 
 [dependency-groups]
 dev = [

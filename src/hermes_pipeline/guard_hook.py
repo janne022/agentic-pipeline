@@ -88,8 +88,10 @@ def fail_closed_command(core: str) -> str:
 
 
 def pipeline_root() -> Path:
-    """The hermes-pipeline checkout this package is installed from."""
-    return Path(__file__).resolve().parents[2]
+    """The source checkout this package runs from; the install prefix for a wheel."""
+    from hermes_pipeline import assets
+
+    return assets.checkout_root() or Path(sys.prefix)
 
 
 def missing_parts(root: Path) -> list[str]:
