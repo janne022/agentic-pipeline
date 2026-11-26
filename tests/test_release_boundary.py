@@ -1,0 +1,297 @@
+"""Release boundary (#277): ``submit_release`` merges through merge-exec only when
+``release.enabled`` is on and every exact-head condition holds.
+
+The merge call goes through an injected callable with merge-exec's signature; the
+fake records every call, so "no merge call" is an observable result.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
+
+from hermes_pipeline.controller import Controller, ControllerError  # noqa: E402
+from hermes_pipeline.manifest import ManifestError, load_validate  # noqa: E402
+from test_p3_controller import (  # noqa: E402
+    ATTESTING, AUTH, PROJECT_ROOT, TEST_REPO, _init_git_repo, _sample_contract,
+    _seed_eligible_qa,
+)
+
+FEATURE = "feat-release"
+LANDED = "c" * 40
+
+
+class FakeMerge:
+    """Stands in for ``mergedecide.merge_exec``: records calls, pins the head like it."""
+
+    def __init__(self, live_head: str | None = None, result: dict | None = None, raises: Exception | None = None):
+        self.calls: list[tuple] = []
+        self.merges = 0
+        self.live_head = live_head
+        self.result = result
+        self.raises = raises
+
+    def __call__(self, repo, number, **kwargs):
+        self.calls.append((repo, number, kwargs))
+        if self.raises is not None:
+            raise self.raises
+        pinned = kwargs.get("expected_head_sha")
+        if self.live_head is not None and pinned != self.live_head:
+            return {"ok": False, "refused": f"PR head moved to {self.live_head}", "head_moved": True}
+        if self.result is not None:
+            return self.result
+        self.merges += 1
+        return {"ok": True, "decision": "executed", "land_sha": LANDED, "head_sha": pinned, "pr_state": "MERGED"}
+
+
+def _root(tmp_path: Path, yaml_text: str | None) -> Path:
+    root = tmp_path / "root"
+    (root / ".hermes").mkdir(parents=True)
+    if yaml_text is not None:
+        (root / ".hermes" / "pipeline.yaml").write_text(yaml_text, encoding="utf-8")
+    return root
+
+
+def _eligible(tmp_path: Path, yaml_text: str | None = "release:\n  enabled: true\n", *, review: bool = True):
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    # Built on the repo root so milestone verification finds its skills; the manifest root is swapped in after.
+    ctrl = Controller(tmp_path / "ctrl.db", root=PROJECT_ROOT, supervisor=ATTESTING, ci_admission_authority=AUTH)
+    state = ctrl.create_feature(FEATURE, repository=TEST_REPO, worktree_path=str(repo_dir), branch="main",
+                                base_sha=head, idempotency_key="create")
+    state = ctrl.approve_contract(FEATURE, contract=_sample_contract(), expected_revision=state["revision"],
+                                  approver="planner", idempotency_key="contract")
+    ctrl.run_independent_milestone_verification(
+        FEATURE, "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
+        layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify-m1")
+    admitted = {"state": _seed_eligible_qa(ctrl, FEATURE, head)}
+    ctrl.root = _root(tmp_path, yaml_text)
+    if review:
+        ctrl.record_review_verdict(FEATURE, head_sha=head, verdict="APPROVED", reviewer="qa-judge",
+                                   reviewer_role="independent_reviewer", author="alice",
+                                   expected_revision=admitted["state"]["revision"], idempotency_key="review")
+        ev = ctrl.evaluate_release(FEATURE, expected_head_sha=head)
+        assert ev["eligible"], ev["reasons"]
+    return ctrl, head
+
+
+def _submit(ctrl, head, fake, key="rel-1", **kw):
+    return ctrl.submit_release(FEATURE, expected_head_sha=head, merge_exec_fn=fake, idempotency_key=key, **kw)
+
+
+def _events(ctrl):
+    return [e["event_type"] for e in ctrl.list_events(FEATURE)]
+
+
+# --- config -----------------------------------------------------------------
+
+def test_manifest_release_defaults_off_and_accepts_bool(tmp_path):
+    p = tmp_path / "pipeline.yaml"
+    assert load_validate(p).release_enabled is False  # no file
+    p.write_text("version: 1\n", encoding="utf-8")
+    assert load_validate(p).release_enabled is False
+    p.write_text("release:\n  enabled: true\n", encoding="utf-8")
+    assert load_validate(p).release_enabled is True
+    p.write_text("release:\n  enabled: false\n", encoding="utf-8")
+    assert load_validate(p).release_enabled is False
+
+
+@pytest.mark.parametrize("text", ["release:\n  enabled: 'yes'\n", "release:\n  enabled: 1\n",
+                                  "release: true\n", "release:\n  enabled: true\n  extra: 1\n"])
+def test_manifest_release_rejects_non_bool_and_unknown(tmp_path, text):
+    p = tmp_path / "pipeline.yaml"
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(ManifestError):
+        load_validate(p)
+
+
+def test_non_bool_config_is_refused_by_submit_release(tmp_path):
+    ctrl, head = _eligible(tmp_path, "release:\n  enabled: 'yes'\n")
+    fake = FakeMerge()
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == "release_config_invalid"
+    assert fake.calls == []
+
+
+# --- disabled ---------------------------------------------------------------
+
+@pytest.mark.parametrize("yaml_text", [None, "version: 1\n", "release:\n  enabled: false\n"])
+def test_disabled_by_default_or_explicitly_refuses_release_disabled(tmp_path, yaml_text):
+    ctrl, head = _eligible(tmp_path, yaml_text)
+    fake = FakeMerge()
+    before = ctrl.get_feature(FEATURE)
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert (exc.value.code, exc.value.field_path, exc.value.category) == (
+        "release_disabled", "$.provider", "ACCEPTANCE_GAP")
+    assert fake.calls == []
+    assert ctrl.get_feature(FEATURE) == before
+
+
+def test_repo_manifest_keeps_release_off():
+    assert load_validate(PROJECT_ROOT / ".hermes" / "pipeline.yaml").release_enabled is False
+
+
+# --- one test per missing condition ------------------------------------------
+
+def _refused(ctrl, head, code, **setup):
+    fake = FakeMerge()
+    before = ctrl.get_feature(FEATURE)
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == code, exc.value
+    assert fake.calls == []
+    assert ctrl.get_feature(FEATURE) == before
+    assert "RELEASE_MERGE_REQUESTED" not in _events(ctrl)
+
+
+def test_missing_review_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path, review=False)
+    with ctrl._connect() as conn:  # approval state without any recorded non-author review
+        conn.execute("UPDATE features SET feature_state = 'QA_APPROVED', qa_state = 'APPROVED' WHERE feature_id = ?",
+                     (FEATURE,))
+    _refused(ctrl, head, "release_review_missing")
+
+
+def test_review_on_older_head_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE journal_events SET source_head_sha = ? WHERE feature_id = ? AND event_type = 'REVIEW_APPROVED'",
+                     ("b" * 40, FEATURE))
+    _refused(ctrl, head, "release_review_missing")
+
+
+def test_review_by_the_author_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    with ctrl._connect() as conn:  # qa-judge also held the worker lease: not independent
+        conn.execute("INSERT INTO leases VALUES ('l1', ?, 'M1', ?, 'qa-judge', 'r1', 'RELEASED', 0, 1, NULL, 1)",
+                     (FEATURE, str(tmp_path / "repo")))
+    _refused(ctrl, head, "release_review_missing")
+
+
+def test_ci_not_green_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET ci_state = 'PENDING' WHERE feature_id = ?", (FEATURE,))
+    _refused(ctrl, head, "release_ci_not_green")
+
+
+def test_incomplete_traceability_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute("DELETE FROM evidence_records WHERE feature_id = ?", (FEATURE,))
+    _refused(ctrl, head, "release_traceability_incomplete")
+
+
+def test_open_failure_decision_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    with ctrl._connect() as conn:
+        conn.execute(
+            "INSERT INTO failure_attempts (feature_id, milestone_id, attempt_no, classification, decision, "
+            "consumed_budget, product_streak, head_sha, contract_hash, failing_ids_json, handoff_json, recorded_by, "
+            "idempotency_key, created_at) VALUES (?, 'M1', 1, 'product', 'decision_required', 1, 1, ?, 'h', '[]', "
+            "'{}', 'x', 'fa-1', 't')", (FEATURE, head))
+    _refused(ctrl, head, "failure_decision_open")
+
+
+def test_expected_head_that_is_not_the_reviewed_head_is_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    _refused_other = FakeMerge()
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, "b" * 40, _refused_other)
+    assert exc.value.code == "release_head_moved"
+    assert _refused_other.calls == []
+
+
+# --- the merge --------------------------------------------------------------
+
+def test_all_conditions_hold_merges_once_pinned_and_journals(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    fake = FakeMerge(live_head=head)
+    res = _submit(ctrl, head, fake)
+    assert fake.merges == 1 and len(fake.calls) == 1
+    repo, number, kwargs = fake.calls[0]
+    assert (repo, number) == (TEST_REPO, 40)
+    assert kwargs["expected_head_sha"] == head and kwargs["confirm"] is True
+    assert res["merged"] is True and res["land_sha"] == LANDED
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
+    events = _events(ctrl)
+    assert events[-2:] == ["RELEASE_MERGE_REQUESTED", "RELEASE_MERGED"]
+    assert ctrl.verify_journal_replay(FEATURE) is True
+
+
+def test_moved_head_is_refused_without_merging_and_state_is_restored(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    before = ctrl.get_feature(FEATURE)["feature_state"]
+    fake = FakeMerge(live_head="d" * 40)
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == "release_head_moved"
+    assert fake.merges == 0
+    assert ctrl.get_feature(FEATURE)["feature_state"] == before
+    assert _events(ctrl)[-2:] == ["RELEASE_MERGE_REQUESTED", "RELEASE_MERGE_REFUSED"]
+    assert ctrl.verify_journal_replay(FEATURE) is True
+    # the same key replays the same refusal; a fresh key may try again
+    with pytest.raises(ControllerError) as again:
+        _submit(ctrl, head, fake)
+    assert again.value.code == "release_head_moved" and len(fake.calls) == 1
+    ok = FakeMerge(live_head=head)
+    assert _submit(ctrl, head, ok, key="rel-2")["merged"] is True and ok.merges == 1
+
+
+def test_merge_exec_refusal_is_typed_and_does_not_merge(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    fake = FakeMerge(result={"ok": False, "refused": "not yet", "decision": "not yet"})
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == "release_merge_refused"
+    assert fake.merges == 0 and ctrl.get_feature(FEATURE)["feature_state"] == "QA_APPROVED"
+
+
+def test_idempotent_retry_does_not_merge_twice(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    fake = FakeMerge(live_head=head)
+    first = _submit(ctrl, head, fake)
+    second = _submit(ctrl, head, fake)
+    assert second == first
+    assert len(fake.calls) == 1 and fake.merges == 1
+    # a different key for the same feature is not eligible any more (already MERGING)
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake, key="rel-other")
+    assert exc.value.code == "release_not_eligible" and len(fake.calls) == 1
+
+
+def test_merge_call_that_raises_is_unresolved_and_never_retried(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    fake = FakeMerge(raises=RuntimeError("network"))
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == "release_merge_unresolved"
+    with pytest.raises(ControllerError) as again:
+        _submit(ctrl, head, FakeMerge(live_head=head))
+    assert again.value.code == "release_merge_unresolved"
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
+    assert ctrl.verify_journal_replay(FEATURE) is True
+
+
+def test_landed_but_unasserted_merge_is_unresolved(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    fake = FakeMerge(result={"ok": False, "refused": "merged in name; unasserted", "land_sha": LANDED})
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == "release_merge_unresolved"
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
+
+
+def test_cli_submit_release_reports_release_disabled(tmp_path, capsys):
+    from hermes_pipeline.cli import main
+    ctrl, head = _eligible(tmp_path, None)
+    rc = main(["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", FEATURE,
+               "--expected-head-sha", head, "--idempotency-key", "cli-1"])
+    assert rc == 1
+    assert "release_disabled" in capsys.readouterr().err

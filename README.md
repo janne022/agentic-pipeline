@@ -718,8 +718,26 @@ doc_claims:
 deps:
   popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }
   max_age_days: 90
+release: { enabled: false }   # off by default; true lets `controller submit-release` merge via merge-exec
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
 ```
+
+### Release
+
+`release.enabled` (boolean, default `false`; any other type is a config error,
+as is any other key under `release:`) turns on the controller's release
+boundary. While off, `controller submit-release` is refused with
+`release_disabled`. When on, it merges through `merge-exec` (with `--confirm`
+semantics) only if all of these hold, each refused with its own code:
+a non-author approval recorded for exactly the requested head
+(`release_review_missing`), CI green on that head (`release_ci_not_green`),
+complete traceability (`release_traceability_incomplete`), no open failure
+decision (`failure_decision_open`), and the PR still on that head
+(`release_head_moved`). merge-exec re-checks its own conditions live
+(`release_merge_refused`). The merge is journalled as `RELEASE_MERGE_REQUESTED`
+then `RELEASE_MERGED` (or `RELEASE_MERGE_REFUSED`); a call whose outcome is
+unknown stays `release_merge_unresolved` and is never retried under the same
+key; read the PR back and use `verify-landing`.
 
 ### Conventions
 
