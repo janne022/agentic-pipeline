@@ -62,7 +62,7 @@ _EXT_DIR = ".hermes/extensions"
 
 _TOP_KEYS = frozenset({
     "version", "repo", "base", "gates", "stacks", "ci", "db_guard", "supply_chain",
-    "deps", "frontend", "doc_claims", "vendored", "conventions",
+    "deps", "frontend", "doc_claims", "vendored", "gate_source", "conventions",
     "roles", "flow", "ports", "extensions",
 })
 _KEBAB = re.compile(r"^[a-z][a-z0-9-]*$")
