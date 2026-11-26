@@ -332,10 +332,13 @@ def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
 
 def test_designer_has_no_shell_or_network_tools() -> None:
     tools = {t.strip() for t in _frontmatter(AGENTS / "designer.md")["tools"].split(",")}
-    # The read-only hpipe MCP graph/decision tools are the only additions.
-    mcp = {t for t in tools if t.startswith("mcp__hpipe__")}
+    builtin = {t for t in tools if not t.startswith("mcp__")}
+    mcp = tools - builtin
+    assert builtin == {"Read", "Grep", "Glob", "Write", "Edit"}  # no Bash, WebFetch, WebSearch
     assert not any("hpipe-dev" in t for t in tools)
-    assert tools - mcp == {"Read", "Grep", "Glob", "Write", "Edit"}
+    browser = {f"mcp__Claude_Browser__{n}" for n in ("navigate", "get_page_text", "read_page", "computer", "resize_window")}  # g0:allow:secrets #311 tool names, not secrets
+    assert any(t.startswith("mcp__penpot__") for t in mcp), "designer should hold Penpot tools"
+    assert all(t.startswith(("mcp__penpot__", "mcp__hpipe__")) or t in browser for t in mcp), sorted(mcp)  # nothing else
 
 
 def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:

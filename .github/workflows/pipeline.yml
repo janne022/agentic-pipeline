@@ -64,7 +64,7 @@ jobs:
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py g0-laziness
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py g0-laziness
   secrets:
     name: secrets
     runs-on:
@@ -113,7 +113,7 @@ jobs:
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py secrets
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py secrets
   db-guard:
     name: db-guard
     runs-on:
@@ -162,7 +162,7 @@ jobs:
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py db-guard
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py db-guard
   pr-checklist:
     name: pr-checklist
     runs-on:
@@ -211,7 +211,7 @@ jobs:
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py pr-checklist
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py pr-checklist
   supply-chain:
     name: supply-chain
     runs-on:
@@ -260,7 +260,7 @@ jobs:
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py supply-chain
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py supply-chain
   decision-citation:
     name: decision-citation
     runs-on:
@@ -309,7 +309,7 @@ jobs:
     - name: Run gate (vendored runner)
       env:
         HPIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
-      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .hermes/pipeline/run_gate.py decision-citation
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py decision-citation
   unit:
     name: unit
     runs-on:
@@ -331,7 +331,7 @@ jobs:
       with:
         version: "0.12.19"
     - name: Run unit
-      run: PYTHONPATH=src uv run pytest -q -n auto --durations=25 --ignore-glob='tests/test_graph_*.py' --ignore-glob='tests/test_repo_graph*.py'
+      run: PYTHONPATH=src uv run python tools/affected_tests.py run --exclude 'tests/test_graph_*.py' --exclude 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25
     - name: Cancel this run (gate failed)
       if: failure()
       env:
@@ -355,4 +355,4 @@ jobs:
       with:
         version: "0.12.19"
     - name: Run unit-graph
-      run: PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run pytest -q -n auto --durations=25 tests/test_graph_*.py tests/test_repo_graph*.py
+      run: PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run python tools/affected_tests.py run --universe 'tests/test_graph_*.py' --universe 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25

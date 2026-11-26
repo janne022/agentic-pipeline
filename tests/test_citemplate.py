@@ -319,3 +319,75 @@ class TestMultilineCmdIsRefused:
             _write_manifest(tmp_path, 'version: 1\ngates:\n  unit: { cmd: "pytest -q" }\n')
         )
         assert yaml.safe_load(generate_workflow(m))["jobs"]["unit"]["steps"][-1]["run"] == "pytest -q"
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+VENDORED_RUN = ".hermes/pipeline/run_gate.py"
+
+
+def emulate_windows_text_mode(monkeypatch):
+    """Make `Path.write_text` behave as on a cp1252 Windows host (#306).
+
+    With no `encoding`, text is encoded with the locale codec (cp1252); with
+    no `newline`, "\\n" is translated to os.linesep ("\\r\\n"). A writer that
+    passes `encoding="utf-8", newline="\\n"`, or writes bytes itself, is
+    unaffected, which is the property under test.
+    """
+
+    def write_text(self, data, encoding=None, errors=None, newline=None):
+        if newline is None:
+            data = data.replace("\n", "\r\n")
+        elif newline not in ("", "\n"):
+            data = data.replace("\n", newline)
+        return Path.write_bytes(self, data.encode(encoding or "cp1252", errors or "strict"))
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+class TestWorkflowWriteEncoding:
+    """#306: `hpipe ci-template` output must not depend on the host locale."""
+
+    def test_ci_template_writes_utf8_and_lf_on_a_cp1252_host(self, tmp_path, monkeypatch):
+        from hermes_pipeline.cli import main
+
+        manifest = _write_manifest(tmp_path, "version: 1\nstacks: [python]\n")
+        expected = generate_workflow(load_validate(manifest), tmp_path)
+        assert "—" in expected  # the header's em dash is the observed casualty
+        emulate_windows_text_mode(monkeypatch)
+        assert main(["ci-template", "--repo", str(tmp_path)]) == 0
+        data = (tmp_path / ".github" / "workflows" / "pipeline.yml").read_bytes()
+        assert b"\r" not in data, "workflow written with CRLF line endings"
+        assert "—".encode("utf-8") in data, "em dash not written as UTF-8"
+        assert data.decode("utf-8") == expected
+
+
+def _vendored_gate_runs(workflow_text):
+    runs = []
+    for job in yaml.safe_load(workflow_text)["jobs"].values():
+        for step in job["steps"]:
+            if VENDORED_RUN in step.get("run", ""):
+                runs.append(step["run"])
+    return runs
+
+
+class TestVendoredGateWritesNoBytecode:
+    """#297: every vendored gate step runs Python with -B."""
+
+    @pytest.mark.parametrize("ci", ["", "ci:\n  runs_on: [self-hosted, Linux]\n"])
+    def test_every_vendored_gate_step_uses_dash_b(self, tmp_path, ci):
+        manifest = _write_manifest(tmp_path, "version: 1\nstacks: [python]\n" + ci)
+        runs = _vendored_gate_runs(generate_workflow(load_validate(manifest), tmp_path))
+        assert runs, "no vendored gate steps rendered"
+        for run in runs:
+            assert f"python -B {VENDORED_RUN} " in run, run
+
+    def test_checked_in_workflow_uses_dash_b(self):
+        text = (REPO_ROOT / ".github" / "workflows" / "pipeline.yml").read_text(encoding="utf-8")
+        runs = _vendored_gate_runs(text)
+        assert runs
+        assert all(f"python -B {VENDORED_RUN} " in run for run in runs), runs
+
+    def test_documented_gate_command_uses_dash_b(self):
+        text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        assert f"python -B {VENDORED_RUN} <gate>" in text
+        assert f"python {VENDORED_RUN}" not in text

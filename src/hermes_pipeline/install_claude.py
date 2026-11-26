@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -41,6 +42,15 @@ HOME_PREAMBLE = (
     '[ -n "$HPIPE_HOME" ] && [ -f "$HPIPE_HOME/src/hermes_pipeline/guard_hook.py" ] || '
     '{ echo "pipeline-guard: HPIPE_HOME not set to a hermes-pipeline checkout; blocking" >&2; '
     'exit 2; }; '
+)
+# The hook runs the checkout's virtualenv interpreter directly: `uv run` costs
+# ~60 ms a call on Windows for an environment check that `uv sync` already did.
+VENV_PYTHONS = (Path(".venv") / "Scripts" / "python.exe", Path(".venv") / "bin" / "python")
+VENV_PICK = (
+    'if [ -x "$HPIPE_HOME/.venv/Scripts/python.exe" ]; then py="$HPIPE_HOME/.venv/Scripts/python.exe"; '
+    'elif [ -x "$HPIPE_HOME/.venv/bin/python" ]; then py="$HPIPE_HOME/.venv/bin/python"; '
+    "else echo 'pipeline-guard: no virtualenv in $HPIPE_HOME (run uv sync there); blocking' >&2; "
+    "exit 2; fi; "
 )
 _ABS_PROJECT_RE = re.compile(r'--project"?,?\s*"?(?!\$\{?HPIPE_HOME)([^"\s,]+)')
 
@@ -113,7 +123,35 @@ def rules_block() -> str:
 def hook_command() -> str:
     """Machine-independent: the checkout comes from $HPIPE_HOME at run time."""
     return guard_hook.fail_closed_command(
-        HOME_PREAMBLE + f'uv run --quiet --project "$HPIPE_HOME" python -P -m {HOOK_MODULE}')
+        HOME_PREAMBLE + VENV_PICK + f'"$py" -P -m {HOOK_MODULE}')
+
+
+def venv_python(root: Path) -> Path | None:
+    """The checkout's virtualenv interpreter the hook command would run, if any."""
+    for rel in VENV_PYTHONS:
+        if (Path(root) / rel).is_file():
+            return Path(root) / rel
+    return None
+
+
+def ensure_venv(root: Path, dry_run: bool) -> None:
+    """`uv sync` in the checkout when it has no virtualenv. A failure only warns."""
+    if venv_python(root) is not None:
+        return
+    if dry_run:
+        print(f"would run `uv sync` in {root} (no .venv; the guard hook needs it)")
+        return
+    print(f"running `uv sync` in {root} (no .venv; the guard hook needs it)")
+    try:
+        done = subprocess.run(["uv", "sync"], cwd=root, capture_output=True, text=True,
+                              timeout=900)
+        failed = done.returncode != 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: uv sync failed to run ({exc!r}); run it in {root}", file=sys.stderr)
+        return
+    if failed:
+        print(f"warning: `uv sync` failed in {root}; the guard hook blocks every call "
+              "until it succeeds", file=sys.stderr)
 
 
 def hook_entry() -> dict[str, Any]:
@@ -486,6 +524,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             print(f"  conflict: {c}", file=sys.stderr)
         return 1
 
+    ensure_venv(root, dry_run)
     verb = "would write" if dry_run else "wrote"
     for before, data, label, path in (
         (settings_before, settings,
@@ -508,7 +547,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print(f"{verb} CLAUDE.md rules block")
         if not dry_run:
             (target / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
-    changed_roles = len(roles["missing"]) + len(roles["misconfigured"])
+    changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
         if not dry_run:
@@ -571,6 +610,18 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
               else "proposed manifest: .hermes/pipeline.yaml.proposed")
         print("next: review it and commit as .hermes/pipeline.yaml, then run "
               "`hpipe ci-template --repo .` (or re-run `hpipe install claude`)")
+    from . import station_update as su
+    rec = su.read_record(target)
+    now = su.station_state(root)
+    short = now["commit"][:su.SHORT] if now["commit"] else None
+    if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel")) == (
+            now["version"], short, now["channel"]):
+        print("unchanged .hermes/station.json")
+    else:
+        print(f"{verb} .hermes/station.json (station {now['version']})")
+        if not dry_run:
+            (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
+            (target / su.STATION_FILE).write_text(su.record_text(root), encoding="utf-8")
     if not dry_run:
         print(f"next: set {HOME_VAR} to this hermes-pipeline checkout in the shell profile of "
               f"every user of the target (the committed files hold no path):\n"
@@ -690,6 +741,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
                         "MCP servers cannot start")
     elif guard_hook.missing_parts(Path(home)) or not (Path(home) / GUARD_SOURCE).is_file():
         findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout")
+    elif venv_python(Path(home)) is None:
+        findings.append(f"no virtualenv in {HOME_VAR}={home}: the guard hook blocks every "
+                        "call; run `uv sync` there")
     for rel in (".claude/settings.json", ".mcp.json"):
         text = _read_text(target / rel) or ""
         old = _ABS_PROJECT_RE.search(text.replace('\\"', '"'))
@@ -697,7 +751,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"{rel} still contains an absolute pipeline path "
                             f"({old.group(1)}); re-run with --force to migrate")
     if shutil.which("uv") is None:
-        findings.append("uv is not on PATH: the guard hook and MCP servers run through it")
+        findings.append("uv is not on PATH: the MCP servers and `uv sync` run through it")
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
     for name, script in MCP_SERVERS.items():
         if name not in servers:
@@ -725,8 +779,13 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     elif rules_block() not in claude_md:
         findings.append("CLAUDE.md rules block differs from this version")
     findings += _design_findings(target, root, settings, mcp)
+    from . import station_update as su
+    sfind, snotes = su.doctor_lines(target, root)
+    findings += sfind
     for f in findings:
         print(f"finding: {f}")
+    for line in snotes:
+        print(line)
     try:
         has_snapshot = snapshot_exists(target)
     except Exception:
