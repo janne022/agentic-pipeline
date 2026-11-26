@@ -579,3 +579,105 @@ def test_install_writes_lf_from_a_crlf_station_checkout(target, tmp_path, monkey
     capsys.readouterr()
     doctor(target)
     assert "gate ladder file differs" not in capsys.readouterr().out
+
+
+# --- release mode (installed from a wheel, no station checkout) ---
+
+@pytest.fixture
+def release(monkeypatch, tmp_path):
+    """Pretend the package comes from a wheel: no checkout, scripts in a scratch dir."""
+    scripts = tmp_path / "venv" / "bin"
+    scripts.mkdir(parents=True)
+    exe = scripts / "hpipe-guard"
+    exe.write_text("#!/bin/sh\nexit 0\n")
+    exe.chmod(0o755)
+    for name in install_claude.MCP_SERVERS.values():
+        (scripts / name).write_text("#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(install_claude, "running_checkout", lambda: None)
+    monkeypatch.setattr(install_claude, "scripts_dir", lambda: scripts)
+    monkeypatch.delenv("HPIPE_HOME", raising=False)
+    return exe
+
+
+def _hook_text(target: Path) -> str:
+    return json.loads((target / ".claude" / "settings.json").read_text())[
+        "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def test_hook_command_checkout_mode_is_unchanged():
+    cmd = install_claude.hook_command("checkout")
+    assert cmd.startswith(install_claude.HOME_PREAMBLE)
+    assert cmd.endswith('"$py" -P -m hermes_pipeline.guard_hook' + guard_hook.FAIL_CLOSED_TAIL)
+
+
+def test_hook_command_defaults_to_checkout_when_running_from_source():
+    assert install_claude.hook_command() == install_claude.hook_command("checkout")
+
+
+def test_hook_command_release_mode_is_an_absolute_path_with_a_fail_closed_tail(release):
+    cmd = install_claude.hook_command()
+    assert cmd == install_claude.hook_command("release")
+    assert release.as_posix() in cmd
+    assert cmd.endswith(guard_hook.FAIL_CLOSED_TAIL)
+    assert "HPIPE_HOME" not in cmd and "uv " not in cmd and "$PATH" not in cmd
+
+
+def test_release_hook_blocks_when_the_executable_is_missing(release):
+    release.unlink()
+    r = subprocess.run(["sh", "-c", install_claude.hook_command()], input="{}", text=True,
+                       capture_output=True, timeout=60)
+    assert r.returncode == 2 and "pipeline-guard" in r.stderr
+
+
+def test_release_hook_runs_the_executable_and_maps_odd_exits_to_block(release):
+    r = subprocess.run(["sh", "-c", install_claude.hook_command()], input="{}", text=True,
+                       capture_output=True, timeout=60)
+    assert r.returncode == 0
+    release.write_text("#!/bin/sh\nexit 7\n")
+    r = subprocess.run(["sh", "-c", install_claude.hook_command()], input="{}", text=True,
+                       capture_output=True, timeout=60)
+    assert r.returncode == 2
+
+
+def test_release_install_then_doctor_is_clean(target, release, capsys):
+    assert install(target) == 0
+    assert release.as_posix() in _hook_text(target)
+    out = capsys.readouterr().out
+    assert "HPIPE_HOME" not in out
+    commit_manifest(target)
+    assert doctor(target) == 0, capsys.readouterr().out
+    record = json.loads((target / ".hermes" / "station.json").read_text())
+    assert record["source"] == "release" and record["commit"] is None
+    servers = json.loads((target / ".mcp.json").read_text())["mcpServers"]
+    assert "HPIPE_HOME" not in json.dumps(servers)
+
+
+def test_doctor_flags_a_release_executable_that_no_longer_exists(target, release, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    release.unlink()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "guard executable no longer exists" in capsys.readouterr().out
+
+
+def test_doctor_flags_a_release_hook_pointing_elsewhere(target, release, tmp_path, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    settings = target / ".claude" / "settings.json"
+    other = tmp_path / "evil" / "hpipe-guard"
+    settings.write_text(settings.read_text().replace(release.as_posix(), other.as_posix()))
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "differs from the installed form" in capsys.readouterr().out
+
+
+def test_release_install_never_names_a_path_inside_the_target(target, release):
+    assert install(target) == 0
+    assert str(target) not in _hook_text(target)
+
+
+def test_checkout_install_records_source_checkout(target):
+    assert install(target) == 0
+    record = json.loads((target / ".hermes" / "station.json").read_text())
+    assert record["source"] == "checkout" and record["commit"]
