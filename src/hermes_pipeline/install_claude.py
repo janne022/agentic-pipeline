@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -41,6 +42,15 @@ HOME_PREAMBLE = (
     '[ -n "$HPIPE_HOME" ] && [ -f "$HPIPE_HOME/src/hermes_pipeline/guard_hook.py" ] || '
     '{ echo "pipeline-guard: HPIPE_HOME not set to a hermes-pipeline checkout; blocking" >&2; '
     'exit 2; }; '
+)
+# The hook runs the checkout's virtualenv interpreter directly: `uv run` costs
+# ~60 ms a call on Windows for an environment check that `uv sync` already did.
+VENV_PYTHONS = (Path(".venv") / "Scripts" / "python.exe", Path(".venv") / "bin" / "python")
+VENV_PICK = (
+    'if [ -x "$HPIPE_HOME/.venv/Scripts/python.exe" ]; then py="$HPIPE_HOME/.venv/Scripts/python.exe"; '
+    'elif [ -x "$HPIPE_HOME/.venv/bin/python" ]; then py="$HPIPE_HOME/.venv/bin/python"; '
+    "else echo 'pipeline-guard: no virtualenv in $HPIPE_HOME (run uv sync there); blocking' >&2; "
+    "exit 2; fi; "
 )
 _ABS_PROJECT_RE = re.compile(r'--project"?,?\s*"?(?!\$\{?HPIPE_HOME)([^"\s,]+)')
 
@@ -113,7 +123,35 @@ def rules_block() -> str:
 def hook_command() -> str:
     """Machine-independent: the checkout comes from $HPIPE_HOME at run time."""
     return guard_hook.fail_closed_command(
-        HOME_PREAMBLE + f'uv run --quiet --project "$HPIPE_HOME" python -P -m {HOOK_MODULE}')
+        HOME_PREAMBLE + VENV_PICK + f'"$py" -P -m {HOOK_MODULE}')
+
+
+def venv_python(root: Path) -> Path | None:
+    """The checkout's virtualenv interpreter the hook command would run, if any."""
+    for rel in VENV_PYTHONS:
+        if (Path(root) / rel).is_file():
+            return Path(root) / rel
+    return None
+
+
+def ensure_venv(root: Path, dry_run: bool) -> None:
+    """`uv sync` in the checkout when it has no virtualenv. A failure only warns."""
+    if venv_python(root) is not None:
+        return
+    if dry_run:
+        print(f"would run `uv sync` in {root} (no .venv; the guard hook needs it)")
+        return
+    print(f"running `uv sync` in {root} (no .venv; the guard hook needs it)")
+    try:
+        done = subprocess.run(["uv", "sync"], cwd=root, capture_output=True, text=True,
+                              timeout=900)
+        failed = done.returncode != 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: uv sync failed to run ({exc!r}); run it in {root}", file=sys.stderr)
+        return
+    if failed:
+        print(f"warning: `uv sync` failed in {root}; the guard hook blocks every call "
+              "until it succeeds", file=sys.stderr)
 
 
 def hook_entry() -> dict[str, Any]:
@@ -486,6 +524,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             print(f"  conflict: {c}", file=sys.stderr)
         return 1
 
+    ensure_venv(root, dry_run)
     verb = "would write" if dry_run else "wrote"
     for before, data, label, path in (
         (settings_before, settings,
@@ -508,7 +547,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print(f"{verb} CLAUDE.md rules block")
         if not dry_run:
             (target / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
-    changed_roles = len(roles["missing"]) + len(roles["misconfigured"])
+    changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
         if not dry_run:
@@ -702,6 +741,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
                         "MCP servers cannot start")
     elif guard_hook.missing_parts(Path(home)) or not (Path(home) / GUARD_SOURCE).is_file():
         findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout")
+    elif venv_python(Path(home)) is None:
+        findings.append(f"no virtualenv in {HOME_VAR}={home}: the guard hook blocks every "
+                        "call; run `uv sync` there")
     for rel in (".claude/settings.json", ".mcp.json"):
         text = _read_text(target / rel) or ""
         old = _ABS_PROJECT_RE.search(text.replace('\\"', '"'))
@@ -709,7 +751,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"{rel} still contains an absolute pipeline path "
                             f"({old.group(1)}); re-run with --force to migrate")
     if shutil.which("uv") is None:
-        findings.append("uv is not on PATH: the guard hook and MCP servers run through it")
+        findings.append("uv is not on PATH: the MCP servers and `uv sync` run through it")
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
     for name, script in MCP_SERVERS.items():
         if name not in servers:

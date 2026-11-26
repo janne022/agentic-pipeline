@@ -30,6 +30,9 @@ ALLOWLIST: dict[str, str] = {
     "guard_hook.py:return Path(__file__).resolve().parents[2]": "pipeline_root() assumes a "
     "checkout holding .claude/hooks and plugins/pipeline-guard; follow-up: package the guard "
     "(wheel-smoke xfails: install-claude, install-claude-design, guard-allows-feature-push)",
+    "guard_adapter.py:ROOT = Path(__file__).resolve().parents[2]": "the guard adapter "
+    "loads plugins/pipeline-guard from the checkout; follow-up: package the guard "
+    "(same as guard_hook.pipeline_root)",
     "_controller_core.py:self.root = (root or Path(__file__)": "Controller default root is "
     "the checkout; follow-up: make root explicit or cwd-based",
     "native_adapter.py:matrix_controller.db\", root=Path(__file__)": "simulation harness "
