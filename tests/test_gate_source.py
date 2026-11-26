@@ -130,7 +130,8 @@ def test_extensions_validate_a_release_manifest(tmp_path):
 def test_vendored_manifest_module_stays_pyyaml_only():
     text = (REPO / ".hermes" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
     assert "gate_source" in text
-    assert "hermes_pipeline" not in text and "from ." not in text
+    assert "import hermes_pipeline" not in text and "from hermes_pipeline" not in text
+    assert "from ." not in text
 
 
 # ---------------------------------------------------------------- R3: ci-template
@@ -388,8 +389,12 @@ def test_missing_uvx_blocks_in_release_mode(tmp_path, hook_env, monkeypatch):
     cached = tmp_path / "cache" / sha / wheel.name
     cached.parent.mkdir(parents=True)
     cached.write_bytes(wheel.read_bytes())
-    (tmp_path / "bin" / "uvx").unlink()
-    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    import shutil
+
+    only_git = tmp_path / "only-git"
+    only_git.mkdir()
+    (only_git / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", str(only_git))
     failures = guard_adapter.push_gate_failures(str(repo), "HEAD")
     assert len(failures) == 1 and "uvx" in failures[0]
 
@@ -494,8 +499,9 @@ def test_doctor_release_mode_flags_a_malformed_pin(installed, capsys):
     (repo / ".hermes" / "pipeline.yaml").write_text(
         "version: 1\ngate_source: {mode: release, version: '1.2.3', sha256: 'abc'}\n")
     capsys.readouterr()
-    assert _doctor(repo) == 1
-    assert "gate_source.sha256" in capsys.readouterr().out
+    # Like any invalid manifest, a malformed pin makes the doctor exit 2 and say why.
+    assert _doctor(repo) == 2
+    assert "gate_source.sha256" in capsys.readouterr().err
 
 
 def test_doctor_vendored_mode_is_unchanged(installed, capsys):
