@@ -228,7 +228,7 @@ def merge_settings(data: dict[str, Any], force: bool
             data["agent"] = MAIN_AGENT
         else:
             conflicts.append("settings.json: agent differs")
-    perms =data.setdefault("permissions", {})
+    perms = data.setdefault("permissions", {})
     if not isinstance(perms, dict):
         raise InstallError("settings.json: 'permissions' must be an object")
     allow = perms.setdefault("allow", [])

@@ -63,7 +63,7 @@ MCP_TOOL_PREFIXES = {
     "browser:": "mcp__Claude_Browser__",  # g0:allow:secrets #311 tool name, not a secret
 }
 BUILTIN_DELEGATES = frozenset({"Explore", "Plan", "claude-code-guide", "web-fetch"})
-_MCP_SUFFIX =re.compile(r"[A-Za-z0-9_]+")
+_MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
      "outputs", "model_binding", "claude_model"}
