@@ -29,7 +29,7 @@ STATION_FILE = Path(".hermes") / "station.json"
 EXIT_UPDATE_AVAILABLE = 10
 EXIT_IN_SESSION = 3
 SHORT = 12
-REPO_SLUG = "janne022/agentic-pipeline"
+REPO_SLUG = "janne022/agentic-pipeline"  # g0:allow:secrets repository slug, not a credential
 RELEASES_URL = f"https://api.github.com/repos/{REPO_SLUG}/releases?per_page=30"
 DOWNLOAD_PREFIX = f"https://github.com/{REPO_SLUG}/releases/download/"
 SUMS_NAME = "SHA256SUMS"
