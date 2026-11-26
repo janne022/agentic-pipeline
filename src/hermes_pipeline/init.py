@@ -618,13 +618,18 @@ def vendor_pipeline(target_root: Path) -> list[Path]:
 
 
 ARTIFACTS_GITIGNORE_ENTRY = ".hermes/artifacts/"
+PYCACHE_GITIGNORE_ENTRY = ".hermes/pipeline/__pycache__/"
 ARTIFACTS_GITIGNORE_COMMENT = (
     "# Local pipeline artifacts (written by .hermes/pipeline/ — never committed)"
 )
 
 
 def ensure_artifacts_gitignored(repo_root: Path) -> Path:
-    """Append `ARTIFACTS_GITIGNORE_ENTRY` to the target repo's `.gitignore`.
+    """Append `ARTIFACTS_GITIGNORE_ENTRY` and `PYCACHE_GITIGNORE_ENTRY` to the
+    target repo's `.gitignore`.
+
+    The pycache entry covers bytecode a vendored gate run might still leave
+    in `.hermes/pipeline/__pycache__/` (generated CI runs with `python -B`).
 
     The vendored ladder writes `.hermes/artifacts/last-check.json` on every run
     (`runner.py` `_write_artifact`, `run_gate.py` `_write_empty_artifact`) and
@@ -641,13 +646,19 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     path = Path(repo_root) / ".gitignore"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     ignored = {line.strip().strip("/") for line in text.splitlines()}
-    if ARTIFACTS_GITIGNORE_ENTRY.strip("/") in ignored:
+    missing = [
+        e
+        for e in (ARTIFACTS_GITIGNORE_ENTRY, PYCACHE_GITIGNORE_ENTRY)
+        if e.strip("/") not in ignored
+    ]
+    if not missing:
         return path
     if text and not text.endswith("\n"):
         text += "\n"
     path.write_text(
-        text + ARTIFACTS_GITIGNORE_COMMENT + "\n" + ARTIFACTS_GITIGNORE_ENTRY + "\n",
+        text + ARTIFACTS_GITIGNORE_COMMENT + "\n" + "".join(e + "\n" for e in missing),
         encoding="utf-8",
+        newline="\n",
     )
     return path
 
@@ -678,7 +689,7 @@ def write_pr_template(repo_root: Path) -> Path:
         *FRONTEND_UX_CHECKLIST,
         "",
     ]
-    out.write_text("\n".join(lines), encoding="utf-8")
+    out.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     return out
 
 
@@ -687,7 +698,7 @@ def init_repo(repo_root: Path) -> int:
     proposal = propose_manifest_yaml(repo_root)
     proposed_path = repo_root / ".hermes" / "pipeline.yaml.proposed"
     proposed_path.parent.mkdir(parents=True, exist_ok=True)
-    proposed_path.write_text(proposal, encoding="utf-8")
+    proposed_path.write_text(proposal, encoding="utf-8", newline="\n")
 
     vendored = vendor_pipeline(repo_root)
     template = write_pr_template(repo_root)
@@ -710,6 +721,9 @@ def init_repo(repo_root: Path) -> int:
     print("review it, then commit as .hermes/pipeline.yaml")
     print(f"vendored {len(vendored)} files into .hermes/pipeline/")
     print(f"PR template: {template}")
-    print(f"gitignore: {ARTIFACTS_GITIGNORE_ENTRY} ignored in {gitignore}")
+    print(
+        f"gitignore: {ARTIFACTS_GITIGNORE_ENTRY} and {PYCACHE_GITIGNORE_ENTRY} "
+        f"ignored in {gitignore}"
+    )
     return 0
 

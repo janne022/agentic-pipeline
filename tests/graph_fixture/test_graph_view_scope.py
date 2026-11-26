@@ -25,9 +25,16 @@ from pathlib import Path
 
 import pytest
 
+from fixture_repo import A_FILE, fx_repo  # noqa: F401
 from hermes_pipeline.graph_view import GraphViewError, _prose_free, project_graph
 
-REPO = Path(__file__).resolve().parents[1]
+REPO: Path  # bound to the fixture repository by ``_bind_repo``
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _bind_repo(fx_repo: Path) -> None:  # noqa: F811
+    global REPO
+    REPO = fx_repo
 
 
 def _names_in_code(name: str, relative: str) -> bool:
@@ -38,9 +45,6 @@ def _names_in_code(name: str, relative: str) -> bool:
     """
     source = _prose_free((REPO / relative).read_text(encoding="utf-8"), relative)
     return re.search(rf"\b{re.escape(name)}\b", source) is not None
-
-
-A_FILE = "src/hermes_pipeline/graph_view.py"
 
 
 @pytest.fixture(scope="module")

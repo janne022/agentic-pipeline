@@ -57,7 +57,7 @@ hpipe worktrees [--repo PATH] [--base main] [--no-fetch] [--prune] [--json]
 ```
 
 Lists every non-main worktree of the repo (also when run from inside one) with
-branch, head and a status: `merged` (head is an ancestor of `origin/<base>`, or
+branch, head and a status: `merged` (head is a proper ancestor of `origin/<base>`, or
 `gh pr view` says the PR is merged; a missing `gh` counts as unknown),
 `dirty` (uncommitted or untracked changes; wins over merged), `prunable` (git
 reports the directory gone) or `active`. `--prune` removes only `merged` and
@@ -65,3 +65,11 @@ reports the directory gone) or `active`. `--prune` removes only `merged` and
 `git branch -d`; a refused branch delete is reported and the branch kept. The
 main checkout, dirty or active worktrees and the current working directory are
 never touched. Worktrees nested inside another worktree are reported as warnings.
+
+Without `--prune`, the one side effect is `git fetch origin <base>`; `--no-fetch`
+skips it. A branch whose head equals the `origin/<base>` tip (for example a
+fresh branch) counts as merged only when `gh` reports its PR MERGED; with no
+`gh` it stays `active`. For a prunable entry whose directory is gone, if
+`git worktree remove` fails, `--prune` falls back to `git worktree prune`,
+which drops every worktree entry whose directory is missing, not only the
+listed ones.

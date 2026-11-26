@@ -89,6 +89,9 @@ def test_empty_required_policy_does_not_authorize_green(sources, monkeypatch):
     result = observe()
     assert result["state"] == "pending"
     assert "empty" in result["diagnostic"]
+    assert (result["repository"], result["number"], result["head"], result["base_branch"], result["base_sha"]) == (
+        REPO, 7, HEAD, "main", BASE)
+    assert result["required_checks"] == []
 
 
 @pytest.mark.parametrize("bad_policy", [None, "unit", [("unit", True)], [("unit", 0)], [("", 42)], [{}]])

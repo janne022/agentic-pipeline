@@ -58,14 +58,61 @@ def test_installed_command_uses_the_fail_closed_form():
     assert install_claude.hook_command().endswith(guard_hook.FAIL_CLOSED_TAIL)
 
 
-@pytest.mark.parametrize("command", [repo_command(), install_claude.hook_command()])
-def test_missing_uv_blocks(command, tmp_path):
+def test_missing_uv_blocks(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    result = run_sh(command, str(empty))
+    result = run_sh(repo_command(), str(empty))
     assert result.returncode == 2
     assert "pipeline-guard: guard could not start" in result.stderr
     assert "blocking" in result.stderr
+
+
+def test_installed_command_does_not_go_through_uv():
+    command = install_claude.hook_command()
+    assert "uv run" not in command
+    assert "$HPIPE_HOME/.venv/bin/python" in command
+    assert "$HPIPE_HOME/.venv/Scripts/python.exe" in command
+    assert "-P -m hermes_pipeline.guard_hook" in command
+
+
+def fake_home(tmp_path: Path) -> Path:
+    """An HPIPE_HOME that passes the preamble but has no virtualenv."""
+    home = tmp_path / "home"
+    (home / "src" / "hermes_pipeline").mkdir(parents=True)
+    (home / "src" / "hermes_pipeline" / "guard_hook.py").write_text("")
+    return home
+
+
+def test_installed_hook_without_a_venv_blocks_with_a_message(tmp_path):
+    home = fake_home(tmp_path)
+    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, HPIPE_HOME=str(home))
+    assert result.returncode == 2
+    assert "pipeline-guard: no virtualenv in $HPIPE_HOME (run uv sync there); blocking" in result.stderr
+
+
+def test_installed_hook_runs_the_venv_interpreter_not_uv(tmp_path):
+    home = fake_home(tmp_path)
+    marker = tmp_path / "ran"
+    py = home / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f"#!{SH}\ncat >/dev/null\necho \"$@\" > {marker}\nexit 0\n")
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    path = fake_uv(tmp_path, f"touch {tmp_path / 'uv-ran'}; exit 1")
+    result = run_installed(path, payload("ls"), tmp_path, HPIPE_HOME=str(home))
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text().strip() == "-P -m hermes_pipeline.guard_hook"
+    assert not (tmp_path / "uv-ran").exists()
+
+
+def test_installed_hook_maps_a_crashing_venv_python_to_a_block(tmp_path):
+    home = fake_home(tmp_path)
+    py = home / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f"#!{SH}\nexit 1\n")
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, HPIPE_HOME=str(home))
+    assert result.returncode == 2
+    assert "(exit 1)" in result.stderr
 
 
 @pytest.mark.parametrize("status", [1, 3, 127, 137])
