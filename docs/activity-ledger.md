@@ -41,6 +41,30 @@ a `Stop` event the hook prints `{"systemMessage": "this turn: main 0 edits ·
 frontend-worker 14 edits · spawned: qa-judge×1"}`, counted since the previous
 Stop (streamed, keeping at most the last 5,000 lines in memory).
 
+## Guard refusals (`guard_refusal` lines)
+
+Every refusal returned by `python -m hermes_pipeline.guard_hook` appends
+`{"ts","event":"guard_refusal","actor","agent_id","tool","rule_id","shape"}`.
+`rule_id` is the leading `[G-...]` id, or `fence-W`, `fence-S`, `push-gates`,
+`internal`, `other`. `shape` is the command words only (for example
+`Bash: cd ; git status`): never arguments, paths, URLs or values; at most 4
+segments and 200 characters. Write failures are swallowed and never change the
+guard's verdict. `hpipe report delegation` ignores these lines.
+
+```bash
+uv run hpipe report guard [--repo PATH] [--session ID]
+```
+
+Prints one line per rule (`<rule_id>  <count>`, most refused first) followed by
+up to five indented `<count>  <shape>` lines. Default: all sessions combined.
+No ledger files exits 2; a ledger without refusals prints `no guard refusals
+recorded`.
+
+Only installed target repos (running `python -m hermes_pipeline.guard_hook`)
+record refusals. This repo's own dev hook `.claude/hooks/pipeline_guard.py`
+does not go through `guard_hook`, so its refusals are not recorded until the
+owner wires it (follow-up; agents cannot edit `.claude/hooks`).
+
 ## Behaviour worth knowing
 
 The hook always exits 0; failures print one line to stderr. A missing git
