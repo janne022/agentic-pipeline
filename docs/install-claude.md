@@ -11,7 +11,7 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$HPIPE_HOME` virtualenv's `python -P -m hermes_pipeline.guard_hook` (no `uv run`). Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$HPIPE_HOME` virtualenv's `python -P -m hermes_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Other keys and hooks are kept. |
 | `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project ${HPIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
@@ -75,7 +75,8 @@ whose path is inside the project's git work tree (including `.worktrees/**`),
 and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
 `Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
 `general-purpose` spawn is refused). The main session is a call without
-`agent_id` and with an empty or `orchestrator` `agent_type`; subagent calls are
+`agent_id`; a session started with `--agent` or the `agent` setting carries that
+agent's name as `agent_type` and is still the main session. Subagent calls are
 never affected. Writes outside the repository (a scratchpad) are allowed. The
 spawn rule only fires once the installed hook matcher includes `Agent`.
 

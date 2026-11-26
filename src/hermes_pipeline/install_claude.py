@@ -1,7 +1,8 @@
 """`hpipe install claude` / `hpipe install doctor`: the Claude Code mode on a target repo.
 
-Installs into the target: the guard hook entry in `.claude/settings.json`
-(run from this installed package, see `guard_hook`), `hpipe`/`hpipe-dev` entries
+Installs into the target: the guard hook entry and the `agent` setting (the
+main session runs as `MAIN_AGENT`) in `.claude/settings.json`
+(hook run from this installed package, see `guard_hook`), `hpipe`/`hpipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
 proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
 block in `CLAUDE.md`.
@@ -31,6 +32,8 @@ from .agent_render import RenderError
 HOOK_MODULE = "hermes_pipeline.guard_hook"
 HOOK_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
 HOOK_TIMEOUT = 1200
+# Claude Code's `agent` setting runs the main session as this role (its prompt, tools and model).
+MAIN_AGENT = "planner"
 MCP_SERVERS = {"hpipe": "hpipe-mcp", "hpipe-dev": "hpipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- hpipe:claude-rules begin (managed by `hpipe install claude`) -->"
 BLOCK_END = "<!-- hpipe:claude-rules end -->"
@@ -216,7 +219,16 @@ def merge_settings(data: dict[str, Any], force: bool
                    ) -> tuple[dict[str, Any], list[str]]:
     """Return (merged settings, conflicts)."""
     data, conflicts = _merge_hook(data, force)
-    perms = data.setdefault("permissions", {})
+    if "agent" not in data:
+        data["agent"] = MAIN_AGENT
+    elif not isinstance(data["agent"], str):
+        raise InstallError("settings.json: 'agent' must be a string")
+    elif data["agent"] != MAIN_AGENT:
+        if force:
+            data["agent"] = MAIN_AGENT
+        else:
+            conflicts.append("settings.json: agent differs")
+    perms =data.setdefault("permissions", {})
     if not isinstance(perms, dict):
         raise InstallError("settings.json: 'permissions' must be an object")
     allow = perms.setdefault("allow", [])
@@ -528,8 +540,8 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
     verb = "would write" if dry_run else "wrote"
     for before, data, label, path in (
         (settings_before, settings,
-         ".claude/settings.json (guard hook, impeccable hooks)" if design
-         else ".claude/settings.json (guard hook)", settings_path),
+         ".claude/settings.json (guard hook, main agent, impeccable hooks)" if design
+         else ".claude/settings.json (guard hook, main agent)", settings_path),
         (mcp_before, mcp,
          ".mcp.json (hpipe, hpipe-dev, penpot)" if design else ".mcp.json (hpipe, hpipe-dev)",
          mcp_path),
@@ -763,6 +775,14 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     if not isinstance(allow, list) or HPIPE_ALLOW not in allow:
         findings.append(f".claude/settings.json: permissions.allow lacks {HPIPE_ALLOW!r}: agents "
                         "are prompted on the first hpipe graph/decision call (re-run install)")
+    agent = settings.get("agent")
+    if agent is None:
+        findings.append(f".claude/settings.json: agent is not set: sessions do not start as the "
+                        f"{MAIN_AGENT} (re-run install)")
+    elif agent != MAIN_AGENT:
+        findings.append(f".claude/settings.json: agent is {agent!r}, not {MAIN_AGENT!r} "
+                        "(re-run install with --force, or set your own in "
+                        ".claude/settings.local.json)")
     for n in roles["missing"]:
         findings.append(f"agent role missing: {n}")
     for n in roles["misconfigured"]:
