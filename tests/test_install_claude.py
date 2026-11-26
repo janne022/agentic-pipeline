@@ -637,3 +637,8 @@ def test_doctor_flags_missing_or_differing_main_agent(target, capsys):
     path.write_text(json.dumps(s))
     assert doctor(target) == 1
     assert "agent is 'mine', not 'planner'" in capsys.readouterr().out
+
+
+def test_main_agent_is_the_manifest_main_session_role():
+    from hermes_pipeline import agent_roles
+    assert install_claude.MAIN_AGENT == agent_roles.main_session_role()
