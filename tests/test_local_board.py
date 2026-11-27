@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.local_board import BoardServer, init_controller_database, is_controller_database, main
+from hermes_pipeline.local_board import PAGE, BoardServer, init_controller_database, is_controller_database, main
 
 
 @pytest.fixture
@@ -395,3 +395,19 @@ def test_board_shows_product_direction_state_and_approver(board, tmp_path):
     assert pd['current_artifact_hash'] != old
     page = call(server, 'GET', '/')[1].decode()
     assert 'Product direction' in page and 'not authenticated' in page and 're-approval' in page
+
+
+def test_card_payload_carries_read_only_traceability_summary(board, tmp_path):
+    server, controller = board
+    body = {'feature_id': 'card-t', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'b', 'base_sha': '0' * 40, 'idempotency_key': 'create-t'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    feature = call(server, 'GET', '/api/cards/card-t')[1]['feature']
+    assert feature['traceability'] == {'verified': 0, 'missing': 0, 'stale': 0, 'unsupported': 0}
+    contract = {'requirements': [{'id': 'R1'}, {'id': 'R2'}], 'coverage': [{'requirement_id': 'R1', 'case_ids': ['c1']}],
+                'milestones': []}
+    with sqlite3.connect(controller.db_path) as conn:
+        conn.execute('UPDATE features SET contract_json = ? WHERE feature_id = ?', (json.dumps(contract), 'card-t'))
+    summary = call(server, 'GET', '/api/cards/card-t')[1]['feature']['traceability']
+    assert summary == {'verified': 0, 'missing': 2, 'stale': 0, 'unsupported': 0}
+    assert 'Traceability' in PAGE.read_text(encoding='utf-8')
