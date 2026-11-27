@@ -69,13 +69,13 @@ def validate_verdict(verdict: Any, findings: Any) -> str | None:
 
 def conflicting_roles(verifier: str, *, planner: str, approver: str | None, workers: set[str]) -> list[str]:
     """Roles the verifier would also hold: planner, contract approver, implementers."""
-    name = verifier.casefold()
+    name = verifier.strip().casefold()
     out = []
-    if name == planner.casefold():
+    if name == planner.strip().casefold():
         out.append("planner")
-    if approver is not None and name == approver.casefold():
+    if approver is not None and name == approver.strip().casefold():
         out.append("contract_approver")
-    if name in {w.casefold() for w in workers}:
+    if name in {w.strip().casefold() for w in workers}:
         out.append("implementer")
     return out
 

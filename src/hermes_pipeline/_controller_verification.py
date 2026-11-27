@@ -237,6 +237,7 @@ class _VerificationMixin:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                self._refuse_weakened_protected_set(conn, f_row)
                 self._stop_supervised_writers_for_release(conn, lease_id)
                 conn.execute(
                     "UPDATE leases SET status = 'RELEASED', fenced_reason = 'verification_requested' WHERE lease_id = ?",
@@ -280,6 +281,25 @@ class _VerificationMixin:
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
+
+    def _refuse_weakened_protected_set(self, conn: Any, f_row: Any, baseline: dict[str, Any] | None = None) -> None:
+        """Raise protected_set_weakened when the worktree weakens the protected set without an approved correction."""
+        if baseline is None:
+            baseline = json.loads(f_row["harness_baseline_json"]) if f_row["harness_baseline_json"] else {}
+        worktree = Path(f_row["canonical_worktree"])
+        weakened = test_correction.uncovered(
+            diff_findings(worktree, f_row["base_sha"], baseline),
+            self._valid_corrections(conn, f_row, worktree))
+        if weakened:
+            raise ControllerError(
+                "protected_set_weakened",
+                "$.protected_set",
+                "no skipped, deleted or loosened protected checks",
+                [f"{w.mode}:{w.path}:{w.detail}" for w in weakened[:20]],
+                category="SECURITY_INCIDENT",
+                retryable=False,
+                required_action="restore the weakened tests; a test correction needs independent approval",
+            )
 
     def verify_milestone_from_worker_claim(
         self, feature_id: str, milestone_id: str, *, worker_evidence: dict[str, Any]
@@ -440,19 +460,7 @@ class _VerificationMixin:
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
-            weakened = test_correction.uncovered(
-                diff_findings(worktree, f_row["base_sha"], baseline),
-                self._valid_corrections(conn, f_row, worktree))
-            if weakened:
-                raise ControllerError(
-                    "protected_set_weakened",
-                    "$.protected_set",
-                    "no skipped, deleted or loosened protected checks",
-                    [f"{w.mode}:{w.path}:{w.detail}" for w in weakened[:20]],
-                    category="SECURITY_INCIDENT",
-                    retryable=False,
-                    required_action="restore the weakened tests; a test correction needs independent approval",
-                )
+            self._refuse_weakened_protected_set(conn, f_row, baseline)
 
             prior_receipts = self._owned_receipt_paths(conn, f_row)
             if not _hub._git_source_is_current(worktree, head_sha, prior_receipts):

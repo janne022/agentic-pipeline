@@ -97,14 +97,62 @@ def test_controller_refuses_weakened_worker_output(tmp_path):
     (repo / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skip\ndef test_a():\n    assert 1\n")
     _git(repo, "commit", "-qam", "worker")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    before = ctrl.get_feature("feat-ps")
+    with pytest.raises(ctrl_mod.ControllerError) as exc:
+        ctrl.request_milestone_verification("feat-ps", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head,
+                                            summary="ready", expected_revision=leased["state"]["revision"],
+                                            idempotency_key="request")
+    assert exc.value.code == "protected_set_weakened"
+    # refused before any write: same revision, lease still active, milestone not VERIFYING
+    after = ctrl.get_feature("feat-ps")
+    assert after["revision"] == before["revision"]
+    assert after["milestones"] == before["milestones"]
+    assert after["head_sha"] == before["head_sha"]
+
+
+def test_controller_still_refuses_weakening_committed_after_request(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
+    base = _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("feat-ps", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=base, idempotency_key="create")
+    state = ctrl.approve_contract("feat-ps", contract=_sample_contract(), approver="planner",
+                                  expected_revision=state["revision"], idempotency_key="approve")
+    leased = ctrl.acquire_lease("feat-ps", "M1", worker_id="w", run_id="r",
+                                expected_revision=state["revision"], idempotency_key="lease")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     released = ctrl.request_milestone_verification("feat-ps", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head,
                                                    summary="ready", expected_revision=leased["state"]["revision"],
                                                    idempotency_key="request")
+    (repo / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skip\ndef test_a():\n    assert 1\n")
+    _git(repo, "commit", "-qam", "late weaken")
     with pytest.raises(ctrl_mod.ControllerError) as exc:
         ctrl.run_independent_milestone_verification(
             "feat-ps", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
             layer="unit", environment="python-unit", expected_revision=released["revision"], idempotency_key="v")
-    assert exc.value.code == "protected_set_weakened"
+    assert exc.value.code in {"protected_set_weakened", "stale_verification_head"}
+
+
+def test_comment_edit_with_number_is_not_a_threshold_change():
+    d = _d("tests/test_perf.py", removed=["    # allow 5 retries"], added=["    # allow 6 retries"])
+    assert detect_weakening(d) == []
+    d = _d("tests/test_perf.py", removed=["    assert elapsed < 5  # was 3"], added=["    assert elapsed < 5  # was 4"])
+    assert detect_weakening(d) == []
+
+
+@pytest.mark.parametrize("old,new", [("    assert cov >= 0.8", "    assert cov >= 0.5"),
+                                     ("    MAX_RETRIES = 3", "    MAX_RETRIES = 30"),
+                                     ('  "coverage_min": 80', '  "coverage_min": 10')])
+def test_real_threshold_changes_still_fire(old, new):
+    assert _modes(_d("tests/test_perf.py", removed=[old], added=[new])) == {"changed_threshold"}
+
+
+def test_unrelated_numeric_edit_is_not_a_threshold_change():
+    d = _d("tests/test_a.py", removed=["    x = make(3)"], added=["    x = make(4)"])
+    assert detect_weakening(d) == []
 
 
 def _commit_all(repo, msg):

@@ -432,7 +432,7 @@ class _FeaturesMixin:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 feature = self._require_feature_row(conn, feature_id)
-                workers = {r["worker_id"].casefold() for r in conn.execute(
+                workers = {r["worker_id"].strip().casefold() for r in conn.execute(
                     "SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
                 if approver.casefold() == requester.casefold() or approver.casefold() in workers:
                     raise ControllerError("self_approval_refused", "$.approver", "approver independent of requester and workers",
@@ -467,7 +467,7 @@ class _FeaturesMixin:
                 found or "missing", category="RUN_PROTOCOL_ERROR", retryable=False,
                 required_action="record an independent ACCEPTED spec-verification verdict for the current contract hash",
             )
-        if worker_id.casefold() == latest["verifier"].casefold():
+        if worker_id.strip().casefold() == latest["verifier"].strip().casefold():
             raise ControllerError(
                 "spec_verifier_not_independent", "$.worker_id", "implementer other than the spec verifier", worker_id,
                 category="RUN_PROTOCOL_ERROR", retryable=False)
@@ -797,7 +797,7 @@ class _FeaturesMixin:
                     raise ControllerError("no_failure_decision_open", "$.milestone_id", "open owner decision",
                                           None, category="RUN_PROTOCOL_ERROR", retryable=False)
                 workers = {r["worker_id"] for r in conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (feature_id,))}
-                if decider.strip().casefold() in {w.casefold() for w in workers} | {row["recorded_by"].casefold()}:
+                if decider.strip().casefold() in {w.strip().casefold() for w in workers} | {row["recorded_by"].strip().casefold()}:
                     raise ControllerError("self_resolution_refused", "$.decider", "decider independent of workers and recorder",
                                           decider, category="RUN_PROTOCOL_ERROR", retryable=False)
                 now = _now_iso()
