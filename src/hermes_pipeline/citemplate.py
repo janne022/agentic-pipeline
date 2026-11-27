@@ -447,6 +447,45 @@ def _pyyaml_install() -> list[dict[str, str]]:
 
 
 
+def _release_gate_steps(name: str, source) -> list[dict[str, Any]]:
+    """Download the pinned gate wheel, verify its sha256, run `hpipe gate <name>`.
+
+    The wheel lands in the runner's temp dir and `uvx` runs that local file, so
+    the bytes that were checked are the bytes that run. A sha256 mismatch (or a
+    failed download) fails the job before any gate runs. URL and digest are
+    passed through `env`, never interpolated into the script.
+    """
+    return [
+        {
+            "name": "Fetch pinned gate wheel (sha256 verified)",
+            "id": "gatewheel",
+            "env": {
+                "HPIPE_GATE_URL": source.url,
+                "HPIPE_GATE_SHA256": source.sha256,
+                "HPIPE_GATE_NAME": source.wheel_name,
+            },
+            "run": (
+                "set -euo pipefail\n"
+                'dir="$RUNNER_TEMP/hpipe-gate-wheel"\n'
+                'mkdir -p "$dir"\n'
+                'wheel="$dir/$HPIPE_GATE_NAME"\n'
+                'curl --fail --silent --show-error --location --proto "=https" '
+                '--output "$wheel" "$HPIPE_GATE_URL"\n'
+                'echo "$HPIPE_GATE_SHA256  $wheel" | sha256sum -c -\n'
+                'echo "wheel=$wheel" >> "$GITHUB_OUTPUT"'
+            ),
+        },
+        {
+            "name": "Run gate (pinned release)",
+            "env": {
+                "HPIPE_DIFF_SOURCE": "${{ steps.diff.outputs.source }}",
+                "HPIPE_GATE_WHEEL": "${{ steps.gatewheel.outputs.wheel }}",
+            },
+            "run": f'uvx --from "$HPIPE_GATE_WHEEL" --python 3.12 hpipe gate {name}',
+        },
+    ]
+
+
 def _diff_source_step() -> list[dict[str, Any]]:
     """Name the diff for the CI run and fetch the ref it names.
 
@@ -578,6 +617,10 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     allow_fork_prs = ci.get("allow_fork_prs") is True
     cancel_on_failure = set(ci.get("cancel_run_on_failure") or [])
 
+    gate_source = getattr(manifest, "gate_source", None)
+    release = gate_source if gate_source is not None and gate_source.mode == "release" else None
+    _, uv_ref, uv_version = _repo_actions(repo_root)
+
     jobs: dict[str, Any] = {}
     for gate in plan:
         name = gate["name"]
@@ -617,7 +660,14 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
             # The vendored runner reads the diff itself; name it so the run
             # is a receipt rather than an assertion (D-DIFF.4).
             steps += _diff_source_step()
-            if self_hosted:
+            if release is not None:
+                # Gate code comes from the pinned, sha256-verified wheel, never
+                # from this PR's tree (so a PR cannot edit the gate that judges it).
+                if "python" not in stacks:
+                    # No Python stack means no setup-uv above; `uvx` needs it.
+                    steps += _uv_setup_steps(uv_ref, uv_version)
+                steps += _release_gate_steps(name, release)
+            elif self_hosted:
                 # setup-python only ships distributions for GitHub-hosted OS images.
                 steps.append({
                     "name": "Run gate (vendored runner)",
