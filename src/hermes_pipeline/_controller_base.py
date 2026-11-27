@@ -931,7 +931,7 @@ def _traceability_reason(conn: sqlite3.Connection, feature_id: str) -> str | Non
     from .traceability import TraceError, ledger_from_connection, unverified_requirements
     try:
         bad = unverified_requirements(ledger_from_connection(conn, feature_id))
-    except (TraceError, KeyError, TypeError) as exc:
+    except (TraceError, KeyError, TypeError, ValueError) as exc:
         return f"TRACEABILITY_UNREADABLE:{type(exc).__name__}"
     return "TRACEABILITY_INCOMPLETE:" + ",".join(bad) if bad else None
 

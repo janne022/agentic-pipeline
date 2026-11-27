@@ -21,6 +21,7 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 
 from .controller import Controller, ControllerError
+from .traceability import TraceError, build_ledger
 
 PAGE = Path(__file__).with_name("local_board.html")
 MAX_BODY = 65536
@@ -97,6 +98,14 @@ def board_error_reply(exc: ControllerError, *, read: bool) -> tuple[int, dict]:
     return _ERROR_STATUS.get(exc.code, _DEFAULT_ERROR_STATUS), {"error": exc.code, "message": exc.required_action}
 
 
+def _traceability_summary(controller, feature_id):
+    """Read-only ledger counts per status (verified/missing/stale/unsupported), or None if unreadable."""
+    try:
+        return build_ledger(controller.db_path, feature_id)["summary"]
+    except (TraceError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def board_feature(state, controller):
     """Return only controller fields needed by the board, never lease IDs."""
     feature = {key: state[key] for key in (
@@ -113,6 +122,7 @@ def board_feature(state, controller):
     )}
     feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
     feature["dependency_add_blocked"] = controller.dependency_add_blocked(state["feature_id"])
+    feature["traceability"] = _traceability_summary(controller, state["feature_id"])
     feature["milestones"] = {
         key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
         for key, milestone in state["milestones"].items()
