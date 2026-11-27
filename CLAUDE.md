@@ -66,6 +66,8 @@ vendored; do not edit them.
    with `git push origin HEAD:refs/heads/<branch>` and open a PR. Never commit
    to `main` directly. After opening a PR, run
    `uv run hpipe labels apply --pr <n> --apply` (see `docs/labels.md`).
+   For subagent handover, write a ticket and dispatch with `hpipe ticket brief`;
+   see `docs/tickets.md`.
 2. **PR body.** It needs `## Requirements` and `## Acceptance` (the
    `pr-checklist` gate). It also needs `## Decisions`, citing each accepted
    decision in `.hermes/decisions.json` whose scope the diff touches, or `none`
