@@ -71,6 +71,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:ext','default', 'Manage pipeline extensions.', known_gap='#335'),
     _f('cli:findings', 'checkout-only', 'Pattern report over harvested qa-judge review findings.', used_by=('owner',), reason='Reads data/review-findings, which exists only in this checkout.', known_gap='#335'),
     _f('cli:flow', 'default', 'Run or inspect extension flows.', known_gap='#335'),
+    _f('cli:gate', 'default', 'Run named diff gates from the installed package (release-mode gate_source).', wired_by=('release-mode steps in generated CI workflow', 'push gates in the guard hook'), discoverable_in=('docs/install-claude.md',), used_by=('CI', 'agents')),
     _f('cli:graph build', 'default', 'Build or refresh the local repository graph.', known_gap='#335'),
     _f('cli:graph query', 'default', 'Query the latest graph snapshot.', known_gap='#335'),
     _f('cli:graph view', 'default', 'Project the graph into agent-readable views.', known_gap='#335'),
