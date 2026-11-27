@@ -366,6 +366,20 @@ def test_worker_calls_stay_worker_and_invalid_or_mismatched_actor_is_refused(boa
     assert err.value.code == 'idempotency_payload_conflict'
 
 
+@pytest.mark.parametrize('raw', [json.dumps([1, 2]), json.dumps('x'), '3', 'not json'])
+def test_card_get_survives_non_object_contract_json(board, tmp_path, raw):
+    server, controller = board
+    controller.create_feature('card-n', repository='owner/repo', worktree_path=str(tmp_path), branch='main',
+                              base_sha='a' * 40, idempotency_key='create-n')
+    db = sqlite3.connect(tmp_path / 'controller.db')
+    db.execute("UPDATE features SET contract_json = ? WHERE feature_id = 'card-n'", (raw,))
+    db.commit()
+    db.close()
+    code, data = call(server, 'GET', '/api/cards/card-n')
+    assert code == 200
+    assert data['feature']['product_direction']['state'] == 'not_required'
+
+
 def test_board_shows_product_direction_state_and_approver(board, tmp_path):
     from hermes_pipeline.controller import product_direction_hash
     server, controller = board

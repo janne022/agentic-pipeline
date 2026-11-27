@@ -161,6 +161,19 @@ def test_read_model_not_required_and_missing_artifacts(tmp_path):
     assert pd["state"] == "pending" and pd["current_artifact_hash"] is None
 
 
+@pytest.mark.parametrize("raw", ["[1, 2]", '"x"', "3", "null", "not json"])
+def test_non_object_contract_reads_as_unreadable_not_crash(tmp_path, raw):
+    c, repo = _setup(tmp_path)
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / "c.db")
+    conn.row_factory = sqlite3.Row
+    try:
+        pd = ctl.product_direction_projection(conn, "f1", raw, repo)
+    finally:
+        conn.close()
+    assert pd["required"] is False and pd["state"] == "not_required"
+
+
 def test_product_direction_not_stored_in_journal_snapshots(tmp_path):
     c, _ = _setup(tmp_path)
     assert "product_direction" not in c.list_feature_cards()[0]
