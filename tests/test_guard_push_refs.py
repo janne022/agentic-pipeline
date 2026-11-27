@@ -1,0 +1,137 @@
+"""Tag pushes and ref deletions in the hook's push gates (#430).
+
+The hook runs before the command does, so a tag created in the same command
+does not exist yet; and a deletion sends no commits, so there is nothing to
+diff. Real git runs only through ``subprocess.run([...])`` in tmp dirs.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from hermes_pipeline import guard_adapter, guard_hook
+
+PUSH = "git pu" + "sh"
+
+# Fails when the diff the hook asks for cannot be obtained, like a real gate.
+RUNNER = (
+    "import os, subprocess, sys\n"
+    "sys.exit(subprocess.run(['git', 'diff', '--quiet', os.environ['HPIPE_DIFF_SOURCE']]).returncode"
+    " and 1)\n"
+)
+
+
+def _git(*args: str, cwd: Path) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    top = tmp_path / "work"
+    top.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(top)], check=True)
+    gate = top / ".hermes" / "pipeline" / "run_gate.py"
+    gate.parent.mkdir(parents=True)
+    gate.write_text(RUNNER, encoding="utf-8")
+    _git("add", "-A", cwd=top)
+    _git("commit", "-q", "-m", "base", cwd=top)
+    _git("remote", "add", "origin", str(origin), cwd=top)
+    _git("push", "-q", "origin", "main", cwd=top)
+    _git("fetch", "-q", "origin", cwd=top)
+    return top
+
+
+def _hook(command: str, cwd: Path, monkeypatch, capsys) -> tuple[int, str]:
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(cwd))
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    code = guard_hook.main()
+    return code, capsys.readouterr().err
+
+
+def _no_gates(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("push_gate_failures must not run for a deletion")
+
+    monkeypatch.setattr(guard_adapter, "push_gate_failures", boom)
+
+
+def test_tag_at_an_ancestor_of_main_is_allowed(repo, monkeypatch, capsys):
+    _git("commit", "-q", "--allow-empty", "-m", "next", cwd=repo)
+    _git("push", "-q", "origin", "main", cwd=repo)
+    _git("fetch", "-q", "origin", cwd=repo)
+    _git("tag", "v1", "HEAD~1", cwd=repo)
+    code, err = _hook(f"{PUSH} origin refs/tags/v1", repo, monkeypatch, capsys)
+    assert (code, err) == (0, "")
+
+
+def test_tag_that_does_not_exist_yet_is_one_clear_failure(repo, monkeypatch, capsys):
+    code, err = _hook(f"{PUSH} origin refs/tags/v1", repo, monkeypatch, capsys)
+    assert code == 2
+    assert err.count("does not exist yet") == 1
+    assert "'refs/tags/v1'" in err
+    assert "no gate ran" not in err and "[secrets]" not in err
+
+
+def test_unresolvable_source_returns_a_single_failure(repo):
+    failures = guard_adapter.push_gate_failures(str(repo), "refs/tags/nope")
+    assert failures == [
+        "[push-gates] the pushed ref 'refs/tags/nope' does not exist yet; create it in a "
+        "separate command first (the guard checks before the command runs), then push"]
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin :refs/tags/old",
+    f"{PUSH} --delete origin old",
+    f"{PUSH} -d origin old",
+    f"{PUSH} origin --delete refs/tags/old",
+    f"{PUSH} origin :refs/tags/a :refs/tags/b",
+])
+def test_deletions_skip_the_gates(command, repo, monkeypatch, capsys):
+    assert guard_adapter.pushed_source(command) is None
+    _no_gates(monkeypatch)
+    assert _hook(command, repo, monkeypatch, capsys) == (0, "")
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin :main",
+    f"{PUSH} --delete origin main",
+    f"{PUSH} -d origin main",
+    f"{PUSH} origin --delete main",
+])
+def test_deleting_the_default_branch_is_still_blocked(command, repo, monkeypatch, capsys):
+    _no_gates(monkeypatch)
+    code, err = _hook(command, repo, monkeypatch, capsys)
+    assert code == 2 and "origin/main" in err
+
+
+@pytest.mark.parametrize("command, source", [
+    (f"{PUSH} origin HEAD:refs/heads/f :refs/tags/old", "HEAD"),
+    (f"{PUSH} origin feature :old", "feature"),
+    (f"{PUSH} origin :old feature", "feature"),
+    (f"{PUSH} origin :old && {PUSH} origin feature", "feature"),
+    (f"{PUSH} origin feature", "feature"),
+    (f"{PUSH} -u origin HEAD:refs/heads/f", "HEAD"),
+    (f"{PUSH} origin", "HEAD"),
+])
+def test_mixed_and_ordinary_pushes_still_gate_a_source(command, source):
+    assert guard_adapter.pushed_source(command) == source
+
+
+def test_mixed_push_runs_the_gates_on_head(repo, monkeypatch, capsys):
+    seen: list[str] = []
+    monkeypatch.setattr(guard_adapter, "push_gate_failures",
+                        lambda cwd, source="HEAD": seen.append(source) or [])
+    command = f"{PUSH} origin HEAD:refs/heads/f :refs/tags/old"
+    assert _hook(command, repo, monkeypatch, capsys) == (0, "")
+    assert seen == ["HEAD"]
