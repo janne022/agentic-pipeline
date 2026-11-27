@@ -136,6 +136,29 @@ def test_controller_still_refuses_weakening_committed_after_request(tmp_path):
     assert exc.value.code in {"protected_set_weakened", "stale_verification_head"}
 
 
+def test_request_defers_when_the_diff_cannot_be_computed(tmp_path):
+    ctrl_mod = _controller()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    ctrl = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    state = ctrl.create_feature("feat-ps", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha="a" * 40, idempotency_key="create")  # placeholder base: git diff fails
+    state = ctrl.approve_contract("feat-ps", contract=_sample_contract(), approver="planner",
+                                  expected_revision=state["revision"], idempotency_key="approve")
+    leased = ctrl.acquire_lease("feat-ps", "M1", worker_id="w", run_id="r",
+                                expected_revision=state["revision"], idempotency_key="lease")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    released = ctrl.request_milestone_verification("feat-ps", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head,
+                                                   summary="ready", expected_revision=leased["state"]["revision"],
+                                                   idempotency_key="request")
+    assert released["milestones"]["M1"]["state"] == "VERIFYING"
+    with pytest.raises(subprocess.CalledProcessError):  # verification does not defer: the check still runs there
+        ctrl.run_independent_milestone_verification(
+            "feat-ps", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
+            layer="unit", environment="python-unit", expected_revision=released["revision"], idempotency_key="v")
+
+
 MUST_FIRE = [
     ("    assert x == pytest.approx(1.0, rel=0.01)", "    assert x == pytest.approx(1.0, rel=0.5)"),
     ("@pytest.mark.timeout(60)", "@pytest.mark.timeout(600)"),

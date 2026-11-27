@@ -237,7 +237,7 @@ class _VerificationMixin:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
-                self._refuse_weakened_protected_set(conn, f_row)
+                self._refuse_weakened_protected_set(conn, f_row, defer_if_uncomputable=True)
                 self._stop_supervised_writers_for_release(conn, lease_id)
                 conn.execute(
                     "UPDATE leases SET status = 'RELEASED', fenced_reason = 'verification_requested' WHERE lease_id = ?",
@@ -282,14 +282,25 @@ class _VerificationMixin:
                 conn.execute("ROLLBACK")
                 raise
 
-    def _refuse_weakened_protected_set(self, conn: Any, f_row: Any, baseline: dict[str, Any] | None = None) -> None:
-        """Raise protected_set_weakened when the worktree weakens the protected set without an approved correction."""
+    def _refuse_weakened_protected_set(
+        self, conn: Any, f_row: Any, baseline: dict[str, Any] | None = None, *, defer_if_uncomputable: bool = False,
+    ) -> None:
+        """Raise protected_set_weakened when the worktree weakens the protected set without an approved correction.
+
+        ``defer_if_uncomputable`` (request time only): when git cannot produce the diff (placeholder base sha, not a
+        repository, git missing) the check is skipped and left to independent verification, which runs it again and
+        does not defer. The verification path keeps its previous behaviour and lets such an error propagate.
+        """
         if baseline is None:
             baseline = json.loads(f_row["harness_baseline_json"]) if f_row["harness_baseline_json"] else {}
         worktree = Path(f_row["canonical_worktree"])
-        weakened = test_correction.uncovered(
-            diff_findings(worktree, f_row["base_sha"], baseline),
-            self._valid_corrections(conn, f_row, worktree))
+        try:
+            findings = diff_findings(worktree, f_row["base_sha"], baseline)
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            if not defer_if_uncomputable:
+                raise
+            return
+        weakened = test_correction.uncovered(findings, self._valid_corrections(conn, f_row, worktree))
         if weakened:
             raise ControllerError(
                 "protected_set_weakened",
