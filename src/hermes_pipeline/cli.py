@@ -131,6 +131,18 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
 
+    p_docs = sub.add_parser("docs", help="generated per-service agent docs")
+    docs_sub = p_docs.add_subparsers(dest="docs_command", required=True)
+    p_docs_agents = docs_sub.add_parser(
+        "agents", help="generate AGENTS.md (+ CLAUDE.md import) per service"
+    )
+    p_docs_agents.add_argument("--repo", default=".", type=Path)
+    docs_mode = p_docs_agents.add_mutually_exclusive_group()
+    docs_mode.add_argument("--check", action="store_true",
+                           help="exit 1 if generated files are stale (default)")
+    docs_mode.add_argument("--write", action="store_true",
+                           help="write the generated files")
+
     p_conv = sub.add_parser(
         "conventions",
         help="report declared toolchain defaults vs detected artifacts (advisory)",
@@ -493,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
         return _decisions(args)
     if args.command == "init":
         return _init(repo)
+    if args.command == "docs":
+        return _docs_agents(repo, args)
     if args.command == "conventions":
         return _conventions(repo)
     if args.command == "deps":
@@ -504,6 +518,97 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ux-report":
         return _ux_report(repo, args)
     return _graph(repo, args)
+
+def _docs_agents(repo: Path, args) -> int:
+    """`hpipe docs agents [--check|--write]`: gather inputs, call agentdocs."""
+    from . import agentdocs, decisions as dec
+    from .manifest import ManifestError, load_validate
+
+    vendored: list[str] = []
+    manifest_path = repo / ".hermes" / "pipeline.yaml"
+    if manifest_path.is_file():
+        try:
+            vendored = list(load_validate(manifest_path).vendored)
+        except ManifestError as e:
+            for err in e.errors:
+                print(f"config error: {err}", file=sys.stderr)
+            return 2
+    services = agentdocs.service_dirs(repo, agentdocs.EXCLUDED_DIRS)
+    records, _errors = dec.load_decisions(repo)
+    decisions = [
+        {"id": r.key,
+         "title": (r.decision.strip().splitlines() or [""])[0][:100],
+         "scope": r.scope}
+        for r in records if r.status == "accepted"
+    ]
+    if args.write:
+        results, problems = agentdocs.write(
+            repo, services, decisions, _agents_graph_summary(repo, services), vendored)
+        if problems:
+            for p in problems:
+                print(f"error: {p}", file=sys.stderr)
+            print("nothing written", file=sys.stderr)
+            return 1
+        for rel, state in results:
+            print(f"{state}: {rel}")
+        return 0
+    problems = agentdocs.check(repo, services, decisions, vendored)
+    if problems:
+        for p in problems:
+            print(p)
+        print(f"stale agent docs; run: {agentdocs.FIX_COMMAND}")
+        return 1
+    print("agent docs up to date")
+    return 0
+
+
+def _agents_graph_summary(repo: Path, services: list[str]) -> dict | None:
+    """Small sorted per-directory entry points and top imports from the repo
+    graph snapshot; None when there is no snapshot or it cannot be read."""
+    try:
+        from collections import Counter
+
+        from .agentdocs import targets
+        from .repo_graph.service import active_graph_store_path, graph_facts
+
+        store = active_graph_store_path(repo)
+        if not store.is_file():
+            return None
+        facts = graph_facts(store)
+        dirs = targets(services)
+        entry_names = {"__main__.py", "main.py", "cli.py", "index.js", "index.ts",
+                       "main.ts", "main.go", "main.rs", "Program.cs"}
+
+        def owner(file: str) -> str:
+            best = "."
+            for d in dirs:
+                if d != "." and (file == d or file.startswith(d + "/")) and                         (best == "." or len(d) > len(best)):
+                    best = d
+            return best
+
+        files: dict[str, str] = {}
+        entries: dict[str, set[str]] = {d: set() for d in dirs}
+        for n in facts["nodes"]:
+            f = n.get("file")
+            if not f:
+                continue
+            f = str(f).replace("\\", "/")
+            files[n["id"]] = f
+            if f.rsplit("/", 1)[-1] in entry_names:
+                entries[owner(f)].add(f)
+        imports: dict[str, Counter] = {d: Counter() for d in dirs}
+        for e in facts["edges"]:
+            if e.get("type") == "DEPENDS_ON" and e.get("src") in files:
+                imports[owner(files[e["src"]])][str(e["dst"])] += 1
+        out = {}
+        for d in dirs:
+            top = sorted(imports[d].items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+            out[d] = {"entry_points": sorted(entries[d])[:5],
+                      "imports": [name for name, _ in top]}
+        return out
+    except Exception:
+        return None
+
 
 def _conventions(repo: Path) -> int:
     """`hpipe conventions` — advisory report, exit 0/2 (D-V7: no exit 1)."""

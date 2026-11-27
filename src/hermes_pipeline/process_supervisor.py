@@ -89,6 +89,11 @@ PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
 TOKEN_ENV = "HERMES_SUPERVISION_TOKEN"  # g0:allow:secrets #168 environment variable name, not a credential
 
+
+class SupervisorUnavailable(RuntimeError):
+    """The supervisor cannot supervise (not Linux, closed, subreaper lost)."""
+
+
 _SUBREAPER_LOCK = threading.Lock()
 _SUBREAPER_USERS = 0
 _SUBREAPER_PREVIOUS: int | None = None
@@ -365,6 +370,84 @@ class ProcessSupervisor:
             self._roots.setdefault(lease_id, []).append(proc)
             self._members.setdefault(lease_id, {})
         return proc
+
+    def run_isolated(self, argv: list[str], *, cwd: str | os.PathLike, env: dict[str, str],
+                     timeout: float) -> tuple[int, str, dict[str, Any]]:
+        """Run ``argv`` in its own session and process group with exactly ``env`` (#276).
+
+        Output (stdout and stderr combined) goes to an unlinked temp file, so a
+        leftover descendant holding the descriptor cannot block the call. After
+        the root exits, or on timeout, every remaining member of the group is
+        sent SIGTERM, then SIGKILL, and zombies reparented to this subreaper are
+        reaped. A timeout raises ``subprocess.TimeoutExpired`` once the group is
+        gone; a group that survives SIGKILL raises ``RuntimeError``.
+        Returns ``(returncode, output, record)``; the record holds pgid, sid and
+        the sorted env key names, never values.
+        """
+        import tempfile
+
+        if not self._check_alive_capability():
+            raise SupervisorUnavailable("process supervision unavailable: " + str(self.capabilities()["reason"]))
+        if not argv or not all(isinstance(a, str) for a in argv):
+            raise ValueError("argv must be a nonempty list of strings")
+        child_env = dict(env)
+        with tempfile.TemporaryFile() as out:
+            popen = subprocess.Popen(list(argv), cwd=cwd, env=child_env, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            pgid = popen.pid  # session leader: pid == pgid == sid
+            info = read_proc(pgid)
+            record = {"pgid": info.pgid if info else pgid, "sid": info.sid if info else pgid,
+                      "env_keys": sorted(child_env)}
+            timed_out = False
+            try:
+                popen.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            finally:
+                survivors = self._kill_group(pgid)
+                try:
+                    popen.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            if survivors:
+                raise RuntimeError(f"verifier process group {pgid} survived SIGKILL: {survivors}")
+            if timed_out:
+                out.seek(0)
+                raise subprocess.TimeoutExpired(list(argv), timeout, out.read())
+            out.seek(0)
+            return popen.returncode, out.read().decode("utf-8", "replace"), record
+
+    def _group_members(self, pgid: int) -> list[ProcInfo]:
+        """Live members of the group; zombies reparented to us are reaped and dropped."""
+        live = []
+        for info in _snapshot().values():
+            if info.pgid != pgid:
+                continue
+            if info.defunct:
+                if info.ppid == os.getpid():
+                    try:
+                        os.waitpid(info.pid, os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                continue
+            live.append(info)
+        return live
+
+    def _kill_group(self, pgid: int) -> list[int]:
+        for sig, wait_s in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 5.0)):
+            try:
+                os.killpg(pgid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+            deadline = time.monotonic() + wait_s
+            while True:
+                members = self._group_members(pgid)
+                if not members:
+                    return []
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+        return [m.pid for m in self._group_members(pgid)]
 
     def discard(self, proc: SupervisedProcess) -> None:
         """Kill a just-spawned root whose controller record could not be written.
