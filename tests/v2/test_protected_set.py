@@ -136,6 +136,33 @@ def test_controller_still_refuses_weakening_committed_after_request(tmp_path):
     assert exc.value.code in {"protected_set_weakened", "stale_verification_head"}
 
 
+MUST_FIRE = [
+    ("    assert x == pytest.approx(1.0, rel=0.01)", "    assert x == pytest.approx(1.0, rel=0.5)"),
+    ("@pytest.mark.timeout(60)", "@pytest.mark.timeout(600)"),
+    ("    assert ratio >= 0.8", "    assert ratio >= 0.5"),
+    ("    MAX_RETRIES = 3", "    MAX_RETRIES = 30"),
+    ("min_coverage: 80", "min_coverage: 10"),
+    ('  "threshold": 0.9', '  "threshold": 0.5'),
+    ("    retries(3)", "    retries(30)"),
+    ("    assert abs(a - b) < tol(2)", "    assert abs(a - b) < tol(20)"),
+]
+MUST_NOT_FIRE = [
+    ("    # min is 5", "    # min is 6"),
+    ("    assert x < 5  # was 3", "    assert x < 5  # was 4"),
+    ("    x = make(3)", "    x = make(4)"),
+]
+
+
+@pytest.mark.parametrize("old,new", MUST_FIRE)
+def test_threshold_rule_keeps_every_real_change(old, new):
+    assert _modes(_d("tests/test_perf.py", removed=[old], added=[new])) == {"changed_threshold"}
+
+
+@pytest.mark.parametrize("old,new", MUST_NOT_FIRE)
+def test_threshold_rule_ignores_comment_and_plain_numbers(old, new):
+    assert detect_weakening(_d("tests/test_perf.py", removed=[old], added=[new])) == []
+
+
 def test_comment_edit_with_number_is_not_a_threshold_change():
     d = _d("tests/test_perf.py", removed=["    # allow 5 retries"], added=["    # allow 6 retries"])
     assert detect_weakening(d) == []

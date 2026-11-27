@@ -21,6 +21,9 @@ SKIP_MARKER = re.compile(
 ONLY_MARKER = re.compile(r"\b(?:it|test|describe)\.only\b|\bfit\(|\bfdescribe\(")
 ASSERTION = re.compile(r"^\s*(?:assert\b|self\.assert\w*\(|expect\(|assert_\w+\(|.*\.should\b|\s*(?:Then|And)\s)")
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*(?:it|test|describe)\(\s*['\"`]([^'\"`]+)")
+#: The pre-#365 rule, kept so no detection is lost: a threshold-like word or comparison anywhere on the code.
+LEGACY_THRESHOLD_KEY = re.compile(r"threshold|min|max|limit|timeout|retries|coverage|count|[<>]=?|==", re.I)
+TOLERANCE_WORD = re.compile(r"\b(?:rel|abs|tol|tolerance|approx|delta)\b", re.I)
 _CMP = r"(?:(?<![<>=!\-])(?:<=|>=|==|!=|<|>)(?![<>=]))"
 COMPARED_NUMBER = re.compile(rf"{_CMP}\s*-?\d|\d\s*{_CMP}")
 THRESHOLD_ASSIGN = re.compile(
@@ -84,16 +87,20 @@ def _code(line: str) -> str:
 def is_threshold_line(code: str) -> bool:
     """True when a numeric change on this (comment-stripped) line can move a threshold.
 
-    Rule: the line carries a number AND either (a) the number is an operand of a
-    comparison operator (``< <= > >= == !=``; not ``->``, ``=>`` or shifts), on
-    either side, or (b) the number is assigned (``=`` or ``:``) to a name that
-    contains threshold, min, max, limit, tolerance, coverage, timeout, retries
-    or count (case-insensitive; quoted JSON/YAML keys included). Numbers in
-    comments, docstring prose and other code are not thresholds.
+    ``code`` is the line with comments stripped (see ``_code``). Rule: the line
+    carries a number AND any of (a) the pre-#365 key rule matches (threshold,
+    min, max, limit, timeout, retries, coverage, count or a comparison anywhere
+    on the code), (b) a number is an operand of ``< <= > >= == !=`` (not ``->``,
+    ``=>`` or shifts), (c) a number is assigned (``=``/``:``) to a name
+    containing threshold, min, max, limit, tolerance, coverage, timeout,
+    retries or count, or (d) the line uses rel/abs/tol/tolerance/approx/delta.
+    This is a superset of the old rule except that numbers in comments no
+    longer count.
     """
     if not NUMBER.search(code):
         return False
-    return bool(COMPARED_NUMBER.search(code) or THRESHOLD_ASSIGN.search(code))
+    return bool(LEGACY_THRESHOLD_KEY.search(code) or COMPARED_NUMBER.search(code)
+                or THRESHOLD_ASSIGN.search(code) or TOLERANCE_WORD.search(code))
 
 
 def _skeleton(line: str) -> str:
