@@ -116,12 +116,15 @@ class _ReleaseMixin:
         ci_receipt: dict[str, Any] | None = None,
         ci_run_id: str | None = None,
         ci_credential: str | None = None,
+        actor_role: str | None = None,
     ) -> dict[str, Any]:
         """Pre-QA admission gate: refuses incomplete milestones, missing PR, non-passing CI, or corrupt artifacts without spending substantive QA allowance.
 
         An explicit ``ci_state="SUCCESS"`` needs a credentialed ci_verdict receipt for ``head_sha``."""
         if ci_state is not None and ci_state not in CI_STATES:
             raise ControllerError("invalid_ci_state", "$.ci_state", f"one of {CI_STATES}", ci_state)
+        if actor_role is not None:
+            _require_request_actor(actor_role)
         idem_payload = {
             "op": "request_final_qa",
             "feature_id": feature_id,
@@ -129,7 +132,9 @@ class _ReleaseMixin:
             "pr_number": pr_number,
             "ci_state": ci_state,
             "artifacts": artifacts,
+            **({"actor_role": actor_role} if actor_role else {}),
         }
+        journal_role = actor_role or "controller"
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -238,7 +243,7 @@ class _ReleaseMixin:
                         feature_id=feature_id,
                         milestone_id=next_mid,
                         event_type="FINAL_QA_REFUSED",
-                        actor_role="controller",
+                        actor_role=journal_role,
                         run_id=None,
                         lease_id=None,
                         expected_revision=expected_revision,
@@ -284,7 +289,7 @@ class _ReleaseMixin:
                     feature_id=feature_id,
                     milestone_id=None,
                     event_type="FINAL_QA_ELIGIBLE",
-                    actor_role="controller",
+                    actor_role=journal_role,
                     run_id=None,
                     lease_id=None,
                     expected_revision=expected_revision,
@@ -1284,6 +1289,8 @@ class _ReleaseMixin:
                 pr_number=pr_number or (metadata.get("pr") if isinstance(metadata, dict) else None),
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
+                # "worker" is the legacy default and keeps the controller-journaled role.
+                actor_role=None if actor_role == "worker" else actor_role,
             )
             return {
                 "translated_action": "FINAL_QA_ADMISSION_CHECK",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
@@ -1364,6 +1371,7 @@ class _ReleaseMixin:
                 next_command=[],
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
+                actor_role=actor_role,
             )
             return {
                 "translated_action": "MILESTONE_CHECKPOINTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
