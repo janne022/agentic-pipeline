@@ -26,6 +26,10 @@ def _controller_text() -> str:
 
 
 FROZEN_REFUSAL_CODES = [
+    "approval_signature_invalid",
+    "approval_signature_required",
+    "approval_signer_mismatch",
+    "approval_signers_modified",
     "artifact_verification_failed",
     "contract_not_approved",
     "correction_not_pending",
@@ -101,8 +105,11 @@ FROZEN_REFUSAL_CODES = [
     "product_direction_unapproved",
     "protected_set_weakened",
     "qa_budget_exhausted",
+    "release_config_invalid",
     "release_disabled",
+    "release_merge_unresolved",
     "release_not_eligible",
+    "release_pr_missing",
     "repair_budget_exhausted",
     "repair_evidence_not_current",
     "repair_not_eligible",
@@ -174,6 +181,9 @@ FROZEN_EVENT_TYPES = [
     "MILESTONE_VERIFIED",
     "MODEL_DISPATCH_ROUTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MODEL_ROUTED",
+    "RELEASE_MERGED",
+    "RELEASE_MERGE_REFUSED",
+    "RELEASE_MERGE_REQUESTED",
     "REPAIR_RECORDED",
     "REQUEST_MILESTONE_VERIFICATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "REVIEW_APPROVED",
@@ -183,6 +193,7 @@ FROZEN_EVENT_TYPES = [
     "SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TARGETED_VERIFICATION_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "TEST_CORRECTION_APPROVED",  # g0:allow:secrets #279 signed-approval event, not a credential
 ]
 
 

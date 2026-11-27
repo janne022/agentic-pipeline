@@ -11,9 +11,9 @@ uv run hpipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running `uv run --project "$HPIPE_HOME" python -P -m hermes_pipeline.guard_hook`. Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$HPIPE_HOME` virtualenv's `python -P -m hermes_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Other keys and hooks are kept. |
 | `.mcp.json` | `hpipe` and `hpipe-dev` servers, `uv run --project ${HPIPE_HOME} ...`. Other servers are kept. |
-| `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). |
+| `.claude/agents/` | The six canonical roles (same code as `hpipe agent init --harness claude`). The `planner` is the main-session orchestrator: its file also carries Bash, Edit/Write, the hpipe-dev tools and an `Agent(...)` allow-list; as a subagent it stays read-only. |
 | `.hermes/pipeline/` | The vendored gate ladder (same code as `hpipe init`). |
 | `.hermes/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.hermes/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `hpipe ci-template`) once `.hermes/pipeline.yaml` exists; re-run the installer after committing it. |
@@ -35,21 +35,34 @@ expands `${VAR}` and `${VAR:-default}` in `.mcp.json`
 (<https://code.claude.com/docs/en/mcp>, "Environment variable expansion in
 .mcp.json"). The hook command first checks that `$HPIPE_HOME` is non-empty and
 holds `src/hermes_pipeline/guard_hook.py`, and otherwise exits 2 (blocks)
-before `uv` runs, so an unset or empty variable can never make `uv` use the
-target's own project. `doctor` reports `HPIPE_HOME` unset or wrong, and any
+before any interpreter runs, so an unset or empty variable can never make the
+hook use the target's own project. `doctor` reports `HPIPE_HOME` unset or wrong, and any
 installed file that still holds an absolute pipeline path (the old form);
 `--force` migrates it.
 
 ## The guard
 
-The hook runs the same adapter and rules as this repo's own
-`.claude/hooks/pipeline_guard.py`; nothing is copied into the target, so it
+The hook runs the same adapter and rules as this repo's own guard
+(`hermes_pipeline.guard_adapter`, the logic behind
+`.claude/hooks/pipeline_guard.py`); nothing is copied into the target, so it
 cannot drift. Push gates run the target's own `.hermes/pipeline/run_gate.py`.
-`PIPELINE_GUARD_DISABLE=1` bypasses it as before. The hook needs `uv` on `PATH`.
+`PIPELINE_GUARD_DISABLE=1` bypasses it as before.
+
+The hook command does not go through `uv run`: it runs the checkout's virtualenv
+interpreter directly, `"$HPIPE_HOME/.venv/Scripts/python.exe"` if that exists,
+else `"$HPIPE_HOME/.venv/bin/python"`, with `-P -m hermes_pipeline.guard_hook`.
+That saves the `uv` start-up on every tool call. The checkout therefore needs a
+virtualenv: `hpipe install claude` runs `uv sync` in it when `.venv` is missing,
+and without one the hook prints `pipeline-guard: no virtualenv in $HPIPE_HOME
+(run uv sync there); blocking` and exits 2. `doctor` reports a missing venv.
+The work tree is found by walking up to `.git` (no `git` subprocess; the
+`GIT_DIR`/`GIT_WORK_TREE` overrides and bare repositories are not honoured), and
+`yaml` is imported only for a target that has a `.hermes/pipeline.yaml`.
+
 Claude Code blocks a call only on exit 2, so the command ends in a small sh
 tail that maps every status other than 0 (allow) and 2 (block) to exit 2 and
 prints `pipeline-guard: guard could not start (exit N); blocking`. A missing
-`uv`, a missing checkout or a crash in the guard therefore blocks the call
+virtualenv, a missing checkout or a crash in the guard therefore blocks the call
 instead of letting it through. `doctor` flags a hook installed without that
 tail ("fails open"); re-run the installer with `--force`. It loads the guard from the checkout `HPIPE_HOME` points at; if that is wrong
 the hook fails closed (exit 2) and `doctor` reports it.
@@ -62,7 +75,8 @@ whose path is inside the project's git work tree (including `.worktrees/**`),
 and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
 `Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
 `general-purpose` spawn is refused). The main session is a call without
-`agent_id` and with an empty or `orchestrator` `agent_type`; subagent calls are
+`agent_id`; a session started with `--agent` or the `agent` setting carries that
+agent's name as `agent_type` and is still the main session. Subagent calls are
 never affected. Writes outside the repository (a scratchpad) are allowed. The
 spawn rule only fires once the installed hook matcher includes `Agent`.
 
@@ -241,7 +255,8 @@ replaces exactly those entries. Unreadable or invalid files exit 2.
 
 The station is the checkout `HPIPE_HOME` points to. `hpipe install claude`
 records where a target came from in `.hermes/station.json` (`version`, `commit`,
-`channel`, `installed_at`; commit it with the install). `install doctor`
+`channel`, `source`, `installed_at`; `source` is `checkout` or `release`, and a release
+install has `commit: null`; commit it with the install). `install doctor`
 compares it with the station: `ok` when they match, a `finding` (exit 1) when
 the station moved, `note: no station.json` for installs that predate the file.
 
@@ -266,3 +281,37 @@ Re-installing writes guard-protected files, so run it yourself, outside the
 Claude session: `hpipe install claude --force --repo <repo>`. `--apply` runs
 it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
 (exit 3, command printed instead).
+
+## Install from a release
+
+No checkout and no `HPIPE_HOME` needed. Install the wheel of a release as a uv
+tool, then install into the target repo, outside a Claude Code session:
+
+```bash
+uv tool install https://github.com/janne022/agentic-pipeline/releases/download/v<X.Y.Z>/hermes_pipeline-<X.Y.Z>-py3-none-any.whl
+hpipe install claude --repo <target>
+hpipe install doctor --harness claude --repo <target>
+hpipe update --check                  # exit 0 up to date, 10 update available
+hpipe update                          # download, verify, uv tool install --force
+```
+
+The design files (`--design`), the ASVS data and the contract table ship inside
+the wheel (`hermes_pipeline/assets/`, read through `hermes_pipeline.assets`; a
+checkout reads its own files).
+
+In this mode the hook command and the `hpipe`/`hpipe-dev` MCP entries name the
+`hpipe-guard`, `hpipe-mcp` and `hpipe-dev-mcp` executables next to the
+interpreter that ran the install, as absolute paths. There is no `PATH` lookup
+and nothing comes from the target. A missing `hpipe-guard` blocks the call
+(exit 2); `install doctor` reports it. The paths are those of this machine: each
+user runs the install themselves (the committed files differ per machine, so
+use `hpipe install claude --force` after a pull, or keep the files uncommitted).
+
+`hpipe update` with no station checkout reads the latest `vX.Y.Z` release of
+`janne022/agentic-pipeline` from the GitHub REST API (`GITHUB_TOKEN` is used if
+set), downloads `SHA256SUMS` and the wheel, checks the wheel's sha256 against
+`SHA256SUMS` and only then runs `uv tool install --force <wheel>`. A mismatch
+installs nothing and exits 1. Both files come from the same release, so this
+detects a corrupt or truncated download, not a tampered release. After an update
+re-run `hpipe install claude --force --repo <target>` outside the session
+(`--apply` is refused here). The `main` channel needs a checkout.

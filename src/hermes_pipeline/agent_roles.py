@@ -11,6 +11,12 @@ the model-routing policy (#145); model names do not belong in this manifest.
 `claude_model` is only the Claude Code frontmatter value the checked-in files
 already carry (`inherit` or an alias).
 
+One role (the planner) may carry an optional `main_session` entry
+(`{"tools": [...], "delegates_to": [...]}`): Claude Code starts every session as
+that role, so its rendered `tools:` line also gets those tools and an
+`Agent(...)` allow-list. Its own `tools`/`access` stay read-only, which is what
+headless runs use. No delegation tool is ever listed in `tools`.
+
 `designer` is an optional role: it is in the manifest but is rendered only on
 request (`render_all(optional=True)`, used by `hpipe install claude --design`).
 Other agents outside the required set (`impeccable-*`) are never read, written
@@ -56,6 +62,7 @@ MCP_TOOL_PREFIXES = {
     HPIPE_TOOL_PREFIX: CLAUDE_HPIPE_PREFIX,
     "browser:": "mcp__Claude_Browser__",  # g0:allow:secrets #311 tool name, not a secret
 }
+BUILTIN_DELEGATES = frozenset({"Explore", "Plan", "claude-code-guide", "web-fetch"})
 _MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
@@ -129,11 +136,40 @@ def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
     missing = [r for r in REQUIRED_ROLES if r not in roles]
     if missing:
         raise RoleError(f"missing required role(s): {', '.join(missing)}")
+    holders = [n for n, r in roles.items() if "main_session" in r]
+    if len(holders) > 1:
+        raise RoleError(f"main_session: at most one role may carry it, found {holders}")
+    for n in holders:
+        _validate_delegates(n, roles[n]["main_session"], set(roles))
     return roles
 
 
+def _validate_main_session(name: str, spec: Any) -> None:
+    if (not isinstance(spec, dict) or set(spec) != {"tools", "delegates_to"}
+            or not all(isinstance(spec[k], list) and spec[k]
+                       and all(isinstance(i, str) for i in spec[k])
+                       for k in ("tools", "delegates_to"))):
+        raise RoleError(f"{name}: main_session must be {{tools, delegates_to}}, "
+                        "each a non-empty list of strings")
+    for tool in spec["tools"]:
+        if (not _known_tool(tool) or tool in DELEGATE_TOOLS
+                or "," in tool or "\n" in tool):
+            raise RoleError(f"{name}: main_session tool {tool!r} cannot be represented")
+
+
+def _validate_delegates(name: str, spec: dict[str, Any], names: set[str]) -> None:
+    for target in spec["delegates_to"]:
+        ok = (target in names or target in BUILTIN_DELEGATES
+              or (target.startswith("impeccable-") and re.fullmatch(r"[a-z0-9-]+", target)))
+        if not ok or target == name or target == "general-purpose" \
+                or re.search(r"[,\s]", target):
+            raise RoleError(f"{name}: main_session delegates_to {target!r} is not allowed")
+
+
 def _validate(name: str, role: dict[str, Any]) -> None:
-    unknown = set(role) - ROLE_KEYS
+    if "main_session" in role:
+        _validate_main_session(name, role["main_session"])
+    unknown = set(role) - ROLE_KEYS - {"main_session"}
     absent = ROLE_KEYS - set(role)
     if unknown or absent:
         raise RoleError(f"{name}: unexpected keys {sorted(unknown)} / missing {sorted(absent)}")
@@ -170,33 +206,127 @@ def _claude_tool(tool: str) -> str:
     return tool
 
 
+def main_session_role(manifest: Path | None = None) -> str:
+    """Name of the role Claude Code runs as the main session (`agent` setting)."""
+    for name, role in load_manifest(manifest).items():
+        if "main_session" in role:
+            return name
+    raise RoleError("no role carries main_session")
+
+
+def _tools_line(role: dict[str, Any]) -> str:
+    tools = [_claude_tool(t) for t in role["tools"]]
+    spec = role.get("main_session")
+    if spec:
+        tools += [c for c in map(_claude_tool, spec["tools"]) if c not in tools]
+        tools.append(f"Agent({', '.join(spec['delegates_to'])})")
+    return ", ".join(tools)
+
+
 def render(role: dict[str, Any], body: str) -> str:
     return (
         "---\n"
         f"name: {role['name']}\n"
         f"description: {role['description']}\n"
-        f"tools: {', '.join(_claude_tool(t) for t in role['tools'])}\n"
+        f"tools: {_tools_line(role)}\n"
         f"model: {role['claude_model']}\n"
         "---\n"
         + body
     )
 
 
-def render_all(manifest: Path | None = None, *, optional: bool = False) -> dict[str, str]:
+def _read_body(name: str, body_file: Path) -> str:
+    try:
+        return body_file.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RoleError(f"{name}: cannot read body {body_file}: {exc}") from exc
+
+
+def _skills_section(skills: list[str]) -> str:
+    if not skills:
+        return ""
+    return "\n## Skills\n\nLoad these skills before you start: " + ", ".join(skills) + ".\n"
+
+
+def _with_newline(text: str) -> str:
+    return text if text.endswith("\n") or not text else text + "\n"
+
+
+_PKG_BODY_PREFIX = "hermes_pipeline/agent_roles_data/"  # g0:allow:secrets path, not a secret
+
+
+def _overlay_body(name: str, ref: str, project: Path, base: Path) -> str:
+    """Read a role body named by the extension loader: a project file or a built-in."""
+    if ref.startswith(_PKG_BODY_PREFIX):
+        return _read_body(name, base / ref[len(_PKG_BODY_PREFIX):])
+    return _read_body(name, project / ref)
+
+
+def merged_roles(
+    manifest: Path | None = None, *, optional: bool = False, project: Path | None = None
+) -> dict[str, tuple[dict[str, Any], str]]:
+    """The roles to render: name -> (role entry, final body text).
+
+    Without a project (or with a project that declares no `roles:`) this is the
+    built-in set. With one, the repo's overlay is merged in: removed built-ins
+    leave, `append` adds house rules after a built-in body, new roles are added.
+    """
     roles = load_manifest(manifest)
     names = REQUIRED_ROLES + (OPTIONAL_ROLES if optional else ())
     base = (manifest.parent if manifest else DATA)
-    out: dict[str, str] = {}
+    out: dict[str, tuple[dict[str, Any], str]] = {}
     for name in names:
         if name not in roles:
             raise RoleError(f"missing role {name!r}")
-        body_file = base / f"{name}.md"
-        try:
-            body = body_file.read_bytes().decode("utf-8").replace("\r\n", "\n")
-        except OSError as exc:
-            raise RoleError(f"{name}: cannot read body {body_file}: {exc}") from exc
-        out[name] = render(roles[name], body)
+        out[name] = (roles[name], _read_body(name, base / f"{name}.md"))
+    if project is None:
+        return out
+    from . import extensions
+
+    try:
+        ext = extensions.load(Path(project))
+    except extensions.ExtensionError as exc:
+        raise RoleError("; ".join(exc.errors)) from exc
+    for name in ext.removed_roles:
+        out.pop(name, None)
+    models: dict[str, str] = {n: r["claude_model"] for n, r in roles.items()}
+    pending = {n: r for n, r in ext.roles.items() if n not in roles}
+
+    def model_of(name: str, seen: tuple[str, ...] = ()) -> str:
+        if name in models:
+            return models[name]
+        parent = pending.get(name, {}).get("extends")
+        if not parent or name in seen:
+            return "inherit"
+        return model_of(parent, seen + (name,))
+
+    for name, extra in ext.roles.items():
+        if name in roles:
+            if name not in out:
+                continue
+            entry, body = out[name]
+            if extra.get("append"):
+                body = _with_newline(body) + _read_body(name, Path(project) / extra["append"])
+            body += _skills_section(extra.get("skills") or [])
+            out[name] = (entry, body)
+            continue
+        body = _overlay_body(name, extra["body"], Path(project), base)
+        body += _skills_section(extra.get("skills") or [])
+        entry = {
+            "name": name, "purpose": extra["description"], "description": extra["description"],
+            "access": extra["access"], "tools": list(extra["tools"]), "may_delegate": False,
+            "outputs": [], "model_binding": "", "claude_model": model_of(name),
+        }
+        _validate(name, entry)  # a user role never holds a write tool read-only, nor delegates
+        out[name] = (entry, body)
     return out
+
+
+def render_all(manifest: Path | None = None, *, optional: bool = False,
+               project: Path | None = None) -> dict[str, str]:
+    return {name: render(role, body)
+            for name, (role, body) in merged_roles(manifest, optional=optional,
+                                                   project=project).items()}
 
 
 def _normalized(path: Path) -> str | None:

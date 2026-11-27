@@ -13,9 +13,10 @@ import json
 import re
 from pathlib import Path
 
+from . import assets
 from .harness_inventory import HARNESSES, inventory
 
-DOC = Path(__file__).resolve().parents[2] / "docs" / "portable-lifecycle-contract.md"
+DOC = assets.path("docs/portable-lifecycle-contract.md")
 HEADING = "### Per-harness capability table"
 STATES = ("supported", "unverified", "unsupported")
 

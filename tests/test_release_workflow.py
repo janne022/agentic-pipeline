@@ -103,6 +103,15 @@ def test_verification_steps_exist(release):
     assert "SHA256SUMS" in joined and "hpipe\" --help" in joined and "import hermes_pipeline" in joined
 
 
+def test_smoke_test_runs_the_guard_hook(release):
+    smoke = next(s for s in _steps(release) if s.get("name") == "Smoke test the wheel")["run"]
+    assert '"$SMOKE/venv/bin/python" -P -m hermes_pipeline.guard_hook' in smoke
+    assert "unset HPIPE_HOME" in smoke
+    assert "git push origin main" in smoke and '"ls"' in smoke
+    assert "git init" in smoke
+    assert '-ne 2' in smoke and '-ne 0' in smoke
+
+
 # --- scripts/release.py ----------------------------------------------------
 
 def _git(cwd: Path, *args: str) -> str:
