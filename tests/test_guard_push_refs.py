@@ -96,6 +96,8 @@ def test_unresolvable_source_returns_a_single_failure(repo):
     f"{PUSH} -d origin old",
     f"{PUSH} origin --delete refs/tags/old",
     f"{PUSH} origin :refs/tags/a :refs/tags/b",
+    f"{PUSH} -q --delete origin old",
+    f"{PUSH} --verbose -d origin old",
 ])
 def test_deletions_skip_the_gates(command, repo, monkeypatch, capsys):
     assert guard_adapter.pushed_source(command) is None
@@ -132,6 +134,13 @@ def test_mixed_and_ordinary_pushes_still_gate_a_source(command, source):
     f"{PUSH} --tags origin :x",
     f"{PUSH} origin --tags :x",
     f"{PUSH} --follow-tags origin :x",
+    f"{PUSH} --tag origin :x",
+    f"{PUSH} --follow origin :x",
+    f"{PUSH} --mir origin :x",
+    f"{PUSH} --force origin :x",
+    f"{PUSH} -f origin :x",
+    f"{PUSH} --atomic origin :x",
+    f"{PUSH} --delete --tags origin x",
 ])
 def test_flags_that_send_refs_still_reach_the_gates(command, repo, monkeypatch, capsys):
     assert guard_adapter.pushed_source(command) == "HEAD"
@@ -147,6 +156,9 @@ def test_flags_that_send_refs_still_reach_the_gates(command, repo, monkeypatch, 
     (f"{PUSH} --push-option=:x origin", "HEAD"),
     (f"{PUSH} --repo=r :x", "HEAD"),
     (f"{PUSH} -dn origin x", "x"),
+    (f"{PUSH} --tags origin feature", "feature"),
+    (f"{PUSH} --follow-tags origin feature :old", "feature"),
+    (f"{PUSH} --force origin :x", "HEAD"),
     (f"{PUSH} --mirror origin", "HEAD"),  # the default-branch rule blocks it before the gates
     (f"{PUSH} --all origin :x", "HEAD"),
 ])
