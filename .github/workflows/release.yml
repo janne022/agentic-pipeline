@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      checks: read
     env:
       UV_PYTHON: "3.12"
     steps:
