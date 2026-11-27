@@ -694,8 +694,8 @@ class _FeaturesMixin:
         for label, value in (("recorder", recorder), ("idempotency_key", idempotency_key)):
             if spec_verification.clean_name(value) is None:
                 raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
-        if oracle_invalid and not infrastructure_error and not passed_on_rerun and not any(
-                s.strip() for s in {str(i) for i in failing_ids}):
+        if oracle_invalid and not infrastructure_error and not passed_on_rerun and not failure_policy.clean_case_ids(
+                failing_ids):
             raise ControllerError("oracle_failure_without_cases", "$.failing_ids",
                                   "at least one failing case id for an oracle failure", failing_ids)
         cfg = config or failure_policy.PolicyConfig()

@@ -365,6 +365,50 @@ def test_rerun_of_a_stop_repeats_the_same_stop_without_writes(tmp_path):
     assert len(rig.ctrl.journal) == journal
 
 
+def _assert_oracle_refusal_wait(res):
+    assert res.outcome == "waiting", res.render()
+    assert res.exit_code == 3
+    assert "M1" in res.waiting_on
+    assert "oracle failure with no failing case ids" in res.waiting_on
+
+
+def test_verifier_oracle_failure_without_case_ids_waits_on_owner_and_is_not_refiled(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": [], "oracle_invalid": True, "output": "bad oracle"}]
+    res = rig.run()
+    _assert_oracle_refusal_wait(res)
+    assert "bad oracle" in res.waiting_on
+    assert rig.event_counts()[EV_FAILED_ATTEMPT] == 0
+    calls = [n for n, _ in rig.ctrl.calls].count("record_failed_attempt")
+    assert calls == 1
+    journal, starts = len(rig.ctrl.journal), len(rig.implementer.starts)
+    for _ in range(2):
+        _assert_oracle_refusal_wait(rig.run())
+    assert [n for n, _ in rig.ctrl.calls].count("record_failed_attempt") == calls
+    assert len(rig.ctrl.journal) == journal
+    assert len(rig.implementer.starts) == starts
+
+
+def test_worker_oracle_failure_without_case_ids_waits_on_owner(tmp_path):
+    rig = Rig(tmp_path)
+    rig.implementer.outcomes = [{"state": "failed", "oracle_invalid": True, "failing_ids": [" "], "output": "x"}]
+    _assert_oracle_refusal_wait(rig.run())
+    calls = [n for n, _ in rig.ctrl.calls].count("record_failed_attempt")
+    _assert_oracle_refusal_wait(rig.run())
+    assert [n for n, _ in rig.ctrl.calls].count("record_failed_attempt") == calls == 1
+
+
+def test_other_controller_errors_from_filing_still_propagate(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"]}]
+
+    def boom(*a, **kw):
+        raise belt.ControllerError("invalid_recorder", "$.recorder", "nonempty string", "")
+    rig.ctrl.record_failed_attempt = boom
+    with pytest.raises(belt.ControllerError):
+        rig.run()
+
+
 def test_belt_never_merges(tmp_path):
     rig = Rig(tmp_path)
     rig.run()
