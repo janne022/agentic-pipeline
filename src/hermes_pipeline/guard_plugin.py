@@ -338,7 +338,7 @@ _PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
 _GIT_PUSH_LONG_OPTIONS = (
     "--verbose", "--quiet", "--repo", "--all", "--branches", "--mirror", "--delete",
     "--tags", "--dry-run", "--porcelain", "--force",
-    "--force-with-lease", "--no-force-with-lease",
+    "--force-with-lease", "--no-force-with-lease",  # g0:allow:secrets #437 git option names, not credentials
     "--force-if-includes", "--no-force-if-includes",
     "--recurse-submodules", "--no-recurse-submodules",
     "--thin", "--no-thin",
