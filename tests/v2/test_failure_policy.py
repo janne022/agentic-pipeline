@@ -195,6 +195,18 @@ def test_oracle_failure_with_case_id_still_records(env):
     assert row["classification"] == "oracle"
 
 
+def test_clean_case_ids_strips_drops_blanks_dedupes_and_sorts():
+    assert fp.clean_case_ids([" b ", "a", "", "  ", "b", 3, "a"]) == ("3", "a", "b")
+    assert fp.clean_case_ids([]) == ()
+
+
+def test_record_stores_stripped_case_ids(env):
+    row = env.fail(failing_ids=[" case-2 ", "case-1", "case-2", "  "])
+    assert row["failing_ids"] == ["case-1", "case-2"]
+    stored = env.ctrl.failure_attempts("f", "M1")[0]
+    assert list(stored["failing_ids"]) == ["case-1", "case-2"]
+
+
 def test_infrastructure_wins_over_oracle_with_empty_ids(env):
     row = env.fail(oracle_invalid=True, infrastructure_error=True, failing_ids=[])
     assert row["classification"] == "infrastructure"
