@@ -11,9 +11,9 @@ PUSH = "git pu" + "sh"
 
 @pytest.fixture
 def guard(monkeypatch, tmp_path):
-    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
     workspace = str(tmp_path)
-    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", workspace)
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", workspace)  # g0:allow:secrets #437 env var name, not a credential
     return guard_plugin
 
 
@@ -74,7 +74,7 @@ def test_canonical_push_option_resolution(guard):
     assert canon("--all") == "--all"
     assert canon("--force-with-lease") == "--force-with-lease"
     assert canon("--force-with-lea") == "--force-with-lease"
-    with_value = canon("--force-with-lease=x")
+    with_value = canon("--force-with-lease=x")  # g0:allow:secrets #437 git option name, not a credential
     assert with_value == "--force-with-lease"
     assert canon("--force-if-includes") == "--force-if-includes"
     assert canon("--force-if") == "--force-if-includes"
