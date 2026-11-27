@@ -128,6 +128,32 @@ def test_mixed_and_ordinary_pushes_still_gate_a_source(command, source):
     assert guard_adapter.pushed_source(command) == source
 
 
+@pytest.mark.parametrize("command", [
+    f"{PUSH} --tags origin :x",
+    f"{PUSH} origin --tags :x",
+    f"{PUSH} --follow-tags origin :x",
+])
+def test_flags_that_send_refs_still_reach_the_gates(command, repo, monkeypatch, capsys):
+    assert guard_adapter.pushed_source(command) == "HEAD"
+    seen: list[str] = []
+    monkeypatch.setattr(guard_adapter, "push_gate_failures",
+                        lambda cwd, source="HEAD": seen.append(source) or [])
+    _hook(command, repo, monkeypatch, capsys)
+    assert seen == ["HEAD"]
+
+
+@pytest.mark.parametrize("command, source", [
+    (f"{PUSH} -o :x origin", "HEAD"),
+    (f"{PUSH} --push-option=:x origin", "HEAD"),
+    (f"{PUSH} --repo=r :x", "HEAD"),
+    (f"{PUSH} -dn origin x", "x"),
+    (f"{PUSH} --mirror origin", "HEAD"),  # the default-branch rule blocks it before the gates
+    (f"{PUSH} --all origin :x", "HEAD"),
+])
+def test_odd_option_shapes_stay_gated_not_none(command, source):
+    assert guard_adapter.pushed_source(command) == source
+
+
 def test_mixed_push_runs_the_gates_on_head(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",
