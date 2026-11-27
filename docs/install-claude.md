@@ -315,3 +315,42 @@ installs nothing and exits 1. Both files come from the same release, so this
 detects a corrupt or truncated download, not a tampered release. After an update
 re-run `hpipe install claude --force --repo <target>` outside the session
 (`--apply` is refused here). The `main` channel needs a checkout.
+
+## Pinned gates
+
+By default `hpipe init` copies the gate code into the target's
+`.hermes/pipeline/` and CI runs that copy. A target can instead pin a released
+wheel in `.hermes/pipeline.yaml`:
+
+```yaml
+gate_source:
+  mode: release
+  version: "X.Y.Z"
+  sha256: "<64 hex: sha256 of hermes_pipeline-X.Y.Z-py3-none-any.whl>"
+  # url: https://...whl   # optional, https only; default is the GitHub release asset
+```
+
+`mode: vendored` (also the default when the key is absent) takes no other key.
+
+To pin, take the digest from the release's `SHA256SUMS` and run
+`hpipe init --gate-source release --version X.Y.Z --sha256 <hex> --repo <target>`.
+It proposes the key in `.hermes/pipeline.yaml.proposed` and skips vendoring.
+Commit the manifest, then run `hpipe ci-template --repo <target>`. Each diff-gate
+job then downloads the wheel into the runner temp dir, checks its sha256 (a
+mismatch fails the job before any gate runs) and runs
+`uvx --from <local wheel> --python 3.12 hpipe gate <name>`. `hpipe gate` shares
+its code with `.hermes/pipeline/run_gate.py` (`hermes_pipeline.gate_entry`), so
+exit codes and reports match.
+
+To update the pin, change `version` and `sha256` together in the manifest and
+commit; the generated workflow reads both from the manifest, so re-run
+`hpipe ci-template --repo <target>` and commit its output too. Once CI runs the pinned wheel, delete `.hermes/pipeline/`; until then
+`hpipe install doctor` reports it as unused and does not compare its bytes.
+
+Security: gate code then comes from the pinned release, not from the PR's tree,
+so a PR cannot edit the gate that judges it. The fork guard on self-hosted
+runners (#298) still applies. The push hook follows the same key: it verifies
+the wheel, caches it by sha256 under the user cache dir (`HPIPE_GATE_CACHE`
+overrides the location) and runs it with `uvx`. If the manifest cannot be read
+the hook falls back to a vendored copy when one exists, and otherwise refuses
+the push.

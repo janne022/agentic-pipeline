@@ -12,7 +12,8 @@ rule set rather than two copies that drift:
   skill-write rule and its guard-configuration rule (G-E).
 
 A ``git push`` additionally runs the cheap diff gates (``secrets``,
-``g0-laziness``, ``db-guard``) through the vendored runner against
+``g0-laziness``, ``db-guard``) through the pushed repo's gate source (its
+vendored runner, or the pinned release wheel when its manifest says so) against
 ``origin/<base>...HEAD``, so a push the CI gates would refuse is refused here
 first. CI stays authoritative; this only moves the cheapest failures earlier.
 
@@ -222,11 +223,108 @@ def push_directory(command: str, cwd: str) -> str:
     return cwd
 
 
+class GateSourceError(Exception):
+    """The pinned gate wheel could not be obtained or verified."""
+
+
+def gate_wheel_cache_dir() -> Path:
+    """Where verified gate wheels are cached, one directory per sha256."""
+    override = os.environ.get("HPIPE_GATE_CACHE")
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = str(Path.home() / "Library" / "Caches")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "hermes-pipeline" / "gate-wheels"
+
+
+def _download(url: str, dest: Path) -> None:
+    """Fetch `url` (https only: the manifest validates it) into `dest`."""
+    import urllib.request
+
+    if not url.startswith("https://"):
+        raise GateSourceError(f"refusing a non-https gate wheel url: {url}")
+    with urllib.request.urlopen(url, timeout=120) as response, dest.open("wb") as out:  # noqa: S310
+        while chunk := response.read(1 << 20):
+            out.write(chunk)
+
+
+def _sha256_of(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_gate_wheel(source: Any) -> Path:
+    """The verified wheel for a pinned `gate_source`, from the cache or a download.
+
+    A cache entry is trusted only after its sha256 is recomputed; a download is
+    verified before it is moved into the cache, so unverified bytes never sit
+    where a later push would find them.
+    """
+    import tempfile
+
+    cache = gate_wheel_cache_dir() / source.sha256
+    target = cache / source.wheel_name
+    try:
+        if target.is_file() and _sha256_of(target) == source.sha256:
+            return target
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            staged = Path(tmp) / source.wheel_name
+            _download(source.url, staged)
+            got = _sha256_of(staged)
+            if got != source.sha256:
+                raise GateSourceError(
+                    f"sha256 mismatch for {source.url}: manifest pins "
+                    f"{source.sha256}, the download is {got}")
+            os.replace(staged, target)
+    except GateSourceError:
+        raise
+    except OSError as exc:
+        raise GateSourceError(f"cannot fetch the pinned gate wheel {source.url}: {exc}") from exc
+    return target
+
+
+def _load_gate_source(repo: Path) -> tuple[Any, str | None]:
+    """(gate_source, None), or (None, why) when the manifest cannot be read.
+
+    No manifest file means the default (vendored). yaml is imported here, on
+    the push path only.
+    """
+    manifest_path = repo / ".hermes" / "pipeline.yaml"
+    if not manifest_path.is_file():
+        from hermes_pipeline.manifest import GateSource
+
+        return GateSource(), None
+    try:
+        from hermes_pipeline.manifest import ManifestError, load_validate
+
+        return load_validate(manifest_path).gate_source, None
+    except ManifestError as exc:
+        return None, "; ".join(exc.errors)
+    except Exception as exc:  # unreadable file, bad YAML, anything: fail closed below
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
     """Run the cheap diff gates as CI would; return one report per failing gate.
 
-    The pushed repository's own vendored runner is used, exactly as its CI
-    would; a repository without one has no pipeline gates to run.
+    Follows the pushed repository's `gate_source`, as its CI does:
+
+    - vendored (default): its own `.hermes/pipeline/run_gate.py`; a repository
+      without one has no pipeline gates to run;
+    - release: the pinned wheel, sha256-verified and cached by digest, run with
+      `uvx ... hpipe gate <name>`;
+    - manifest unreadable: the vendored copy when there is one, otherwise a
+      blocking failure (an unreadable manifest must not turn the gates off).
     """
     import subprocess  # only the push path spawns processes
 
@@ -236,7 +334,19 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
         return []
     repo = Path(top.stdout.strip())
     runner = repo / RUN_GATE
-    if not runner.is_file():
+    gate_source, problem = _load_gate_source(repo)
+    wheel: Path | None = None
+    if gate_source is None:
+        if not runner.is_file():
+            return [f"[gate-source] .hermes/pipeline.yaml is unreadable ({problem}) and "
+                    f"the repository has no vendored {RUN_GATE.as_posix()}: no pipeline gate "
+                    "can run, so the push is refused (fail-closed). Fix the manifest."]
+    elif gate_source.mode == "release":
+        try:
+            wheel = ensure_gate_wheel(gate_source)
+        except GateSourceError as exc:
+            return [f"[gate-source] release gates unavailable: {exc}"]
+    elif not runner.is_file():
         return []
     cwd = str(repo)
     base = _push_base(cwd)
@@ -249,11 +359,22 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
     env = dict(os.environ, HPIPE_DIFF_SOURCE=diff, PYTHONUTF8="1")
     failures = []
     for gate in PUSH_GATES:
-        proc = subprocess.run(
-            ["uv", "run", "--quiet", "--no-project", "--python", "3.12",
-             "--with", "pyyaml==6.0.3", "python", str(runner), gate],
-            cwd=cwd, env=env, capture_output=True, text=True, timeout=GATE_TIMEOUT_S,
-        )
+        if wheel is not None:
+            command = ["uvx", "--from", str(wheel), "--python", "3.12", "hpipe", "gate", gate]
+        else:
+            command = ["uv", "run", "--quiet", "--no-project", "--python", "3.12",
+                       "--with", "pyyaml==6.0.3", "python", str(runner), gate]
+        try:
+            proc = subprocess.run(
+                command, cwd=cwd, env=env, capture_output=True, text=True,
+                timeout=GATE_TIMEOUT_S,
+            )
+        except FileNotFoundError:
+            if wheel is None:
+                raise
+            failures.append(f"[{gate}] could not run `{command[0]}`: not found on PATH "
+                            "(fail-closed). Release-mode gates need uv installed.")
+            break
         if proc.returncode != 0:
             report = (proc.stdout + proc.stderr).strip()[-3000:]
             failures.append(f"[{gate}] against {diff} failed:\n{report}")
