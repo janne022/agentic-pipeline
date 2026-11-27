@@ -189,7 +189,9 @@ class ProcessSupervisorAttestation:
 
     Attests writer termination only for leases whose roots the wrapped supervisor
     instance spawned and verified terminated; it never signals and never writes.
-    Verifier isolation and supervised dispatch are not provided, so both stay refused.
+    Verifier isolation is attested while the wrapped supervisor is available (#276): it
+    runs verification in a separate process group with a scrubbed environment. Supervised
+    dispatch is not provided and stays refused.
     """
 
     def __init__(self, process_supervisor: ProcessSupervisor):
@@ -200,7 +202,7 @@ class ProcessSupervisorAttestation:
         return self._ps.attests_writers_terminated(lease_id)
 
     def attests_verifier_isolation(self, feature_id: str, milestone_id: str) -> bool:
-        return False
+        return getattr(self._ps, "available", False) is True  # fail closed without the capability
 
     def attests_supervised_dispatch(self, feature_id: str) -> bool:
         return False

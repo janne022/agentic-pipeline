@@ -55,6 +55,9 @@ EVENT_STATIONS: dict[str, str] = {
     "TARGETED_VERIFICATION_RECORDED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TARGETED_VERIFICATION_FAILED": "qa-review",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "LANDING_VERIFIED": "release",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "RELEASE_MERGE_REQUESTED": "release",  # g0:allow:secrets #277 public event enum, not a credential
+    "RELEASE_MERGED": "release",  # g0:allow:secrets #277 public event enum, not a credential
+    "RELEASE_MERGE_REFUSED": "release",  # g0:allow:secrets #277 public event enum, not a credential
     "BLOCKED_EXTERNAL": "pipeline-tooling",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     NOTE_EVENT: "pipeline-tooling",  # replaced by the note's own station
 }

@@ -1446,7 +1446,7 @@ def test_native_compatibility_bridge_and_safe_db_guard(tmp_path):
     assert exc_meta.value.field_path == "$.metadata.verification.cited_defects"
 
 
-def test_hpipe_controller_cli_end_to_end(tmp_path, capsys):
+def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
     from hermes_pipeline.cli import main as hpipe_main
     import yaml
 
@@ -1545,6 +1545,8 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys):
         "--head-sha", head, "--summary", "worker completed", "--expected-revision", "3",
         "--idempotency-key", "cli-request",
     ]) == 0
+    # Only Linux gets a ProcessSupervisor (#276); pin a platform without one.
+    monkeypatch.setattr(sys, "platform", "win32")
     assert (
         hpipe_main(
             [
@@ -1581,7 +1583,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys):
         )
         == 1
     )
-    # The CLI constructs its controller without a supervisor, so verification
+    # Off Linux the CLI constructs its controller without a supervisor, so verification
     # is refused before the command runs (#168) and the milestone stays open.
     assert "verification_supervision_unsupported" in capsys.readouterr().err
     ctrl = _controller().Controller(db_path, root=Path(root_dir), supervisor=ATTESTING)

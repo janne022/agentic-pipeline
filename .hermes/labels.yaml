@@ -11,7 +11,7 @@ labels:
     color: 5319e7
     description: The guard hook and its rules
     match:
-      paths: ["plugins/pipeline-guard/**", "src/hermes_pipeline/guard_hook.py", ".claude/hooks/**"]
+      paths: ["plugins/pipeline-guard/**", "src/hermes_pipeline/guard_hook.py", "src/hermes_pipeline/guard_plugin.py", ".claude/hooks/**"]
       title: ['^guard\b']
   - name: area/ci
     color: 6f42c1

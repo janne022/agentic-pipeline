@@ -87,6 +87,22 @@ def test_orchestrator_agent_type_without_agent_id_is_main(repo):
     assert main_thread_fence(write(repo / "a.py", agent_type="orchestrator"))
 
 
+@pytest.mark.parametrize("agent_type", ["planner", "backend-worker", "anything"])
+def test_main_session_agent_without_agent_id_is_main(repo, agent_type):
+    """A session started with `--agent <name>` or the `agent` setting carries that
+    name as `agent_type` but no `agent_id` (Claude Code hooks reference): it is
+    still the main thread and stays fenced, whatever the name."""
+    assert guard_hook.is_main_thread({"agent_type": agent_type})
+    assert main_thread_fence(write(repo / "a.py", agent_type=agent_type))
+    assert main_thread_fence(spawn("general-purpose", agent_type=agent_type))
+
+
+def test_any_agent_id_is_a_subagent(repo):
+    assert not guard_hook.is_main_thread({"agent_id": "abc"})
+    assert not guard_hook.is_main_thread({"agent_id": "abc", "agent_type": "planner"})
+    assert main_thread_fence(write(repo / "a.py", agent_id="abc", agent_type="planner")) is None
+
+
 def test_opt_out_allows(repo):
     manifest(repo, "claude:\n  main_thread_writes: allow\n")
     assert main_thread_fence(write(repo / "a.py")) is None

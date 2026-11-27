@@ -1,7 +1,10 @@
 """`hpipe install claude` / `hpipe install doctor`: the Claude Code mode on a target repo.
 
-Installs into the target: the guard hook entry in `.claude/settings.json`
-(run from this installed package, see `guard_hook`), `hpipe`/`hpipe-dev` entries
+Installs into the target: the guard hook entry and the `agent` setting (the
+main session runs as `MAIN_AGENT`) in `.claude/settings.json`
+(hook run from this installed package, see `guard_hook`; two modes: `checkout`
+runs the station checkout's virtualenv named by $HPIPE_HOME, `release` runs
+the `hpipe-guard` console script next to the running interpreter), `hpipe`/`hpipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
 proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
 block in `CLAUDE.md`.
@@ -18,24 +21,30 @@ import json
 import os
 import re
 import shutil
+import shlex
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import agent_render, agent_roles, guard_hook
+from . import agent_render, agent_roles, assets, guard_hook
 from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
 from .agent_render import RenderError
 
 HOOK_MODULE = "hermes_pipeline.guard_hook"
+RELEASE_EXE = "hpipe-guard"
 HOOK_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
 HOOK_TIMEOUT = 1200
+# Claude Code's `agent` setting runs the main session as this role (its prompt, tools and model).
+MAIN_AGENT = "planner"
 MCP_SERVERS = {"hpipe": "hpipe-mcp", "hpipe-dev": "hpipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- hpipe:claude-rules begin (managed by `hpipe install claude`) -->"
 BLOCK_END = "<!-- hpipe:claude-rules end -->"
 HOME_VAR = "HPIPE_HOME"
 GUARD_SOURCE = "src/hermes_pipeline/guard_hook.py"
+GUARD_PLUGIN_SOURCE = "src/hermes_pipeline/guard_plugin.py"
 # Refuse before uv runs: an empty or unset HPIPE_HOME would make `uv --project`
 # fall back to the target's own project, so the target could supply the guard.
 HOME_PREAMBLE = (
@@ -120,10 +129,55 @@ def rules_block() -> str:
     return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
 
 
-def hook_command() -> str:
-    """Machine-independent: the checkout comes from $HPIPE_HOME at run time."""
+def running_checkout() -> Path | None:
+    """The station checkout the running package comes from; None for an installed wheel."""
+    from . import station_update as su
+
+    return su.running_checkout()
+
+
+def scripts_dir() -> Path:
+    """Where this interpreter's console scripts live (the venv's bin or Scripts)."""
+    return Path(sysconfig.get_path("scripts"))
+
+
+def release_exe(name: str = RELEASE_EXE) -> Path:
+    return scripts_dir() / (name + (".exe" if os.name == "nt" else ""))
+
+
+def install_mode() -> str:
+    return "checkout" if running_checkout() is not None else "release"
+
+
+def hook_command(mode: str | None = None) -> str:
+    """The hook command for `mode` (default: the mode this package runs in).
+
+    checkout: machine-independent, the checkout comes from $HPIPE_HOME at run time.
+    release: the `hpipe-guard` executable next to the running interpreter, as an
+    absolute path. No PATH lookup and nothing from the target; a missing file blocks.
+    """
+    mode = mode or install_mode()
+    if mode == "checkout":
+        return guard_hook.fail_closed_command(
+            HOME_PREAMBLE + VENV_PICK + f'"$py" -P -m {HOOK_MODULE}')
+    exe = shlex.quote(release_exe().as_posix())
     return guard_hook.fail_closed_command(
-        HOME_PREAMBLE + VENV_PICK + f'"$py" -P -m {HOOK_MODULE}')
+        f'g={exe}; [ -x "$g" ] || {{ echo "pipeline-guard: $g is missing '
+        f'(reinstall hermes-pipeline); blocking" >&2; exit 2; }}; "$g"')
+
+
+def command_mode(command: str) -> str:
+    """The mode an installed hook command was rendered in."""
+    return "release" if RELEASE_EXE in command and HOOK_MODULE not in command else "checkout"
+
+
+def command_exe(command: str) -> str | None:
+    """The executable path a release-mode command names, else None."""
+    try:
+        first = shlex.split(command.split("; ", 1)[0])[0]
+    except (ValueError, IndexError):
+        return None
+    return first[2:] if first.startswith("g=") else None
 
 
 def venv_python(root: Path) -> Path | None:
@@ -154,13 +208,15 @@ def ensure_venv(root: Path, dry_run: bool) -> None:
               "until it succeeds", file=sys.stderr)
 
 
-def hook_entry() -> dict[str, Any]:
+def hook_entry(mode: str | None = None) -> dict[str, Any]:
     return {"matcher": HOOK_MATCHER,
-            "hooks": [{"type": "command", "command": hook_command(),
+            "hooks": [{"type": "command", "command": hook_command(mode),
                        "timeout": HOOK_TIMEOUT}]}
 
 
-def mcp_entry(script: str) -> dict[str, Any]:
+def mcp_entry(script: str, mode: str | None = None) -> dict[str, Any]:
+    if (mode or install_mode()) == "release":
+        return {"command": release_exe(script).as_posix(), "args": []}
     return {"command": "uv", "args": ["run", "--quiet", "--project", "${HPIPE_HOME}", script]}
 
 
@@ -199,7 +255,12 @@ def _is_our_hook(entry: Any) -> bool:
     inner = entry.get("hooks")
     if not isinstance(inner, list):
         return False
-    return any(isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")) for h in inner)
+    return any(isinstance(h, dict) and _names_our_guard(str(h.get("command", "")))
+               for h in inner)
+
+
+def _names_our_guard(command: str) -> bool:
+    return HOOK_MODULE in command or RELEASE_EXE in command
 
 
 #: One server-level rule (Claude Code: `mcp__<server>` allows every tool of that server), so
@@ -212,10 +273,19 @@ def hpipe_allow_entries() -> list[str]:
     return [HPIPE_ALLOW]
 
 
-def merge_settings(data: dict[str, Any], force: bool
+def merge_settings(data: dict[str, Any], force: bool, mode: str | None = None
                    ) -> tuple[dict[str, Any], list[str]]:
     """Return (merged settings, conflicts)."""
-    data, conflicts = _merge_hook(data, force)
+    data, conflicts = _merge_hook(data, force, mode)
+    if "agent" not in data:
+        data["agent"] = MAIN_AGENT
+    elif not isinstance(data["agent"], str):
+        raise InstallError("settings.json: 'agent' must be a string")
+    elif data["agent"] != MAIN_AGENT:
+        if force:
+            data["agent"] = MAIN_AGENT
+        else:
+            conflicts.append("settings.json: agent differs")
     perms = data.setdefault("permissions", {})
     if not isinstance(perms, dict):
         raise InstallError("settings.json: 'permissions' must be an object")
@@ -226,9 +296,9 @@ def merge_settings(data: dict[str, Any], force: bool
     return data, conflicts
 
 
-def _merge_hook(data: dict[str, Any], force: bool
+def _merge_hook(data: dict[str, Any], force: bool, mode: str | None = None
                 ) -> tuple[dict[str, Any], list[str]]:
-    want = hook_entry()
+    want = hook_entry(mode)
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise InstallError("settings.json: 'hooks' must be an object")
@@ -247,14 +317,14 @@ def _merge_hook(data: dict[str, Any], force: bool
     return data, []
 
 
-def merge_mcp(data: dict[str, Any], force: bool
+def merge_mcp(data: dict[str, Any], force: bool, mode: str | None = None
               ) -> tuple[dict[str, Any], list[str]]:
     servers = data.setdefault("mcpServers", {})
     if not isinstance(servers, dict):
         raise InstallError(".mcp.json: 'mcpServers' must be an object")
     conflicts = []
     for name, script in MCP_SERVERS.items():
-        want = mcp_entry(script)
+        want = mcp_entry(script, mode)
         if name in servers and servers[name] != want and not force:
             conflicts.append(f".mcp.json: mcpServers.{name} differs")
             continue
@@ -312,12 +382,16 @@ def merge_design_mcp(data: dict[str, Any], force: bool
     return data, []
 
 
-def design_files(root: Path) -> dict[str, tuple[bytes, bool]]:
+def _design_source(root: Path | None, rel: str) -> Path:
+    return assets.path(rel) if root is None else root / rel
+
+
+def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
     """Target-relative path -> (content, compare with line endings normalised).
 
     The designer comes from the role manifest; the `impeccable-*` agents and the
     vendored skills (every skill folder with a `VENDORED.md`) are copied byte for
-    byte from the checkout.
+    byte from `root`, or, with no root, from the checkout or the packaged assets.
     """
     files: dict[str, tuple[bytes, bool]] = {}
     try:
@@ -325,16 +399,18 @@ def design_files(root: Path) -> dict[str, tuple[bytes, bool]]:
     except agent_roles.RoleError as exc:
         raise InstallError(f"designer role: {exc}") from exc
     files[f"{AGENTS_DIR}/designer.md"] = (designer.encode("utf-8"), True)
-    for path in sorted((root / AGENTS_DIR).glob("impeccable-*.md")):
+    for path in sorted(_design_source(root, AGENTS_DIR).glob("impeccable-*.md")):
         files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), False)
-    skills = sorted(p.parent for p in (root / SKILLS_DIR).glob("*/VENDORED.md"))
+    skills_root = _design_source(root, SKILLS_DIR)
+    skills = sorted(p.parent for p in skills_root.glob("*/VENDORED.md"))
     if not any(p.name == "impeccable" for p in skills) or len(files) < 2:
-        raise InstallError(f"{root} lacks the vendored design sources "
+        raise InstallError(f"{root or 'the package'} lacks the vendored design sources "
                            f"({SKILLS_DIR}/impeccable, {AGENTS_DIR}/impeccable-*.md)")
     for skill in skills:
         for path in sorted(skill.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
-                files[path.relative_to(root).as_posix()] = (path.read_bytes(), False)
+                files[f"{SKILLS_DIR}/{path.relative_to(skills_root).as_posix()}"] = (
+                    path.read_bytes(), False)
     return files
 
 
@@ -465,18 +541,26 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
     if not target.is_dir():
         print(f"hpipe install: {target} is not a directory", file=sys.stderr)
         return 2
-    root = root or guard_hook.pipeline_root()
-    gone = guard_hook.missing_parts(root)
-    if gone:
-        print(f"hpipe install: {root} lacks {', '.join(gone)}; the guard cannot run "
-              "from this package", file=sys.stderr)
-        return 2
+    root = root or running_checkout()
+    mode = "checkout" if root is not None else "release"
+    if root is not None:
+        gone = guard_hook.missing_parts(root)
+        if gone:
+            print(f"hpipe install: {root} lacks {', '.join(gone)}; the guard cannot run "
+                  "from this package", file=sys.stderr)
+            return 2
+    else:
+        for exe in (release_exe(RELEASE_EXE), *(release_exe(n) for n in MCP_SERVERS.values())):
+            if not exe.is_file():
+                print(f"hpipe install: {exe} is missing; reinstall hermes-pipeline "
+                      "(`uv tool install <wheel>`)", file=sys.stderr)
+                return 2
     settings_path = target / ".claude" / "settings.json"
     mcp_path = target / ".mcp.json"
     try:
         settings_before, mcp_before = _read_json(settings_path), _read_json(mcp_path)
-        settings, c1 = merge_settings(_read_json(settings_path), force)
-        mcp, c2 = merge_mcp(_read_json(mcp_path), force)
+        settings, c1 = merge_settings(_read_json(settings_path), force, mode)
+        mcp, c2 = merge_mcp(_read_json(mcp_path), force, mode)
         md_before = _read_text(target / "CLAUDE.md")
         claude_md, c3 = apply_block(md_before, force)
         roles = agent_render.validate("claude", target)
@@ -524,12 +608,13 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             print(f"  conflict: {c}", file=sys.stderr)
         return 1
 
-    ensure_venv(root, dry_run)
+    if root is not None:
+        ensure_venv(root, dry_run)
     verb = "would write" if dry_run else "wrote"
     for before, data, label, path in (
         (settings_before, settings,
-         ".claude/settings.json (guard hook, impeccable hooks)" if design
-         else ".claude/settings.json (guard hook)", settings_path),
+         ".claude/settings.json (guard hook, main agent, impeccable hooks)" if design
+         else ".claude/settings.json (guard hook, main agent)", settings_path),
         (mcp_before, mcp,
          ".mcp.json (hpipe, hpipe-dev, penpot)" if design else ".mcp.json (hpipe, hpipe-dev)",
          mcp_path),
@@ -566,8 +651,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                     dest = target / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(dfiles[rel][0])
-                    src = root / rel
-                    if src.is_file() and os.access(src, os.X_OK):
+                    src = _design_source(root, rel)
+                    if src.is_file() and (os.access(src, os.X_OK)
+                                          or dfiles[rel][0].startswith(b"#!")):
                         dest.chmod(dest.stat().st_mode | 0o111)
         else:
             print("unchanged design workflow files")
@@ -614,8 +700,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
     rec = su.read_record(target)
     now = su.station_state(root)
     short = now["commit"][:su.SHORT] if now["commit"] else None
-    if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel")) == (
-            now["version"], short, now["channel"]):
+    if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
+                            rec.get("source")) == (
+            now["version"], short, now["channel"], now["source"]):
         print("unchanged .hermes/station.json")
     else:
         print(f"{verb} .hermes/station.json (station {now['version']})")
@@ -623,9 +710,15 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
             (target / su.STATION_FILE).write_text(su.record_text(root), encoding="utf-8")
     if not dry_run:
-        print(f"next: set {HOME_VAR} to this hermes-pipeline checkout in the shell profile of "
-              f"every user of the target (the committed files hold no path):\n"
-              f"  export {HOME_VAR}={root}")
+        if root is not None:
+            print(f"next: set {HOME_VAR} to this hermes-pipeline checkout in the shell profile "
+                  f"of every user of the target (the committed files hold no path):\n"
+                  f"  export {HOME_VAR}={root}")
+        else:
+            print("next: this is a release install; the committed hook names the "
+                  f"{RELEASE_EXE} executable of this machine, so every user installs "
+                  "hermes-pipeline the same way (`uv tool install <wheel>`) and runs "
+                  "`hpipe install claude --force` to render their own path")
         if design:
             print("next: export PENPOT_MCP_KEY (never written to a file) and open Penpot "
                   "with File > MCP Server > Connect; see docs/install-claude.md")
@@ -653,7 +746,7 @@ def _graph_step(target: Path, dry_run: bool) -> None:
         print("built the graph snapshot")
 
 
-def _design_findings(target: Path, root: Path, settings: dict[str, Any],
+def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
                      mcp: dict[str, Any]) -> list[str]:
     """Drift of a design install; nothing at all when `--design` was never used."""
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
@@ -695,7 +788,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     if not target.is_dir():
         print(f"hpipe install doctor: {target} is not a directory", file=sys.stderr)
         return 2
-    root = root or guard_hook.pipeline_root()
+    root = root or running_checkout()
     findings: list[str] = []
     try:
         settings = _read_json(target / ".claude" / "settings.json")
@@ -710,23 +803,31 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     hooks = settings.get("hooks")
     pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
     ours = [e for e in pre if _is_our_hook(e)] if isinstance(pre, list) else []
+    mode = "checkout"
     if not ours:
         findings.append("guard hook entry missing from .claude/settings.json")
     else:
         command = next(h["command"] for h in ours[0]["hooks"]
-                       if isinstance(h, dict) and HOOK_MODULE in str(h.get("command", "")))
+                       if isinstance(h, dict) and _names_our_guard(str(h.get("command", ""))))
+        mode = command_mode(command)
         if not command.endswith(guard_hook.FAIL_CLOSED_TAIL):
             findings.append("guard hook command fails open (a missing uv or a guard crash "
                             "does not block the call); re-run with --force")
-        if " -P " not in command:
-            findings.append("guard hook command lacks `python -P`: the target's working "
-                            "directory could shadow the guard; re-run with --force")
         if ours[0].get("matcher") != HOOK_MATCHER:
             findings.append(f"guard hook matcher is not {HOOK_MATCHER!r}")
-        if "$HPIPE_HOME" not in command or not command.startswith(HOME_PREAMBLE):
-            findings.append("guard hook command does not take the checkout from $HPIPE_HOME "
-                            "(old absolute-path form?); re-run with --force")
-        if command != hook_command():
+        if mode == "checkout":
+            if " -P " not in command:
+                findings.append("guard hook command lacks `python -P`: the target's working "
+                                "directory could shadow the guard; re-run with --force")
+            if "$HPIPE_HOME" not in command or not command.startswith(HOME_PREAMBLE):
+                findings.append("guard hook command does not take the checkout from "
+                                "$HPIPE_HOME (old absolute-path form?); re-run with --force")
+        else:
+            exe = command_exe(command)
+            if exe is None or not Path(exe).is_file():
+                findings.append(f"release-mode guard executable no longer exists: {exe}; "
+                                "reinstall hermes-pipeline and re-run with --force")
+        if command != hook_command(mode):
             findings.append("guard hook command differs from the installed form; "
                             "re-run with --force unless the change is yours")
     for label, data in ((".claude/settings.json", settings),
@@ -736,11 +837,14 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"{label} sets env.HPIPE_HOME: it can point the guard at "
                             "a different checkout; remove it")
     home = os.environ.get(HOME_VAR, "")
-    if not home:
+    if mode == "release":
+        pass  # a release install needs no checkout: the hook runs an installed executable
+    elif not home:
         findings.append(f"{HOME_VAR} is not set: the guard hook blocks every call and the "
                         "MCP servers cannot start")
-    elif guard_hook.missing_parts(Path(home)) or not (Path(home) / GUARD_SOURCE).is_file():
-        findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout")
+    elif not all((Path(home) / rel).is_file() for rel in (GUARD_SOURCE, GUARD_PLUGIN_SOURCE)):
+        findings.append(f"{HOME_VAR}={home} is not a hermes-pipeline checkout "
+                        f"(no {GUARD_SOURCE} or {GUARD_PLUGIN_SOURCE})")
     elif venv_python(Path(home)) is None:
         findings.append(f"no virtualenv in {HOME_VAR}={home}: the guard hook blocks every "
                         "call; run `uv sync` there")
@@ -750,19 +854,27 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         if old:
             findings.append(f"{rel} still contains an absolute pipeline path "
                             f"({old.group(1)}); re-run with --force to migrate")
-    if shutil.which("uv") is None:
+    if mode == "checkout" and shutil.which("uv") is None:
         findings.append("uv is not on PATH: the MCP servers and `uv sync` run through it")
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
     for name, script in MCP_SERVERS.items():
         if name not in servers:
             findings.append(f".mcp.json: mcpServers.{name} missing")
-        elif servers[name] != mcp_entry(script):
+        elif servers[name] != mcp_entry(script, mode):
             findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
     perms = settings.get("permissions")
     allow = perms.get("allow") if isinstance(perms, dict) else None
     if not isinstance(allow, list) or HPIPE_ALLOW not in allow:
         findings.append(f".claude/settings.json: permissions.allow lacks {HPIPE_ALLOW!r}: agents "
                         "are prompted on the first hpipe graph/decision call (re-run install)")
+    agent = settings.get("agent")
+    if agent is None:
+        findings.append(f".claude/settings.json: agent is not set: sessions do not start as the "
+                        f"{MAIN_AGENT} (re-run install)")
+    elif agent != MAIN_AGENT:
+        findings.append(f".claude/settings.json: agent is {agent!r}, not {MAIN_AGENT!r} "
+                        "(re-run install with --force, or set your own in "
+                        ".claude/settings.local.json)")
     for n in roles["missing"]:
         findings.append(f"agent role missing: {n}")
     for n in roles["misconfigured"]:

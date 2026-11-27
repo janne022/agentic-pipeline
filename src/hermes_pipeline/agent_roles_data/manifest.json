@@ -4,7 +4,7 @@
     {
       "name": "planner",
       "purpose": "Turn an issue into a scoped plan with requirements, acceptance criteria, risks and cited decisions.",
-      "description": "Read-only planner. Turns an issue into a scoped plan with requirements, acceptance criteria, risks and the decisions it must cite. Use before starting non-trivial pipeline work.",
+      "description": "Planner and orchestrator. As the main session it plans, delegates implementation to workers and review to qa-judge, and drives the PR; as a subagent it is read-only and returns a scoped plan.",
       "access": "read-only",
       "tools": [
         "Read",
@@ -13,6 +13,10 @@
         "WebFetch",
         "hpipe:*"
       ],
+      "main_session": {
+        "tools": ["Bash", "Edit", "Write", "WebSearch", "dev:pr_state", "dev:ci_failure", "dev:run_gates", "dev:diff_summary", "dev:wsl_pytest"],
+        "delegates_to": ["researcher", "spec-verifier", "backend-worker", "frontend-worker", "qa-judge", "designer", "impeccable-asset-producer", "impeccable-documenter", "impeccable-finish-reviewer", "impeccable-manual-edit-applier", "Explore", "Plan", "claude-code-guide", "web-fetch"]
+      },
       "may_delegate": false,
       "outputs": [
         "a plan suitable for a PR body"
