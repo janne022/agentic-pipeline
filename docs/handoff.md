@@ -1,5 +1,7 @@
 # hpipe handoff
 
+See also: `docs/tickets.md` (durable task tickets for subagent handover).
+
 `hpipe handoff [--repo .] [--base main] [--max-bytes N] [--json] [--out FILE]`
 prints a short Markdown brief for the next session.
 
