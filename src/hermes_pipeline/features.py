@@ -97,7 +97,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:run-trace report', 'hermes-only', 'Print the run trace and station attribution summary.', used_by=('orchestrator',), reason='Station attribution for Hermes-run work; targets keep no run trace.'),
     _f('cli:spec lint', 'default', 'Advisory findings for a planned contract.', known_gap='#335'),
     _f('cli:ticket', 'default', 'Durable task tickets: bounded subagent briefs and fixed-shape report checks.', discoverable_in=('docs/tickets.md',), used_by=('owner', 'orchestrator')),
-    _f('cli:trace','hermes-only', 'Requirement-to-evidence ledger for a controller feature.', used_by=('orchestrator',), reason='Reads the controller database, which targets do not have.'),
+    _f('cli:trace', 'hermes-only', 'Requirement-to-evidence ledger for a controller feature.', used_by=('orchestrator',), reason='Reads the controller database, which targets do not have.'),
     _f('cli:update', 'default', 'Update the installed station from its source.', known_gap='#335'),
     _f('cli:ux-report', 'default', 'Advisory flow-cost and clutter counts, not a gate.', known_gap='#335'),
     _f('cli:worktrees', 'default', 'List git worktrees, classify them, prune merged ones.', known_gap='#335'),
