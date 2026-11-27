@@ -268,6 +268,10 @@ class FakeController:
 
     def record_failed_attempt(self, feature_id: str, milestone_id: str, **kw: Any) -> dict[str, Any]:
         self._enter("record_failed_attempt", kw, feature_id, milestone_id)
+        if (kw.get("oracle_invalid") and not kw.get("infrastructure_error") and not kw.get("passed_on_rerun")
+                and not any(str(i).strip() for i in kw.get("failing_ids") or ())):  # mirrors the real refusal (#431)
+            raise real_controller.ControllerError("oracle_failure_without_cases", "$.failing_ids",
+                                                  "at least one failing case id for an oracle failure", kw["failing_ids"])
         cached = self._cached(kw["idempotency_key"])
         if cached is not None:
             return self._leave("record_failed_attempt", cached)

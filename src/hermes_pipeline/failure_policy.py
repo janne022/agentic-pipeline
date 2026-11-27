@@ -76,6 +76,11 @@ class PolicyConfig:
             raise ValueError("max_escalated_attempts must be >= 0")
 
 
+def clean_case_ids(ids: Any) -> tuple[str, ...]:
+    """Failing case ids as stored and as the oracle guard counts them: stripped, non-blank, unique, sorted."""
+    return tuple(sorted({s for s in (str(i).strip() for i in ids or ()) if s}))
+
+
 def decide(classification: str, streak: int, config: PolicyConfig) -> str:
     """Pure routing. `streak` counts this failure when it is a product failure."""
     if classification in ("infrastructure", "flaky"):
@@ -123,7 +128,7 @@ def record(
         return prior
     attempt_no = conn.execute("SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM failure_attempts "
                               "WHERE feature_id = ? AND milestone_id = ?", (feature_id, milestone_id)).fetchone()[0]
-    ids = tuple(sorted({str(i) for i in evidence.get("failing_ids", ())}))
+    ids = clean_case_ids(evidence.get("failing_ids", ()))
     probe = build_handoff(FailureEvidence(
         head_sha=head_sha, contract_version=contract_hash, attempt=attempt_no, prior_source_repair_attempts=0,
         failing_ids=ids, output=evidence.get("output", ""),
