@@ -199,3 +199,85 @@ def test_role_prompts_reference_no_pipeline_repo_only_files(name: str) -> None:
     body = (ar.DATA / f"{name}.md").read_text(encoding="utf-8")
     for prefix in ("skills/", "docs/", "src/hermes_pipeline/", "plugins/", "scripts/"):
         assert prefix not in body, f"{name}.md references {prefix}"
+
+
+# --- the main-session role (Claude Code `agent` setting) ---------------------
+
+MAIN_TOOLS = {"Bash", "Edit", "Write"}
+DELEGATES = {"researcher", "spec-verifier", "backend-worker", "frontend-worker",
+             "qa-judge", "designer"}
+
+
+def _frontmatter_tools(text: str) -> str:
+    line = next(ln for ln in text.splitlines() if ln.startswith("tools: "))
+    return line[len("tools: "):]
+
+
+def test_planner_is_the_only_main_session_role() -> None:
+    roles = ar.load_manifest()
+    assert [n for n, r in roles.items() if r.get("main_session")] == ["planner"]
+    assert ar.main_session_role() == "planner"
+
+
+def test_planner_role_tools_stay_read_only() -> None:
+    """Headless/kanban runs use `tools`, which stay read-only; only the rendered
+    Claude agent file gains the main-session tools."""
+    from hermes_pipeline.claude_adapter import role_configuration
+    role = ar.load_manifest()["planner"]
+    assert role["access"] == "read-only"
+    assert not (ar.WRITE_TOOLS | ar.DELEGATE_TOOLS) & set(role["tools"])
+    conf = role_configuration("planner")
+    assert not {"Edit", "Write", "Agent"} & set(conf["builtin_tools"])
+
+
+def test_rendered_planner_can_orchestrate_as_main_session() -> None:
+    text = ar.render_all()["planner"]
+    tools = _frontmatter_tools(text)
+    for t in MAIN_TOOLS:
+        assert f", {t}," in f", {tools},"
+    assert "mcp__hpipe-dev__pr_state" in tools
+    agent = tools[tools.index("Agent("):]
+    agent = agent[len("Agent("):agent.index(")")]
+    names = {n.strip() for n in agent.split(",")}
+    assert DELEGATES <= names
+    assert "planner" not in names and "general-purpose" not in names
+    assert (AGENTS / "planner.md").read_text(encoding="utf-8").replace("\r\n", "\n") == text
+
+
+def test_other_roles_render_without_main_session_tools() -> None:
+    for name, text in ar.render_all().items():
+        if name != "planner":
+            assert "Agent(" not in _frontmatter_tools(text)
+
+
+def test_planner_body_states_what_the_main_session_may_do() -> None:
+    body = " ".join((ar.DATA / "planner.md").read_text(encoding="utf-8").split())
+    assert "When you are the main session" in body
+    assert "Do not edit files in the repository yourself" in body
+    assert "When you were spawned as a subagent" in body
+    assert "bounded final report" in body
+
+
+def _main(roles: list, name: str = "planner") -> dict:
+    return _role(roles, name)["main_session"]
+
+
+def test_second_main_session_role_refused(tmp_path: Path) -> None:
+    manifest = _mutate(tmp_path, lambda roles: _role(roles, "researcher").update(
+        main_session={"tools": ["Bash"], "delegates_to": ["qa-judge"]}))
+    with pytest.raises(ar.RoleError, match="main_session"):
+        ar.load_manifest(manifest)
+
+
+@pytest.mark.parametrize("bad", ["planner", "general-purpose", "nobody", "a, b"])
+def test_bad_delegate_refused(tmp_path: Path, bad: str) -> None:
+    manifest = _mutate(tmp_path, lambda roles: _main(roles)["delegates_to"].append(bad))
+    with pytest.raises(ar.RoleError, match="delegates_to"):
+        ar.load_manifest(manifest)
+
+
+@pytest.mark.parametrize("bad", ["Agent", "Task", "Nope"])
+def test_bad_main_session_tool_refused(tmp_path: Path, bad: str) -> None:
+    manifest = _mutate(tmp_path, lambda roles: _main(roles)["tools"].append(bad))
+    with pytest.raises(ar.RoleError, match="main_session"):
+        ar.load_manifest(manifest)

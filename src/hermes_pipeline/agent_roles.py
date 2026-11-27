@@ -11,6 +11,12 @@ the model-routing policy (#145); model names do not belong in this manifest.
 `claude_model` is only the Claude Code frontmatter value the checked-in files
 already carry (`inherit` or an alias).
 
+One role (the planner) may carry an optional `main_session` entry
+(`{"tools": [...], "delegates_to": [...]}`): Claude Code starts every session as
+that role, so its rendered `tools:` line also gets those tools and an
+`Agent(...)` allow-list. Its own `tools`/`access` stay read-only, which is what
+headless runs use. No delegation tool is ever listed in `tools`.
+
 `designer` is an optional role: it is in the manifest but is rendered only on
 request (`render_all(optional=True)`, used by `hpipe install claude --design`).
 Other agents outside the required set (`impeccable-*`) are never read, written
@@ -56,6 +62,7 @@ MCP_TOOL_PREFIXES = {
     HPIPE_TOOL_PREFIX: CLAUDE_HPIPE_PREFIX,
     "browser:": "mcp__Claude_Browser__",  # g0:allow:secrets #311 tool name, not a secret
 }
+BUILTIN_DELEGATES = frozenset({"Explore", "Plan", "claude-code-guide", "web-fetch"})
 _MCP_SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 ROLE_KEYS = frozenset(
     {"name", "purpose", "description", "access", "tools", "may_delegate",
@@ -129,11 +136,40 @@ def load_manifest(path: Path | None = None) -> dict[str, dict[str, Any]]:
     missing = [r for r in REQUIRED_ROLES if r not in roles]
     if missing:
         raise RoleError(f"missing required role(s): {', '.join(missing)}")
+    holders = [n for n, r in roles.items() if "main_session" in r]
+    if len(holders) > 1:
+        raise RoleError(f"main_session: at most one role may carry it, found {holders}")
+    for n in holders:
+        _validate_delegates(n, roles[n]["main_session"], set(roles))
     return roles
 
 
+def _validate_main_session(name: str, spec: Any) -> None:
+    if (not isinstance(spec, dict) or set(spec) != {"tools", "delegates_to"}
+            or not all(isinstance(spec[k], list) and spec[k]
+                       and all(isinstance(i, str) for i in spec[k])
+                       for k in ("tools", "delegates_to"))):
+        raise RoleError(f"{name}: main_session must be {{tools, delegates_to}}, "
+                        "each a non-empty list of strings")
+    for tool in spec["tools"]:
+        if (not _known_tool(tool) or tool in DELEGATE_TOOLS
+                or "," in tool or "\n" in tool):
+            raise RoleError(f"{name}: main_session tool {tool!r} cannot be represented")
+
+
+def _validate_delegates(name: str, spec: dict[str, Any], names: set[str]) -> None:
+    for target in spec["delegates_to"]:
+        ok = (target in names or target in BUILTIN_DELEGATES
+              or (target.startswith("impeccable-") and re.fullmatch(r"[a-z0-9-]+", target)))
+        if not ok or target == name or target == "general-purpose" \
+                or re.search(r"[,\s]", target):
+            raise RoleError(f"{name}: main_session delegates_to {target!r} is not allowed")
+
+
 def _validate(name: str, role: dict[str, Any]) -> None:
-    unknown = set(role) - ROLE_KEYS
+    if "main_session" in role:
+        _validate_main_session(name, role["main_session"])
+    unknown = set(role) - ROLE_KEYS - {"main_session"}
     absent = ROLE_KEYS - set(role)
     if unknown or absent:
         raise RoleError(f"{name}: unexpected keys {sorted(unknown)} / missing {sorted(absent)}")
@@ -170,12 +206,29 @@ def _claude_tool(tool: str) -> str:
     return tool
 
 
+def main_session_role(manifest: Path | None = None) -> str:
+    """Name of the role Claude Code runs as the main session (`agent` setting)."""
+    for name, role in load_manifest(manifest).items():
+        if "main_session" in role:
+            return name
+    raise RoleError("no role carries main_session")
+
+
+def _tools_line(role: dict[str, Any]) -> str:
+    tools = [_claude_tool(t) for t in role["tools"]]
+    spec = role.get("main_session")
+    if spec:
+        tools += [c for c in map(_claude_tool, spec["tools"]) if c not in tools]
+        tools.append(f"Agent({', '.join(spec['delegates_to'])})")
+    return ", ".join(tools)
+
+
 def render(role: dict[str, Any], body: str) -> str:
     return (
         "---\n"
         f"name: {role['name']}\n"
         f"description: {role['description']}\n"
-        f"tools: {', '.join(_claude_tool(t) for t in role['tools'])}\n"
+        f"tools: {_tools_line(role)}\n"
         f"model: {role['claude_model']}\n"
         "---\n"
         + body
