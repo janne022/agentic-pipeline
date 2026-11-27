@@ -324,6 +324,11 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rrev.add_argument("--review-url", default=None)
     p_rrev.add_argument("--expected-revision", type=int, default=None)
     p_rrev.add_argument("--idempotency-key", required=True)
+    p_rrev.add_argument("--signature-file", default=None,
+                        help="ssh-keygen -Y sign signature (namespace hpipe-approval); required when "
+                             "approvals.require_signature lists review_verdict")
+    p_rrev.add_argument("--print-payload", action="store_true",
+                        help="print the canonical payload to sign for this verdict and exit")
 
     p_rrep = sub.add_parser("record-repair", help="record repair on cited defects")
     p_rrep.add_argument("--feature", required=True)
@@ -578,6 +583,13 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
         elif args.subcommand == "record-review":
             defects = json.loads(args.defects_json) if args.defects_json else None
             visual = json.loads(args.visual_json) if args.visual_json else None
+            if args.print_payload:
+                from ._controller_approvals import payload_for
+                sys.stdout.write(payload_for(ctrl.root, "review_verdict", feature_id=args.feature, head_sha=args.head_sha,
+                                             verdict=args.verdict, findings=defects or [],
+                                             signer=args.reviewer.strip()).decode("utf-8"))
+                return 0
+            signature = Path(args.signature_file).read_text(encoding="utf-8") if args.signature_file else None
             out = ctrl.record_review_verdict(
                 args.feature,
                 head_sha=args.head_sha,
@@ -590,6 +602,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 review_url=args.review_url,
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
+                signature=signature,
             )
         elif args.subcommand == "record-repair":
             out = ctrl.record_repair(

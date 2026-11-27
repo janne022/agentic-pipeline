@@ -26,6 +26,10 @@ def _controller_text() -> str:
 
 
 FROZEN_REFUSAL_CODES = [
+    "approval_signature_invalid",
+    "approval_signature_required",
+    "approval_signer_mismatch",
+    "approval_signers_modified",
     "artifact_verification_failed",
     "contract_not_approved",
     "correction_not_pending",
@@ -190,6 +194,7 @@ FROZEN_EVENT_TYPES = [
     "SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TARGETED_VERIFICATION_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "TEST_CORRECTION_APPROVED",  # g0:allow:secrets #279 signed-approval event, not a credential
 ]
 
 
