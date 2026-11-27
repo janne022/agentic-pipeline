@@ -37,6 +37,12 @@ def main(argv: list[str] | None = None) -> int:
         rest = list(argv[1:])
         return rename_main(rest[1:] if rest and rest[0] == "rename" else rest)
 
+    if argv and argv[0] == "gate":
+        # Same code path as the vendored `.hermes/pipeline/run_gate.py`.
+        from .gate_entry import gate_cli_main
+
+        return gate_cli_main(list(argv[1:]))
+
     if argv and argv[0] == "controller":
         from .controller import controller_cli_main
 
@@ -66,6 +72,11 @@ def main(argv: list[str] | None = None) -> int:
         from .handoff import handoff_main
 
         return handoff_main(list(argv[1:]))
+
+    if argv and argv[0] == "ticket":
+        from .tickets import ticket_main
+
+        return ticket_main(list(argv[1:]))
 
     if argv and argv[0] == "labels":
         from .labels import labels_main
@@ -109,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("harnesses", help="report installed agent harness versions")
     sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
     sub.add_parser("handoff", help="print a bounded next-session brief (PRs, issues, worktrees, refusals)")
+    sub.add_parser("ticket", help="durable task tickets: new, brief, check-report, list (docs/tickets.md)")
     sub.add_parser("labels", help="manage issue/PR labels: list, check, sync, suggest, apply")
     sub.add_parser("capabilities", help="report per-harness capabilities from the lifecycle contract table")
 
@@ -130,6 +142,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
+    p_init.add_argument("--gate-source", choices=("vendored", "release"), default="vendored",
+                        dest="gate_source",
+                        help="vendored (default): copy the gate code into .hermes/pipeline/; "
+                             "release: pin a released wheel (needs --version and --sha256)")
+    p_init.add_argument("--version", default=None, help="release version to pin, e.g. 1.2.3")
+    p_init.add_argument("--sha256", default=None, help="sha256 of the pinned wheel")
+    p_init.add_argument("--url", default=None,
+                        help="https URL of the wheel (default: the GitHub release asset)")
+    # `hpipe gate <name>...` is dispatched above; listed here for --help only.
+    sub.add_parser("gate", help="run generic gates as the vendored runner would: "
+                                "hpipe gate <name> [<name> ...]")
 
     p_docs = sub.add_parser("docs", help="generated per-service agent docs")
     docs_sub = p_docs.add_subparsers(dest="docs_command", required=True)
@@ -504,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "decisions":
         return _decisions(args)
     if args.command == "init":
-        return _init(repo)
+        return _init(repo, args)
     if args.command == "docs":
         return _docs_agents(repo, args)
     if args.command == "conventions":
@@ -1086,7 +1109,24 @@ def _ux_report(repo: Path, args) -> int:
     print(render_json(report) if args.as_json else render_human(report))
     return 0
 
-def _init(repo: Path) -> int:
+def _init(repo: Path, args) -> int:
     from .init import init_repo
+    from .manifest import ManifestError, parse_gate_source
 
-    return init_repo(repo)
+    pin = {k: v for k, v in (("version", args.version), ("sha256", args.sha256),
+                             ("url", args.url)) if v is not None}
+    if args.gate_source != "release":
+        if pin:
+            print("hpipe init: --version/--sha256/--url need --gate-source release",
+                  file=sys.stderr)
+            return 2
+        return init_repo(repo)
+    try:
+        source = parse_gate_source({"mode": "release", **pin})
+    except ManifestError as exc:
+        for err in exc.errors:
+            print(f"hpipe init: {err}", file=sys.stderr)
+        print("hpipe init: --gate-source release needs a valid --version X.Y.Z and "
+              "--sha256 <64 hex>", file=sys.stderr)
+        return 2
+    return init_repo(repo, source)

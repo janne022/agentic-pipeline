@@ -92,6 +92,7 @@ FROZEN_REFUSAL_CODES = [
     "missing_required_cases",
     "missing_verification_object",
     "no_failure_decision_open",
+    "oracle_failure_without_cases",
     "original_reviewer_mismatch",
     "outbox_idempotency_conflict",
     "outbox_supervision_unsupported",

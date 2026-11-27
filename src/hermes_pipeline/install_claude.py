@@ -501,6 +501,22 @@ def _lf(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
+def _release_gate_source(target: Path) -> tuple[Any, str | None]:
+    """(pin, None) when the target's manifest pins a release; (None, why) when it
+    declares a malformed pin; (None, None) for vendored mode or no manifest."""
+    from .manifest import ManifestError, load_validate
+
+    path = target / ".hermes" / "pipeline.yaml"
+    if not path.is_file():
+        return None, None
+    try:
+        source = load_validate(path).gate_source
+    except ManifestError as exc:
+        bad = [e for e in exc.errors if e.startswith("gate_source")]
+        return None, "; ".join(bad) or None
+    return (source, None) if source.mode == "release" else (None, None)
+
+
 def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
     """(missing, differing) vendored gate files for the target."""
     from .init import vendor_pipeline
@@ -577,7 +593,8 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
     except (InstallError, RenderError) as exc:
         print(f"hpipe install: {exc}", file=sys.stderr)
         return 2
-    missing, differing = _ladder_state(target)
+    pinned_gates = _release_gate_source(target)[0] is not None
+    missing, differing = ([], []) if pinned_gates else _ladder_state(target)
     conflicts = c1 + c2 + c3 + c4
     conflicts += [f".hermes/pipeline/{n} differs" for n in differing]
     conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
@@ -669,7 +686,10 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 manifest_path.write_bytes(out.encode("utf-8"))
         else:
             print("unchanged .hermes/pipeline.yaml vendored list")
-    if missing or differing:
+    if pinned_gates:
+        print("skipped gate ladder: gate_source is release (gate code comes from the "
+              "pinned wheel)")
+    elif missing or differing:
         print(f"{verb} gate ladder: {len(missing) + len(differing)} files in .hermes/pipeline/")
     else:
         print("unchanged gate ladder (.hermes/pipeline/)")
@@ -790,6 +810,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         return 2
     root = root or running_checkout()
     findings: list[str] = []
+    gate_notes: list[str] = []
     try:
         settings = _read_json(target / ".claude" / "settings.json")
         local_settings = _read_json(target / ".claude" / "settings.local.json")
@@ -879,11 +900,21 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append(f"agent role missing: {n}")
     for n in roles["misconfigured"]:
         findings.append(f"agent role misconfigured: {n}")
-    missing, differing = _ladder_state(target)
-    for n in missing:
-        findings.append(f"gate ladder file missing: .hermes/pipeline/{n}")
-    for n in differing:
-        findings.append(f"gate ladder file differs: .hermes/pipeline/{n}")
+    pin, pin_problem = _release_gate_source(target)
+    if pin_problem:
+        findings.append(f".hermes/pipeline.yaml: {pin_problem}")
+    if pin is not None or pin_problem:
+        # Release mode: the gate code is the pinned wheel, not this tree. A
+        # vendored copy is unused, and its bytes are deliberately not compared.
+        if (target / ".hermes" / "pipeline").is_dir():
+            gate_notes.append("note: .hermes/pipeline/ is unused (gate_source is release); "
+                              "delete it once CI runs the pinned wheel")
+    else:
+        missing, differing = _ladder_state(target)
+        for n in missing:
+            findings.append(f"gate ladder file missing: .hermes/pipeline/{n}")
+        for n in differing:
+            findings.append(f"gate ladder file differs: .hermes/pipeline/{n}")
     if not (target / ".hermes" / "pipeline.yaml").is_file():
         findings.append(".hermes/pipeline.yaml missing (review .hermes/pipeline.yaml.proposed)")
     if claude_md is None or BLOCK_BEGIN not in claude_md or BLOCK_END not in claude_md:
@@ -896,7 +927,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     findings += sfind
     for f in findings:
         print(f"finding: {f}")
-    for line in snotes:
+    for line in snotes + gate_notes:
         print(line)
     try:
         has_snapshot = snapshot_exists(target)
