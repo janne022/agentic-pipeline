@@ -270,8 +270,18 @@ def canonical_worktree_path(path: str | Path) -> str:
     return resolved
 
 
-# Verification subprocess timeout (300 s) plus margin for the evidence commit.
+# Default verification subprocess timeout, in seconds.
+VERIFICATION_COMMAND_TIMEOUT = 300.0
+# Floor for the reservation TTL (the default timeout plus margin for the evidence commit); kept for
+# back-compat. The effective TTL is ``verification_reservation_ttl(timeout)``.
 VERIFICATION_RESERVATION_TTL = 600.0
+# Time the reservation must outlive the verify command: group reaping and the evidence commit.
+VERIFICATION_RESERVATION_MARGIN = 300.0
+
+
+def verification_reservation_ttl(timeout: float) -> float:
+    """Reservation TTL that always exceeds the verify command ``timeout`` (#370)."""
+    return max(VERIFICATION_RESERVATION_TTL, float(timeout) + VERIFICATION_RESERVATION_MARGIN)
 
 
 def _worktree_paths_overlap(left: str, right: str) -> bool:
