@@ -179,7 +179,9 @@ def is_push(command: str) -> bool:
     return bool(_load_plugin()._push_invocations(command))
 
 
-_SENDS_REFS_FLAGS = frozenset({"--tags", "--follow-tags", "--mirror", "--all", "--branches"})
+# The only options an all-deletion push may carry; every other option makes the
+# push count as sending (so the gates run).
+_DELETE_SAFE_OPTIONS = frozenset({"--delete", "-d", "--quiet", "-q", "--verbose", "-v"})
 
 
 def _is_delete_flag(token: str) -> bool:
@@ -203,10 +205,13 @@ def pushed_source(command: str) -> str | None:
     for arguments in invocations:
         positional, _all = plugin._push_positionals(arguments)
         refspecs = positional[1:]
-        if not refspecs or _SENDS_REFS_FLAGS.intersection(arguments):
-            sends = True  # these flags push refs beyond the named refspecs
-            continue
         deleting = any(_is_delete_flag(token) for token in arguments)
+        # Allowlist, not denylist: git accepts abbreviations (`--tag`, `--mir`),
+        # so any option not known to be harmless means the push may send refs.
+        unknown_option = any(token.startswith("-") and token not in _DELETE_SAFE_OPTIONS
+                             for token in arguments)
+        if not refspecs or unknown_option:
+            sends = True
         for refspec in refspecs:
             if deleting or refspec.removeprefix("+").startswith(":"):
                 continue
