@@ -743,6 +743,8 @@ def product_direction_projection(conn: sqlite3.Connection, feature_id: str, cont
         contract = json.loads(contract_json or "{}")
     except ValueError:
         contract = {}
+    if not isinstance(contract, dict):
+        contract = {}
     required = bool(contract.get("requires_product_direction")) or any(
         isinstance(m, dict) and m.get("requires_product_direction") for m in contract.get("milestones", []))
     out: dict[str, Any] = {"required": required, "state": "not_required", "current_artifact_hash": None,
