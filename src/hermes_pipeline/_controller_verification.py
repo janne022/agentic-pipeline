@@ -93,7 +93,7 @@ class _VerificationMixin:
     """Milestone verification methods and the worktree, reservation and receipt helpers they rely on."""
 
     #: Verify command timeout in seconds; the reservation TTL is derived from it (#370).
-    verification_timeout: float = VERIFICATION_COMMAND_TIMEOUT
+    _verification_timeout: float = VERIFICATION_COMMAND_TIMEOUT
 
     def _worktree_conflict(self, conn: sqlite3.Connection, worktree: str,
                            *, excluding_lease: str | None = None, owner: str | None = None) -> sqlite3.Row | None:
@@ -169,7 +169,7 @@ class _VerificationMixin:
                 now = time.time()
                 conn.execute(
                     "INSERT INTO verification_reservations VALUES (?, ?, ?, ?, ?, ?)",
-                    (reservation_id, feature_id, milestone_id, worktree, now, now + verification_reservation_ttl(self.verification_timeout)),
+                    (reservation_id, feature_id, milestone_id, worktree, now, now + verification_reservation_ttl(self._verification_timeout)),
                 )
                 conn.execute("COMMIT")
                 return reservation_id
@@ -526,9 +526,9 @@ class _VerificationMixin:
                 # TimeoutExpired propagates exactly as it does from subprocess.run.
                 returncode, _output, isolation = self.process_supervisor.run_isolated(
                     command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)),
-                    timeout=self.verification_timeout)
+                    timeout=self._verification_timeout)
             else:
-                returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self.verification_timeout)
+                returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self._verification_timeout)
             if returncode != 0:
                 raise ControllerError(
                     "verification_command_failed",

@@ -175,7 +175,7 @@ def test_live_reservation_blocks_second_verification_and_survives_restart(tmp_pa
 @pytest.mark.parametrize("timeout", [1.0, 300.0, 900.0, 5000.0])
 def test_reservation_ttl_exceeds_verify_timeout(tmp_path, timeout):
     ctrl_mod, ctrl, repo, head = _setup(tmp_path)
-    ctrl.verification_timeout = timeout
+    ctrl._verification_timeout = timeout
     ctrl._reserve_verification("feat-a", "M1", str(repo))
     (row,) = _reservations(ctrl)
     assert row["expires_at"] - row["reserved_at"] > timeout
@@ -194,7 +194,7 @@ def test_timed_out_verify_reaps_process_group_before_release(tmp_path):
     import subprocess
     ctrl_mod, ctrl, repo, head = _setup(tmp_path)
     released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
-    ctrl.verification_timeout = 2.0
+    ctrl._verification_timeout = 2.0
     pidfile = tmp_path / "grandchild.pid"
     script = ("import subprocess, sys, time\n"
               "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
