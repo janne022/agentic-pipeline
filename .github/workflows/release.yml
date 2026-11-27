@@ -99,6 +99,38 @@ jobs:
         uv pip install --python "$SMOKE/venv/bin/python" dist/*.whl
         "$SMOKE/venv/bin/hpipe" --help > /dev/null
         "$SMOKE/venv/bin/python" -c "import hermes_pipeline"
+        # The installed wheel must guard: a push to main is refused (exit 2),
+        # an `ls` is allowed (exit 0), with no checkout and HPIPE_HOME unset.
+        unset HPIPE_HOME
+        SCRATCH="$SMOKE/scratch"
+        mkdir "$SCRATCH"
+        git init -q "$SCRATCH"
+        cd "$SCRATCH"
+        BLOCK='{"tool_name":"Bash","tool_input":{"command":"git push origin main"},"cwd":"'"$SCRATCH"'"}'
+        ALLOW='{"tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"'"$SCRATCH"'"}'
+        set +e
+        printf '%s' "$BLOCK" | "$SMOKE/venv/bin/python" -P -m hermes_pipeline.guard_hook > /dev/null 2>&1
+        BLOCK_RC=$?
+        printf '%s' "$ALLOW" | "$SMOKE/venv/bin/python" -P -m hermes_pipeline.guard_hook > /dev/null 2>&1
+        ALLOW_RC=$?
+        # The console script a release install writes into the hook command.
+        printf '%s' "$BLOCK" | "$SMOKE/venv/bin/hpipe-guard" > /dev/null 2>&1
+        EXE_BLOCK_RC=$?
+        printf '%s' "$ALLOW" | "$SMOKE/venv/bin/hpipe-guard" > /dev/null 2>&1
+        EXE_ALLOW_RC=$?
+        set -e
+        if [ "$EXE_BLOCK_RC" -ne 2 ] || [ "$EXE_ALLOW_RC" -ne 0 ]; then
+          echo "::error::hpipe-guard exited $EXE_BLOCK_RC (push to main, expected 2) and $EXE_ALLOW_RC (ls, expected 0)"
+          exit 1
+        fi
+        if [ "$BLOCK_RC" -ne 2 ]; then
+          echo "::error::guard hook exited $BLOCK_RC for a push to main, expected 2"
+          exit 1
+        fi
+        if [ "$ALLOW_RC" -ne 0 ]; then
+          echo "::error::guard hook exited $ALLOW_RC for ls, expected 0"
+          exit 1
+        fi
     - name: Write SHA256SUMS
       run: |
         set -euo pipefail

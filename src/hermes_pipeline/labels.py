@@ -112,6 +112,7 @@ def _mk(name, color, desc, paths=(), title=()) -> Label:
 _SECURITY_PATHS = (
     "plugins/pipeline-guard/**",
     "src/hermes_pipeline/guard_hook.py",
+    "src/hermes_pipeline/guard_plugin.py",
     "src/hermes_pipeline/secrets.py",
     "src/hermes_pipeline/mergeauth.py",
     "src/hermes_pipeline/merge*.py",

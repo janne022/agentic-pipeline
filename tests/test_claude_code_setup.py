@@ -320,12 +320,28 @@ def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
              if not p.stem.startswith("impeccable-")}
     assert set(found) == ROLES
     assert list(AGENTS.glob("impeccable-*.md")), "vendored impeccable agents missing"
+    from hermes_pipeline import agent_roles
+
+    main = agent_roles.main_session_role()
+    spec = agent_roles.load_manifest()[main]["main_session"]
     for role, meta in found.items():
         assert meta["name"] == role
-        tools = {t.strip() for t in meta["tools"].split(",")}
+        # split on commas outside parentheses so Agent(a, b) is one token
+        tokens = [t.strip() for t in re.split(r",(?![^()]*\))", meta["tools"])]
+        delegations = [t for t in tokens if t.startswith("Agent(")]
+        tools = set(tokens) - set(delegations)
         assert "Agent" not in tools and "Task" not in tools, f"{role} can delegate"
-        if role in READ_ONLY:
-            assert not tools & (WRITE_TOOLS | {"Bash", "PowerShell"}), role
+        if role == main:
+            assert len(delegations) == 1 and delegations[0].endswith(")"), role
+            names = [n.strip() for n in delegations[0][len("Agent("):-1].split(",")]
+            assert names == spec["delegates_to"], role
+            allowed = {agent_roles._claude_tool(t) for t in spec["tools"]}
+            held = tools & (WRITE_TOOLS | {"Bash", "PowerShell"})
+            assert held <= allowed, f"{role} holds unlisted tools {held - allowed}"
+        else:
+            assert not delegations, f"{role} can delegate"
+            if role in READ_ONLY:
+                assert not tools & (WRITE_TOOLS | {"Bash", "PowerShell"}), role
         if role == "qa-judge":
             assert not tools & WRITE_TOOLS
 
