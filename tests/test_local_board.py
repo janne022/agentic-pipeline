@@ -438,3 +438,114 @@ def test_card_read_survives_a_malformed_contract(board, tmp_path, bad):
     status, payload = call(server, 'GET', '/api/cards/card-m')[:2]
     assert status == 200
     assert payload['feature']['traceability'] is None
+
+
+def _many_events(board, tmp_path, edits):
+    server, controller = board
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    for i in range(edits):
+        edit = {'title': f'T{i}', 'description': 'D', 'expected_revision': i + 1, 'idempotency_key': f'edit-{i}'}
+        assert call(server, 'POST', '/api/cards/card-a', edit, **headers(server))[0] == 200
+    return server, controller
+
+
+def test_history_default_limit_is_200_and_reports_older_events(board, tmp_path):
+    server, controller = _many_events(board, tmp_path, 204)  # 205 events with create
+    all_seqs = [e['seq'] for e in controller.list_events('card-a')]
+    assert len(all_seqs) == 205
+    code, data = call(server, 'GET', '/api/cards/card-a/history')
+    assert code == 200
+    assert [e['seq'] for e in data['events']] == all_seqs[-200:]
+    assert data['next_before_seq'] == all_seqs[-200]
+
+
+def test_history_small_feature_has_no_next_cursor(board, tmp_path):
+    server, _ = _many_events(board, tmp_path, 2)
+    code, data = call(server, 'GET', '/api/cards/card-a/history')
+    assert code == 200 and len(data['events']) == 3 and data['next_before_seq'] is None
+    code, data = call(server, 'GET', '/api/cards/card-a/history?limit=3')
+    assert code == 200 and len(data['events']) == 3 and data['next_before_seq'] is None
+
+
+def test_history_limit_and_before_seq_page_back_to_the_start(board, tmp_path):
+    server, controller = _many_events(board, tmp_path, 6)  # 7 events
+    all_seqs = [e['seq'] for e in controller.list_events('card-a')]
+    code, page1 = call(server, 'GET', '/api/cards/card-a/history?limit=3')
+    assert code == 200 and [e['seq'] for e in page1['events']] == all_seqs[-3:]
+    assert page1['next_before_seq'] == all_seqs[-3]
+    code, page2 = call(server, 'GET', f"/api/cards/card-a/history?limit=3&before_seq={page1['next_before_seq']}")
+    assert [e['seq'] for e in page2['events']] == all_seqs[-6:-3]
+    assert page2['next_before_seq'] == all_seqs[-6]
+    code, page3 = call(server, 'GET', f"/api/cards/card-a/history?limit=3&before_seq={page2['next_before_seq']}")
+    assert [e['seq'] for e in page3['events']] == all_seqs[:1]
+    assert page3['next_before_seq'] is None
+    code, empty = call(server, 'GET', f'/api/cards/card-a/history?before_seq={all_seqs[0]}')
+    assert code == 200 and empty == {'events': [], 'next_before_seq': None}
+
+
+@pytest.mark.parametrize('query', ['limit=0', 'limit=1001', 'limit=-1', 'limit=abc', 'limit=', 'limit=1.5',
+                                   'limit=%201', 'limit=1&limit=2'])
+def test_history_rejects_invalid_limit(board, tmp_path, query):
+    server, _ = _many_events(board, tmp_path, 1)
+    assert call(server, 'GET', '/api/cards/card-a/history?' + query) == (400, {'error': 'invalid_limit'})
+
+
+@pytest.mark.parametrize('query', ['before_seq=abc', 'before_seq=', 'before_seq=1.5', 'before_seq=-1',
+                                   'before_seq=1&before_seq=2'])
+def test_history_rejects_invalid_before_seq(board, tmp_path, query):
+    server, _ = _many_events(board, tmp_path, 1)
+    assert call(server, 'GET', '/api/cards/card-a/history?' + query) == (400, {'error': 'invalid_before_seq'})
+
+
+def test_history_limit_bounds_are_accepted(board, tmp_path):
+    server, _ = _many_events(board, tmp_path, 1)
+    assert call(server, 'GET', '/api/cards/card-a/history?limit=1')[0] == 200
+    assert call(server, 'GET', '/api/cards/card-a/history?limit=1000')[0] == 200
+    # Unknown features stay indistinguishable even with a valid query.
+    assert call(server, 'GET', '/api/cards/nope/history?limit=3') == (404, {'error': 'not_found'})
+
+
+def test_list_events_default_is_unbounded_and_bound_is_applied_in_sql(board, tmp_path):
+    _, controller = _many_events(board, tmp_path, 4)
+    everything = controller.list_events('card-a')
+    assert len(everything) == 5
+    assert [e['seq'] for e in controller.list_events('card-a', limit=2)] == [e['seq'] for e in everything[-2:]]
+    cut = everything[3]['seq']
+    assert [e['seq'] for e in controller.list_events('card-a', before_seq=cut)] == [e['seq'] for e in everything[:3]]
+
+
+def test_native_block_without_prerequisite_journals_the_given_actor_role(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    controller.handle_native_compatibility_request(
+        'card-a', 'M1', native_action='kanban_block', reason='unfinished', actor_role='human-board',
+        **_worker_kwargs(state, 'b1'))
+    last = controller.list_events('card-a')[-1]
+    assert last['event_type'].lower().startswith('milestone_checkpoint')
+    assert last['actor_role'] == 'human-board'
+    assert controller.verify_journal_replay('card-a')
+
+
+def test_native_block_without_prerequisite_defaults_to_worker(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    controller.handle_native_compatibility_request(
+        'card-a', 'M1', native_action='kanban_block', reason='unfinished', **_worker_kwargs(state, 'b1'))
+    assert controller.list_events('card-a')[-1]['actor_role'] == 'worker'
+
+
+def test_native_request_review_journals_the_given_actor_role(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    controller.handle_native_compatibility_request(
+        'card-a', 'M1', native_action='kanban_request_review', actor_role='human-board',
+        **_worker_kwargs(state, 'r1'))
+    last = controller.list_events('card-a')[-1]
+    assert last['event_type'].startswith('FINAL_QA_')
+    assert last['actor_role'] == 'human-board'
+    with pytest.raises(ControllerError) as err:
+        controller.handle_native_compatibility_request(
+            'card-a', 'M1', native_action='kanban_request_review', actor_role='x', **_worker_kwargs(state, 'r2'))
+    assert err.value.code == 'invalid_actor_role'
