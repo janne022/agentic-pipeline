@@ -401,6 +401,10 @@ class Belt:
         if m is None or m["state"] not in _UNFILED_FAILURE_STATES:
             return None
         mid, fl = d["milestone_id"], d["failure"]
+        # The owner acted (state moved, or a failed attempt was recorded since the refusal): carry on, no re-filing.
+        if m["state"] != fl.get("refused_state", m["state"]) or (
+                len(self.ctl.failure_attempts(self.fid, mid)) > fl.get("refused_attempts", 0)):
+            return None
         return RunResult("waiting", waiting_on=(
             f"owner action needed on milestone {mid}: the worker/verifier reported an oracle failure with no failing "
             f"case ids; the belt did not record or reclassify it ({fl['refused']}). "
@@ -425,6 +429,8 @@ class Belt:
             if exc.code != "oracle_failure_without_cases":
                 raise
             fl["refused"] = "oracle_failure_without_cases"  # handled: waits on the owner, never re-filed
+            fl["refused_state"] = next(x for x in self.ctl.get_feature(self.fid)["milestones"] if x["id"] == mid)["state"]
+            fl["refused_attempts"] = len(self.ctl.failure_attempts(self.fid, mid))
         fl["recorded"] = True
         self._save()
 

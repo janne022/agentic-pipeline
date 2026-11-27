@@ -398,6 +398,19 @@ def test_worker_oracle_failure_without_case_ids_waits_on_owner(tmp_path):
     assert [n for n, _ in rig.ctrl.calls].count("record_failed_attempt") == calls == 1
 
 
+def test_owner_recording_the_failure_with_ids_releases_the_refused_wait(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": [], "oracle_invalid": True}]
+    _assert_oracle_refusal_wait(rig.run())
+    rig.ctrl.record_failed_attempt("feat", "M1", recorder="owner", idempotency_key="owner-fail",
+                                   failing_ids=["M1;case"], output="", oracle_invalid=True)
+    calls = [n for n, _ in rig.ctrl.calls].count("record_failed_attempt")
+    res = rig.run()
+    assert not (res.outcome == "waiting" and "oracle failure with no failing case ids" in res.waiting_on), res.render()
+    _assert_stop(res, "oracle_correction", "M1")
+    assert [n for n, _ in rig.ctrl.calls].count("record_failed_attempt") == calls
+
+
 def test_other_controller_errors_from_filing_still_propagate(tmp_path):
     rig = Rig(tmp_path)
     rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"]}]
