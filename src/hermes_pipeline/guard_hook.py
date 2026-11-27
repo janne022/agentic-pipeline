@@ -1,7 +1,7 @@
 """Claude Code PreToolUse hook entry point for target repositories.
 
 ``python -m hermes_pipeline.guard_hook`` runs ``guard_adapter`` and the
-pipeline-guard plugin of the hermes-pipeline checkout this package comes from,
+pipeline-guard plugin (``hermes_pipeline.guard_plugin``, part of the package),
 so a repository installed with ``hpipe install claude`` carries no copy of the
 guard that can drift: rules, push gates and the ``PIPELINE_GUARD_DISABLE``
 bypass are those of ``guard_adapter`` (the logic behind
@@ -13,16 +13,16 @@ the target has a manifest.
 The push gates still run the *pushed* repository's ``.hermes/pipeline/run_gate.py``
 (written by ``hpipe init``); a repository without one has no gates to run.
 
-Limit: the guard sources live next to the package (a source checkout or an
-editable install), not inside a built wheel. ``missing_parts`` reports what is
-absent, and the hook fails closed (exit 2) when it cannot load them.
+The guard code ships in the wheel, so an installed package can guard; the hook
+fails closed (exit 2) if it cannot load it. ``missing_parts`` is empty.
 
 Main-thread fence (#311): before the adapter runs, ``main_thread_fence`` refuses
 (exit 2) a main-session ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` inside
 the project work tree (rule W) and a main-session ``Agent``/``Task`` spawn of
 anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
-(rule S). The main thread is a payload with no ``agent_id`` and an empty or
-``orchestrator`` ``agent_type``; subagent calls are never fenced. The target's
+(rule S). The main session is a call without ``agent_id``; a session started
+with ``--agent`` or the ``agent`` setting carries that agent's name as
+``agent_type`` and is still the main session. Subagent calls are never fenced. The target's
 ``.hermes/pipeline.yaml`` ``claude: {main_thread_writes: allow}`` opts out; an
 unreadable manifest keeps the fence on. The fence fails closed when git
 cannot answer (missing, timeout, any error other than "not a git repository")
@@ -68,7 +68,6 @@ WRITE_REFUSAL = (
     "set claude.main_thread_writes: allow in .hermes/pipeline.yaml."
 )
 
-PLUGIN_RELATIVE = Path("plugins") / "pipeline-guard" / "__init__.py"
 
 
 FAIL_CLOSED_TAIL = (
@@ -90,13 +89,19 @@ def fail_closed_command(core: str) -> str:
 
 
 def pipeline_root() -> Path:
-    """The hermes-pipeline checkout this package is installed from."""
-    return Path(__file__).resolve().parents[2]
+    """The source checkout this package runs from; the install prefix for a wheel."""
+    from hermes_pipeline import assets
+
+    return assets.checkout_root() or Path(sys.prefix)
 
 
 def missing_parts(root: Path) -> list[str]:
-    """Files the guard needs under ``root`` that are not there."""
-    return [str(rel) for rel in (PLUGIN_RELATIVE,) if not (Path(root) / rel).is_file()]
+    """Files the guard needs under ``root`` that are not there.
+
+    The guard plugin is part of the package, so nothing is required from ``root``
+    any more; the list is kept so callers (``install doctor``) stay unchanged.
+    """
+    return []
 
 
 def _guard_disabled() -> bool:
@@ -111,10 +116,9 @@ def _parse_payload(raw: str) -> Any:
 
 
 def is_main_thread(payload: dict[str, Any]) -> bool:
-    if payload.get("agent_id"):
-        return False
-    agent_type = payload.get("agent_type")
-    return not agent_type or agent_type == "orchestrator"
+    # Subagent calls always carry agent_id; agent_type is also set on main-session
+    # calls when started with --agent / the `agent` setting, so it is not consulted.
+    return not payload.get("agent_id")
 
 
 def _project_toplevel(payload: dict[str, Any]) -> Path | None:
