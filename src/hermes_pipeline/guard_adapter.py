@@ -179,6 +179,9 @@ def is_push(command: str) -> bool:
     return bool(_load_plugin()._push_invocations(command))
 
 
+_SENDS_REFS_FLAGS = frozenset({"--tags", "--follow-tags", "--mirror", "--all", "--branches"})
+
+
 def _is_delete_flag(token: str) -> bool:
     return token in ("--delete", "-d")
 
@@ -200,8 +203,8 @@ def pushed_source(command: str) -> str | None:
     for arguments in invocations:
         positional, _all = plugin._push_positionals(arguments)
         refspecs = positional[1:]
-        if not refspecs:
-            sends = True
+        if not refspecs or _SENDS_REFS_FLAGS.intersection(arguments):
+            sends = True  # these flags push refs beyond the named refspecs
             continue
         deleting = any(_is_delete_flag(token) for token in arguments)
         for refspec in refspecs:
