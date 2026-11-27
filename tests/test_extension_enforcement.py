@@ -35,12 +35,9 @@ def write(root: Path, rel: str, text: str) -> Path:
 
 
 def guard_module():
-    path = REPO / "plugins" / "pipeline-guard" / "__init__.py"
-    spec = importlib.util.spec_from_file_location("pipeline_guard_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    from hermes_pipeline import guard_plugin
+
+    return guard_plugin
 
 
 # --------------------------------------------------------------------------
