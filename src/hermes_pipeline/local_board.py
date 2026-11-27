@@ -102,7 +102,7 @@ def _traceability_summary(controller, feature_id):
     """Read-only ledger counts per status (verified/missing/stale/unsupported), or None if unreadable."""
     try:
         return build_ledger(controller.db_path, feature_id)["summary"]
-    except (TraceError, KeyError, TypeError, ValueError):
+    except (TraceError, KeyError, TypeError, ValueError, AttributeError):
         return None
 
 

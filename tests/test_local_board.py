@@ -411,3 +411,16 @@ def test_card_payload_carries_read_only_traceability_summary(board, tmp_path):
     summary = call(server, 'GET', '/api/cards/card-t')[1]['feature']['traceability']
     assert summary == {'verified': 0, 'missing': 2, 'stale': 0, 'unsupported': 0}
     assert 'Traceability' in PAGE.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('bad', [{'requirements': 'R1'}, {'requirements': [1]}])
+def test_card_read_survives_a_malformed_contract(board, tmp_path, bad):
+    server, controller = board
+    body = {'feature_id': 'card-m', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'b', 'base_sha': '0' * 40, 'idempotency_key': 'create-m'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    with sqlite3.connect(controller.db_path) as conn:
+        conn.execute('UPDATE features SET contract_json = ? WHERE feature_id = ?', (json.dumps(bad), 'card-m'))
+    status, payload = call(server, 'GET', '/api/cards/card-m')[:2]
+    assert status == 200
+    assert payload['feature']['traceability'] is None

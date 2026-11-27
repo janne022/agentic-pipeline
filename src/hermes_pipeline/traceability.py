@@ -130,6 +130,7 @@ def render_text(ledger: dict[str, Any]) -> str:
     lines.append("summary " + " ".join(f"{s}={ledger['summary'][s]}" for s in STATES))
     return "\n".join(lines)
 
+
 def unverified_requirements(ledger: dict[str, Any], limit: int = 20) -> list[str]:
     """``"<id>:<state>"`` for requirements that are not verified; bounded to ``limit`` plus a count marker."""
     bad = [f"{r['requirement_id']}:{r['state']}" for r in ledger["requirements"] if r["state"] != "verified"]
