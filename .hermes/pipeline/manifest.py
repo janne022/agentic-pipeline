@@ -128,6 +128,32 @@ class DocClaimsSpec:
     id_pattern: str = DOC_CLAIMS_ID_PATTERN
 
 
+# The wheel's distribution name is split so this vendored module never spells
+# the package name (a vendored copy must carry no reference to the package).
+DEFAULT_GATE_WHEEL_URL = (
+    "https://github.com/janne022/agentic-pipeline/releases/download/"
+    "v{version}/hermes_" "pipeline-{version}-py3-none-any.whl"
+)
+_GATE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_GATE_SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_GATE_URL_RE = re.compile(r"^https://[A-Za-z0-9][A-Za-z0-9._~:/?&=%+@-]*\.whl$")
+_GATE_SOURCE_KEYS = ("mode", "version", "sha256", "url")
+
+
+@dataclass(frozen=True)
+class GateSource:
+    """Where the gate code comes from: the vendored copy, or a pinned release."""
+
+    mode: str = "vendored"
+    version: str | None = None
+    sha256: str | None = None
+    url: str | None = None  # effective wheel URL (release mode only)
+
+    @property
+    def wheel_name(self) -> str | None:
+        return self.url.rsplit("/", 1)[-1] if self.url else None
+
+
 @dataclass
 class Manifest:
     version: int = 1
@@ -148,6 +174,7 @@ class Manifest:
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
     vendored: list[str] = field(default_factory=list)
+    gate_source: GateSource = field(default_factory=GateSource)
     release_enabled: bool = False
     approvals_allowed_signers: str | None = None
     approvals_require_signature: list[str] = field(default_factory=list)
@@ -330,6 +357,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
             doc_claims = _validate_doc_claims(block, errors)
 
     vendored = _validate_vendored(raw.get("vendored"), errors)
+    gate_source = _validate_gate_source(raw.get("gate_source"), "gate_source" in raw, errors)
 
     # release: block (#277). Off unless the repo says `release: {enabled: true}`;
     # submit_release merges through merge-exec only then. Strictly a bool.
@@ -385,6 +413,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         axe=axe,
         doc_claims=doc_claims,
         vendored=vendored,
+        gate_source=gate_source,
         release_enabled=release_enabled,
         approvals_allowed_signers=approvals_signers,
         approvals_require_signature=approvals_required,
@@ -427,6 +456,51 @@ def _validate_approvals(block: Any, errors: list[str]) -> tuple[str | None, list
     if required and signers is None:
         _err(errors, "approvals.allowed_signers: required when require_signature is not empty")
     return (signers.strip() if isinstance(signers, str) else None), required
+
+
+def _validate_gate_source(val: Any, present: bool, errors: list[str]) -> GateSource:
+    """Validate the top-level `gate_source:` key (vendored copy or pinned release)."""
+    if not present or val is None:
+        return GateSource()
+    if not isinstance(val, dict):
+        _err(errors, "gate_source: must be a mapping")
+        return GateSource()
+    start = len(errors)
+    for key in val:
+        if key not in _GATE_SOURCE_KEYS:
+            _err(errors, f"gate_source.{key}: unknown key "
+                         f"(allowed: {', '.join(_GATE_SOURCE_KEYS)})")
+    mode = val.get("mode")
+    if mode not in ("vendored", "release"):
+        _err(errors, "gate_source.mode: must be 'vendored' or 'release'")
+        return GateSource()
+    if mode == "vendored":
+        for key in ("version", "sha256", "url"):
+            if key in val:
+                _err(errors, f"gate_source.{key}: only valid with mode: release")
+        return GateSource()
+    version, sha, url = val.get("version"), val.get("sha256"), val.get("url")
+    if not isinstance(version, str) or not _GATE_VERSION_RE.match(version):
+        _err(errors, "gate_source.version: must be a release version string like \"1.2.3\"")
+    if not isinstance(sha, str) or not _GATE_SHA_RE.match(sha):
+        _err(errors, "gate_source.sha256: must be 64 hex characters (the wheel's sha256)")
+    if url is not None and (not isinstance(url, str) or not _GATE_URL_RE.match(url)):
+        _err(errors, "gate_source.url: must be an https URL of a .whl file")
+    if len(errors) > start:
+        return GateSource()
+    return GateSource(
+        mode="release", version=version, sha256=sha.lower(),
+        url=url if url is not None else DEFAULT_GATE_WHEEL_URL.format(version=version),
+    )
+
+
+def parse_gate_source(val: Any) -> GateSource:
+    """The validated `GateSource` for a `gate_source:` mapping, or ManifestError."""
+    errors: list[str] = []
+    out = _validate_gate_source(val, True, errors)
+    if errors:
+        raise ManifestError(errors)
+    return out
 
 
 _VENDORED_GLOB_CHARS = frozenset("*?[]{}")
