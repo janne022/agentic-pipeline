@@ -57,7 +57,16 @@ def test_triggers(release):
 
 def test_permissions_and_concurrency(release):
     assert release["permissions"] == {"contents": "read"}
-    assert release["jobs"]["release"]["permissions"] == {"contents": "write"}
+    # checks: read is needed by the "unit check succeeded" step, which calls
+    # the check-runs API with GITHUB_TOKEN (a 403 failed the v0.1.0 run).
+    assert release["jobs"]["release"]["permissions"] == {"contents": "write", "checks": "read"}
+
+
+def test_check_runs_api_calls_have_checks_permission(release):
+    job = release["jobs"]["release"]
+    calls = [s for s in job["steps"] if "check-runs" in s.get("run", "")]
+    assert calls, "the release must verify the unit check on the tagged commit"
+    assert job["permissions"].get("checks") in ("read", "write")
     assert release["concurrency"] == {"group": "release", "cancel-in-progress": False}
 
 
