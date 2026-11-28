@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
 from hermes_pipeline.controller import Controller, ControllerError  # noqa: E402
 from hermes_pipeline.manifest import ManifestError, load_validate  # noqa: E402
 from test_p3_controller import (  # noqa: E402
-    ATTESTING, AUTH, PROJECT_ROOT, TEST_REPO, _init_git_repo, _sample_contract,
+    ATTESTING, AUTH, M1_CASE_IDS, PROJECT_ROOT, TEST_REPO, _init_git_repo, _sample_contract,
     _seed_eligible_qa,
 )
 
@@ -66,7 +66,7 @@ def _eligible(tmp_path: Path, yaml_text: str | None = "release:\n  enabled: true
     state = ctrl.approve_contract(FEATURE, contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="contract")
     ctrl.run_independent_milestone_verification(
-        FEATURE, "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
+        FEATURE, "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS,
         layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify-m1")
     admitted = {"state": _seed_eligible_qa(ctrl, FEATURE, head)}
     ctrl.root = _root(tmp_path, yaml_text)

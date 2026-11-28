@@ -354,6 +354,7 @@ def _js_gate_steps(
         )
 
     steps: list[dict[str, Any]] = []
+    pnpm_step: dict[str, Any] | None = None
     if manager == "pnpm":
         pnpm: dict[str, Any] = {"uses": _uses("pnpm", majors)}
         with_: dict[str, Any] = {"dest": _PNPM_DEST}
@@ -364,7 +365,7 @@ def _js_gate_steps(
             # the action fails, so name a major instead.
             with_["version"] = 10
         pnpm["with"] = with_
-        steps.append(pnpm)
+        pnpm_step = pnpm
     elif manager == "yarn":
         steps.append({
             "name": "Enable corepack",
@@ -379,11 +380,17 @@ def _js_gate_steps(
         engines = pkg.get("engines")
         engine = engines.get("node") if isinstance(engines, dict) else None
         node["node-version"] = engine if isinstance(engine, str) and engine else 22
-    if lock is not None:
+    if lock is not None and pnpm_step is None:
         node["cache"] = manager
         if rel:
             node["cache-dependency-path"] = f"{rel}{lock}"
     steps.append({"uses": _uses("node", majors), "with": node})
+    if pnpm_step is not None:
+        # pnpm/action-setup's self-installer runs on the node already on PATH;
+        # a self-hosted runner's old system node crashes it. So setup-node comes
+        # first, and carries no `cache: pnpm` (setup-node shells out to pnpm for
+        # the store path, which is not installed yet).
+        steps.append(pnpm_step)
 
     install: dict[str, Any] = {
         "name": "Install dependencies (frozen lockfile)",

@@ -356,3 +356,29 @@ jobs:
         version: "0.12.19"
     - name: Run unit-graph
       run: PYTHONPATH=src uv run python tools/graph_cache.py run -- uv run python tools/affected_tests.py run --universe 'tests/test_graph_*.py' --universe 'tests/test_repo_graph*.py' -- uv run pytest -q -n auto --durations=25
+  e2e:
+    name: e2e
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - hermes-pipeline
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+    - uses: actions/checkout@v7
+    - uses: astral-sh/setup-uv@v10.2.0
+      with:
+        version: "0.12.19"
+    - uses: actions/setup-node@v7
+      with:
+        node-version: '>=24.20.0 <25'
+    - uses: pnpm/action-setup@v6
+      with:
+        dest: ${{ runner.temp }}/setup-pnpm
+    - name: Install dependencies (frozen lockfile)
+      run: pnpm install --frozen-lockfile
+    - name: Run e2e
+      run: pnpm exec playwright install chromium && PYTHONPATH=src HPIPE_TEST_PYTHON="$(uv run python -c 'import sys; print(sys.executable)')" node --test tests/*.browser.test.cjs

@@ -47,6 +47,11 @@ def _controller():
 TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 
+# All case ids (happy path plus failure path) a milestone of _sample_contract requires.
+M1_CASE_IDS = ["public-page;renders", "public-page;renders;fails"]
+M2_CASE_IDS = ["themes;tenant-isolated", "themes;tenant-isolated;fails"]
+
+
 def _sample_contract(contract_sha: str | None = None) -> dict:
     return {
         "id": "participant-appearance",
@@ -66,16 +71,16 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
             },
         ],
         "coverage": [
-            {"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders"], "layer": "browser-e2e"},
-            {"requirement_id": "REQ-THEME-1", "case_ids": ["themes;tenant-isolated"], "layer": "security"},
+            {"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders", "public-page;renders;fails"], "layer": "browser-e2e"},
+            {"requirement_id": "REQ-THEME-1", "case_ids": ["themes;tenant-isolated", "themes;tenant-isolated;fails"], "layer": "security"},
         ],
         "milestones": [
             {
                 "id": "M1",
                 "depends_on": [],
                 "requirements": ["REQ-PUB-1"],
-                "case_ids": ["public-page;renders"],
-                "failure_case_ids": ["public-page;renders"],
+                "case_ids": ["public-page;renders", "public-page;renders;fails"],
+                "failure_case_ids": ["public-page;renders;fails"],
                 "surfaces": ["ui", "api"],
                 "risk": "low",
                 "architecture": "served-web",
@@ -85,8 +90,8 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
                 "id": "M2",
                 "depends_on": ["M1"],
                 "requirements": ["REQ-THEME-1"],
-                "case_ids": ["themes;tenant-isolated"],
-                "failure_case_ids": ["themes;tenant-isolated"],
+                "case_ids": ["themes;tenant-isolated", "themes;tenant-isolated;fails"],
+                "failure_case_ids": ["themes;tenant-isolated;fails"],
                 "surfaces": ["db", "auth", "ui"],
                 "risk": "high",
                 "architecture": "served-postgresql",
@@ -303,7 +308,7 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
     with pytest.raises(ctrl_mod.ControllerError) as blocked:
         ctrl.run_independent_milestone_verification(
             "feat-verify-deps", "M2", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('executed').write_text('bad')"],
-            case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit",
+            case_ids=M2_CASE_IDS, layer="unit", environment="python-unit",
             artifacts=artifact, expected_revision=state["revision"], idempotency_key="blocked")
     assert blocked.value.code == "milestone_dependency_unsatisfied"
     assert not (repo / "executed").exists()
@@ -313,7 +318,7 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
     with pytest.raises(ctrl_mod.ControllerError) as active:
         ctrl.run_independent_milestone_verification(
             "feat-verify-deps", "M1", command_argv=[sys.executable, "-c", "pass"],
-            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
             artifacts=artifact, expected_revision=leased["state"]["revision"], idempotency_key="active-verify")
     assert active.value.code == "verification_lease_active"
     released = ctrl.request_milestone_verification(
@@ -322,12 +327,12 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
     with pytest.raises(ctrl_mod.ControllerError) as changed_source:
         ctrl.run_independent_milestone_verification(
             "feat-verify-deps", "M1", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('app.txt').write_text('changed')"],
-            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
             artifacts=artifact, expected_revision=released["revision"], idempotency_key="mutating")
     assert changed_source.value.code == "verification_source_changed"
     assert ctrl.get_feature("feat-verify-deps") == released
     subprocess.run(["git", "restore", "app.txt"], cwd=repo, check=True)
-    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"],
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS,
                 layer="unit", environment="python-unit", artifacts=artifact,
                 expected_revision=released["revision"], idempotency_key="verify-m1")
     first = ctrl.run_independent_milestone_verification("feat-verify-deps", "M1", **args)
@@ -342,7 +347,7 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
     assert stale.value.code == "stale_verification_receipt"
     result = ctrl.run_independent_milestone_verification(
         "feat-verify-deps", "M2", command_argv=[sys.executable, "-c", "pass"],
-        case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit", artifacts=artifact,
+        case_ids=M2_CASE_IDS, layer="unit", environment="python-unit", artifacts=artifact,
         expected_revision=ctrl.get_feature("feat-verify-deps")["revision"], idempotency_key="verify-m2")
     assert result["feature_state"] == "INTEGRATION_READY"
 
@@ -364,7 +369,7 @@ def test_changed_head_invalidates_prior_milestone_evidence(tmp_path, transition)
                                                     idempotency_key="request1")
     artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
     verified = ctrl.run_independent_milestone_verification("head-change", "M1", command_argv=[sys.executable, "-c", "pass"],
-                 case_ids=["public-page;renders"], layer="unit", environment="python-unit", artifacts=artifact,
+                 case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", artifacts=artifact,
                  expected_revision=requested["revision"], idempotency_key="verify1")
     evidence_id = verified["milestones"]["M1"]["verified_evidence_id"]
     second = ctrl.acquire_lease("head-change", "M2", worker_id="w2", run_id="r2",
@@ -390,7 +395,7 @@ def test_changed_head_invalidates_prior_milestone_evidence(tmp_path, transition)
     assert scheduled["scheduled_milestone_id"] == "M1"
     with pytest.raises(ctrl_mod.ControllerError) as blocked:
         ctrl.run_independent_milestone_verification("head-change", "M2", command_argv=[sys.executable, "-c", "pass"],
-               case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit", artifacts=artifact,
+               case_ids=M2_CASE_IDS, layer="unit", environment="python-unit", artifacts=artifact,
                expected_revision=scheduled["state"]["revision"], idempotency_key="verify2")
     assert blocked.value.code in {"milestone_dependency_unsatisfied", "illegal_milestone_transition"}
     if transition != "verification":
@@ -412,7 +417,7 @@ def test_cached_verification_refuses_unrecorded_source_change(tmp_path, change):
     state = ctrl.approve_contract("cached", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
     artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
-    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS, layer="unit",
                 environment="python-unit", artifacts=artifact, expected_revision=state["revision"], idempotency_key="verify")
     verified = ctrl.run_independent_milestone_verification("cached", "M1", **args)
     assert ctrl.run_independent_milestone_verification("cached", "M1", **args) == verified
@@ -447,7 +452,7 @@ def test_cached_verification_revalidates_ignored_artifacts(tmp_path, change):
                                 base_sha=head, idempotency_key="create")
     state = ctrl.approve_contract("cached-artifact", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
-    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS, layer="unit",
                 environment="python-unit", artifacts=[{"path": "receipt.txt", "sha256": artifact_digest}],
                 expected_revision=state["revision"], idempotency_key="verify")
     verified = ctrl.run_independent_milestone_verification("cached-artifact", "M1", **args)
@@ -487,7 +492,7 @@ def test_generated_receipt_replay_allows_only_its_own_untracked_file(tmp_path):
                                 base_sha=head, idempotency_key="create")
     state = ctrl.approve_contract("generated", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
-    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS, layer="unit",
                 environment="python-unit", expected_revision=state["revision"], idempotency_key="verify")
     verified = ctrl.run_independent_milestone_verification("generated", "M1", **args)
     assert ctrl.run_independent_milestone_verification("generated", "M1", **args) == verified
@@ -507,14 +512,14 @@ def test_default_receipts_support_dependent_milestones_without_allowing_arbitrar
     state = ctrl.approve_contract("default-deps", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
     m1 = ctrl.run_independent_milestone_verification("default-deps", "M1", command_argv=[sys.executable, "-c", "pass"],
-         case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="m1")
+         case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="m1")
     scheduled = ctrl.schedule_next_milestone("default-deps", expected_revision=m1["revision"], idempotency_key="schedule")
     assert scheduled["scheduled_milestone_id"] == "M2"
     lease = ctrl.acquire_lease("default-deps", "M2", worker_id="w", run_id="r",
                                expected_revision=scheduled["state"]["revision"], idempotency_key="lease")
     requested = ctrl.request_milestone_verification("default-deps", "M2", lease_id=lease["lease"]["lease_id"], head_sha=head,
                  summary="ready", expected_revision=lease["state"]["revision"], idempotency_key="request")
-    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=["themes;tenant-isolated"], layer="unit",
+    args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=M2_CASE_IDS, layer="unit",
                 environment="python-unit", expected_revision=requested["revision"], idempotency_key="m2")
     m2 = ctrl.run_independent_milestone_verification("default-deps", "M2", **args)
     assert m2["milestones"]["M2"]["state"] == "VERIFIED"
@@ -535,7 +540,7 @@ def test_failed_default_verification_does_not_leave_generated_receipt(tmp_path):
                                 base_sha=head, idempotency_key="create")
     state = ctrl.approve_contract("failed-default", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
-    args = dict(case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+    args = dict(case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
                 expected_revision=state["revision"], idempotency_key="verify")
     with pytest.raises(ctrl_mod.ControllerError) as failed:
         ctrl.run_independent_milestone_verification("failed-default", "M1", command_argv=[sys.executable, "-c", "raise SystemExit(1)"], **args)
@@ -565,7 +570,7 @@ def test_generated_receipt_never_follows_a_worktree_escape(tmp_path):
                                   approver="planner", idempotency_key="approve")
     with pytest.raises(ctrl_mod.ControllerError) as denied:
         ctrl.run_independent_milestone_verification("escape", "M1", command_argv=[sys.executable, "-c", "pass"],
-              case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+              case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
               expected_revision=state["revision"], idempotency_key="verify")
     assert denied.value.code == "artifact_verification_failed"
     assert list(outside.iterdir()) == []
@@ -581,7 +586,7 @@ def test_invalidated_controller_receipt_does_not_strand_reverification(tmp_path)
     state = ctrl.approve_contract("reverify", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
     state = ctrl.run_independent_milestone_verification("reverify", "M1", command_argv=[sys.executable, "-c", "pass"],
-            case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify1")
+            case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify1")
     (repo / "app.txt").write_text("new head\n")
     subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "change source"], cwd=repo, check=True)
@@ -590,7 +595,7 @@ def test_invalidated_controller_receipt_does_not_strand_reverification(tmp_path)
                                                     expected_revision=state["revision"], idempotency_key="source")
     assert state["milestones"]["M1"]["state"] == "QUEUED"
     state = ctrl.run_independent_milestone_verification("reverify", "M1", command_argv=[sys.executable, "-c", "pass"],
-            case_ids=["public-page;renders"], layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify2")
+            case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", expected_revision=state["revision"], idempotency_key="verify2")
     assert state["milestones"]["M1"]["state"] == "VERIFIED"
 
 
@@ -610,7 +615,7 @@ def test_tampered_prerequisite_artifact_cannot_unblock_dependent_work(tmp_path):
     state = ctrl.approve_contract("tampered-prereq", contract=_sample_contract(), expected_revision=state["revision"],
                                   approver="planner", idempotency_key="approve")
     state = ctrl.run_independent_milestone_verification("tampered-prereq", "M1", command_argv=[sys.executable, "-c", "pass"],
-            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
             artifacts=[{"path": "receipt.txt", "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}],
             expected_revision=state["revision"], idempotency_key="verify")
     artifact.write_text("tampered\n")
@@ -643,7 +648,7 @@ def test_verifier_refuses_artifact_or_source_changes_during_command(tmp_path, ch
     with pytest.raises(ctrl_mod.ControllerError) as refused:
         ctrl.run_independent_milestone_verification("mutating", "M1",
               command_argv=[sys.executable, "-c", f"from pathlib import Path; Path({target!r}).write_text('changed')"],
-              case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+              case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
               artifacts=[{"path": "receipt.txt", "sha256": artifact_digest}],
               expected_revision=state["revision"], idempotency_key="verify")
     assert refused.value.code == ("artifact_verification_failed" if change == "ignored_artifact" else "verification_source_changed")
@@ -672,7 +677,7 @@ def test_head_rechecked_immediately_before_recording_verification(tmp_path, monk
     monkeypatch.setattr(ctrl_mod, "_git_source_is_current", change_before_record)
     with pytest.raises(ctrl_mod.ControllerError) as stale:
         ctrl.run_independent_milestone_verification("racing", "M1", command_argv=[sys.executable, "-c", "pass"],
-              case_ids=["public-page;renders"], layer="unit", environment="python-unit", artifacts=artifact,
+              case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", artifacts=artifact,
               expected_revision=state["revision"], idempotency_key="verify")
     assert stale.value.code == "verification_source_changed" and len(calls) == 4
     assert ctrl.get_feature("racing") == state
@@ -691,7 +696,7 @@ def test_dependent_operations_require_observed_clean_prerequisite_head(tmp_path,
                                   approver="planner", idempotency_key="approve")
     artifact = [{"path": "features/spec.feature", "sha256": hashlib.sha256((repo / "features/spec.feature").read_bytes()).hexdigest()}]
     verified = ctrl.run_independent_milestone_verification("dependent", "M1", command_argv=[sys.executable, "-c", "pass"],
-                 case_ids=["public-page;renders"], layer="unit", environment="python-unit", artifacts=artifact,
+                 case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", artifacts=artifact,
                  expected_revision=state["revision"], idempotency_key="verify")
     schedule_args = dict(expected_revision=verified["revision"], idempotency_key="schedule")
     lease_args = dict(worker_id="w", run_id="r", expected_revision=verified["revision"], idempotency_key="lease")
@@ -728,7 +733,7 @@ def test_unbacked_verified_state_cannot_unblock_milestone(tmp_path):
     assert blocked.value.code == "milestone_dependency_unsatisfied"
     with pytest.raises(ctrl_mod.ControllerError) as blocked:
         ctrl.run_independent_milestone_verification("unbacked", "M2", command_argv=[sys.executable, "-c", "pass"],
-              case_ids=["themes;tenant-isolated"], layer="unit", environment="python-unit",
+              case_ids=M2_CASE_IDS, layer="unit", environment="python-unit",
               expected_revision=scheduled["state"]["revision"], idempotency_key="verify")
     assert blocked.value.code == "milestone_dependency_unsatisfied"
 
@@ -748,7 +753,7 @@ def test_verifier_rejects_unrecorded_head_change_before_execution(tmp_path):
     with pytest.raises(ctrl_mod.ControllerError) as stale:
         ctrl.run_independent_milestone_verification("moved-head", "M1",
               command_argv=[sys.executable, "-c", "from pathlib import Path; Path('ran').write_text('bad')"],
-              case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+              case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
               expected_revision=state["revision"], idempotency_key="verify")
     assert stale.value.code == "stale_verification_head"
     assert not (repo / "ran").exists()
@@ -1017,7 +1022,7 @@ def test_worker_completion_requests_independent_verification_and_rejects_forged_
         "participant-appearance",
         "M1",
         command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
-        case_ids=["public-page;renders"],
+        case_ids=M1_CASE_IDS,
         layer="unit",
         environment="python-unit",
         expected_revision=req["revision"],

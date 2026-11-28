@@ -10,6 +10,7 @@ import pytest
 
 from hermes_pipeline.ci_admission import CIAdmissionAuthority
 from hermes_pipeline.controller import Controller, ControllerError
+from test_controller import M1_CASE_IDS  # happy path plus failure path of _sample_contract M1
 
 
 class AttestingSupervisor:
@@ -68,15 +69,15 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
             },
         ],
         "coverage": [
-            {"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders"], "layer": "unit"},
+            {"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders", "public-page;renders;fails"], "layer": "unit"},
         ],
         "milestones": [
             {
                 "id": "M1",
                 "depends_on": [],
                 "requirements": ["REQ-PUB-1"],
-                "case_ids": ["public-page;renders"],
-                "failure_case_ids": ["public-page;renders"],
+                "case_ids": ["public-page;renders", "public-page;renders;fails"],
+                "failure_case_ids": ["public-page;renders;fails"],
                 "surfaces": ["ui", "api"],
                 "risk": "low",
                 "architecture": "served-web",
@@ -164,7 +165,7 @@ def test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa(tmp_path
         "feat-ci-wait",
         "M1",
         command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
-        case_ids=["public-page;renders"],
+        case_ids=M1_CASE_IDS,
         layer="unit",
         environment="python-unit",
         expected_revision=ctrl.get_feature("feat-ci-wait")["revision"],
@@ -269,7 +270,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         "feat-defect-repair",
         "M1",
         command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
-        case_ids=["public-page;renders"],
+        case_ids=M1_CASE_IDS,
         layer="unit",
         environment="python-unit",
         expected_revision=ctrl.get_feature("feat-defect-repair")["revision"],
@@ -377,14 +378,14 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
     with pytest.raises(ControllerError) as mutated:
         ctrl.run_independent_milestone_verification(
             "feat-defect-repair", "M1", command_argv=[sys.executable, "-c", "from pathlib import Path; Path('app.txt').write_text('changed')"],
-            case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+            case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
             artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
             expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="mutating-verifier")
     assert mutated.value.code == "verification_source_changed"
     subprocess.run(["git", "restore", "app.txt"], cwd=repo_dir, check=True)
     ctrl.run_independent_milestone_verification(
         "feat-defect-repair", "M1", command_argv=[sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "test_m1.py", "-q"],
-        case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+        case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
         artifacts=[{"path": "test_m1.py", "sha256": hashlib.sha256((repo_dir / "test_m1.py").read_bytes()).hexdigest()}],
         expected_revision=ctrl.get_feature("feat-defect-repair")["revision"], idempotency_key="verify-repaired-m1")
     ctrl.process_ci_notification("feat-defect-repair", head_sha=head_sha2,
@@ -845,7 +846,7 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ?", ("feat-landing",))
     ctrl.run_independent_milestone_verification(
         "feat-landing", "M1", command_argv=[sys.executable, "-c", "pass"],
-        case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+        case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
         expected_revision=ctrl.get_feature("feat-landing")["revision"], idempotency_key="verify-landing-m1")
     with ctrl._connect() as conn:
         conn.execute(
