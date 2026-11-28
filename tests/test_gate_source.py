@@ -271,7 +271,11 @@ def test_release_push_runs_the_cached_wheel_through_uvx(tmp_path, hook_env):
     calls = hook_env.read_text().splitlines()
     assert [c.split()[-1] for c in calls] == list(guard_adapter.PUSH_GATES)
     for gate, call in zip(guard_adapter.PUSH_GATES, calls):
-        assert call == f"--from {cached} --python 3.12 hpipe gate {gate}"
+        # #429: uvx gets a private copy of the verified wheel, not the cache path.
+        prefix, _, rest = call.partition(" --python ")
+        copy = Path(prefix.removeprefix("--from "))
+        assert copy.name == wheel.name and copy.parent != cached.parent
+        assert rest == f"3.12 hpipe gate {gate}"
 
 
 def test_release_push_reports_a_failing_gate(tmp_path, hook_env, monkeypatch):
