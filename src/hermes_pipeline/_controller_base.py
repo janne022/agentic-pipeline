@@ -270,8 +270,18 @@ def canonical_worktree_path(path: str | Path) -> str:
     return resolved
 
 
-# Verification subprocess timeout (300 s) plus margin for the evidence commit.
+# Default verification subprocess timeout, in seconds.
+VERIFICATION_COMMAND_TIMEOUT = 300.0
+# Floor for the reservation TTL (the default timeout plus margin for the evidence commit); kept for
+# back-compat. The effective TTL is ``verification_reservation_ttl(timeout)``.
 VERIFICATION_RESERVATION_TTL = 600.0
+# Time the reservation must outlive the verify command: group reaping and the evidence commit.
+VERIFICATION_RESERVATION_MARGIN = 300.0
+
+
+def verification_reservation_ttl(timeout: float) -> float:
+    """Reservation TTL that always exceeds the verify command ``timeout`` (#370)."""
+    return max(VERIFICATION_RESERVATION_TTL, float(timeout) + VERIFICATION_RESERVATION_MARGIN)
 
 
 def _worktree_paths_overlap(left: str, right: str) -> bool:
@@ -735,7 +745,8 @@ def product_direction_projection(conn: sqlite3.Connection, feature_id: str, cont
 
     ``state`` is ``not_required`` (no flag in the contract or any milestone),
     ``approved`` (an approval exists for the CURRENT artifact hash), ``stale``
-    (this feature has an approval, but only for an older hash) or ``pending``
+    (an approval recorded for THIS feature, but only for an older hash; another
+    feature's or a legacy NULL-feature row for an older hash cannot be attributed, so it shows ``pending``) or ``pending``
     (no approval; also when the artifact files are missing, then the current
     hash is None). ``approver`` is a name string and is NOT authenticated.
     """
@@ -743,11 +754,13 @@ def product_direction_projection(conn: sqlite3.Connection, feature_id: str, cont
         contract = json.loads(contract_json or "{}")
     except ValueError:
         contract = {}
+    if not isinstance(contract, dict):
+        contract = {}
     required = bool(contract.get("requires_product_direction")) or any(
         isinstance(m, dict) and m.get("requires_product_direction") for m in contract.get("milestones", []))
     out: dict[str, Any] = {"required": required, "state": "not_required", "current_artifact_hash": None,
                            "approved_artifact_hash": None, "approver": None, "requester": None,
-                           "approved_at": None, "approver_authenticated": False}
+                           "approved_at": None, "approver_authenticated": False, "approved_for_feature": None}
     if not required:
         return out
     try:
@@ -756,8 +769,12 @@ def product_direction_projection(conn: sqlite3.Connection, feature_id: str, cont
         current = None
     out["current_artifact_hash"] = current
     out["state"] = "pending"
+    # Approval is per artifact hash (the dispatch gate is too), so a row recorded for another feature with
+    # the same hash counts; this feature's own row is shown first and ``approved_for_feature`` names the
+    # feature the shown approval was recorded for (None for rows that predate the column).
     row = conn.execute("SELECT * FROM product_direction_approvals WHERE artifact_hash = ? "
-                       "ORDER BY approved_at DESC, approver LIMIT 1", (current,)).fetchone() if current else None
+                       "ORDER BY (feature_id IS ?) DESC, approved_at DESC, approver LIMIT 1",
+                       (current, feature_id)).fetchone() if current else None
     if row is None:
         row = conn.execute("SELECT * FROM product_direction_approvals WHERE feature_id = ? "
                            "ORDER BY approved_at DESC, approver LIMIT 1", (feature_id,)).fetchone()
@@ -767,7 +784,8 @@ def product_direction_projection(conn: sqlite3.Connection, feature_id: str, cont
         out["state"] = "approved"
     if row is not None:
         out.update(approved_artifact_hash=row["artifact_hash"], approver=row["approver"],
-                   requester=row["requester"], approved_at=row["approved_at"])
+                   requester=row["requester"], approved_at=row["approved_at"],
+                   approved_for_feature=row["feature_id"])
     return out
 
 
@@ -931,7 +949,7 @@ def _traceability_reason(conn: sqlite3.Connection, feature_id: str) -> str | Non
     from .traceability import TraceError, ledger_from_connection, unverified_requirements
     try:
         bad = unverified_requirements(ledger_from_connection(conn, feature_id))
-    except (TraceError, KeyError, TypeError) as exc:
+    except (TraceError, KeyError, TypeError, ValueError) as exc:
         return f"TRACEABILITY_UNREADABLE:{type(exc).__name__}"
     return "TRACEABILITY_INCOMPLETE:" + ",".join(bad) if bad else None
 
