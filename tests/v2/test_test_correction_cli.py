@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline import local_board
+from hermes_pipeline import local_board, mcp_server
 from hermes_pipeline import test_correction as tc
 from hermes_pipeline.controller import controller_cli_main
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
@@ -133,3 +133,23 @@ def test_cli_list_is_read_only_and_filters_by_feature(env, capsys):
     assert env.ctrl.list_events("f") == before
     rc, out, _ = _cli(env, capsys, "list-test-corrections", "--feature", "other")
     assert rc == 1  # unknown feature is refused, not an empty list
+
+
+def test_mcp_lists_open_corrections(env, capsys):
+    cid = _request(env, capsys)[1]["correction_id"]
+    envelope = mcp_server.call_tool("test_corrections_list", {"repo": str(env.root), "feature": "f"})
+    assert [(c["correction_id"], c["status"]) for c in envelope["results"]] == [(cid, "REQUESTED")]
+    _approve(env, capsys, cid, "reviewer")
+    envelope = mcp_server.call_tool("test_corrections_list", {"repo": str(env.root), "feature": "f"})
+    assert envelope["results"] == []
+
+
+def test_mcp_refuses_missing_database_and_outside_paths(env, tmp_path):
+    other = tmp_path / "empty"
+    other.mkdir()
+    with pytest.raises(mcp_server.ToolError):
+        mcp_server.call_tool("test_corrections_list", {"repo": str(other), "feature": "f"})
+    with pytest.raises(mcp_server.ToolError):
+        mcp_server.call_tool("test_corrections_list", {"repo": str(env.root), "feature": "f", "db": "/etc/passwd"})
+    with pytest.raises(mcp_server.ToolError):
+        mcp_server.call_tool("test_corrections_list", {"repo": str(env.root)})

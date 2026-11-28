@@ -92,6 +92,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `graph_imports` | List imports of a file from the repo graph. | checkout-only | [#335](https://github.com/janne022/hermes-pipeline/issues/335) |
 | `graph_neighbors` | List graph neighbours of a node. | checkout-only | [#335](https://github.com/janne022/hermes-pipeline/issues/335) |
 | `graph_references` | Find references to a symbol in the repo graph. | checkout-only | [#335](https://github.com/janne022/hermes-pipeline/issues/335) |
+| `test_corrections_list` | List open test-correction requests of a feature. | hermes-only |  |
 
 </details>
 

@@ -1,7 +1,7 @@
 ---
 name: frontend-worker
 description: Implementer for a scoped frontend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__Claude_Browser__preview_start, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__find, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__Claude_Browser__read_console_messages, mcp__Claude_Browser__browser_batch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__Claude_Browser__preview_start, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__find, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__Claude_Browser__read_console_messages, mcp__Claude_Browser__browser_batch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list
 model: sonnet
 ---
 

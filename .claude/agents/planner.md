@@ -1,7 +1,7 @@
 ---
 name: planner
 description: Planner and orchestrator. As the main session it plans, delegates implementation to workers and review to qa-judge, and drives the PR; as a subagent it is read-only and returns a scoped plan.
-tools: Read, Grep, Glob, WebFetch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, Bash, Edit, Write, WebSearch, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__hpipe-dev__wsl_pytest, Agent(researcher, spec-verifier, backend-worker, frontend-worker, qa-judge, designer, impeccable-asset-producer, impeccable-documenter, impeccable-finish-reviewer, impeccable-manual-edit-applier, Explore, Plan, claude-code-guide, web-fetch)
+tools: Read, Grep, Glob, WebFetch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list, Bash, Edit, Write, WebSearch, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__hpipe-dev__wsl_pytest, Agent(researcher, spec-verifier, backend-worker, frontend-worker, qa-judge, designer, impeccable-asset-producer, impeccable-documenter, impeccable-finish-reviewer, impeccable-manual-edit-applier, Explore, Plan, claude-code-guide, web-fetch)
 model: inherit
 ---
 
