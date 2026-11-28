@@ -18,7 +18,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .controller import Controller, ControllerError
 from .traceability import TraceError, build_ledger
@@ -134,6 +134,21 @@ def board_feature(state, controller):
     return feature
 
 
+HISTORY_DEFAULT_LIMIT = 200
+HISTORY_MAX_LIMIT = 1000
+_INVALID = object()
+
+
+def _query_int(query: dict, name: str, *, default):
+    """One non-negative ASCII integer query value; ``_INVALID`` (or None for limit's default path) if malformed."""
+    values = query.get(name)
+    if values is None:
+        return default
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,18}", values[0]):
+        return _INVALID if name != "limit" else None
+    return int(values[0])
+
+
 def board_event(event):
     """Return the read-only history fields; lease ids, idempotency keys and details stay private."""
     return {key: event[key] for key in (
@@ -207,12 +222,23 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send(200, {"cards": self.server.controller.list_feature_cards()})
         if path.startswith("/api/cards/") and path.endswith("/history"):
             feature = unquote(path.removeprefix("/api/cards/").removesuffix("/history"))
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            limit = _query_int(query, "limit", default=HISTORY_DEFAULT_LIMIT)
+            before_seq = _query_int(query, "before_seq", default=None)
+            if limit is None or not 1 <= limit <= HISTORY_MAX_LIMIT:
+                return self._send(400, {"error": "invalid_limit"})
+            if before_seq is _INVALID:
+                return self._send(400, {"error": "invalid_before_seq"})
             try:
                 self.server.controller.get_feature(feature)
-                events = self.server.controller.list_events(feature)
+                # One extra row tells whether older events remain.
+                events = self.server.controller.list_events(feature, limit=limit + 1, before_seq=before_seq)
             except ControllerError as exc:
                 return self._send(*board_error_reply(exc, read=True))
-            return self._send(200, {"events": [board_event(e) for e in events]})
+            older = len(events) > limit
+            events = events[-limit:]
+            return self._send(200, {"events": [board_event(e) for e in events],
+                                    "next_before_seq": events[0]["seq"] if older else None})
         if path.startswith("/api/cards/"):
             feature = unquote(path.removeprefix("/api/cards/"))
             try:

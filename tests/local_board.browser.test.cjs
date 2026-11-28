@@ -214,3 +214,72 @@ c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id
     await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('checkpoint, block and request-verification buttons are journaled as human-board', { timeout: 90000 }, async () => {
+  const scratchRoot = resolve(process.env.HPIPE_TEST_TMPDIR || tmpdir());
+  const scratch = await mkdtemp(join(scratchRoot, 'hpipe-board-browser-'));
+  const child = spawn(python, ['-m', 'hermes_pipeline.local_board', '--init-db', join(scratch, 'board.db'), '--port', '0'], {
+    cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: scratch, TMP: scratch },
+  });
+  let browser;
+  try {
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    const url = await new Promise((resolveUrl, reject) => {
+      let stdout = '';
+      const timer = setTimeout(() => reject(new Error('board did not start')), 10000);
+      child.stdout.setEncoding('utf8').on('data', chunk => {
+        stdout += chunk;
+        const match = stdout.match(/Board: (http:\/\/127\.0\.0\.1:\d+\/)/);
+        if (match) { clearTimeout(timer); resolveUrl(match[1]); }
+      });
+      child.once('exit', code => { clearTimeout(timer); reject(new Error(`board exited ${code}: ${stderr}`)); });
+      child.once('error', reject);
+    });
+    // One leased feature per button: each request consumes the milestone's active run.
+    const fixture = `
+import os, sys
+from hermes_pipeline.controller import Controller
+c = Controller(sys.argv[1])
+contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
+ 'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'s;one'}]}],
+ 'coverage':[{'requirement_id':'REQ-1','case_ids':['s;one'],'layer':'unit'}],
+ 'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['s;one'],'failure_case_ids':['s;one'],
+                'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False}]}
+for fid in ('btn-checkpoint', 'btn-block', 'btn-verify'):
+    wt = os.path.join(sys.argv[2], fid)
+    os.makedirs(wt)
+    s = c.create_feature(fid, repository='owner/repo', worktree_path=wt, branch='main', base_sha='a'*40, idempotency_key='create-'+fid)
+    s = c.approve_contract(fid, contract=contract, expected_revision=s['revision'], approver='planner', idempotency_key='approve-'+fid)
+    c.record_spec_verification(fid, verifier='spec-verifier', planner='fixture-planner', contract_hash=contract['contract_sha256'], verdict='ACCEPTED', findings=[])
+    c.acquire_lease(fid, 'M1', worker_id='w', run_id='run-'+fid, expected_revision=s['revision'], idempotency_key='lease-'+fid)
+`;
+    execFileSync(python, ['-c', fixture, join(scratch, 'board.db'), scratch], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
+    browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
+    const page = await (await browser.newContext({ viewport: { width: 1000, height: 900 } })).newPage();
+    await page.goto(url);
+
+    for (const [fid, button, state, reason] of [
+      ['btn-checkpoint', 'Request checkpoint for M1', 'M1 · CHECKPOINTED'],
+      ['btn-block', 'Block on external prerequisite for M1', 'M1 · BLOCKED EXTERNAL', 'waiting on upstream'],
+      ['btn-verify', 'Request verification for M1', 'M1 · VERIFYING'],
+    ]) {
+      await page.reload();
+      await page.locator('#board').getByText(fid, { exact: false }).first().click();
+      await page.locator('#milestones > li').first().waitFor();
+      if (reason) await page.getByLabel('Reason for blocking (required to block)').fill(reason);
+      await page.getByRole('button', { name: button }).click();
+      await page.getByText('Request accepted by the controller.').waitFor({ timeout: 10000 });
+      await page.getByText(state, { exact: true }).waitFor({ timeout: 16000 });
+      await page.locator('#history-details summary').click();
+      await page.getByRole('button', { name: 'Load full history' }).click();
+      await page.locator('#history-full li').last().waitFor();
+      assert.match(await page.locator('#history-full li').last().innerText(), /Actor: human-board/, fid);
+    }
+  } finally {
+    if (browser) await browser.close();
+    if (child.exitCode === null) { child.kill(); await once(child, 'exit').catch(() => {}); }
+    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('hpipe-board-browser-')) throw new Error('unsafe scratch path');
+    await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
