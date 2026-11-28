@@ -77,14 +77,27 @@ def _block(message: str) -> int:
 
 
 def _is_git_marker(path: Path) -> bool:
-    if path.is_dir():
-        return True
-    if not path.is_file():
-        return False
+    """Whether ``path`` (a ``.git`` entry) is one git itself would accept.
+
+    A directory needs a ``HEAD`` file. A file needs a first line
+    ``gitdir: <path>`` naming an existing directory (a relative path is taken
+    against the file's directory). Anything else is skipped, as git does.
+    """
     try:
+        if path.is_dir():
+            return (path / "HEAD").is_file()
+        if not path.is_file():
+            return False
         with path.open("rb") as handle:
-            return handle.read(7) == b"gitdir:"
-    except OSError:
+            first = handle.readline(4096)
+        text = first.decode("utf-8", errors="replace").rstrip()
+        if not text.startswith("gitdir:"):
+            return False
+        target = text[len("gitdir:"):].strip()
+        if not target:
+            return False
+        return (path.parent / target).is_dir()
+    except (OSError, ValueError):
         return False
 
 
