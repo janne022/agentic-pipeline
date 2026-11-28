@@ -82,7 +82,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 </details>
 
-<details><summary><b>MCP tools</b> (7)</summary>
+<details><summary><b>MCP tools</b> (6)</summary>
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
@@ -92,7 +92,6 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `graph_imports` | List imports of a file from the repo graph. | checkout-only | [#335](https://github.com/janne022/hermes-pipeline/issues/335) |
 | `graph_neighbors` | List graph neighbours of a node. | checkout-only | [#335](https://github.com/janne022/hermes-pipeline/issues/335) |
 | `graph_references` | Find references to a symbol in the repo graph. | checkout-only | [#335](https://github.com/janne022/hermes-pipeline/issues/335) |
-| `test_corrections_list` | List open test-correction requests of a feature. | hermes-only |  |
 
 </details>
 
@@ -1129,7 +1128,6 @@ filter, not the repository scope.
 | `graph_neighbors` | every edge touching a node, both directions | `hpipe graph query neighbors NODE --repo R` |
 | `decisions_list` | the records governing this repo, by `status` and path prefix | `hpipe decisions list --status S --scope P --json --repo R` |
 | `decisions_get` | one record, `## Decision` body included | `hpipe decisions get KEY --json --repo R` |
-| `test_corrections_list` | test-correction requests of a feature awaiting a decision (reads the controller database, read-only) | `hpipe controller list-test-corrections --feature F --open` |
 
 Every tool's `results` parses to exactly the JSON those `hpipe` calls print; a
 test compares each pair, so the two transports cannot drift. Edges carry
