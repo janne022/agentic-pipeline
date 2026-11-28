@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from hermes_pipeline.features_doc import (
     END,
     apply_block,
     committed_block,
+    _TITLES,
     render_readme_section,
 )
 
@@ -29,7 +31,7 @@ def test_every_entry_appears_exactly_once():
     for f in REGISTRY:
         name = f.id.split(":", 1)[1]
         kind_section = re.search(
-            r"<details><summary><b>[^<]*</b> \(\d+\)</summary>.*?</details>", out, re.DOTALL
+            r"<details><summary><b>[^<]*</b></summary>.*?</details>", out, re.DOTALL
         )
         assert kind_section
         rows = [ln for ln in out.splitlines() if ln.startswith(f"| `{name}` |")]
@@ -38,13 +40,65 @@ def test_every_entry_appears_exactly_once():
         assert len(rows) == len(same_name), f.id
 
 
-def test_section_counts_match():
+def test_rows_match_registry_and_no_counts():
     out = render_readme_section(REGISTRY)
-    counts = [int(n) for n in re.findall(r"</b> \((\d+)\)</summary>", out)]
-    expected = [sum(1 for f in REGISTRY if f.kind == k) for k in KINDS]
-    assert counts == [n for n in expected if n]
     rows = [ln for ln in out.splitlines() if ln.startswith("| `")]
     assert len(rows) == len(REGISTRY)
+    summaries = [ln for ln in out.splitlines() if "<summary>" in ln]
+    assert len(summaries) == len({f.kind for f in REGISTRY})
+    for ln in summaries:
+        assert re.fullmatch(r"<details><summary><b>[^<()]+</b></summary>", ln), ln
+    # no other total anywhere outside table rows
+    prose = [ln for ln in out.splitlines() if not ln.startswith("| ")]
+    assert not [ln for ln in prose if re.search(r"\(\d+\)|\b\d+ (features|entries|commands)\b", ln)]
+
+
+def test_rows_sorted_by_id_within_section():
+    out = render_readme_section(REGISTRY)
+    for kind in KINDS:
+        ids = [f.id for f in REGISTRY if f.kind == kind]
+        if not ids:
+            continue
+        names = [i.split(":", 1)[1] for i in sorted(ids)]
+        sec = re.search(
+            rf"<b>{re.escape(_TITLES[kind])}</b></summary>(.*?)</details>", out, re.DOTALL
+        )
+        assert sec, kind
+        got = re.findall(r"^\| `([^`]*)` \|", sec.group(1), re.MULTILINE)
+        assert got == [n.replace("|", "\\|") for n in names], kind
+
+
+def _entry(kind: str, name: str):
+    return replace(REGISTRY[0], id=f"{kind}:{name}", kind=kind, purpose=f"purpose of {name}",
+                   known_gap=None, flag=None, reach="default")
+
+
+def _merge(tmp_path, base, a, b):
+    files = {}
+    for label, reg in (("base", base), ("a", a), ("b", b)):
+        f = tmp_path / f"{label}.md"
+        f.write_text(render_readme_section(reg), encoding="utf-8", newline="")
+        files[label] = f
+    return subprocess.run(
+        ["git", "merge-file", "-p", "a.md", "base.md", "b.md"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+
+
+def test_merge_same_section_non_adjacent(tmp_path):
+    ea = _entry("cli", "aaa-first-new")
+    eb = _entry("cli", "zzz-last-new")
+    r = _merge(tmp_path, REGISTRY, REGISTRY + (ea,), REGISTRY + (eb,))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout == render_readme_section(REGISTRY + (ea, eb))
+
+
+def test_merge_different_sections(tmp_path):
+    ea = _entry("cli", "mmm-new")
+    eb = _entry("gate", "mmm-new")
+    r = _merge(tmp_path, REGISTRY, REGISTRY + (ea,), REGISTRY + (eb,))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout == render_readme_section(REGISTRY + (ea, eb))
 
 
 def test_readme_block_matches_render():
