@@ -229,9 +229,9 @@ def _contract():
     return {
         "id": "board", "version": 1, "schema_version": 2, "contract_sha256": "a" * 64,
         "requirements": [{"id": "REQ-1", "description": "one", "assurance": [{"kind": "scenario", "reference": "s;one"}]}],
-        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["s;one"], "layer": "unit"}],
-        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["s;one"],
-                        "failure_case_ids": ["s;one"], "surfaces": ["controller"], "risk": "low",
+        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["s;one", "s;fails"], "layer": "unit"}],
+        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["s;one", "s;fails"],
+                        "failure_case_ids": ["s;fails"], "surfaces": ["controller"], "risk": "low",
                         "architecture": "controller-sqlite", "visible_behavior": False}],
     }
 
