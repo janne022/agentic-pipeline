@@ -81,7 +81,8 @@ def test_held_draft_can_refresh_and_correct_dependencies_before_approval(tmp_pat
         "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "c" * 64,
         "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
         "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
-        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"]}],
+        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"],
+                    "risk": "low", "surfaces": ["domain"]}],
     }
     with pytest.raises(ControllerError) as held:
         ctrl.approve_contract("a", contract=contract, approver="planner", expected_revision=state["revision"], idempotency_key="approve")

@@ -11,7 +11,8 @@ CONTRACT = {
     "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "c" * 64,
     "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
     "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
-    "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"]}],
+    "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"],
+                    "risk": "low", "surfaces": ["domain"]}],
 }
 
 
@@ -124,21 +125,66 @@ def test_shared_worktree_across_features(tmp_path):
     assert exc.value.code == "worktree_lease_busy"
 
 
-def test_path_alias_claim_refused(tmp_path):
-    ctrl = Controller(tmp_path / "controller.db")
-    target = tmp_path / "target"
+def _alias_of(tmp_path, kind):
+    """Return (claimed_dir, alias_path_for_the_same_directory), or skip if the FS cannot make the alias."""
+    if kind == "symlink":
+        target = tmp_path / "target"
+        target.mkdir()
+        alias = tmp_path / "alias"
+        try:
+            alias.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("directory symlinks are unavailable")
+        return target, alias
+    target = tmp_path / "Repo"
     target.mkdir()
-    alias = tmp_path / "alias"
-    try:
-        alias.symlink_to(target, target_is_directory=True)
-    except OSError:
-        pytest.skip("directory symlinks are unavailable")
+    alias = tmp_path / "REPO"
+    if not alias.exists():
+        pytest.skip("case-sensitive filesystem: no case-variant alias of one directory")
+    return target, alias
+
+
+@pytest.mark.parametrize("kind", ["symlink", "case"])
+def test_path_alias_claim_refused(tmp_path, kind):
+    ctrl = Controller(tmp_path / "controller.db")
+    target, alias = _alias_of(tmp_path, kind)
     owner = _ready_feature(ctrl, "owner", target)
     via_alias = _ready_feature(ctrl, "via-alias", alias)
     _claim(ctrl, "owner", owner)
     with pytest.raises(ControllerError) as exc:
         _claim(ctrl, "via-alias", via_alias)
     assert exc.value.code == "worktree_lease_busy"
+
+
+def test_duplicate_events_idempotent(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    ready = _ready_feature(ctrl, "first", shared)
+    claimed = _claim(ctrl, "first", ready)
+    replayed = _claim(ctrl, "first", ready)  # same key and payload: the cached receipt, not a second lease
+    assert replayed == claimed
+
+    def counts():
+        with ctrl._connect() as conn:
+            return (conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0],
+                    conn.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0])
+
+    after_claim = counts()
+    assert after_claim[0] == 1
+    lease_id = claimed["lease"]["lease_id"]
+    release = dict(lease_id=lease_id, head_sha="b" * 40, summary="done",
+                   expected_revision=claimed["state"]["revision"], idempotency_key="req-first")
+    released = ctrl.request_milestone_verification("first", "M1", **release)
+    after_release = counts()
+    assert after_release[0] == 1 and after_release[1] == after_claim[1] + 1
+    replay = ctrl.request_milestone_verification("first", "M1", **release)
+    # A replayed release is deliberately annotated as a historical receipt that authorizes no reuse.
+    assert replay.pop("receipt_observation") == "historical_unverified"
+    assert replay.pop("worktree_reuse_authorized") is False
+    assert replay == released
+    assert counts() == after_release
+    assert ctrl.get_feature("first")["revision"] == released["revision"]
 
 
 def test_case_variant_claim_refused(tmp_path, monkeypatch):

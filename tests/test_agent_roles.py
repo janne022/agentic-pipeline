@@ -258,6 +258,15 @@ def test_planner_body_states_what_the_main_session_may_do() -> None:
     assert "bounded final report" in body
 
 
+def test_planner_dispatches_through_tickets() -> None:
+    # #397: the ticket is the only channel between the planner and its subagents
+    body = " ".join((ar.DATA / "planner.md").read_text(encoding="utf-8").split())
+    assert "hpipe ticket new" in body
+    assert "hpipe ticket brief" in body
+    assert "hpipe ticket check-report" in body
+    assert "do not fill the gaps yourself" in body
+
+
 def _main(roles: list, name: str = "planner") -> dict:
     return _role(roles, name)["main_session"]
 

@@ -224,8 +224,11 @@ class Belt:
             return gate or self._stop("owner_decision", None, f"feature is {state}",
                                       f"decide how to proceed with the {state} feature: resume, re-approve or cancel it",
                                       {"feature_state": state})
+        refused = self._refused_wait(f)
+        if refused is not None:
+            return refused
         if self._file_pending_failure(f):
-            return None
+            return self._refused_wait(f)
         if state == "QA_DEFECTS" and self.st.get("qa_rounds", 0) >= self.max_qa_rounds:
             return self._stop("owner_decision", None, f"QA found defects in {self.st['qa_rounds']} rounds",
                               "review the QA defects and decide: fix the contract, accept, or cancel",
@@ -361,7 +364,7 @@ class Belt:
                             "tests_run": list(obs.get("tests_run") or [])}
             self._save()
             self._file_failure(d)
-            return None
+            return self._refused_wait(self.ctl.get_feature(fid))
         self.ctl.request_milestone_verification(
             fid, mid, lease_id=d["lease_id"], head_sha=obs.get("head_sha") or f["head_sha"],
             summary=str(obs.get("output") or "worker completed"),
@@ -389,6 +392,24 @@ class Belt:
         self._file_failure(d)
         return True
 
+    def _refused_wait(self, f: dict) -> RunResult | None:
+        """A failure the controller refused to classify stays refused until the owner acts: wait, never re-file."""
+        d = self.st.get("dispatch")
+        if not d or not (d.get("failure") or {}).get("refused"):
+            return None
+        m = next((m for m in f["milestones"] if m["id"] == d["milestone_id"]), None)
+        if m is None or m["state"] not in _UNFILED_FAILURE_STATES:
+            return None
+        mid, fl = d["milestone_id"], d["failure"]
+        # The owner acted (state moved, or a failed attempt was recorded since the refusal): carry on, no re-filing.
+        if m["state"] != fl.get("refused_state", m["state"]) or (
+                len(self.ctl.failure_attempts(self.fid, mid)) > fl.get("refused_attempts", 0)):
+            return None
+        return RunResult("waiting", waiting_on=(
+            f"owner action needed on milestone {mid}: the worker/verifier reported an oracle failure with no failing "
+            f"case ids; the belt did not record or reclassify it ({fl['refused']}). "
+            f"Worker output: {str(fl.get('output', ''))[:500]}"))
+
     def _file_failure(self, d: dict) -> None:
         mid, fl = d["milestone_id"], d["failure"]
         f = self.ctl.get_feature(self.fid)
@@ -399,10 +420,17 @@ class Belt:
                 changed_paths=fl["changed_paths"], tests_run=fl["tests_run"], open_criteria=fl["failing_ids"],
                 owned_resources=[], next_command=[], expected_revision=f["revision"],
                 idempotency_key=self._key("checkpoint", d["run_id"]))
-        self.ctl.record_failed_attempt(
-            self.fid, mid, recorder="belt", idempotency_key=self._key("fail", d["run_id"]),
-            failing_ids=fl["failing_ids"], output=fl["output"], infrastructure_error=fl["infrastructure_error"],
-            oracle_invalid=fl["oracle_invalid"], spec_ambiguous=fl["spec_ambiguous"])
+        try:
+            self.ctl.record_failed_attempt(
+                self.fid, mid, recorder="belt", idempotency_key=self._key("fail", d["run_id"]),
+                failing_ids=fl["failing_ids"], output=fl["output"], infrastructure_error=fl["infrastructure_error"],
+                oracle_invalid=fl["oracle_invalid"], spec_ambiguous=fl["spec_ambiguous"])
+        except ControllerError as exc:
+            if exc.code != "oracle_failure_without_cases":
+                raise
+            fl["refused"] = "oracle_failure_without_cases"  # handled: waits on the owner, never re-filed
+            fl["refused_state"] = next(x for x in self.ctl.get_feature(self.fid)["milestones"] if x["id"] == mid)["state"]
+            fl["refused_attempts"] = len(self.ctl.failure_attempts(self.fid, mid))
         fl["recorded"] = True
         self._save()
 
@@ -433,7 +461,7 @@ class Belt:
                         **failure}
         self._save()
         self._file_failure(d)
-        return None
+        return self._refused_wait(self.ctl.get_feature(self.fid))
 
     # -- CI, QA, merge ----------------------------------------------------------
     def _pr(self) -> int | None:

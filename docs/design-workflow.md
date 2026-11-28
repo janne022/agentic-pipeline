@@ -37,6 +37,16 @@ records `{artifact_hash, approver, requester, approved_at}`.
   are free name strings and are not authenticated. The approval is refused when
   they match (case-insensitive) or when the approver is a worker that held a
   lease on the feature. Authenticated identity may replace this later.
+- Approve-then-lease is refused too: `acquire_lease` returns
+  `self_approval_refused` when the worker id (trimmed, case-insensitive) is an
+  approver of the current artifact hash, before anything is written.
+- The approval is journaled as a `PRODUCT_DIRECTION_APPROVED` event (station
+  `product-direction`, no revision bump) in the same transaction as the row, so
+  it appears in the feature history. A repeat approval by the same approver of
+  the same hash adds no second event.
+- Flag precedence: `requires_product_direction: true` on the contract wins over
+  `false` on a milestone, and gates every milestone. With the contract flag
+  false or absent, only milestones that set it to `true` are gated.
 
 #### When it happens, what is reviewed, how it is recorded
 
@@ -66,11 +76,16 @@ in the read-only board API and feature view.
 | `not_required` | neither the contract nor any milestone sets `requires_product_direction` |
 | `pending` | no approval for the current hash (also when an artifact file is missing, current hash is then null) |
 | `approved` | an approval exists for the current hash |
-| `stale` | this feature was approved before, but only for an older hash |
+| `stale` | an approval recorded for this feature exists, but only for an older hash |
 
-`stale` is display only (approval rows carry a `feature_id` that is NULL for
-rows recorded before this column existed; those show `pending`). Dispatch
-checks the current hash alone.
+Approval is per artifact hash, not per feature: two features whose artifacts
+hash the same are both `approved` by one approval (this matches what dispatch
+accepts), and `approved_for_feature` names the feature it was recorded for
+(its own row is preferred when it has one). A legacy row with a NULL
+`feature_id` counts for a matching current hash (`approved_for_feature` is
+null) but cannot be attributed to a feature when the hash is old, so it never
+makes a feature `stale`; that shows `pending`. `stale` is display only.
+Dispatch checks the current hash alone.
 
 ## UI versus logic
 

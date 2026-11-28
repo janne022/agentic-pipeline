@@ -57,6 +57,10 @@ EVENT_STATIONS: dict[str, str] = {
     "LANDING_VERIFIED": "release",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "RELEASE_MERGE_REQUESTED": "release",  # g0:allow:secrets #277 public event enum, not a credential
     "RELEASE_MERGED": "release",  # g0:allow:secrets #277 public event enum, not a credential
+    "PRODUCT_DIRECTION_APPROVED": "product-direction",  # g0:allow:secrets #369 public event enum, not a credential
+    "TEST_CORRECTION_APPROVED": "spec-verification",  # g0:allow:secrets #279 signed-approval event, not a credential
+    "TEST_CORRECTION_REQUESTED": "spec-verification",  # g0:allow:secrets #366 public event enum, not a credential
+    "TEST_CORRECTION_REJECTED": "spec-verification",  # g0:allow:secrets #366 public event enum, not a credential
     "RELEASE_MERGE_REFUSED": "release",  # g0:allow:secrets #277 public event enum, not a credential
     "BLOCKED_EXTERNAL": "pipeline-tooling",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     NOTE_EVENT: "pipeline-tooling",  # replaced by the note's own station
@@ -68,7 +72,7 @@ REFUSAL_METHOD_STATIONS: dict[str, str] = {
     **dict.fromkeys(("create_feature", "update_feature_card", "set_feature_dependencies"), "spec"),
     **dict.fromkeys(("approve_contract", "resolve_milestone_routing", "record_dispatch_routing"), "planner-contract"),
     "approve_product_direction": "product-direction",
-    **dict.fromkeys(("record_spec_verification", "request_test_correction", "approve_test_correction"), "spec-verification"),
+    **dict.fromkeys(("record_spec_verification", "request_test_correction", "approve_test_correction", "reject_test_correction"), "spec-verification"),
     **dict.fromkeys((
         "schedule_next_milestone", "acquire_lease", "expire_leases", "build_session_package", "record_checkpoint",
         "register_owned_resource", "spawn_supervised_process", "recover_interrupted_worker", "record_failed_attempt",

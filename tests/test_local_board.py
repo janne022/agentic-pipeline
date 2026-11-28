@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.local_board import BoardServer, init_controller_database, is_controller_database, main
+from hermes_pipeline.local_board import PAGE, BoardServer, init_controller_database, is_controller_database, main
 
 
 @pytest.fixture
@@ -229,9 +229,9 @@ def _contract():
     return {
         "id": "board", "version": 1, "schema_version": 2, "contract_sha256": "a" * 64,
         "requirements": [{"id": "REQ-1", "description": "one", "assurance": [{"kind": "scenario", "reference": "s;one"}]}],
-        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["s;one"], "layer": "unit"}],
-        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["s;one"],
-                        "failure_case_ids": ["s;one"], "surfaces": ["controller"], "risk": "low",
+        "coverage": [{"requirement_id": "REQ-1", "case_ids": ["s;one", "s;fails"], "layer": "unit"}],
+        "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["s;one", "s;fails"],
+                        "failure_case_ids": ["s;fails"], "surfaces": ["controller"], "risk": "low",
                         "architecture": "controller-sqlite", "visible_behavior": False}],
     }
 
@@ -366,6 +366,20 @@ def test_worker_calls_stay_worker_and_invalid_or_mismatched_actor_is_refused(boa
     assert err.value.code == 'idempotency_payload_conflict'
 
 
+@pytest.mark.parametrize('raw', [json.dumps([1, 2]), json.dumps('x'), '3', 'not json'])
+def test_card_get_survives_non_object_contract_json(board, tmp_path, raw):
+    server, controller = board
+    controller.create_feature('card-n', repository='owner/repo', worktree_path=str(tmp_path), branch='main',
+                              base_sha='a' * 40, idempotency_key='create-n')
+    db = sqlite3.connect(tmp_path / 'controller.db')
+    db.execute("UPDATE features SET contract_json = ? WHERE feature_id = 'card-n'", (raw,))
+    db.commit()
+    db.close()
+    code, data = call(server, 'GET', '/api/cards/card-n')
+    assert code == 200
+    assert data['feature']['product_direction']['state'] == 'not_required'
+
+
 def test_board_shows_product_direction_state_and_approver(board, tmp_path):
     from hermes_pipeline.controller import product_direction_hash
     server, controller = board
@@ -388,10 +402,151 @@ def test_board_shows_product_direction_state_and_approver(board, tmp_path):
     controller.approve_product_direction('card-a', approver='owner-jane', requester='designer', artifact_hash=old)
     pd = shown()
     assert pd['state'] == 'approved' and pd['approver'] == 'owner-jane' and pd['approved_artifact_hash'] == old
-    assert set(pd) == {'required', 'state', 'current_artifact_hash', 'approved_artifact_hash', 'approver', 'approved_at'}
+    assert set(pd) == {'required', 'state', 'current_artifact_hash', 'approved_artifact_hash', 'approver', 'approved_at',
+                  'approved_for_feature'}
     (tmp_path / 'DESIGN.md').write_text('changed\n')
     pd = shown()
     assert pd['state'] == 'stale' and pd['approved_artifact_hash'] == old
     assert pd['current_artifact_hash'] != old
     page = call(server, 'GET', '/')[1].decode()
     assert 'Product direction' in page and 'not authenticated' in page and 're-approval' in page
+
+
+def test_card_payload_carries_read_only_traceability_summary(board, tmp_path):
+    server, controller = board
+    body = {'feature_id': 'card-t', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'b', 'base_sha': '0' * 40, 'idempotency_key': 'create-t'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    feature = call(server, 'GET', '/api/cards/card-t')[1]['feature']
+    assert feature['traceability'] == {'verified': 0, 'missing': 0, 'stale': 0, 'unsupported': 0}
+    contract = {'requirements': [{'id': 'R1'}, {'id': 'R2'}], 'coverage': [{'requirement_id': 'R1', 'case_ids': ['c1']}],
+                'milestones': []}
+    with sqlite3.connect(controller.db_path) as conn:
+        conn.execute('UPDATE features SET contract_json = ? WHERE feature_id = ?', (json.dumps(contract), 'card-t'))
+    summary = call(server, 'GET', '/api/cards/card-t')[1]['feature']['traceability']
+    assert summary == {'verified': 0, 'missing': 2, 'stale': 0, 'unsupported': 0}
+    assert 'Traceability' in PAGE.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('bad', [{'requirements': 'R1'}, {'requirements': [1]}])
+def test_card_read_survives_a_malformed_contract(board, tmp_path, bad):
+    server, controller = board
+    body = {'feature_id': 'card-m', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'b', 'base_sha': '0' * 40, 'idempotency_key': 'create-m'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    with sqlite3.connect(controller.db_path) as conn:
+        conn.execute('UPDATE features SET contract_json = ? WHERE feature_id = ?', (json.dumps(bad), 'card-m'))
+    status, payload = call(server, 'GET', '/api/cards/card-m')[:2]
+    assert status == 200
+    assert payload['feature']['traceability'] is None
+
+
+def _many_events(board, tmp_path, edits):
+    server, controller = board
+    body = {'feature_id': 'card-a', 'repository': 'owner/repo', 'worktree_path': str(tmp_path),
+            'branch': 'main', 'base_sha': 'a' * 40, 'idempotency_key': 'create-a'}
+    assert call(server, 'POST', '/api/cards', body, **headers(server))[0] == 200
+    for i in range(edits):
+        edit = {'title': f'T{i}', 'description': 'D', 'expected_revision': i + 1, 'idempotency_key': f'edit-{i}'}
+        assert call(server, 'POST', '/api/cards/card-a', edit, **headers(server))[0] == 200
+    return server, controller
+
+
+def test_history_default_limit_is_200_and_reports_older_events(board, tmp_path):
+    server, controller = _many_events(board, tmp_path, 204)  # 205 events with create
+    all_seqs = [e['seq'] for e in controller.list_events('card-a')]
+    assert len(all_seqs) == 205
+    code, data = call(server, 'GET', '/api/cards/card-a/history')
+    assert code == 200
+    assert [e['seq'] for e in data['events']] == all_seqs[-200:]
+    assert data['next_before_seq'] == all_seqs[-200]
+
+
+def test_history_small_feature_has_no_next_cursor(board, tmp_path):
+    server, _ = _many_events(board, tmp_path, 2)
+    code, data = call(server, 'GET', '/api/cards/card-a/history')
+    assert code == 200 and len(data['events']) == 3 and data['next_before_seq'] is None
+    code, data = call(server, 'GET', '/api/cards/card-a/history?limit=3')
+    assert code == 200 and len(data['events']) == 3 and data['next_before_seq'] is None
+
+
+def test_history_limit_and_before_seq_page_back_to_the_start(board, tmp_path):
+    server, controller = _many_events(board, tmp_path, 6)  # 7 events
+    all_seqs = [e['seq'] for e in controller.list_events('card-a')]
+    code, page1 = call(server, 'GET', '/api/cards/card-a/history?limit=3')
+    assert code == 200 and [e['seq'] for e in page1['events']] == all_seqs[-3:]
+    assert page1['next_before_seq'] == all_seqs[-3]
+    code, page2 = call(server, 'GET', f"/api/cards/card-a/history?limit=3&before_seq={page1['next_before_seq']}")
+    assert [e['seq'] for e in page2['events']] == all_seqs[-6:-3]
+    assert page2['next_before_seq'] == all_seqs[-6]
+    code, page3 = call(server, 'GET', f"/api/cards/card-a/history?limit=3&before_seq={page2['next_before_seq']}")
+    assert [e['seq'] for e in page3['events']] == all_seqs[:1]
+    assert page3['next_before_seq'] is None
+    code, empty = call(server, 'GET', f'/api/cards/card-a/history?before_seq={all_seqs[0]}')
+    assert code == 200 and empty == {'events': [], 'next_before_seq': None}
+
+
+@pytest.mark.parametrize('query', ['limit=0', 'limit=1001', 'limit=-1', 'limit=abc', 'limit=', 'limit=1.5',
+                                   'limit=%201', 'limit=1&limit=2'])
+def test_history_rejects_invalid_limit(board, tmp_path, query):
+    server, _ = _many_events(board, tmp_path, 1)
+    assert call(server, 'GET', '/api/cards/card-a/history?' + query) == (400, {'error': 'invalid_limit'})
+
+
+@pytest.mark.parametrize('query', ['before_seq=abc', 'before_seq=', 'before_seq=1.5', 'before_seq=-1',
+                                   'before_seq=1&before_seq=2'])
+def test_history_rejects_invalid_before_seq(board, tmp_path, query):
+    server, _ = _many_events(board, tmp_path, 1)
+    assert call(server, 'GET', '/api/cards/card-a/history?' + query) == (400, {'error': 'invalid_before_seq'})
+
+
+def test_history_limit_bounds_are_accepted(board, tmp_path):
+    server, _ = _many_events(board, tmp_path, 1)
+    assert call(server, 'GET', '/api/cards/card-a/history?limit=1')[0] == 200
+    assert call(server, 'GET', '/api/cards/card-a/history?limit=1000')[0] == 200
+    # Unknown features stay indistinguishable even with a valid query.
+    assert call(server, 'GET', '/api/cards/nope/history?limit=3') == (404, {'error': 'not_found'})
+
+
+def test_list_events_default_is_unbounded_and_bound_is_applied_in_sql(board, tmp_path):
+    _, controller = _many_events(board, tmp_path, 4)
+    everything = controller.list_events('card-a')
+    assert len(everything) == 5
+    assert [e['seq'] for e in controller.list_events('card-a', limit=2)] == [e['seq'] for e in everything[-2:]]
+    cut = everything[3]['seq']
+    assert [e['seq'] for e in controller.list_events('card-a', before_seq=cut)] == [e['seq'] for e in everything[:3]]
+
+
+def test_native_block_without_prerequisite_journals_the_given_actor_role(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    controller.handle_native_compatibility_request(
+        'card-a', 'M1', native_action='kanban_block', reason='unfinished', actor_role='human-board',
+        **_worker_kwargs(state, 'b1'))
+    last = controller.list_events('card-a')[-1]
+    assert last['event_type'].lower().startswith('milestone_checkpoint')
+    assert last['actor_role'] == 'human-board'
+    assert controller.verify_journal_replay('card-a')
+
+
+def test_native_block_without_prerequisite_defaults_to_worker(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    controller.handle_native_compatibility_request(
+        'card-a', 'M1', native_action='kanban_block', reason='unfinished', **_worker_kwargs(state, 'b1'))
+    assert controller.list_events('card-a')[-1]['actor_role'] == 'worker'
+
+
+def test_native_request_review_journals_the_given_actor_role(board, tmp_path):
+    _, controller = board
+    state = _leased(controller, tmp_path)
+    controller.handle_native_compatibility_request(
+        'card-a', 'M1', native_action='kanban_request_review', actor_role='human-board',
+        **_worker_kwargs(state, 'r1'))
+    last = controller.list_events('card-a')[-1]
+    assert last['event_type'].startswith('FINAL_QA_')
+    assert last['actor_role'] == 'human-board'
+    with pytest.raises(ControllerError) as err:
+        controller.handle_native_compatibility_request(
+            'card-a', 'M1', native_action='kanban_request_review', actor_role='x', **_worker_kwargs(state, 'r2'))
+    assert err.value.code == 'invalid_actor_role'

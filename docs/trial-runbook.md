@@ -138,6 +138,12 @@ Approve the contract. The owner is the approver:
 hpipe controller approve-contract --feature <f> --contract-file <contract.json> --expected-revision <n> --approver <owner-name> --idempotency-key <f>-contract
 ```
 
+`approve-contract` refuses a contract without `schema_version: 2` (or with any
+other version); there is no migration, so re-plan an old-schema contract. It
+also checks milestones at their effective defaults: an omitted `risk` is `high`
+and omitted `surfaces` is `["controller"]`, so such a milestone needs an
+invariant and a failure-path case.
+
 Record independent spec verification. Run the `spec-verifier` subagent against
 the contract, then record its verdict. The verifier must differ from the
 planner, from whoever approved the contract and from every worker. The contract

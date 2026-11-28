@@ -108,6 +108,41 @@ class TestGatesValidation:
         assert isinstance(e, E2ESpec)
         assert e.compose_file == "docker-compose.yml" and e.journeys_precheck is True
 
+    def test_e2e_job_shape_keys_reach_the_plan(self, tmp_path):
+        from hermes_pipeline.manifest import plan_gates
+
+        p = write(
+            tmp_path,
+            ".hermes/pipeline.yaml",
+            "version: 1\ngates:\n  e2e:\n    cmd: x\n    timeout_minutes: 30\n"
+            "    setup: node\n    runs_on: [self-hosted, Linux]\n",
+        )
+        m = load_validate(p)
+        e = m.gates["e2e"]
+        assert (e.timeout_minutes, e.setup, e.runs_on) == (30, "node", ["self-hosted", "Linux"])
+        entry = next(g for g in plan_gates(m) if g["name"] == "e2e")
+        assert (entry["timeout_minutes"], entry["setup"], entry["runs_on"]) == (
+            30, "node", ["self-hosted", "Linux"],
+        )
+
+    @pytest.mark.parametrize(
+        "body, needle",
+        [
+            ("timeout_minutes: soon", "gates.e2e.timeout_minutes"),
+            ("setup: ruby", "gates.e2e.setup"),
+            ("runs_on: []", "gates.e2e.runs_on"),
+        ],
+    )
+    def test_e2e_bad_job_shape_keys_are_config_errors(self, tmp_path, body, needle):
+        p = write(
+            tmp_path,
+            ".hermes/pipeline.yaml",
+            f"version: 1\ngates:\n  e2e:\n    cmd: x\n    {body}\n",
+        )
+        with pytest.raises(ManifestError) as ei:
+            load_validate(p)
+        assert any(needle in e for e in ei.value.errors)
+
     def test_e2e_services_without_compose_file_is_config_error(self, tmp_path):
         p = write(
             tmp_path,
