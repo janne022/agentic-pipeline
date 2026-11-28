@@ -182,7 +182,7 @@ FROZEN_EVENT_TYPES = [
     "MILESTONE_VERIFIED",
     "MODEL_DISPATCH_ROUTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MODEL_ROUTED",
-    "PRODUCT_DIRECTION_APPROVED",
+    "PRODUCT_DIRECTION_APPROVED",  # g0:allow:secrets #369 public event enum, not a credential
     "RELEASE_MERGED",
     "RELEASE_MERGE_REFUSED",
     "RELEASE_MERGE_REQUESTED",

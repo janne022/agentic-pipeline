@@ -243,7 +243,7 @@ def test_approval_is_journaled_and_visible_in_history(tmp_path):
     events = c.list_events("f1")
     assert len(events) == before + 1
     ev = events[-1]
-    assert ev["event_type"] == "PRODUCT_DIRECTION_APPROVED"
+    assert ev["event_type"] == "PRODUCT_DIRECTION_APPROVED"  # g0:allow:secrets #369 public event enum, not a credential
     assert ev["actor_role"] == "owner-jane"
     assert ev["details"]["artifact_hash"] == h and ev["details"]["requester"] == "designer-1"
     assert ev["new_revision"] == ev["expected_revision"]  # no revision bump
@@ -263,7 +263,7 @@ def test_repeat_approval_does_not_fail_and_journals_once(tmp_path):
     _approve(c, repo)
     _approve(c, repo)
     kinds = [e["event_type"] for e in c.list_events("f1")]
-    assert kinds.count("PRODUCT_DIRECTION_APPROVED") == 1
+    assert kinds.count("PRODUCT_DIRECTION_APPROVED") == 1  # g0:allow:secrets #369 public event enum, not a credential
 
 
 def test_approver_cannot_then_lease_as_worker(tmp_path):

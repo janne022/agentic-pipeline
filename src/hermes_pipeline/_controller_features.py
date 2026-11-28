@@ -458,7 +458,7 @@ class _FeaturesMixin:
                 if conn.execute("SELECT 1 FROM journal_events WHERE idempotency_key = ?", (key,)).fetchone() is None:
                     # No revision bump: the approval changes no feature state, so replay still chains.
                     self._append_journal(
-                        conn, feature_id=feature_id, milestone_id=None, event_type="PRODUCT_DIRECTION_APPROVED",
+                        conn, feature_id=feature_id, milestone_id=None, event_type="PRODUCT_DIRECTION_APPROVED",  # g0:allow:secrets #369 public event enum, not a credential
                         actor_role=approver, run_id=None, lease_id=None,
                         expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
                         contract_hash=feature["contract_sha256"], evidence_ids=[], idempotency_key=key,
