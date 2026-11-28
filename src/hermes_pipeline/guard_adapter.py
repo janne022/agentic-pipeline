@@ -77,14 +77,27 @@ def _block(message: str) -> int:
 
 
 def _is_git_marker(path: Path) -> bool:
-    if path.is_dir():
-        return True
-    if not path.is_file():
-        return False
+    """Whether ``path`` (a ``.git`` entry) is one git itself would accept.
+
+    A directory needs a ``HEAD`` file. A file needs a first line
+    ``gitdir: <path>`` naming an existing directory (a relative path is taken
+    against the file's directory). Anything else is skipped, as git does.
+    """
     try:
+        if path.is_dir():
+            return (path / "HEAD").is_file()
+        if not path.is_file():
+            return False
         with path.open("rb") as handle:
-            return handle.read(7) == b"gitdir:"
-    except OSError:
+            first = handle.readline(4096)
+        text = first.decode("utf-8", errors="replace").rstrip()
+        if not text.startswith("gitdir:"):
+            return False
+        target = text[len("gitdir:"):].strip()
+        if not target:
+            return False
+        return (path.parent / target).is_dir()
+    except (OSError, ValueError):
         return False
 
 
@@ -294,6 +307,10 @@ def ensure_gate_wheel(source: Any) -> Path:
     A cache entry is trusted only after its sha256 is recomputed; a download is
     verified before it is moved into the cache, so unverified bytes never sit
     where a later push would find them.
+
+    The returned path is a private copy (a fresh 0o700 temp dir, same wheel
+    filename, re-hashed), not the cache path, so the cache cannot be swapped
+    between verification and use. The caller removes ``path.parent`` after use.
     """
     import tempfile
 
@@ -301,7 +318,7 @@ def ensure_gate_wheel(source: Any) -> Path:
     target = cache / source.wheel_name
     try:
         if target.is_file() and _sha256_of(target) == source.sha256:
-            return target
+            return _private_copy(target, source)
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
             staged = Path(tmp) / source.wheel_name
@@ -312,11 +329,49 @@ def ensure_gate_wheel(source: Any) -> Path:
                     f"sha256 mismatch for {source.url}: manifest pins "
                     f"{source.sha256}, the download is {got}")
             os.replace(staged, target)
+        return _private_copy(target, source)
     except GateSourceError:
         raise
     except OSError as exc:
         raise GateSourceError(f"cannot fetch the pinned gate wheel {source.url}: {exc}") from exc
-    return target
+
+
+def _private_copy(verified: Path, source: Any) -> Path:
+    """Copy verified wheel bytes into a fresh private temp dir and re-hash the copy."""
+    import shutil
+    import tempfile
+
+    private = Path(tempfile.mkdtemp(prefix="hpipe-gate-"))
+    try:
+        if os.name == "posix":
+            private.chmod(0o700)
+        copy = private / source.wheel_name
+        shutil.copyfile(verified, copy)
+        got = _sha256_of(copy)
+        if got != source.sha256:
+            raise GateSourceError(
+                f"the gate wheel changed after verification: pinned {source.sha256}, "
+                f"the private copy is {got}")
+    except BaseException:
+        shutil.rmtree(private, ignore_errors=True)
+        raise
+    return copy
+
+
+def _pins_release(repo: Path) -> bool:
+    """True when the manifest's raw YAML (safe_load only) says gate_source.mode == release.
+
+    False when the text cannot be read or parsed, or is not a mapping.
+    """
+    try:
+        import yaml
+
+        text = (repo / ".hermes" / "pipeline.yaml").read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+    except Exception:
+        return False
+    gate_source = data.get("gate_source") if isinstance(data, dict) else None
+    return isinstance(gate_source, dict) and gate_source.get("mode") == "release"
 
 
 def _load_gate_source(repo: Path) -> tuple[Any, str | None]:
@@ -351,10 +406,23 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
       `uvx ... hpipe gate <name>`;
     - manifest unreadable: the vendored copy when there is one, otherwise a
       blocking failure (an unreadable manifest must not turn the gates off).
+      Exception: a manifest whose raw YAML pins `gate_source.mode: release` but
+      fails validation blocks; it never downgrades to the vendored copy.
     """
+    import shutil
+
+    private_wheels: list[Path] = []
+    try:
+        return _push_gate_failures(cwd, source, private_wheels)
+    finally:  # the private wheel copy never outlives the gate run
+        for wheel_path in private_wheels:
+            shutil.rmtree(wheel_path.parent, ignore_errors=True)
+
+
+def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path]) -> list[str]:
     import subprocess  # only the push path spawns processes
 
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+    top =subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
                          capture_output=True, text=True, timeout=30)
     if top.returncode != 0:
         return []
@@ -363,6 +431,10 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
     gate_source, problem = _load_gate_source(repo)
     wheel: Path | None = None
     if gate_source is None:
+        if _pins_release(repo):
+            return [f"[gate-source] .hermes/pipeline.yaml pins release gates but does not "
+                    f"validate ({problem}); refusing to fall back to the vendored copy. "
+                    "Fix the manifest."]
         if not runner.is_file():
             return [f"[gate-source] .hermes/pipeline.yaml is unreadable ({problem}) and "
                     f"the repository has no vendored {RUN_GATE.as_posix()}: no pipeline gate "
@@ -370,6 +442,7 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
     elif gate_source.mode == "release":
         try:
             wheel = ensure_gate_wheel(gate_source)
+            private_wheels.append(wheel)
         except GateSourceError as exc:
             return [f"[gate-source] release gates unavailable: {exc}"]
     elif not runner.is_file():

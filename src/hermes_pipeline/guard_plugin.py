@@ -332,6 +332,31 @@ _GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"
 _PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
                             "--recurse-submodules"}
 _PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
+# Long options of `git push -h` in git 2.43. git accepts any unambiguous prefix
+# of a long option, so `--mir` is `--mirror`; an exact match wins over a longer
+# option it prefixes (`--force` over `--force-with-lease`).
+_GIT_PUSH_LONG_OPTIONS = (
+    "--verbose", "--quiet", "--repo", "--all", "--branches", "--mirror", "--delete",
+    "--tags", "--dry-run", "--porcelain", "--force",
+    "--force-with-lease", "--no-force-with-lease",  # g0:allow:secrets #437 git option names, not credentials
+    "--force-if-includes", "--no-force-if-includes",
+    "--recurse-submodules", "--no-recurse-submodules",
+    "--thin", "--no-thin",
+    "--receive-pack", "--exec", "--set-upstream", "--progress", "--prune",
+    "--no-verify", "--verify", "--follow-tags", "--no-follow-tags", "--signed",
+    "--no-signed", "--atomic", "--no-atomic", "--push-option", "--ipv4", "--ipv6",
+    "--help",
+)
+
+
+def _canonical_push_option(token: str) -> str | None:
+    """The full long option a ``--x[=value]`` token means, or None when the
+    prefix is ambiguous or unknown (callers then act conservatively)."""
+    name = token.split("=", 1)[0]
+    if name in _GIT_PUSH_LONG_OPTIONS:
+        return name
+    matches = [option for option in _GIT_PUSH_LONG_OPTIONS if option.startswith(name)]
+    return matches[0] if len(matches) == 1 and len(name) > 2 else None
 _GIT_NAMES = {"git", "git.exe", "git.cmd"}
 _MAX_NESTING = 3
 # The flag after which a shell takes its script as one word. Only that word is
@@ -481,11 +506,16 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
     index = 0
     while index < len(arguments):
         token = arguments[index]
-        if token in _PUSH_OPTIONS_WITH_VALUE:
+        if token.startswith("--") and len(token) > 2:
+            option = _canonical_push_option(token)
+            if option is None or option in _PUSH_ALL_REFS:
+                all_refs = True  # ambiguous or unknown: it may cover every ref
+            elif option in _PUSH_OPTIONS_WITH_VALUE and "=" not in token:
+                index += 2
+                continue
+        elif token in _PUSH_OPTIONS_WITH_VALUE:
             index += 2
             continue
-        if token in _PUSH_ALL_REFS:
-            all_refs = True
         if not token.startswith("-"):
             positional.append(token)
         index += 1
@@ -801,6 +831,39 @@ def _executed_text(command: str) -> str | None:
         if not quoted and _SUBSTITUTION_RE.search(body):
             pieces.append(body)
     return "\n".join(pieces)
+
+
+_GUARD_CONFIG_INERT_COMMANDS = _INERT_COMMANDS - {"git", "gh"}
+
+
+def _heredoc_data_outside(command: str) -> str | None:
+    """The command text minus its heredoc bodies, when the bodies are only data.
+
+    ``None`` (judge the whole command) unless the command splits cleanly,
+    every command outside the bodies is in ``_INERT_COMMANDS`` (so none reads
+    its stdin as a program), and each body is quoted or holds no substitution.
+    """
+    try:
+        outside, bodies = _split_heredocs(command)
+        segments = _executed_segments(_join_continuations(outside))
+    except ValueError:
+        return None
+    for quoted, body in bodies:
+        if not quoted and _SUBSTITUTION_RE.search(body):
+            return None
+    for segment in segments:
+        index = _command_index(segment)
+        if index >= len(segment):
+            continue
+        name = _command_name(segment[index])
+        # git and gh can run a program that reads stdin (`git bisect run`,
+        # `git submodule foreach`, `git rebase -x`, aliases, `gh extension
+        # exec`), so they are not inert for this rule.
+        if name not in _GUARD_CONFIG_INERT_COMMANDS:
+            return None
+    if _GUARD_CONFIG_TEXT_RE.search(outside):
+        return None  # a protected path outside the bodies: judge the whole command
+    return outside
 
 
 def _check_database(command: str) -> dict[str, str] | None:
@@ -2116,8 +2179,19 @@ def _guard_config_shell_targets(command: str) -> list[str]:
     # in a command with a heredoc, counts as a write target. Over-blocks a
     # read-only one-liner on purpose; `python x.py` and
     # `python -m json.tool .mcp.json` carry no script text and stay allowed.
-    if _INTERPRETER_FLAG_RE.search(command) or (heredoc and _INTERPRETER_WORD_RE.search(command)):
-        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(command))
+    # A heredoc whose every command is inert only feeds the body to stdin as
+    # data (#395), so that branch scans the text outside the bodies; any other
+    # shape keeps the whole-command scan.
+    heredoc_text = command
+    if heredoc:
+        outside = _heredoc_data_outside(command)
+        if outside is not None:
+            heredoc_text = outside
+    if _INTERPRETER_FLAG_RE.search(command) or (
+        heredoc and _INTERPRETER_WORD_RE.search(heredoc_text)
+    ):
+        scan = command if _INTERPRETER_FLAG_RE.search(command) else heredoc_text
+        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(scan))
     return targets
 
 
