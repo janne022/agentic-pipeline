@@ -402,7 +402,8 @@ def test_board_shows_product_direction_state_and_approver(board, tmp_path):
     controller.approve_product_direction('card-a', approver='owner-jane', requester='designer', artifact_hash=old)
     pd = shown()
     assert pd['state'] == 'approved' and pd['approver'] == 'owner-jane' and pd['approved_artifact_hash'] == old
-    assert set(pd) == {'required', 'state', 'current_artifact_hash', 'approved_artifact_hash', 'approver', 'approved_at'}
+    assert set(pd) == {'required', 'state', 'current_artifact_hash', 'approved_artifact_hash', 'approver', 'approved_at',
+                  'approved_for_feature'}
     (tmp_path / 'DESIGN.md').write_text('changed\n')
     pd = shown()
     assert pd['state'] == 'stale' and pd['approved_artifact_hash'] == old
