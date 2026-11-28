@@ -118,7 +118,8 @@ def board_feature(state, controller):
     feature["verification_unavailable_reason"] = state["verification_unavailable_reason"]
     direction = controller.get_product_direction(state["feature_id"])
     feature["product_direction"] = {key: direction[key] for key in (
-        "required", "state", "current_artifact_hash", "approved_artifact_hash", "approver", "approved_at"
+        "required", "state", "current_artifact_hash", "approved_artifact_hash", "approver", "approved_at",
+        "approved_for_feature"
     )}
     feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
     feature["dependency_add_blocked"] = controller.dependency_add_blocked(state["feature_id"])
