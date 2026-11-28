@@ -66,7 +66,7 @@ def render_readme_section(registry: tuple[Feature, ...] | None = None) -> str:
         if not items:
             continue
         lines += [
-            f"<details><summary><b>{_TITLES[kind]}</b> ({len(items)})</summary>",
+            f"<details><summary><b>{_TITLES[kind]}</b></summary>",
             "",
             "| Feature | What it does | Reach | Notes |",
             "| --- | --- | --- | --- |",
