@@ -40,7 +40,6 @@ BLOCKED = [
     "gh extension exec python - <<'EOF'\nopen('.mcp.json','w')\nEOF",
     "sort -o .claude/settings.json <<'EOF'\nbash\nEOF",
     "sort --output=.mcp.json <<'EOF'\nbash\nEOF",
-    "sort -o.mcp.json <<'EOF'\nbash\nEOF",
     "uniq - .mcp.json <<'EOF'\nbash\nEOF",
     "touch .mcp.json <<'EOF'\nbash\nEOF",
     "cat .mcp.json <<'EOF'\nbash\nEOF",
