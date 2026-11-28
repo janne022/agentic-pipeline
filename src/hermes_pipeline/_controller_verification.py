@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import time
@@ -18,10 +19,12 @@ import uuid
 
 from . import test_correction
 from .acceptance_executor import digest, verify_artifacts, verify_frozen
+from .approval_signature import signers_path_for_freeze, touched_paths
 from .protected_set import diff_findings
 from .testing_contracts import LAYERS, SHA, validate_contract
 from ._controller_base import (
-    VERIFICATION_RESERVATION_TTL,
+    VERIFICATION_COMMAND_TIMEOUT,
+    verification_reservation_ttl,
     ControllerError,
     _generated_receipt_paths,
     _invalidate_stale_milestones,
@@ -61,8 +64,36 @@ def scrub_verifier_env(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def _run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int:
+    """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
+
+    Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
+    reservation is released. On POSIX the child leads its own session, so ``killpg`` reaches all of it;
+    elsewhere it falls back to killing the child (a Windows job object is not implemented).
+    """
+    posix = os.name == "posix"
+    with subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          start_new_session=posix) as proc:
+        try:
+            proc.communicate(timeout=timeout)
+        except BaseException:
+            if posix:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            else:
+                proc.kill()
+            proc.wait()
+            raise
+        return proc.returncode
+
+
 class _VerificationMixin:
     """Milestone verification methods and the worktree, reservation and receipt helpers they rely on."""
+
+    #: Verify command timeout in seconds; the reservation TTL is derived from it (#370).
+    _verification_timeout: float = VERIFICATION_COMMAND_TIMEOUT
 
     def _worktree_conflict(self, conn: sqlite3.Connection, worktree: str,
                            *, excluding_lease: str | None = None, owner: str | None = None) -> sqlite3.Row | None:
@@ -138,7 +169,7 @@ class _VerificationMixin:
                 now = time.time()
                 conn.execute(
                     "INSERT INTO verification_reservations VALUES (?, ?, ?, ?, ?, ?)",
-                    (reservation_id, feature_id, milestone_id, worktree, now, now + VERIFICATION_RESERVATION_TTL),
+                    (reservation_id, feature_id, milestone_id, worktree, now, now + verification_reservation_ttl(self._verification_timeout)),
                 )
                 conn.execute("COMMIT")
                 return reservation_id
@@ -236,6 +267,7 @@ class _VerificationMixin:
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
                 l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                self._refuse_weakened_protected_set(conn, f_row, defer_if_uncomputable=True)
                 self._stop_supervised_writers_for_release(conn, lease_id)
                 conn.execute(
                     "UPDATE leases SET status = 'RELEASED', fenced_reason = 'verification_requested' WHERE lease_id = ?",
@@ -279,6 +311,36 @@ class _VerificationMixin:
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
+
+    def _refuse_weakened_protected_set(
+        self, conn: Any, f_row: Any, baseline: dict[str, Any] | None = None, *, defer_if_uncomputable: bool = False,
+    ) -> None:
+        """Raise protected_set_weakened when the worktree weakens the protected set without an approved correction.
+
+        ``defer_if_uncomputable`` (request time only): when git cannot produce the diff (placeholder base sha, not a
+        repository, git missing) the check is skipped and left to independent verification, which runs it again and
+        does not defer. The verification path keeps its previous behaviour and lets such an error propagate.
+        """
+        if baseline is None:
+            baseline = json.loads(f_row["harness_baseline_json"]) if f_row["harness_baseline_json"] else {}
+        worktree = Path(f_row["canonical_worktree"])
+        try:
+            findings = diff_findings(worktree, f_row["base_sha"], baseline)
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            if not defer_if_uncomputable:
+                raise
+            return
+        weakened = test_correction.uncovered(findings, self._valid_corrections(conn, f_row, worktree))
+        if weakened:
+            raise ControllerError(
+                "protected_set_weakened",
+                "$.protected_set",
+                "no skipped, deleted or loosened protected checks",
+                [f"{w.mode}:{w.path}:{w.detail}" for w in weakened[:20]],
+                category="SECURITY_INCIDENT",
+                retryable=False,
+                required_action="restore the weakened tests; a test correction needs independent approval",
+            )
 
     def verify_milestone_from_worker_claim(
         self, feature_id: str, milestone_id: str, *, worker_evidence: dict[str, Any]
@@ -429,23 +491,17 @@ class _VerificationMixin:
                         required_action="revert unauthorized test/contract changes or record an approved contract change",
                     ) from exc
 
+            signers_rel = signers_path_for_freeze(self.root)  # trusted root manifest, not the candidate's
+            if signers_rel and touched_paths(worktree, f_row["base_sha"], signers_rel):
+                raise ControllerError(
+                    "approval_signers_modified", "$.approvals.allowed_signers", "allowed_signers unchanged by the candidate",
+                    signers_rel, category="SECURITY_INCIDENT", retryable=False,
+                    required_action="revert the change; only the owner changes who may sign approvals")
             head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
-            weakened = test_correction.uncovered(
-                diff_findings(worktree, f_row["base_sha"], baseline),
-                self._valid_corrections(conn, f_row, worktree))
-            if weakened:
-                raise ControllerError(
-                    "protected_set_weakened",
-                    "$.protected_set",
-                    "no skipped, deleted or loosened protected checks",
-                    [f"{w.mode}:{w.path}:{w.detail}" for w in weakened[:20]],
-                    category="SECURITY_INCIDENT",
-                    retryable=False,
-                    required_action="restore the weakened tests; a test correction needs independent approval",
-                )
+            self._refuse_weakened_protected_set(conn, f_row, baseline)
 
             prior_receipts = self._owned_receipt_paths(conn, f_row)
             if not _hub._git_source_is_current(worktree, head_sha, prior_receipts):
@@ -488,16 +544,10 @@ class _VerificationMixin:
             if self.process_supervisor is not None:
                 # TimeoutExpired propagates exactly as it does from subprocess.run.
                 returncode, _output, isolation = self.process_supervisor.run_isolated(
-                    command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)), timeout=300)
+                    command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)),
+                    timeout=self._verification_timeout)
             else:
-                returncode = subprocess.run(
-                    command_argv,
-                    cwd=worktree,
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    timeout=300,
-                ).returncode
+                returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self._verification_timeout)
             if returncode != 0:
                 raise ControllerError(
                     "verification_command_failed",

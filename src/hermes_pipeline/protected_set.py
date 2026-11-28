@@ -21,7 +21,13 @@ SKIP_MARKER = re.compile(
 ONLY_MARKER = re.compile(r"\b(?:it|test|describe)\.only\b|\bfit\(|\bfdescribe\(")
 ASSERTION = re.compile(r"^\s*(?:assert\b|self\.assert\w*\(|expect\(|assert_\w+\(|.*\.should\b|\s*(?:Then|And)\s)")
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*(?:it|test|describe)\(\s*['\"`]([^'\"`]+)")
-THRESHOLD_KEY = re.compile(r"threshold|min|max|limit|timeout|retries|coverage|count|[<>]=?|==", re.I)
+#: The pre-#365 rule, kept so no detection is lost: a threshold-like word or comparison anywhere on the code.
+LEGACY_THRESHOLD_KEY = re.compile(r"threshold|min|max|limit|timeout|retries|coverage|count|[<>]=?|==", re.I)
+TOLERANCE_WORD = re.compile(r"\b(?:rel|abs|tol|tolerance|approx|delta)\b", re.I)
+_CMP = r"(?:(?<![<>=!\-])(?:<=|>=|==|!=|<|>)(?![<>=]))"
+COMPARED_NUMBER = re.compile(rf"{_CMP}\s*-?\d|\d\s*{_CMP}")
+THRESHOLD_ASSIGN = re.compile(
+    r"(?:threshold|min|max|limit|tolerance|coverage|timeout|retries|count)[\w.]*[\"']?\s*[:=]\s*-?\d", re.I)
 CASE_IDS = re.compile(r"case_ids\b")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 QUOTED = re.compile(r"""['"]([^'"]+)['"]""")
@@ -62,6 +68,39 @@ def _parse(diff: str) -> dict[str, dict]:
         elif line.startswith("-"):
             cur["removed"].append(line[1:])
     return files
+
+
+def _code(line: str) -> str:
+    """``line`` without a trailing ``#`` or ``//`` comment (quotes respected); comment-only lines become empty."""
+    quote = ""
+    for i, ch in enumerate(line):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "#" or line.startswith("//", i):
+            return line[:i]
+    stripped = line.lstrip()
+    return "" if stripped.startswith(("/*", "*")) else line
+
+
+def is_threshold_line(code: str) -> bool:
+    """True when a numeric change on this (comment-stripped) line can move a threshold.
+
+    ``code`` is the line with comments stripped (see ``_code``). Rule: the line
+    carries a number AND any of (a) the pre-#365 key rule matches (threshold,
+    min, max, limit, timeout, retries, coverage, count or a comparison anywhere
+    on the code), (b) a number is an operand of ``< <= > >= == !=`` (not ``->``,
+    ``=>`` or shifts), (c) a number is assigned (``=``/``:``) to a name
+    containing threshold, min, max, limit, tolerance, coverage, timeout,
+    retries or count, or (d) the line uses rel/abs/tol/tolerance/approx/delta.
+    This is a superset of the old rule except that numbers in comments no
+    longer count.
+    """
+    if not NUMBER.search(code):
+        return False
+    return bool(LEGACY_THRESHOLD_KEY.search(code) or COMPARED_NUMBER.search(code)
+                or THRESHOLD_ASSIGN.search(code) or TOLERANCE_WORD.search(code))
 
 
 def _skeleton(line: str) -> str:
@@ -105,10 +144,12 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
             out.append(Finding("narrowed_case_ids", path, ", ".join(sorted(narrowed))))
         added_skeletons: dict[str, list[str]] = {}
         for ln in f["added"]:
-            added_skeletons.setdefault(_skeleton(ln), []).append(ln)
+            code = _code(ln)
+            added_skeletons.setdefault(_skeleton(code), []).append(code)
         for ln in f["removed"]:
-            sk = _skeleton(ln)
-            if "#" in sk and THRESHOLD_KEY.search(ln) and any(a != ln for a in added_skeletons.get(sk, [])):
+            code = _code(ln)
+            sk = _skeleton(code)
+            if "#" in sk and is_threshold_line(code) and any(a != code for a in added_skeletons.get(sk, [])):
                 out.append(Finding("changed_threshold", path, ln.strip()))
     return out
 

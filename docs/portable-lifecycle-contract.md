@@ -400,7 +400,10 @@ dependent feature is a draft, and adding them requires no prior outbox action.
 Milestone dependencies remain scoped
 to their feature contract. This is a fail-closed interim behavior, not complete
 dependency support.
-The board reports this hold as `WAIT_FOR_DEPENDENCIES`.
+The board reports this hold as `WAIT_FOR_DEPENDENCIES`. It takes precedence over
+`WAIT FOR WORKTREE SUPERVISION`: a feature with both holds reports only
+`WAIT_FOR_DEPENDENCIES` as its next action (the worktree hold still appears in
+`worktree_hold`).
 
 Duplicate lease-acquisition receipts are refused once the lease is expired,
 replaced, or its feature revision changes. Lease expiration updates the lease,

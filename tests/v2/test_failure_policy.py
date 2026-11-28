@@ -180,6 +180,38 @@ def test_oracle_failure_cannot_be_repaired_by_rewriting_the_test(env):
     env.lease()
 
 
+@pytest.mark.parametrize("ids", [[], ["", "  "]])
+def test_oracle_failure_without_case_ids_is_refused_and_writes_nothing(env, ids):
+    before = env.ctrl.get_feature("f")["milestones"]["M1"]["state"]
+    with pytest.raises(env.mod.ControllerError) as exc:
+        env.fail(oracle_invalid=True, failing_ids=ids)
+    assert exc.value.code == "oracle_failure_without_cases"
+    assert env.ctrl.failure_attempts("f", "M1") == []
+    assert env.ctrl.get_feature("f")["milestones"]["M1"]["state"] == before
+
+
+def test_oracle_failure_with_case_id_still_records(env):
+    row = env.fail(oracle_invalid=True, failing_ids=["case-1"])
+    assert row["classification"] == "oracle"
+
+
+def test_clean_case_ids_strips_drops_blanks_dedupes_and_sorts():
+    assert fp.clean_case_ids([" b ", "a", "", "  ", "b", 3, "a"]) == ("3", "a", "b")
+    assert fp.clean_case_ids([]) == ()
+
+
+def test_record_stores_stripped_case_ids(env):
+    row = env.fail(failing_ids=[" case-2 ", "case-1", "case-2", "  "])
+    assert row["failing_ids"] == ["case-1", "case-2"]
+    stored = env.ctrl.failure_attempts("f", "M1")[0]
+    assert list(stored["failing_ids"]) == ["case-1", "case-2"]
+
+
+def test_infrastructure_wins_over_oracle_with_empty_ids(env):
+    row = env.fail(oracle_invalid=True, infrastructure_error=True, failing_ids=[])
+    assert row["classification"] == "infrastructure"
+
+
 def test_resume_context_is_exactly_the_bounded_artifact_plus_summaries(env):
     cfg = fp.PolicyConfig(handoff=HandoffConfig(max_excerpt_bytes=4096, max_source_repair_attempts=50))
     for n in range(40):

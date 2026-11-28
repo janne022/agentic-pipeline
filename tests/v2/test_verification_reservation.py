@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
+from test_controller import ATTESTING, M1_CASE_IDS, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 
 def _feature(ctrl_mod, ctrl, repo, head, fid):
@@ -29,7 +29,7 @@ def _ready_to_verify(ctrl_mod, ctrl, repo, head, fid="feat-a"):
 
 def _verify_kwargs(repo, argv, rev, key="verify"):
     artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
-    return dict(command_argv=argv, case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+    return dict(command_argv=argv, case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
                 artifacts=artifact, expected_revision=rev, idempotency_key=key)
 
 
@@ -170,3 +170,47 @@ def test_live_reservation_blocks_second_verification_and_survives_restart(tmp_pa
     assert busy.value.code == "worktree_verification_in_progress"
     ctrl._release_verification(held)
     restarted._release_verification(restarted._reserve_verification("feat-a", "M1", str(repo)))
+
+
+@pytest.mark.parametrize("timeout", [1.0, 300.0, 900.0, 5000.0])
+def test_reservation_ttl_exceeds_verify_timeout(tmp_path, timeout):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    ctrl._verification_timeout = timeout
+    ctrl._reserve_verification("feat-a", "M1", str(repo))
+    (row,) = _reservations(ctrl)
+    assert row["expires_at"] - row["reserved_at"] > timeout
+    assert row["expires_at"] - row["reserved_at"] >= ctrl_mod.VERIFICATION_RESERVATION_TTL
+
+
+def test_verification_ttl_helper_keeps_floor_and_adds_margin():
+    from hermes_pipeline import _controller_base as base
+    assert base.verification_reservation_ttl(1.0) == base.VERIFICATION_RESERVATION_TTL
+    assert base.verification_reservation_ttl(900.0) == 900.0 + base.VERIFICATION_RESERVATION_MARGIN
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="process groups are POSIX only")
+def test_timed_out_verify_reaps_process_group_before_release(tmp_path):
+    import os
+    import subprocess
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
+    ctrl._verification_timeout = 2.0
+    pidfile = tmp_path / "grandchild.pid"
+    script = ("import subprocess, sys, time\n"
+              "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+              f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+              "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        ctrl.run_independent_milestone_verification(
+            "feat-a", "M1", **_verify_kwargs(repo, [sys.executable, "-c", script], released["revision"]))
+    assert _reservations(ctrl) == []
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

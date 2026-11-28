@@ -23,6 +23,12 @@ header, and writes also need the matching `Origin` and a per-process
 `X-Board-Token`, which is regenerated on every start and embedded in the served
 page.
 
+## Traceability summary
+
+Each card shows a read-only `Traceability` row: the count of requirements per ledger
+status (verified, missing, stale, unsupported), or `Unavailable` when the ledger cannot
+be read. It adds no action; see `docs/traceability.md`.
+
 ## Keyboard use and history
 
 Every action is reachable with the keyboard: Tab moves between controls, Enter
