@@ -13,6 +13,9 @@ from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _
 
 SKIP = "import pytest\n@pytest.mark." + "skip\ndef test_{n}():\n    assert 1\n"
 PATHS = ["tests/test_a.py"]
+REQUESTED = "TEST_CORRECTION_REQUESTED"  # g0:allow:secrets #366 public event enum, not a credential
+APPROVED = "TEST_CORRECTION_APPROVED"  # g0:allow:secrets #366 public event enum, not a credential
+REJECTED = "TEST_CORRECTION_REJECTED"  # g0:allow:secrets #366 public event enum, not a credential
 
 
 @pytest.fixture
@@ -68,7 +71,7 @@ def test_cli_request_then_independent_approve_journals_both(env, capsys):
     assert rc == 0 and out["status"] == "REQUESTED"
     rc, out, _ = _approve(env, capsys, out["correction_id"], "reviewer")
     assert rc == 0 and out["status"] == "APPROVED" and out["approver"] == "reviewer"
-    assert _types(env) == ["TEST_CORRECTION_REQUESTED", "TEST_CORRECTION_APPROVED"]
+    assert _types(env) == [REQUESTED, APPROVED]
     assert env.ctrl.verify_journal_replay("f")
 
 
@@ -77,7 +80,7 @@ def test_events_show_in_board_history(env, capsys):
     _approve(env, capsys, cid, "reviewer")
     rows = [local_board.board_event(e) for e in env.ctrl.list_events("f")
             if e["event_type"].startswith("TEST_CORRECTION_")]
-    assert [r["event_type"] for r in rows] == ["TEST_CORRECTION_REQUESTED", "TEST_CORRECTION_APPROVED"]
+    assert [r["event_type"] for r in rows] == [REQUESTED, APPROVED]
     assert [r["actor_role"] for r in rows] == ["w", "reviewer"]
 
 
@@ -85,7 +88,7 @@ def test_cli_self_approval_refused_and_not_journaled(env, capsys):
     cid = _request(env, capsys)[1]["correction_id"]
     rc, out, err = _approve(env, capsys, cid, "W")
     assert rc == 1 and out is None and err["error"]["code"] == "self_approval_refused"
-    assert _types(env) == ["TEST_CORRECTION_REQUESTED"]
+    assert _types(env) == [REQUESTED]
 
 
 def test_cli_request_without_diff_hash_uses_current_diff(env, capsys):
@@ -106,7 +109,7 @@ def test_cli_reject_is_journaled_and_correction_is_no_longer_open(env, capsys):
     rc, out, _ = _cli(env, capsys, "reject-test-correction", "--feature", "f", "--correction-id", str(cid),
                       "--decider", "reviewer", "--reason", "the test is right")
     assert rc == 0 and out["status"] == "REJECTED"
-    assert _types(env) == ["TEST_CORRECTION_REQUESTED", "TEST_CORRECTION_REJECTED"]
+    assert _types(env) == [REQUESTED, REJECTED]
     rc, out, _ = _cli(env, capsys, "list-test-corrections", "--feature", "f", "--open")
     assert rc == 0 and out["corrections"] == []
     rc, _, err = _approve(env, capsys, cid, "reviewer-2")  # a rejected request cannot be approved
