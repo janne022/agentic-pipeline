@@ -57,6 +57,7 @@ EVENT_STATIONS: dict[str, str] = {
     "LANDING_VERIFIED": "release",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "RELEASE_MERGE_REQUESTED": "release",  # g0:allow:secrets #277 public event enum, not a credential
     "RELEASE_MERGED": "release",  # g0:allow:secrets #277 public event enum, not a credential
+    "PRODUCT_DIRECTION_APPROVED": "product-direction",
     "TEST_CORRECTION_APPROVED": "spec-verification",  # g0:allow:secrets #279 signed-approval event, not a credential
     "RELEASE_MERGE_REFUSED": "release",  # g0:allow:secrets #277 public event enum, not a credential
     "BLOCKED_EXTERNAL": "pipeline-tooling",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential

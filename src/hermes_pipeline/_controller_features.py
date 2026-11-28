@@ -401,7 +401,8 @@ class _FeaturesMixin:
                 conn.execute("ROLLBACK")
                 raise
 
-    def _require_product_direction(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> None:
+    def _require_product_direction(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str,
+                                  worker_id: str) -> None:
         """Refuse dispatch of flagged UI work without approval of the CURRENT artifact hash (#152)."""
         if not _contract_requires_product_direction(feature["contract_json"], milestone_id):
             return
@@ -413,6 +414,13 @@ class _FeaturesMixin:
                 category="RUN_PROTOCOL_ERROR", retryable=False,
                 required_action="record an independent product-direction approval for the current artifact hash",
             )
+        approvers = {r["approver"].strip().casefold() for r in conn.execute(
+            "SELECT approver FROM product_direction_approvals WHERE artifact_hash = ?", (current,))}
+        if worker_id.strip().casefold() in approvers:
+            raise ControllerError(
+                "self_approval_refused", "$.worker_id", "implementer other than the product-direction approver", worker_id,
+                category="RUN_PROTOCOL_ERROR", retryable=False,
+                required_action="lease with a worker that did not approve the current product direction")
 
     def approve_product_direction(
         self, feature_id: str, *, approver: str, requester: str, artifact_hash: str
@@ -445,8 +453,21 @@ class _FeaturesMixin:
                 conn.execute("INSERT OR IGNORE INTO product_direction_approvals "
                              "(artifact_hash, approver, requester, approved_at, feature_id) VALUES (?, ?, ?, ?, ?)",
                              (current, approver, requester, now, feature_id))
+                result = {"artifact_hash": current, "approver": approver, "requester": requester, "approved_at": now}
+                key = f"approve_product_direction:{feature_id}:{current}:{approver.casefold()}"
+                if conn.execute("SELECT 1 FROM journal_events WHERE idempotency_key = ?", (key,)).fetchone() is None:
+                    # No revision bump: the approval changes no feature state, so replay still chains.
+                    self._append_journal(
+                        conn, feature_id=feature_id, milestone_id=None, event_type="PRODUCT_DIRECTION_APPROVED",
+                        actor_role=approver, run_id=None, lease_id=None,
+                        expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
+                        contract_hash=feature["contract_sha256"], evidence_ids=[], idempotency_key=key,
+                        payload_for_idempotency={"op": "approve_product_direction", "feature_id": feature_id,
+                                                 "approver": approver, "artifact_hash": current},
+                        details={"approver": approver, "requester": requester, "artifact_hash": current},
+                        result_snapshot=result)
                 conn.execute("COMMIT")
-                return {"artifact_hash": current, "approver": approver, "requester": requester, "approved_at": now}
+                return result
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
