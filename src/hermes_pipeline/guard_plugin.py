@@ -356,7 +356,15 @@ def _canonical_push_option(token: str) -> str | None:
     if name in _GIT_PUSH_LONG_OPTIONS:
         return name
     matches = [option for option in _GIT_PUSH_LONG_OPTIONS if option.startswith(name)]
-    return matches[0] if len(matches) == 1 and len(name) > 2 else None
+    if matches:
+        return matches[0] if len(matches) == 1 and len(name) > 2 else None
+    if name.startswith("--no-") and len(name) > 5:
+        # `--no-<opt>` negates a boolean option git does not list; resolve to <opt>.
+        positive = _canonical_push_option("--" + name[5:])
+        if (positive is not None and positive not in _PUSH_OPTIONS_WITH_VALUE
+                and positive not in _PUSH_ALL_REFS):
+            return positive
+    return None
 _GIT_NAMES = {"git", "git.exe", "git.cmd"}
 _MAX_NESTING = 3
 # The flag after which a shell takes its script as one word. Only that word is
@@ -502,6 +510,7 @@ def _refspec_destination(refspec: str) -> str:
 def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
     """Positional words of a push (remote, refspecs) and whether all refs go."""
     positional: list[str] = []
+    repos: list[str] = []  # `--repo <remote>`: git then reads every positional as a refspec
     all_refs = False
     index = 0
     while index < len(arguments):
@@ -510,6 +519,13 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
             option = _canonical_push_option(token)
             if option is None or option in _PUSH_ALL_REFS:
                 all_refs = True  # ambiguous or unknown: it may cover every ref
+            elif option == "--repo":
+                if "=" in token:
+                    repos.append(token.split("=", 1)[1])
+                elif index + 1 < len(arguments):
+                    repos.append(arguments[index + 1])
+                    index += 2
+                    continue
             elif option in _PUSH_OPTIONS_WITH_VALUE and "=" not in token:
                 index += 2
                 continue
@@ -519,7 +535,9 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
         if not token.startswith("-"):
             positional.append(token)
         index += 1
-    return positional, all_refs
+    # Every `--repo` value leads the list like a positional remote, so a repeat
+    # naming origin is still seen (git uses the last; erring toward blocking).
+    return repos + positional, all_refs
 
 
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
