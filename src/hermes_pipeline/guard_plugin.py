@@ -332,6 +332,31 @@ _GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"
 _PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
                             "--recurse-submodules"}
 _PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
+# Long options of `git push -h` in git 2.43. git accepts any unambiguous prefix
+# of a long option, so `--mir` is `--mirror`; an exact match wins over a longer
+# option it prefixes (`--force` over `--force-with-lease`).
+_GIT_PUSH_LONG_OPTIONS = (
+    "--verbose", "--quiet", "--repo", "--all", "--branches", "--mirror", "--delete",
+    "--tags", "--dry-run", "--porcelain", "--force",
+    "--force-with-lease", "--no-force-with-lease",  # g0:allow:secrets #437 git option names, not credentials
+    "--force-if-includes", "--no-force-if-includes",
+    "--recurse-submodules", "--no-recurse-submodules",
+    "--thin", "--no-thin",
+    "--receive-pack", "--exec", "--set-upstream", "--progress", "--prune",
+    "--no-verify", "--verify", "--follow-tags", "--no-follow-tags", "--signed",
+    "--no-signed", "--atomic", "--no-atomic", "--push-option", "--ipv4", "--ipv6",
+    "--help",
+)
+
+
+def _canonical_push_option(token: str) -> str | None:
+    """The full long option a ``--x[=value]`` token means, or None when the
+    prefix is ambiguous or unknown (callers then act conservatively)."""
+    name = token.split("=", 1)[0]
+    if name in _GIT_PUSH_LONG_OPTIONS:
+        return name
+    matches = [option for option in _GIT_PUSH_LONG_OPTIONS if option.startswith(name)]
+    return matches[0] if len(matches) == 1 and len(name) > 2 else None
 _GIT_NAMES = {"git", "git.exe", "git.cmd"}
 _MAX_NESTING = 3
 # The flag after which a shell takes its script as one word. Only that word is
@@ -481,11 +506,16 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
     index = 0
     while index < len(arguments):
         token = arguments[index]
-        if token in _PUSH_OPTIONS_WITH_VALUE:
+        if token.startswith("--") and len(token) > 2:
+            option = _canonical_push_option(token)
+            if option is None or option in _PUSH_ALL_REFS:
+                all_refs = True  # ambiguous or unknown: it may cover every ref
+            elif option in _PUSH_OPTIONS_WITH_VALUE and "=" not in token:
+                index += 2
+                continue
+        elif token in _PUSH_OPTIONS_WITH_VALUE:
             index += 2
             continue
-        if token in _PUSH_ALL_REFS:
-            all_refs = True
         if not token.startswith("-"):
             positional.append(token)
         index += 1
