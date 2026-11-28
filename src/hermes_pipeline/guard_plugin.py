@@ -833,6 +833,39 @@ def _executed_text(command: str) -> str | None:
     return "\n".join(pieces)
 
 
+_GUARD_CONFIG_INERT_COMMANDS = _INERT_COMMANDS - {"git", "gh"}
+
+
+def _heredoc_data_outside(command: str) -> str | None:
+    """The command text minus its heredoc bodies, when the bodies are only data.
+
+    ``None`` (judge the whole command) unless the command splits cleanly,
+    every command outside the bodies is in ``_INERT_COMMANDS`` (so none reads
+    its stdin as a program), and each body is quoted or holds no substitution.
+    """
+    try:
+        outside, bodies = _split_heredocs(command)
+        segments = _executed_segments(_join_continuations(outside))
+    except ValueError:
+        return None
+    for quoted, body in bodies:
+        if not quoted and _SUBSTITUTION_RE.search(body):
+            return None
+    for segment in segments:
+        index = _command_index(segment)
+        if index >= len(segment):
+            continue
+        name = _command_name(segment[index])
+        # git and gh can run a program that reads stdin (`git bisect run`,
+        # `git submodule foreach`, `git rebase -x`, aliases, `gh extension
+        # exec`), so they are not inert for this rule.
+        if name not in _GUARD_CONFIG_INERT_COMMANDS:
+            return None
+    if _GUARD_CONFIG_TEXT_RE.search(outside):
+        return None  # a protected path outside the bodies: judge the whole command
+    return outside
+
+
 def _check_database(command: str) -> dict[str, str] | None:
     if not (_DESTRUCTIVE_SQL_RE.search(command) or _DESTRUCTIVE_CLI_RE.search(command)):
         return None
@@ -2146,8 +2179,19 @@ def _guard_config_shell_targets(command: str) -> list[str]:
     # in a command with a heredoc, counts as a write target. Over-blocks a
     # read-only one-liner on purpose; `python x.py` and
     # `python -m json.tool .mcp.json` carry no script text and stay allowed.
-    if _INTERPRETER_FLAG_RE.search(command) or (heredoc and _INTERPRETER_WORD_RE.search(command)):
-        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(command))
+    # A heredoc whose every command is inert only feeds the body to stdin as
+    # data (#395), so that branch scans the text outside the bodies; any other
+    # shape keeps the whole-command scan.
+    heredoc_text = command
+    if heredoc:
+        outside = _heredoc_data_outside(command)
+        if outside is not None:
+            heredoc_text = outside
+    if _INTERPRETER_FLAG_RE.search(command) or (
+        heredoc and _INTERPRETER_WORD_RE.search(heredoc_text)
+    ):
+        scan = command if _INTERPRETER_FLAG_RE.search(command) else heredoc_text
+        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(scan))
     return targets
 
 
