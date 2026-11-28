@@ -304,6 +304,15 @@ for name in sorted(n for n in names if isinstance(n, str) and n):
 PY
 }
 
+# Is NEEDLE one whole line of LIST? Never `printf LIST | grep -q NEEDLE`: under
+# `set -o pipefail`, `grep -q` exits on the first match, and if it does so
+# before the writer has finished writing, the writer dies of SIGPIPE and the
+# pipeline reports failure -- a real match read as "absent", only when the
+# machine is loaded. A here-string has no writer process to lose that race.
+has_line() {
+  grep -qxF -- "$1" <<<"$2"
+}
+
 json_escape() {
   python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"
 }
@@ -396,9 +405,10 @@ if [ "$PINNED_STATUS" = "checked" ]; then
     [ -n "$skill" ] || continue
     for pdir in "${PROFILE_DIRS[@]}"; do
       name="$(basename -- "$pdir")"
-      if printf '%s\n' "$(skill_names "$pdir/skills")" | grep -qxF -- "$skill"; then
-        if disabled_names "$pdir/config.yaml" 2>/dev/null |
-           grep -qxF -- "$skill"; then
+      installed="$(skill_names "$pdir/skills")"
+      denylist="$(disabled_names "$pdir/config.yaml" 2>/dev/null || true)"
+      if has_line "$skill" "$installed"; then
+        if has_line "$skill" "$denylist"; then
           PINNED_DENIED+=("$name|$skill")
         fi
       fi
@@ -446,14 +456,14 @@ for pdir in "${PROFILE_DIRS[@]}"; do
   denied=0
   while read -r entry; do
     [ -n "$entry" ] || continue
-    if printf '%s\n' "$live" | grep -qxF -- "$entry"; then
+    if has_line "$entry" "$live"; then
       denied=$((denied + 1))
     fi
   done < <(disabled_names "$pdir/config.yaml" 2>/dev/null)
   stale=0
   while read -r entry; do
     [ -n "$entry" ] || continue
-    if ! printf '%s\n' "$live" | grep -qxF -- "$entry"; then
+    if ! has_line "$entry" "$live"; then
       stale=$((stale + 1))
     fi
   done < <(disabled_names "$pdir/config.yaml" 2>/dev/null)
@@ -472,7 +482,7 @@ for pdir in "${PROFILE_DIRS[@]}"; do
   if [ "$PRINT_DENY" -eq 1 ] && [ "$denied" -gt 0 ]; then
     while read -r entry; do
       [ -n "$entry" ] || continue
-      if printf '%s\n' "$live" | grep -qxF -- "$entry"; then
+      if has_line "$entry" "$live"; then
         printf '    - %s\n' "$entry"
       fi
     done < <(disabled_names "$pdir/config.yaml" 2>/dev/null)
@@ -488,7 +498,7 @@ for pdir in "${PROFILE_DIRS[@]}"; do
   found=()
   while read -r entry; do
     [ -n "$entry" ] || continue
-    if ! printf '%s\n' "$live" | grep -qxF -- "$entry"; then
+    if ! has_line "$entry" "$live"; then
       found+=("$entry")
     fi
   done < <(disabled_names "$pdir/config.yaml" 2>/dev/null)

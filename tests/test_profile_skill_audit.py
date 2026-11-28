@@ -1083,6 +1083,35 @@ def test_pinned_check_covers_done_cards_as_the_card_requires(tmp_path: Path) -> 
     )
 
 
+def test_membership_check_survives_an_early_exiting_grep_on_a_large_skill_list(
+    tmp_path: Path,
+) -> None:
+    """Flaky-test root cause: `printf LIST | grep -q` under `set -o pipefail`.
+
+    `grep -q` exits at the first match; a writer still mid-write then dies of
+    SIGPIPE, the pipeline reports failure, and a skill that IS installed and
+    denied was read as absent (`pinned_denied: []`, exit 0) -- only when the
+    scheduler let grep win the race, i.e. under `pytest -n auto`. A skill list
+    larger than the pipe buffer, with the match sorted first, makes the writer
+    outlive grep every time, so the race is no longer needed to see it.
+    """
+    pinned = "aaa-pinned"
+    filler = [("root", f"filler-skill-{i:05d}-" + "x" * 40) for i in range(2500)]
+    installed = [("root", pinned), *filler]
+    default = make_default_home(tmp_path, installed)
+    root = make_profile_root(tmp_path, {"qa-judge": (installed, [pinned])})
+    board = tmp_path / "board.db"
+    _seed_board(board, [("ready", [pinned])])
+
+    result = run_audit(root, default_home=default, board_db=str(board))
+    payload = audit_json(result)
+    assert payload["pinned_denied"] == [{"profile": "qa-judge", "skill": pinned}], (
+        result.stdout[-800:]
+    )
+    assert payload["profiles"]["qa-judge"]["denied"] == 1
+    assert result.returncode != 0
+
+
 def test_printed_stale_counter_is_held_not_only_the_json_field(tmp_path: Path) -> None:
     """Round-1 A1, still open at round 5: the PRINTED counter had no test.
 
