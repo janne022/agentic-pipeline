@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: Read-only researcher for documentation, upstream behaviour and prior art. Use when a pipeline decision depends on how an external tool or API actually behaves.
-tools: Read, Grep, Glob, WebFetch, WebSearch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get
+tools: Read, Grep, Glob, WebFetch, WebSearch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list
 model: inherit
 ---
 

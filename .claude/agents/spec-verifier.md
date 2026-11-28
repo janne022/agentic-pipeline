@@ -1,7 +1,7 @@
 ---
 name: spec-verifier
 description: Read-only verifier of a requirement, issue or PR description before implementation. Finds contradictions, missing failure paths, authorization gaps and untestable acceptance criteria.
-tools: Read, Grep, Glob, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get
+tools: Read, Grep, Glob, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list
 model: inherit
 ---
 
