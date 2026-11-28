@@ -29,6 +29,20 @@ def test_e2e_job_installs_frozen_deps_before_running_browser_tests():
     assert "playwright install chromium" in runs[test]
 
 
+def test_e2e_job_sets_up_node_before_pnpm_and_without_a_pnpm_cache():
+    # pnpm/action-setup's self-installer runs on whatever node is on PATH; the
+    # self-hosted runner's system node (18) crashes it. setup-node must come
+    # first, and it cannot use `cache: pnpm` because pnpm is not installed yet.
+    steps = _e2e_job()["steps"]
+    uses = [s.get("uses", "").split("@")[0] for s in steps]
+    node = uses.index("actions/setup-node")
+    pnpm = uses.index("pnpm/action-setup")
+    assert node < pnpm
+    assert "cache" not in steps[node]["with"]
+    runs = [s.get("run", "") for s in steps]
+    assert pnpm < runs.index("pnpm install --frozen-lockfile")
+
+
 def test_e2e_job_cannot_swallow_a_failing_browser_test():
     job = _e2e_job()
     assert "continue-on-error" not in job
