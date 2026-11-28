@@ -33,6 +33,12 @@ BLOCKED = [
     "tee .mcp.json <<'EOF'\n{}\nEOF",
     "cat > /tmp/x <<EOF\n$(bash -c 'echo hi' > .mcp.json)\nEOF",
     "git -c alias.x='!sh' x <<'EOF'\nbash .claude/hooks/x\nEOF",
+    "git bisect run python - <<'EOF'\nopen('.mcp.json','w')\nEOF",
+    "git submodule foreach python - <<'EOF'\nopen('.mcp.json','w')\nEOF",
+    "git rebase -x python HEAD~1 <<'EOF'\nopen('.mcp.json','w')\nEOF",
+    "git bisect run bash -s <<'EOF'\ncp x .claude/settings.json\nEOF",
+    "gh extension exec python - <<'EOF'\nopen('.mcp.json','w')\nEOF",
+    "git -cx.y=z foo <<'EOF'\nbash .claude/hooks/x\nEOF",
     "cat <<A <<B > /tmp/x\nbash .claude/hooks/x\nA\nB",
 ]
 

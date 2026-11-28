@@ -803,6 +803,9 @@ def _executed_text(command: str) -> str | None:
     return "\n".join(pieces)
 
 
+_GUARD_CONFIG_INERT_COMMANDS = _INERT_COMMANDS - {"git", "gh"}
+
+
 def _heredoc_data_outside(command: str) -> str | None:
     """The command text minus its heredoc bodies, when the bodies are only data.
 
@@ -823,12 +826,10 @@ def _heredoc_data_outside(command: str) -> str | None:
         if index >= len(segment):
             continue
         name = _command_name(segment[index])
-        if name not in _INERT_COMMANDS:
-            return None
-        if name == "git" and any(
-            word == "-c" or word.startswith("--config-env") or word.startswith("--exec-path")
-            for word in segment[index + 1:]
-        ):
+        # git and gh can run a program that reads stdin (`git bisect run`,
+        # `git submodule foreach`, `git rebase -x`, aliases, `gh extension
+        # exec`), so they are not inert for this rule.
+        if name not in _GUARD_CONFIG_INERT_COMMANDS:
             return None
     return outside
 
