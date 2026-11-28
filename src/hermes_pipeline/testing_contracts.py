@@ -19,7 +19,9 @@ class ContractError(ValueError):
         self.expected_schema = expected_schema
         self.provided_type = type(provided).__name__
         self.retryable = True
-        self.required_action = 'correct the indicated field and resubmit the same contract'
+        self.required_action = ('re-plan the contract at the current schema_version; there is no automatic migration'
+                                if code in ('MISSING_SCHEMA_VERSION', 'UNSUPPORTED_SCHEMA_VERSION')  # g0:allow:secrets #363 public refusal codes, not credentials
+                                else 'correct the indicated field and resubmit the same contract')
         super().__init__(f'{code}: {field_path}: expected {expected_schema}; got {self.provided_type}')
 
 
@@ -243,14 +245,17 @@ def validate_planning_outputs(contract: dict) -> None:
             raise ContractError('INVARIANT_UNCOVERED', f'{path}.case_ids', 'cases assigned to the constrained milestones', inv['case_ids'])
     for mid, m in milestones.items():
         path = f'$.milestones[{mid}]'
-        if m.get('risk') == 'high' and mid not in guarded:
+        # Effective values: the controller defaults an omitted risk to high and omitted surfaces to controller.
+        risk = m.get('risk', 'high')
+        surfaces = m.get('surfaces', ['controller'])
+        if risk == 'high' and mid not in guarded:
             raise ContractError('HIGH_RISK_NO_INVARIANT', f'{path}.risk', 'an invariant naming this high-risk milestone', mid)
         failure = m.get('failure_case_ids')
         if failure is not None:
             _validate([CASE_ID], failure, f'{path}.failure_case_ids')
             if not set(failure) <= set(m.get('case_ids') or []):
                 raise ContractError('FAILURE_CASE_UNASSIGNED', f'{path}.failure_case_ids', 'subset of milestone case_ids', failure)  # g0:allow:secrets #147 public refusal code, not a credential
-        if set(m.get('surfaces') or []) & WRITE_SURFACES and not failure:
+        if set(surfaces or []) & WRITE_SURFACES and not failure:
             raise ContractError('NO_FAILURE_PATH_CASE', f'{path}.failure_case_ids', 'failure-path case for mutation/write surface', failure)  # g0:allow:secrets #147 public refusal code, not a credential
     validate_asvs_scope(contract)
 

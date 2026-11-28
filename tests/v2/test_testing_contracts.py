@@ -156,6 +156,53 @@ def test_planning_output_refusals_at_contract_approval(tmp_path, mutation, code)
     assert failure.value.category == 'TOOL_SCHEMA_ERROR'
 
 
+def test_milestone_omitting_risk_and_surfaces_is_checked_as_high_controller():
+    from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+    data = planned()
+    data.pop('invariants')
+    for key in ('risk', 'surfaces'):
+        data['milestones'][0].pop(key)
+    with pytest.raises(ContractError) as failure:
+        validate_planning_outputs(data)
+    assert failure.value.code == 'HIGH_RISK_NO_INVARIANT'  # g0:allow:secrets #363 public refusal code, not a credential
+    # defaulted controller surface is a write surface: a failure-path case is required too
+    data = planned()
+    for key in ('risk', 'surfaces', 'failure_case_ids'):
+        data['milestones'][0].pop(key)
+    with pytest.raises(ContractError) as failure:
+        validate_planning_outputs(data)
+    assert failure.value.code == 'NO_FAILURE_PATH_CASE'  # g0:allow:secrets #363 public refusal code, not a credential
+    # with an invariant and a failure case the defaulted milestone is valid
+    data = planned()
+    for key in ('risk', 'surfaces'):
+        data['milestones'][0].pop(key)
+    validate_planning_outputs(data)
+
+
+@pytest.mark.parametrize('mutation,code', [
+    (lambda d: d.pop('schema_version'), 'missing_schema_version'),
+    (lambda d: d.update(schema_version=1), 'unsupported_schema_version'),
+])
+def test_schema_version_refusals_say_re_plan(mutation, code):
+    from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+    data = planned()
+    mutation(data)
+    with pytest.raises(ContractError) as failure:
+        validate_planning_outputs(data)
+    assert failure.value.code == code.upper()
+    assert 're-plan' in failure.value.required_action
+    assert 'resubmit' not in failure.value.required_action
+
+
+def test_other_refusals_keep_resubmit_action():
+    from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+    data = planned()
+    data.pop('invariants')
+    with pytest.raises(ContractError) as failure:
+        validate_planning_outputs(data)
+    assert 'resubmit' in failure.value.required_action
+
+
 def test_low_risk_read_only_milestone_needs_neither_invariant_nor_failure_case():
     from hermes_pipeline.testing_contracts import validate_planning_outputs
     data = planned()
