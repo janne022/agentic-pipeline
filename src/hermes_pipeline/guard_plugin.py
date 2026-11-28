@@ -831,6 +831,8 @@ def _heredoc_data_outside(command: str) -> str | None:
         # exec`), so they are not inert for this rule.
         if name not in _GUARD_CONFIG_INERT_COMMANDS:
             return None
+    if _GUARD_CONFIG_TEXT_RE.search(outside):
+        return None  # a protected path outside the bodies: judge the whole command
     return outside
 
 
