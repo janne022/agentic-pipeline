@@ -179,23 +179,49 @@ def is_push(command: str) -> bool:
     return bool(_load_plugin()._push_invocations(command))
 
 
-def pushed_source(command: str) -> str:
-    """The local ref a push sends: the first refspec's source, else ``HEAD``.
+# The only options an all-deletion push may carry; every other option makes the
+# push count as sending (so the gates run).
+_DELETE_SAFE_OPTIONS = frozenset({"--delete", "-d", "--quiet", "-q", "--verbose", "-v"})
+
+
+def _is_delete_flag(token: str) -> bool:
+    return token in ("--delete", "-d")
+
+
+def pushed_source(command: str) -> str | None:
+    """The local ref a push sends: the first non-deletion refspec's source, else ``HEAD``.
 
     ``git push origin other:refs/heads/other`` sends ``other``, so that is what
-    the gates must diff; a bare name pushes itself; ``HEAD`` or a deletion
-    (``:dst``) falls back to ``HEAD``.
+    the gates must diff; a bare name pushes itself; ``HEAD`` falls back to
+    ``HEAD``. A deletion (``:dst``, or any refspec under ``--delete``/``-d``)
+    sends no commits: ``None`` when every refspec of every push in the command
+    is one, and the caller then skips the diff gates (#430). A push with no
+    refspec at all is not a deletion.
     """
     plugin = _load_plugin()
-    for arguments in plugin._push_invocations(command):
+    invocations = plugin._push_invocations(command)
+    sends = not invocations
+    source_found: str | None = None
+    for arguments in invocations:
         positional, _all = plugin._push_positionals(arguments)
-        refspecs = positional[1:2]
+        refspecs = positional[1:]
+        deleting = any(_is_delete_flag(token) for token in arguments)
+        # Allowlist, not denylist: git accepts abbreviations (`--tag`, `--mir`),
+        # so any option not known to be harmless means the push may send refs.
+        unknown_option = any(token.startswith("-") and token not in _DELETE_SAFE_OPTIONS
+                             for token in arguments)
+        if not refspecs or unknown_option:
+            sends = True
         for refspec in refspecs:
+            if deleting or refspec.removeprefix("+").startswith(":"):
+                continue
+            sends = True
             source = refspec.removeprefix("+").split(":", 1)[0]
-            if source and source != "HEAD":
-                return source
-        return "HEAD"
-    return "HEAD"
+            if source and source != "HEAD" and source_found is None:
+                source_found = source
+    if not sends:
+        return None
+    return source_found or "HEAD"
 
 
 def _push_base(cwd: str) -> str:
@@ -349,6 +375,12 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
     elif not runner.is_file():
         return []
     cwd = str(repo)
+    resolved = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{source}^{{commit}}"],
+        cwd=cwd, capture_output=True, text=True, timeout=30)
+    if resolved.returncode != 0:
+        return [f"[push-gates] the pushed ref '{source}' does not exist yet; create it in a "
+                "separate command first (the guard checks before the command runs), then push"]
     base = _push_base(cwd)
     subprocess.run(
         ["git", "fetch", "--quiet", "--no-tags", "origin",
@@ -396,8 +428,9 @@ def main() -> int:
             return _block(message)
         command = tool_input.get("command") if tool_name in SHELL_TOOLS else None
         if isinstance(command, str) and is_push(command):
-            failures = push_gate_failures(push_directory(command, cwd),
-                                          pushed_source(command))
+            source = pushed_source(command)
+            failures = ([] if source is None
+                        else push_gate_failures(push_directory(command, cwd), source))
             if failures:
                 return _block(
                     "pipeline-guard: the diff gates CI runs would refuse this push. "
