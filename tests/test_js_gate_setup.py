@@ -68,9 +68,11 @@ def test_pnpm_typecheck_job_step_order(tmp_path):
     _repo(tmp_path, pm="pnpm@10.22.0", lock="pnpm-lock.yaml")
     steps = _jobs(tmp_path, GATES % ("pnpm", "pnpm"))["typecheck"]["steps"]
     uses = [s.get("uses", "").split("@")[0] for s in steps]
-    assert uses[:3] == ["actions/checkout", "pnpm/action-setup", "actions/setup-node"]
-    assert steps[1]["with"] == {"dest": "${{ runner.temp }}/setup-pnpm"}
-    assert steps[2]["with"] == {"node-version-file": ".nvmrc", "cache": "pnpm"}
+    # setup-node first: the pnpm installer needs a modern node, and
+    # `cache: pnpm` cannot work before pnpm exists.
+    assert uses[:3] == ["actions/checkout", "actions/setup-node", "pnpm/action-setup"]
+    assert steps[2]["with"] == {"dest": "${{ runner.temp }}/setup-pnpm"}
+    assert steps[1]["with"] == {"node-version-file": ".nvmrc"}
     assert steps[3]["run"] == "pnpm install --frozen-lockfile"
     assert steps[4]["run"] == "pnpm typecheck"
     assert len(steps) == 5
@@ -100,7 +102,7 @@ def test_yarn_variant_enables_corepack(tmp_path):
 def test_pnpm_without_packagemanager_keeps_version_and_dest(tmp_path):
     _repo(tmp_path, lock="pnpm-lock.yaml")
     steps = _jobs(tmp_path, GATES % ("pnpm", "pnpm"))["typecheck"]["steps"]
-    assert steps[1]["with"] == {"dest": "${{ runner.temp }}/setup-pnpm", "version": 10}
+    assert steps[2]["with"] == {"dest": "${{ runner.temp }}/setup-pnpm", "version": 10}
 
 
 def test_setup_none_overrides_detection(tmp_path):

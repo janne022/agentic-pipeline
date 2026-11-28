@@ -132,8 +132,8 @@ contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*
                  {'id':'REQ-2','description':'Second','assurance':[{'kind':'scenario','reference':'second'}]}],
  'coverage':[{'requirement_id':'REQ-1','case_ids':['first'],'layer':'unit'},
              {'requirement_id':'REQ-2','case_ids':['second'],'layer':'unit'}],
- 'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['first']},
-               {'id':'M2','depends_on':['M1'],'requirements':['REQ-2'],'case_ids':['second']}]}
+ 'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['first'],'failure_case_ids':['first'],'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False},
+               {'id':'M2','depends_on':['M1'],'requirements':['REQ-2'],'case_ids':['second'],'failure_case_ids':['second'],'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False}]}
 s = c.approve_contract('browser-test', contract=contract, expected_revision=s['revision'], approver='planner', idempotency_key='fixture-contract')
 c.record_spec_verification('browser-test', verifier='spec-verifier', planner='fixture-planner', contract_hash=contract['contract_sha256'], verdict='ACCEPTED', findings=[])
 c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expected_revision=s['revision'],idempotency_key='fixture-lease')

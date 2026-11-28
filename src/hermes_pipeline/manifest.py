@@ -107,6 +107,10 @@ class E2ESpec:
     compose_file: str = "docker-compose.yml"
     artifacts_dir: str = ".hermes/artifacts/e2e"
     journeys_precheck: bool = True
+    # CI job shape, same meaning as on GateSpec (#358: a browser-test job).
+    timeout_minutes: int = 15
+    setup: str | None = None
+    runs_on: str | list[str] | None = None
 
 
 @dataclass
@@ -787,8 +791,28 @@ def _validate_gate(
                 )
         if not isinstance(journeys_precheck, bool):
             _err(errors, "gates.e2e.journeys_precheck: must be a boolean")
+        timeout_minutes = val.get("timeout_minutes", 15)
+        if not isinstance(timeout_minutes, int) or isinstance(timeout_minutes, bool):
+            _err(errors, "gates.e2e.timeout_minutes: must be an integer")
+            timeout_minutes = 15
+        setup = val.get("setup")
+        if setup is not None and setup not in GATE_SETUP_VALUES:
+            _err(
+                errors,
+                f"gates.e2e.setup: must be one of {', '.join(GATE_SETUP_VALUES)}",
+            )
+            setup = None
+        runs_on = val.get("runs_on")
+        if runs_on is not None and not _valid_runs_on(runs_on):
+            _err(
+                errors,
+                "gates.e2e.runs_on: must be a non-empty runner label or "
+                "non-empty list of labels",
+            )
+            runs_on = None
         return E2ESpec(
-            cmd, workdir, services, compose_file, artifacts_dir, journeys_precheck
+            cmd, workdir, services, compose_file, artifacts_dir, journeys_precheck,
+            timeout_minutes, setup, runs_on,
         )
 
     cmd = _require_str(errors, f"gates.{key}.cmd", val.get("cmd"))
