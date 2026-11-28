@@ -136,7 +136,6 @@ def test_mixed_and_ordinary_pushes_still_gate_a_source(command, source):
     f"{PUSH} --follow-tags origin :x",
     f"{PUSH} --tag origin :x",
     f"{PUSH} --follow origin :x",
-    f"{PUSH} --mir origin :x",
     f"{PUSH} --force origin :x",
     f"{PUSH} -f origin :x",
     f"{PUSH} --atomic origin :x",
@@ -161,6 +160,7 @@ def test_flags_that_send_refs_still_reach_the_gates(command, repo, monkeypatch, 
     (f"{PUSH} --force origin :x", "HEAD"),
     (f"{PUSH} --mirror origin", "HEAD"),  # the default-branch rule blocks it before the gates
     (f"{PUSH} --all origin :x", "HEAD"),
+    (f"{PUSH} --mir origin :x", "HEAD"),  # abbreviated --mirror: blocked by the rule (#437)
 ])
 def test_odd_option_shapes_stay_gated_not_none(command, source):
     assert guard_adapter.pushed_source(command) == source
