@@ -196,6 +196,8 @@ FROZEN_EVENT_TYPES = [
     "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TARGETED_VERIFICATION_RECORDED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "TEST_CORRECTION_APPROVED",  # g0:allow:secrets #279 signed-approval event, not a credential
+    "TEST_CORRECTION_REJECTED",  # g0:allow:secrets #366 public event enum, not a credential
+    "TEST_CORRECTION_REQUESTED",  # g0:allow:secrets #366 public event enum, not a credential
 ]
 
 
