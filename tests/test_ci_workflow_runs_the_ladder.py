@@ -317,7 +317,7 @@ class TestJobNamesAreCanonical:
         )
         wf = yaml.safe_load(text)
         assert list(wf["jobs"].keys()) == list(CANONICAL_GENERIC) + [
-            "unit", "unit-graph",
+            "unit", "unit-graph", "e2e",
         ], (
             "the committed .github/workflows/pipeline.yml no longer matches "
             "the canonical ladder; regenerate it with `hpipe ci-template`"
@@ -331,7 +331,9 @@ class TestJobNamesAreCanonical:
         repo_manifest = REPO / ".hermes" / "pipeline.yaml"
         if not repo_manifest.exists():
             pytest.skip("this repository declares no manifest")
-        emitted = generate_workflow(load_validate(repo_manifest))
+        # `hpipe ci-template --repo .` passes the checkout; the e2e job's
+        # `setup: node` reads package.json / pnpm-lock.yaml from it.
+        emitted = generate_workflow(load_validate(repo_manifest), REPO)
         assert committed.read_text(encoding="utf-8") == emitted, (
             ".github/workflows/pipeline.yml has drifted from "
             "`hpipe ci-template`; CI runs the committed file, so a change "

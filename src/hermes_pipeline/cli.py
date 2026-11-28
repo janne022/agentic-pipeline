@@ -73,6 +73,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return handoff_main(list(argv[1:]))
 
+    if argv and argv[0] == "ticket":
+        from .tickets import ticket_main
+
+        return ticket_main(list(argv[1:]))
+
     if argv and argv[0] == "labels":
         from .labels import labels_main
 
@@ -115,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("harnesses", help="report installed agent harness versions")
     sub.add_parser("worktrees", help="list git worktrees, classify, prune merged ones")
     sub.add_parser("handoff", help="print a bounded next-session brief (PRs, issues, worktrees, refusals)")
+    sub.add_parser("ticket", help="durable task tickets: new, brief, check-report, list (docs/tickets.md)")
     sub.add_parser("labels", help="manage issue/PR labels: list, check, sync, suggest, apply")
     sub.add_parser("capabilities", help="report per-harness capabilities from the lifecycle contract table")
 

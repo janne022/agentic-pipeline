@@ -387,12 +387,21 @@ class _CoreMixin:
             "active_leases": active_leases,
         }
 
-    def list_events(self, feature_id: str) -> list[dict[str, Any]]:
+    def list_events(self, feature_id: str, *, limit: int | None = None,
+                    before_seq: int | None = None) -> list[dict[str, Any]]:
+        """Journal events in ascending seq order; with ``limit`` the newest ``limit`` (optionally seq < before_seq)."""
+        sql = "SELECT * FROM journal_events WHERE feature_id = ?"
+        params: list[Any] = [feature_id]
+        if before_seq is not None:
+            sql += " AND seq < ?"
+            params.append(before_seq)
+        if limit is not None:
+            sql = f"SELECT * FROM ({sql} ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC"
+            params.append(limit)
+        else:
+            sql += " ORDER BY seq ASC"
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM journal_events WHERE feature_id = ? ORDER BY seq ASC",
-                (feature_id,),
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
             return [
                 {
                     "seq": r["seq"],

@@ -1480,6 +1480,7 @@ def _contracts(
     consumers: dict[str, list[str]] = {}
     pairing: dict[str, dict[str, Any]] = {}
     uncertain: dict[tuple[str, int], set[str]] = {}
+    parameters: dict[tuple[str, int], set[str]] = {}
     local_definitions: dict[tuple[str, int], dict[str, int]] = {}
     module_bindings: dict[tuple[str, int], dict[str, str]] = {}
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] = {}
@@ -1488,7 +1489,7 @@ def _contracts(
     shadowed = _call_shadowed_names(repo, nodes, edges, uncertain=uncertain,
                                     local_definitions=local_definitions, module_bindings=module_bindings,
                                     import_targets=import_targets, js_exports=js_exports,
-                                    python_imports=python_imports)
+                                    python_imports=python_imports, parameters=parameters)
     ambiguous: dict[str, set[tuple[str, int, str]]] = {}
 
     def record_ambiguous(target: str, edge: dict[str, Any]) -> None:
@@ -1624,7 +1625,7 @@ def _contracts(
                 )
             pairing.setdefault(target, verdict)
 
-    _attribute_consumers(nodes, edges, publishers, consumers, shadowed, uncertain, record_ambiguous)
+    _attribute_consumers(nodes, edges, publishers, consumers, shadowed, uncertain, record_ambiguous, parameters)
 
     rows: list[dict[str, Any]] = []
     for target in sorted(set(publishers) | set(consumers)):
@@ -1883,6 +1884,7 @@ def _attribute_consumers(
     shadowed: dict[tuple[str, int], set[str]],
     uncertain: dict[tuple[str, int], set[str]],
     record_ambiguous: Callable[[str, dict[str, Any]], None],
+    parameters: dict[tuple[str, int], set[str]] | None = None,
 ) -> None:
     """Count ``receiver.method()`` as a consumer of that method.
 
@@ -1927,6 +1929,9 @@ def _attribute_consumers(
             # ``worker`` cannot shadow the attribute in ``library.worker``.
             local = shadowed.get(_call_site(edge), frozenset())
             if index == 0 and member in local:
+                continue
+            # A proven parameter is its own binding, not the same-named symbol.
+            if index == 0 and member in (parameters or {}).get(_call_site(edge), ()):
                 continue
             for target in defined.get(member, []):
                 if target != edge["src"] and _candidate_allowed(by_id[target], caller_file):
@@ -2011,6 +2016,7 @@ def _call_shadowed_names(
     import_targets: dict[tuple[str, int], dict[str, tuple[str, str]]] | None = None,
     js_exports: dict[str, dict[str, tuple[str, int, int] | None]] | None = None,
     python_imports: dict[tuple[str, int], dict[str, tuple[str, int]]] | None = None,
+    parameters: dict[tuple[str, int], set[str]] | None = None,
 ) -> dict[tuple[str, int], set[str]]:
     """Only proven lexical bindings suppress syntactic call candidates.
 
@@ -2084,6 +2090,9 @@ def _call_shadowed_names(
                     args = node.args
                     scope["names"].update(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs))
                     scope["names"].update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
+                    # Parameters are local for the whole body, whatever is
+                    # rebound later, unless declared global/nonlocal.
+                    scope["params"] = set(scope["names"])
                     # A call may occur before a later literal reassignment.
                     scope["uncertain"].update(scope["names"])
                     scope["changed"].update(scope["names"])
@@ -2187,11 +2196,13 @@ def _call_shadowed_names(
 
             def visit_Global(self, node: ast.Global) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
+                scopes[self.current].setdefault("declared", set()).update(node.names)
                 scopes[0]["changed"].update(node.names)
                 scopes[0]["uncertain"].update(node.names)
 
             def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
                 scopes[self.current]["uncertain"].update(node.names)
+                scopes[self.current].setdefault("declared", set()).update(node.names)
                 # An inner function can replace an enclosing binding before a
                 # later call, so an enclosing literal is not sufficient proof.
                 parent = scopes[self.current]["parent"]
@@ -2321,6 +2332,7 @@ def _call_shadowed_names(
                     chain.append(scope)
                 current = scope["parent"]
             names: set[str] = set()
+            proven_params: set[str] = set()
             unknown: set[str] = set()
             defined: dict[str, int] = {}
             bindings: dict[str, str] = {}
@@ -2353,12 +2365,16 @@ def _call_shadowed_names(
                 if scope["kind"] == "function" and not scope.get("wildcard_import"):
                     safe = scope["safe"] - scope["imports"] - scope["uncertain"]
                     names.update(safe - seen)
+                    # Parameters are proven local bindings (not global/nonlocal).
+                    proven_params.update((scope.get("params", set()) - scope.get("declared", set())) - seen)
                 unknown.update((all_names - set(bindings) - safe) - seen)
                 seen.update(all_names)
             nested = ambiguous.get(line, set())
             result[site] = (names - nested if "*" not in nested else set()) - {"self", "cls"}
             if uncertain is not None:
                 uncertain[site] = (unknown | nested) - {"self", "cls"}
+            if parameters is not None:
+                parameters[site] = (proven_params - nested if "*" not in nested else set()) - {"self", "cls"}
             if local_definitions is not None:
                 local_definitions[site] = {name: line for name, line in defined.items()
                                            if name not in nested and "*" not in nested}

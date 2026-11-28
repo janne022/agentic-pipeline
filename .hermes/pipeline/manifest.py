@@ -107,6 +107,10 @@ class E2ESpec:
     compose_file: str = "docker-compose.yml"
     artifacts_dir: str = ".hermes/artifacts/e2e"
     journeys_precheck: bool = True
+    # CI job shape, same meaning as on GateSpec (#358: a browser-test job).
+    timeout_minutes: int = 15
+    setup: str | None = None
+    runs_on: str | list[str] | None = None
 
 
 @dataclass
@@ -176,6 +180,8 @@ class Manifest:
     vendored: list[str] = field(default_factory=list)
     gate_source: GateSource = field(default_factory=GateSource)
     release_enabled: bool = False
+    approvals_allowed_signers: str | None = None
+    approvals_require_signature: list[str] = field(default_factory=list)
     conventions: Conventions = field(default_factory=Conventions)
     raw: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -374,6 +380,9 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
                 else:
                     release_enabled = block["enabled"]
 
+    # approvals: block (#279). Opt-in SSH-signed approvals; empty require_signature keeps names unauthenticated.
+    approvals_signers, approvals_required = _validate_approvals(raw.get("approvals"), errors)
+
     if errors:
         raise ManifestError(errors)
 
@@ -410,10 +419,47 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         vendored=vendored,
         gate_source=gate_source,
         release_enabled=release_enabled,
+        approvals_allowed_signers=approvals_signers,
+        approvals_require_signature=approvals_required,
         conventions=conventions,
         raw=raw,
         warnings=warnings,
     )
+
+
+APPROVAL_KINDS = ("test_correction", "review_verdict")
+
+
+def _validate_approvals(block: Any, errors: list[str]) -> tuple[str | None, list[str]]:
+    """Validate ``approvals: {allowed_signers: <repo-relative path>, require_signature: [kinds]}``."""
+    if block is None:
+        return None, []
+    if not isinstance(block, dict):
+        _err(errors, "approvals: must be a mapping")
+        return None, []
+    for key in block:
+        if key not in ("allowed_signers", "require_signature"):
+            _err(errors, f"approvals.{key}: unknown key (allowed: allowed_signers, require_signature)")
+    signers = block.get("allowed_signers")
+    if signers is not None:
+        if (not isinstance(signers, str) or not signers.strip() or signers.startswith(("/", "\\"))
+                or re.match(r"^[A-Za-z]:", signers) or ".." in signers.replace("\\", "/").split("/")):
+            _err(errors, "approvals.allowed_signers: must be a non-empty repo-relative path without '..'")
+            signers = None
+    required: list[str] = []
+    if block.get("require_signature") is not None:
+        raw_kinds = block["require_signature"]
+        if not isinstance(raw_kinds, list):
+            _err(errors, "approvals.require_signature: must be a list")
+        else:
+            for kind in raw_kinds:
+                if kind not in APPROVAL_KINDS:
+                    _err(errors, f"approvals.require_signature: unknown kind {kind!r} (allowed: {', '.join(APPROVAL_KINDS)})")
+                elif kind not in required:
+                    required.append(kind)
+    if required and signers is None:
+        _err(errors, "approvals.allowed_signers: required when require_signature is not empty")
+    return (signers.strip() if isinstance(signers, str) else None), required
 
 
 def _validate_gate_source(val: Any, present: bool, errors: list[str]) -> GateSource:
@@ -745,8 +791,28 @@ def _validate_gate(
                 )
         if not isinstance(journeys_precheck, bool):
             _err(errors, "gates.e2e.journeys_precheck: must be a boolean")
+        timeout_minutes = val.get("timeout_minutes", 15)
+        if not isinstance(timeout_minutes, int) or isinstance(timeout_minutes, bool):
+            _err(errors, "gates.e2e.timeout_minutes: must be an integer")
+            timeout_minutes = 15
+        setup = val.get("setup")
+        if setup is not None and setup not in GATE_SETUP_VALUES:
+            _err(
+                errors,
+                f"gates.e2e.setup: must be one of {', '.join(GATE_SETUP_VALUES)}",
+            )
+            setup = None
+        runs_on = val.get("runs_on")
+        if runs_on is not None and not _valid_runs_on(runs_on):
+            _err(
+                errors,
+                "gates.e2e.runs_on: must be a non-empty runner label or "
+                "non-empty list of labels",
+            )
+            runs_on = None
         return E2ESpec(
-            cmd, workdir, services, compose_file, artifacts_dir, journeys_precheck
+            cmd, workdir, services, compose_file, artifacts_dir, journeys_precheck,
+            timeout_minutes, setup, runs_on,
         )
 
     cmd = _require_str(errors, f"gates.{key}.cmd", val.get("cmd"))
