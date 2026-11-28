@@ -586,9 +586,69 @@ class _FeaturesMixin:
                     "contract_hash, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?)",
                     (feature_id, requester.strip(), reason.strip(), json.dumps(clean_paths), json.dumps(clean_cases),
                      current, feature["contract_sha256"], _now_iso()))
+                result = {"correction_id": cur.lastrowid, "status": "REQUESTED", "paths": clean_paths,
+                          "case_ids": clean_cases, "diff_hash": current, "contract_hash": feature["contract_sha256"]}
+                # No revision bump: a request changes no feature state, so replay still chains.
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None,
+                    event_type="TEST_CORRECTION_REQUESTED",  # g0:allow:secrets #366 public event enum, not a credential
+                    actor_role=requester.strip(), run_id=None, lease_id=None,
+                    expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
+                    contract_hash=feature["contract_sha256"], evidence_ids=[],
+                    idempotency_key=f"request_test_correction:{feature_id}:{cur.lastrowid}",
+                    payload_for_idempotency={"op": "request_test_correction", "feature_id": feature_id,
+                                             "correction_id": cur.lastrowid, "requester": requester.strip(),
+                                             "diff_hash": current},
+                    details={"correction_id": cur.lastrowid, "requester": requester.strip(), "reason": reason.strip(),
+                             "paths": clean_paths, "case_ids": clean_cases, "diff_hash": current},
+                    result_snapshot=result)
                 conn.execute("COMMIT")
-                return {"correction_id": cur.lastrowid, "status": "REQUESTED", "paths": clean_paths, "case_ids": clean_cases,
-                        "diff_hash": current, "contract_hash": feature["contract_sha256"]}
+                return result
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def list_test_corrections(self, feature_id: str, *, open_only: bool = False) -> list[dict[str, Any]]:
+        """Test corrections of a feature in request order (read only); ``open_only`` keeps undecided ones."""
+        with self._connect() as conn:
+            self._require_feature_row(conn, feature_id)
+            return test_correction.list_corrections(conn, feature_id, open_only=open_only)
+
+    def reject_test_correction(self, feature_id: str, correction_id: int, *, decider: str, reason: str) -> dict[str, Any]:
+        """Reject a pending correction request (decider name is NOT authenticated).
+
+        Rejecting only refuses a weakening, so any named decider may do it, the requester included (withdrawal).
+        The request stays on record as REJECTED and can no longer be approved.
+        """
+        for label, value in (("decider", decider), ("reason", reason)):
+            if spec_verification.clean_name(value) is None:
+                raise ControllerError(f"invalid_{label}", f"$.{label}", "nonempty string", value)
+        decider, reason = decider.strip(), reason.strip()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                row = conn.execute("SELECT * FROM test_corrections WHERE correction_id = ? AND feature_id = ?",
+                                   (correction_id, feature_id)).fetchone()
+                if row is None or row["status"] != test_correction.OPEN_STATUS:
+                    raise ControllerError("correction_not_pending", "$.correction_id", "pending correction request",
+                                          row["status"] if row else None, category="RUN_PROTOCOL_ERROR", retryable=False)
+                conn.execute("UPDATE test_corrections SET status = 'REJECTED' WHERE correction_id = ?", (correction_id,))
+                result = {"correction_id": correction_id, "status": "REJECTED", "decider": decider}
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None,
+                    event_type="TEST_CORRECTION_REJECTED",  # g0:allow:secrets #366 public event enum, not a credential
+                    actor_role=decider, run_id=None, lease_id=None,
+                    expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
+                    contract_hash=row["contract_hash"], evidence_ids=[],
+                    idempotency_key=f"reject_test_correction:{feature_id}:{correction_id}",
+                    payload_for_idempotency={"op": "reject_test_correction", "feature_id": feature_id,
+                                             "correction_id": correction_id, "decider": decider, "reason": reason},
+                    details={"correction_id": correction_id, "decider": decider, "reason": reason,
+                             "requester": row["requester"]},
+                    result_snapshot=result)
+                conn.execute("COMMIT")
+                return result
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
@@ -653,22 +713,24 @@ class _FeaturesMixin:
                         (feature_id, mid))
                 result = {"correction_id": correction_id, "status": "APPROVED", "approver": approver,
                           "invalidated_milestones": affected, "approved_at": now}
+                payload = {"op": "approve_test_correction", "feature_id": feature_id, "correction_id": correction_id,
+                           "approver": approver, "diff_hash": diff_hash, "contract_hash": contract_hash}
                 if signed is not None:
                     result["signed_by"] = signed
-                    # No revision bump: the approval changes no feature state, so replay still chains.
-                    self._append_journal(
-                        conn, feature_id=feature_id, milestone_id=None,
-                        event_type="TEST_CORRECTION_APPROVED",  # g0:allow:secrets docs/authority-inventory.md public event enum, not a credential
-                        actor_role="signed_approver", run_id=None, lease_id=None,
-                        expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
-                        contract_hash=contract_hash, evidence_ids=[],
-                        idempotency_key=f"approve_test_correction:{feature_id}:{correction_id}",
-                        payload_for_idempotency={"op": "approve_test_correction", "feature_id": feature_id,
-                                                 "correction_id": correction_id, "approver": approver,
-                                                 "diff_hash": diff_hash, "contract_hash": contract_hash,
-                                                 "signature_sha256": signed["signature_sha256"]},
-                        details={"approver": approver, "correction_id": correction_id, "diff_hash": diff_hash, **signed},
-                        result_snapshot=result)
+                    payload["signature_sha256"] = signed["signature_sha256"]
+                # No revision bump: the approval changes no feature state, so replay still chains.
+                # Journaled signed or not (#366); an unsigned approval names the approver as the actor.
+                self._append_journal(
+                    conn, feature_id=feature_id, milestone_id=None,
+                    event_type="TEST_CORRECTION_APPROVED",  # g0:allow:secrets docs/authority-inventory.md public event enum, not a credential
+                    actor_role="signed_approver" if signed is not None else approver, run_id=None, lease_id=None,
+                    expected_revision=feature["revision"], new_revision=feature["revision"], source_head_sha=None,
+                    contract_hash=contract_hash, evidence_ids=[],
+                    idempotency_key=f"approve_test_correction:{feature_id}:{correction_id}",
+                    payload_for_idempotency=payload,
+                    details={"approver": approver, "correction_id": correction_id, "diff_hash": diff_hash,
+                             "requester": row["requester"], **(signed or {})},
+                    result_snapshot=result)
                 conn.execute("COMMIT")
                 return result
             except Exception:

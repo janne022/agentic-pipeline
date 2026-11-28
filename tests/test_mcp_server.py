@@ -197,6 +197,20 @@ def client():
         client.close()
 
 
+def _controller_db(path):
+    """A minimal controller database with feature `f` (the test_corrections_list tool reads it)."""
+    import sqlite3
+    from contextlib import closing
+    from hermes_pipeline import test_correction
+    if path.exists():
+        return
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE features (feature_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO features VALUES ('f')")
+        conn.executescript(test_correction.SCHEMA)
+        conn.commit()
+
+
 class TestToolSurface:
     def test_listing_is_the_contract_minus_the_write_tools(self):
         names = [tool["name"] for tool in mcp_server.TOOLS]
@@ -208,6 +222,7 @@ class TestToolSurface:
             "graph_neighbors",
             "decisions_list",
             "decisions_get",
+            "test_corrections_list",
         ]
         assert "decisions_set" not in names
         assert not any("rename" in name for name in names)
@@ -561,7 +576,8 @@ class TestBounds:
             (lambda a, c: ([dict(big) for _ in range(150)], False, ["e" * 300] * 500),
              *mcp_server._SPECS["decisions_list"][1:]),
         )
-        args = {"repo": str(repo), "symbol": "greet", "key": "fixture-record"}
+        _controller_db(repo / "ctl.db")
+        args = {"repo": str(repo), "symbol": "greet", "key": "fixture-record", "feature": "f", "db": "ctl.db"}
 
         envelope = mcp_server.call_tool(tool, args)
 
@@ -621,6 +637,7 @@ class TestCancellation:
 class TestNoWriteSurface:
     def test_no_tool_changes_a_single_byte_of_the_repo(self, tmp_path, monkeypatch):
         repo = _snapshot(tmp_path)
+        _controller_db(repo / "ctl.db")
         before = _tree(repo)
 
         def deny(*_args, **_kwargs):
@@ -636,6 +653,7 @@ class TestNoWriteSurface:
             ("graph_neighbors", {"repo": str(repo), "symbol": "python:fixture-repo/src/app.py#greet"}),
             ("decisions_list", {"repo": str(repo)}),
             ("decisions_get", {"repo": str(repo), "key": "fixture-record"}),
+            ("test_corrections_list", {"repo": str(repo), "feature": "f", "db": "ctl.db"}),
         ]
         for name, arguments in calls:
             assert mcp_server.call_tool(name, arguments)["rows_returned"] >= 0
@@ -673,7 +691,9 @@ class TestStdioTransport:
             "graph_neighbors": {"repo": str(repo), "symbol": "python:fixture-repo/src/app.py#greet"},
             "decisions_list": {"repo": str(repo)},
             "decisions_get": {"repo": str(repo), "key": "fixture-record"},
+            "test_corrections_list": {"repo": str(repo), "feature": "f", "db": "ctl.db"},
         }
+        _controller_db(repo / "ctl.db")
 
         for tool in mcp_server.TOOLS:
             response = client.call(tool["name"], arguments[tool["name"]])

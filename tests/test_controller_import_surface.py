@@ -50,10 +50,11 @@ check_quota_ceilings create_feature dependency_add_blocked
 detect_source_or_contract_mutation enqueue_outbox evaluate_demotion evaluate_escalation
 evaluate_release expire_leases failure_attempts get_feature get_product_direction
 get_telemetry handle_native_compatibility_request list_events list_feature_cards
+list_test_corrections
 observe_ci plan_retry process_ci_notification reconcile_outbox record_checkpoint
 record_dispatch_routing record_failed_attempt record_repair record_review_verdict
 record_run_trace_note record_spec_verification record_targeted_verification
-record_telemetry recover_interrupted_worker register_owned_resource request_final_qa
+record_telemetry recover_interrupted_worker register_owned_resource reject_test_correction request_final_qa
 request_milestone_verification request_test_correction resolve_failure_decision
 resolve_milestone_routing run_independent_milestone_verification schedule_next_milestone
 set_feature_dependencies spawn_supervised_process submit_release update_feature_card
@@ -61,7 +62,7 @@ verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "9d45f4cd0303d8b7575f533c121f5f44f9bad85533f72a407291a3985b5cd17e"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 39  # +1 (#277): _record_release_outcome journals the merge outcome in its own transaction
+BEGIN_IMMEDIATE_COUNT = 40  # +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -153,6 +154,7 @@ update_feature_card dependency_add_blocked _has_outbox_rows set_feature_dependen
 record_run_trace_note create_feature approve_contract _require_product_direction
 approve_product_direction _require_spec_verification record_spec_verification
 _valid_corrections _correction_hash request_test_correction approve_test_correction
+reject_test_correction list_test_corrections
 _uncleared_failure _require_failure_decision_clear record_failed_attempt plan_retry
 resolve_failure_decision failure_attempts
 """.split()
