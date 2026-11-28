@@ -1,0 +1,47 @@
+"""Rule G-E: a heredoc body that is only data is not a write to guard config (#395)."""
+
+from __future__ import annotations
+
+import pytest
+
+from hermes_pipeline import guard_plugin
+
+
+@pytest.fixture
+def guard(monkeypatch, tmp_path):
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #395 env var name, not a credential
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))  # g0:allow:secrets #395 env var name, not a credential
+    monkeypatch.chdir(tmp_path)
+    return guard_plugin
+
+
+def _blocked(result) -> bool:
+    return bool(result) and result.get("action") == "block"
+
+
+ALLOWED = [
+    "cat > /tmp/x/notes.md <<'EOF'\nrun bash .claude/hooks/pipeline_guard.py\nEOF",
+    "cat > /tmp/x/notes.md <<EOF\nrun bash .claude/hooks/pipeline_guard.py\nEOF",
+    "tee /tmp/x/n.md <<'EOF'\nedit .mcp.json with python\nEOF",
+]
+
+BLOCKED = [
+    "cat <<'EOF' | bash\necho x > .claude/settings.json\nEOF",
+    "bash <<'EOF'\necho x > .mcp.json\nEOF",
+    "python - <<'EOF'\nopen('.claude/settings.json','w')\nEOF",
+    "cat > .claude/settings.json <<'EOF'\n{}\nEOF",
+    "tee .mcp.json <<'EOF'\n{}\nEOF",
+    "cat > /tmp/x <<EOF\n$(bash -c 'echo hi' > .mcp.json)\nEOF",
+    "git -c alias.x='!sh' x <<'EOF'\nbash .claude/hooks/x\nEOF",
+    "cat <<A <<B > /tmp/x\nbash .claude/hooks/x\nA\nB",
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_data_heredoc_naming_guard_config_is_allowed(guard, command):
+    assert not _blocked(guard._on_pre_tool_call("terminal", {"command": command})), command
+
+
+@pytest.mark.parametrize("command", BLOCKED)
+def test_heredoc_that_can_execute_or_write_stays_refused(guard, command):
+    assert _blocked(guard._on_pre_tool_call("terminal", {"command": command})), command
