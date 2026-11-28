@@ -37,12 +37,15 @@ from __future__ import annotations
 
 import json
 import queue
+import sqlite3
 import sys
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Literal, cast
 
 from . import decisions as decision_records
+from . import test_correction
 from .repo_graph import GraphError, query_graph
 from .repo_graph.service import active_graph_store_path
 
@@ -71,6 +74,7 @@ BOUNDS: dict[str, dict[str, int]] = {
     "graph_neighbors": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
     "decisions_list": {"max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES},
     "decisions_get": {"max_rows": 1, "max_bytes": DECISIONS_DEFAULT_BYTES},
+    "test_corrections_list": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
 }
 
 #: Tools whose caller may raise `max_bytes` (never above `MAX_BYTES`).
@@ -358,6 +362,39 @@ def _decisions_get_handler(arguments: dict[str, Any], is_cancelled: Callable[[],
     return [_trim_record(match.to_json(), min(chars, max_bytes // 4))], False, list(errors) or None
 
 
+DEFAULT_CONTROLLER_DB = ".hermes/artifacts/pipeline-v2/controller.db"
+
+
+def _controller_db(arguments: dict[str, Any], repo: Path) -> Path:
+    """The controller database to read: the repo's default, or `db` if it stays inside the repo."""
+    given = arguments.get("db")
+    if given is not None and (not isinstance(given, str) or not given.strip()):
+        raise ToolError(f"db must be a path string (got {given!r})")
+    path = (repo / DEFAULT_CONTROLLER_DB) if given is None else (repo / Path(given.strip()))
+    path = path.resolve()  # an absolute `db` replaces `repo` in the join, so the check below sees it
+    if repo != path and repo not in path.parents:
+        raise ToolError(f"db must be inside the repo scope {repo}")
+    if not path.is_file():
+        raise ToolError(f"no controller database at {path}: pass `db` (relative to repo) or run `hpipe controller` first")
+    return path
+
+
+def _test_corrections_handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
+    repo = _require_repo(arguments)
+    feature = _require_text(arguments, "feature", repo)
+    db = _controller_db(arguments, repo)
+    try:
+        # mode=ro: this tool can neither create nor change a controller database.
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            if conn.execute("SELECT 1 FROM features WHERE feature_id = ?", (feature,)).fetchone() is None:
+                raise ToolError(f"unknown feature: {feature}")
+            rows = test_correction.list_corrections(conn, feature, open_only=True)
+    except sqlite3.Error as exc:
+        raise ToolError(f"{db} is not a readable controller database: {exc}") from exc
+    return rows, False, None
+
+
 def _trim_record(row: dict[str, Any], budget: int) -> dict[str, Any]:
     """Cut body sections to `budget` characters in all, marking every cut.
 
@@ -494,6 +531,29 @@ _TABLE: tuple[tuple[str, str, dict[str, Any], Callable, Callable], ...] = tuple(
         },
         _decisions_get_handler,
         _get_caveat,
+    ),
+    (
+        "test_corrections_list",
+        "Test-correction requests of a feature that still await an independent decision "
+        "(status REQUESTED), from the controller database, read-only. Same as `hpipe "
+        "controller list-test-corrections --feature F --open`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "feature": {"type": "string", "description": "Feature id, as `hpipe controller status` takes it."},
+                "db": {
+                    "type": "string",
+                    "description": (
+                        f"Controller database, relative to repo, inside it. Default {DEFAULT_CONTROLLER_DB}."
+                    ),
+                },
+            },
+            "required": ["repo", "feature"],
+            "additionalProperties": False,
+        },
+        _test_corrections_handler,
+        lambda _arguments: "requester and approver names are not authenticated (owner decision D1)",
     ),
 )
 
