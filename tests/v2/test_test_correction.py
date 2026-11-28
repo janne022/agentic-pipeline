@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from hermes_pipeline import test_correction as tc
-from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
+from test_controller import ATTESTING, M1_CASE_IDS, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 SKIP = "import pytest\n@pytest.mark." + "skip\ndef test_{n}():\n    assert 1\n"
 
@@ -54,7 +54,7 @@ def env(tmp_path):
                 expected_revision=ctrl.get_feature("f")["revision"], idempotency_key="request")
             requested.append(True)
         return ctrl.run_independent_milestone_verification(
-            "f", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+            "f", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS, layer="unit",
             environment="python-unit", expected_revision=ctrl.get_feature("f")["revision"], idempotency_key=f"v{e.n}")
 
     def request(paths, case_ids=None, requester="w"):

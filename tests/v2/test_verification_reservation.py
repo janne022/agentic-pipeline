@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
+from test_controller import ATTESTING, M1_CASE_IDS, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 
 def _feature(ctrl_mod, ctrl, repo, head, fid):
@@ -29,7 +29,7 @@ def _ready_to_verify(ctrl_mod, ctrl, repo, head, fid="feat-a"):
 
 def _verify_kwargs(repo, argv, rev, key="verify"):
     artifact = [{"path": "app.txt", "sha256": hashlib.sha256((repo / "app.txt").read_bytes()).hexdigest()}]
-    return dict(command_argv=argv, case_ids=["public-page;renders"], layer="unit", environment="python-unit",
+    return dict(command_argv=argv, case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
                 artifacts=artifact, expected_revision=rev, idempotency_key=key)
 
 
