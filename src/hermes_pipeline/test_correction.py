@@ -50,6 +50,34 @@ def correction_diff_hash(worktree: Any, base_sha: str, paths: Iterable[str]) -> 
     return hashlib.sha256(text).hexdigest()
 
 
+OPEN_STATUS = "REQUESTED"
+STATUSES = (OPEN_STATUS, "APPROVED", "REJECTED")
+
+
+def correction_view(row: Any) -> dict[str, Any]:
+    """One ``test_corrections`` row as plain JSON (no secrets live in the table)."""
+    return {
+        "correction_id": row["correction_id"], "feature_id": row["feature_id"], "status": row["status"],
+        "requester": row["requester"], "reason": row["reason"], "paths": json.loads(row["paths_json"]),
+        "case_ids": json.loads(row["case_ids_json"]), "diff_hash": row["diff_hash"],
+        "contract_hash": row["contract_hash"], "approver": row["approver"],
+        "requested_at": row["requested_at"], "approved_at": row["approved_at"],
+    }
+
+
+def list_corrections(conn: Any, feature_id: str, *, open_only: bool = False) -> list[dict[str, Any]]:
+    """Corrections of a feature in request order; ``open_only`` keeps those still awaiting a decision.
+
+    ``conn`` needs ``row_factory = sqlite3.Row``. Reads only.
+    """
+    sql = "SELECT * FROM test_corrections WHERE feature_id = ?"
+    params: list[Any] = [feature_id]
+    if open_only:
+        sql += " AND status = ?"
+        params.append(OPEN_STATUS)
+    return [correction_view(r) for r in conn.execute(sql + " ORDER BY correction_id", params)]
+
+
 def clean_strings(value: Any) -> list[str] | None:
     if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
         return None
