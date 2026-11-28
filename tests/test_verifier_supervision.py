@@ -120,9 +120,14 @@ def test_t2_frozen_harness_change_is_refused(tmp_path):
 def test_t2_protected_set_weakening_is_refused(tmp_path, capsys):
     ctx2 = _protected_weaken_flow(tmp_path)
     marker = tmp_path / "ran2"
+    db, root, _repo, head, lease_id = ctx2
     capsys.readouterr()
-    assert _verify(ctx2, sys.executable, "-c", f"open({str(marker)!r}, 'w').close()") == 1
+    # the weakened result is refused when verification is requested (#365), so it is never queued or run
+    assert _cli(db, root, "request-verification", "--feature", "f", "--milestone", "M1", "--lease-id", lease_id,
+                "--head-sha", head, "--summary", "done", "--expected-revision", "3", "--idempotency-key", "k4") == 1
     assert "protected_set_weakened" in capsys.readouterr().err
+    assert ctrl_mod.Controller(db, root=root).get_feature("f")["milestones"]["M1"]["state"] != "VERIFYING"
+    assert _verify(ctx2, sys.executable, "-c", f"open({str(marker)!r}, 'w').close()") == 1
     assert not marker.exists()
 
 
@@ -149,9 +154,7 @@ def _protected_weaken_flow(tmp_path):
     (repo / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark." + "skip\ndef test_a():\n    assert 1\n")
     subprocess.run(["git", "commit", "-qam", "worker"], cwd=repo, check=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-    ctx = (db, root, repo, head, lease_id)
-    _request(ctx)
-    return ctx
+    return (db, root, repo, head, lease_id)
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
