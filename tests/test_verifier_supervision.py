@@ -73,7 +73,8 @@ def _request(ctx):
 def _verify(ctx, *command):
     db, root, *_ = ctx
     return _cli(db, root, "verify-milestone", "--feature", "f", "--milestone", "M1", "--layer", "unit",
-                "--environment", "python-unit", "--case-id", "public-page;renders", "--expected-revision", "4",
+                "--environment", "python-unit", "--case-id", "public-page;renders", "--case-id", "public-page;renders;fails",
+                "--expected-revision", "4",
                 "--idempotency-key", "k5", "--", *command)
 
 
