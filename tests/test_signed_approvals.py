@@ -321,6 +321,8 @@ def test_freeze_without_approvals_config_is_unchanged(tmp_path):
 
 def test_candidate_changing_allowed_signers_is_refused_at_verification(env, keys):
     e = _correction(env, keys)
+    _approve(e, keys.sign(_corr_payload(e), "owner-key"))  # cover the weakening so the signer check is what refuses
+    (e.repo / "tests" / "test_b.py").write_text("def test_b():\n    assert 1\n")  # the fixture also weakened test_b
     signers = e.repo / ".hermes" / "allowed_signers"
     signers.parent.mkdir(parents=True, exist_ok=True)
     signers.write_text(keys.allowed_line("worker", "agent-key"), encoding="utf-8")  # the worker adds its own key
