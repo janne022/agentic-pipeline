@@ -18,9 +18,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .controller import Controller, ControllerError
+from .traceability import TraceError, build_ledger
 
 PAGE = Path(__file__).with_name("local_board.html")
 MAX_BODY = 65536
@@ -97,6 +98,14 @@ def board_error_reply(exc: ControllerError, *, read: bool) -> tuple[int, dict]:
     return _ERROR_STATUS.get(exc.code, _DEFAULT_ERROR_STATUS), {"error": exc.code, "message": exc.required_action}
 
 
+def _traceability_summary(controller, feature_id):
+    """Read-only ledger counts per status (verified/missing/stale/unsupported), or None if unreadable."""
+    try:
+        return build_ledger(controller.db_path, feature_id)["summary"]
+    except (TraceError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def board_feature(state, controller):
     """Return only controller fields needed by the board, never lease IDs."""
     feature = {key: state[key] for key in (
@@ -109,10 +118,12 @@ def board_feature(state, controller):
     feature["verification_unavailable_reason"] = state["verification_unavailable_reason"]
     direction = controller.get_product_direction(state["feature_id"])
     feature["product_direction"] = {key: direction[key] for key in (
-        "required", "state", "current_artifact_hash", "approved_artifact_hash", "approver", "approved_at"
+        "required", "state", "current_artifact_hash", "approved_artifact_hash", "approver", "approved_at",
+        "approved_for_feature"
     )}
     feature["dependency_editable"] = state["feature_state"] == "DRAFT" and state["counters"]["worker_attempts"] == 0
     feature["dependency_add_blocked"] = controller.dependency_add_blocked(state["feature_id"])
+    feature["traceability"] = _traceability_summary(controller, state["feature_id"])
     feature["milestones"] = {
         key: {field: milestone[field] for field in ("id", "ordinal", "state", "depends_on")}
         for key, milestone in state["milestones"].items()
@@ -122,6 +133,21 @@ def board_feature(state, controller):
         for lease in state["active_leases"]
     ]
     return feature
+
+
+HISTORY_DEFAULT_LIMIT = 200
+HISTORY_MAX_LIMIT = 1000
+_INVALID = object()
+
+
+def _query_int(query: dict, name: str, *, default):
+    """One non-negative ASCII integer query value; ``_INVALID`` (or None for limit's default path) if malformed."""
+    values = query.get(name)
+    if values is None:
+        return default
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,18}", values[0]):
+        return _INVALID if name != "limit" else None
+    return int(values[0])
 
 
 def board_event(event):
@@ -197,12 +223,23 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send(200, {"cards": self.server.controller.list_feature_cards()})
         if path.startswith("/api/cards/") and path.endswith("/history"):
             feature = unquote(path.removeprefix("/api/cards/").removesuffix("/history"))
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            limit = _query_int(query, "limit", default=HISTORY_DEFAULT_LIMIT)
+            before_seq = _query_int(query, "before_seq", default=None)
+            if limit is None or not 1 <= limit <= HISTORY_MAX_LIMIT:
+                return self._send(400, {"error": "invalid_limit"})
+            if before_seq is _INVALID:
+                return self._send(400, {"error": "invalid_before_seq"})
             try:
                 self.server.controller.get_feature(feature)
-                events = self.server.controller.list_events(feature)
+                # One extra row tells whether older events remain.
+                events = self.server.controller.list_events(feature, limit=limit + 1, before_seq=before_seq)
             except ControllerError as exc:
                 return self._send(*board_error_reply(exc, read=True))
-            return self._send(200, {"events": [board_event(e) for e in events]})
+            older = len(events) > limit
+            events = events[-limit:]
+            return self._send(200, {"events": [board_event(e) for e in events],
+                                    "next_before_seq": events[0]["seq"] if older else None})
         if path.startswith("/api/cards/"):
             feature = unquote(path.removeprefix("/api/cards/"))
             try:

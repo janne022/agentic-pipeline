@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from hermes_pipeline import test_correction as tc
-from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
+from test_controller import ATTESTING, M1_CASE_IDS, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 SKIP = "import pytest\n@pytest.mark." + "skip\ndef test_{n}():\n    assert 1\n"
 
@@ -37,22 +37,24 @@ def env(tmp_path):
     (repo / "tests" / "test_b.py").write_text(SKIP.format(n="b"))
     _git(repo, "commit", "-qam", "worker")
     head = _git(repo, "rev-parse", "HEAD")
-    released = ctrl.request_milestone_verification("f", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head,
-                                                   summary="ready", expected_revision=leased["state"]["revision"],
-                                                   idempotency_key="request")
 
     class E:
         pass
     e = E()
     e.mod, e.ctrl, e.repo, e.base, e.db = mod, ctrl, repo, base, tmp_path / "c.db"
     e.contract_hash = contract["contract_sha256"]
-    e.rev = released["revision"]
     e.n = 0
+    requested = []
 
     def verify():
         e.n += 1
+        if not requested:  # the request itself is refused while weakening is uncovered (#365)
+            ctrl.request_milestone_verification(
+                "f", "M1", lease_id=leased["lease"]["lease_id"], head_sha=head, summary="ready",
+                expected_revision=ctrl.get_feature("f")["revision"], idempotency_key="request")
+            requested.append(True)
         return ctrl.run_independent_milestone_verification(
-            "f", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=["public-page;renders"], layer="unit",
+            "f", "M1", command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS, layer="unit",
             environment="python-unit", expected_revision=ctrl.get_feature("f")["revision"], idempotency_key=f"v{e.n}")
 
     def request(paths, case_ids=None, requester="w"):

@@ -206,3 +206,30 @@ def test_all_verified_has_no_traceability_refusal_and_list_is_bounded(tmp_path):
     ledger = {"requirements": [{"requirement_id": r, "state": "missing"} for r in many]}
     out = unverified_requirements(ledger)
     assert len(out) == 21 and out[-1] == "...+10 more"
+
+
+def test_malformed_case_ids_json_is_refused_cleanly(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "c1"})
+    _evidence(db, work, "ev-1", "c1")
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE evidence_records SET case_ids_json = '{not json'")
+    _, res = _final_qa(db)
+    assert res["admitted"] is False
+    assert _trace_reasons(res["reasons"]) == ["TRACEABILITY_UNREADABLE:JSONDecodeError"]
+
+
+def test_final_qa_head_mismatch_is_not_admitted_and_ledger_follows_feature_head(tmp_path):
+    db, work = _seed(tmp_path, {"R1": "c1"})
+    _evidence(db, work, "ev-1", "c1")
+    ctrl = Controller(db)
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        rev = conn.execute("SELECT revision FROM features WHERE feature_id = ?", (FEATURE,)).fetchone()[0]
+    res = ctrl.request_final_qa(FEATURE, head_sha="2" * 40, pr_number=1, expected_revision=rev,
+                                idempotency_key="fq-mismatch")
+    assert res["admitted"] is False
+    # the ledger is read at the feature row's head, not the caller-supplied head
+    assert _trace_reasons(res["reasons"]) == []
+    # moving the feature row's head makes the recorded receipt stale
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = ?", ("2" * 40, FEATURE))
+    assert _states(db) == {"R1": "stale"}

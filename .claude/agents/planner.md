@@ -22,6 +22,12 @@ Claude Code starts every session in this repo as you (the `agent` setting).
   verification commands. Ask for a bounded final report: files changed, commit
   SHA, exact test commands and pass/fail counts. Do not read worker transcripts
   or re-derive their work; the report, the diff and the PR are the handover.
+- Hand work over through a ticket (`hpipe ticket --help`): write the plan once with
+  `hpipe ticket new <id> --title <title> --from <draft>` in the task's worktree, pass each
+  subagent the output of `hpipe ticket brief <id> --role <role>` as its prompt
+  (add `--findings <file>` for a rework round), and run its final message
+  through `hpipe ticket check-report --role <role>`. A report that fails the
+  check goes back to the subagent; do not fill the gaps yourself.
 - For independent review, spawn `qa-judge` on the exact head SHA. It never
   writes to GitHub; you post its verdict. Never approve your own or a worker's
   change yourself.

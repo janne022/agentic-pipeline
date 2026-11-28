@@ -14,6 +14,7 @@ from typing import Any, Callable
 import uuid
 import warnings
 
+from ._controller_approvals import require_signed_approval, signature_binding
 from .acceptance_executor import verify_artifacts
 from .mergeauth import SourceError
 from .testing_contracts import SHA
@@ -115,12 +116,15 @@ class _ReleaseMixin:
         ci_receipt: dict[str, Any] | None = None,
         ci_run_id: str | None = None,
         ci_credential: str | None = None,
+        actor_role: str | None = None,
     ) -> dict[str, Any]:
         """Pre-QA admission gate: refuses incomplete milestones, missing PR, non-passing CI, or corrupt artifacts without spending substantive QA allowance.
 
         An explicit ``ci_state="SUCCESS"`` needs a credentialed ci_verdict receipt for ``head_sha``."""
         if ci_state is not None and ci_state not in CI_STATES:
             raise ControllerError("invalid_ci_state", "$.ci_state", f"one of {CI_STATES}", ci_state)
+        if actor_role is not None:
+            _require_request_actor(actor_role)
         idem_payload = {
             "op": "request_final_qa",
             "feature_id": feature_id,
@@ -128,7 +132,9 @@ class _ReleaseMixin:
             "pr_number": pr_number,
             "ci_state": ci_state,
             "artifacts": artifacts,
+            **({"actor_role": actor_role} if actor_role else {}),
         }
+        journal_role = actor_role or "controller"
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -237,7 +243,7 @@ class _ReleaseMixin:
                         feature_id=feature_id,
                         milestone_id=next_mid,
                         event_type="FINAL_QA_REFUSED",
-                        actor_role="controller",
+                        actor_role=journal_role,
                         run_id=None,
                         lease_id=None,
                         expected_revision=expected_revision,
@@ -283,7 +289,7 @@ class _ReleaseMixin:
                     feature_id=feature_id,
                     milestone_id=None,
                     event_type="FINAL_QA_ELIGIBLE",
-                    actor_role="controller",
+                    actor_role=journal_role,
                     run_id=None,
                     lease_id=None,
                     expected_revision=expected_revision,
@@ -317,8 +323,11 @@ class _ReleaseMixin:
         visual_evidence: dict[str, Any] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
+        signature: str | None = None,
     ) -> dict[str, Any]:
-        """Record a review claim after QA admission; reviewer identity is not authenticated here."""
+        """Record a review claim after QA admission; reviewer identity is not authenticated unless
+        ``approvals.require_signature`` lists ``review_verdict``, then ``signature`` must be an SSH signature
+        by an allowed signer named ``reviewer`` over this head, verdict and findings (#279)."""
         valid_verdicts = {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
         if verdict not in valid_verdicts:
             raise ControllerError("invalid_verdict", "$.verdict", f"one of {valid_verdicts}", verdict)
@@ -353,6 +362,8 @@ class _ReleaseMixin:
             "defects": defects or [],
             "visual_evidence": visual_evidence or {},
         }
+        if signature:
+            idem_payload["signature_sha256"] = signature_binding(signature)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -366,6 +377,9 @@ class _ReleaseMixin:
                     return cached
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
+                signed = require_signed_approval(
+                    self.root, "review_verdict", name=reviewer.strip(), signature=signature, feature_id=feature_id,
+                    head_sha=head_sha, verdict=verdict, findings=defects or [])
 
                 # Reject self-review if reviewer held a worker lease
                 l_workers = conn.execute(
@@ -460,6 +474,8 @@ class _ReleaseMixin:
                     "defects": defects or [],
                     "state": state,
                 }
+                if signed is not None:
+                    res["signed_by"] = signed
                 self._append_journal(
                     conn,
                     feature_id=feature_id,
@@ -481,6 +497,7 @@ class _ReleaseMixin:
                         "review_url": review_url,
                         "defects": defects or [],
                         "visual_evidence": visual_evidence or {},
+                        **({"signed_by": signed} if signed is not None else {}),
                     },
                     result_snapshot=res,
                 )
@@ -1272,6 +1289,8 @@ class _ReleaseMixin:
                 pr_number=pr_number or (metadata.get("pr") if isinstance(metadata, dict) else None),
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
+                # "worker" is the legacy default and keeps the controller-journaled role.
+                actor_role=None if actor_role == "worker" else actor_role,
             )
             return {
                 "translated_action": "FINAL_QA_ADMISSION_CHECK",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
@@ -1352,6 +1371,7 @@ class _ReleaseMixin:
                 next_command=[],
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
+                actor_role=actor_role,
             )
             return {
                 "translated_action": "MILESTONE_CHECKPOINTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
