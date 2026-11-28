@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import time
@@ -22,7 +23,8 @@ from .approval_signature import signers_path_for_freeze, touched_paths
 from .protected_set import diff_findings
 from .testing_contracts import LAYERS, SHA, validate_contract
 from ._controller_base import (
-    VERIFICATION_RESERVATION_TTL,
+    VERIFICATION_COMMAND_TIMEOUT,
+    verification_reservation_ttl,
     ControllerError,
     _generated_receipt_paths,
     _invalidate_stale_milestones,
@@ -62,8 +64,36 @@ def scrub_verifier_env(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def _run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int:
+    """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
+
+    Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
+    reservation is released. On POSIX the child leads its own session, so ``killpg`` reaches all of it;
+    elsewhere it falls back to killing the child (a Windows job object is not implemented).
+    """
+    posix = os.name == "posix"
+    with subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          start_new_session=posix) as proc:
+        try:
+            proc.communicate(timeout=timeout)
+        except BaseException:
+            if posix:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            else:
+                proc.kill()
+            proc.wait()
+            raise
+        return proc.returncode
+
+
 class _VerificationMixin:
     """Milestone verification methods and the worktree, reservation and receipt helpers they rely on."""
+
+    #: Verify command timeout in seconds; the reservation TTL is derived from it (#370).
+    _verification_timeout: float = VERIFICATION_COMMAND_TIMEOUT
 
     def _worktree_conflict(self, conn: sqlite3.Connection, worktree: str,
                            *, excluding_lease: str | None = None, owner: str | None = None) -> sqlite3.Row | None:
@@ -139,7 +169,7 @@ class _VerificationMixin:
                 now = time.time()
                 conn.execute(
                     "INSERT INTO verification_reservations VALUES (?, ?, ?, ?, ?, ?)",
-                    (reservation_id, feature_id, milestone_id, worktree, now, now + VERIFICATION_RESERVATION_TTL),
+                    (reservation_id, feature_id, milestone_id, worktree, now, now + verification_reservation_ttl(self._verification_timeout)),
                 )
                 conn.execute("COMMIT")
                 return reservation_id
@@ -514,16 +544,10 @@ class _VerificationMixin:
             if self.process_supervisor is not None:
                 # TimeoutExpired propagates exactly as it does from subprocess.run.
                 returncode, _output, isolation = self.process_supervisor.run_isolated(
-                    command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)), timeout=300)
+                    command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)),
+                    timeout=self._verification_timeout)
             else:
-                returncode = subprocess.run(
-                    command_argv,
-                    cwd=worktree,
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    timeout=300,
-                ).returncode
+                returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self._verification_timeout)
             if returncode != 0:
                 raise ControllerError(
                     "verification_command_failed",
