@@ -43,6 +43,22 @@ gates:
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]
 
+  # Board browser tests (#358): every tests/*.browser.test.cjs, headless
+  # Chromium through Playwright. Declared as `e2e` because that is the ladder
+  # slot for browser journeys; `setup: node` makes the generated job install
+  # node + pnpm and run `pnpm install --frozen-lockfile` first. The Chromium
+  # download is idempotent (a no-op when ~/.cache/ms-playwright already holds
+  # the pinned build). No `|| true`: a failing browser test fails the job.
+  # Same runner labels as the other jobs (no heavy label: it is cheap).
+  # journeys_precheck is off: that pre-check reads .hermes/journeys Gherkin
+  # stems, which this gate does not use.
+  e2e:
+    cmd: "pnpm exec playwright install chromium && PYTHONPATH=src HPIPE_TEST_PYTHON=\"$(uv run python -c 'import sys; print(sys.executable)')\" node --test tests/*.browser.test.cjs"
+    setup: node
+    timeout_minutes: 20
+    journeys_precheck: false
+    runs_on: [self-hosted, Linux, X64, hermes-pipeline]
+
 ci:
   contract: janne022/hermes-pipeline
   runs_on: [self-hosted, Linux, X64, hermes-pipeline]

@@ -164,6 +164,7 @@ del _cls, _name, _member
 def controller_cli_main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `hpipe controller <subcommand>`."""
     import argparse
+    import subprocess
     import sys
     import yaml
 
@@ -205,6 +206,35 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_sv.add_argument("--contract-hash", required=True)
     p_sv.add_argument("--verdict", required=True, choices=list(spec_verification.VERDICTS))
     p_sv.add_argument("--finding", action="append", dest="findings", default=[])
+
+    p_rtc = sub.add_parser("request-test-correction",
+                           help="file a correction request for protected tests (name is not authenticated)")
+    p_rtc.add_argument("--feature", required=True)
+    p_rtc.add_argument("--requester", required=True)
+    p_rtc.add_argument("--reason", required=True)
+    p_rtc.add_argument("--path", action="append", dest="paths", required=True, help="protected test path (repeatable)")
+    p_rtc.add_argument("--case-id", action="append", dest="case_ids", default=[])
+    p_rtc.add_argument("--diff-hash", default=None,
+                       help="hash of the proposed diff of --path; default: the current diff")
+
+    p_atc = sub.add_parser("approve-test-correction",
+                           help="approve a correction request; the approver must differ from requester and workers")
+    p_atc.add_argument("--feature", required=True)
+    p_atc.add_argument("--correction-id", type=int, required=True)
+    p_atc.add_argument("--approver", required=True)
+    p_atc.add_argument("--diff-hash", required=True, help="hash of the diff you reviewed")
+    p_atc.add_argument("--contract-hash", required=True, help="hash of the contract you reviewed")
+    p_atc.add_argument("--signature-file", default=None, help="SSH signature, when approvals.require_signature lists test_correction")
+
+    p_rjc = sub.add_parser("reject-test-correction", help="reject a pending correction request")
+    p_rjc.add_argument("--feature", required=True)
+    p_rjc.add_argument("--correction-id", type=int, required=True)
+    p_rjc.add_argument("--decider", required=True)
+    p_rjc.add_argument("--reason", required=True)
+
+    p_ltc = sub.add_parser("list-test-corrections", help="read-only list of a feature's test-correction requests")
+    p_ltc.add_argument("--feature", required=True)
+    p_ltc.add_argument("--open", action="store_true", dest="open_only", help="only requests awaiting a decision")
 
     p_status = sub.add_parser("status", help="get current feature state and journal replay check")
     p_status.add_argument("--feature", required=True)
@@ -324,6 +354,11 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rrev.add_argument("--review-url", default=None)
     p_rrev.add_argument("--expected-revision", type=int, default=None)
     p_rrev.add_argument("--idempotency-key", required=True)
+    p_rrev.add_argument("--signature-file", default=None,
+                        help="ssh-keygen -Y sign signature (namespace hpipe-approval); required when "
+                             "approvals.require_signature lists review_verdict")
+    p_rrev.add_argument("--print-payload", action="store_true",
+                        help="print the canonical payload to sign for this verdict and exit")
 
     p_rrep = sub.add_parser("record-repair", help="record repair on cited defects")
     p_rrep.add_argument("--feature", required=True)
@@ -444,6 +479,27 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 approver=args.approver,
                 idempotency_key=args.idempotency_key,
             )
+        elif args.subcommand == "request-test-correction":
+            diff_hash = args.diff_hash
+            if diff_hash is None:
+                from .test_correction import correction_diff_hash
+                feature = ctrl.get_feature(args.feature)
+                try:
+                    diff_hash = correction_diff_hash(feature["canonical_worktree"], feature["base_sha"], args.paths)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    raise ControllerError("invalid_correction_scope", "$.paths", "diffable paths", str(exc)) from exc
+            out = ctrl.request_test_correction(args.feature, requester=args.requester, reason=args.reason,
+                                               paths=args.paths, case_ids=args.case_ids, diff_hash=diff_hash)
+        elif args.subcommand == "approve-test-correction":
+            signature = Path(args.signature_file).read_text(encoding="utf-8") if args.signature_file else None
+            out = ctrl.approve_test_correction(args.feature, args.correction_id, approver=args.approver,
+                                               diff_hash=args.diff_hash, contract_hash=args.contract_hash,
+                                               signature=signature)
+        elif args.subcommand == "reject-test-correction":
+            out = ctrl.reject_test_correction(args.feature, args.correction_id, decider=args.decider, reason=args.reason)
+        elif args.subcommand == "list-test-corrections":
+            out = {"feature_id": args.feature,
+                   "corrections": ctrl.list_test_corrections(args.feature, open_only=args.open_only)}
         elif args.subcommand == "status":
             out = ctrl.get_feature(args.feature)
             out["journal_replay_verified"] = ctrl.verify_journal_replay(args.feature)
@@ -578,6 +634,13 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
         elif args.subcommand == "record-review":
             defects = json.loads(args.defects_json) if args.defects_json else None
             visual = json.loads(args.visual_json) if args.visual_json else None
+            if args.print_payload:
+                from ._controller_approvals import payload_for
+                sys.stdout.write(payload_for(ctrl.root, "review_verdict", feature_id=args.feature, head_sha=args.head_sha,
+                                             verdict=args.verdict, findings=defects or [],
+                                             signer=args.reviewer.strip()).decode("utf-8"))
+                return 0
+            signature = Path(args.signature_file).read_text(encoding="utf-8") if args.signature_file else None
             out = ctrl.record_review_verdict(
                 args.feature,
                 head_sha=args.head_sha,
@@ -590,6 +653,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 review_url=args.review_url,
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
+                signature=signature,
             )
         elif args.subcommand == "record-repair":
             out = ctrl.record_repair(

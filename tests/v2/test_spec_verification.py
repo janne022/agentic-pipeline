@@ -161,3 +161,23 @@ def test_legacy_contract_without_schema_version_is_not_gated(tmp_path):
         legacy.pop("schema_version")
         db.execute("UPDATE features SET contract_json = ? WHERE feature_id = 'f1'", (json.dumps(legacy),))
     assert _lease(c)["lease"]["milestone_id"] == "M1"
+
+
+@pytest.mark.parametrize("verifier,approver,workers,expected", [
+    ("w1", None, {" w1 "}, ["implementer"]),
+    (" w1 ", None, {"w1"}, ["implementer"]),
+    ("w1", " w1 ", set(), ["contract_approver"]),
+    (" w1 ", None, {"w2"}, []),
+])
+def test_conflicting_roles_strip_before_comparing(verifier, approver, workers, expected):
+    from hermes_pipeline import spec_verification as sv
+    assert sv.conflicting_roles(verifier, planner="planner", approver=approver, workers=workers) == expected
+
+
+def test_padded_contract_approver_cannot_verify(tmp_path):
+    c, contract = _setup(tmp_path)
+    c.approve_contract("f1", contract=contract, expected_revision=c.get_feature("f1")["revision"], approver=" owner ",
+                       idempotency_key="k-padded")
+    with pytest.raises(ctl.ControllerError) as e:
+        _verify(c, contract, verifier="owner")
+    assert _code(e) == "spec_verifier_not_independent"

@@ -273,7 +273,7 @@ class _DispatchMixin:
                     )
                 self._require_verified_dependencies(conn, feature_id, m_row)
                 self._require_dependency_worktree_current(conn, f_row, m_row)
-                self._require_product_direction(conn, f_row, milestone_id)
+                self._require_product_direction(conn, f_row, milestone_id, worker_id)
                 self._require_spec_verification(conn, f_row, worker_id.strip())
                 self._require_failure_decision_clear(conn, f_row, milestone_id)
                 now = time.time()
