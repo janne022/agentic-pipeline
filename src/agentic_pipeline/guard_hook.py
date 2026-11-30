@@ -4,8 +4,7 @@
 pipeline-guard plugin (``agentic_pipeline.guard_plugin``, part of the package),
 so a repository installed with ``apipe install claude`` carries no copy of the
 guard that can drift: rules, push gates and the ``PIPELINE_GUARD_DISABLE``
-bypass are those of ``guard_adapter`` (the logic behind
-``.claude/hooks/pipeline_guard.py``). The installed command runs the checkout's
+bypass are those of ``guard_adapter``. The installed command runs the checkout's
 virtualenv interpreter directly, not ``uv run``. The work tree is found by a
 walk up to ``.git`` (no ``git`` subprocess) and ``yaml`` is imported only when
 the target has a manifest.
@@ -37,11 +36,9 @@ sandbox.
 Telemetry (#314): every refusal this entry point returns (the fence's, the
 adapter's, the push gates') appends a ``guard_refusal`` line (rule id and a
 normalised command shape, never arguments) to ``.apipe/runs/<session>.jsonl``;
-``apipe report guard`` lists them. Any failure to write it is swallowed. Only
-installed target repos, which run ``python -m agentic_pipeline.guard_hook``,
-record refusals: this repo's own dev hook ``.claude/hooks/pipeline_guard.py``
-does not go through here, so its refusals are not recorded until the owner
-wires it (follow-up; agents cannot edit ``.claude/hooks``).
+``apipe report guard`` lists them. Any failure to write it is swallowed. Every
+repo that runs ``python -m agentic_pipeline.guard_hook`` records refusals, this
+repo included (it runs the installed guard in checkout mode since #484).
 """
 
 from __future__ import annotations

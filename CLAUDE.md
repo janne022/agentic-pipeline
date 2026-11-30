@@ -10,8 +10,15 @@ traceable, move checks to where defects start, remove rules that never fire.
 
 ## What is wired in (`.claude/`, `.mcp.json`)
 
-- **Guard hook** (`.claude/hooks/pipeline_guard.py`, `PreToolUse` on shell and
-  write tools) runs the rules from `plugins/pipeline-guard`:
+- **Guard hook** (`PreToolUse` on shell and write tools in
+  `.claude/settings.json`) is the installed guard,
+  `python -m agentic_pipeline.guard_hook`, in checkout mode: `APIPE_HOME` is
+  the main checkout and the guard code is whatever that checkout's `.venv`
+  runs, so a guard change made in a worktree is enforced only after merge,
+  pull and `uv sync` in the main checkout. An unset `APIPE_HOME` blocks every
+  call; restart sessions after pulling a settings change. It runs the rules
+  from `plugins/pipeline-guard`, plus the main-thread fence: the main session
+  may not Write/Edit inside the work tree (subagents may), so it delegates. The rules:
   - no push to `main`/`master`, and no push without an explicit refspec. Any
     `git ... push` anywhere in the command text counts, including inside a
     script passed to an interpreter or a commit/PR message. To mention such a
@@ -43,8 +50,8 @@ traceable, move checks to where defects start, remove rules that never fire.
   `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
   Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
   are not rendered.
-- **MCP**: `apipe` (`uv run apipe-mcp`, approved on first use) provides read-only graph and decision
-  queries. `apipe-dev` (`uv run apipe-dev-mcp`, dev-only) runs the routine
+- **MCP**: `apipe` (`uv run --project ${APIPE_HOME} apipe-mcp`, approved on first use) provides read-only graph and decision
+  queries. `apipe-dev` (`uv run --project ${APIPE_HOME} apipe-dev-mcp`, dev-only) runs the routine
   shell jobs (WSL pytest, PR state, CI failure, gates, diff summary) and
   returns bounded summaries; see "Efficient tool use" below. It runs `git`,
   `gh`, `uv` and `wsl`, but writes neither tracked files nor GitHub.

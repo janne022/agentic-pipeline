@@ -51,19 +51,21 @@ def fake_uv(tmp_path: Path, body: str) -> str:
 
 def test_repo_settings_use_the_fail_closed_form():
     assert repo_command().endswith(guard_hook.FAIL_CLOSED_TAIL)
-    assert repo_command().startswith("uv run ")
+    # #484: this repo runs the installed guard in checkout mode, not `uv run`.
+    assert repo_command() == install_claude.hook_command("checkout")
+    assert "uv run" not in repo_command()
 
 
 def test_installed_command_uses_the_fail_closed_form():
     assert install_claude.hook_command().endswith(guard_hook.FAIL_CLOSED_TAIL)
 
 
-def test_missing_uv_blocks(tmp_path):
+def test_unset_apipe_home_blocks_the_repo_command(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    result = run_sh(repo_command(), str(empty))
+    result = run_sh(repo_command(), str(empty), APIPE_HOME="")
     assert result.returncode == 2
-    assert "pipeline-guard: guard could not start" in result.stderr
+    assert "pipeline-guard: APIPE_HOME not set" in result.stderr
     assert "blocking" in result.stderr
 
 
@@ -117,8 +119,12 @@ def test_installed_hook_maps_a_crashing_venv_python_to_a_block(tmp_path):
 
 @pytest.mark.parametrize("status", [1, 3, 127, 137])
 def test_any_status_other_than_0_or_2_blocks(tmp_path, status):
-    path = fake_uv(tmp_path, f"exit {status}")
-    result = run_sh(repo_command(), path)
+    home = fake_home(tmp_path)
+    py = home / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f"#!{SH}\nexit {status}\n")
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    result = run_sh(repo_command(), os.environ["PATH"], APIPE_HOME=str(home))
     assert result.returncode == 2
     assert f"(exit {status})" in result.stderr
 
@@ -204,7 +210,7 @@ def test_installed_hook_blocks_before_uv_runs_when_home_is_unset(tmp_path):
 
 
 @pytest.mark.skipif(UV is None, reason="needs uv")
-def test_broken_project_path_blocks():
+def test_broken_apipe_home_blocks():
     result = run_sh(repo_command(), os.environ["PATH"], payload("ls"),
-                    CLAUDE_PROJECT_DIR=str(ROOT / "does-not-exist"))
+                    APIPE_HOME=str(ROOT / "does-not-exist"))
     assert result.returncode == 2

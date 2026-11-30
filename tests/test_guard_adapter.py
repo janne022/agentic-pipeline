@@ -1,14 +1,13 @@
-"""The lean guard adapter (`agentic_pipeline.guard_adapter`) matches the hook script.
+"""The lean guard adapter (`agentic_pipeline.guard_adapter`) matches the installed hook.
 
-`.claude/hooks/pipeline_guard.py` is the reference; it is loaded read-only. The
-adapter must give the same decision (exit code and message) for every payload,
-resolve the workspace without spawning git, and keep yaml and subprocess out of
-the common path.
+The reference is the installed entry point (`agentic_pipeline.guard_hook`), fed
+subagent calls so the main-thread fence stays out. The adapter must give the same
+decision (exit code and message) for every payload, resolve the workspace without
+spawning git, and keep yaml and subprocess out of the common path.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import os
@@ -21,7 +20,6 @@ import pytest
 from agentic_pipeline import guard_adapter, guard_hook
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOK_SCRIPT = ROOT / ".claude" / "hooks" / "pipeline_guard.py"
 PUSH_MAIN = "git pu" + "sh origin main"
 PUSH_REFSPEC = "git pu" + "sh origin HEAD:refs/heads/feature"
 
@@ -89,10 +87,8 @@ def test_workspace_root_spawns_no_process(repo, monkeypatch):
 
 
 def _load_reference():
-    spec = importlib.util.spec_from_file_location("apipe_reference_hook", HOOK_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The installed entry point, `python -m agentic_pipeline.guard_hook`, run in-process."""
+    return guard_hook
 
 
 def _bash(command, **extra):
@@ -135,7 +131,9 @@ def _payloads(tmp_path: Path) -> list[dict]:
 def _decide(module, payload, monkeypatch, capsys) -> tuple[int, str]:
     monkeypatch.delenv("HERMES_KANBAN_WORKSPACE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
     monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
-    monkeypatch.setattr(module, "push_gate_failures", lambda *a, **k: [])
+    monkeypatch.setattr(guard_adapter, "push_gate_failures", lambda *a, **k: [])
+    if module is guard_hook and isinstance(payload, dict):
+        payload = {"agent_id": "t1", **payload}  # a subagent call: the main-thread fence stays out
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
     code = module.main()
     return code, capsys.readouterr().err
