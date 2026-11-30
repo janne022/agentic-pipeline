@@ -1,6 +1,6 @@
 """Owner-run live probe: do rendered read-only roles really refuse to write? Not run in CI.
 
-Renders the role config into a scratch directory with `hpipe agent init`, then
+Renders the role config into a scratch directory with `apipe agent init`, then
 asks the chosen harness (opencode or codex) to create a file as the read-only
 `planner` role. It consumes provider usage, so it needs `--run`. The report
 lists what was observed; it does not change any capability table.
@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"would_run": command(args.harness)}))
         return 0
     project = Path(tempfile.mkdtemp(dir=args.scratch))
-    from hermes_pipeline.agent_render import agent_cli_main
+    from agentic_pipeline.agent_render import agent_cli_main
 
     if agent_cli_main(["init", "--harness", args.harness, "--repo", str(project)]) != 0:
         return 2

@@ -1,7 +1,7 @@
 """Tests for hold labels (`hold:` in labels.yaml), e.g. the owner's `triage` drafts.
 
 A hold label is the owner's: `apply` never adds or removes it, `sync` keeps its
-colour and description as configured, and `hpipe labels work` leaves items
+colour and description as configured, and `apipe labels work` leaves items
 carrying it out of the work list until the owner removes the label.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import labels as lb
+from agentic_pipeline import labels as lb
 
 TRIAGE_CFG = """
 version: 1
@@ -30,8 +30,8 @@ labels:
 
 
 def write_cfg(repo: Path, text: str) -> None:
-    (repo / ".hermes").mkdir(parents=True, exist_ok=True)
-    (repo / ".hermes" / "labels.yaml").write_text(text, encoding="utf-8")
+    (repo / ".apipe").mkdir(parents=True, exist_ok=True)
+    (repo / ".apipe" / "labels.yaml").write_text(text, encoding="utf-8")
 
 
 class FakeGh:

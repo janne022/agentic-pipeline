@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from hermes_pipeline.graph_view import _classify  # noqa: E402
+from agentic_pipeline.graph_view import _classify  # noqa: E402
 
 
 def _row(name: str, file: str, *, in_graph: bool = True) -> dict:
@@ -44,7 +44,7 @@ def test_a_nested_helper_in_a_test_module_is_not_a_dead_contract() -> None:
 
 def test_the_same_name_in_production_is_still_a_finding() -> None:
     """The filter is scoped to test modules; a src/ definition is unchanged."""
-    assert _classify(_row("fake_git", "src/hermes_pipeline/x.py"),
+    assert _classify(_row("fake_git", "src/agentic_pipeline/x.py"),
                      frozenset()) == "local-contract"
 
 

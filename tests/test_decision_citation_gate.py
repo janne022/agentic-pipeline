@@ -1,6 +1,6 @@
 """D1.5 enforcement: a change under an accepted record's scope must cite its key.
 
-Driven through the real ladder (`hpipe check`), the way CI runs it. The gate
+Driven through the real ladder (`apipe check`), the way CI runs it. The gate
 passes on a repo with zero records, fails on an uncited change under an
 accepted scope, passes once the key is cited, and never accepts a `proposed`
 record as the citation.
@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 PR_BODY = "## Requirements\nr\n\n## Acceptance\na\n\n## Decisions\n\n{decisions}\n"
 
@@ -20,7 +20,7 @@ PR_BODY = "## Requirements\nr\n\n## Acceptance\na\n\n## Decisions\n\n{decisions}
 @pytest.fixture
 def repo(tmp_path):
     r = tmp_path / "repo"
-    (r / ".hermes").mkdir(parents=True)
+    (r / ".apipe").mkdir(parents=True)
     (r / "src").mkdir()
     (r / "src/app.py").write_text("x = 1\n")
     return r
@@ -56,7 +56,7 @@ def write_inputs(repo, diff_text, pr_body):
 
 def gate_status(repo):
     artifact = json.loads(
-        (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+        (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
     )
     return {g["name"]: g for g in artifact["gates"]}
 
@@ -225,7 +225,7 @@ class TestOnlyABacktickedKeyIsACitation:
     citation, or the gate passes for an author who never cited anything."""
 
     def test_the_untouched_pr_template_does_not_satisfy_the_gate(self, repo, capsys):
-        from hermes_pipeline.init import write_pr_template
+        from agentic_pipeline.init import write_pr_template
 
         set_record(repo, "record", scope="src")
         capsys.readouterr()

@@ -1,7 +1,7 @@
 """Boundary claims retain a resolvable cross-file witness under node caps."""
 import pytest
 
-from hermes_pipeline import graph_view
+from agentic_pipeline import graph_view
 
 
 def test_boundary_witness_is_reserved_and_cited_rows_are_kept(monkeypatch):

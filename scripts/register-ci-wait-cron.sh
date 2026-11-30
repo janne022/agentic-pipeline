@@ -2,7 +2,7 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 hermes_home="${HERMES_HOME:-$HOME/.hermes}"
-name="hermes-pipeline-ci-wait"
+name="agentic-pipeline-ci-wait"
 script="$hermes_home/scripts/ci-wait-tick.py"
 mode="${1:---dry-run}"
 if [[ "$mode" != "--dry-run" && "$mode" != "--apply" ]]; then

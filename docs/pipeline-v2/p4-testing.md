@@ -5,16 +5,16 @@ Status: P4 bootstrap milestone gate satisfied at candidate level; NOT whole-prog
 ## Commands and scope
 
 - `uv run pytest tests/v2 -q`: 71 passed (including 10 comprehensive P4 unit/integration tests in `tests/v2/test_p4_controller.py` covering risk rubric red flags, deterministic resolver and Codex-only allowlist, user overrides, read-only observed config, quota/time/token ceilings yielding checkpoint/decision, refusal of escalation on CI wait / timing, substantive defect repeat escalation, telemetry deduplication without fabricated dollars, and status CLI naming source, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action, and cost).
-- `uv run python scripts/verify-p4.py`: executes the v2 pytest suite with JUnit XML normalization, executes the real Cucumber P4 scenario (`@models`) against the real `hpipe controller` CLI and disposable Git repositories/SQLite journals, exercises independent milestone verification and journal replay, and classifies remaining P5-P6 scenarios honestly.
-- `uv run hpipe controller <subcommand>`: expanded CLI surface with `route-milestone`, `record-telemetry`, `telemetry`, `evaluate-escalation`, `check-ceilings`, and enhanced `status`.
+- `uv run python scripts/verify-p4.py`: executes the v2 pytest suite with JUnit XML normalization, executes the real Cucumber P4 scenario (`@models`) against the real `apipe controller` CLI and disposable Git repositories/SQLite journals, exercises independent milestone verification and journal replay, and classifies remaining P5-P6 scenarios honestly.
+- `uv run apipe controller <subcommand>`: expanded CLI surface with `route-milestone`, `record-telemetry`, `telemetry`, `evaluate-escalation`, `check-ceilings`, and enhanced `status`.
 
 ## Evidence-to-skill table (P4)
 
 | Skills | Executable evidence / actual refusal |
 |---|---|
 | foundations, unit | `tests/v2/test_p4_controller.py`: risk rubric high-risk overrides to strong tier; locally authorized Codex-only allowlist and refusal of unauthorized provider fallback; user override precedence and audit recording; read-only inspection of observed model/delegation configuration; quota/time/token ceilings yielding checkpoint/decision never completion; non-substantive triggers (CI wait, quota timing, rate limit) refused for failure escalation; substantive defect repeat triggering tier escalation; telemetry event deduplication and `NOT_MEASURED` cost retention (no fabricated dollars); status CLI naming source, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action, and cost |
-| integration, security | `src/hermes_pipeline/controller.py`: authorized Codex-only provider/model allowlist validation; refusal of unauthorized provider fallbacks with `SECURITY_INCIDENT` error; audit logging of model selection in SQLite journal; telemetry aggregation per feature and per model; quota ceiling enforcement |
-| bdd-acceptance, integration | Real Cucumber scenario in `features/pipeline-v2/delivery.feature` bound in `features/support/steps.ts` against `uv run hpipe controller`: Codex-only routing is explicit and risk-aware (`@models`), selecting strong tier with recorded rationale and actual model, verifying CI waits and quota timing do not trigger failure escalation, and proving unauthorized provider fallback is refused |
+| integration, security | `src/agentic_pipeline/controller.py`: authorized Codex-only provider/model allowlist validation; refusal of unauthorized provider fallbacks with `SECURITY_INCIDENT` error; audit logging of model selection in SQLite journal; telemetry aggregation per feature and per model; quota ceiling enforcement |
+| bdd-acceptance, integration | Real Cucumber scenario in `features/pipeline-v2/delivery.feature` bound in `features/support/steps.ts` against `uv run apipe controller`: Codex-only routing is explicit and risk-aware (`@models`), selecting strong tier with recorded rationale and actual model, verifying CI waits and quota timing do not trigger failure escalation, and proving unauthorized provider fallback is refused |
 
 ## Harness freeze and residual scope
 

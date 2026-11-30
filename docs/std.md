@@ -1,7 +1,7 @@
 ---
 doc_id: system-std
 kind: reference
-title: Hermes Pipeline software test description
+title: agentic-pipeline software test description
 status: current
 covers:
   - tests/test_manifest.py
@@ -59,7 +59,7 @@ covers:
 fingerprint: sha256:ddfc41a52bb474105d59ceef1951587de57fe2789e967b52be8326e1d13728e1
 ---
 
-# Hermes Pipeline software test description
+# agentic-pipeline software test description
 
 | Field | Value |
 | --- | --- |
@@ -69,7 +69,7 @@ fingerprint: sha256:ddfc41a52bb474105d59ceef1951587de57fe2789e967b52be8326e1d137
 | Status | Current description of the repository test system; the portable-foundation stack (#139) is merged to main as of this date |
 | Owner | janne022 |
 | Companion | [System requirements specification](srs.md) |
-| Scope | Tests and evidence for the Hermes Pipeline toolkit in this repository |
+| Scope | Tests and evidence for the agentic-pipeline toolkit in this repository |
 
 ## 1. Purpose and scope
 
@@ -94,7 +94,7 @@ The test system exists to answer one question per requirement: *what measured re
 | Level | Purpose | Mechanics | Typical duration |
 | --- | --- | --- | --- |
 | L1 unit | Pure functions, parsers, validators, state-transition guards | `pytest`, in-memory inputs, `monkeypatch` | milliseconds |
-| L2 component | Controller persistence, CLI subprocess, local HTTP board | Disposable SQLite databases, `tmp_path`, spawned `python -m hermes_pipeline.cli`, threaded `BoardServer` | seconds |
+| L2 component | Controller persistence, CLI subprocess, local HTTP board | Disposable SQLite databases, `tmp_path`, spawned `python -m agentic_pipeline.cli`, threaded `BoardServer` | seconds |
 | L3 contract/integration | Acceptance executor, evidence schemas, CI/merge evidence with stubbed provider reads | Frozen contracts, fake `gh`/HTTP responses, hash-checked artifacts | seconds |
 | L4 acceptance/BDD | End-to-end delivery behaviour against disposable fixtures | Cucumber scenarios, real PostgreSQL fixture, real browser | minutes |
 | L5 browser | Served UI behaviour and accessibility measurements | Playwright with Chromium at desktop and mobile viewports | under a minute |
@@ -150,7 +150,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CLI-05 | Diff source is explicit and never silently falls back to `HEAD~1` | `tests/test_diff_source.py` | Missing diff source is a configuration error. |
 | TC-CLI-06 | `init` proposes without overwriting; `ci-template` emits pinned jobs for the same plan | `tests/test_init.py`, `tests/test_citemplate.py`, `tests/test_citemplate_pins.py` | Existing manifest preserved; every planned gate has a job. |
 | TC-CLI-07 | Generic gates detect test deletion, secrets, unsafe DB targets, missing PR sections and supply-chain age | `tests/test_g0_*.py`, `tests/test_secrets.py`, `tests/test_dbguard.py`, `tests/test_prchecklist_supplychain.py` | Each violation is reported with rule, path and line. |
-| TC-CLI-08 | `hpipe check` writes a structured artifact and maps status to exit code | `tests/test_runner.py`, `tests/test_ladder_executable.py` | 0/1/2 as specified; artifact parses as JSON. |
+| TC-CLI-08 | `apipe check` writes a structured artifact and maps status to exit code | `tests/test_runner.py`, `tests/test_ladder_executable.py` | 0/1/2 as specified; artifact parses as JSON. |
 | TC-CLI-09 | Contract drift and orphan checks fail on drift or an unconsumed changed contract | `tests/test_contract_drift_runner.py`, `tests/test_contract_orphans_gate.py` | Regeneration diff or orphan is a violation. |
 
 ### 5.2 Repository evidence and documentation governance
@@ -337,7 +337,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- | --- |
 | TC-MNT-01 | Comment budget flags added narrative prose but allows a dense why-note | `tests/test_comment_budget_gate.py` | Correct classification; unrelated/preexisting bloat not charged. |
 | TC-MNT-02 | Stuck-card monitor reports UNBOUND, OVERDUE and SPINNING and stays read-only | `tests/test_stuck_card_monitor.py` | Exit 1 on match; database unchanged. |
-| TC-MNT-03 | Developer tools are not exposed as supported `hpipe` commands | Inspection of `hpipe --help` and `cli.py` dispatch | No accidental runtime surface. |
+| TC-MNT-03 | Developer tools are not exposed as supported `apipe` commands | Inspection of `apipe --help` and `cli.py` dispatch | No accidental runtime surface. |
 
 ## 6. Negative controls and adversarial cases
 
@@ -498,12 +498,12 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | Live probe side effects | Normal OpenCode sessions remain in the invoking account | Scratch directories are outside repositories; probe does not mutate the board or repo. |
 | No numeric performance SLA | Timeouts exist; throughput/latency are not specified | Do not claim performance compliance. |
 | No security certification | ASVS mapping is proposed, not certification | No certification or penetration-test claim. |
-| Comment budget is not in the ladder | The script and tests exist, but `.hermes/pipeline.yaml` and the generated workflow do not run it | Marked Partial (FR-MNT-001); do not cite it as a CI gate. |
-| `refactor` and `opencode` are not in `hpipe --help` | Both are special-cased before the parser | Use their own help; this is a presentation gap, not a missing capability. |
+| Comment budget is not in the ladder | The script and tests exist, but `.apipe/pipeline.yaml` and the generated workflow do not run it | Marked Partial (FR-MNT-001); do not cite it as a CI gate. |
+| `refactor` and `opencode` are not in `apipe --help` | Both are special-cased before the parser | Use their own help; this is a presentation gap, not a missing capability. |
 | Native adapter is not production-activated | Only disposable/shadow/pilot evidence exists | Marked pilot only (FR-NAT-005); cutover requires owner authorization. |
 | Codex and Claude delegation are unverified | Only version and probe behaviour are tested | No portable adapter or authenticated delegation claim. |
 | Skill sync needs a profile root | One sync case may skip when no profile tree is installed | Record the skip; do not report it as a pass on drift. |
-| Operator scripts are outside `hpipe` | `comment-budget.py`, `stuck-card-monitor.py`, `ci-wait-tick.py` are invoked directly | Name the script and its exit code when reporting evidence. |
+| Operator scripts are outside `apipe` | `comment-budget.py`, `stuck-card-monitor.py`, `ci-wait-tick.py` are invoked directly | Name the script and its exit code when reporting evidence. |
 
 ## 11. References
 

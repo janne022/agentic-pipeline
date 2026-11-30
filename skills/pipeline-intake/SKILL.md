@@ -23,7 +23,7 @@ routing contract, not permission to implement its cards.
 
 - A feature, bug, migration, or operational change needs decomposition.
 - A plan must route work to `backend-worker`, `frontend-worker`, or `qa-judge`.
-- A repository has or will have `.hermes/pipeline.yaml` and needs task contracts.
+- A repository has or will have `.apipe/pipeline.yaml` and needs task contracts.
 - A planning card needs explicit boundaries, dependencies, and acceptance evidence.
 
 Do not use this skill to implement, rewrite CI to make a task pass, or route a
@@ -32,7 +32,7 @@ child without its parent's settled decisions in its body.
 ## Prerequisites
 
 - The request or issue and any relevant upstream card comments.
-- The repository workspace, project instructions, and `.hermes/pipeline.yaml` when
+- The repository workspace, project instructions, and `.apipe/pipeline.yaml` when
   present (inspect with `read_file` and `search_files`).
 - `kanban_create` for each dependency edge and task. The dispatcher and card body
   remain the durable state; chat context is not.
@@ -57,9 +57,9 @@ child without its parent's settled decisions in its body.
 ### 1. Discover the repository contract
 
 Start at the repository root. Read `AGENTS.md` and other project instructions, then
-read `.hermes/pipeline.yaml` if it exists. Record its `ci.contract`, declared gates,
+read `.apipe/pipeline.yaml` if it exists. Record its `ci.contract`, declared gates,
 and required checks. If there is no manifest, use the defaults: G0-only is a valid
-day-one state, not a reason to invent lint, test, or build commands; `hpipe init`
+day-one state, not a reason to invent lint, test, or build commands; `apipe init`
 is only a proposal — inspect its output before routing work.
 
 Inspect existing code, tests, and interfaces before choosing task boundaries. A task
@@ -86,7 +86,7 @@ package: a feature that needs three new packages is one decision with three rows
 Do the research before asking: pull at least two candidates per ecosystem and
 record their popularity evidence — npm weekly downloads from
 `api.npmjs.org/downloads/point/last-week/<name>` — then record the proposal in
-`.hermes/deps/<slug>.json`. A proposal without a record whose `popularity.state`
+`.apipe/deps/<slug>.json`. A proposal without a record whose `popularity.state`
 is filled in is incomplete, and this step is over only when the record exists.
 
 `popularity.state` has exactly three values:
@@ -171,7 +171,7 @@ with `block_kind: needs_input`, naming the missing decision. **Never invent the
 spec to avoid sitting in a lane.**
 
 `triage` issues are Janne's drafts: expand, review or comment only when asked;
-never plan or implement until he removes the label (pickable: `hpipe labels work`).
+never plan or implement until he removes the label (pickable: `apipe labels work`).
 
 **D-L2** — pending decisions live in `tenant: janne-decision`, safe only on a
 blocked card: the dispatcher does not filter on `tenant`, so a ready one runs.
@@ -270,7 +270,7 @@ exist. Every scenario is reachable from a testable entry point and names a
 deterministic result. Validity rules belong to `frontend-ux` — load and reference it.
 
 **A UI card without a rendered-surface differential is not ready to route.** It names: the
-`DESIGN.md` section (or `no render spec`); the harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it — add or extend a gated journey as needed — with its assertion — `assert signup
+`DESIGN.md` section (or `no render spec`); the harness journey (`*-browser.mjs`, `.apipe/journeys/`) that covers it — add or extend a gated journey as needed — with its assertion — `assert signup
 renders >= 1 question` — and evidence path. Never waive the design pass in a card;
 `incomplete` is unverified until reviewed with rule-appropriate evidence.
 
@@ -281,7 +281,7 @@ Copy the block verbatim, substituting `<...>` and the child's decision text:
 
 Routing templates (planner copies verbatim; `<...>` substituted per task):
 
-- backend-worker code task: `assignee="backend-worker"`, `skills=["pipeline-worker"]`, `completion_contract="<OWNER>/<REPO>"` (must equal `ci.contract` in the repo's `.hermes/pipeline.yaml`), `parents=[<intake/feature parent>]`, body = numbered acceptance bullets, each independently verifiable.
+- backend-worker code task: `assignee="backend-worker"`, `skills=["pipeline-worker"]`, `completion_contract="<OWNER>/<REPO>"` (must equal `ci.contract` in the repo's `.apipe/pipeline.yaml`), `parents=[<intake/feature parent>]`, body = numbered acceptance bullets, each independently verifiable.
 - frontend-worker: `skills=["pipeline-worker","frontend-ux"]` (frontend-ux extends pipeline-worker, never replaces — binding from t_055d26be).
 - qa-judge review task: `skills=["gatekeeper"]`.
 - planner task: `skills=["pipeline-intake"]`.
@@ -300,7 +300,7 @@ capped at two, dependencies as real `parents` links.
   Acceptance criteria and the execution contract must remain in the card body so a
   retry can execute without the first-turn skill list; tiers 2/3
   (`completion_contract`, pipeline guard) must stand alone.
-- A missing `.hermes/pipeline.yaml` means honest defaults and G0-only coverage, not
+- A missing `.apipe/pipeline.yaml` means honest defaults and G0-only coverage, not
   invented commands. `contract_drift` is only valid when a committed spec and a real
   generator exist.
 - Pinning a skill that is not installed silently provides no protection. Verify the
@@ -316,9 +316,9 @@ record: each requirement maps to one card or an explicit out-of-scope note; ever
 child has machine-checkable acceptance bullets, explicit exclusions, and all
 settled decisions in its body; UI cards name a design spec, a harness
 assertion, and its evidence;
-`.hermes/pipeline.yaml`/`ci.contract` is recorded or G0-only noted; the routing
+`.apipe/pipeline.yaml`/`ci.contract` is recorded or G0-only noted; the routing
 block matches the role, two pins max, real parent links, and the repository
 contract on every code card; a reclaim-safe retry still has enough information
 in the card body to execute and verify the task.
 
-Run `hpipe probe facts --repo . --scope <path-prefix> [--json]`; record evidence, not decisions.
+Run `apipe probe facts --repo . --scope <path-prefix> [--json]`; record evidence, not decisions.

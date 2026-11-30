@@ -13,9 +13,9 @@ from pathlib import Path
 
 import yaml
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.g0 import g0_scan
-from hermes_pipeline.manifest import load_validate
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.g0 import g0_scan
+from agentic_pipeline.manifest import load_validate
 from test_g0_diff import make_diff
 
 GENERIC_JOBS = (
@@ -29,7 +29,7 @@ GENERIC_JOBS = (
 
 
 def _manifest(root: Path, text: str):
-    path = root / ".hermes" / "pipeline.yaml"
+    path = root / ".apipe" / "pipeline.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return load_validate(path)
@@ -104,7 +104,7 @@ class TestGenericGateCheckoutHasFullHistory:
             _manifest(tmp_path, "version: 1\n"), repo_root=tmp_path
         )
         assert (
-            "refs/remotes/origin/$HPIPE_BASE_REF...HEAD"
+            "refs/remotes/origin/$APIPE_BASE_REF...HEAD"
             in emitted
         )
         spec = "refs/remotes/origin/main...HEAD"

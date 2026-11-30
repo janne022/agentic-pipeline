@@ -1,4 +1,4 @@
-"""`hpipe ux-report` — deterministic, advisory flow-cost and clutter counts.
+"""`apipe ux-report` — deterministic, advisory flow-cost and clutter counts.
 
 Card t_58efce76. Every test here also guards the *non*-goal: this report is
 NOT a gate. If a future change makes any of these counts block CI, the D-C1
@@ -13,8 +13,8 @@ import socket
 import subprocess
 from pathlib import Path
 
-from hermes_pipeline import uxreport
-from hermes_pipeline.cli import main
+from agentic_pipeline import uxreport
+from agentic_pipeline.cli import main
 
 RULE_IDS = {
     "flow-steps",
@@ -175,7 +175,7 @@ def _imported_top_levels(source: str) -> set[str]:
 class TestReportShape:
     def test_emits_the_five_rule_ids_with_counts_and_evidence(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": HAPPY_ONLY,
+            ".apipe/journeys/checkout.feature": HAPPY_ONLY,
             "src/BigForm.tsx": BIG_FORM,
         })
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
@@ -189,7 +189,7 @@ class TestReportShape:
 
     def test_only_changed_ui_files_are_scoped_in(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": HAPPY_ONLY,
+            ".apipe/journeys/checkout.feature": HAPPY_ONLY,
             "src/BigForm.tsx": BIG_FORM,
             "docs/notes.md": "<button variant=\"primary\">not UI source</button>\n",
         })
@@ -202,7 +202,7 @@ class TestReportShape:
 
     def test_human_output_is_grouped_by_rule_and_prints_the_scope(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": HAPPY_ONLY,
+            ".apipe/journeys/checkout.feature": HAPPY_ONLY,
             "src/BigForm.tsx": BIG_FORM,
         })
         assert main(["ux-report", "--repo", str(repo)]) == 0
@@ -217,7 +217,7 @@ class TestNoCompositeScore:
 
     def test_json_has_no_scalar_score_key_at_any_level(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": FAILURE_LONGER,
+            ".apipe/journeys/checkout.feature": FAILURE_LONGER,
             "src/BigForm.tsx": BIG_FORM,
         })
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
@@ -229,7 +229,7 @@ class TestNoCompositeScore:
 
     def test_human_output_never_prints_a_percentage_or_grade(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": FAILURE_LONGER,
+            ".apipe/journeys/checkout.feature": FAILURE_LONGER,
             "src/BigForm.tsx": BIG_FORM,
         })
         assert main(["ux-report", "--repo", str(repo)]) == 0
@@ -243,7 +243,7 @@ class TestCountsAreReal:
     """D-C3: count what is countable, and let the fixture decide the count."""
 
     def test_failure_path_longer_than_the_happy_path_is_reported(self, tmp_path, capsys):
-        repo = _fixture(tmp_path, {".hermes/journeys/checkout.feature": FAILURE_LONGER})
+        repo = _fixture(tmp_path, {".apipe/journeys/checkout.feature": FAILURE_LONGER})
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
         rule = _rule(json.loads(capsys.readouterr().out),
                      "flow-failure-longer-than-happy")
@@ -252,7 +252,7 @@ class TestCountsAreReal:
         assert "payment declined" in " ".join(rule["evidence"])
 
     def test_failure_path_equal_or_shorter_is_not_reported(self, tmp_path, capsys):
-        repo = _fixture(tmp_path, {".hermes/journeys/checkout.feature": FAILURE_SHORTER})
+        repo = _fixture(tmp_path, {".apipe/journeys/checkout.feature": FAILURE_SHORTER})
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
         rule = _rule(json.loads(capsys.readouterr().out),
                      "flow-failure-longer-than-happy")
@@ -260,7 +260,7 @@ class TestCountsAreReal:
         assert rule["count"] == 0
 
     def test_step_count_is_the_number_of_step_lines(self, tmp_path, capsys):
-        repo = _fixture(tmp_path, {".hermes/journeys/checkout.feature": FAILURE_LONGER})
+        repo = _fixture(tmp_path, {".apipe/journeys/checkout.feature": FAILURE_LONGER})
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
         rule = _rule(json.loads(capsys.readouterr().out), "flow-steps")
 
@@ -321,7 +321,7 @@ class TestSkipsAreHonest:
     def test_not_measured_section_names_the_proxy_and_the_rejected_question(
         self, tmp_path, capsys
     ):
-        repo = _fixture(tmp_path, {".hermes/journeys/checkout.feature": HAPPY_ONLY})
+        repo = _fixture(tmp_path, {".apipe/journeys/checkout.feature": HAPPY_ONLY})
         assert main(["ux-report", "--repo", str(repo)]) == 0
         out = capsys.readouterr().out
 
@@ -332,7 +332,7 @@ class TestSkipsAreHonest:
 
     def test_every_count_ships_its_selector_and_what_it_misses(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": FAILURE_LONGER,
+            ".apipe/journeys/checkout.feature": FAILURE_LONGER,
             "src/BigForm.tsx": BIG_FORM,
         })
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
@@ -352,7 +352,7 @@ class TestDeterminism:
 
     def test_two_runs_are_byte_identical_json(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": FAILURE_LONGER,
+            ".apipe/journeys/checkout.feature": FAILURE_LONGER,
             "src/BigForm.tsx": BIG_FORM,
             "src/SmallForm.tsx": SMALL_FORM,
         })
@@ -364,7 +364,7 @@ class TestDeterminism:
         assert first == second
 
     def test_two_runs_are_byte_identical_human_output(self, tmp_path, capsys):
-        repo = _fixture(tmp_path, {".hermes/journeys/checkout.feature": FAILURE_LONGER})
+        repo = _fixture(tmp_path, {".apipe/journeys/checkout.feature": FAILURE_LONGER})
         assert main(["ux-report", "--repo", str(repo)]) == 0
         first = capsys.readouterr().out
         assert main(["ux-report", "--repo", str(repo)]) == 0
@@ -383,7 +383,7 @@ class TestOfflineAndAdvisory:
 
     def test_a_run_works_with_sockets_blocked(self, tmp_path, capsys, monkeypatch):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": HAPPY_ONLY,
+            ".apipe/journeys/checkout.feature": HAPPY_ONLY,
             "src/BigForm.tsx": BIG_FORM,
         })
 
@@ -395,7 +395,7 @@ class TestOfflineAndAdvisory:
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
 
     def test_the_gate_ladder_is_unchanged(self):
-        from hermes_pipeline.manifest import LADDER_ORDER
+        from agentic_pipeline.manifest import LADDER_ORDER
 
         assert tuple(name for name, _kind in LADDER_ORDER) == LADDER_AT_ORIGIN_MAIN
         assert not any(name in RULE_IDS for name in LADDER_AT_ORIGIN_MAIN)
@@ -404,7 +404,7 @@ class TestOfflineAndAdvisory:
         self, tmp_path, capsys
     ):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": HAPPY_ONLY,
+            ".apipe/journeys/checkout.feature": HAPPY_ONLY,
             "src/BigForm.tsx": BIG_FORM,
         })
         patch = tmp_path / "clean.patch"
@@ -423,8 +423,8 @@ class TestScope:
 
     def test_worktree_scope_counts_when_no_base_resolves(self, tmp_path, capsys):
         plain = tmp_path / "plain"
-        (plain / ".hermes" / "journeys").mkdir(parents=True)
-        (plain / ".hermes" / "journeys" / "checkout.feature").write_text(FAILURE_LONGER)
+        (plain / ".apipe" / "journeys").mkdir(parents=True)
+        (plain / ".apipe" / "journeys" / "checkout.feature").write_text(FAILURE_LONGER)
         (plain / "src").mkdir()
         (plain / "src" / "BigForm.tsx").write_text(BIG_FORM)
 
@@ -457,7 +457,7 @@ class TestScope:
 
     def test_output_carries_no_absolute_machine_path(self, tmp_path, capsys):
         repo = _fixture(tmp_path, {
-            ".hermes/journeys/checkout.feature": FAILURE_LONGER,
+            ".apipe/journeys/checkout.feature": FAILURE_LONGER,
             "src/BigForm.tsx": BIG_FORM,
         })
         assert main(["ux-report", "--repo", str(repo), "--json"]) == 0
@@ -487,13 +487,13 @@ class TestUsageErrors:
 
         assert main(["ux-report", "--repo", str(repo),
                      "--journeys-dir", str(not_a_dir)]) == 2
-        assert "hpipe ux-report" in capsys.readouterr().err
+        assert "apipe ux-report" in capsys.readouterr().err
 
     def test_a_repo_that_is_not_a_directory_is_a_config_error(self, tmp_path):
         assert main(["ux-report", "--repo", str(tmp_path / "nope")]) == 2
 
     def test_a_failed_diff_command_is_a_config_error(self, tmp_path, monkeypatch):
-        from hermes_pipeline.diffsource import DiffCommandError
+        from agentic_pipeline.diffsource import DiffCommandError
 
         def _boom(*args, **kwargs):
             raise DiffCommandError("boom", returncode=128,
@@ -506,9 +506,9 @@ class TestUsageErrors:
 
 
 def _check(repo: Path, patch: Path) -> tuple[int, list[str]]:
-    """`hpipe check` on a fixed diff: (exit code, gate names in the artifact)."""
+    """`apipe check` on a fixed diff: (exit code, gate names in the artifact)."""
     code = main(["check", "--repo", str(repo), "--diff", str(patch)])
     artifact = json.loads(
-        (repo / ".hermes" / "artifacts" / "last-check.json").read_text(encoding="utf-8")
+        (repo / ".apipe" / "artifacts" / "last-check.json").read_text(encoding="utf-8")
     )
     return code, [gate["name"] for gate in artifact["gates"]]

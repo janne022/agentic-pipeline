@@ -20,8 +20,8 @@ from types import GeneratorType
 
 import pytest
 
-from hermes_pipeline.graph_view import VERIFICATION, project_graph
-import hermes_pipeline.graph_view as graph_view
+from agentic_pipeline.graph_view import VERIFICATION, project_graph
+import agentic_pipeline.graph_view as graph_view
 
 LIBRARY = """
 class Widget:

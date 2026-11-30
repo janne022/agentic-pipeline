@@ -9,8 +9,8 @@ from pathlib import Path
 import yaml
 import pytest
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import ManifestError, load_validate
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.manifest import ManifestError, load_validate
 
 C1_GENERIC = ["g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
               "decision-citation"]
@@ -30,7 +30,7 @@ def manifest_with_all_gates(tmp_path):
         '  contract_orphans: {}\n'
         '  e2e: { cmd: "pnpm test:e2e" }\n'
     )
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return load_validate(p)
@@ -50,7 +50,7 @@ class TestCITemplate:
         assert jobs == C1_GENERIC + C1_DECLARED
 
     def test_no_manifest_generic_jobs_only(self, tmp_path):
-        m = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        m = load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         wf = yaml.safe_load(generate_workflow(m))
         assert list(wf["jobs"].keys()) == C1_GENERIC
 
@@ -87,7 +87,7 @@ class TestCITemplate:
             "version: 1\ngates:\n"
             '  unit: { cmd: "pytest -q", timeout_minutes: 23 }\n'
         )
-        p = tmp_path / ".hermes" / "pipeline.yaml"
+        p = tmp_path / ".apipe" / "pipeline.yaml"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
         m = load_validate(p)
@@ -110,7 +110,7 @@ class TestDiffSourceIsNamed:
     def test_generic_jobs_name_their_diff_source(self, tmp_path):
         m = manifest_with_all_gates(tmp_path)
         text = generate_workflow(m)
-        assert "HPIPE_DIFF_SOURCE" in text
+        assert "APIPE_DIFF_SOURCE" in text
         assert "Resolve and fetch the diff source" in text
         # the PR path names the PR's own base ref
         assert "github.event.pull_request.base.ref" in text
@@ -131,7 +131,7 @@ class TestDiffSourceIsNamed:
             "version: 1\n"
             "repo: { owner: acme, name: widgets, default_branch: trunk }\n"
         )
-        p = tmp_path / ".hermes" / "pipeline.yaml"
+        p = tmp_path / ".apipe" / "pipeline.yaml"
         p.parent.mkdir(parents=True)
         p.write_text(text)
         m = load_validate(p)
@@ -139,7 +139,7 @@ class TestDiffSourceIsNamed:
         # the push branch fetches its own before-SHA onto a named push-base ref
         assert ("refs/remotes/origin/" + "push-base") in generated
         push_ref = "refs/remotes/" + "origin/" + "push-base"
-        assert ('refspec="+$HPIPE_BEFORE:'
+        assert ('refspec="+$APIPE_BEFORE:'
                 + push_ref + '"') in generated
         assert 'echo "spec=$refspec"' in generated
         assert 'git fetch --no-tags --quiet origin "$refspec"' in generated
@@ -149,7 +149,7 @@ class TestDiffSourceIsNamed:
         # the empty-by-construction spec is gone
         assert "origin/trunk...HEAD" not in generated
         # ...and the PR path still names the PR's own base ref
-        assert ("refs/remotes/origin/$HPIPE_BASE_REF"
+        assert ("refs/remotes/origin/$APIPE_BASE_REF"
                 "...HEAD") in generated
 
     @pytest.mark.parametrize(
@@ -173,9 +173,9 @@ class TestDiffSourceIsNamed:
             if step.get("name") == "Resolve and fetch the diff source"
         )
         assert step["env"] == {
-            "HPIPE_EVENT_NAME": "${{ github.event_name }}",
-            "HPIPE_BASE_REF": "${{ github.event.pull_request.base.ref }}",
-            "HPIPE_BEFORE": "${{ github.event.before }}",
+            "APIPE_EVENT_NAME": "${{ github.event_name }}",
+            "APIPE_BASE_REF": "${{ github.event.pull_request.base.ref }}",
+            "APIPE_BEFORE": "${{ github.event.before }}",
         }
         assert "${{" not in step["run"]
         run = ('git() { printf \'%s\\n\' "$*" >> "$GIT_CALLS"; '
@@ -185,9 +185,9 @@ class TestDiffSourceIsNamed:
         env = os.environ | {
             "GITHUB_OUTPUT": output.as_posix(),
             "GIT_CALLS": calls.as_posix(),
-            "HPIPE_EVENT_NAME": event,
-            "HPIPE_BASE_REF": base_ref,
-            "HPIPE_BEFORE": before,
+            "APIPE_EVENT_NAME": event,
+            "APIPE_BASE_REF": base_ref,
+            "APIPE_BEFORE": before,
         }
         bash = "bash"
         if os.name == "nt":
@@ -210,7 +210,7 @@ class TestDiffSourceIsNamed:
         lint_steps = [s.get("name") for s in wf["jobs"]["lint"]["steps"]]
         assert "Resolve and fetch the diff source" not in lint_steps
         assert not any(
-            "HPIPE_DIFF_SOURCE" in str(s) for s in wf["jobs"]["lint"]["steps"]
+            "APIPE_DIFF_SOURCE" in str(s) for s in wf["jobs"]["lint"]["steps"]
         )
 
     def test_generated_workflow_is_valid_yaml(self, tmp_path):
@@ -221,11 +221,11 @@ class TestDiffSourceIsNamed:
         step_names = [s.get("name") for s in g0_job["steps"]]
         assert "Resolve and fetch the diff source" in step_names
         run_step = next(s for s in g0_job["steps"] if s.get("name") == "Run gate (vendored runner)")
-        assert "HPIPE_DIFF_SOURCE" in run_step["env"]
+        assert "APIPE_DIFF_SOURCE" in run_step["env"]
 
 
 def _write_manifest(tmp_path, text: str):
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return p
@@ -322,7 +322,7 @@ class TestMultilineCmdIsRefused:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-VENDORED_RUN = ".hermes/pipeline/run_gate.py"
+VENDORED_RUN = ".apipe/pipeline/run_gate.py"
 
 
 def emulate_windows_text_mode(monkeypatch):
@@ -345,10 +345,10 @@ def emulate_windows_text_mode(monkeypatch):
 
 
 class TestWorkflowWriteEncoding:
-    """#306: `hpipe ci-template` output must not depend on the host locale."""
+    """#306: `apipe ci-template` output must not depend on the host locale."""
 
     def test_ci_template_writes_utf8_and_lf_on_a_cp1252_host(self, tmp_path, monkeypatch):
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         manifest = _write_manifest(tmp_path, "version: 1\nstacks: [python]\n")
         expected = generate_workflow(load_validate(manifest), tmp_path)

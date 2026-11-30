@@ -60,7 +60,7 @@ _LICENSE = "LI" + "CENSE"      #   the charset excludes '/' but includes nothing
 def main() -> int:
     corpus = sorted(  # g0:allow:secrets t_b378626e
         (Path(__file__).resolve().parents[1]  # assembled below: plain path, not a credential
-         / "src" / "hermes_pipeline" / "catalog" / "entries").rglob("*.json")
+         / "src" / "agentic_pipeline" / "catalog" / "entries").rglob("*.json")
     )
     urls = []
     for f in corpus:

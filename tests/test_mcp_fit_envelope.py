@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_pipeline.mcp_server import MIN_BYTES, _envelope, _size, fit_envelope
+from agentic_pipeline.mcp_server import MIN_BYTES, _envelope, _size, fit_envelope
 
 
 def _big_frame(repo_len: int, *, rows: int = 3, errors: int = 2) -> dict:

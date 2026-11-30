@@ -15,14 +15,14 @@ import yaml
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "pipeline-guard"
 HEAD_SHA = "a" * 40
-CONTRACT = "janne022/hermes-pipeline"
+CONTRACT = "janne022/agentic-pipeline"  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: repository name, not a secret
 
 
-PLUGIN_SRC = Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline" / "guard_plugin.py"
+PLUGIN_SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline" / "guard_plugin.py"
 
 
 def _load_plugin():
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     return guard_plugin
 
@@ -396,14 +396,14 @@ class TestQuotedNewlines:
 class TestCompletionEvidence:
     @pytest.fixture
     def contract_task(self, guard, monkeypatch, tmp_path):
-        manifest = tmp_path / ".hermes" / "pipeline.yaml"
+        manifest = tmp_path / ".apipe" / "pipeline.yaml"
         manifest.parent.mkdir()
         manifest.write_text(
             "version: 1\n"
             "db_guard:\n"
             "  pattern: test|ci\n"
             "ci:\n"
-            "  contract: janne022/hermes-pipeline\n",
+            "  contract: janne022/agentic-pipeline\n",
             encoding="utf-8",
         )
         monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
@@ -1173,7 +1173,7 @@ class TestCompletionEvidenceShape:
 
     @pytest.fixture
     def local_only_task(self, guard, monkeypatch, tmp_path):
-        manifest = tmp_path / ".hermes" / "pipeline.yaml"
+        manifest = tmp_path / ".apipe" / "pipeline.yaml"
         manifest.parent.mkdir()
         manifest.write_text("version: 1\nci:\n  contract: local-only\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
@@ -1209,9 +1209,9 @@ class TestCompletionEvidenceShape:
 
     def test_contract_path_keeps_g_b2_not_a_g_b4_message(self, guard, monkeypatch, tmp_path):
         """G-B2 owns the contract path; G-B4 must not shadow its message with a confusing one."""
-        manifest = tmp_path / ".hermes" / "pipeline.yaml"
+        manifest = tmp_path / ".apipe" / "pipeline.yaml"
         manifest.parent.mkdir()
-        manifest.write_text("version: 1\nci:\n  contract: janne022/hermes-pipeline\n", encoding="utf-8")
+        manifest.write_text("version: 1\nci:\n  contract: janne022/agentic-pipeline\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_KANBAN_TASK", "task-code")
         result = guard._on_pre_tool_call(
             tool_name="kanban_complete", args={"summary": "", "metadata": {}}
@@ -1356,7 +1356,7 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    monkeypatch.delenv("HPIPE_PUSH_BASE", raising=False)
+    monkeypatch.delenv("APIPE_PUSH_BASE", raising=False)
     path = tmp_path / "repo"
     path.mkdir()
     _git(path, "init", "-q", "-b", "master")
@@ -1372,8 +1372,8 @@ class TestPushBase:
         return guard
 
     def _manifest(self, repo: Path, text: str) -> None:
-        (repo / ".hermes").mkdir(exist_ok=True)
-        (repo / ".hermes" / "pipeline.yaml").write_text(text, encoding="utf-8")
+        (repo / ".apipe").mkdir(exist_ok=True)
+        (repo / ".apipe" / "pipeline.yaml").write_text(text, encoding="utf-8")
 
     def test_manifest_default_branch_master_without_a_pr(self, no_pr, repo):
         self._manifest(repo, "version: 1\nrepo:\n  owner: o\n  name: n\n  default_branch: master\n")
@@ -1399,7 +1399,7 @@ class TestPushBase:
 
     def test_env_wins_over_everything(self, guard, repo, monkeypatch):
         monkeypatch.setattr(guard, "_pr_base_branch", lambda _repo: "release")
-        monkeypatch.setenv("HPIPE_PUSH_BASE", "develop")
+        monkeypatch.setenv("APIPE_PUSH_BASE", "develop")
         assert guard.push_base(str(repo)) == "develop"
 
     def test_unreadable_manifest_falls_through(self, no_pr, repo):

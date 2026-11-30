@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import guard_hook
-from hermes_pipeline.guard_hook import main_thread_fence
+from agentic_pipeline import guard_hook
+from agentic_pipeline.guard_hook import main_thread_fence
 
 GIT = shutil.which("git")
 pytestmark = pytest.mark.skipif(GIT is None, reason="needs git")
@@ -43,8 +43,8 @@ def spawn(subagent_type=None, **extra):
 
 
 def manifest(repo, text):
-    (repo / ".hermes").mkdir(exist_ok=True)
-    (repo / ".hermes" / "pipeline.yaml").write_text(text, encoding="utf-8")
+    (repo / ".apipe").mkdir(exist_ok=True)
+    (repo / ".apipe" / "pipeline.yaml").write_text(text, encoding="utf-8")
 
 
 def test_main_write_inside_repo_refused(repo):
@@ -148,7 +148,7 @@ def test_other_tools_and_garbage_payloads_pass(repo):
 def run_hook(stdin, repo, **env):
     full = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}  # g0:allow:secrets #311 env var name, not a credential
     full.update({"CLAUDE_PROJECT_DIR": str(repo), **env})
-    return subprocess.run([sys.executable, "-m", "hermes_pipeline.guard_hook"], input=stdin,
+    return subprocess.run([sys.executable, "-m", "agentic_pipeline.guard_hook"], input=stdin,
                           text=True, capture_output=True, env=full, cwd=ROOT, timeout=300)
 
 

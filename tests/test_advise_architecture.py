@@ -1,4 +1,4 @@
-"""Behaviour tests for `hpipe advise --signal architecture` (D3.3).
+"""Behaviour tests for `apipe advise --signal architecture` (D3.3).
 
 Three behaviours, in order: classify what exists from graph structure, price the
 switch into each option against that classified state, and keep the
@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from hermes_pipeline.advise import build_advice
-from hermes_pipeline.advise.architecture_signal import LAYER_DIRS, FEATURE_MARKERS
+from agentic_pipeline.advise import build_advice
+from agentic_pipeline.advise.architecture_signal import LAYER_DIRS, FEATURE_MARKERS
 
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)
 
@@ -157,7 +157,7 @@ class TestRecommendationIsMeasuredNotTargetOrder:
     repository the measurable quantity is source files that change directory."""
 
     def test_permuting_targets_does_not_move_the_recommendation(self, tmp_path, monkeypatch):
-        import hermes_pipeline.advise.architecture_signal as arch
+        import agentic_pipeline.advise.architecture_signal as arch
 
         repo = _horizontal_repo(tmp_path)
         baseline = build_advice(repo, signal="architecture", now=NOW)
@@ -195,7 +195,7 @@ class TestNoNetworkInArchitecturePath:
         import ast
         from pathlib import Path
 
-        import hermes_pipeline.advise.architecture_signal as module
+        import agentic_pipeline.advise.architecture_signal as module
 
         source = Path(module.__file__).read_text(encoding="utf-8")
         imported: set[str] = set()
@@ -212,8 +212,8 @@ class TestReadOnly:
         import hashlib
 
         repo = _horizontal_repo(tmp_path)
-        (repo / ".hermes" / "graph").mkdir(parents=True)
-        (repo / ".hermes" / "graph" / "repo.duckdb").write_bytes(b"sentinel")
+        (repo / ".apipe" / "graph").mkdir(parents=True)
+        (repo / ".apipe" / "graph" / "repo.duckdb").write_bytes(b"sentinel")
         before = {
             p: hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(repo.rglob("*")) if p.is_file()

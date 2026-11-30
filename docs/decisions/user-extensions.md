@@ -3,7 +3,7 @@ key: user-extensions
 status: accepted
 decided_by: janne
 decided_at: 2026-11-21
-scope: src/hermes_pipeline
+scope: src/agentic_pipeline/**
 supersedes: none
 evidence:
   - "Owner request in the agentic-pipeline project, 2026-11-21: users can modify, add, remove or change how their own repo's pipeline works, beyond configuration (own steps, other agents)"
@@ -14,11 +14,11 @@ evidence:
 
 ## Decision
 
-A repository can reshape its own pipeline without forking hermes-pipeline. It
-declares extensions in `.hermes/pipeline.yaml` (with bodies under
-`.hermes/roles/`, `.hermes/steps/` and `.hermes/extensions/`): custom gates,
+A repository can reshape its own pipeline without forking agentic-pipeline. It
+declares extensions in `.apipe/pipeline.yaml` (with bodies under
+`.apipe/roles/`, `.apipe/steps/` and `.apipe/extensions/`): custom gates,
 added, overridden or removed agent roles, routing rules, steps at named hook
-points of `hpipe run`, replacement station adapters (ports), and Python
+points of `apipe run`, replacement station adapters (ports), and Python
 extensions through a small stable API. See `docs/extending.md`.
 
 Every part of the line is one of:
@@ -36,7 +36,7 @@ Every part of the line is one of:
 The loader fails closed: an unknown key, hook, slot, role, module or API
 version is a configuration error (exit 2), never a silent skip. A section that
 is declared but not yet wired into the line is reported as `not wired`, and a
-declared custom gate makes `hpipe check` refuse until gates can run, so a
+declared custom gate makes `apipe check` refuse until gates can run, so a
 required check is never skipped quietly.
 
 Changes to a repo's extensions are changes to the line itself: they are
@@ -52,4 +52,4 @@ the plan), because constraints an agent can write are only suggestions.
   as proof.
 - `manifest.py` stays free of the extension loader, because it is vendored
   into CI with only pyyaml; it warns about extension sections and points at
-  `hpipe ext validate`.
+  `apipe ext validate`.

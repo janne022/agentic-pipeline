@@ -36,7 +36,7 @@ def wheel_env(tmp_path_factory):
     dist = base / "dist"
     build = _run(["uv", "build", "--wheel", "--out-dir", dist, REPO], cwd=base, env=os.environ.copy())
     assert build.returncode == 0, build.stderr
-    wheels = list(dist.glob("hermes_pipeline-*.whl"))
+    wheels = list(dist.glob("agentic_pipeline-*.whl"))
     assert len(wheels) == 1, wheels
     venv = base / "venv"
     r = _run(["uv", "venv", venv], cwd=base, env=os.environ.copy())
@@ -49,27 +49,27 @@ def wheel_env(tmp_path_factory):
     work = base / "work"
     work.mkdir()
     subprocess.run(["git", "init", "-q", str(work)], check=True)
-    drop = {"HPIPE_HOME", "PYTHONPATH", "VIRTUAL_ENV"}
+    drop = {"APIPE_HOME", "PYTHONPATH", "VIRTUAL_ENV"}
     drop.add("PIPELINE_" + "GUARD_" + "DISABLE")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env["PYTHONSAFEPATH"] = "1"
     env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
-    return {"py": py, "hpipe": bindir / f"hpipe{exe}", "work": work, "env": env,
+    return {"py": py, "apipe": bindir / f"apipe{exe}", "work": work, "env": env,
             "wheel": wheels[0], "bindir": bindir, "exe": exe, "base": base}
 
 
-def _hpipe(w, *args):
-    return _run([w["hpipe"], *args], cwd=w["work"], env=w["env"])
+def _apipe(w, *args):
+    return _run([w["apipe"], *args], cwd=w["work"], env=w["env"])
 
 
-def test_hpipe_help(wheel_env):
-    r = _hpipe(wheel_env, "--help")
+def test_apipe_help(wheel_env):
+    r = _apipe(wheel_env, "--help")
     assert r.returncode == 0, r.stderr
     assert "capabilities" in r.stdout
 
 
 def test_capabilities_json(wheel_env):
-    r = _hpipe(wheel_env, "capabilities", "--json")
+    r = _apipe(wheel_env, "capabilities", "--json")
     assert r.returncode == 0, r.stderr
     # Exits 0 even when the doc is missing; the data then reads all "unverified".
     assert json.loads(r.stdout)["source_readable"] is True
@@ -77,25 +77,25 @@ def test_capabilities_json(wheel_env):
 
 def test_asvs_load(wheel_env):
     w = wheel_env
-    r = _run([w["py"], "-c", "from hermes_pipeline import asvs; d = asvs.load(); "
+    r = _run([w["py"], "-c", "from agentic_pipeline import asvs; d = asvs.load(); "
               "assert d['requirements'], d"], cwd=w["work"], env=w["env"])
     assert r.returncode == 0, r.stderr
 
 
 def test_install_claude_dry_run(wheel_env):
-    r = _hpipe(wheel_env, "install", "claude", "--dry-run", "--repo", wheel_env["work"])
+    r = _apipe(wheel_env, "install", "claude", "--dry-run", "--repo", wheel_env["work"])
     assert r.returncode == 0, r.stderr
 
 
 def test_install_claude_design_dry_run(wheel_env):
-    r = _hpipe(wheel_env, "install", "claude", "--design", "--dry-run", "--repo", wheel_env["work"])
+    r = _apipe(wheel_env, "install", "claude", "--design", "--dry-run", "--repo", wheel_env["work"])
     assert r.returncode == 0, r.stderr
 
 
 def _hook(w, command):
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                "tool_input": {"command": command}, "cwd": str(w["work"])}
-    return _run([w["py"], "-m", "hermes_pipeline.guard_hook"], cwd=w["work"], env=w["env"],
+    return _run([w["py"], "-m", "agentic_pipeline.guard_hook"], cwd=w["work"], env=w["env"],
                 stdin=json.dumps(payload))
 
 
@@ -113,7 +113,7 @@ def test_guard_allows_feature_push(wheel_env):
 def test_wheel_lists_the_design_assets_asvs_and_contract_table(wheel_env):
     with zipfile.ZipFile(wheel_env["wheel"]) as z:
         names = set(z.namelist())
-    pre = "hermes_pipeline/assets/"
+    pre = "agentic_pipeline/assets/"
     for need in (".claude/skills/impeccable/VENDORED.md",
                  ".claude/skills/impeccable/SKILL.md",
                  ".claude/agents/impeccable-documenter.md",
@@ -131,14 +131,14 @@ def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env
     scratch = w["base"] / "scratch"
     scratch.mkdir()
     subprocess.run(["git", "init", "-q", str(scratch)], check=True)
-    r = _run([w["hpipe"], "install", "claude", "--no-graph", "--repo", scratch],
+    r = _run([w["apipe"], "install", "claude", "--no-graph", "--repo", scratch],
              cwd=w["work"], env=w["env"])
     assert r.returncode == 0, r.stderr
     settings = json.loads((scratch / ".claude" / "settings.json").read_text(encoding="utf-8"))
     command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    guard = w["bindir"] / f"hpipe-guard{w['exe']}"
+    guard = w["bindir"] / f"apipe-guard{w['exe']}"
     assert guard.is_file()
-    assert guard.as_posix() in command and "HPIPE_HOME" not in command
+    assert guard.as_posix() in command and "APIPE_HOME" not in command
 
     def hook(cmd):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -148,12 +148,12 @@ def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env
     assert hook("git push origin main").returncode == 2
     ok = hook("ls")
     assert ok.returncode == 0, ok.stderr
-    record = json.loads((scratch / ".hermes" / "station.json").read_text(encoding="utf-8"))
+    record = json.loads((scratch / ".apipe" / "station.json").read_text(encoding="utf-8"))
     assert record["source"] == "release" and record["commit"] is None
-    (scratch / ".hermes" / "pipeline.yaml").write_text(
-        (scratch / ".hermes" / "pipeline.yaml.proposed").read_text(encoding="utf-8"),
+    (scratch / ".apipe" / "pipeline.yaml").write_text(
+        (scratch / ".apipe" / "pipeline.yaml.proposed").read_text(encoding="utf-8"),
         encoding="utf-8")
-    d = _run([w["hpipe"], "install", "doctor", "--harness", "claude", "--repo", scratch],
+    d = _run([w["apipe"], "install", "doctor", "--harness", "claude", "--repo", scratch],
              cwd=w["work"], env=w["env"])
     assert d.returncode == 0, d.stdout + d.stderr
     # a missing executable blocks (exit 2) instead of failing open

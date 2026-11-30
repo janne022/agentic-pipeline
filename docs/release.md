@@ -1,8 +1,8 @@
-# Releasing hermes-pipeline
+# Releasing agentic-pipeline
 
 Releases are GitHub releases built by `.github/workflows/release.yml`. That
 workflow is hand-maintained (it is the station's own release, not a target
-gate), so it is not produced by `hpipe ci-template`.
+gate), so it is not produced by `apipe ci-template`.
 
 ## Flow
 
@@ -22,8 +22,8 @@ gate), so it is not produced by `hpipe ci-template`.
 - The tag equals `v` plus the `pyproject.toml` version at that commit.
 - The tagged commit is an ancestor of `origin/main`.
 - The `unit` check run on that commit concluded `success`.
-- The wheel installs into a fresh venv, `hpipe --help` runs and
-  `import hermes_pipeline` works.
+- The wheel installs into a fresh venv, `apipe --help` runs and
+  `import agentic_pipeline` works.
 
 Any failure stops the release before anything is published.
 
@@ -41,10 +41,10 @@ fixes; major for breaking changes to the CLI or manifest formats.
 ## Dev builds on GHCR
 
 `.github/workflows/cd.yml` (hand-maintained, like `release.yml`) publishes a
-dev build of hermes-pipeline to GHCR after every green push to `main`.
+dev build of agentic-pipeline to GHCR after every green push to `main`.
 
 What is published: the wheel, the sdist and `SHA256SUMS`, as one OCI artifact
-(pushed with `oras`) at `ghcr.io/janne022/agentic-pipeline/hermes-pipeline`
+(pushed with `oras`) at `ghcr.io/janne022/agentic-pipeline/agentic-pipeline`
 (the lowercased `github.repository`).
 
 Tags:
@@ -66,6 +66,6 @@ The package is private, so log in with a token that has `read:packages`:
 
 ```bash
 oras login ghcr.io
-oras pull ghcr.io/janne022/agentic-pipeline/hermes-pipeline:edge
-uv tool install ./hermes_pipeline-*.whl
+oras pull ghcr.io/janne022/agentic-pipeline/agentic-pipeline:edge
+uv tool install ./agentic_pipeline-*.whl
 ```

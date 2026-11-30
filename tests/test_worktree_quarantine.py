@@ -7,8 +7,8 @@ from threading import Barrier
 
 import pytest
 
-from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.local_board import board_feature
+from agentic_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.local_board import board_feature
 
 
 CONTRACT = {
@@ -99,7 +99,7 @@ def test_verifier_is_not_launched_or_replayed_without_supervision(tmp_path, monk
                                                   expected_revision=state["revision"], idempotency_key="verify")
     assert denied.value.code == "verification_supervision_unsupported"
     assert ctrl.get_feature("a") == state
-    assert not (tmp_path / ".hermes").exists()
+    assert not (tmp_path / ".apipe").exists()
 
 
 
@@ -289,7 +289,7 @@ def test_legacy_verifier_history_holds_all_paths_without_a_worker_lease(tmp_path
         with pytest.raises(ControllerError) as schedule:
             reopened.schedule_next_milestone("old", **schedule_args)
         assert schedule.value.code == "worktree_history_unknown"
-        monkeypatch.setattr('hermes_pipeline.controller.freeze', lambda *_: pytest.fail("held worktree must not be frozen"))
+        monkeypatch.setattr('agentic_pipeline.controller.freeze', lambda *_: pytest.fail("held worktree must not be frozen"))
         with pytest.raises(ControllerError) as approval:
             reopened.approve_contract("draft", contract=CONTRACT, approver="planner", expected_revision=draft["revision"], idempotency_key="approve")
         assert approval.value.code == "worktree_history_unknown"
@@ -330,7 +330,7 @@ def test_ambiguous_existing_schema_never_becomes_fresh(tmp_path, schema):
 
 @pytest.mark.parametrize("legacy", [False, True])
 def test_initialization_failure_rolls_back_marker_and_schema(tmp_path, monkeypatch, legacy):
-    import hermes_pipeline.controller as module
+    import agentic_pipeline.controller as module
     db = tmp_path / "interrupted.db"
     if legacy:
         with sqlite3.connect(db) as conn:
@@ -473,9 +473,9 @@ def test_default_and_process_supervisor_only_controllers_still_refuse_verificati
 
 def test_simulation_only_supervisor_is_private_to_native_adapter():
     from pathlib import Path
-    import hermes_pipeline
+    import agentic_pipeline
 
-    src = Path(hermes_pipeline.__file__).resolve().parent
+    src = Path(agentic_pipeline.__file__).resolve().parent
     name = "_Simulation" + "Only" + "Supervisor"
     users = []
     for path in src.rglob("*.py"):
@@ -486,7 +486,7 @@ def test_simulation_only_supervisor_is_private_to_native_adapter():
 
 
 def test_controller_wraps_a_process_supervisor_in_the_attestation_adapter(tmp_path):
-    from hermes_pipeline.controller import ProcessSupervisorAttestation
+    from agentic_pipeline.controller import ProcessSupervisorAttestation
 
     fake = FakeProcessSupervisor()
     ctrl = Controller(tmp_path / "controller.db", process_supervisor=fake)
@@ -502,7 +502,7 @@ def test_explicit_supervisor_is_not_replaced_by_the_process_supervisor_wrapper(t
 
 
 def test_process_attestation_is_repeatable_and_has_no_side_effects(tmp_path):
-    from hermes_pipeline.controller import ProcessSupervisorAttestation
+    from agentic_pipeline.controller import ProcessSupervisorAttestation
 
     fake = FakeProcessSupervisor()
     fake.terminated.add("done")
@@ -548,8 +548,8 @@ def test_non_attesting_supervisor_is_refused_for_dispatch(tmp_path):
 
 
 def test_simulation_only_supervisor_is_not_importable_from_public_modules():
-    import hermes_pipeline.controller as controller_module
-    import hermes_pipeline.native_adapter as adapter
+    import agentic_pipeline.controller as controller_module
+    import agentic_pipeline.native_adapter as adapter
 
     name = "_Simulation" + "Only" + "Supervisor"
     assert not hasattr(controller_module, name)

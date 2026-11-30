@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_pipeline import guard_plugin
+from agentic_pipeline import guard_plugin
 
 
 @pytest.fixture

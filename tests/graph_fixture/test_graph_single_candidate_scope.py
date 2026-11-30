@@ -4,7 +4,7 @@ class-scope names are invisible to the methods of that class."""
 import subprocess
 from pathlib import Path
 
-from hermes_pipeline.graph_view import project_graph
+from agentic_pipeline.graph_view import project_graph
 
 
 def _rows(repo: Path, files: dict[str, str]) -> dict:

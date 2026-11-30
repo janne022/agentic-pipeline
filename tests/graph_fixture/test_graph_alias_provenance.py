@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.graph_view import _call_shadowed_names, _enrich_edges, actionable_unmatched_contracts, project_graph
+from agentic_pipeline.graph_view import _call_shadowed_names, _enrich_edges, actionable_unmatched_contracts, project_graph
 
 
 @pytest.mark.parametrize("source", [

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.graph_view import NODE_CAPS, VERIFICATION, project_graph
+from agentic_pipeline.graph_view import NODE_CAPS, VERIFICATION, project_graph
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -101,7 +101,7 @@ class TestRealRepositoryActionableFindings:
                 assert row["actionable"] is False
 
     def test_every_actionable_row_says_which_side_is_missing(self, real: dict) -> None:
-        from hermes_pipeline.graph_view import (
+        from agentic_pipeline.graph_view import (
             UNMATCHED_CONSUMED,
             UNMATCHED_PUBLISHED,
         )
@@ -180,7 +180,7 @@ class TestRealRepositoryFalsePositiveRate:
     """
 
     def test_every_actionable_row_states_the_basis_of_its_verdict(self, real: dict) -> None:
-        from hermes_pipeline.graph_view import VERIFICATION
+        from agentic_pipeline.graph_view import VERIFICATION
 
         known = set(VERIFICATION.values())
         for row in real["contracts"]:
@@ -200,7 +200,7 @@ class TestRealRepositoryCoverage:
     def test_the_tree_covers_the_repository_modules(self, real: dict) -> None:
         modules = {c["name"] for c in real["system_tree"]["children"]}
 
-        assert "src/hermes_pipeline" in modules
+        assert "src/agentic_pipeline" in modules  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
         assert "tests" in modules
 
     def test_every_file_node_carries_a_doc_pointer_when_one_exists(

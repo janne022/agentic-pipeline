@@ -1,6 +1,6 @@
 """plan_gates: ordered gate plan (C3 ladder) consumed by runner + ci-template."""
 
-from hermes_pipeline.manifest import load_validate, plan_gates
+from agentic_pipeline.manifest import load_validate, plan_gates
 
 LADDER = [
     ("g0-laziness", "generic"),
@@ -21,7 +21,7 @@ LADDER = [
 
 
 def write_manifest(tmp_path, text):
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return load_validate(p)
@@ -29,7 +29,7 @@ def write_manifest(tmp_path, text):
 
 class TestPlanGates:
     def test_no_manifest_yields_five_generic_gates_in_ladder_order(self, tmp_path):
-        m = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        m = load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         plan = plan_gates(m)
         assert [(g["name"], g["kind"]) for g in plan] == [
             (n, k) for n, k in LADDER if k == "generic"

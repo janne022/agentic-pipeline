@@ -4,8 +4,8 @@ import re
 
 import pytest
 
-from hermes_pipeline import ci_verdict, mergeauth
-from hermes_pipeline.mergeauth import SourceError
+from agentic_pipeline import ci_verdict, mergeauth
+from agentic_pipeline.mergeauth import SourceError
 
 
 @pytest.fixture(autouse=True)

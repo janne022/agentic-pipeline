@@ -4,7 +4,7 @@ kind: feature
 title: Activity ledger and delegation report
 status: current
 covers:
-  - src/hermes_pipeline/activity_ledger.py
+  - src/agentic_pipeline/activity_ledger.py
   - tests/test_activity_ledger.py
 fingerprint: sha256:fd5d95a3b5b4b5836a4de70e32242417826573476ab3222d818e5161fe9a290a
 ---
@@ -15,7 +15,7 @@ Records which agent (main session or a named subagent) made each tool call in a 
 
 ## What it does
 
-A hook payload is reduced to one JSON line in `.hermes/runs/<session_id>.jsonl`:
+A hook payload is reduced to one JSON line in `.apipe/runs/<session_id>.jsonl`:
 `ts`, `event`, `actor`, `agent_id`, `tool`, `path` (only for Write, Edit,
 MultiEdit, NotebookEdit), and for Agent/Task calls `spawn` (the
 `subagent_type`, or `general-purpose`) and `model`. `actor` is the
@@ -32,8 +32,8 @@ directory carries its own `.gitignore` (`*`).
 ## Using it
 
 ```bash
-echo '{"hook_event_name":"Stop","session_id":"s1","cwd":"."}' | python -m hermes_pipeline.activity_ledger
-uv run hpipe report delegation [--repo PATH] [--session ID | --all]
+echo '{"hook_event_name":"Stop","session_id":"s1","cwd":"."}' | python -m agentic_pipeline.activity_ledger
+uv run apipe report delegation [--repo PATH] [--session ID | --all]
 ```
 
 The report prints one row per actor: calls, writes, calls by tool, spawns. On
@@ -43,16 +43,16 @@ Stop (streamed, keeping at most the last 5,000 lines in memory).
 
 ## Guard refusals (`guard_refusal` lines)
 
-Every refusal returned by `python -m hermes_pipeline.guard_hook` appends
+Every refusal returned by `python -m agentic_pipeline.guard_hook` appends
 `{"ts","event":"guard_refusal","actor","agent_id","tool","rule_id","shape"}`.
 `rule_id` is the leading `[G-...]` id, or `fence-W`, `fence-S`, `push-gates`,
 `internal`, `other`. `shape` is the command words only (for example
 `Bash: cd ; git status`): never arguments, paths, URLs or values; at most 4
 segments and 200 characters. Write failures are swallowed and never change the
-guard's verdict. `hpipe report delegation` ignores these lines.
+guard's verdict. `apipe report delegation` ignores these lines.
 
 ```bash
-uv run hpipe report guard [--repo PATH] [--session ID]
+uv run apipe report guard [--repo PATH] [--session ID]
 ```
 
 Prints one line per rule (`<rule_id>  <count>`, most refused first) followed by
@@ -60,7 +60,7 @@ up to five indented `<count>  <shape>` lines. Default: all sessions combined.
 No ledger files exits 2; a ledger without refusals prints `no guard refusals
 recorded`.
 
-Only installed target repos (running `python -m hermes_pipeline.guard_hook`)
+Only installed target repos (running `python -m agentic_pipeline.guard_hook`)
 record refusals. This repo's own dev hook `.claude/hooks/pipeline_guard.py`
 does not go through `guard_hook`, so its refusals are not recorded until the
 owner wires it (follow-up; agents cannot edit `.claude/hooks`).

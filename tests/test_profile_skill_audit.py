@@ -598,7 +598,7 @@ def test_revert_path_in_the_doc_names_a_backup_that_exists(tmp_path: Path) -> No
 def test_recorded_denylists_match_the_installs_they_record() -> None:
     """Round-7 BLOCKING: the record could drift from the install unnoticed.
 
-    `.hermes/profile-skill-denylists.md` is the ONLY durable statement of what
+    `.apipe/profile-skill-denylists.md` is the ONLY durable statement of what
     each profile denies -- the edit happened in files outside git. Two gaps
     let the record and the installs drift apart with every test green:
 
@@ -636,7 +636,7 @@ def test_recorded_denylists_match_the_installs_they_record() -> None:
         )
 
 
-DOC = ROOT / ".hermes" / "profile-skill-denylists.md"
+DOC = ROOT / ".apipe" / "profile-skill-denylists.md"
 # The board profiles this card pruned. Formerly keyed by the `backups/config/`
 # timestamps the doc used to name; those files rotated out of existence (round
 # 5) and the doc no longer depends on them, so what remains is just the set of
@@ -918,7 +918,7 @@ def test_doc_pin_count_and_list_match_the_non_archived_union() -> None:
 def test_recorded_denylists_are_held_against_the_pinned_skill_constraint() -> None:
     """Round-6 advisory: the recorded lists satisfied nothing.
 
-    The live edit happens outside git, so `.hermes/profile-skill-denylists.md`
+    The live edit happens outside git, so `.apipe/profile-skill-denylists.md`
     is the only durable record of what each profile denies. The script catches a
     violation in a live CONFIG, but re-adding `frontend-polish` to the doc's
     planner block left every test green: the record could deny the one skill

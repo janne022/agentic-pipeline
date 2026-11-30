@@ -1,4 +1,4 @@
-"""Tests for `hpipe labels`: taxonomy, inference, sync and apply.
+"""Tests for `apipe labels`: taxonomy, inference, sync and apply.
 
 GitHub is never contacted: every test injects a fake ``gh`` runner that
 records the REST calls it receives and answers from canned data.
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from urllib.parse import unquote
 
-from hermes_pipeline import labels as lb
+from agentic_pipeline import labels as lb
 
 
 # --- fake gh -----------------------------------------------------------------
@@ -82,8 +82,8 @@ class FakeGh:
 
 
 def write_cfg(repo: Path, text: str) -> None:
-    (repo / ".hermes").mkdir(parents=True, exist_ok=True)
-    (repo / ".hermes" / "labels.yaml").write_text(text, encoding="utf-8")
+    (repo / ".apipe").mkdir(parents=True, exist_ok=True)
+    (repo / ".apipe" / "labels.yaml").write_text(text, encoding="utf-8")
 
 
 def run(repo, gh, *argv):
@@ -181,13 +181,13 @@ labels:
     color: 5319e7
     description: guard
     match:
-      paths: ["plugins/pipeline-guard/**", "src/hermes_pipeline/guard_hook.py"]
+      paths: ["plugins/pipeline-guard/**", "src/agentic_pipeline/guard_hook.py"]
       title: ["^guard\\\\b"]
   - name: area/graph
     color: 1d76db
     description: graph
     match:
-      paths: ["src/hermes_pipeline/graph*.py"]
+      paths: ["src/agentic_pipeline/graph*.py"]
       title: ["^graph\\\\b"]
 """
 
@@ -198,7 +198,7 @@ def test_infer_area_from_title_and_paths(tmp_path):
     got = lb.infer_labels(tax, "guard G-B3: cut comments", None)
     assert "area/guard" in got
     got = lb.infer_labels(tax, "Something", ["plugins/pipeline-guard/__init__.py",
-                                             "src/hermes_pipeline/graph_view.py"])
+                                             "src/agentic_pipeline/graph_view.py"])
     assert "area/guard" in got and "area/graph" in got
 
 
@@ -206,7 +206,7 @@ def test_double_star_matches_nested_and_single_star_stays_in_segment(tmp_path):
     write_cfg(tmp_path, AREA_CFG)
     tax = lb.load_taxonomy(tmp_path)
     assert "area/guard" in lb.infer_labels(tax, "x", ["plugins/pipeline-guard/a/b/c.py"])
-    assert "area/graph" not in lb.infer_labels(tax, "x", ["src/hermes_pipeline/graph/sub.py"])
+    assert "area/graph" not in lb.infer_labels(tax, "x", ["src/agentic_pipeline/graph/sub.py"])
 
 
 def test_exclusive_family_gets_at_most_one_label(tmp_path):
@@ -323,7 +323,7 @@ def test_apply_respects_an_existing_type_label(tmp_path):
 def test_apply_all_open_dry_run_writes_nothing(tmp_path, capsys):
     write_cfg(tmp_path, AREA_CFG)
     gh = FakeGh(issues={1: {"title": "guard: a"}, 2: {"title": "graph: b", "pull_request": True}},
-                pr_files={2: ["src/hermes_pipeline/graph_view.py"]})
+                pr_files={2: ["src/agentic_pipeline/graph_view.py"]})
     assert run(tmp_path, gh, "apply", "--all-open") == 0
     assert gh.writes() == []
     out = capsys.readouterr().out
@@ -335,7 +335,7 @@ def test_apply_skips_labels_missing_from_the_repo_unless_synced(tmp_path, capsys
     write_cfg(tmp_path, AREA_CFG)
     gh = FakeGh(labels=[], issues={9: {"title": "guard: x"}})
     assert run(tmp_path, gh, "apply", "--issue", "9", "--apply") == 2
-    assert "hpipe labels sync" in capsys.readouterr().err
+    assert "apipe labels sync" in capsys.readouterr().err
     assert gh.issues[9].get("labels", []) == []
 
 
@@ -353,8 +353,8 @@ def test_gh_repo_defaults_to_origin_remote(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("url, slug", [
-    ("https://github.com/janne022/hermes-pipeline", "janne022/hermes-pipeline"),  # g0:allow:secrets labels-tests public repo URL
-    ("https://github.com/janne022/hermes-pipeline.git", "janne022/hermes-pipeline"),  # g0:allow:secrets labels-tests public repo URL
+    ("https://github.com/janne022/agentic-pipeline", "janne022/agentic-pipeline"),  # g0:allow:secrets labels-tests public repo URL
+    ("https://github.com/janne022/agentic-pipeline.git", "janne022/agentic-pipeline"),  # g0:allow:secrets labels-tests public repo URL
     ("git@github.com:acme/widgets.git", "acme/widgets"),
     ("http://127.0.0.1:1234/git/acme/widgets", "acme/widgets"),
 ])
@@ -363,8 +363,8 @@ def test_parse_remote_slug(url, slug):
 
 
 def test_cli_dispatches_labels(tmp_path):
-    from hermes_pipeline.cli import main as hpipe_main
-    assert hpipe_main(["labels", "check", "--repo", str(tmp_path)]) == 0
+    from agentic_pipeline.cli import main as apipe_main
+    assert apipe_main(["labels", "check", "--repo", str(tmp_path)]) == 0
 
 
 def test_this_repo_config_is_valid_and_labels_known_titles():
@@ -374,7 +374,7 @@ def test_this_repo_config_is_valid_and_labels_known_titles():
     assert any(n.startswith("area/") for n in names)
     assert "area/guard" in lb.infer_labels(tax, "guard telemetry: record refusals", None)
     assert "area/controller" in lb.infer_labels(
-        tax, "x", ["src/hermes_pipeline/_controller_release.py"])
+        tax, "x", ["src/agentic_pipeline/_controller_release.py"])
 
 
 # --- noisy diffs ---------------------------------------------------------------
@@ -384,7 +384,7 @@ def test_a_title_match_wins_over_path_matches_in_the_same_family(tmp_path):
     write_cfg(tmp_path, AREA_CFG)
     tax = lb.load_taxonomy(tmp_path)
     got = lb.infer_labels(tax, "graph: shadowing", ["plugins/pipeline-guard/__init__.py",
-                                                    "src/hermes_pipeline/graph_view.py"])
+                                                    "src/agentic_pipeline/graph_view.py"])
     assert "area/graph" in got and "area/guard" not in got
 
 

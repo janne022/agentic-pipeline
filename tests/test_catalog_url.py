@@ -1,6 +1,6 @@
 """Catalog corpus loader: §3.6.1 pinned-URL ref rule, driven end to end.
 
-Every test here drives the repo's REAL secrets gate (`hermes_pipeline.secrets`
+Every test here drives the repo's REAL secrets gate (`agentic_pipeline.secrets`
 via `parse_diff` + `scan_secrets` on a `make_diff`-shaped diff). No gate rule
 is reimplemented or fixture-copied, per the card's acceptance criteria.
 
@@ -28,8 +28,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.catalog import CatalogEntryError, parse_ref
-from hermes_pipeline.secrets import scan_secrets
+from agentic_pipeline.catalog import CatalogEntryError, parse_ref
+from agentic_pipeline.secrets import scan_secrets
 from test_g0_diff import make_diff
 
 
@@ -187,7 +187,7 @@ def corpus_file(tmp_path: Path):
 
 class TestLoaderParsing:
     def test_happy_path_returns_segments(self, corpus_file):
-        from hermes_pipeline.catalog import load
+        from agentic_pipeline.catalog import load
 
         entry, refs = load(corpus_file(_minimal_entry(_url())))
         parsed = json.loads(refs["repo_example.ref"])
@@ -195,31 +195,31 @@ class TestLoaderParsing:
         assert entry["slug"] == "sample"
 
     def test_loader_rejects_bare_sha(self, corpus_file):
-        from hermes_pipeline.catalog import load
+        from agentic_pipeline.catalog import load
 
         with pytest.raises(CatalogEntryError, match="40-hex|high-entropy|secrets"):
             load(corpus_file(_minimal_entry(SKAFFERI_RAW)))
 
     def test_loader_rejects_branch_url(self, corpus_file):
-        from hermes_pipeline.catalog import load
+        from agentic_pipeline.catalog import load
 
         with pytest.raises(CatalogEntryError, match="40-hex"):
             load(corpus_file(_minimal_entry("https://github.com/o/r/blob/main/x.py")))
 
     def test_loader_rejects_missing_path(self, corpus_file):
-        from hermes_pipeline.catalog import load
+        from agentic_pipeline.catalog import load
 
         with pytest.raises(CatalogEntryError, match="40-hex|pinned-URL"):
             load(corpus_file(_minimal_entry(f"https://github.com/o/r/blob/{'b' * 40}")))
 
     def test_loader_null_example_is_fine(self, corpus_file):
-        from hermes_pipeline.catalog import load
+        from agentic_pipeline.catalog import load
 
         entry, refs = load(corpus_file(_minimal_entry(None)))
         assert refs == {} and entry["slug"] == "sample"
 
     def test_loader_accepts_gitlab_shape(self, corpus_file):
-        from hermes_pipeline.catalog import load
+        from agentic_pipeline.catalog import load
 
         entry, refs = load(
             corpus_file(_minimal_entry(f"https://gitlab.com/o/r/blob/{'a' * 40}/x.py"))

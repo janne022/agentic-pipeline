@@ -2,9 +2,9 @@
 
 Three verified defects, each with the fixture that reproduces it:
 
-1. `hpipe ci-template` hardcoded `dotnet-version: '9.0.x'` regardless of the
+1. `apipe ci-template` hardcoded `dotnet-version: '9.0.x'` regardless of the
    repo's target framework; a MILTON-shaped repo (net10.0) could not restore.
-2. `hpipe init` proposed nothing for a .NET repo — `detect_markers()` had no
+2. `apipe init` proposed nothing for a .NET repo — `detect_markers()` had no
    csproj/slnx branch.
 3. `supplychain.py` was JS-only and passed silently for a NuGet/uv lockfile.
 
@@ -18,17 +18,17 @@ from pathlib import Path
 
 import yaml
 
-from hermes_pipeline import cli, runner
-from hermes_pipeline.citemplate import SETUP_STACKS, _setup_steps, generate_workflow
-from hermes_pipeline.init import detect_markers
-from hermes_pipeline.manifest import load_validate
-from hermes_pipeline.supplychain import check_supply_chain
+from agentic_pipeline import cli, runner
+from agentic_pipeline.citemplate import SETUP_STACKS, _setup_steps, generate_workflow
+from agentic_pipeline.init import detect_markers
+from agentic_pipeline.manifest import load_validate
+from agentic_pipeline.supplychain import check_supply_chain
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def _manifest(tmp_path, stacks="[dotnet]"):
-    d = tmp_path / ".hermes"
+    d = tmp_path / ".apipe"
     d.mkdir(parents=True, exist_ok=True)
     p = d / "pipeline.yaml"
     p.write_text(f"version: 1\nstacks: {stacks}\n")
@@ -82,7 +82,7 @@ class TestDotnetSetupStep:
         assert "dotnet-version: '9.0.x'" in text
 
     def test_ci_template_cli_reads_the_tfm_from_the_repo(self, tmp_path):
-        """The CLI path (the one `hpipe ci-template --repo X` takes) too."""
+        """The CLI path (the one `apipe ci-template --repo X` takes) too."""
         _csproj(tmp_path / "App" / "App.csproj", "net10.0")
         _manifest(tmp_path)
         assert cli.main(["ci-template", "--repo", str(tmp_path)]) == 0
@@ -96,7 +96,7 @@ class TestDotnetSetupStep:
 
 
 class TestDotnetMarkers:
-    """Gap 2: `hpipe init` proposes real commands for a .NET repo."""
+    """Gap 2: `apipe init` proposes real commands for a .NET repo."""
 
     def test_init_proposes_dotnet_build_and_test_from_the_solution(self, tmp_path):
         (tmp_path / "MILTON.slnx").write_text(
@@ -174,7 +174,7 @@ class TestUncoveredEcosystemIsReported:
         (tmp_path / "packages.lock.json").write_text("{}\n")
         code = runner.run_checks(tmp_path, only=["supply-chain"])
         artifact = json.loads(
-            (tmp_path / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (tmp_path / ".apipe" / "artifacts" / "last-check.json").read_text()
         )
         assert code == 0, artifact
         gate = artifact["gates"][0]

@@ -27,9 +27,9 @@ import sys
 from pathlib import Path
 
 FILES = [
-    "src/hermes_pipeline/diffsource.py",
-    "src/hermes_pipeline/init.py",
-    ".hermes/pipeline/run_gate.py",
+    "src/agentic_pipeline/diffsource.py",
+    "src/agentic_pipeline/init.py",
+    ".apipe/pipeline/run_gate.py",
 ]
 
 

@@ -1,0 +1,91 @@
+# Labels for this repo's issues and PRs. See docs/labels.md.
+# Built-in families (type/, status/, risk/) apply; the areas below are ours.
+version: 1
+extends: default
+hold: [triage]
+labels:
+  - name: triage
+    color: "681679"
+    description: Small plans written by a human that needs to be expanded, reviewed and evaluated by an agent.
+  - name: area/guard
+    color: 5319e7
+    description: The guard hook and its rules
+    match:
+      paths: ["plugins/pipeline-guard/**", "src/agentic_pipeline/guard_hook.py", "src/agentic_pipeline/guard_plugin.py", ".claude/hooks/**"]
+      title: ['^guard\b']
+  - name: area/ci
+    color: 6f42c1
+    description: Generated CI, init scaffolding and workflows
+    match:
+      paths: ["src/agentic_pipeline/citemplate.py", "src/agentic_pipeline/init.py",
+              "src/agentic_pipeline/portable_ci.py", "src/agentic_pipeline/ci_*.py",
+              ".github/workflows/**"]
+      title: ['^ci-template', '^ci\b', '\binit:']
+  - name: area/install
+    color: 7e57c2
+    description: Installing the pipeline into harnesses and rendering agents
+    match:
+      paths: ["src/agentic_pipeline/install_claude.py", "src/agentic_pipeline/agent_render.py",
+              "src/agentic_pipeline/agent_roles.py", "src/agentic_pipeline/agent_roles_data/**"]
+      title: ['^install\b', '^roles?:']
+  - name: area/graph
+    color: 8e6cd1
+    description: The repo graph and its queries
+    match:
+      paths: ["src/agentic_pipeline/graph*.py", "src/agentic_pipeline/repo_graph/**"]
+      title: ['^graph\b']
+  - name: area/mcp
+    color: 9b7bdc
+    description: The apipe and apipe-dev MCP servers
+    match:
+      paths: ["src/agentic_pipeline/mcp_server.py", "src/agentic_pipeline/dev_mcp.py"]
+      title: ['^mcp\b']
+  - name: area/gates
+    color: 4a2db0
+    description: Diff gates and the gate runner
+    match:
+      paths: ["src/agentic_pipeline/g0.py", "src/agentic_pipeline/runner.py",
+              ".apipe/pipeline/**", ".apipe/pipeline.yaml"]
+      title: ['^g0\b', '\bgates?\b']
+  - name: area/decisions
+    color: 6a4fc4
+    description: The decision records and their citation gate
+    match:
+      paths: ["src/agentic_pipeline/decisions.py", ".apipe/decisions.json", "docs/decisions/**"]
+      title: ['^decisions?\b']
+  - name: area/controller
+    color: 3f2a8f
+    description: The controller and its stage mixins
+    match:
+      paths: ["src/agentic_pipeline/controller.py", "src/agentic_pipeline/_controller_*.py"]
+      title: ['_\w+Mixin', '\bcontroller\b']
+  - name: area/belt
+    color: 5b3fb8
+    description: The belt runner (apipe run)
+    match:
+      paths: ["src/agentic_pipeline/belt*.py", "src/agentic_pipeline/process_supervisor.py"]
+      title: ['^apipe run\b', '\bbelt\b']
+  - name: area/board
+    color: 7a5ccf
+    description: The local board
+    match:
+      paths: ["src/agentic_pipeline/local_board.*", "docs/board.md"]
+      title: ['\bboard\b']
+  - name: area/adapters
+    color: 8a6fd8
+    description: Harness adapters (Claude, Codex, OpenCode, native)
+    match:
+      paths: ["src/agentic_pipeline/*_adapter.py", "docs/opencode-integration.md"]
+      title: ['\badapters?\b', '^opencode\b']
+  - name: area/worktrees
+    color: 9a82e0
+    description: apipe worktrees
+    match:
+      paths: ["src/agentic_pipeline/worktrees.py"]
+      title: ['^apipe worktrees\b', '\bworktrees?\b']
+  - name: area/design
+    color: a590e6
+    description: Design workflow and vendored design skills
+    match:
+      paths: ["design/**", "skills/impeccable/**", "docs/design-workflow.md"]
+      title: ['^design\b']

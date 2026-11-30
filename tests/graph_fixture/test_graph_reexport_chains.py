@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.graph_view import project_graph
+from agentic_pipeline.graph_view import project_graph
 
 
 def _rows(repo: Path, files: dict[str, str]) -> dict:

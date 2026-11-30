@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from hermes_pipeline import diffsource
+from agentic_pipeline import diffsource
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:

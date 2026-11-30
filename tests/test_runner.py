@@ -1,14 +1,14 @@
-"""runner: hpipe check — ladder order, statuses, artifact, exit codes."""
+"""runner: apipe check — ladder order, statuses, artifact, exit codes."""
 
 import json
 import os
 
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline.runner import run_checks
 
 
 def make_repo(tmp_path, manifest_text=None, pr_body=None):
     if manifest_text is not None:
-        d = tmp_path / ".hermes"
+        d = tmp_path / ".apipe"
         d.mkdir(exist_ok=True)
         (d / "pipeline.yaml").write_text(manifest_text)
     return tmp_path
@@ -22,7 +22,7 @@ class TestRunChecks:
         repo = make_repo(tmp_path)
         code = run_checks(repo, diff=CLEAN_DIFF, pr_body="## Requirements\nx\n\n## Acceptance\ny\n")
         assert code == 0
-        artifact = repo / ".hermes" / "artifacts" / "last-check.json"
+        artifact = repo / ".apipe" / "artifacts" / "last-check.json"
         assert artifact.exists()
         data = json.loads(artifact.read_text())
         assert data["exit_code"] == 0
@@ -40,7 +40,7 @@ class TestRunChecks:
         )
         code = run_checks(repo, diff=bad_diff)
         assert code == 1
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["g0-laziness"]["status"] == "FAIL"
         assert by_name["secrets"]["status"] == "SKIP"  # stopped at first FAIL
@@ -55,7 +55,7 @@ class TestRunChecks:
         )
         code = run_checks(repo, diff=bad_diff, all_gates=True)
         assert code == 1
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["secrets"]["status"] != "SKIP"
 
@@ -65,7 +65,7 @@ class TestRunChecks:
         )
         code = run_checks(repo, diff=CLEAN_DIFF)
         assert code == 0
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["unit"]["status"] == "PASS"
 
@@ -75,7 +75,7 @@ class TestRunChecks:
         )
         code = run_checks(repo, diff=CLEAN_DIFF)
         assert code == 1
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["unit"]["status"] == "FAIL"
 
@@ -88,7 +88,7 @@ class TestRunChecks:
         repo = make_repo(tmp_path)
         code = run_checks(repo, diff=CLEAN_DIFF, only=["secrets"])
         assert code == 0
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         assert [g["name"] for g in data["gates"]] == ["secrets"]
 
     def test_a_gate_name_that_is_not_in_the_plan_is_a_config_error(self, tmp_path):
@@ -110,7 +110,7 @@ class TestRunChecks:
             f"an unknown gate name exited {code}: an empty plan is a config "
             "error, not a clean run"
         )
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         assert data["gates"] == []
 
     def test_a_known_gate_this_repo_did_not_declare_is_also_exit_2(self, tmp_path):
@@ -152,7 +152,7 @@ class TestRunChecks:
             f'version: 1\ngates:\n  unit: {{ cmd: "{script}" }}\n',
         )
         code = run_checks(repo, diff=CLEAN_DIFF, env={"HBW_PROBE": marker})
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["unit"]["status"] == "PASS", by_name["unit"]
         assert code == 0
@@ -174,13 +174,13 @@ class TestRunChecks:
     def test_supply_chain_skips_without_lockfile(self, tmp_path):
         repo = make_repo(tmp_path)
         code = run_checks(repo, diff=CLEAN_DIFF)
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["supply-chain"]["status"] == "SKIP"
 
     def test_pr_checklist_skips_outside_pr(self, tmp_path):
         repo = make_repo(tmp_path)
         code = run_checks(repo, diff=CLEAN_DIFF, pr_body=None)
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["pr-checklist"]["status"] == "SKIP"

@@ -2,7 +2,7 @@ import pytest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.controller import Controller, ControllerError
 
 
 def create(ctrl, path, feature):
@@ -125,7 +125,7 @@ def test_dependencies_block_outbox_and_prior_actions_block_new_hold(tmp_path):
 
 
 def test_cli_can_set_and_clear_draft_dependencies(tmp_path, capsys):
-    from hermes_pipeline.cli import main
+    from agentic_pipeline.cli import main
     db = tmp_path / "controller.db"
     ctrl = Controller(db)
     create(ctrl, tmp_path, "a")

@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-import hermes_pipeline.dbguard as dbguard
-from hermes_pipeline.dbguard import scan_db_guard
+import agentic_pipeline.dbguard as dbguard
+from agentic_pipeline.dbguard import scan_db_guard
 from test_g0_diff import make_diff
 
 # Assembled, not written whole: this file is scanned by db-guard on every diff
@@ -198,7 +198,7 @@ class TestDbGuardAllowPragma:
     """`db-guard:allow:<rule> <reference>` per added line — g0's escape hatch.
 
     Motivated by the vendored-copy self-scan paradox (t_17e366ac): an adoptee's
-    `.hermes/pipeline/dbguard.py` names the destructive-op keywords in its own
+    `.apipe/pipeline/dbguard.py` names the destructive-op keywords in its own
     docstring and op regex, so any diff touching the file failed db-guard on
     its own source with no way to record an escape.
     Fail-closed: a pragma without a reference is itself a violation.
@@ -265,7 +265,7 @@ class TestDbGuardAllowPragma:
     def test_vendored_source_does_not_self_flag(self):
         """Round-trip the module's own source as an all-added vendor diff."""
         src = Path(dbguard.__file__).read_text(encoding="utf-8")
-        diff = make_diff([(".hermes/pipeline/dbguard.py", src.splitlines(), [])])
+        diff = make_diff([(".apipe/pipeline/dbguard.py", src.splitlines(), [])])
         res = scan_db_guard(diff, pattern="test|ci")
         assert res.violations == []
         assert res.notes  # the escapes are recorded, not silently dropped

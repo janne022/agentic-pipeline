@@ -8,6 +8,7 @@ supersedes: none
 evidence:
   - "Owner approval 2026-11-20: pivot from hermes-pipeline to a release-friendly, user-configurable agentic-pipeline"
   - "pyproject.toml declares the MIT license; the repository had no LICENSE file before this record"
+  - "Owner decision 2026-11-30: full rename before publishing, no compatibility window"
 ---
 
 # Rename to agentic-pipeline, configurable and releasable
@@ -26,7 +27,7 @@ The project pivots from "hermes-pipeline" to a release-friendly, user-configurab
 
 ### Compatibility
 
-Old names keep working for one minor release, each with a single deprecation note: the `hpipe*` scripts, `HPIPE_*` variables, the `.hermes/pipeline.yaml` layout, the `hermes_pipeline` import, and a real file at `src/hermes_pipeline/guard_hook.py` (installed hooks test that path). 0.2.0 ships the rename; 0.3.0 removes the fallbacks, and not before existing installs ran `apipe migrate`. A repo with both old and new manifests is refused, never guessed. Guard protection covers both names during the window.
+None. The rename is complete in one step: the old `hpipe*` scripts, `HPIPE_*` variables, the `.hermes/` project directory and the `hermes_pipeline` import stop working. Existing installs re-run `apipe install claude --force` and move their `.hermes/` project files to `.apipe/`. (Amended 2026-11-30: the owner dropped the one-minor-release compatibility window planned on 2026-11-20 before publishing.)
 
 ### Configuration
 

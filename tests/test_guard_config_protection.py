@@ -22,7 +22,7 @@ PROTECTED = [
 
 
 def _load_plugin():
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     return guard_plugin
 
@@ -53,7 +53,7 @@ def test_write_tools_are_refused_for_each_protected_path(guard, tmp_path, rel):
 
 def test_message_names_the_owner_and_the_installer(guard, tmp_path):
     message = guard._check_guard_config_write(path=".mcp.json")["message"]
-    assert "owner" in message and "hpipe install claude" in message
+    assert "owner" in message and "apipe install claude" in message
     assert "PIPELINE_GUARD_DISABLE=1" in message  # g0:allow:secrets #295 env var name, not a credential
 
 
@@ -288,7 +288,7 @@ def test_deliberate_bypass_still_works(guard, monkeypatch):
 
 def test_claude_hook_routes_every_write_tool(guard, tmp_path, monkeypatch):
     hook_path = Path(__file__).resolve().parents[1] / ".claude" / "hooks" / "pipeline_guard.py"
-    spec = importlib.util.spec_from_file_location("hpipe_hook_under_test", hook_path)
+    spec = importlib.util.spec_from_file_location("apipe_hook_under_test", hook_path)
     hook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hook)
     monkeypatch.setattr(hook, "workspace_root", lambda cwd: str(tmp_path))

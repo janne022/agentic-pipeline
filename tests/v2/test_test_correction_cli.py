@@ -6,9 +6,9 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline import local_board, mcp_server
-from hermes_pipeline import test_correction as tc
-from hermes_pipeline.controller import controller_cli_main
+from agentic_pipeline import local_board, mcp_server
+from agentic_pipeline import test_correction as tc
+from agentic_pipeline.controller import controller_cli_main
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 SKIP = "import pytest\n@pytest.mark." + "skip\ndef test_{n}():\n    assert 1\n"
@@ -25,7 +25,7 @@ def env(tmp_path):
     (repo / "tests").mkdir(parents=True)
     (repo / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n")
     base = _init_git_repo(repo)
-    db = tmp_path / ".hermes" / "artifacts" / "pipeline-v2" / "controller.db"
+    db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
     db.parent.mkdir(parents=True)
     ctrl = mod.Controller(db, supervisor=ATTESTING)
     state = ctrl.create_feature("f", repository=TEST_REPO, worktree_path=str(repo), branch="main", base_sha=base,

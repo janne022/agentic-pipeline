@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from probe_codex_app_server import safe_scratch  # noqa: E402
-from hermes_pipeline import codex_adapter as cx  # noqa: E402
+from agentic_pipeline import codex_adapter as cx  # noqa: E402
 
 HEAD = "0" * 40
 

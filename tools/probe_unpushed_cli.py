@@ -5,7 +5,7 @@ call-site `exclude`. Evidence, not a gate.
 The `_default_branch` docstring quotes what the ladder reports for this
 topology WITH and WITHOUT the call-site `exclude`. A number copied from a
 review comment is a claim about a past tree, so this script produces the
-numbers from the current one, through the real `hpipe check` CLI — the only
+numbers from the current one, through the real `apipe check` CLI — the only
 place a resolved base becomes a verdict.
 
 Each variant runs in a FRESH SUBPROCESS. That is not tidiness: editing the
@@ -93,7 +93,7 @@ def child() -> int:
     for var in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
         _os.environ[var] = "/dev/null"
 
-    from hermes_pipeline import cli, diffsource
+    from agentic_pipeline import cli, diffsource
 
     source = Path(diffsource.__file__).read_text(encoding="utf-8")
     print("module loaded:", Path(diffsource.__file__).resolve())
@@ -125,7 +125,7 @@ def main() -> int:
         return child()
 
     module_path = Path(__file__).resolve().parent.parent / "src" / \
-        "hermes_pipeline" / "diffsource.py"
+        "agentic_pipeline" / "diffsource.py"
     original = module_path.read_text(encoding="utf-8")
     print("file under test:", module_path)
     if CALLSITE not in original:

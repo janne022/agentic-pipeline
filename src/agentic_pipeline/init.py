@@ -1,0 +1,476 @@
+"""init — `apipe init`: detect markers, PROPOSE a manifest, vendor the gates.
+
+Never invents commands without markers. The manifest is proposed for a human
+to commit (`.apipe/pipeline.yaml.proposed`); this module never writes the
+real `.apipe/pipeline.yaml`. Vendored gates land in `.apipe/pipeline/` as
+flat modules — self-contained: CI runs them with only pyyaml installed, no
+cross-repo imports.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
+from .manifest import DEFAULT_GATE_WHEEL_URL, GateSource, ManifestError, load_validate
+
+# Frontend-ux PR checklist lines — VERBATIM from t_055d26be comment 3, section D.
+FRONTEND_UX_CHECKLIST = [
+    "- [ ] journeys added/updated under `.apipe/journeys/` — every feature has failure + empty scenarios",
+    "- [ ] every async action verified in idle / waiting / failed states (R1)",
+    "- [ ] failed submit preserves typed input (R2)",
+    "- [ ] destructive actions name the object in a confirm, or undo within 5 s (R3)",
+    "- [ ] one primary action per view (R5)",
+    "- [ ] axe: 0 critical, 0 serious (V3)",
+    "- [ ] contrast: 0 failures, or waived with reason (V2)",
+    "- [ ] vision findings, if any, each carry a DOM confirmation",
+]
+
+VENDORED_MODULES = (
+    "manifest.py",
+    "conventions_schema.py",
+    "g0.py",
+    "secrets.py",
+    "dbguard.py",
+    "prchecklist.py",
+    "supplychain.py",
+    "decisions.py",
+    "docclaims.py",
+    "agentdocs.py",
+    "contractorphans.py",
+    "runner.py",
+    "gate_entry.py",
+)
+
+RUN_GATE_TEMPLATE = '''#!/usr/bin/env python3
+"""Vendored gate entry: run the generic gates and exit with the ladder code.
+
+Usage: python .apipe/pipeline/run_gate.py [gate ...]
+Self-contained: needs only pyyaml. No cross-repo imports.
+
+The logic lives in the sibling `gate_entry.py`, the same module `apipe gate`
+runs, so a vendored target and a target that pins a released wheel give the
+same exit code and the same report. APIPE_DIFF_SOURCE (set by the generated
+workflow) names the diff; there is no HEAD~1 fallback.
+"""
+
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent  # .apipe/pipeline -> repo root
+
+sys.path.insert(0, str(HERE))
+
+import gate_entry  # noqa: E402
+
+
+if __name__ == "__main__":
+    sys.exit(gate_entry.main(ROOT, sys.argv[1:]))
+'''
+
+
+def _read_declared_conventions(repo_root: Path) -> "Conventions | None":
+    """The manifest's declared conventions, or None (no manifest / no block).
+
+    Never raises: a broken manifest is `apipe check`'s exit-2 concern, not
+    `init`'s — a proposal is still more useful than a crash. But a manifest
+    that parses and declares a manager IS honoured, that is D-V3.
+    """
+    path = repo_root / ".apipe" / "pipeline.yaml"
+    if not path.exists():
+        return None
+    try:
+        manifest = load_validate(path)
+    except ManifestError:
+        return None
+    return manifest.conventions
+
+
+# unit gate command per declared JS manager (D-V2 vocabulary).
+_JS_UNIT_CMD = {
+    "pnpm": "pnpm test",
+    "npm": "npm test",
+    "yarn": "yarn test",
+    "bun": "bun test",
+}
+
+# The marker whose presence confirms the declared manager is really in use.
+_JS_LOCK_FOR = {
+    "pnpm": "pnpm-lock.yaml",
+    "npm": "package-lock.json",
+    "yarn": "yarn.lock",
+    "bun": "bun.lockb",
+}
+
+
+def detect_markers(repo_root: Path) -> dict[str, str]:
+    """Detect tool markers -> gate commands. Never invents without a marker.
+
+    The JS package manager is the DECLARED one when the manifest declares it
+    (D-V3): a repo that declares pnpm must never be proposed an `npm test`
+    gate, lockfile present or not — a proposed manifest is something a human
+    copies, and the first draft is what people keep. `auto` and an absent
+    declaration fall back to artifact detection exactly as before.
+    """
+    repo_root = Path(repo_root)
+    gates: dict[str, str] = {}
+
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.exists() and "pytest" in pyproject.read_text(encoding="utf-8"):
+        gates["unit"] = "pytest -q"
+    elif (repo_root / "package.json").exists():
+        pkg = _read_json(repo_root / "package.json")
+        pkg = pkg if isinstance(pkg, dict) else {}
+        scripts = pkg.get("scripts") or {}
+        if "test" in scripts:
+            gates["unit"] = _js_unit_gate(repo_root)
+        manager = _js_manager(repo_root, pkg)
+        for script in ("typecheck", "lint", "build"):
+            if script in scripts:
+                gates[script] = (
+                    f"npm run {script}" if manager == "npm" else f"{manager} {script}"
+                )
+
+    typecheck = _mypy_command(repo_root)
+    if typecheck is None and "typecheck" in gates:
+        typecheck = gates["typecheck"]
+    if typecheck is None and (repo_root / "tsconfig.json").exists():
+        typecheck = "tsc --noEmit"
+    if typecheck:
+        gates["typecheck"] = typecheck
+
+    for name, cmd in _dotnet_commands(repo_root).items():
+        gates.setdefault(name, cmd)
+
+    return gates
+
+
+def _dotnet_commands(repo_root: Path) -> dict[str, str]:
+    """`dotnet build` / `dotnet test` for a .NET repo, from a real marker.
+
+    The subject is the root solution (`*.sln`/`*.slnx`) when there is one —
+    that is the MILTON layout — otherwise the shallowest `*.csproj`. No
+    solution and no csproj means no command: this function never invents one.
+    """
+    solutions = sorted(repo_root.glob("*.sln")) + sorted(repo_root.glob("*.slnx"))
+    projects = sorted(repo_root.rglob("*.csproj"))
+    if solutions:
+        subject = solutions[0].name
+    elif projects:
+        shallowest = min(projects, key=lambda p: (len(p.parts), str(p)))
+        subject = str(shallowest.relative_to(repo_root))
+    else:
+        return {}
+    commands = {"build": f"dotnet build {subject}"}
+    if any(_is_test_project(p) for p in projects):
+        commands["unit"] = f"dotnet test {subject}"
+    return commands
+
+
+def _is_test_project(csproj: Path) -> bool:
+    """`.Tests`/`.Test` in the name, or the project says so about itself."""
+    if set(re.split(r"[.\-_]", csproj.stem.lower())) & {"test", "tests"}:
+        return True
+    try:
+        text = csproj.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return ("Microsoft.NET.Test.Sdk" in text
+            or re.search(r"<IsTestProject>\s*true\s*</IsTestProject>", text,
+                         re.IGNORECASE) is not None)
+
+
+def _js_manager(repo_root: Path, pkg: dict) -> str:
+    """pnpm/yarn/npm: the `packageManager` field, else the lockfile, else npm."""
+    declared = pkg.get("packageManager")
+    if isinstance(declared, str) and declared.split("@")[0] in ("pnpm", "yarn", "npm"):
+        return declared.split("@")[0]
+    for lockfile, manager in (
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+    ):
+        if (repo_root / lockfile).exists():
+            return manager
+    return "npm"
+
+
+def _js_unit_gate(repo_root: Path) -> str:
+    """The unit gate for a package.json repo, honouring the declared manager.
+
+    Returns the command; when the declared manager's lockfile is absent, the
+    caller should surface that in init output (`_js_gate_note`).
+    """
+    conv = _read_declared_conventions(repo_root)
+    declared = conv.js_package_manager if conv is not None else None
+    if declared == "auto":
+        return _artifact_js_unit(repo_root)
+    if declared is not None and conv is not None and conv.is_declared("js_package_manager"):
+        return _JS_UNIT_CMD[declared]
+    # Undeclared (no manifest / no block / key absent): artifacts decide, as
+    # on the pre-conventions behaviour. The D-V2 default is a proposal `init`
+    # may state, never a fact about the repo — it must not override the
+    # repo's own lockfile.
+    return _artifact_js_unit(repo_root)
+
+
+def _artifact_js_unit(repo_root: Path) -> str:
+    lock = "pnpm-lock.yaml" if (repo_root / "pnpm-lock.yaml").exists() else None
+    return "pnpm test" if lock else "npm test"
+
+
+def _js_gate_note(repo_root: Path) -> str | None:
+    """Visible assumption for the proposed unit gate (D-V3): when the declared
+    manager's artifacts are absent, say so instead of silently substituting."""
+    conv = _read_declared_conventions(repo_root)
+    declared = conv.js_package_manager if conv is not None else None
+    if declared in (None, "auto"):
+        return None
+    if conv is None or not conv.is_declared("js_package_manager"):
+        # Undeclared key: the gate falls back to artifacts, so the note must
+        # not claim an assumption the gate is not making.
+        return None
+    lock = _JS_LOCK_FOR[declared]
+    if (repo_root / lock).exists():
+        return None
+    return f"proposed unit gate assumes {declared}; no {lock} found"
+
+
+def _read_json(path: Path):
+    import json
+
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _mypy_command(repo_root: Path) -> str | None:
+    """mypy configured? Then `mypy <pkgs>` for discovered packages."""
+    configured = False
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.exists() and "[tool.mypy]" in pyproject.read_text(encoding="utf-8"):
+        configured = True
+    for name in ("mypy.ini", "setup.cfg"):
+        p = repo_root / name
+        if p.exists() and "mypy" in p.read_text(encoding="utf-8"):
+            configured = True
+    if not configured:
+        return None
+    pkgs = _python_packages(repo_root)
+    if not pkgs:
+        return None  # no package dirs found -> never invent a target
+    return "mypy " + " ".join(pkgs)
+
+
+def _python_packages(repo_root: Path) -> list[str]:
+    pkgs: list[str] = []
+    src = repo_root / "src"
+    base = src if src.is_dir() else repo_root
+    for child in sorted(base.iterdir()):
+        if child.is_dir() and (child / "__init__.py").exists():
+            pkgs.append(str(child.relative_to(repo_root)))
+    return pkgs
+
+
+def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = None) -> str:
+    """Schema-valid proposed manifest text (written as *.proposed for a human).
+
+    A release `gate_source` adds the pin; vendored (the default) adds nothing.
+    """
+    gates = detect_markers(repo_root)
+    lines = [
+        "version: 1",
+        "",
+        "# PROPOSED by apipe init — review, edit, then commit as .apipe/pipeline.yaml",
+    ]
+    if gate_source is not None and gate_source.mode == "release":
+        lines += [
+            "gate_source:",
+            "  mode: release",
+            f'  version: "{gate_source.version}"',
+            f'  sha256: "{gate_source.sha256}"',
+        ]
+        if gate_source.url != DEFAULT_GATE_WHEEL_URL.format(version=gate_source.version):
+            lines.append(f'  url: "{gate_source.url}"')
+    if gates:
+        lines.append("gates:")
+        for name in ("lint", "typecheck", "unit", "build", "contract_drift", "e2e"):
+            if name in gates:
+                lines.append(f'  {name}: {{ cmd: "{gates[name]}" }}')
+    else:
+        lines.append("gates: {}")
+    return "\n".join(lines) + "\n"
+
+
+def proposal_summary(repo_root: Path) -> str:
+    """One line per detected gate, e.g. `unit: pytest -q` — the human-readable emit."""
+    gates = detect_markers(repo_root)
+    if not gates:
+        return "no gate commands detected (no markers found)"
+    order = ("lint", "typecheck", "unit", "build", "contract_drift", "e2e")
+    lines = [f"{name}: {gates[name]}" for name in order if name in gates]
+    note = _js_gate_note(repo_root)
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def _flat(text: str) -> str:
+    """Rewrite package-relative imports to sibling flat imports.
+
+    The relative import may sit at any indentation (a lazy import inside a
+    function), so the rewrite keeps the line's leading whitespace.
+    """
+    text = re.sub(
+        r"^([ \t]*)from \.(\w+) import", r"\1from \2 import", text, flags=re.M
+    )
+    text = re.sub(r"^from \. import (\w+(?:, \w+)*)$", r"import \1", text, flags=re.M)
+
+    def _collapse(m: re.Match[str]) -> str:
+        # `import (...)` is not valid Python: the parenthesized form (a block
+        # the formatter wrapped) must become one flat `import a, b, c` line.
+        names = [n.strip().rstrip(",") for n in m.group(1).split(",")]
+        return "import " + ", ".join(n for n in names if n)
+
+    text = re.sub(
+        r"^from \. import \((.*?)\)", _collapse, text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    return text
+
+
+def vendor_pipeline(target_root: Path) -> list[Path]:
+    """Vendor gates + runner into `<target>/.apipe/pipeline/` as flat modules."""
+    here = Path(__file__).resolve().parent
+    out_dir = Path(target_root) / ".apipe" / "pipeline"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for name in VENDORED_MODULES:
+        raw = (here / name).read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        out = out_dir / name
+        out.write_bytes(_flat(raw).replace("\r\n", "\n").encode("utf-8"))
+        written.append(out)
+    run_gate = out_dir / "run_gate.py"
+    run_gate.write_bytes(RUN_GATE_TEMPLATE.replace("\r\n", "\n").encode("utf-8"))
+    written.append(run_gate)
+    return written
+
+
+ARTIFACTS_GITIGNORE_ENTRY = ".apipe/artifacts/"
+PYCACHE_GITIGNORE_ENTRY = ".apipe/pipeline/__pycache__/"
+ARTIFACTS_GITIGNORE_COMMENT = (
+    "# Local pipeline artifacts (written by .apipe/pipeline/ — never committed)"
+)
+
+
+def ensure_artifacts_gitignored(repo_root: Path) -> Path:
+    """Append `ARTIFACTS_GITIGNORE_ENTRY` and `PYCACHE_GITIGNORE_ENTRY` to the
+    target repo's `.gitignore`.
+
+    The pycache entry covers bytecode a vendored gate run might still leave
+    in `.apipe/pipeline/__pycache__/` (generated CI runs with `python -B`).
+
+    The vendored ladder writes `.apipe/artifacts/last-check.json` on every run
+    (`runner.py` `_write_artifact`, `run_gate.py` `_write_empty_artifact`) and
+    no generated workflow uploads it, so an un-ignored copy never reaches CI —
+    it only dirties a local worktree, where a worker's `git add -A` commits a
+    gate artifact. `.apipe/pipeline/` stays tracked; only the artifact
+    directory is ignored.
+
+    Creates `.gitignore` when the repo has none and never duplicates the entry,
+    so re-running `apipe init` is how an already-adopted repo picks the entry
+    up — the same vendoring path, no separate reconcile command. Returns the
+    `.gitignore` path.
+    """
+    path = Path(repo_root) / ".gitignore"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    ignored = {line.strip().strip("/") for line in text.splitlines()}
+    missing = [
+        e
+        for e in (ARTIFACTS_GITIGNORE_ENTRY, PYCACHE_GITIGNORE_ENTRY)
+        if e.strip("/") not in ignored
+    ]
+    if not missing:
+        return path
+    if text and not text.endswith("\n"):
+        text += "\n"
+    path.write_text(
+        text + ARTIFACTS_GITIGNORE_COMMENT + "\n" + "".join(e + "\n" for e in missing),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return path
+
+
+def write_pr_template(repo_root: Path) -> Path:
+    out = Path(repo_root) / ".github" / "pull_request_template.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "## Requirements",
+        "",
+        "<!-- what must be true for this work to be accepted -->",
+        "",
+        "## Acceptance",
+        "",
+        "<!-- evidence that each requirement holds: commands run, outputs, links -->",
+        "",
+        "## Decisions",
+        "",
+        "<!-- Keys from accepted decision records that govern the changed paths,",
+        "     one per line: a backticked key and what it decided. The decision-citation",
+        "     gate fails a change under an accepted scope that cites no key.",
+        "     Find them with `apipe decisions list` / `apipe decisions get <key>`.",
+        "     Leave as `none` when this change is governed by no record. -->",
+        "none",
+        "",
+        "## Frontend UX (when the change touches user-facing UI)",
+        "",
+        *FRONTEND_UX_CHECKLIST,
+        "",
+    ]
+    out.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    return out
+
+
+def init_repo(repo_root: Path, gate_source: "GateSource | None" = None) -> int:
+    repo_root = Path(repo_root).resolve()
+    release = gate_source is not None and gate_source.mode == "release"
+    proposal = propose_manifest_yaml(repo_root, gate_source)
+    proposed_path = repo_root / ".apipe" / "pipeline.yaml.proposed"
+    proposed_path.parent.mkdir(parents=True, exist_ok=True)
+    proposed_path.write_text(proposal, encoding="utf-8", newline="\n")
+
+    vendored = [] if release else vendor_pipeline(repo_root)
+    template = write_pr_template(repo_root)
+    gitignore = ensure_artifacts_gitignored(repo_root)
+
+    labels_proposed = None
+    if not (repo_root / ".apipe" / "labels.yaml").exists():
+        from .labels import PROPOSED_PATH, propose_labels
+
+        labels_proposed = repo_root / PROPOSED_PATH
+        with open(labels_proposed, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(propose_labels(repo_root))
+
+    print(proposal_summary(repo_root))
+    if labels_proposed is not None:
+        print(f"proposed labels: {labels_proposed}")
+        print("review and tailor it, commit as .apipe/labels.yaml, "
+              "then run `apipe labels sync --apply`")
+    print(f"proposed manifest: {proposed_path}")
+    print("review it, then commit as .apipe/pipeline.yaml")
+    if release:
+        print(f"gate_source: release {gate_source.version} (sha256 pinned); "
+              "skipped vendoring: gate code comes from the pinned wheel, not this tree")
+    else:
+        print(f"vendored {len(vendored)} files into .apipe/pipeline/")
+    print(f"PR template: {template}")
+    print(
+        f"gitignore: {ARTIFACTS_GITIGNORE_ENTRY} and {PYCACHE_GITIGNORE_ENTRY} "
+        f"ignored in {gitignore}"
+    )
+    return 0
+

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hermes_pipeline import asvs, assets, capabilities
+from agentic_pipeline import asvs, assets, capabilities
 
 REPO = Path(__file__).resolve().parents[1]
 

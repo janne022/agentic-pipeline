@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hermes_pipeline.repo_graph import build_graph, query_graph
+from agentic_pipeline.repo_graph import build_graph, query_graph
 
 
 def _write(path: Path, content: str) -> Path:
@@ -80,7 +80,7 @@ class TestRepoGraphFixtureQueries:
         report = build_graph(repo)
 
         assert report.backend == "duckdb"
-        assert report.store_path == repo / ".hermes" / "graph" / "repo.duckdb"
+        assert report.store_path == repo / ".apipe" / "graph" / "repo.duckdb"
         assert report.store_path.is_file()
         definitions = query_graph(report.store_path, "definition", "greet")
         assert [node["id"] for node in definitions] == [
@@ -319,14 +319,14 @@ class TestRepoGraphIdStability:
 
 class TestRepoGraphCliAndFallback:
     def test_graph_cli_build_and_query_emit_json(self, tmp_path: Path, capsys) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = _fixture_repo(tmp_path)
         code = main(["graph", "build", "--repo", str(repo)])
         assert code == 0
         build_payload = json.loads(capsys.readouterr().out)
         assert build_payload["backend"] == "duckdb"
-        assert build_payload["store"] == str(repo / ".hermes" / "graph" / "repo.duckdb")
+        assert build_payload["store"] == str(repo / ".apipe" / "graph" / "repo.duckdb")
 
         code = main(
             [
@@ -369,12 +369,12 @@ class TestRepoGraphCliAndFallback:
     def test_file_map_fallback_keeps_sqlite_queryable_after_optional_parser_loss(
         self, tmp_path: Path, capsys
     ) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = _fixture_repo(tmp_path)
-        service_module = sys.modules["hermes_pipeline.repo_graph.service"]
-        extract_module = sys.modules["hermes_pipeline.repo_graph.extract"]
-        store_module = sys.modules["hermes_pipeline.repo_graph.store"]
+        service_module = sys.modules["agentic_pipeline.repo_graph.service"]
+        extract_module = sys.modules["agentic_pipeline.repo_graph.extract"]
+        store_module = sys.modules["agentic_pipeline.repo_graph.store"]
         with patch.object(service_module.extraction, "tier_a_available", return_value=False), patch.object(
             store_module, "duckdb_available", return_value=False
         ):
@@ -392,17 +392,17 @@ class TestRepoGraphCliAndFallback:
     def test_normal_snapshot_then_parser_loss_uses_separate_fallback_snapshot(
         self, tmp_path: Path, capsys
     ) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = _fixture_repo(tmp_path)
         normal = build_graph(repo, incremental=False)
         assert normal.backend == "duckdb"
         assert normal.mode == "tier-a"
-        graph_dir = repo / ".hermes" / "graph"
+        graph_dir = repo / ".apipe" / "graph"
         assert (graph_dir / "repo.duckdb.state.json").is_file()
 
         with patch.object(
-            sys.modules["hermes_pipeline.repo_graph.extract"],
+            sys.modules["agentic_pipeline.repo_graph.extract"],
             "tier_a_available",
             return_value=False,
         ):
@@ -436,18 +436,18 @@ class TestRepoGraphCliAndFallback:
         assert [(edge["dst"], edge["pass_name"]) for edge in cli_imports] == [
             (".service", "stdlib-regex")
         ]
-        state_files = list((repo / ".hermes" / "graph").glob("*state*.json"))
+        state_files = list((repo / ".apipe" / "graph").glob("*state*.json"))
         assert len(state_files) >= 2
 
     def test_all_optional_dependencies_missing_after_snapshot_is_queryable(
         self, tmp_path: Path, capsys
     ) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = _fixture_repo(tmp_path)
         normal = build_graph(repo, incremental=False)
         assert normal.backend == "duckdb"
-        graph_dir = repo / ".hermes" / "graph"
+        graph_dir = repo / ".apipe" / "graph"
         assert (graph_dir / "repo.duckdb.state.json").is_file()
         real_import = __import__
 
@@ -457,11 +457,11 @@ class TestRepoGraphCliAndFallback:
             return real_import(name, *args, **kwargs)
 
         with patch.object(
-            sys.modules["hermes_pipeline.repo_graph.store"],
+            sys.modules["agentic_pipeline.repo_graph.store"],
             "duckdb_available",
             return_value=False,
         ), patch.object(
-            sys.modules["hermes_pipeline.repo_graph.extract"],
+            sys.modules["agentic_pipeline.repo_graph.extract"],
             "tier_a_available",
             return_value=False,
         ), patch("builtins.__import__", side_effect=blocked_import):

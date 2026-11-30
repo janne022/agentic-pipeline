@@ -3,8 +3,8 @@
 import json
 from pathlib import Path
 
-from hermes_pipeline.prchecklist import check_pr_body
-from hermes_pipeline.supplychain import check_supply_chain
+from agentic_pipeline.prchecklist import check_pr_body
+from agentic_pipeline.supplychain import check_supply_chain
 
 
 class TestPrChecklist:

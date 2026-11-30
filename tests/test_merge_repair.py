@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_pipeline import mergeauth, mergedecide, mergereview
+from agentic_pipeline import mergeauth, mergedecide, mergereview
 
 HEAD = "a" * 40
 

@@ -81,7 +81,7 @@ Link it in one line, and link it only once:
 # Rationale and rejected alternatives: docs/decisions/0004-decision-records.md
 ```
 
-The repo graph makes this queryable: `hpipe graph query --repo . documentation <symbol>`
+The repo graph makes this queryable: `apipe graph query --repo . documentation <symbol>`
 resolves a symbol to the markdown that documents it (PR #37,
 `DOCUMENTED_BY` / `RATIONALE_FOR` / `SUPERSEDES`). A decision record that a superseded
 record points away from is a decision record the reader will not contradict.
@@ -93,7 +93,7 @@ not change what was written. It is part of the `gate ladder`, so it runs in CI a
 locally with the same code.
 
 ```bash
-uv run hpipe check comments              # in the ladder
+uv run apipe check comments              # in the ladder
 python3 scripts/comment-budget.py src/  # directly
 gh pr diff 38 | python3 scripts/comment-budget.py --diff
 ```

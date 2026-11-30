@@ -23,8 +23,8 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import fx_repo, project_low  # noqa: F401
-from hermes_pipeline import graph_view
-from hermes_pipeline.graph_view import project_graph
+from agentic_pipeline import graph_view
+from agentic_pipeline.graph_view import project_graph
 
 REPO: Path  # bound to the fixture repository by ``_bind_repo``
 

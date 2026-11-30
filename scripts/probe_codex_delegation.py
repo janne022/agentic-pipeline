@@ -84,7 +84,7 @@ def run_probe(*, persistent: bool = False, timeout: int = 120) -> dict:
     prompt = ("Delegate a read-only task to one subagent. Ask it to reply with exactly "
               f"{marker} and nothing else. Wait for its result. Report if delegation fails. "
               "Do not read or write files or use network tools.")
-    with tempfile.TemporaryDirectory(prefix="hpipe-codex-probe-") as directory:
+    with tempfile.TemporaryDirectory(prefix="apipe-codex-probe-") as directory:
         command = [executable, "-s", "read-only", "-a", "never", "exec", "--skip-git-repo-check", "--json"]
         if not persistent:
             command.append("--ephemeral")

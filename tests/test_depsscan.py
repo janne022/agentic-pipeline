@@ -1,4 +1,4 @@
-"""hpipe deps scan — popularity/advisory evidence for dependency decisions.
+"""apipe deps scan — popularity/advisory evidence for dependency decisions.
 
 t_57cd00ba acceptance, pinned mechanically:
 
@@ -10,7 +10,7 @@ t_57cd00ba acceptance, pinned mechanically:
   needs an accepting reason;
 - refused-unknown: a 404 / malformed / timed-out registry answer records
   `unverified` + a note, never a finding, never a fabricated zero;
-- hpipe check is untouched: same exit code, same gate list, ladder constants
+- apipe check is untouched: same exit code, same gate list, ladder constants
   byte-identical, no deps gate in the plan;
 - threshold provenance: source, raw value, threshold and measured_at are
   printed, and the manifest threshold flips a boundary verdict.
@@ -25,16 +25,16 @@ from datetime import date, timedelta
 import pytest
 import yaml
 
-from hermes_pipeline import depsscan
-from hermes_pipeline.cli import main
-from hermes_pipeline.manifest import (
+from agentic_pipeline import depsscan
+from agentic_pipeline.cli import main
+from agentic_pipeline.manifest import (
     CANONICAL_GENERIC,
     GATE_KEYS,
     LADDER_ORDER,
     load_validate,
     plan_gates,
 )
-from hermes_pipeline.runner import GENERIC_ORDER
+from agentic_pipeline.runner import GENERIC_ORDER
 
 PR_BODY = "## Requirements\nx\n\n## Acceptance\ny\n"
 CLEAN_DIFF = (
@@ -50,7 +50,7 @@ TODAY_ISO = TODAY.isoformat()
 # --- helpers -----------------------------------------------------------------
 
 def write_manifest(repo, text="version: 1\n"):
-    d = repo / ".hermes"
+    d = repo / ".apipe"
     d.mkdir(exist_ok=True)
     (d / "pipeline.yaml").write_text(text)
     return d / "pipeline.yaml"
@@ -89,7 +89,7 @@ def make_record(**over):
 
 
 def write_record(repo, slug, obj):
-    d = repo / ".hermes" / "deps"
+    d = repo / ".apipe" / "deps"
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{slug}.json"
     path.write_text(json.dumps(obj, indent=2) + "\n")
@@ -97,7 +97,7 @@ def write_record(repo, slug, obj):
 
 
 def artifact(repo):
-    path = repo / ".hermes" / "artifacts" / "last-deps-scan.json"
+    path = repo / ".apipe" / "artifacts" / "last-deps-scan.json"
     return path.read_text()
 
 
@@ -153,7 +153,7 @@ class TestExitSemantics:
     def test_malformed_json_record_is_a_finding_not_a_crash(self, tmp_path):
         write_manifest(tmp_path)
         write_record(tmp_path, "broken", {"slug": "broken"})
-        (tmp_path / ".hermes" / "deps" / "broken.json").write_text("{not json")
+        (tmp_path / ".apipe" / "deps" / "broken.json").write_text("{not json")
         write_record(tmp_path, "good", make_record())
         code = main(["deps", "scan", "--repo", str(tmp_path)])
         assert code == 1  # the malformed record is a finding; the good one passed
@@ -382,7 +382,7 @@ class TestRefusedUnknown:
         out = capsys.readouterr().out
         assert "unverified" in out
         assert "HTTP 404" in out
-        saved = json.loads((tmp_path / ".hermes" / "deps" / "mystery.json").read_text())
+        saved = json.loads((tmp_path / ".apipe" / "deps" / "mystery.json").read_text())
         assert saved["chosen"]["popularity"]["state"] == "unverified"
         assert saved["chosen"]["popularity"]["value"] is None
         assert "no finding may name the package" or True
@@ -395,7 +395,7 @@ class TestRefusedUnknown:
 
         code = self._run_refresh(tmp_path, respond)
         assert code == 0
-        saved = json.loads((tmp_path / ".hermes" / "deps" / "mystery.json").read_text())
+        saved = json.loads((tmp_path / ".apipe" / "deps" / "mystery.json").read_text())
         assert saved["chosen"]["popularity"]["state"] == "unverified"
 
     def test_timeout_records_unverified(self, tmp_path):
@@ -406,7 +406,7 @@ class TestRefusedUnknown:
 
         code = self._run_refresh(tmp_path, respond)
         assert code == 0
-        saved = json.loads((tmp_path / ".hermes" / "deps" / "mystery.json").read_text())
+        saved = json.loads((tmp_path / ".apipe" / "deps" / "mystery.json").read_text())
         assert saved["chosen"]["popularity"]["state"] == "unverified"
 
     def test_shields_not_found_body_records_unverified(self, tmp_path):
@@ -417,7 +417,7 @@ class TestRefusedUnknown:
 
         code = self._run_refresh(tmp_path, respond)
         assert code == 0
-        saved = json.loads((tmp_path / ".hermes" / "deps" / "mystery.json").read_text())
+        saved = json.loads((tmp_path / ".apipe" / "deps" / "mystery.json").read_text())
         assert saved["chosen"]["popularity"]["state"] == "unverified"
 
     def test_successful_refresh_records_values_and_states(self, tmp_path):
@@ -455,13 +455,13 @@ class TestRefusedUnknown:
         code = self._run_refresh(tmp_path, respond)
         assert code == 0
         saved_pypi = json.loads(
-            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+            (tmp_path / ".apipe" / "deps" / "httpx.json").read_text()
         )
         assert saved_pypi["chosen"]["popularity"]["state"] == "popular"
         assert saved_pypi["chosen"]["popularity"]["value"] == "357M/month"
         assert saved_pypi["chosen"]["popularity"]["measured_at"] == date.today().isoformat()
         saved_npm = json.loads(
-            (tmp_path / ".hermes" / "deps" / "pnpm.json").read_text()
+            (tmp_path / ".apipe" / "deps" / "pnpm.json").read_text()
         )
         assert saved_npm["chosen"]["popularity"]["value"] == 128881068
         assert saved_npm["chosen"]["popularity"]["state"] == "popular"
@@ -488,7 +488,7 @@ class TestRefusedUnknown:
 
         assert self._run_refresh(tmp_path, respond) == 0
         saved = json.loads(
-            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+            (tmp_path / ".apipe" / "deps" / "httpx.json").read_text()
         )
         pop = saved["chosen"]["popularity"]
         assert pop["state"] == "unverified", (
@@ -512,7 +512,7 @@ class TestRefusedUnknown:
 
         self._run_refresh(tmp_path, respond)
         saved = json.loads(
-            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+            (tmp_path / ".apipe" / "deps" / "httpx.json").read_text()
         )
         pop = saved["chosen"]["popularity"]
         assert pop["state"] == "unverified"
@@ -551,7 +551,7 @@ class TestRefusedUnknown:
         self._run_refresh(tmp_path, respond)
         pops = {
             slug: json.loads(
-                (tmp_path / ".hermes" / "deps" / f"{slug}.json").read_text()
+                (tmp_path / ".apipe" / "deps" / f"{slug}.json").read_text()
             )["chosen"]["popularity"]
             for slug in ("httpx", "mystery")
         }
@@ -585,7 +585,7 @@ class TestRefusedUnknown:
 
         self._run_refresh(tmp_path, respond)
         saved = json.loads(
-            (tmp_path / ".hermes" / "deps" / "httpx.json").read_text()
+            (tmp_path / ".apipe" / "deps" / "httpx.json").read_text()
         )
         pop = saved["chosen"]["popularity"]
         assert pop["value"] == "150K/month", (
@@ -618,11 +618,11 @@ class TestRefusedUnknown:
             slug="lodash", ecosystem="npm", name="lodash",
         ))
         record = json.loads(
-            (tmp_path / ".hermes" / "deps" / "lodash.json").read_text()
+            (tmp_path / ".apipe" / "deps" / "lodash.json").read_text()
         )
         record["ecosystem"] = "npm"
         record["name"] = "lodash"
-        (tmp_path / ".hermes" / "deps" / "lodash.json").write_text(
+        (tmp_path / ".apipe" / "deps" / "lodash.json").write_text(
             json.dumps(record, indent=2) + "\n"
         )
 
@@ -686,17 +686,17 @@ class TestOfflineDeterminism:
         assert art1 == art2, "two offline runs must write byte-identical artifacts"
 
 
-# --- hpipe check is untouched (D-E7) -----------------------------------------
+# --- apipe check is untouched (D-E7) -----------------------------------------
 
 class TestCheckUntouched:
     def test_check_exit_and_gate_list_unchanged_by_deps_records(self, tmp_path):
-        from hermes_pipeline.runner import run_checks
+        from agentic_pipeline.runner import run_checks
 
         with_deps = tmp_path / "with-deps"
         without = tmp_path / "without"
         for repo in (with_deps, without):
-            (repo / ".hermes").mkdir(parents=True)
-            (repo / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+            (repo / ".apipe").mkdir(parents=True)
+            (repo / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
 
         # a repo full of unvetted deps: advisory match + incomplete record
         bad = make_record()
@@ -711,10 +711,10 @@ class TestCheckUntouched:
         assert code_with == code_without == 0
 
         gates_with = json.loads(
-            (with_deps / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (with_deps / ".apipe" / "artifacts" / "last-check.json").read_text()
         )["gates"]
         gates_without = json.loads(
-            (without / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (without / ".apipe" / "artifacts" / "last-check.json").read_text()
         )["gates"]
         assert [g["name"] for g in gates_with] == [g["name"] for g in gates_without]
         assert [g["name"] for g in gates_with] == [
@@ -759,7 +759,7 @@ class TestCheckUntouched:
             tmp_path,
             "version: 1\ndeps:\n  popularity: {pypi: 100000}\n  max_age_days: 30\n",
         )
-        plan = plan_gates(load_validate(tmp_path / ".hermes" / "pipeline.yaml"))
+        plan = plan_gates(load_validate(tmp_path / ".apipe" / "pipeline.yaml"))
         assert all(g["name"] != "deps" for g in plan)
         assert [g["name"] for g in plan] == [
             "g0-laziness", "secrets", "db-guard", "pr-checklist", "supply-chain",
@@ -815,7 +815,7 @@ class TestFreshness:
         ).isoformat()
         write_record(tmp_path, "old", record)
         result = depsscan.scan_repo(tmp_path, load_validate(
-            tmp_path / ".hermes" / "pipeline.yaml"
+            tmp_path / ".apipe" / "pipeline.yaml"
         ), today=TODAY)
         assert result.exit_code == 1
         assert any("deps-evidence-stale" in f.format() for f in result.findings)
@@ -824,7 +824,7 @@ class TestFreshness:
         write_manifest(tmp_path, "version: 1\ndeps:\n  max_age_days: 90\n")
         write_record(tmp_path, "new", make_record())
         result = depsscan.scan_repo(tmp_path, load_validate(
-            tmp_path / ".hermes" / "pipeline.yaml"
+            tmp_path / ".apipe" / "pipeline.yaml"
         ), today=TODAY)
         assert result.exit_code == 0
 
@@ -890,7 +890,7 @@ class TestFailedRefreshKeepsEvidence:
             {"id": "GHSA-old-7777", "summary": "older advisory"},
         ]
         write_record(repo, slug, record)
-        return repo / ".hermes" / "deps" / f"{slug}.json"
+        return repo / ".apipe" / "deps" / f"{slug}.json"
 
     def _read(self, path):
         return json.loads(path.read_text())
@@ -1011,6 +1011,6 @@ class TestReadme:
             __import__("pathlib").Path(__file__).resolve().parents[1]
             / "README.md"
         ).read_text(encoding="utf-8")
-        assert "hpipe deps scan" in readme
+        assert "apipe deps scan" in readme
         assert "unverified" in readme
         assert "below-threshold" in readme

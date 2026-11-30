@@ -20,7 +20,7 @@ import subprocess
 import pytest
 
 from fixture_repo import G0_FILE, SEED_SYMBOL, fx_repo, project_low  # noqa: F401
-from hermes_pipeline.graph_view import CONNECTIVITY_EDGES, project_graph
+from agentic_pipeline.graph_view import CONNECTIVITY_EDGES, project_graph
 
 REPO: Path  # bound to the fixture repository by ``_bind_repo``
 
@@ -95,7 +95,7 @@ class TestTheEdgeCapKeepsEveryEdgeType:
             )
 
     def test_both_connectivity_edge_types_survive_a_tiny_cap(self) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -189,7 +189,7 @@ class TestInteriorCallsResolveAgainstTheGraph:
     def test_an_ambiguous_name_is_not_resolved_to_one_arbitrary_symbol(
         self,
     ) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         nodes = [
             {"id": "python:a#dup", "name": "dup", "type": "function", "kind": "symbol"},
@@ -299,7 +299,7 @@ class TestTheShippedNodeArrayResolvesEveryCitation:
     def test_a_cap_too_small_for_every_citation_reports_the_dangling_count(
         self,
     ) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -389,7 +389,7 @@ class TestNoRecordedMatchIsReachable:
     def test_a_scope_miss_says_no_recorded_match_not_absent_from_source(
         self,
     ) -> None:
-        from hermes_pipeline.graph_view import GraphViewError
+        from agentic_pipeline.graph_view import GraphViewError
 
         with pytest.raises(GraphViewError) as excinfo:
             project_graph(REPO, build=False, symbol=MISSING_SYMBOL)
@@ -401,14 +401,14 @@ class TestNoRecordedMatchIsReachable:
             "agent through the command that asked"
         )
         assert "absent from source" in message
-        assert "hpipe graph build" in message
+        assert "apipe graph build" in message
 
     def test_the_lookup_that_builds_that_message_is_the_one_shipped(
         self,
     ) -> None:
         # The message is composed, not restated, so the shipped command and the
         # payload vocabulary cannot drift apart.
-        from hermes_pipeline.graph_view import lookup_result, read_snapshot
+        from agentic_pipeline.graph_view import lookup_result, read_snapshot
 
         raw = read_snapshot(REPO, build=False)
         result = lookup_result(raw, "definition", MISSING_SYMBOL)
@@ -417,7 +417,7 @@ class TestNoRecordedMatchIsReachable:
         assert "absent from source" in result["reading"]
 
     def test_a_recorded_hit_does_not_claim_no_recorded_match(self) -> None:
-        from hermes_pipeline.graph_view import lookup_result, read_snapshot
+        from agentic_pipeline.graph_view import lookup_result, read_snapshot
 
         raw = read_snapshot(REPO, build=False)
         result = lookup_result(raw, "definition", "project_graph")

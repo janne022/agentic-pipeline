@@ -1,0 +1,963 @@
+"""`apipe install claude` / `apipe install doctor`: the Claude Code mode on a target repo.
+
+Installs into the target: the guard hook entry and the `agent` setting (the
+main session runs as `MAIN_AGENT`) in `.claude/settings.json`
+(hook run from this installed package, see `guard_hook`; two modes: `checkout`
+runs the station checkout's virtualenv named by $APIPE_HOME, `release` runs
+the `apipe-guard` console script next to the running interpreter), `apipe`/`apipe-dev` entries
+in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
+proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
+block in `CLAUDE.md`.
+
+Nothing differing is overwritten without `--force`. JSON files are merged key
+by key; the CLAUDE.md block is replaced only between its markers. The manifest
+is never written: `init` proposes `.apipe/pipeline.yaml.proposed` for review.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import shlex
+import subprocess
+import sys
+import sysconfig
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from . import agent_render, agent_roles, assets, guard_hook
+from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
+from .agent_render import RenderError
+
+HOOK_MODULE = "agentic_pipeline.guard_hook"
+RELEASE_EXE = "apipe-guard"
+HOOK_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
+HOOK_TIMEOUT = 1200
+# Claude Code's `agent` setting runs the main session as this role (its prompt, tools and model).
+MAIN_AGENT = "planner"
+MCP_SERVERS = {"apipe": "apipe-mcp", "apipe-dev": "apipe-dev-mcp"}
+BLOCK_BEGIN = "<!-- apipe:claude-rules begin (managed by `apipe install claude`) -->"
+BLOCK_END = "<!-- apipe:claude-rules end -->"
+HOME_VAR = "APIPE_HOME"
+GUARD_SOURCE = "src/agentic_pipeline/guard_hook.py"
+GUARD_PLUGIN_SOURCE = "src/agentic_pipeline/guard_plugin.py"
+# Refuse before uv runs: an empty or unset APIPE_HOME would make `uv --project`
+# fall back to the target's own project, so the target could supply the guard.
+HOME_PREAMBLE = (
+    '[ -n "$APIPE_HOME" ] && [ -f "$APIPE_HOME/src/agentic_pipeline/guard_hook.py" ] || '
+    '{ echo "pipeline-guard: APIPE_HOME not set to a agentic-pipeline checkout; blocking" >&2; '
+    'exit 2; }; '
+)
+# The hook runs the checkout's virtualenv interpreter directly: `uv run` costs
+# ~60 ms a call on Windows for an environment check that `uv sync` already did.
+VENV_PYTHONS = (Path(".venv") / "Scripts" / "python.exe", Path(".venv") / "bin" / "python")
+VENV_PICK = (
+    'if [ -x "$APIPE_HOME/.venv/Scripts/python.exe" ]; then py="$APIPE_HOME/.venv/Scripts/python.exe"; '
+    'elif [ -x "$APIPE_HOME/.venv/bin/python" ]; then py="$APIPE_HOME/.venv/bin/python"; '
+    "else echo 'pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there); blocking' >&2; "
+    "exit 2; fi; "
+)
+_ABS_PROJECT_RE = re.compile(r'--project"?,?\s*"?(?!\$\{?APIPE_HOME)([^"\s,]+)')
+
+# `--design`: the design workflow (docs/design-workflow.md), opt-in.
+PENPOT_ENTRY = {"type": "http",
+                "url": "http://localhost:9001/mcp/stream?userToken=${PENPOT_MCP_KEY}"}
+IMPECCABLE_HOOK = '"$CLAUDE_PROJECT_DIR"/.claude/skills/impeccable/scripts/impeccable hook'
+IMPECCABLE_MARK = ".claude/skills/impeccable/scripts/impeccable hook"
+DESIGN_HOOKS: dict[str, dict[str, Any]] = {
+    "SessionStart": {"hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 5}]},
+    "PostToolUse": {"matcher": "Edit|Write",
+                    "hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 5}]},
+    "Stop": {"hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 30}]},
+}
+DESIGN_ENV = {"IMPECCABLE_LIVE_COPY_AGENT": "chat"}
+SKILLS_DIR = ".claude/skills"
+AGENTS_DIR = ".claude/agents"
+
+RULES_BODY = """\
+## Pipeline rules (Claude Code mode)
+
+The guard hook and the gates enforce parts of this; the rest is expected.
+
+1. **One change, one branch.** Work in a worktree (for example under
+   `.worktrees/`). Push with `git push origin HEAD:refs/heads/<branch>` and
+   open a PR. Never commit to or push `main`/`master`, and never push without
+   an explicit refspec.
+2. **PR body.** It needs `## Requirements` and `## Acceptance`, and
+   `## Decisions` citing each accepted decision (backticked key) whose scope
+   the diff touches, or `none`.
+3. **Gates.** Run a gate locally with
+   `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .apipe/pipeline/run_gate.py <gate>`.
+   An intentional finding gets a reviewed inline marker such as
+   `# g0:allow:secrets <ref>`; do not weaken a gate.
+4. **Generated CI.** Edit `.apipe/pipeline.yaml`, then regenerate
+   `.github/workflows/pipeline.yml` with `apipe ci-template --repo .`. Never
+   hand-edit the generated file.
+5. **Independent review.** The agent that wrote a change does not approve it.
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA; it
+   never writes to GitHub, the requesting session posts the verdict.
+   - **Merge bar.** A finding blocks only if it is a regression against the
+     base branch or breaks a guarantee the PR itself states. Anything else
+     becomes a follow-up issue and the reviewer approves.
+   - **Round limit.** At most 3 review rounds per PR. If round 3 still
+     requests changes, stop and put the remaining findings to the owner.
+6. **Scope.** One concern per PR. Keep refactors of security-sensitive code
+   separate from features.
+7. **Acceptance items must be checkable:** a command, a test or an observable
+   result. Open-ended investigation goes in a follow-up issue.
+8. **Shallow stacks.** Base a PR on the default branch unless it truly needs
+   another unmerged PR.
+9. **Use the code graph and decision tools.** The `apipe` MCP server is
+   read-only. Before changing or reviewing a symbol, use `graph_definition` to
+   locate it and `graph_references` / `graph_neighbors` to find its callers
+   and dependents; use `graph_imports` for module dependencies. Before writing
+   a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted
+   decisions whose scope the diff touches. If a tool reports no snapshot, say
+   so and fall back to Grep (`apipe graph build --repo .` builds one).
+"""
+
+
+class InstallError(ValueError):
+    """A target file cannot be read or merged."""
+
+
+def rules_block() -> str:
+    return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
+
+
+def running_checkout() -> Path | None:
+    """The station checkout the running package comes from; None for an installed wheel."""
+    from . import station_update as su
+
+    return su.running_checkout()
+
+
+def scripts_dir() -> Path:
+    """Where this interpreter's console scripts live (the venv's bin or Scripts)."""
+    return Path(sysconfig.get_path("scripts"))
+
+
+def release_exe(name: str = RELEASE_EXE) -> Path:
+    return scripts_dir() / (name + (".exe" if os.name == "nt" else ""))
+
+
+def install_mode() -> str:
+    return "checkout" if running_checkout() is not None else "release"
+
+
+def hook_command(mode: str | None = None) -> str:
+    """The hook command for `mode` (default: the mode this package runs in).
+
+    checkout: machine-independent, the checkout comes from $APIPE_HOME at run time.
+    release: the `apipe-guard` executable next to the running interpreter, as an
+    absolute path. No PATH lookup and nothing from the target; a missing file blocks.
+    """
+    mode = mode or install_mode()
+    if mode == "checkout":
+        return guard_hook.fail_closed_command(
+            HOME_PREAMBLE + VENV_PICK + f'"$py" -P -m {HOOK_MODULE}')
+    exe = shlex.quote(release_exe().as_posix())
+    return guard_hook.fail_closed_command(
+        f'g={exe}; [ -x "$g" ] || {{ echo "pipeline-guard: $g is missing '
+        f'(reinstall agentic-pipeline); blocking" >&2; exit 2; }}; "$g"')
+
+
+def command_mode(command: str) -> str:
+    """The mode an installed hook command was rendered in."""
+    return "release" if RELEASE_EXE in command and HOOK_MODULE not in command else "checkout"
+
+
+def command_exe(command: str) -> str | None:
+    """The executable path a release-mode command names, else None."""
+    try:
+        first = shlex.split(command.split("; ", 1)[0])[0]
+    except (ValueError, IndexError):
+        return None
+    return first[2:] if first.startswith("g=") else None
+
+
+def venv_python(root: Path) -> Path | None:
+    """The checkout's virtualenv interpreter the hook command would run, if any."""
+    for rel in VENV_PYTHONS:
+        if (Path(root) / rel).is_file():
+            return Path(root) / rel
+    return None
+
+
+def ensure_venv(root: Path, dry_run: bool) -> None:
+    """`uv sync` in the checkout when it has no virtualenv. A failure only warns."""
+    if venv_python(root) is not None:
+        return
+    if dry_run:
+        print(f"would run `uv sync` in {root} (no .venv; the guard hook needs it)")
+        return
+    print(f"running `uv sync` in {root} (no .venv; the guard hook needs it)")
+    try:
+        done = subprocess.run(["uv", "sync"], cwd=root, capture_output=True, text=True,
+                              timeout=900)
+        failed = done.returncode != 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: uv sync failed to run ({exc!r}); run it in {root}", file=sys.stderr)
+        return
+    if failed:
+        print(f"warning: `uv sync` failed in {root}; the guard hook blocks every call "
+              "until it succeeds", file=sys.stderr)
+
+
+def hook_entry(mode: str | None = None) -> dict[str, Any]:
+    return {"matcher": HOOK_MATCHER,
+            "hooks": [{"type": "command", "command": hook_command(mode),
+                       "timeout": HOOK_TIMEOUT}]}
+
+
+def mcp_entry(script: str, mode: str | None = None) -> dict[str, Any]:
+    if (mode or install_mode()) == "release":
+        return {"command": release_exe(script).as_posix(), "args": []}
+    return {"command": "uv", "args": ["run", "--quiet", "--project", "${APIPE_HOME}", script]}
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"cannot read {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InstallError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InstallError(f"{path} must hold a JSON object")
+    return data
+
+
+def _dump(data: dict[str, Any]) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"cannot read {path}: {exc}") from exc
+
+
+def _is_our_hook(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    inner = entry.get("hooks")
+    if not isinstance(inner, list):
+        return False
+    return any(isinstance(h, dict) and _names_our_guard(str(h.get("command", "")))
+               for h in inner)
+
+
+def _names_our_guard(command: str) -> bool:
+    return HOOK_MODULE in command or RELEASE_EXE in command
+
+
+#: One server-level rule (Claude Code: `mcp__<server>` allows every tool of that server), so
+#: a new tool needs no settings change and no per-tool literal for the secrets gate to flag.
+#: Only the read-only `apipe` server; never `apipe-dev`.
+APIPE_ALLOW = "mcp__apipe"
+
+
+def apipe_allow_entries() -> list[str]:
+    return [APIPE_ALLOW]
+
+
+def merge_settings(data: dict[str, Any], force: bool, mode: str | None = None
+                   ) -> tuple[dict[str, Any], list[str]]:
+    """Return (merged settings, conflicts)."""
+    data, conflicts = _merge_hook(data, force, mode)
+    if "agent" not in data:
+        data["agent"] = MAIN_AGENT
+    elif not isinstance(data["agent"], str):
+        raise InstallError("settings.json: 'agent' must be a string")
+    elif data["agent"] != MAIN_AGENT:
+        if force:
+            data["agent"] = MAIN_AGENT
+        else:
+            conflicts.append("settings.json: agent differs")
+    perms = data.setdefault("permissions", {})
+    if not isinstance(perms, dict):
+        raise InstallError("settings.json: 'permissions' must be an object")
+    allow = perms.setdefault("allow", [])
+    if not isinstance(allow, list):
+        raise InstallError("settings.json: permissions.allow must be a list")
+    allow += [e for e in apipe_allow_entries() if e not in allow]
+    return data, conflicts
+
+
+def _merge_hook(data: dict[str, Any], force: bool, mode: str | None = None
+                ) -> tuple[dict[str, Any], list[str]]:
+    want = hook_entry(mode)
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise InstallError("settings.json: 'hooks' must be an object")
+    pre = hooks.setdefault("PreToolUse", [])
+    if not isinstance(pre, list):
+        raise InstallError("settings.json: hooks.PreToolUse must be a list")
+    for i, entry in enumerate(pre):
+        if _is_our_hook(entry):
+            if entry == want:
+                return data, []
+            if not force:
+                return data, ["settings.json: hooks.PreToolUse guard entry differs"]
+            pre[i] = want
+            return data, []
+    pre.append(want)
+    return data, []
+
+
+def merge_mcp(data: dict[str, Any], force: bool, mode: str | None = None
+              ) -> tuple[dict[str, Any], list[str]]:
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise InstallError(".mcp.json: 'mcpServers' must be an object")
+    conflicts = []
+    for name, script in MCP_SERVERS.items():
+        want = mcp_entry(script, mode)
+        if name in servers and servers[name] != want and not force:
+            conflicts.append(f".mcp.json: mcpServers.{name} differs")
+            continue
+        servers[name] = want
+    return data, conflicts
+
+
+def _hook_is_impeccable(entry: Any) -> bool:
+    inner = entry.get("hooks") if isinstance(entry, dict) else None
+    return isinstance(inner, list) and any(
+        isinstance(h, dict) and IMPECCABLE_MARK in str(h.get("command", "")) for h in inner)
+
+
+def merge_design_settings(data: dict[str, Any], force: bool
+                          ) -> tuple[dict[str, Any], list[str]]:
+    """Add the impeccable hooks after whatever is there (the guard stays first)."""
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise InstallError("settings.json: 'hooks' must be an object")
+    conflicts: list[str] = []
+    for event, want in DESIGN_HOOKS.items():
+        lst = hooks.setdefault(event, [])
+        if not isinstance(lst, list):
+            raise InstallError(f"settings.json: hooks.{event} must be a list")
+        if want in lst:
+            continue
+        for i, entry in enumerate(lst):
+            if _hook_is_impeccable(entry):
+                if not force:
+                    conflicts.append(f"settings.json: hooks.{event} impeccable entry differs")
+                else:
+                    lst[i] = want
+                break
+        else:
+            lst.append(want)
+    env = data.setdefault("env", {})
+    if not isinstance(env, dict):
+        raise InstallError("settings.json: 'env' must be an object")
+    for key, value in DESIGN_ENV.items():
+        if key in env and env[key] != value and not force:
+            conflicts.append(f"settings.json: env.{key} differs")
+        else:
+            env[key] = value
+    return data, conflicts
+
+
+def merge_design_mcp(data: dict[str, Any], force: bool
+                     ) -> tuple[dict[str, Any], list[str]]:
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise InstallError(".mcp.json: 'mcpServers' must be an object")
+    if "penpot" in servers and servers["penpot"] != PENPOT_ENTRY and not force:
+        return data, [".mcp.json: mcpServers.penpot differs"]
+    servers["penpot"] = dict(PENPOT_ENTRY)
+    return data, []
+
+
+def _design_source(root: Path | None, rel: str) -> Path:
+    return assets.path(rel) if root is None else root / rel
+
+
+def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
+    """Target-relative path -> (content, compare with line endings normalised).
+
+    The designer comes from the role manifest; the `impeccable-*` agents and the
+    vendored skills (every skill folder with a `VENDORED.md`) are copied byte for
+    byte from `root`, or, with no root, from the checkout or the packaged assets.
+    """
+    files: dict[str, tuple[bytes, bool]] = {}
+    try:
+        designer = agent_roles.render_all(optional=True)["designer"]
+    except agent_roles.RoleError as exc:
+        raise InstallError(f"designer role: {exc}") from exc
+    files[f"{AGENTS_DIR}/designer.md"] = (designer.encode("utf-8"), True)
+    for path in sorted(_design_source(root, AGENTS_DIR).glob("impeccable-*.md")):
+        files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), False)
+    skills_root = _design_source(root, SKILLS_DIR)
+    skills = sorted(p.parent for p in skills_root.glob("*/VENDORED.md"))
+    if not any(p.name == "impeccable" for p in skills) or len(files) < 2:
+        raise InstallError(f"{root or 'the package'} lacks the vendored design sources "
+                           f"({SKILLS_DIR}/impeccable, {AGENTS_DIR}/impeccable-*.md)")
+    for skill in skills:
+        for path in sorted(skill.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files[f"{SKILLS_DIR}/{path.relative_to(skills_root).as_posix()}"] = (
+                    path.read_bytes(), False)
+    return files
+
+
+def design_vendored_dirs(files: dict[str, tuple[bytes, bool]]) -> list[str]:
+    prefix = SKILLS_DIR + "/"
+    return sorted({prefix + rel[len(prefix):].split("/", 1)[0]
+                   for rel in files if rel.startswith(prefix)})
+
+
+def _design_file_state(target: Path, files: dict[str, tuple[bytes, bool]]
+                       ) -> tuple[list[str], list[str]]:
+    """(missing, differing) design files in the target."""
+    missing, differing = [], []
+    for rel, (want, norm) in files.items():
+        path = target / rel
+        if not path.is_file():
+            missing.append(rel)
+            continue
+        have = path.read_bytes()
+        if norm:
+            have, want = have.replace(b"\r\n", b"\n"), want.replace(b"\r\n", b"\n")
+        if have != want:
+            differing.append(rel)
+    return missing, differing
+
+
+def _manifest_vendored(text: str) -> list[str] | None:
+    import yaml
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get("vendored") or []
+    return [v for v in val if isinstance(v, str)] if isinstance(val, list) else None
+
+
+def add_vendored(text: str, dirs: list[str]) -> tuple[str, str | None]:
+    """Add `dirs` to the manifest's top-level `vendored:` list, touching nothing else.
+
+    Returns (new text, problem). A shape this cannot edit safely is a problem.
+    """
+    have = _manifest_vendored(text)
+    if have is None:
+        return text, "`vendored:` is not a list of strings; add the design skill dirs by hand"
+    new = [d for d in dirs if d not in have]
+    if not new:
+        return text, None
+    lines = text.split("\n")
+    start = next((i for i, ln in enumerate(lines)
+                  if re.match(r"vendored:\s*(\[\s*\])?\s*(#.*)?$", ln)), None)
+    if start is None and any(ln.startswith("vendored:") for ln in lines):
+        return text, "`vendored:` is written in a form this cannot edit; add the dirs by hand"
+    if start is None:
+        body = text if text.endswith("\n") or not text else text + "\n"
+        out = body + ("\n" if body else "") + "vendored:\n" + "".join(f"  - {d}\n" for d in new)
+    else:
+        last, indent = start, "  "
+        for i in range(start + 1, len(lines)):
+            m = re.match(r"(\s+)-\s", lines[i])
+            if m:
+                last, indent = i, m.group(1)
+            elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                break
+        if "[" in lines[start]:
+            lines[start] = "vendored:"
+        lines[last + 1:last + 1] = [f"{indent}- {d}" for d in new]
+        out = "\n".join(lines)
+    after = _manifest_vendored(out)
+    if after is None or any(d not in after for d in dirs):
+        return text, "could not edit `vendored:` safely; add the design skill dirs by hand"
+    return out, None
+
+
+def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
+    """Insert or replace the rules block; a differing block needs force."""
+    new, problems = apply_managed_block(text, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
+    wording = {
+        PROBLEM_UNBALANCED: "CLAUDE.md: unbalanced apipe markers; fix by hand",
+        PROBLEM_DIFFERS: "CLAUDE.md: managed rules block differs",
+    }
+    return new, [wording[p] for p in problems]
+
+
+def _lf(data: bytes) -> bytes:
+    """CRLF -> LF; the vendored ladder files are all text, installed with LF."""
+    return data.replace(b"\r\n", b"\n")
+
+
+def _release_gate_source(target: Path) -> tuple[Any, str | None]:
+    """(pin, None) when the target's manifest pins a release; (None, why) when it
+    declares a malformed pin; (None, None) for vendored mode or no manifest."""
+    from .manifest import ManifestError, load_validate
+
+    path = target / ".apipe" / "pipeline.yaml"
+    if not path.is_file():
+        return None, None
+    try:
+        source = load_validate(path).gate_source
+    except ManifestError as exc:
+        bad = [e for e in exc.errors if e.startswith("gate_source")]
+        return None, "; ".join(bad) or None
+    return (source, None) if source.mode == "release" else (None, None)
+
+
+def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
+    """(missing, differing) vendored gate files for the target."""
+    from .init import vendor_pipeline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        want = {p.name: _lf(p.read_bytes()) for p in vendor_pipeline(Path(tmp))}
+    missing, differing = [], []
+    for name, content in want.items():
+        path = target / ".apipe" / "pipeline" / name
+        if not path.is_file():
+            missing.append(name)
+        elif _lf(path.read_bytes()) != content:
+            differing.append(name)
+    return missing, differing
+
+
+def snapshot_exists(target: Path) -> bool:
+    from .repo_graph.service import active_graph_store_path
+
+    return active_graph_store_path(target).is_file()
+
+
+def build_snapshot(target: Path) -> None:
+    """The default (incremental) `apipe graph build`; a first build takes minutes."""
+    from .repo_graph import build_graph
+
+    build_graph(target, incremental=True)
+
+
+def install(target: Path, *, force: bool = False, dry_run: bool = False,
+            root: Path | None = None, design: bool = False, graph: bool = True) -> int:
+    from .citemplate import generate_workflow
+    from .init import (ensure_artifacts_gitignored, propose_manifest_yaml,
+                       vendor_pipeline, write_pr_template)
+    from .manifest import ManifestError, load_validate
+
+    target = target.resolve()
+    if not target.is_dir():
+        print(f"apipe install: {target} is not a directory", file=sys.stderr)
+        return 2
+    root = root or running_checkout()
+    mode = "checkout" if root is not None else "release"
+    if root is not None:
+        gone = guard_hook.missing_parts(root)
+        if gone:
+            print(f"apipe install: {root} lacks {', '.join(gone)}; the guard cannot run "
+                  "from this package", file=sys.stderr)
+            return 2
+    else:
+        for exe in (release_exe(RELEASE_EXE), *(release_exe(n) for n in MCP_SERVERS.values())):
+            if not exe.is_file():
+                print(f"apipe install: {exe} is missing; reinstall agentic-pipeline "
+                      "(`uv tool install <wheel>`)", file=sys.stderr)
+                return 2
+    settings_path = target / ".claude" / "settings.json"
+    mcp_path = target / ".mcp.json"
+    try:
+        settings_before, mcp_before = _read_json(settings_path), _read_json(mcp_path)
+        settings, c1 = merge_settings(_read_json(settings_path), force, mode)
+        mcp, c2 = merge_mcp(_read_json(mcp_path), force, mode)
+        md_before = _read_text(target / "CLAUDE.md")
+        claude_md, c3 = apply_block(md_before, force)
+        roles = agent_render.validate("claude", target)
+        dfiles: dict[str, tuple[bytes, bool]] = {}
+        dmissing: list[str] = []
+        ddiffering: list[str] = []
+        c4: list[str] = []
+        if design:
+            settings, c4a = merge_design_settings(settings, force)
+            mcp, c4b = merge_design_mcp(mcp, force)
+            dfiles = design_files(root)
+            dmissing, ddiffering = _design_file_state(target, dfiles)
+            c4 = c4a + c4b + [f"{r} differs" for r in ddiffering]
+    except (InstallError, RenderError) as exc:
+        print(f"apipe install: {exc}", file=sys.stderr)
+        return 2
+    pinned_gates = _release_gate_source(target)[0] is not None
+    missing, differing = ([], []) if pinned_gates else _ladder_state(target)
+    conflicts = c1 + c2 + c3 + c4
+    conflicts += [f".apipe/pipeline/{n} differs" for n in differing]
+    conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
+    manifest_path = target / ".apipe" / "pipeline.yaml"
+    workflow_path = target / ".github" / "workflows" / "pipeline.yml"
+    workflow = None
+    if manifest_path.is_file():
+        try:
+            workflow = generate_workflow(load_validate(manifest_path), target)
+        except ManifestError as exc:
+            print(f"apipe install: {manifest_path} is invalid: {'; '.join(exc.errors)}",
+                  file=sys.stderr)
+            return 2
+        have = _read_text(workflow_path)
+        if have is not None and have != workflow.replace("\r\n", "\n"):
+            conflicts.append(".github/workflows/pipeline.yml differs from the generated workflow")
+    vendored_new: str | None = None
+    manifest_text = _read_text(manifest_path) if design else None
+    if design and manifest_text is not None:
+        edited, problem = add_vendored(manifest_text, design_vendored_dirs(dfiles))
+        if problem:
+            conflicts.append(f".apipe/pipeline.yaml: {problem}")
+        elif edited != manifest_text:
+            vendored_new = edited
+    if conflicts and not force:
+        print("refusing to overwrite (use --force):", file=sys.stderr)
+        for c in conflicts:
+            print(f"  conflict: {c}", file=sys.stderr)
+        return 1
+
+    if root is not None:
+        ensure_venv(root, dry_run)
+    verb = "would write" if dry_run else "wrote"
+    for before, data, label, path in (
+        (settings_before, settings,
+         ".claude/settings.json (guard hook, main agent, impeccable hooks)" if design
+         else ".claude/settings.json (guard hook, main agent)", settings_path),
+        (mcp_before, mcp,
+         ".mcp.json (apipe, apipe-dev, penpot)" if design else ".mcp.json (apipe, apipe-dev)",
+         mcp_path),
+    ):
+        if before == data and path.exists():
+            print(f"unchanged {label}")
+            continue
+        print(f"{verb} {label}")
+        if not dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(_dump(data), encoding="utf-8")
+    if md_before == claude_md:
+        print("unchanged CLAUDE.md rules block")
+    else:
+        print(f"{verb} CLAUDE.md rules block")
+        if not dry_run:
+            (target / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
+    changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
+    if changed_roles:
+        print(f"{verb} .claude/agents ({changed_roles} roles)")
+        if not dry_run:
+            agent_render.init("claude", target, force=True)
+    else:
+        print("unchanged .claude/agents")
+    if design:
+        changed = dmissing + ddiffering
+        if changed:
+            print(f"{verb} design workflow: {len(changed)} of {len(dfiles)} files "
+                  f"(designer, impeccable agents, vendored skills)")
+            for rel in changed:
+                print(f"  {rel}")
+            if not dry_run:
+                for rel in changed:
+                    dest = target / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(dfiles[rel][0])
+                    src = _design_source(root, rel)
+                    if src.is_file() and (os.access(src, os.X_OK)
+                                          or dfiles[rel][0].startswith(b"#!")):
+                        dest.chmod(dest.stat().st_mode | 0o111)
+        else:
+            print("unchanged design workflow files")
+        if manifest_text is None:
+            print("note: no .apipe/pipeline.yaml yet; commit the proposed manifest and "
+                  "re-run `apipe install claude --design` to list the vendored skill "
+                  "dirs under `vendored:`")
+        elif vendored_new is not None:
+            print(f"{verb} .apipe/pipeline.yaml (vendored: design skill dirs)")
+            if not dry_run:
+                raw = manifest_path.read_bytes()
+                out = vendored_new.replace("\n", "\r\n") if b"\r\n" in raw else vendored_new
+                manifest_path.write_bytes(out.encode("utf-8"))
+        else:
+            print("unchanged .apipe/pipeline.yaml vendored list")
+    if pinned_gates:
+        print("skipped gate ladder: gate_source is release (gate code comes from the "
+              "pinned wheel)")
+    elif missing or differing:
+        print(f"{verb} gate ladder: {len(missing) + len(differing)} files in .apipe/pipeline/")
+    else:
+        print("unchanged gate ladder (.apipe/pipeline/)")
+    if not dry_run:
+        if missing or differing:
+            vendor_pipeline(target)
+        ensure_artifacts_gitignored(target)
+        if not (target / ".github" / "pull_request_template.md").exists():
+            write_pr_template(target)
+        if not manifest_path.is_file():
+            proposed = target / ".apipe" / "pipeline.yaml.proposed"
+            proposed.parent.mkdir(parents=True, exist_ok=True)
+            proposed.write_text(propose_manifest_yaml(target), encoding="utf-8")
+    if workflow is not None:
+        if _read_text(workflow_path) == workflow.replace("\r\n", "\n"):
+            print("unchanged .github/workflows/pipeline.yml")
+        else:
+            print(f"{verb} .github/workflows/pipeline.yml")
+            if not dry_run:
+                workflow_path.parent.mkdir(parents=True, exist_ok=True)
+                workflow_path.write_text(workflow, encoding="utf-8")
+    else:
+        print("would propose .apipe/pipeline.yaml.proposed" if dry_run
+              else "proposed manifest: .apipe/pipeline.yaml.proposed")
+        print("next: review it and commit as .apipe/pipeline.yaml, then run "
+              "`apipe ci-template --repo .` (or re-run `apipe install claude`)")
+    from . import station_update as su
+    rec = su.read_record(target)
+    now = su.station_state(root)
+    short = now["commit"][:su.SHORT] if now["commit"] else None
+    if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
+                            rec.get("source")) == (
+            now["version"], short, now["channel"], now["source"]):
+        print("unchanged .apipe/station.json")
+    else:
+        print(f"{verb} .apipe/station.json (station {now['version']})")
+        if not dry_run:
+            (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
+            (target / su.STATION_FILE).write_text(su.record_text(root), encoding="utf-8")
+    if not dry_run:
+        if root is not None:
+            print(f"next: set {HOME_VAR} to this agentic-pipeline checkout in the shell profile "
+                  f"of every user of the target (the committed files hold no path):\n"
+                  f"  export {HOME_VAR}={root}")
+        else:
+            print("next: this is a release install; the committed hook names the "
+                  f"{RELEASE_EXE} executable of this machine, so every user installs "
+                  "agentic-pipeline the same way (`uv tool install <wheel>`) and runs "
+                  "`apipe install claude --force` to render their own path")
+        if design:
+            print("next: export PENPOT_MCP_KEY (never written to a file) and open Penpot "
+                  "with File > MCP Server > Connect; see docs/install-claude.md")
+        print("next: `apipe install doctor --harness claude --repo .` checks the install")
+    if graph:
+        _graph_step(target, dry_run)
+    else:
+        print("skipped graph snapshot (--no-graph)")
+    return 0
+
+
+def _graph_step(target: Path, dry_run: bool) -> None:
+    """Build the graph snapshot the apipe MCP tools read. A failure only warns."""
+    if dry_run:
+        print("would build the graph snapshot (`apipe graph build`; the first build takes minutes)")
+        return
+    print("building the graph snapshot (`apipe graph build`; the first build takes minutes)")
+    try:
+        build_snapshot(target)
+    except Exception as exc:  # not a safety control: the install stands without it
+        print(f"warning: graph snapshot not built ({type(exc).__name__}: {exc}); the apipe "
+              f"graph tools will report no snapshot. Run `apipe graph build --repo {target}`",
+              file=sys.stderr)
+    else:
+        print("built the graph snapshot")
+
+
+def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
+                     mcp: dict[str, Any]) -> list[str]:
+    """Drift of a design install; nothing at all when `--design` was never used."""
+    servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
+    hooks = settings.get("hooks") if isinstance(settings.get("hooks"), dict) else {}
+    present = ("penpot" in servers
+               or (target / AGENTS_DIR / "designer.md").is_file()
+               or (target / SKILLS_DIR / "impeccable").is_dir()
+               or any(_hook_is_impeccable(e) for lst in hooks.values()
+                      if isinstance(lst, list) for e in lst))
+    if not present:
+        return []
+    out: list[str] = []
+    try:
+        files = design_files(root)
+    except InstallError as exc:
+        return [f"design install present but cannot be checked: {exc}"]
+    missing, differing = _design_file_state(target, files)
+    out += [f"design file missing: {r}" for r in missing]
+    out += [f"design file differs: {r}" for r in differing]
+    if "penpot" not in servers:
+        out.append(".mcp.json: mcpServers.penpot missing (design install)")
+    elif servers["penpot"] != PENPOT_ENTRY:
+        out.append(".mcp.json: mcpServers.penpot differs from the installed form")
+    for event, want in DESIGN_HOOKS.items():
+        lst = hooks.get(event)
+        if not isinstance(lst, list) or want not in lst:
+            out.append(f".claude/settings.json: hooks.{event} impeccable hook missing or differs")
+    manifest = _read_text(target / ".apipe" / "pipeline.yaml")
+    if manifest is not None:
+        have = _manifest_vendored(manifest) or []
+        out += [f".apipe/pipeline.yaml: vendored lacks {d}"
+                for d in design_vendored_dirs(files) if d not in have]
+    return out
+
+
+def doctor(target: Path, *, root: Path | None = None) -> int:
+    """Exit 0 clean, 1 findings, 2 unreadable."""
+    target = target.resolve()
+    if not target.is_dir():
+        print(f"apipe install doctor: {target} is not a directory", file=sys.stderr)
+        return 2
+    root = root or running_checkout()
+    findings: list[str] = []
+    gate_notes: list[str] = []
+    try:
+        settings = _read_json(target / ".claude" / "settings.json")
+        local_settings = _read_json(target / ".claude" / "settings.local.json")
+        mcp = _read_json(target / ".mcp.json")
+        claude_md = _read_text(target / "CLAUDE.md")
+        roles = agent_render.validate("claude", target)
+    except (InstallError, RenderError) as exc:
+        print(f"apipe install doctor: {exc}", file=sys.stderr)
+        return 2
+
+    hooks = settings.get("hooks")
+    pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+    ours = [e for e in pre if _is_our_hook(e)] if isinstance(pre, list) else []
+    mode = "checkout"
+    if not ours:
+        findings.append("guard hook entry missing from .claude/settings.json")
+    else:
+        command = next(h["command"] for h in ours[0]["hooks"]
+                       if isinstance(h, dict) and _names_our_guard(str(h.get("command", ""))))
+        mode = command_mode(command)
+        if not command.endswith(guard_hook.FAIL_CLOSED_TAIL):
+            findings.append("guard hook command fails open (a missing uv or a guard crash "
+                            "does not block the call); re-run with --force")
+        if ours[0].get("matcher") != HOOK_MATCHER:
+            findings.append(f"guard hook matcher is not {HOOK_MATCHER!r}")
+        if mode == "checkout":
+            if " -P " not in command:
+                findings.append("guard hook command lacks `python -P`: the target's working "
+                                "directory could shadow the guard; re-run with --force")
+            if "$APIPE_HOME" not in command or not command.startswith(HOME_PREAMBLE):
+                findings.append("guard hook command does not take the checkout from "
+                                "$APIPE_HOME (old absolute-path form?); re-run with --force")
+        else:
+            exe = command_exe(command)
+            if exe is None or not Path(exe).is_file():
+                findings.append(f"release-mode guard executable no longer exists: {exe}; "
+                                "reinstall agentic-pipeline and re-run with --force")
+        if command != hook_command(mode):
+            findings.append("guard hook command differs from the installed form; "
+                            "re-run with --force unless the change is yours")
+    for label, data in ((".claude/settings.json", settings),
+                        (".claude/settings.local.json", local_settings)):
+        env = data.get("env")
+        if isinstance(env, dict) and "APIPE_HOME" in env:
+            findings.append(f"{label} sets env.APIPE_HOME: it can point the guard at "
+                            "a different checkout; remove it")
+    home = os.environ.get(HOME_VAR, "")
+    if mode == "release":
+        pass  # a release install needs no checkout: the hook runs an installed executable
+    elif not home:
+        findings.append(f"{HOME_VAR} is not set: the guard hook blocks every call and the "
+                        "MCP servers cannot start")
+    elif not all((Path(home) / rel).is_file() for rel in (GUARD_SOURCE, GUARD_PLUGIN_SOURCE)):
+        findings.append(f"{HOME_VAR}={home} is not a agentic-pipeline checkout "
+                        f"(no {GUARD_SOURCE} or {GUARD_PLUGIN_SOURCE})")
+    elif venv_python(Path(home)) is None:
+        findings.append(f"no virtualenv in {HOME_VAR}={home}: the guard hook blocks every "
+                        "call; run `uv sync` there")
+    for rel in (".claude/settings.json", ".mcp.json"):
+        text = _read_text(target / rel) or ""
+        old = _ABS_PROJECT_RE.search(text.replace('\\"', '"'))
+        if old:
+            findings.append(f"{rel} still contains an absolute pipeline path "
+                            f"({old.group(1)}); re-run with --force to migrate")
+    if mode == "checkout" and shutil.which("uv") is None:
+        findings.append("uv is not on PATH: the MCP servers and `uv sync` run through it")
+    servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
+    for name, script in MCP_SERVERS.items():
+        if name not in servers:
+            findings.append(f".mcp.json: mcpServers.{name} missing")
+        elif servers[name] != mcp_entry(script, mode):
+            findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
+    perms = settings.get("permissions")
+    allow = perms.get("allow") if isinstance(perms, dict) else None
+    if not isinstance(allow, list) or APIPE_ALLOW not in allow:
+        findings.append(f".claude/settings.json: permissions.allow lacks {APIPE_ALLOW!r}: agents "
+                        "are prompted on the first apipe graph/decision call (re-run install)")
+    agent = settings.get("agent")
+    if agent is None:
+        findings.append(f".claude/settings.json: agent is not set: sessions do not start as the "
+                        f"{MAIN_AGENT} (re-run install)")
+    elif agent != MAIN_AGENT:
+        findings.append(f".claude/settings.json: agent is {agent!r}, not {MAIN_AGENT!r} "
+                        "(re-run install with --force, or set your own in "
+                        ".claude/settings.local.json)")
+    for n in roles["missing"]:
+        findings.append(f"agent role missing: {n}")
+    for n in roles["misconfigured"]:
+        findings.append(f"agent role misconfigured: {n}")
+    pin, pin_problem = _release_gate_source(target)
+    if pin_problem:
+        findings.append(f".apipe/pipeline.yaml: {pin_problem}")
+    if pin is not None or pin_problem:
+        # Release mode: the gate code is the pinned wheel, not this tree. A
+        # vendored copy is unused, and its bytes are deliberately not compared.
+        if (target / ".apipe" / "pipeline").is_dir():
+            gate_notes.append("note: .apipe/pipeline/ is unused (gate_source is release); "
+                              "delete it once CI runs the pinned wheel")
+    else:
+        missing, differing = _ladder_state(target)
+        for n in missing:
+            findings.append(f"gate ladder file missing: .apipe/pipeline/{n}")
+        for n in differing:
+            findings.append(f"gate ladder file differs: .apipe/pipeline/{n}")
+    if not (target / ".apipe" / "pipeline.yaml").is_file():
+        findings.append(".apipe/pipeline.yaml missing (review .apipe/pipeline.yaml.proposed)")
+    if claude_md is None or BLOCK_BEGIN not in claude_md or BLOCK_END not in claude_md:
+        findings.append("CLAUDE.md rules block missing")
+    elif rules_block() not in claude_md:
+        findings.append("CLAUDE.md rules block differs from this version")
+    findings += _design_findings(target, root, settings, mcp)
+    from . import station_update as su
+    sfind, snotes = su.doctor_lines(target, root)
+    findings += sfind
+    for f in findings:
+        print(f"finding: {f}")
+    for line in snotes + gate_notes:
+        print(line)
+    try:
+        has_snapshot = snapshot_exists(target)
+    except Exception:
+        has_snapshot = False
+    if not has_snapshot:
+        print("note: no graph snapshot: the apipe graph tools report no snapshot until "
+              f"`apipe graph build --repo {target}` has run")
+    if findings:
+        return 1
+    print("ok: Claude Code mode is installed")
+    return 0
+
+
+def install_cli_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="apipe install")
+    sub = parser.add_subparsers(dest="install_command", required=True)
+    p = sub.add_parser("claude", help="install the Claude Code mode into a target repo")
+    p.add_argument("--repo", default=".", type=Path)
+    p.add_argument("--force", action="store_true", help="overwrite differing content")
+    p.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
+    p.add_argument("--design", action="store_true",
+                   help="also install the design workflow (designer, impeccable, Penpot MCP)")
+    p.add_argument("--no-graph", action="store_true",
+                   help="do not build the graph snapshot the apipe MCP tools read")
+    d = sub.add_parser("doctor", help="check an install")
+    d.add_argument("--harness", required=True, choices=("claude",))
+    d.add_argument("--repo", default=".", type=Path)
+    args = parser.parse_args(argv)
+    if args.install_command == "claude":
+        return install(args.repo, force=args.force, dry_run=args.dry_run, design=args.design,
+                       graph=not args.no_graph)
+    return doctor(args.repo)

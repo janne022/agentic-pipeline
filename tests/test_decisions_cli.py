@@ -1,4 +1,4 @@
-"""`hpipe decisions` CLI: the five subcommands, the round trip, the index drift check.
+"""`apipe decisions` CLI: the five subcommands, the round trip, the index drift check.
 
 Every assertion goes through the CLI (`main([...])` and its exit code). No test
 reads a source file's text: the contract is the command's observable behaviour.
@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 
 @pytest.fixture
@@ -81,7 +81,7 @@ class TestRecordFormat:
         set_record(repo, "typescript-migration", scope="services/web")
         assert (repo / "services/web/docs/decisions/typescript-migration.md").is_file()
         # and NOT in a central store
-        assert not (repo / ".hermes/decisions").exists()
+        assert not (repo / ".apipe/decisions").exists()
 
     def test_repo_wide_record_lives_at_the_repo_root(self, repo):
         set_record(repo, "architecture-style", scope="*")
@@ -112,14 +112,14 @@ class TestRecordFormat:
         set_record(
             repo,
             "typescript-migration",
-            evidence="hpipe advise --signal typescript --json (2026-09-25)",
+            evidence="apipe advise --signal typescript --json (2026-09-25)",
             why="The user accepted the typecheck gate.",
             rejected_because="No types published for left-pad.",
             revisit_when="Never",
         )
         _, payload = get_json("typescript-migration", repo, capsys)
         assert payload["evidence"] == [
-            "hpipe advise --signal typescript --json (2026-09-25)"
+            "apipe advise --signal typescript --json (2026-09-25)"
         ]
         assert payload["why"] == "The user accepted the typecheck gate."
         assert payload["rejected_because"] == "No types published for left-pad."
@@ -197,7 +197,7 @@ class TestIndex:
     def test_index_write_twice_is_byte_identical(self, repo):
         set_record(repo, "architecture-style")
         set_record(repo, "typescript-migration", scope="services/web")
-        index = repo / ".hermes" / "decisions.json"
+        index = repo / ".apipe" / "decisions.json"
         assert main(["decisions", "index", "--write", "--repo", str(repo)]) == 0
         first = hashlib.md5(index.read_bytes()).hexdigest()
         assert main(["decisions", "index", "--write", "--repo", str(repo)]) == 0
@@ -208,7 +208,7 @@ class TestIndex:
     def test_index_carries_the_pinned_fields(self, repo):
         set_record(repo, "architecture-style", scope="src/*")
         main(["decisions", "index", "--write", "--repo", str(repo)])
-        payload = json.loads((repo / ".hermes" / "decisions.json").read_text())
+        payload = json.loads((repo / ".apipe" / "decisions.json").read_text())
         entry = payload["decisions"]["architecture-style"]
         assert set(entry) == {"path", "status", "scope", "decided_at", "supersedes"}
         assert entry["scope"] == "src/*"
@@ -249,7 +249,7 @@ class TestIndex:
 
     def test_check_passes_on_a_repo_with_zero_records(self, repo):
         assert main(["decisions", "check", "--repo", str(repo)]) == 0
-        assert not (repo / ".hermes" / "decisions.json").exists()
+        assert not (repo / ".apipe" / "decisions.json").exists()
 
 
 # --- D1.3 rule 2: a superseded record is never deleted or edited ------------

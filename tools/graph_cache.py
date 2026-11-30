@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep this repository's code-graph store between CI runs.
 
-Each CI checkout wipes `.hermes/graph`, so the graph tests used to rebuild the
+Each CI checkout wipes `.apipe/graph`, so the graph tests used to rebuild the
 store from scratch (10-20 minutes). This tool copies the store to a
 runner-local cache after a run and back before the next one. The cache key is
 what changes the store's shape: the extractor source, `uv.lock`, the Python
@@ -35,7 +35,7 @@ FORMAT = "1"
 STORE_FILES = ("repo.duckdb", "repo.sqlite3")
 ACTIVE_MARKER = "active.json"  # repo_graph.store.ACTIVE_MARKER
 STAMP = "built-for-run"
-EXTRACTOR_DIR = Path("src") / "hermes_pipeline" / "repo_graph"
+EXTRACTOR_DIR = Path("src") / "agentic_pipeline" / "repo_graph"
 
 
 def cache_key(repo: Path) -> str:
@@ -58,7 +58,7 @@ def default_cache_dir() -> Path:
     override = os.environ.get("HERMES_GRAPH_CACHE_DIR")
     if override:
         return Path(override)
-    return Path(os.environ.get("RUNNER_TOOL_CACHE") or Path.home() / ".cache") / "hermes-graph"
+    return Path(os.environ.get("RUNNER_TOOL_CACHE") or Path.home() / ".cache") / "agentic-pipeline-graph"
 
 
 @contextlib.contextmanager
@@ -105,7 +105,7 @@ def restore(repo: Path, cache_dir: Path) -> bool:
         if not (source.is_dir() and _has_store(source)):
             print(f"graph cache: miss {key}")
             return False
-        graph_dir = repo / ".hermes" / "graph"
+        graph_dir = repo / ".apipe" / "graph"
         graph_dir.mkdir(parents=True, exist_ok=True)
         for item in source.iterdir():
             if item.is_file():
@@ -116,7 +116,7 @@ def restore(repo: Path, cache_dir: Path) -> bool:
 
 
 def save(repo: Path, cache_dir: Path) -> bool:
-    graph_dir = repo / ".hermes" / "graph"
+    graph_dir = repo / ".apipe" / "graph"
     if not _has_store(graph_dir):
         print("graph cache: no store to save")
         return False

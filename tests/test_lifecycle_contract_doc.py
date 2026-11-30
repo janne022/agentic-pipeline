@@ -3,8 +3,8 @@
 import re
 from pathlib import Path
 
-from hermes_pipeline.controller import FEATURE_TRANSITIONS
-from hermes_pipeline.harness_inventory import HARNESSES
+from agentic_pipeline.controller import FEATURE_TRANSITIONS
+from agentic_pipeline.harness_inventory import HARNESSES
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 DOC = DOCS / "portable-lifecycle-contract.md"

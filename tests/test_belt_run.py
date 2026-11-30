@@ -1,4 +1,4 @@
-"""`hpipe run`: the belt that drives one feature from intake to a merge decision (issue #275).
+"""`apipe run`: the belt that drives one feature from intake to a merge decision (issue #275).
 
 All ports are fakes (see ``tests/belt_fakes.py``). The fake controller checks
 every call against the real, frozen ``Controller`` API, so these tests also pin
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import belt
+from agentic_pipeline import belt
 from belt_fakes import (
     EV_FAILED_ATTEMPT, EV_VERIFY_REQUESTED, HEAD_2, Crash, FakeCI, FakeController, FakeMerge, FakeQA, FakeVerifier, FakeWorker,
 )
@@ -173,7 +173,7 @@ def _assert_stop(res, reason, milestone=None):
     text = "\n".join(res.render())
     assert f"STOP {reason}" in text
     assert re.search(r"^needed: \S", text, re.M), text
-    assert "resume: hpipe run --feature feat" in text
+    assert "resume: apipe run --feature feat" in text
 
 
 def test_stop_spec_ambiguity(tmp_path):
@@ -278,7 +278,7 @@ def test_pending_ci_waits_then_resumes(tmp_path):
     assert res.decision is None
     assert rig.ci.observed == 2
     assert len(rig.sleeps) == 1
-    assert "resume: hpipe run --feature feat" in "\n".join(res.render())
+    assert "resume: apipe run --feature feat" in "\n".join(res.render())
     before = len(rig.implementer.starts)
     rig.ci.states = ["passed"]
     res2 = rig.run()
@@ -439,7 +439,7 @@ def test_belt_uses_only_the_public_controller_surface():
 
 
 def test_cli_run_help_lists_flags(capsys):
-    from hermes_pipeline import cli
+    from agentic_pipeline import cli
     with pytest.raises(SystemExit) as exc:
         cli.main(["run", "--help"])
     assert exc.value.code == 0
@@ -449,7 +449,7 @@ def test_cli_run_help_lists_flags(capsys):
 
 
 def test_cli_run_refuses_harness_without_adapter(tmp_path, capsys, monkeypatch):
-    from hermes_pipeline import cli
+    from agentic_pipeline import cli
     monkeypatch.setattr(belt, "ADAPTERS", {})
     code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db")])
     assert code == 2

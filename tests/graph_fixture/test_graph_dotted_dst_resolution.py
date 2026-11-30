@@ -22,7 +22,7 @@ import duckdb
 import pytest
 
 from fixture_repo import fx_repo, project_lifted  # noqa: F401
-from hermes_pipeline.graph_view import VERIFICATION
+from agentic_pipeline.graph_view import VERIFICATION
 
 
 @pytest.fixture(scope="module")
@@ -56,10 +56,10 @@ FIXTURE_ROWS: dict[str, str] = {"pr_view_ok": VERIFICATION["parameter"]}
 @pytest.fixture(scope="module")
 def store_path(fx_repo: Path) -> Path:  # noqa: F811
     """The graph store for the fixture repository, if the projection built one."""
-    path = fx_repo / ".hermes" / "graph" / "repo.duckdb"
+    path = fx_repo / ".apipe" / "graph" / "repo.duckdb"
     if not path.is_file():
         pytest.skip(
-            "no graph store for this repository; run `hpipe graph build --repo . --full`"
+            "no graph store for this repository; run `apipe graph build --repo . --full`"
         )
     return path
 

@@ -1,4 +1,4 @@
-"""Tests for `hpipe worktrees` against real temporary git repositories."""
+"""Tests for `apipe worktrees` against real temporary git repositories."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import worktrees as wt
-from hermes_pipeline.cli import main as hpipe_main
+from agentic_pipeline import worktrees as wt
+from agentic_pipeline.cli import main as apipe_main
 
 
 def git(cwd, *args):
@@ -101,7 +101,7 @@ def test_branch_at_base_tip_with_merged_pr_is_merged(repo, monkeypatch):
 
 def test_cli_parser_capabilities_line_is_unchanged():
     # #326 / #323: the worktrees PR left a stray whitespace change on this line.
-    src = (Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline" / "cli.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline" / "cli.py").read_text(
         encoding="utf-8")
     assert 'sub.add_parser("capabilities", help=' in src
 
@@ -161,7 +161,7 @@ def test_nested_worktree_warning(repo):
 
 def test_cli_json_shape(repo, capsys):
     add_wt(repo, "active-one")
-    rc = hpipe_main(["worktrees", "--repo", str(repo), "--json"])
+    rc = apipe_main(["worktrees", "--repo", str(repo), "--json"])
     assert rc == 0
     data = json.loads(capsys.readouterr().out)
     assert set(data) >= {"main", "base", "worktrees", "warnings", "summary"}
@@ -170,4 +170,4 @@ def test_cli_json_shape(repo, capsys):
 
 
 def test_not_a_repo_is_config_error(tmp_path, capsys):
-    assert hpipe_main(["worktrees", "--repo", str(tmp_path), "--no-fetch"]) == 2
+    assert apipe_main(["worktrees", "--repo", str(tmp_path), "--no-fetch"]) == 2

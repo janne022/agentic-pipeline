@@ -41,7 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hermes_pipeline.g0 import g0_scan  # noqa: E402
+from agentic_pipeline.g0 import g0_scan  # noqa: E402
 
 SUFFIXES = (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs")
 RULES = (

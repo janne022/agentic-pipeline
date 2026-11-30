@@ -1,6 +1,6 @@
 """The ladder must judge the diff a reviewer would judge (t_690fe63b D-M1d).
 
-Red-step test. `_run_ladder_in_worktree` sets `HPIPE_BASE` in the ladder's
+Red-step test. `_run_ladder_in_worktree` sets `APIPE_BASE` in the ladder's
 environment, but nothing in the CLI reads that variable: the ladder resolves
 its own base and the caller's `base` is silently discarded. The effect is that
 D-M1(d) is decided against whatever base the machine guessed, not the one the
@@ -14,13 +14,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hermes_pipeline import mergerepo
+from agentic_pipeline import mergerepo
 
 BASE = "origin/main"
 
 
 def _capture(monkeypatch, tmp_path):
-    """Run the real function, capture the hpipe argv it would use.
+    """Run the real function, capture the apipe argv it would use.
 
     Two distinct seams, one per call site, or the capture records the
     wrong call: `subprocess.run` is where the ladder runs (that is the
@@ -28,7 +28,7 @@ def _capture(monkeypatch, tmp_path):
     """
     seen = {}
 
-    def fake_hpipe(argv, **kw):
+    def fake_apipe(argv, **kw):
         seen["argv"] = list(argv)
         seen["env"] = kw.get("env") or {}
         return type(
@@ -49,7 +49,7 @@ def _capture(monkeypatch, tmp_path):
             Path(argv[-2]).mkdir(parents=True, exist_ok=True)
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-    monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
+    monkeypatch.setattr(mergerepo.subprocess, "run", fake_apipe)
     monkeypatch.setattr(mergerepo, "_git", fake_git)
     monkeypatch.setattr(mergerepo, "_run", fake_run)
     return seen
@@ -61,7 +61,7 @@ def test_base_reaches_the_ladder_as_the_flag_it_reads(monkeypatch, tmp_path):
     argv = seen.get("argv", [])
     assert "--base" in argv, (
         f"the ladder argv {argv} carries no --base, so the caller's base is "
-        f"dropped and hpipe check resolves its own"
+        f"dropped and apipe check resolves its own"
     )
     assert argv[argv.index("--base") + 1] == BASE
 
@@ -71,4 +71,4 @@ def test_base_env_var_is_not_the_only_channel(monkeypatch, tmp_path):
     # an env var nothing reads is a comment, not a control.
     seen = _capture(monkeypatch, tmp_path)
     mergerepo._run_ladder_in_worktree(tmp_path, "a" * 40, BASE)
-    assert seen.get("argv"), "no hpipe invocation was captured"
+    assert seen.get("argv"), "no apipe invocation was captured"

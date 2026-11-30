@@ -24,7 +24,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "pipeline-guard"
 
 
 def _load_plugin():
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     return guard_plugin
 
@@ -68,7 +68,7 @@ class TestProfileSkillWriteRefusal:
         assert "sync-skills.sh" in message, (
             "the refusal must name the mechanism to use instead of a hand write"
         )
-        assert ".hermes/skills-to-profiles.tsv" in message, (
+        assert ".apipe/skills-to-profiles.tsv" in message, (
             "the refusal must name where a profile's destination is declared, so "
             "a genuinely new destination can be added rather than worked around"
         )
@@ -627,7 +627,7 @@ class TestProfilePluginWriteRefusal:
         """The repo copy is the source of truth and is edited normally."""
         for path in (
             "plugins/pipeline-guard/__init__.py",
-            "/home/hermes/projects/hermes-pipeline/plugins/pipeline-guard/__init__.py",
+            "/home/hermes/projects/agentic-pipeline/plugins/pipeline-guard/__init__.py",
         ):
             assert (
                 guard._on_pre_tool_call(
@@ -690,7 +690,7 @@ class TestCarveOuts:
         assert (
             guard._on_pre_tool_call(
                 tool_name="write_file",
-                args={"path": "/home/hermes/projects/hermes-pipeline/skills/x/SKILL.md", "content": "y\n"},
+                args={"path": "/home/hermes/projects/agentic-pipeline/skills/x/SKILL.md", "content": "y\n"},
             )
             is None
         )

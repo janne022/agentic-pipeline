@@ -25,7 +25,7 @@ import os
 import shutil
 from pathlib import Path
 
-from hermes_pipeline import mergerepo
+from agentic_pipeline import mergerepo
 
 _HEAD = "a" * 40
 
@@ -164,13 +164,13 @@ def test_a_real_worktree_is_created_and_removed(monkeypatch, tmp_path):
 
     live: list[str] = []
 
-    def fake_hpipe(argv, **kw):
+    def fake_apipe(argv, **kw):
         # the ladder runs with cwd = the worktree, so the worktree is
         # observable from inside the subprocess call
         live.append(str(kw.get("cwd") or os.getcwd()))
         return _Res(0)
 
-    monkeypatch.setattr(mergerepo.subprocess, "run", fake_hpipe)
+    monkeypatch.setattr(mergerepo.subprocess, "run", fake_apipe)
     mergerepo._run_ladder_in_worktree(repo, _HEAD, "origin/main")
     assert live, "the ladder subprocess was never invoked"
     assert os.path.isabs(live[0]), f"ladder ran in a relative dir: {live[0]}"

@@ -1,9 +1,9 @@
 """CI graph-build cost: build only when needed, reuse the store between runs.
 
 Every xdist run used to build this repository's graph (10-20 minutes, one
-worker holding ``.hermes/graph/build.lock`` while the rest wait), including
+worker holding ``.apipe/graph/build.lock`` while the rest wait), including
 `unit`, which collects no test that reads it. And each CI checkout wipes
-``.hermes/graph``, so `unit-graph` rebuilt from scratch every time. Two pieces:
+``.apipe/graph``, so `unit-graph` rebuilt from scratch every time. Two pieces:
 
 - ``tests/conftest.py`` builds or refreshes the store only when a collected
   test lives in a graph test file, and at most once per test run.
@@ -85,14 +85,14 @@ def test_failed_refresh_is_retried_by_the_next_caller(tmp_path):
 # --- tools/graph_cache.py ------------------------------------------------------
 
 def _fake_repo(root: Path) -> Path:
-    (root / "src" / "hermes_pipeline" / "repo_graph").mkdir(parents=True)
-    (root / "src" / "hermes_pipeline" / "repo_graph" / "extract.py").write_text("v1\n")
+    (root / "src" / "agentic_pipeline" / "repo_graph").mkdir(parents=True)
+    (root / "src" / "agentic_pipeline" / "repo_graph" / "extract.py").write_text("v1\n")
     (root / "uv.lock").write_text("lock v1\n")
     return root
 
 
 def _fake_store(repo: Path, payload: bytes = b"duck") -> Path:
-    graph = repo / ".hermes" / "graph"
+    graph = repo / ".apipe" / "graph"
     (graph / "test-projections").mkdir(parents=True, exist_ok=True)
     (graph / "repo.duckdb").write_bytes(payload)
     (graph / "build.lock").write_text("")
@@ -105,7 +105,7 @@ def test_cache_key_tracks_extractor_source_and_lockfile(tmp_path):
     repo = _fake_repo(tmp_path / "repo")
     first = tool.cache_key(repo)
     assert tool.cache_key(repo) == first
-    (repo / "src" / "hermes_pipeline" / "repo_graph" / "extract.py").write_text("v2\n")
+    (repo / "src" / "agentic_pipeline" / "repo_graph" / "extract.py").write_text("v2\n")
     second = tool.cache_key(repo)
     assert second != first
     (repo / "uv.lock").write_text("lock v2\n")
@@ -126,14 +126,14 @@ def test_save_then_restore_round_trips_only_the_store(tmp_path):
 
     clean = _fake_repo(tmp_path / "fresh")
     assert tool.restore(clean, cache) is True
-    assert (clean / ".hermes" / "graph" / "repo.duckdb").read_bytes() == b"built"
+    assert (clean / ".apipe" / "graph" / "repo.duckdb").read_bytes() == b"built"
 
 
 def test_restore_without_a_cache_is_a_no_op(tmp_path):
     tool = _load_tool()
     repo = _fake_repo(tmp_path / "repo")
     assert tool.restore(repo, tmp_path / "missing") is False
-    assert not (repo / ".hermes" / "graph" / "repo.duckdb").exists()
+    assert not (repo / ".apipe" / "graph" / "repo.duckdb").exists()
 
 
 def test_restore_ignores_a_cache_for_another_key(tmp_path):
@@ -167,7 +167,7 @@ def test_run_restores_runs_saves_and_keeps_the_exit_code(tmp_path, code):
     cache = tmp_path / "cache"
     script = (
         "from pathlib import Path; "
-        "g = Path('.hermes/graph'); g.mkdir(parents=True, exist_ok=True); "
+        "g = Path('.apipe/graph'); g.mkdir(parents=True, exist_ok=True); "
         "(g / 'repo.duckdb').write_bytes(b'from-run'); "
         f"raise SystemExit({code})"
     )
@@ -189,20 +189,20 @@ def test_restore_retargets_or_drops_the_active_marker(tmp_path):
     cache = tmp_path / "cache"
     graph = _fake_store(repo)
     (graph / "active.json").write_text(
-        json.dumps({"store": "/old/checkout/.hermes/graph/repo.duckdb", "backend": "duckdb"})
+        json.dumps({"store": "/old/checkout/.apipe/graph/repo.duckdb", "backend": "duckdb"})
     )
     tool.save(repo, cache)
 
     fresh = _fake_repo(tmp_path / "fresh")
     assert tool.restore(fresh, cache) is True
-    marker = json.loads((fresh / ".hermes" / "graph" / "active.json").read_text())
-    assert marker["store"] == str(fresh / ".hermes" / "graph" / "repo.duckdb")
+    marker = json.loads((fresh / ".apipe" / "graph" / "active.json").read_text())
+    assert marker["store"] == str(fresh / ".apipe" / "graph" / "repo.duckdb")
     assert marker["backend"] == "duckdb"
 
     (cache / tool.cache_key(repo) / "active.json").write_text("not json")
     other = _fake_repo(tmp_path / "other")
     assert tool.restore(other, cache) is True
-    assert not (other / ".hermes" / "graph" / "active.json").exists()
+    assert not (other / ".apipe" / "graph" / "active.json").exists()
 
 
 def test_run_without_a_command_exits_2(tmp_path):

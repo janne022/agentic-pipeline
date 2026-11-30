@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import agent_roles, review_findings as rf, run_trace
-from hermes_pipeline.ci_admission import CIAdmissionAuthority
-from hermes_pipeline.cli import main as cli_main
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline import agent_roles, review_findings as rf, run_trace
+from agentic_pipeline.ci_admission import CIAdmissionAuthority
+from agentic_pipeline.cli import main as cli_main
+from agentic_pipeline.controller import Controller, ControllerError
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
@@ -261,6 +261,6 @@ def test_qa_judge_agent_file_matches_manifest_and_documents_contract():
 
 
 def test_qa_judge_example_block_is_a_valid_finding_list():
-    body = (ROOT / "src" / "hermes_pipeline" / "agent_roles_data" / "qa-judge.md").read_text(encoding="utf-8")
+    body = (ROOT / "src" / "agentic_pipeline" / "agent_roles_data" / "qa-judge.md").read_text(encoding="utf-8")
     found, present = rf.parse_verdict_block(body)
     assert present and found and rf.validate_findings(found) == []

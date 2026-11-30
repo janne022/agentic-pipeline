@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.citemplate import _diff_source_step
+from agentic_pipeline.citemplate import _diff_source_step
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -36,8 +36,8 @@ def repositories(tmp_path: Path):
 
 def run_step(cwd: Path, *, event: str, base: str = "", before: str = ""):
     output = cwd / "github-output"
-    env = os.environ | {"HPIPE_EVENT_NAME": event, "HPIPE_BASE_REF": base,
-                        "HPIPE_BEFORE": before, "GITHUB_OUTPUT": output.as_posix()}
+    env = os.environ | {"APIPE_EVENT_NAME": event, "APIPE_BASE_REF": base,
+                        "APIPE_BEFORE": before, "GITHUB_OUTPUT": output.as_posix()}
     bash = "bash"
     if os.name == "nt":
         bash = str(Path(shutil.which("git")).parent.parent / "bin" / "bash.exe")

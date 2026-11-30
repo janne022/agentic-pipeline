@@ -20,10 +20,10 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
-from hermes_pipeline import mergerepo, mergedecide
-from hermes_pipeline.mergedecide import merge_exec
+from agentic_pipeline import mergerepo, mergedecide
+from agentic_pipeline.mergedecide import merge_exec
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 NEW = "a" * 40
 
@@ -72,7 +72,7 @@ def _mergeable_script(monkeypatch, *, head=HEAD, review=REVIEW,
         return _view({"state": "OPEN", "mergedAt": None, "mergeCommit": None})
 
     paths = changed_paths if changed_paths is not None else [
-        "src/hermes_pipeline/mergedecide.py"]
+        "src/agentic_pipeline/mergedecide.py"]
 
     def files(argv):
         return _Res(stdout=json.dumps(
@@ -149,7 +149,7 @@ class TestD_M2WorkflowsApproval:
 
     def test_plain_source_diff_needs_no_approval(self, monkeypatch):
         out = mergedecide.enforcement_diff_paths(
-            REPO, 16, ["src/hermes_pipeline/mergedecide.py"])
+            REPO, 16, ["src/agentic_pipeline/mergedecide.py"])
         assert out["workflow_or_gates"] is False
 
     def test_unreadable_file_list_is_blocked_not_clean(self, monkeypatch):

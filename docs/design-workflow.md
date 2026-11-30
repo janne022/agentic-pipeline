@@ -54,7 +54,7 @@ records `{artifact_hash, approver, requester, approved_at}`.
   flagged milestone is dispatched, and again whenever the artifacts change.
 - **What is reviewed:** the three files in the hash (`PRODUCT.md`, `DESIGN.md`,
   `design/APPROVED.md`). The reviewer approves the hash they read.
-- **How it is recorded:** `hpipe controller approve-product-direction --feature
+- **How it is recorded:** `apipe controller approve-product-direction --feature
   <id> --approver <name> --requester <name> --artifact-hash <hash>` stores
   hash, approver, requester and time. The names are provenance only, not
   authenticated; the independence checks above are the only refusal paths.
@@ -65,10 +65,10 @@ records `{artifact_hash, approver, requester, approved_at}`.
 
 #### Reading the state
 
-`hpipe controller product-direction-status --feature <id> [--json]` is
+`apipe controller product-direction-status --feature <id> [--json]` is
 read-only and prints `required`, `state`, current and approved artifact hash,
 approver, requester and approval time. The same object is `product_direction`
-from `Controller.get_product_direction` and `hpipe controller status` (live read, never written to journal snapshots) and
+from `Controller.get_product_direction` and `apipe controller status` (live read, never written to journal snapshots) and
 in the read-only board API and feature view.
 
 | state | meaning |

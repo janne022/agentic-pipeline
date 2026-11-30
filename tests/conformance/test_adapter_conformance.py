@@ -21,10 +21,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import claude_adapter as ca
-from hermes_pipeline import codex_adapter as cx
-from hermes_pipeline import opencode_adapter as oc
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline import claude_adapter as ca
+from agentic_pipeline import codex_adapter as cx
+from agentic_pipeline import opencode_adapter as oc
+from agentic_pipeline.controller import Controller, ControllerError
 
 from claude_fake import FakeClaude
 from codex_fake import FakeAppServer

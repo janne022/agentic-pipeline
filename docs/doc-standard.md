@@ -62,7 +62,7 @@ A doc declares the files it describes, and records a fingerprint of their conten
 doc_id: graph-projection
 kind: feature
 covers:
-  - src/hermes_pipeline/repo_graph/service.py
+  - src/agentic_pipeline/repo_graph/service.py
 fingerprint: sha256:dda39c5e7dcffb1d34c6c522def1636ab7f281abec520bf92dd3827f12a243cc
 ---
 ```
@@ -111,8 +111,8 @@ PR #37 (`DOCUMENTED_BY` / `RATIONALE_FOR` / `SUPERSEDES`) puts these docs in the
 graph, so a symbol resolves to the markdown that documents it:
 
 ```bash
-hpipe graph query --repo . documentation <symbol-id>
-hpipe graph query --repo . decision <path-prefix-or-key>
+apipe graph query --repo . documentation <symbol-id>
+apipe graph query --repo . decision <path-prefix-or-key>
 ```
 
 Both return navigation evidence, not proof — the referenced markdown must still be read

@@ -1,0 +1,180 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "name": "planner",
+      "purpose": "Turn an issue into a scoped plan with requirements, acceptance criteria, risks and cited decisions.",
+      "description": "Planner and orchestrator. As the main session it plans, delegates implementation to workers and review to qa-judge, and drives the PR; as a subagent it is read-only and returns a scoped plan.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "apipe:*"
+      ],
+      "main_session": {
+        "tools": ["Bash", "Edit", "Write", "WebSearch", "dev:pr_state", "dev:ci_failure", "dev:run_gates", "dev:diff_summary", "dev:wsl_pytest"],
+        "delegates_to": ["researcher", "spec-verifier", "backend-worker", "frontend-worker", "qa-judge", "designer", "impeccable-asset-producer", "impeccable-documenter", "impeccable-finish-reviewer", "impeccable-manual-edit-applier", "Explore", "Plan", "claude-code-guide", "web-fetch"]
+      },
+      "may_delegate": false,
+      "outputs": [
+        "a plan suitable for a PR body"
+      ],
+      "model_binding": "",
+      "claude_model": "inherit"
+    },
+    {
+      "name": "researcher",
+      "purpose": "Report how external tools, APIs and prior art actually behave, with sources.",
+      "description": "Read-only researcher for documentation, upstream behaviour and prior art. Use when a pipeline decision depends on how an external tool or API actually behaves.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch",
+        "apipe:*"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "sourced findings with unverified items listed"
+      ],
+      "model_binding": "",
+      "claude_model": "inherit"
+    },
+    {
+      "name": "spec-verifier",
+      "purpose": "Verify a requirement or PR description before implementation.",
+      "description": "Read-only verifier of a requirement, issue or PR description before implementation. Finds contradictions, missing failure paths, authorization gaps and untestable acceptance criteria.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "apipe:*"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "findings on contradictions, missing failure paths and untestable acceptance"
+      ],
+      "model_binding": "",
+      "claude_model": "inherit"
+    },
+    {
+      "name": "backend-worker",
+      "purpose": "Implement one scoped backend change in its own worktree.",
+      "description": "Implementer for a scoped backend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.",
+      "access": "write",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Edit",
+        "Write",
+        "Bash",
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary",
+        "apipe:*"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a pushed feature branch and a report"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    },
+    {
+      "name": "frontend-worker",
+      "purpose": "Implement one scoped frontend change in its own worktree.",
+      "description": "Implementer for a scoped frontend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.",
+      "access": "write",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Edit",
+        "Write",
+        "Bash",
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary",
+        "browser:preview_start",
+        "browser:navigate",
+        "browser:read_page",
+        "browser:get_page_text",
+        "browser:find",
+        "browser:computer",
+        "browser:resize_window",
+        "browser:read_console_messages",
+        "browser:browser_batch",
+        "apipe:*"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a pushed feature branch and a report"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    },
+    {
+      "name": "qa-judge",
+      "purpose": "Independently verify a PR's acceptance criteria against its exact head SHA.",
+      "description": "Independent reviewer for a pipeline PR or change. Use after implementation, before merge, to verify acceptance criteria against the exact head. Must not be the agent that wrote the change. Read-only.",
+      "access": "read-only",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "dev:wsl_pytest",
+        "dev:pr_state",
+        "dev:ci_failure",
+        "dev:run_gates",
+        "dev:diff_summary",
+        "apipe:*"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "a VERDICT report; never writes to GitHub"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    },
+    {
+      "name": "designer",
+      "purpose": "Run design phases 1-3: product context, Penpot exploration and critique; write design artifacts only.",
+      "description": "Design phases 1-3 for a UI change - product context, visual exploration in Penpot, critique. Produces PRODUCT.md, DESIGN.md and files under design/. Never writes application code.",
+      "access": "write",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "penpot:execute_code",
+        "penpot:export_shape",
+        "penpot:high_level_overview",
+        "penpot:penpot_api_info",
+        "browser:navigate",
+        "browser:get_page_text",
+        "browser:read_page",
+        "browser:computer",
+        "browser:resize_window",
+        "apipe:*"
+      ],
+      "may_delegate": false,
+      "outputs": [
+        "PRODUCT.md, DESIGN.md and files under design/"
+      ],
+      "model_binding": "",
+      "claude_model": "sonnet"
+    }
+  ]
+}

@@ -23,8 +23,8 @@ import sys
 from pathlib import Path
 
 FILES = [
-    "src/hermes_pipeline/diffsource.py",
-    "src/hermes_pipeline/init.py",
+    "src/agentic_pipeline/diffsource.py",
+    "src/agentic_pipeline/init.py",
 ]
 
 

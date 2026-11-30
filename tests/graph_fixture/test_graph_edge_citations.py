@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import fx_repo, project_low  # noqa: F401
-from hermes_pipeline.graph_view import project_graph
+from agentic_pipeline.graph_view import project_graph
 
 REPO: Path  # bound to the fixture repository by ``_bind_repo``
 
@@ -113,7 +113,7 @@ class TestTheEdgeArrayIsACitationSource:
 
     def test_the_flag_distinguishes_an_id_from_an_import_name(self, real: dict) -> None:
         # Without the flag the reader has only the string, and the string is
-        # genuinely ambiguous: 'hermes_pipeline.g0' is an import name here and
+        # genuinely ambiguous: 'agentic_pipeline.g0' is an import name here and
         # 'python:wt/...#g0' is a node id. Both satisfy "contains a colon".
         _require_flags(real)
         ids = {node["id"] for node in real["nodes"]}
@@ -162,7 +162,7 @@ class TestDanglingCitationsCoversTheEdgeArray:
         )
 
     def test_a_cap_too_small_for_every_citation_counts_the_edges_too(self) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:

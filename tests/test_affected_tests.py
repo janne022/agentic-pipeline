@@ -71,7 +71,7 @@ def selected(decision) -> set[str]:
 
 
 def test_full_when_not_pull_request_or_forced(at, repo):
-    for env in ({}, {"GITHUB_EVENT_NAME": "push"}, {**PR, "HPIPE_TESTS_FULL": "1"}):
+    for env in ({}, {"GITHUB_EVENT_NAME": "push"}, {**PR, "APIPE_TESTS_FULL": "1"}):
         d = sel(at, repo, ["src/pkg/lonely.py"], env=env)
         assert d.mode == "full", env
         assert d.reason
@@ -94,13 +94,13 @@ def test_full_when_not_pull_request_or_forced(at, repo):
         "tox.ini",
         ".github/workflows/pipeline.yml",
         ".github/CODEOWNERS",
-        ".hermes/pipeline.yaml",
-        ".hermes/pipeline/g0.py",
+        ".apipe/pipeline.yaml",
+        ".apipe/pipeline/g0.py",
         "tools/affected_tests.py",
         "tools/graph_cache.py",
-        "src/hermes_pipeline/repo_graph/extract.py",
+        "src/agentic_pipeline/repo_graph/extract.py",
         "tests/fixtures/data.json",
-        "src/hermes_pipeline/__init__.py",
+        "src/agentic_pipeline/__init__.py",
     ],
 )
 def test_full_triggers(at, repo, path):

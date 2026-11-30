@@ -108,7 +108,7 @@ def main():
     keep = ('PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'SYSTEMDRIVE')
     env = {key: value for key, value in os.environ.items() if key.upper() in keep}
     try:
-        with tempfile.TemporaryDirectory(prefix='hpipe-opencode-', dir=args.scratch) as temp:
+        with tempfile.TemporaryDirectory(prefix='apipe-opencode-', dir=args.scratch) as temp:
             root = Path(temp).resolve()
             project = root / 'project'
             project.mkdir()

@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 from pathlib import Path
 
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 

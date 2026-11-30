@@ -1,4 +1,4 @@
-"""The trial runbook cannot drift from the CLI: every `hpipe` command in its code
+"""The trial runbook cannot drift from the CLI: every `apipe` command in its code
 blocks must name a real subcommand path and only real flags."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 RUNBOOK = Path(__file__).resolve().parents[1] / "docs" / "trial-runbook.md"
 FENCE = re.compile(r"^```[a-z]*\n(.*?)^```", re.S | re.M)
@@ -25,7 +25,7 @@ def _commands(text: str) -> list[list[str]]:
                 line = line[2:]
             if line.startswith("uv run "):
                 line = line[len("uv run "):]
-            if line.startswith("hpipe "):
+            if line.startswith("apipe "):
                 out.append(shlex.split(line)[1:])
     return out
 

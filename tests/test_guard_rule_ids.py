@@ -8,11 +8,11 @@ import sys
 import types
 from pathlib import Path
 
-PLUGIN_SRC = Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline" / "guard_plugin.py"
+PLUGIN_SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline" / "guard_plugin.py"
 
 
 def _load_plugin():
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     return guard_plugin
 

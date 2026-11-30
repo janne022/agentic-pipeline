@@ -14,18 +14,18 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
-from hermes_pipeline import mergedecide
-from hermes_pipeline.mergeauth import SourceError
-from hermes_pipeline.mergedecide import (
+from agentic_pipeline import mergedecide
+from agentic_pipeline.mergeauth import SourceError
+from agentic_pipeline.mergedecide import (
     BLOCKED,
     MERGEABLE,
     NOT_YET,
     PullNumberError,
     decide,
 )
-from hermes_pipeline.mergereview import SHA_RE
+from agentic_pipeline.mergereview import SHA_RE
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 OTHER = "fe59d23" + "0" * 33
 

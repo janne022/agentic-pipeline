@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "conformance"))
 
 from codex_fake import THREAD, TURN, FakeAppServer  # noqa: E402
-from hermes_pipeline import codex_adapter as cx  # noqa: E402
+from agentic_pipeline import codex_adapter as cx  # noqa: E402
 
 HEAD = "a" * 40
 OWNERSHIP = {"run_id": "run-1", "lease_id": "lease-1", "head_sha": HEAD, "generation": 1}

@@ -3,7 +3,7 @@
 import subprocess
 import re
 
-from hermes_pipeline import runner
+from agentic_pipeline import runner
 
 
 
@@ -40,7 +40,7 @@ def _run_e2e(tmp_path, monkeypatch, cmd_result, setup_error=None, cleanup_error=
     )
     start, cleanup = calls[0], calls[-1]
     assert start[:3] == ["docker", "compose", "--project-name"]
-    assert re.fullmatch(r"hpipe-e2e-[0-9a-f]{32}", start[3])
+    assert re.fullmatch(r"apipe-e2e-[0-9a-f]{32}", start[3])
     assert cleanup == [*start[:-3], "down"]
     assert sum(isinstance(call, list) and call[-1:] == ["down"] for call in calls) == 1
     return result

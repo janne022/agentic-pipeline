@@ -1,4 +1,4 @@
-"""Live verification harness for `hpipe refactor rename` (card t_d8a19365).
+"""Live verification harness for `apipe refactor rename` (card t_d8a19365).
 
 Runs the card's acceptance commands against the real repository and prints
 each command with its real exit code. No output is ever synthesized.
@@ -13,7 +13,7 @@ import json
 import subprocess
 import sys
 
-SYMBOL = "python:{service}/src/hermes_pipeline/g0.py#_pragma_reference"
+SYMBOL = "python:{service}/src/agentic_pipeline/g0.py#_pragma_reference"
 NEW = "_allow_pragma_reference"
 
 
@@ -43,12 +43,12 @@ def main() -> int:
     symbol = SYMBOL.format(service=service)
 
     codes: dict[str, int] = {}
-    codes["graph"] = run("graph build", ["uv", "run", "hpipe", "graph", "build", "--repo", "."])
+    codes["graph"] = run("graph build", ["uv", "run", "apipe", "graph", "build", "--repo", "."])
 
     print("\n=== dry run (default: must write nothing) ===")
-    print(f"$ uv run hpipe refactor rename --repo . --symbol {symbol} --to {NEW}")
+    print(f"$ uv run apipe refactor rename --repo . --symbol {symbol} --to {NEW}")
     dry = subprocess.run(
-        ["uv", "run", "hpipe", "refactor", "rename", "--repo", ".",
+        ["uv", "run", "apipe", "refactor", "rename", "--repo", ".",
          "--symbol", symbol, "--to", NEW],
         capture_output=True, text=True,
     )
@@ -77,7 +77,7 @@ def main() -> int:
     codes["planned_edits"] = 0 if payload.get("edits") else 1
 
     codes["apply"] = run("--apply", [
-        "uv", "run", "hpipe", "refactor", "rename", "--repo", ".",
+        "uv", "run", "apipe", "refactor", "rename", "--repo", ".",
         "--symbol", symbol, "--to", NEW, "--apply",
     ])
 
@@ -100,7 +100,7 @@ def main() -> int:
     # has to refuse, not silently plan a second rename.
     print("\n=== the old id no longer resolves ===")
     gone = subprocess.run(
-        ["uv", "run", "hpipe", "refactor", "rename", "--repo", ".",
+        ["uv", "run", "apipe", "refactor", "rename", "--repo", ".",
          "--symbol", symbol, "--to", NEW, "--dry-run"],
         capture_output=True, text=True,
     )
@@ -112,7 +112,7 @@ def main() -> int:
     ) else 1
 
     print("\n=== restoring the renamed file ===")
-    subprocess.run(["git", "checkout", "--", "src/hermes_pipeline/g0.py"], check=False)
+    subprocess.run(["git", "checkout", "--", "src/agentic_pipeline/g0.py"], check=False)
     subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
 
     print("\n=== summary ===")

@@ -21,7 +21,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.graph_view import NODE_CAPS, project_graph
+from agentic_pipeline.graph_view import NODE_CAPS, project_graph
 
 #: Small enough that the cap binds on the noise below, large enough that a
 #: round-robin share is a real slice rather than a token row.
@@ -110,7 +110,7 @@ def capped(noisy: Path) -> dict:
     ``noisy`` with ``build=False`` requests it too: under ``pytest -n auto`` a
     worker may run that test without any other test that built the snapshot.
     """
-    from hermes_pipeline import graph_view
+    from agentic_pipeline import graph_view
 
     original = dict(graph_view.NODE_CAPS)
     try:
@@ -174,7 +174,7 @@ class TestACappedContractArrayStillShowsAWorkingContract:
         the shipped array, so a summary that quietly restates the shipped rows
         - which is what makes a capped view look complete - fails here.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         summary = capped["contract_summary"]
         for key in ("matched", "matched_shown"):
@@ -238,7 +238,7 @@ class TestTheCapBoundAssertionIsSwept:
         the boundary a reader actually hits, and it is asserted separately
         below.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -289,7 +289,7 @@ class TestTheCapBoundAssertionIsSwept:
         below the state count, and the state that survives under it is the
         claim.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -330,7 +330,7 @@ class TestTheCapBoundAssertionIsSwept:
         contract, and an unmatched one in each direction - read as a property
         of the payload rather than of one lucky cap.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:

@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import A_FILE, fx_repo  # noqa: F401
-from hermes_pipeline.graph_view import project_graph
+from agentic_pipeline.graph_view import project_graph
 
 #: The graph under test is the fixture repository; the *product's* source is
 #: this checkout, which ``test_the_payload_ships_exactly_the_two_named_keys``
@@ -115,7 +115,7 @@ class TestTheTwoCitationLossesAreNotOneNumber:
         )
 
     def test_the_cap_loss_ships_under_its_own_name(self) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -169,7 +169,7 @@ class TestTheTwoCitationLossesAreNotOneNumber:
         dropped 3, 89 of the rest are outside the scope you asked for".
         """
         whole = project_graph(REPO, build=False)
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -214,7 +214,7 @@ class TestTheReadingSaysWhichLossItIs:
         exists once the cap actually bites, so the payload has to be built with
         a cap small enough to make it exist.
         """
-        from hermes_pipeline.graph_view import _citation_clause
+        from agentic_pipeline.graph_view import _citation_clause
 
         # The cap no longer cuts citations (#259), so the clause is rendered
         # directly with a nonzero count to keep the key-name check meaningful.
@@ -236,7 +236,7 @@ class TestTheReadingSaysWhichLossItIs:
         artifact it describes, which is where the B1 comment and the B10 comment
         both went wrong.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         payloads = [
             project_graph(REPO, build=False),
@@ -375,7 +375,7 @@ class TestTheReadingBuilderIsNotOneWayOnly:
     """
 
     def test_a_verified_majority_changes_the_sentence(self) -> None:
-        from hermes_pipeline.graph_view import _contract_summary_reading
+        from agentic_pipeline.graph_view import _contract_summary_reading
 
         reading = _contract_summary_reading(10, 4)
         assert "name match alone" not in reading, (
@@ -387,13 +387,13 @@ class TestTheReadingBuilderIsNotOneWayOnly:
         )
 
     def test_an_all_unverified_population_says_so_and_names_the_count(self) -> None:
-        from hermes_pipeline.graph_view import _contract_summary_reading
+        from agentic_pipeline.graph_view import _contract_summary_reading
 
         reading = _contract_summary_reading(7, 0)
         assert "name match alone" in reading and "7" in reading, reading
 
     def test_no_matched_rows_makes_no_provenance_claim(self) -> None:
-        from hermes_pipeline.graph_view import _contract_summary_reading
+        from agentic_pipeline.graph_view import _contract_summary_reading
 
         reading = _contract_summary_reading(0, 0)
         assert "name match alone" not in reading, (
@@ -414,9 +414,9 @@ class TestTheCommentAndTheArtifactAgree:
     """
 
     def test_the_payload_ships_exactly_the_two_named_keys(self) -> None:
-        from hermes_pipeline.graph_view import CITATION_KEYS
+        from agentic_pipeline.graph_view import CITATION_KEYS
 
-        source = (PRODUCT / "src" / "hermes_pipeline" / "graph_view.py").read_text(
+        source = (PRODUCT / "src" / "agentic_pipeline" / "graph_view.py").read_text(
             encoding="utf-8"
         )
         payload = project_graph(REPO, build=False, file=A_FILE)
@@ -434,7 +434,7 @@ class TestTheCommentAndTheArtifactAgree:
             )
 
     def test_the_declared_key_tuple_matches_what_ships(self) -> None:
-        from hermes_pipeline.graph_view import CITATION_KEYS
+        from agentic_pipeline.graph_view import CITATION_KEYS
 
         payload = project_graph(REPO, build=False, file=A_FILE)
         info = _nodes_info(payload)
@@ -453,7 +453,7 @@ class TestCitedRowsOutliveTheNodeCap:
         return [{"id": f"n{i:05d}"} for i in range(count)]
 
     def test_more_cited_nodes_than_the_cap_all_ship(self, monkeypatch) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         monkeypatch.setitem(graph_view.NODE_CAPS, "nodes", 10)
         nodes = self._nodes(100)
@@ -465,7 +465,7 @@ class TestCitedRowsOutliveTheNodeCap:
         assert len(rows) == 41  # cited + preferred, no uncited filler
 
     def test_uncited_remainder_is_still_trimmed_to_the_cap(self, monkeypatch) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         monkeypatch.setitem(graph_view.NODE_CAPS, "nodes", 10)
         nodes = self._nodes(100)
@@ -475,7 +475,7 @@ class TestCitedRowsOutliveTheNodeCap:
         assert cut == 0
 
     def test_a_nonpositive_cap_fails_naming_the_cap(self, monkeypatch) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         monkeypatch.setitem(graph_view.NODE_CAPS, "nodes", 0)
         with pytest.raises(graph_view.GraphViewError, match=r"nodes cap is 0"):

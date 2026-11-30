@@ -1,6 +1,6 @@
 """A small synthetic repository for the graph tests that used to read this one.
 
-Those tests (the ``test_graph_*`` files that projected ``hermes-pipeline``
+Those tests (the ``test_graph_*`` files that projected ``agentic-pipeline``
 itself) paid for the real repository's graph: about nine minutes to build it and
 80+ seconds per distinct projection. What they check are properties of the
 projection - a cap bounds the payload, a flag agrees with the node array, a
@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import graph_view
+from agentic_pipeline import graph_view
 
 #: The file whose scope the originals used (``graph_view.py`` in the real tree).
 A_FILE = "src/svc/graph_view.py"
@@ -518,7 +518,7 @@ def fx_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The fixture repository, built and indexed once per worker.
 
     Never this repository: the path is under pytest's temp root, so nothing here
-    can read or write ``.hermes/graph`` of the checkout.
+    can read or write ``.apipe/graph`` of the checkout.
     """
     repo = build_fixture_repo(tmp_path_factory.mktemp("graph-fixture-repo"))
     graph_view.project_graph(repo, build=True)

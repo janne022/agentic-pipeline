@@ -4,7 +4,7 @@ kind: feature
 title: Extending the pipeline for your repo
 status: current
 covers:
-  - src/hermes_pipeline/extensions.py
+  - src/agentic_pipeline/extensions.py
 fingerprint: sha256:d445413dc99bf336733cf1af8f4478e1b775762ab6af24e4bc3cac784216946b
 ---
 
@@ -12,28 +12,28 @@ fingerprint: sha256:d445413dc99bf336733cf1af8f4478e1b775762ab6af24e4bc3cac784216
 
 ## What it does
 
-A repository can reshape its own pipeline without forking hermes-pipeline: add
+A repository can reshape its own pipeline without forking agentic-pipeline: add
 gates, add or change agent roles, route work to different agents, add its own
 steps at fixed points of the flow, and replace station implementations. You
-declare these in `.hermes/pipeline.yaml`. The loader checks them against the
+declare these in `.apipe/pipeline.yaml`. The loader checks them against the
 spine (what must always hold) and prints the resulting **effective flow**.
 
 **Wired today (phase 1): validation and reporting only.** Nothing you declare
-changes how `hpipe check`, `hpipe ci-template`, the role renderer or the belt
+changes how `apipe check`, `apipe ci-template`, the role renderer or the belt
 behave yet. What exists now:
 
-- `hpipe ext validate [--repo DIR] [--json]` prints `ok` plus one `not wired`
+- `apipe ext validate [--repo DIR] [--json]` prints `ok` plus one `not wired`
   note per section you declared, or every error and exit code 2.
-- `hpipe flow show [--repo DIR] [--json]` prints the effective flow, each
+- `apipe flow show [--repo DIR] [--json]` prints the effective flow, each
   station tagged `[spine]`, `[builtin]` or `[user]` with its source.
-- `hpipe check` **refuses** a manifest with `gates.custom` (exit 2): a declared
+- `apipe check` **refuses** a manifest with `gates.custom` (exit 2): a declared
   gate is never silently skipped. Sections `flow`, `ports` and
   `extensions` load with a warning that they are not wired. `roles` is wired
   from phase 4 and no longer warns.
 
 | Section | Validated now | Takes effect in |
 |---|---|---|
-| `gates.custom` | yes | phase 3 (refused by `hpipe check` until then) |
+| `gates.custom` | yes | phase 3 (refused by `apipe check` until then) |
 | `roles` | yes | phase 4 |
 | `flow.routing` | yes | phase 5a |
 | `flow.steps` | yes | phase 5b |
@@ -49,7 +49,7 @@ trustworthy and opens the rest.
 ## Using it
 
 ```yaml
-# .hermes/pipeline.yaml
+# .apipe/pipeline.yaml
 gates:
   custom:
     license-headers:
@@ -60,20 +60,20 @@ roles:
     slot: implementer
     extends: backend-worker
     description: "Implements schema migrations."
-    body: .hermes/roles/db-worker.md
+    body: .apipe/roles/db-worker.md
   frontend-worker: {remove: true}
 flow:
   routing:
     - {when: {surfaces: [db]}, role: db-worker}
     - {default: backend-worker}
   steps:
-    - {id: perf-budget, at: after_verify, run: "uv run python .hermes/steps/perf.py",
+    - {id: perf-budget, at: after_verify, run: "uv run python .apipe/steps/perf.py",
        on_fail: return_to_worker}
 ```
 
 ```bash
-uv run hpipe ext validate --repo .
-uv run hpipe flow show --repo . --json
+uv run apipe ext validate --repo .
+uv run apipe flow show --repo . --json
 ```
 
 ## Design decisions
@@ -85,7 +85,7 @@ uv run hpipe flow show --repo . --json
   `pipeline.yaml`), unknown hooks, bad references and broken spine rules are
   errors. All errors are reported at once.
 - **`manifest.py` stays standalone.** It is vendored into CI with only pyyaml,
-  so it cannot import the loader; it only warns and points at `hpipe ext validate`.
+  so it cannot import the loader; it only warns and points at `apipe ext validate`.
 
 ## Behaviour worth knowing
 
@@ -101,9 +101,9 @@ Rules the validator enforces:
   planner, researcher, designer, helper. Reviewer and verifier roles must be
   read-only, no role may delegate, and after removals at least one
   implementer, reviewer and verifier must remain. Body and append files must be
-  `.md` files under `.hermes/roles/` that exist and do not escape through a
+  `.md` files under `.apipe/roles/` that exist and do not escape through a
   symlink.
-  Roles are rendered from phase 4 by `hpipe agent init/doctor`, `hpipe install
+  Roles are rendered from phase 4 by `apipe agent init/doctor`, `apipe install
   claude` and the belt preflight, all from the same merged set: removed
   built-ins are left out, `append` adds the file's text after the built-in body,
   a new role gets its `description`, tools (inherited from `extends`), model
@@ -126,7 +126,7 @@ Rules the validator enforces:
   is refused at `before_dispatch`, `on_stop` and `on_merge_decision`.
 - **Ports and extensions.** Ports are `worker`, `verifier`, `ci`, `qa`,
   `merge`; a value is `<extension-name>:<Attr>` naming a declared extension
-  (`package:` or `path: .hermes/extensions/<dir>` with an `extension.yaml` whose
+  (`package:` or `path: .apipe/extensions/<dir>` with an `extension.yaml` whose
   `api_version` is 1 and `name` equals the directory name).
 
 ## Known limitations
@@ -134,7 +134,7 @@ Rules the validator enforces:
 - Nothing declared here runs yet; see the table above for the phase that wires
   each section. Labels for issues and PRs are a separate thread.
 - Phase 2a is done: the harness freeze covers every file under
-  `.hermes/roles/`, `.hermes/steps/` and `.hermes/extensions/` plus the
+  `.apipe/roles/`, `.apipe/steps/` and `.apipe/extensions/` plus the
   manifest's `gates`, `roles`, `flow`, `ports` and `extensions` sections, and
   the guard and merge decision treat those paths as enforcement config needing
   the owner's approval. The signed-approval `extension-change` gate waits for
@@ -151,9 +151,9 @@ verifier must stay an error. A new built-in role needs an entry in
 
 ```bash
 uv run pytest -q tests/test_extensions.py tests/test_manifest.py tests/test_manifest_sections.py
-uv run hpipe ext validate --repo .
+uv run apipe ext validate --repo .
 ```
 
 ## Change log
 
-- Phase 1: schema, loader, `hpipe ext validate`, `hpipe flow show`; no behaviour change.
+- Phase 1: schema, loader, `apipe ext validate`, `apipe flow show`; no behaviour change.

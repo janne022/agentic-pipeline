@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN = ROOT / "src" / "hermes_pipeline" / "guard_plugin.py"
+PLUGIN = ROOT / "src" / "agentic_pipeline" / "guard_plugin.py"
 TEST = ROOT / "tests" / "test_skill_write_guard.py"
 ORIGINAL = PLUGIN.read_text(encoding="utf-8")
 
@@ -155,7 +155,7 @@ def main() -> int:
     # pointers and the message-content tests must fail.
     for needle, label in [
         ("`bash scripts/sync-skills.sh`", "the run command"),
-        (".hermes/skills-to-profiles.tsv", "the manifest"),
+        (".apipe/skills-to-profiles.tsv", "the manifest"),
         ("plugins/<name>", "the plugin tree the rule also covers"),
     ]:
         assert needle in ORIGINAL, f"refusal anchor missing: {needle}"
@@ -170,7 +170,7 @@ def main() -> int:
 
     # --- Report the refusal the guard actually emits ------------------------
     sys.path.insert(0, str(ROOT / "src"))
-    from hermes_pipeline import guard_plugin as module
+    from agentic_pipeline import guard_plugin as module
 
     for path in (
         "/home/hermes/.hermes/profiles/planner/skills/software-development"
@@ -182,7 +182,7 @@ def main() -> int:
         )
         assert verdict is not None and verdict["action"] == "block", path
     print("\n[live refusal] " + verdict["message"])
-    for named in ("scripts/sync-skills.sh", ".hermes/skills-to-profiles.tsv", "G-D"):
+    for named in ("scripts/sync-skills.sh", ".apipe/skills-to-profiles.tsv", "G-D"):
         if named not in verdict["message"]:
             failures.append(f"live refusal does not name {named!r}")
 

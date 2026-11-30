@@ -20,8 +20,8 @@ import re
 
 import yaml
 
-from hermes_pipeline.citemplate import _setup_steps, generate_workflow
-from hermes_pipeline.manifest import load_validate
+from agentic_pipeline.citemplate import _setup_steps, generate_workflow
+from agentic_pipeline.manifest import load_validate
 
 GENERIC_JOBS = (
     "g0-laziness",
@@ -64,7 +64,7 @@ MANIFEST = (
 
 
 def _manifest(root, text=MANIFEST):
-    path = root / ".hermes" / "pipeline.yaml"
+    path = root / ".apipe" / "pipeline.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return load_validate(path)

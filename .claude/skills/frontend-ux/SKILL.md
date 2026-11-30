@@ -28,7 +28,7 @@ visual, then return here to prove the behavior is usable.
 
 ## A. Journeys over pages
 
-UI work is specified in Gherkin under `.hermes/journeys/<feature>.feature`, selected
+UI work is specified in Gherkin under `.apipe/journeys/<feature>.feature`, selected
 by manifest key `frontend.journeys_dir`. If the directory is absent, the journeys
 pre-check is skipped, and the PR must say so; never report a silent pass. The
 pre-check belongs inside the existing `e2e` job, not a separate gate.
@@ -76,7 +76,7 @@ Validity is checkable:
 
 **Page-description conversion is mandatory.** Given "build the settings page", do not
 implement first. Enumerate the tasks a person completes there, write their journeys
-including failure and empty states into `.hermes/journeys/`, post the derived journeys
+including failure and empty states into `.apipe/journeys/`, post the derived journeys
 on the task with "journeys: derived — corrections welcome, implementing against these",
 then implement and add `journeys: derived` to the PR checklist. Never convert a page
 description silently into one happy-path screen.
@@ -198,7 +198,7 @@ variable can render correctly while absent from `:root`.
 
 Before review, run one `dogfood` pass over the journey surfaces, checking the browser
 console after navigation and every significant interaction. Behavior findings become
-new scenarios in `.hermes/journeys/`: journeys grow instead of the report growing.
+new scenarios in `.apipe/journeys/`: journeys grow instead of the report growing.
 
 ## D. Enforcement
 
@@ -253,7 +253,7 @@ contrast to a blocking CI gate is a v2 schema change and is explicitly deferred.
 
 ### PR checklist lines (verbatim)
 
-- [ ] journeys added/updated under `.hermes/journeys/` — every feature has failure + empty scenarios
+- [ ] journeys added/updated under `.apipe/journeys/` — every feature has failure + empty scenarios
 - [ ] every async action verified in idle / waiting / failed states (R1)
 - [ ] failed submit preserves typed input (R2)
 - [ ] destructive actions name the object in a confirm, or undo within 5 s (R3)
@@ -274,7 +274,7 @@ finding without DOM confirmation is returned as unverified rather than fixed.
   never entered a waiting state.
 - A console-only error is invisible to the person using the interface.
 - A story/mock proves component wiring, not the real served journey.
-- A locally green `hpipe check` is advisory; exact-head CI is the repository authority.
+- A locally green `apipe check` is advisory; exact-head CI is the repository authority.
 - A screenshot can be internally consistent and still be the previous view, a blank
   widget, or a transition; marker, hash, and DOM checks decide.
 - An inherited or undefined color can render as a silent pass/fail without a token name

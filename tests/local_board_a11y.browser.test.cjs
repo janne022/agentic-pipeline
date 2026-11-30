@@ -10,7 +10,7 @@ const { once } = require('node:events');
 const { chromium } = require('playwright');
 
 const repo = resolve(__dirname, '..');
-const python = process.env.HPIPE_TEST_PYTHON || join(repo, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const python = process.env.APIPE_TEST_PYTHON || join(repo, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 const axeSource = require.resolve('axe-core/axe.min.js');
 
 async function violations(page, label) {
@@ -21,15 +21,15 @@ async function violations(page, label) {
 }
 
 test('board is keyboard operable, announces status, shows history and passes axe', { timeout: 60000 }, async () => {
-  const scratchRoot = resolve(process.env.HPIPE_TEST_TMPDIR || tmpdir());
-  const scratch = await mkdtemp(join(scratchRoot, 'hpipe-board-browser-'));
+  const scratchRoot = resolve(process.env.APIPE_TEST_TMPDIR || tmpdir());
+  const scratch = await mkdtemp(join(scratchRoot, 'apipe-board-browser-'));
   const env = { ...process.env, TEMP: scratch, TMP: scratch };
   const db = join(scratch, 'board.db');
   execFileSync(python, ['-c', `import sys
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 c = Controller(sys.argv[1])
 c.create_feature(feature_id='kbd-feature', repository='example/repo', worktree_path=sys.argv[2], branch='main', base_sha='a'*40, idempotency_key='fixture-create')`, db, scratch], { cwd: repo, env });
-  const child = spawn(python, ['-m', 'hermes_pipeline.local_board', '--db', db, '--port', '0'], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env });
+  const child = spawn(python, ['-m', 'agentic_pipeline.local_board', '--db', db, '--port', '0'], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env });
   let browser;
   try {
     let stderr = '';
@@ -87,7 +87,7 @@ c.create_feature(feature_id='kbd-feature', repository='example/repo', worktree_p
   } finally {
     if (browser) await browser.close();
     if (child.exitCode === null) { child.kill(); await once(child, 'exit').catch(() => null); }
-    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('hpipe-board-browser-')) throw new Error('unsafe scratch path');
+    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('apipe-board-browser-')) throw new Error('unsafe scratch path');
     await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

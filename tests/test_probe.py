@@ -1,4 +1,4 @@
-"""Behaviour tests for `hpipe probe facts` (card t_a6a9deed, D6.1/D6.4).
+"""Behaviour tests for `apipe probe facts` (card t_a6a9deed, D6.1/D6.4).
 
 Every test drives the real CLI through `main()`. Nothing here reads a `.py`
 file's text to check what the module contains: the assertions are about the
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 
 def _run(argv: list[str], capsys) -> tuple[int, str, str]:

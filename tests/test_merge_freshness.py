@@ -31,9 +31,9 @@ import subprocess
 from pathlib import Path
 from merge_evidence_fixtures import api_payload
 
-from hermes_pipeline import mergerepo, mergedecide
+from agentic_pipeline import mergerepo, mergedecide
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 
 
 class _Res:

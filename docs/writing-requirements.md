@@ -1,7 +1,7 @@
 # Writing requirements the pipeline can check
 
 The pipeline checks a contract, so write one that a machine can check. Run
-`hpipe spec lint <contract.json>` before approval. It is advice: it exits 0
+`apipe spec lint <contract.json>` before approval. It is advice: it exits 0
 with findings, 2 for unreadable JSON, and never changes what validation
 accepts. Add `--json` for a stable machine-readable list.
 
@@ -29,7 +29,7 @@ observable result in the same sentence.
 `validate_planning_outputs` and lints clean:
 
 ```
-hpipe spec lint tests/v2/fixtures/spec_lint_clean.json
+apipe spec lint tests/v2/fixtures/spec_lint_clean.json
 ```
 
 ## A bad version, rule by rule
@@ -58,4 +58,4 @@ Heuristics are conservative; a finding is a prompt, not a verdict.
 - `vague-term` fires per sentence only when there is no digit, `within`,
   `at most`, `at least`, `p95`-style percentiles, `percent`, `ms`, `second(s)`, `minute(s)` or `%` in that sentence.
 
-Source of truth for the rules: `src/hermes_pipeline/spec_lint.py`.
+Source of truth for the rules: `src/agentic_pipeline/spec_lint.py`.

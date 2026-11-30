@@ -1,17 +1,17 @@
 ---
 doc_id: labels
 kind: feature
-title: Issue and PR labels (hpipe labels)
+title: Issue and PR labels (apipe labels)
 status: current
 covers:
-  - src/hermes_pipeline/labels.py
-  - .hermes/labels.yaml
+  - src/agentic_pipeline/labels.py
+  - .apipe/labels.yaml
   - tests/test_labels.py
   - tests/test_labels_propose.py
 fingerprint: sha256:93606f4fcd5fd66b2bfd003edc6403805d9b82086bef5c018f5b8b804cdfeaf7
 ---
 
-`hpipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
+`apipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
 
 # Issue and PR labels
 
@@ -20,12 +20,12 @@ fingerprint: sha256:93606f4fcd5fd66b2bfd003edc6403805d9b82086bef5c018f5b8b804cdf
 Labels come in families, one colour band each: `type/` (bug, feature, refactor, docs, test, ci, chore, epic, follow-up; at most one inferred per item), `status/` (blocked, needs-owner, ready-for-review, changes-requested; set by hand), `risk/` (security, breaking) and `area/` (declared per repo). The type and area are inferred from the title and, for PRs, the changed files. `risk/security` is inferred from paths only.
 
 ```bash
-uv run hpipe labels check --repo .                 # validate .hermes/labels.yaml
-uv run hpipe labels sync                           # dry run: create|update|unchanged <name>
-uv run hpipe labels sync --apply                   # write the taxonomy to GitHub
-uv run hpipe labels suggest --pr 12 --json         # {"number","title","current","add"}
-uv run hpipe labels apply --all-open               # dry run over open issues and PRs
-uv run hpipe labels apply --pr 12 --apply          # add the missing labels
+uv run apipe labels check --repo .                 # validate .apipe/labels.yaml
+uv run apipe labels sync                           # dry run: create|update|unchanged <name>
+uv run apipe labels sync --apply                   # write the taxonomy to GitHub
+uv run apipe labels suggest --pr 12 --json         # {"number","title","current","add"}
+uv run apipe labels apply --all-open               # dry run over open issues and PRs
+uv run apipe labels apply --pr 12 --apply          # add the missing labels
 ```
 
 ## Why it exists
@@ -34,7 +34,7 @@ Hand-labelling drifts, and GitHub's defaults do not say which part of the pipeli
 
 ## Using it
 
-Optional config in `.hermes/labels.yaml`:
+Optional config in `.apipe/labels.yaml`:
 
 ```yaml
 version: 1
@@ -51,24 +51,24 @@ remove: [type/chore]      # drop built-in labels
 max_path_labels: 3        # a broader diff infers nothing from paths
 ```
 
-A repo label with a built-in name replaces it in place; new labels follow the built-ins. After opening a PR, run `uv run hpipe labels apply --pr <n> --apply`.
+A repo label with a built-in name replaces it in place; new labels follow the built-ins. After opening a PR, run `uv run apipe labels apply --pr <n> --apply`.
 
 ## At init
 
-`hpipe init` writes `.hermes/labels.yaml.proposed` unless `.hermes/labels.yaml` exists, and prints `proposed labels: <path>`. It is generated from the repo layout with no network: one `area/<name>` label per monorepo package (children of `packages/`, `apps/`, `services/`, `libs/`), per `src/<pkg>/` subpackage and per other top-level directory (docs, tests, `node_modules`, build output and hidden directories are skipped), capped at 20 with a comment naming what was dropped. Each area matches `<dir>/**` and a title prefix. The init agent assesses it: rename or merge areas, add the team's title prefixes, then commit it as `.hermes/labels.yaml` and run `hpipe labels sync --apply`. `init` never writes `labels.yaml` itself.
+`apipe init` writes `.apipe/labels.yaml.proposed` unless `.apipe/labels.yaml` exists, and prints `proposed labels: <path>`. It is generated from the repo layout with no network: one `area/<name>` label per monorepo package (children of `packages/`, `apps/`, `services/`, `libs/`), per `src/<pkg>/` subpackage and per other top-level directory (docs, tests, `node_modules`, build output and hidden directories are skipped), capped at 20 with a comment naming what was dropped. Each area matches `<dir>/**` and a title prefix. The init agent assesses it: rename or merge areas, add the team's title prefixes, then commit it as `.apipe/labels.yaml` and run `apipe labels sync --apply`. `init` never writes `labels.yaml` itself.
 
 ```bash
-uv run hpipe labels propose --repo .              # print the proposal
-uv run hpipe labels propose --github --write      # also carry over the repo's own GitHub labels
+uv run apipe labels propose --repo .              # print the proposal
+uv run apipe labels propose --github --write      # also carry over the repo's own GitHub labels
 ```
 
-`--github` reads the repo's labels (REST, read-only) and carries over those that are not GitHub's defaults or built-in names, verbatim and without match rules, so a later `sync --prune` does not delete them. An existing label wins over a detected area of the same name. `--write` writes only `.hermes/labels.yaml.proposed`.
+`--github` reads the repo's labels (REST, read-only) and carries over those that are not GitHub's defaults or built-in names, verbatim and without match rules, so a later `sync --prune` does not delete them. An existing label wins over a detected area of the same name. `--write` writes only `.apipe/labels.yaml.proposed`.
 
 ## Hold labels
 
-`hold: [triage]` in `.hermes/labels.yaml` marks labels that belong to the owner. `triage` is the owner's rough issue drafts: agents may expand, review and comment on them when asked, but must not plan or implement them. A hold label must exist in the taxonomy and have no `match` rules, so `apply` never adds it; `apply` never removes it either, and `sync` keeps its colour and description as configured.
+`hold: [triage]` in `.apipe/labels.yaml` marks labels that belong to the owner. `triage` is the owner's rough issue drafts: agents may expand, review and comment on them when asked, but must not plan or implement them. A hold label must exist in the taxonomy and have no `match` rules, so `apply` never adds it; `apply` never removes it either, and `sync` keeps its colour and description as configured.
 
-`uv run hpipe labels work [--json]` reads open issues (REST, read-only), drops pull requests and splits the rest into `work` (no hold label) and `held` (with the `hold` names). Promotion is manual: the owner removes the label, and the issue then shows up under `work`.
+`uv run apipe labels work [--json]` reads open issues (REST, read-only), drops pull requests and splits the rest into `work` (no hold label) and `held` (with the `hold` names). Promotion is manual: the owner removes the label, and the issue then shows up under `work`.
 
 ## Design decisions
 
@@ -98,7 +98,7 @@ Keep inference deterministic and additive. `tests/test_labels.py` pins the taxon
 
 ```bash
 uv run pytest -q tests/test_labels.py
-uv run hpipe labels check --repo .
+uv run apipe labels check --repo .
 scripts/doc-stale.py --stamp docs/labels.md
 ```
 

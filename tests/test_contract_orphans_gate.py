@@ -18,14 +18,14 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.graph_view import project_graph
-from hermes_pipeline.manifest import (
+from agentic_pipeline.graph_view import project_graph
+from agentic_pipeline.manifest import (
     LADDER_ORDER,
     ManifestError,
     load_validate,
     plan_gates,
 )
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline.runner import run_checks
 
 DECLARED_MANIFEST = "version: 1\ngates:\n  contract_orphans: {}\n"
 
@@ -63,7 +63,7 @@ def _write(path: Path, content: str) -> Path:
 
 def _fixture(tmp_path: Path, manifest: str = DECLARED_MANIFEST) -> Path:
     repo = tmp_path / "orphans-fixture"
-    _write(repo / ".hermes" / "pipeline.yaml", manifest)
+    _write(repo / ".apipe" / "pipeline.yaml", manifest)
     _write(repo / "src" / "app.py", APP_PY)
     _write(repo / "src" / "service.py", SERVICE_PY)
     _write(repo / "src" / "mailer.py", MAILER_PY)
@@ -91,7 +91,7 @@ def _diff(path: str) -> str:
 
 def _gate(repo: Path) -> dict:
     data = json.loads(
-        (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+        (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
     )
     return {g["name"]: g for g in data["gates"]}["contract-orphans"]
 
@@ -99,7 +99,7 @@ def _gate(repo: Path) -> dict:
 class TestDeclaredGate:
     def test_declared_gate_is_in_the_plan_as_toolkit_implemented(self, tmp_path):
         m = load_validate(_write(
-            tmp_path / "m" / ".hermes" / "pipeline.yaml", DECLARED_MANIFEST))
+            tmp_path / "m" / ".apipe" / "pipeline.yaml", DECLARED_MANIFEST))
         plan = {g["name"]: g for g in plan_gates(m)}
         entry = plan["contract-orphans"]
         assert entry["kind"] == "declared"
@@ -107,18 +107,18 @@ class TestDeclaredGate:
         assert entry["cmd"] is None
 
     def test_undeclared_gate_is_absent_from_the_plan(self, tmp_path):
-        m = load_validate(_write(tmp_path / "m" / ".hermes" / "pipeline.yaml",
+        m = load_validate(_write(tmp_path / "m" / ".apipe" / "pipeline.yaml",
                                  "version: 1\n"))
         assert all(g["name"] != "contract-orphans" for g in plan_gates(m))
 
     def test_undeclared_gate_builds_no_graph(self, tmp_path):
         repo = _fixture(tmp_path, manifest="version: 1\n")
         assert run_checks(repo, diff=_diff("src/app.py")) == 0
-        assert not (repo / ".hermes" / "graph").exists()
+        assert not (repo / ".apipe" / "graph").exists()
 
     def test_takes_no_options(self, tmp_path):
         p = _write(
-            tmp_path / "m" / ".hermes" / "pipeline.yaml",
+            tmp_path / "m" / ".apipe" / "pipeline.yaml",
             "version: 1\ngates:\n  contract_orphans: { base: main }\n",
         )
         with pytest.raises(ManifestError) as ei:
@@ -133,7 +133,7 @@ class TestDeclaredGate:
 
 class TestVerdict:
     def test_ambiguous_gate_checks_files_beyond_the_call_sample(self, tmp_path, monkeypatch):
-        from hermes_pipeline import contractorphans
+        from agentic_pipeline import contractorphans
 
         row = {"name": "worker", "file": "src/definition.py", "actionable": False,
                "ambiguous_call_count": 11, "ambiguous_calls": [{"file": f"src/{i}.py"} for i in range(10)],
@@ -239,8 +239,8 @@ class TestGraphReader:
     def test_actionable_rows_are_read_uncapped(self, tmp_path):
         """The gate reads the full population; the projection's 250-row cap
         must not hide an actionable row from the verdict."""
-        from hermes_pipeline import graph_view
-        from hermes_pipeline.graph_view import actionable_unmatched_contracts
+        from agentic_pipeline import graph_view
+        from agentic_pipeline.graph_view import actionable_unmatched_contracts
 
         repo = _fixture(tmp_path)
         project_graph(repo, build=True)  # index once; both reads are uncapped
@@ -266,33 +266,33 @@ class TestVendoredCopy:
         """The vendored runner imports contractorphans at module level; the
         flat copy must import with no package context (graph_view stays lazy
         so the gate can report a loud skip where no graph can be built)."""
-        from hermes_pipeline.init import vendor_pipeline
+        from agentic_pipeline.init import vendor_pipeline
 
         target = tmp_path / "target"
         vendor_pipeline(target)
         import sys
 
-        sys.path.insert(0, str(target / ".hermes" / "pipeline"))
+        sys.path.insert(0, str(target / ".apipe" / "pipeline"))
         try:
             import contractorphans  # noqa: F401
         finally:
-            sys.path.remove(str(target / ".hermes" / "pipeline"))
+            sys.path.remove(str(target / ".apipe" / "pipeline"))
             sys.modules.pop("contractorphans", None)
 
     def test_vendored_copy_is_revendored(self):
-        """The committed .hermes/pipeline/ copy must match its generator."""
+        """The committed .apipe/pipeline/ copy must match its generator."""
         import filecmp
         import tempfile
 
-        from hermes_pipeline.init import vendor_pipeline
+        from agentic_pipeline.init import vendor_pipeline
 
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as raw:
-            generated = Path(raw) / ".hermes" / "pipeline"
+            generated = Path(raw) / ".apipe" / "pipeline"
             generated.parent.mkdir(parents=True, exist_ok=True)
             vendor_pipeline(Path(raw))
             assert filecmp.cmp(
                 generated / "contractorphans.py",
-                repo / ".hermes" / "pipeline" / "contractorphans.py",
+                repo / ".apipe" / "pipeline" / "contractorphans.py",
                 shallow=False,
             ), "run tools/revendor.py — the committed vendored copy drifted"

@@ -1,16 +1,16 @@
 # Local board
 
 The board is an experimental local web UI over a controller database
-(`src/hermes_pipeline/local_board.py`). It creates features and edits card
+(`src/agentic_pipeline/local_board.py`). It creates features and edits card
 metadata. Lifecycle authority stays with the controller; the board does not
 verify CI or review fields.
 
 ## Start
 
 ```bash
-hpipe board --init-db PATH     # create a NEW controller database; never overwrites
-hpipe board --db PATH          # serve an existing, initialised controller database
-hpipe board --db PATH --port 9000
+apipe board --init-db PATH     # create a NEW controller database; never overwrites
+apipe board --db PATH          # serve an existing, initialised controller database
+apipe board --db PATH --port 9000
 ```
 
 `--db` and `--init-db` are mutually exclusive and one is required. `--db`
@@ -72,7 +72,7 @@ not in CI) do not yet exercise these buttons; the Python tests in
 ## Stop and restart
 
 The board runs in the foreground. Stop it with Ctrl-C (or terminate the
-process). Restart by running the same `hpipe board --db PATH` command. A restart
+process). Restart by running the same `apipe board --db PATH` command. A restart
 changes the token, so reload the page. The board keeps no state of its own; do
 not use `--init-db` to restart, as it refuses an existing file.
 
@@ -80,7 +80,7 @@ not use `--init-db` to restart, as it refuses an existing file.
 
 All state is in the controller SQLite database named by `--db` (and its `-wal`
 file). The default controller location used by other commands is
-`.hermes/artifacts/pipeline-v2/controller.db`. Nothing is stored in the browser
+`.apipe/artifacts/pipeline-v2/controller.db`. Nothing is stored in the browser
 or the server process.
 
 ## Recovery

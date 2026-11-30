@@ -10,7 +10,7 @@
 #
 # <name> is `plugins/<plugin>`, spelling the tree the row delivers -- the same
 # prefix this script accepts for a plugin row in the shared
-# .hermes/skills-to-profiles.tsv, so a row can move between the two files
+# .apipe/skills-to-profiles.tsv, so a row can move between the two files
 # unchanged. A row with no `plugins/` prefix is a skill. The source is always
 # plugins/<plugin>/, and the destination is always
 # <profile>/plugins/<install-depth>/<plugin>.
@@ -26,13 +26,13 @@
 # plugin's own `cache/` directory is working state too, and the write guard in
 # plugins/pipeline-guard exempts it with an anchored pattern.
 #
-# Why this file is not in .hermes/ next to skills-to-profiles.tsv: a path whose
-# immediate parent is a project .hermes/ directory is a protected
+# Why this file is not in .apipe/ next to skills-to-profiles.tsv: a path whose
+# immediate parent is a project .apipe/ directory is a protected
 # agent-instruction file in Hermes, so every write to it needs an attended
 # human approval and fails closed without one. Card t_a35f3e50 could not add
 # plugin rows to that file from an unattended worker run at all -- measured, the
 # write is refused before it happens. Moving these rows into
-# .hermes/skills-to-profiles.tsv is a human action: move each row exactly as
+# .apipe/skills-to-profiles.tsv is a human action: move each row exactly as
 # written here -- `plugins/<plugin>`, same depth, same profiles -- and both this
 # script and its tests find it either way. The row's `plugins/` prefix decides
 # the tree, NOT the file the row sits in; a bare `<plugin>` name is read as a

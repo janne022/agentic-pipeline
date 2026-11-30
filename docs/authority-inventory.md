@@ -9,7 +9,7 @@ grants authority, who should hold that authority, and the source an agent cannot
 Threat model: the agent runs with the owner's GitHub token and can run any CLI or Python call
 the owner's session can, so a GitHub login (`gh api user`) is **not** a credential. The
 credential has to be a secret the agent's environment never holds. The chosen mechanism here is
-an SSH signature (`ssh-keygen -Y sign`, namespace `hpipe-approval`) checked against an
+an SSH signature (`ssh-keygen -Y sign`, namespace `apipe-approval`) checked against an
 `allowed_signers` file the owner controls. Other sources are named where SSH signing does not fit.
 
 Status: **implemented** = enforced by this change when `approvals.require_signature` lists the
@@ -35,11 +35,11 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 
 ## What this change enforces
 
-- `.hermes/pipeline.yaml`:
+- `.apipe/pipeline.yaml`:
 
   ```yaml
   approvals:
-    allowed_signers: .hermes/allowed_signers      # repo-relative, no '..'
+    allowed_signers: .apipe/allowed_signers      # repo-relative, no '..'
     require_signature: [test_correction, review_verdict]
   ```
 
@@ -63,14 +63,14 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 ## Signing flow (the owner, outside the agent's environment)
 
 ```bash
-hpipe controller --repo . record-review --feature F --head-sha SHA --verdict APPROVED \
+apipe controller --repo . record-review --feature F --head-sha SHA --verdict APPROVED \
     --reviewer owner --idempotency-key K --print-payload > payload.json
-ssh-keygen -Y sign -f ~/.ssh/hpipe_approver -n hpipe-approval payload.json   # writes payload.json.sig
-hpipe controller --repo . record-review ... --reviewer owner --idempotency-key K --signature-file payload.json.sig
+ssh-keygen -Y sign -f ~/.ssh/apipe_approver -n apipe-approval payload.json   # writes payload.json.sig
+apipe controller --repo . record-review ... --reviewer owner --idempotency-key K --signature-file payload.json.sig
 ```
 
-`allowed_signers` lines look like `owner namespaces="hpipe-approval" ssh-ed25519 AAAA...`. For a test
-correction the payload is `payload_for(root, "test_correction", ...)` in `hermes_pipeline._controller_approvals`;
+`allowed_signers` lines look like `owner namespaces="apipe-approval" ssh-ed25519 AAAA...`. For a test
+correction the payload is `payload_for(root, "test_correction", ...)` in `agentic_pipeline._controller_approvals`;
 `approve_test_correction` has no CLI subcommand yet, so it is called from Python.
 
 ## Known limits of this change

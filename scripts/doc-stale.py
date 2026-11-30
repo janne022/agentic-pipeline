@@ -14,8 +14,8 @@ already in git.
     doc_id: graph-projection
     kind: feature
     covers:                    # files this doc is the documentation FOR
-      - src/hermes_pipeline/repo_graph/service.py
-      - src/hermes_pipeline/repo_graph/store.py
+      - src/agentic_pipeline/repo_graph/service.py
+      - src/agentic_pipeline/repo_graph/store.py
     fingerprint: sha256:9f2c...  # written by --stamp
     ---
 

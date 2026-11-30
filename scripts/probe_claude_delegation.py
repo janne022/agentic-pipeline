@@ -114,7 +114,7 @@ def run_probe(timeout: int = 120) -> dict:
                "--permission-prompts", "none", "--no-session-persistence", "--max-turns", "6",
                "--output-format", "stream-json", "--verbose", "--forward-subagent-text", prompt]  # g0:allow:secrets #130 public CLI flags
     try:
-        with tempfile.TemporaryDirectory(prefix="hpipe-claude-probe-") as directory:
+        with tempfile.TemporaryDirectory(prefix="apipe-claude-probe-") as directory:
             process = subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True,
                                      text=True, errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired:

@@ -10,12 +10,12 @@ const { once } = require('node:events');
 const { chromium } = require('playwright');
 
 const repo = resolve(__dirname, '..');
-const python = process.env.HPIPE_TEST_PYTHON || join(repo, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const python = process.env.APIPE_TEST_PYTHON || join(repo, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 
 test('board creates and edits cards, handles stale edits, and works at mobile width', { timeout: 60000 }, async () => {
-  const scratchRoot = resolve(process.env.HPIPE_TEST_TMPDIR || tmpdir());
-  const scratch = await mkdtemp(join(scratchRoot, 'hpipe-board-browser-'));
-  const child = spawn(python, ['-m', 'hermes_pipeline.local_board', '--init-db', join(scratch, 'board.db'), '--port', '0'], {
+  const scratchRoot = resolve(process.env.APIPE_TEST_TMPDIR || tmpdir());
+  const scratch = await mkdtemp(join(scratchRoot, 'apipe-board-browser-'));
+  const child = spawn(python, ['-m', 'agentic_pipeline.local_board', '--init-db', join(scratch, 'board.db'), '--port', '0'], {
     cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: scratch, TMP: scratch },
   });
   let browser;
@@ -57,7 +57,7 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await page.getByRole('button', { name: 'Create draft' }).click();
     await page.getByRole('heading', { name: 'browser-parent', exact: true }).waitFor();
     execFileSync(python, ['-c', `import sys
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_review_handoff', target_id='task', payload={}, idempotency_key='fixture-outbox')`, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
     await page.evaluate(() => refreshRecordedState());
     await page.getByText(/Existing actions prevent adding dependencies/).waitFor();
@@ -72,7 +72,7 @@ Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_rev
     await page.waitForFunction(() => document.querySelector('#dependency-status').textContent === 'Saved.', null, { timeout: 5000 })
       .catch(async () => { throw new Error(`dependency save: ${await page.locator('#dependency-status').textContent()}`); });
     await page.getByText('WAIT FOR DEPENDENCIES', { exact: true }).waitFor();
-    if (process.env.HPIPE_BOARD_SCREENSHOT) await page.screenshot({ path: process.env.HPIPE_BOARD_SCREENSHOT, fullPage: true });
+    if (process.env.APIPE_BOARD_SCREENSHOT) await page.screenshot({ path: process.env.APIPE_BOARD_SCREENSHOT, fullPage: true });
     await page.getByLabel('Feature dependencies').fill('');
     await page.getByRole('button', { name: 'Save dependencies' }).click();
     await page.waitForFunction(() => document.querySelector('#dependency-status').textContent === 'Saved.');
@@ -124,7 +124,7 @@ Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_rev
     // Populate the existing controller through its real API, not a mocked response.
     const fixture = `
 import sys
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 c = Controller(sys.argv[1])
 s = c.get_feature('browser-test')
 contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
@@ -160,7 +160,7 @@ c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expec
     const revisionBeforeCheckpoint = Number(await other.locator('#facts dd').last().innerText());
     const checkpoint = `
 import sys
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 c = Controller(sys.argv[1])
 s = c.get_feature('browser-test')
 c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id'],head_sha=s['head_sha'],changed_paths=[],tests_run=[],open_criteria=[],owned_resources=[],next_command=[],expected_revision=s['revision'],idempotency_key='fixture-checkpoint')
@@ -210,15 +210,15 @@ c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id
   } finally {
     if (browser) await browser.close();
     if (child.exitCode === null) { child.kill(); await once(child, 'exit').catch(() => {}); }
-    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('hpipe-board-browser-')) throw new Error('unsafe scratch path');
+    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('apipe-board-browser-')) throw new Error('unsafe scratch path');
     await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
 test('checkpoint, block and request-verification buttons are journaled as human-board', { timeout: 90000 }, async () => {
-  const scratchRoot = resolve(process.env.HPIPE_TEST_TMPDIR || tmpdir());
-  const scratch = await mkdtemp(join(scratchRoot, 'hpipe-board-browser-'));
-  const child = spawn(python, ['-m', 'hermes_pipeline.local_board', '--init-db', join(scratch, 'board.db'), '--port', '0'], {
+  const scratchRoot = resolve(process.env.APIPE_TEST_TMPDIR || tmpdir());
+  const scratch = await mkdtemp(join(scratchRoot, 'apipe-board-browser-'));
+  const child = spawn(python, ['-m', 'agentic_pipeline.local_board', '--init-db', join(scratch, 'board.db'), '--port', '0'], {
     cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: scratch, TMP: scratch },
   });
   let browser;
@@ -239,7 +239,7 @@ test('checkpoint, block and request-verification buttons are journaled as human-
     // One leased feature per button: each request consumes the milestone's active run.
     const fixture = `
 import os, sys
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 c = Controller(sys.argv[1])
 contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
  'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'s;one'}]}],
@@ -279,7 +279,7 @@ for fid in ('btn-checkpoint', 'btn-block', 'btn-verify'):
   } finally {
     if (browser) await browser.close();
     if (child.exitCode === null) { child.kill(); await once(child, 'exit').catch(() => {}); }
-    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('hpipe-board-browser-')) throw new Error('unsafe scratch path');
+    if (dirname(resolve(scratch)) !== scratchRoot || !basename(scratch).startsWith('apipe-board-browser-')) throw new Error('unsafe scratch path');
     await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

@@ -6,13 +6,13 @@ Acceptance: "contract_drift drift detection on a fixture".
 import json
 from pathlib import Path
 
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline.runner import run_checks
 
 CLEAN_DIFF = "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1,2 @@\n+def real():\n+    return 1\n"
 
 
 def make_repo(tmp_path, manifest_text, files=None):
-    d = tmp_path / ".hermes"
+    d = tmp_path / ".apipe"
     d.mkdir(exist_ok=True)
     (d / "pipeline.yaml").write_text(manifest_text)
     for rel, content in (files or {}).items():
@@ -56,7 +56,7 @@ class TestContractDriftRunner:
         _git_init(repo)
         code = run_checks(repo, diff=CLEAN_DIFF, only=["contract-drift"])
         assert code == 0
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         gate = data["gates"][0]
         assert gate["status"] == "PASS", gate
 
@@ -70,7 +70,7 @@ class TestContractDriftRunner:
         _git_init(repo)
         code = run_checks(repo, diff=CLEAN_DIFF, only=["contract-drift"])
         assert code == 1
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         gate = data["gates"][0]
         assert gate["status"] == "FAIL"
         assert any("contract drift" in v for v in gate["violations"])
@@ -81,7 +81,7 @@ class TestContractDriftRunner:
         _git_init(repo)
         code = run_checks(repo, diff=CLEAN_DIFF, only=["contract-drift"])
         assert code == 1
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         gate = data["gates"][0]
         assert gate["status"] == "FAIL"
         assert any("spec" in v.lower() for v in gate["violations"])
@@ -100,7 +100,7 @@ class TestContractDriftRunner:
         _git_init(repo)
         code = run_checks(repo, diff=CLEAN_DIFF, only=["contract-drift"])
         assert code == 1
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         gate = data["gates"][0]
         assert gate["status"] == "FAIL"
         assert any("gen_cmd" in v or "generation" in v for v in gate["violations"])
@@ -119,6 +119,6 @@ class TestContractDriftRunner:
         )
         _git_init(repo)
         run_checks(repo, diff=CLEAN_DIFF, only=["contract-drift"])
-        data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+        data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         gate = data["gates"][0]
         assert any("run the generator and commit" in v for v in gate["violations"])

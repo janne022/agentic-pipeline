@@ -1,4 +1,4 @@
-"""Shared fixtures for hermes-pipeline tests."""
+"""Shared fixtures for agentic-pipeline tests."""
 import copy
 import fnmatch
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import graph_view as _graph_view
+from agentic_pipeline import graph_view as _graph_view
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -37,7 +37,7 @@ def pytest_configure(config):
 def _auto_spec_verdict(request, monkeypatch):
     if request.node.get_closest_marker("real_spec_verification"):
         return
-    from hermes_pipeline import controller as _controller
+    from agentic_pipeline import controller as _controller
 
     original = _controller.Controller.approve_contract
 
@@ -142,7 +142,7 @@ def _cross_worker_projection(key, repo, kwargs):
     import hashlib
     import pickle
 
-    cache_dir = _REAL_REPO / ".hermes" / "graph" / "test-projections"
+    cache_dir = _REAL_REPO / ".apipe" / "graph" / "test-projections"
     cache_dir.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(repr(key).encode()).hexdigest()
     entry = cache_dir / f"{name}.pickle"
@@ -221,7 +221,7 @@ def _graph_store_built_once(request):
         yield
         return
     run_id = os.environ.get("PYTEST_XDIST_TESTRUNUID") or _PROCESS_RUN_ID
-    graph_dir = _REAL_REPO / ".hermes" / "graph"
+    graph_dir = _REAL_REPO / ".apipe" / "graph"
     graph_dir.mkdir(parents=True, exist_ok=True)
 
     def refresh() -> None:

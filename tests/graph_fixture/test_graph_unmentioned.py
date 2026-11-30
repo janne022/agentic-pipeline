@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from hermes_pipeline.graph_view import _is_unmentioned  # noqa: E402
+from agentic_pipeline.graph_view import _is_unmentioned  # noqa: E402
 
 
 def test_a_name_appearing_only_at_its_definition_is_unmentioned() -> None:

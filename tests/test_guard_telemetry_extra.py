@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_pipeline import activity_ledger as al
-from hermes_pipeline.cli import main as cli_main
+from agentic_pipeline import activity_ledger as al
+from agentic_pipeline.cli import main as cli_main
 
 
 @pytest.mark.parametrize("command, shape", [
@@ -63,7 +63,7 @@ def test_report_guard_invalid_session(tmp_path, capsys):
 
 
 def test_report_guard_skips_corrupt_lines(tmp_path, capsys):
-    runs = tmp_path / ".hermes" / "runs"
+    runs = tmp_path / ".apipe" / "runs"
     runs.mkdir(parents=True)
     (runs / "s.jsonl").write_text(
         'not json\n{"event":"guard_refusal","rule_id":"G-A","shape":"Bash: git push"}\n',

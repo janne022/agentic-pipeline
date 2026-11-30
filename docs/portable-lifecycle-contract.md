@@ -94,7 +94,7 @@ something the controller checks. A `ProcessSupervisor` (Linux) supplied through
 this controller instance spawned and verified terminated. It attests verifier
 isolation (#276) while it is available: `run_isolated` runs the verification
 command in a new session and process group with an allowlisted, credential-scrubbed
-environment (`HPIPE_VERIFIER=1`), kills leftover group members, and the journal
+environment (`APIPE_VERIFIER=1`), kills leftover group members, and the journal
 records pgid, sid and env names (never values). Accepted gaps: the verifier runs
 as the same uid, so it can read `/proc/<pid>/environ` of other processes of that
 user, and a child that calls `setsid` leaves the group and is not killed. Isolation
@@ -127,7 +127,7 @@ against unmanaged writers, other databases or filesystem aliases.
 ### Trusted process supervision (Linux)
 
 A controller constructed with a `ProcessSupervisor`
-(`src/hermes_pipeline/process_supervisor.py`) can launch worker processes with
+(`src/agentic_pipeline/process_supervisor.py`) can launch worker processes with
 `spawn_supervised_process`. The controller process becomes a child subreaper
 (`prctl(PR_SET_CHILD_SUBREAPER)`) and starts each worker in a new session. It
 records the worker's pid, process group, session, and kernel start time
@@ -220,7 +220,7 @@ How to see a hold:
   next action `WAIT FOR WORKTREE SUPERVISION`. The same values are the
   `worktree_hold` and `next_safe_action` fields of `Controller.get_feature`.
 - A refused call carries the code and `required_action` described above.
-  There is no `hpipe` subcommand that lists holds.
+  There is no `apipe` subcommand that lists holds.
 
 Recovery:
 
@@ -462,7 +462,7 @@ authority remain in force; a board action or adapter result cannot activate or
 replace them.
 
 For a read-only troubleshooting observation, run
-`python -m hermes_pipeline.ci_snapshot --repo OWNER/REPO --pr NUMBER --expected-head SHA --expected-base BRANCH`.
+`python -m agentic_pipeline.ci_snapshot --repo OWNER/REPO --pr NUMBER --expected-head SHA --expected-base BRANCH`.
 The result always identifies itself as non-authoritative and does not change
 pipeline state. It wraps the existing portable CI observer and checks PR
 identity and required-check policy around the CI read, but cannot prevent a
@@ -480,7 +480,7 @@ frozen as v1.
 
 ### Feature state transitions
 
-Source of truth: `FEATURE_TRANSITIONS` in `src/hermes_pipeline/controller.py`;
+Source of truth: `FEATURE_TRANSITIONS` in `src/agentic_pipeline/controller.py`;
 `tests/test_lifecycle_contract_doc.py` fails if this table drifts from it. A
 transition outside the table is refused. Milestone states
 (`MILESTONE_TRANSITIONS`) are scoped to their feature and follow the lease

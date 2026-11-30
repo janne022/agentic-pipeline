@@ -8,8 +8,8 @@ import subprocess
 import sys
 import pytest
 
-from hermes_pipeline.ci_admission import CIAdmissionAuthority
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.ci_admission import CIAdmissionAuthority
+from agentic_pipeline.controller import Controller, ControllerError
 from test_controller import M1_CASE_IDS  # happy path plus failure path of _sample_contract M1
 
 
@@ -33,7 +33,7 @@ class AttestingSupervisor:
 
 ATTESTING = AttestingSupervisor()
 
-TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+TEST_REPO = "janne022/agentic-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 
 def _seed_traceability_evidence(ctrl: Controller, feature_id: str) -> None:
@@ -318,7 +318,7 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
         reviewer_role="independent_reviewer",
         author="janne022",
         defects=[{"defect_id": "DEF-DM-1", "description": "stale unauthorized DM controls", "category": "SOURCE_DEFECT"}],
-        review_url="https://github.com/janne022/hermes-pipeline/pull/40#issuecomment-1",
+        review_url="https://github.com/janne022/agentic-pipeline/pull/40#issuecomment-1",
         expected_revision=f_before_qa["revision"],
         idempotency_key="rev-1",
     )
@@ -900,8 +900,8 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         (repo_dir / "obsolete.txt").unlink()
     landing_sha = "f" * 40
 
-    from hermes_pipeline import controller as controller_module
-    from hermes_pipeline.mergeauth import SourceError
+    from agentic_pipeline import controller as controller_module
+    from agentic_pipeline.mergeauth import SourceError
     def unavailable(*args):
         raise SourceError("provider unavailable")
     monkeypatch.setattr(controller_module, "verify_github_landing", unavailable)

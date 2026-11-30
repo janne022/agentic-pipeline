@@ -1,8 +1,8 @@
 """Guard telemetry (#314 item 3): every refusal is counted per rule id.
 
 A refusal appends one line to the activity ledger
-(``.hermes/runs/<session>.jsonl``) with the rule id and a normalised command
-shape; ``hpipe report guard`` lists the top refusals per rule. The ledger is
+(``.apipe/runs/<session>.jsonl``) with the rule id and a normalised command
+shape; ``apipe report guard`` lists the top refusals per rule. The ledger is
 telemetry only: a failure to write it never changes the guard's verdict.
 """
 
@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import activity_ledger as al
-from hermes_pipeline import guard_hook
-from hermes_pipeline.cli import main as cli_main
+from agentic_pipeline import activity_ledger as al
+from agentic_pipeline import guard_hook
+from agentic_pipeline.cli import main as cli_main
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -39,7 +39,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def ledger(root: Path, session: str = "s1") -> list[dict]:
-    path = root / ".hermes" / "runs" / f"{session}.jsonl"
+    path = root / ".apipe" / "runs" / f"{session}.jsonl"
     if not path.is_file():
         return []
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
@@ -60,7 +60,7 @@ def run_hook(payload: dict, repo: Path, **env) -> subprocess.CompletedProcess:
     full = {k: v for k, v in os.environ.items()
             if k not in ("PIPELINE_GUARD_DISABLE", "HERMES_KANBAN_WORKSPACE")}  # g0:allow:secrets #314 env var names
     full.update({"CLAUDE_PROJECT_DIR": str(repo), **env})
-    return subprocess.run([sys.executable, "-m", "hermes_pipeline.guard_hook"],
+    return subprocess.run([sys.executable, "-m", "agentic_pipeline.guard_hook"],
                           input=json.dumps(payload), text=True, capture_output=True,
                           env=full, cwd=ROOT, timeout=300)
 
@@ -134,13 +134,13 @@ def test_record_refusal_writes_one_safe_line(repo):
     assert entry["rule_id"] == "G-A" and entry["shape"] == "Bash: git push"
     assert entry["actor"] == "main" and entry["tool"] == "Bash"
     assert set(entry) == {"ts", "event", "actor", "agent_id", "tool", "rule_id", "shape"}
-    assert "origin" not in (repo / ".hermes/runs/s1.jsonl").read_text(encoding="utf-8")
+    assert "origin" not in (repo / ".apipe/runs/s1.jsonl").read_text(encoding="utf-8")
 
 
 def test_record_refusal_skips_invalid_session(repo):
     payload = bash("git push origin main", repo, session_id="../evil")
     al.record_refusal(payload, "G-A", "Bash: git push", repo)
-    assert not (repo / ".hermes" / "runs").exists() or not list((repo / ".hermes" / "runs").glob("*.jsonl"))
+    assert not (repo / ".apipe" / "runs").exists() or not list((repo / ".apipe" / "runs").glob("*.jsonl"))
 
 
 def test_refusals_do_not_count_as_tool_calls_in_delegation(repo):
@@ -198,8 +198,8 @@ def test_ledger_failure_never_blocks_an_allowed_command(repo, monkeypatch):
 
 
 def test_unwritable_runs_dir_keeps_refusal(repo):
-    (repo / ".hermes").mkdir()
-    (repo / ".hermes" / "runs").write_text("not a directory", encoding="utf-8")
+    (repo / ".apipe").mkdir()
+    (repo / ".apipe" / "runs").write_text("not a directory", encoding="utf-8")
     result = run_hook(bash("git push origin main", repo), repo)
     assert result.returncode == 2
     assert "[G-A]" in result.stderr

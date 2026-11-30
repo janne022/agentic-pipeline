@@ -25,8 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import (
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.manifest import (
     CANONICAL_GENERIC, GATE_KEYS, LADDER_ORDER, load_validate,
 )
 
@@ -52,7 +52,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def _manifest(tmp_path: Path) -> object:
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
         "version: 1\nrepo: { owner: acme, name: widgets, default_branch: main }\n"
@@ -75,14 +75,14 @@ def _ci_checkout(tmp_path: Path, name: str) -> Path:
     """A checkout carrying the COMMITTED vendored tree — the files CI runs."""
     checkout = tmp_path / name
     checkout.mkdir()
-    target = checkout / ".hermes" / "pipeline"
+    target = checkout / ".apipe" / "pipeline"
     target.mkdir(parents=True, exist_ok=True)
-    for src in sorted((REPO / ".hermes" / "pipeline").rglob("*.py")):
+    for src in sorted((REPO / ".apipe" / "pipeline").rglob("*.py")):
         # rglob, not iterdir: running the runner from this directory leaves a
         # `__pycache__` behind, and a directory is not a file to copy.
         (target / src.name).write_text(src.read_text(encoding="utf-8"),
                                        encoding="utf-8")
-    (checkout / ".hermes" / "pipeline.yaml").write_text(
+    (checkout / ".apipe" / "pipeline.yaml").write_text(
         'version: 1\ngates:\n  unit: { cmd: "pytest -q" }\n', encoding="utf-8"
     )
     _git(checkout, "init", "-q", "-b", "main")
@@ -108,7 +108,7 @@ def _run_vendored(checkout: Path, gate: str, **env_extra) -> subprocess.Complete
         **env_extra,
     }
     return subprocess.run(
-        [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"), gate],
+        [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"), gate],
         cwd=checkout, env=env, capture_output=True, text=True, timeout=180,
     )
 
@@ -171,7 +171,7 @@ class TestTheDiffResolvesInACIClone:
         wf = yaml.safe_load(generate_workflow(_manifest(tmp_path)))
         step = next(s for s in wf["jobs"]["secrets"]["steps"]
                     if s.get("name") == "Resolve and fetch the diff source")
-        assert step["env"]["HPIPE_BEFORE"] == "${{ github.event.before }}", (
+        assert step["env"]["APIPE_BEFORE"] == "${{ github.event.before }}", (
             "the push variant diffs the default branch against itself, which "
             "is empty by construction; the push event carries the base SHA it "
             "really moved over as `before`"
@@ -203,17 +203,17 @@ class TestTheRunNamesWhatItScanned:
     """AC4 / D-CI.2: the CI path prints the resolved base and the command.
 
     The resolved path already did this (t_2f933f3c). The path CI actually
-    uses — `HPIPE_DIFF_SOURCE`, set by the generated workflow — did not: it
+    uses — `APIPE_DIFF_SOURCE`, set by the generated workflow — did not: it
     printed only the gate report, so a CI log could not say what was scanned.
     """
 
     def test_named_diff_source_is_echoed_into_the_log(self, tmp_path):
         checkout = _ci_checkout(tmp_path, "named")
         proc = _run_vendored(checkout, "secrets",
-                             HPIPE_DIFF_SOURCE="origin/main...HEAD")
+                             APIPE_DIFF_SOURCE="origin/main...HEAD")
         combined = proc.stdout + proc.stderr
         assert "origin/main" in combined, (
-            "the CI path (HPIPE_DIFF_SOURCE) did not print the base it "
+            "the CI path (APIPE_DIFF_SOURCE) did not print the base it "
             f"scanned against. Output was:\n{combined}"
         )
         assert "git diff --unified=0" in combined, (
@@ -228,7 +228,7 @@ class TestTheRunNamesWhatItScanned:
         """The card's premise, end to end: a secrets hit FAILS the CI path."""
         checkout = _ci_checkout(tmp_path, "bad")
         proc = _run_vendored(checkout, "secrets",
-                             HPIPE_DIFF_SOURCE="origin/main...HEAD")
+                             APIPE_DIFF_SOURCE="origin/main...HEAD")
         assert proc.returncode != 0
         assert "FAIL: secrets" in proc.stdout + proc.stderr
         assert "GATE:secrets:api-key" in proc.stdout + proc.stderr
@@ -268,7 +268,7 @@ class TestJobNamesAreCanonical:
     ):
         """CANONICAL_GENERIC (what CI calls) and LADDER_ORDER (what runs) agree.
 
-        `hpipe ci-template` names one job per `CANONICAL_GENERIC` entry, and
+        `apipe ci-template` names one job per `CANONICAL_GENERIC` entry, and
         `run_checks` builds its plan from `LADDER_ORDER`. Two lists, one
         ladder: a gate added to only one of them produces a CI job that
         cannot pass (the name is not in the plan — see
@@ -303,7 +303,7 @@ class TestJobNamesAreCanonical:
         """The committed workflow is what CI runs, so it is the thing pinned.
 
         Without this, a hand-edited `.github/workflows/` drifts from
-        `hpipe ci-template` and no other test in the suite can see it.
+        `apipe ci-template` and no other test in the suite can see it.
         """
         committed = REPO / ".github" / "workflows" / "pipeline.yml"
         assert committed.exists(), (
@@ -311,16 +311,16 @@ class TestJobNamesAreCanonical:
             "card wires in is not what CI runs"
         )
         text = committed.read_text(encoding="utf-8")
-        assert "# Generated by hpipe ci-template" in text, (
+        assert "# Generated by apipe ci-template" in text, (
             "the committed pipeline.yml was hand-edited; regenerate it with "
-            "`hpipe ci-template` so there is one source of truth"
+            "`apipe ci-template` so there is one source of truth"
         )
         wf = yaml.safe_load(text)
         assert list(wf["jobs"].keys()) == list(CANONICAL_GENERIC) + [
             "unit", "unit-graph", "e2e",
         ], (
             "the committed .github/workflows/pipeline.yml no longer matches "
-            "the canonical ladder; regenerate it with `hpipe ci-template`"
+            "the canonical ladder; regenerate it with `apipe ci-template`"
         )
 
     def test_committed_workflow_is_exactly_what_the_generator_emits(self, tmp_path):
@@ -328,15 +328,15 @@ class TestJobNamesAreCanonical:
         committed = REPO / ".github" / "workflows" / "pipeline.yml"
         if not committed.exists():
             pytest.skip("no generated pipeline.yml committed")
-        repo_manifest = REPO / ".hermes" / "pipeline.yaml"
+        repo_manifest = REPO / ".apipe" / "pipeline.yaml"
         if not repo_manifest.exists():
             pytest.skip("this repository declares no manifest")
-        # `hpipe ci-template --repo .` passes the checkout; the e2e job's
+        # `apipe ci-template --repo .` passes the checkout; the e2e job's
         # `setup: node` reads package.json / pnpm-lock.yaml from it.
         emitted = generate_workflow(load_validate(repo_manifest), REPO)
         assert committed.read_text(encoding="utf-8") == emitted, (
             ".github/workflows/pipeline.yml has drifted from "
-            "`hpipe ci-template`; CI runs the committed file, so a change "
+            "`apipe ci-template`; CI runs the committed file, so a change "
             "made only in the generator is a change in a place that does not run"
         )
 
@@ -352,7 +352,7 @@ class TestJobNamesAreCanonical:
         """
         for stacks in ([], ["python"], ["node"], ["dotnet"],
                        ["python", "node", "dotnet"]):
-            p = tmp_path / ".hermes" / "pipeline.yaml"
+            p = tmp_path / ".apipe" / "pipeline.yaml"
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(
                 "version: 1\n"
@@ -381,19 +381,19 @@ class TestDocClaimsOnANonEmptyDiff:
     def test_undeclared_gate_exits_2_and_says_why(self, tmp_path):
         checkout = _ci_checkout(tmp_path, "undeclared")
         proc = _run_vendored(checkout, "doc-claims",
-                             HPIPE_DIFF_SOURCE="origin/main...HEAD")
+                             APIPE_DIFF_SOURCE="origin/main...HEAD")
         assert proc.returncode == 2
         assert "config error" in proc.stderr
         assert "doc-claims" in proc.stderr
 
     def test_declared_gate_prints_a_result_line(self, tmp_path):
         checkout = _ci_checkout(tmp_path, "declared")
-        (checkout / ".hermes" / "pipeline.yaml").write_text(
+        (checkout / ".apipe" / "pipeline.yaml").write_text(
             'version: 1\ngates:\n  unit: { cmd: "pytest -q" }\n'
             'doc_claims:\n  markdown: ["**/*.md"]\n',
             encoding="utf-8",
         )
         proc = _run_vendored(checkout, "doc-claims",
-                             HPIPE_DIFF_SOURCE="origin/main...HEAD")
+                             APIPE_DIFF_SOURCE="origin/main...HEAD")
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert "PASS: doc-claims" in proc.stdout

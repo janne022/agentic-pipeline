@@ -4,7 +4,7 @@ from threading import Barrier
 
 import pytest
 
-from hermes_pipeline.controller import Controller, ControllerError, _worktree_paths_overlap
+from agentic_pipeline.controller import Controller, ControllerError, _worktree_paths_overlap
 
 
 CONTRACT = {

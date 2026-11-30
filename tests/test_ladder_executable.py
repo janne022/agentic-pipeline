@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import mergerepo
+from agentic_pipeline import mergerepo
 
 
 @pytest.mark.parametrize("artifact, exit_code, expected", [
@@ -26,21 +26,21 @@ def test_ladder_uses_toolkit_executable_with_uv_available(
     target = tmp_path / "target"
     target.mkdir()
     record = tmp_path / "invocation.json"
-    hpipe = toolkit / "hpipe"
+    apipe = toolkit / "apipe"
     if artifact != "missing executable":
-        hpipe.write_text(
+        apipe.write_text(
             f"#!{sys.executable}\n"
             "import json, sys\nfrom pathlib import Path\n"
             f"Path({str(record)!r}).write_text(json.dumps({{"
             "'argv': sys.argv, 'cwd': str(Path.cwd())}))\n"
             f"artifact = {artifact!r}\n"
             "if artifact is not None:\n"
-            "    path = Path('.hermes/artifacts/last-check.json')\n"
+            "    path = Path('.apipe/artifacts/last-check.json')\n"
             "    path.parent.mkdir(parents=True, exist_ok=True)\n"
             "    path.write_text(artifact)\n"
             f"sys.exit({exit_code})\n"
         )
-        hpipe.chmod(0o644 if artifact == "not executable" else 0o755)
+        apipe.chmod(0o644 if artifact == "not executable" else 0o755)
     uv = toolkit / "uv"
     uv.write_text("#!/bin/sh\nexit 99\n")
     uv.chmod(0o755)
@@ -66,11 +66,11 @@ def test_ladder_uses_toolkit_executable_with_uv_available(
         assert not record.exists()
         assert checks[0][0] == "ladder"
         assert checks[0][1].startswith("FAIL:")
-        assert str(hpipe) in checks[0][1]
+        assert str(apipe) in checks[0][1]
     else:
         assert checks == expected
         invocation = json.loads(record.read_text())
         assert invocation == {
-            "argv": [str(hpipe), "check", "--base", "origin/release"],
+            "argv": [str(apipe), "check", "--base", "origin/release"],
             "cwd": str(worktrees[0]),
         }

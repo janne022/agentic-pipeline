@@ -1,4 +1,4 @@
-"""The lean guard adapter (`hermes_pipeline.guard_adapter`) matches the hook script.
+"""The lean guard adapter (`agentic_pipeline.guard_adapter`) matches the hook script.
 
 `.claude/hooks/pipeline_guard.py` is the reference; it is loaded read-only. The
 adapter must give the same decision (exit code and message) for every payload,
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import guard_adapter, guard_hook
+from agentic_pipeline import guard_adapter, guard_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK_SCRIPT = ROOT / ".claude" / "hooks" / "pipeline_guard.py"
@@ -89,7 +89,7 @@ def test_workspace_root_spawns_no_process(repo, monkeypatch):
 
 
 def _load_reference():
-    spec = importlib.util.spec_from_file_location("hpipe_reference_hook", HOOK_SCRIPT)
+    spec = importlib.util.spec_from_file_location("apipe_reference_hook", HOOK_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -210,7 +210,7 @@ def test_hook_main_needs_nothing_outside_the_package():
 def test_yaml_not_imported_without_a_manifest(repo):
     code = (
         "import io, json, sys\n"
-        "from hermes_pipeline import guard_hook\n"
+        "from agentic_pipeline import guard_hook\n"
         "sys.stdin = io.StringIO(sys.argv[1])\n"
         "rc = guard_hook.main()\n"
         "print(json.dumps([rc, 'yaml' in sys.modules, 'subprocess' in sys.modules]))\n"

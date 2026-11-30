@@ -27,13 +27,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = ROOT / "skills"
 PLUGINS_DIR = ROOT / "plugins"
-MANIFEST = ROOT / ".hermes" / "skills-to-profiles.tsv"
+MANIFEST = ROOT / ".apipe" / "skills-to-profiles.tsv"
 PLUGIN_MANIFEST = ROOT / "plugins-to-profiles.tsv"
 # Both manifests, in the order scripts/sync-skills.sh reads them. Which file a
 # row sits in is NOT what decides its tree -- the row's own `plugins/` prefix is
 # (see the script's `case "$row" in plugins/*)`). Every reader below goes
 # through the merged, prefix-split view, so a plugin row a human moves by hand
-# into .hermes/skills-to-profiles.tsv keeps working: reading only
+# into .apipe/skills-to-profiles.tsv keeps working: reading only
 # plugins-to-profiles.tsv made that documented move turn seven tests red, which
 # is the header claiming a property the tests did not share.
 MANIFESTS = (MANIFEST, PLUGIN_MANIFEST)
@@ -976,7 +976,7 @@ def test_plugin_rows_are_found_wherever_a_human_moves_them(tmp_path: Path) -> No
     """The move the manifest header documents must keep the readers working.
 
     plugins-to-profiles.tsv exists only because an unattended worker cannot
-    write .hermes/skills-to-profiles.tsv, and the header tells a human they may
+    write .apipe/skills-to-profiles.tsv, and the header tells a human they may
     move the rows there: the row's `plugins/` prefix, not the file, is what
     makes it a plugin row. The script honoured that; the tests did not, because
     every plugin test read plugins-to-profiles.tsv alone. So the documented
@@ -992,7 +992,7 @@ def test_plugin_rows_are_found_wherever_a_human_moves_them(tmp_path: Path) -> No
     )
 
     plugin_manifest = repo / "plugins-to-profiles.tsv"
-    skills_manifest = repo / ".hermes" / "skills-to-profiles.tsv"
+    skills_manifest = repo / ".apipe" / "skills-to-profiles.tsv"
 
     # The rows come from whichever manifest declares them. This test's subject
     # is the state a human reaches by moving them, in which the plugin manifest
@@ -1053,7 +1053,7 @@ def test_plugin_rows_are_found_wherever_a_human_moves_them(tmp_path: Path) -> No
         check=False,
     )
     assert result.returncode == 0, (
-        "a plugin row moved into .hermes/skills-to-profiles.tsv -- the move the "
+        "a plugin row moved into .apipe/skills-to-profiles.tsv -- the move the "
         "manifest header documents as free -- must keep the manifest tests "
         "green:\n" + result.stdout + result.stderr
     )

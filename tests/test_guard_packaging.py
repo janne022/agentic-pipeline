@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="uv not on PA
 
 def _clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
-           if k not in {"HPIPE_HOME", "PYTHONPATH", "PIPELINE_GUARD_DISABLE", "VIRTUAL_ENV"}}  # g0:allow:secrets #311 env var names, not credentials
+           if k not in {"APIPE_HOME", "PYTHONPATH", "PIPELINE_GUARD_DISABLE", "VIRTUAL_ENV"}}  # g0:allow:secrets #311 env var names, not credentials
     env["HERMES_KANBAN_WORKSPACE"] = ""  # g0:allow:secrets #311 env var name, not a credential
     return env
 
@@ -56,14 +56,14 @@ def installed(tmp_path_factory):
 def _run_hook(installed, payload: dict) -> subprocess.CompletedProcess:
     payload = {**payload, "cwd": str(installed["repo"])}
     return subprocess.run(
-        [str(installed["python"]), "-P", "-m", "hermes_pipeline.guard_hook"],
+        [str(installed["python"]), "-P", "-m", "agentic_pipeline.guard_hook"],
         input=json.dumps(payload), capture_output=True, text=True, cwd=installed["repo"],
         env=_clean_env(), timeout=120)
 
 
 def test_wheel_contains_guard_plugin(installed):
     with zipfile.ZipFile(installed["wheel"]) as zf:
-        assert "hermes_pipeline/guard_plugin.py" in zf.namelist()
+        assert "agentic_pipeline/guard_plugin.py" in zf.namelist()
 
 
 def test_installed_hook_blocks_push_to_main(installed):
@@ -78,7 +78,7 @@ def test_installed_hook_allows_ls(installed):
 
 
 def test_missing_parts_is_empty_from_installed_package(installed):
-    code = ("from pathlib import Path; from hermes_pipeline import guard_hook; "
+    code = ("from pathlib import Path; from agentic_pipeline import guard_hook; "
             "print(guard_hook.missing_parts(guard_hook.pipeline_root()))")
     result = subprocess.run([str(installed["python"]), "-P", "-c", code], capture_output=True,
                             text=True, cwd=installed["repo"], env=_clean_env(), timeout=120)
@@ -87,14 +87,14 @@ def test_missing_parts_is_empty_from_installed_package(installed):
 
 
 def test_missing_parts_is_empty_in_checkout(tmp_path):
-    from hermes_pipeline import guard_hook
+    from agentic_pipeline import guard_hook
 
     assert guard_hook.missing_parts(tmp_path) == []
     assert guard_hook.missing_parts(guard_hook.pipeline_root()) == []
 
 
 def test_adapter_loads_canonical_module():
-    from hermes_pipeline import guard_adapter, guard_plugin
+    from agentic_pipeline import guard_adapter, guard_plugin
 
     assert guard_adapter._load_plugin() is guard_plugin
     assert guard_adapter._load_plugin() is guard_adapter._load_plugin()
@@ -105,7 +105,7 @@ def _load_shim_without_src(monkeypatch):
     src = str((ROOT / "src").resolve())
     kept = [p for p in sys.path if str(Path(p or ".").resolve()) != src]
     monkeypatch.setattr(sys, "path", kept)
-    for name in [n for n in sys.modules if n == "hermes_pipeline" or n.startswith("hermes_pipeline.")]:
+    for name in [n for n in sys.modules if n == "agentic_pipeline" or n.startswith("agentic_pipeline.")]:
         monkeypatch.delitem(sys.modules, name)
     spec = importlib.util.spec_from_file_location(
         "hermes_plugins.pipeline_guard_shim_under_test", SHIM, submodule_search_locations=[str(SHIM.parent)])
@@ -126,7 +126,7 @@ def test_shim_registers_hook_and_matches_canonical(monkeypatch, tmp_path):
 
     shim.register(Ctx())
     assert registered == ["pre_tool_call"]
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     args = {"command": "git push origin main"}
     got = shim._on_pre_tool_call(tool_name="terminal", args=args)
@@ -136,7 +136,7 @@ def test_shim_registers_hook_and_matches_canonical(monkeypatch, tmp_path):
 
 def test_shim_exposes_the_canonical_public_names(monkeypatch):
     shim = _load_shim_without_src(monkeypatch)
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     for name in ("register", "RULE_IDS", "push_base", "_on_pre_tool_call", "_push_invocations",
                  "_msys_drive_path", "_EXTENSION_DIRS"):

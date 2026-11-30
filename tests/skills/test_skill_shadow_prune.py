@@ -129,7 +129,7 @@ def test_prune_does_not_delete_the_destination_it_just_installed(
 
     declared: dict[str, tuple[str, ...]] = {}
     for manifest in (
-        ROOT / ".hermes" / "skills-to-profiles.tsv",
+        ROOT / ".apipe" / "skills-to-profiles.tsv",
         ROOT / "plugins-to-profiles.tsv",
     ):
         if not manifest.is_file():

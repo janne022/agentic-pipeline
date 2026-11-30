@@ -1,4 +1,4 @@
-"""Base-ref resolution + diff-source receipt for `hpipe check` (t_2f933f3c).
+"""Base-ref resolution + diff-source receipt for `apipe check` (t_2f933f3c).
 
 Every test here asserts on the SCANNED DIFF or the receipt that names it, not
 merely on the exit code — an exit code is what the defect made unfalsifiable.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -78,7 +78,7 @@ def _base_commit(repo: Path, receipt: dict) -> str:
 
 
 def _receipt(repo: Path) -> dict:
-    data = json.loads((repo / ".hermes" / "artifacts" / "last-check.json").read_text())
+    data = json.loads((repo / ".apipe" / "artifacts" / "last-check.json").read_text())
     assert "diff" in data, f"artifact carries no diff receipt: {sorted(data)}"
     return data["diff"]
 
@@ -168,7 +168,7 @@ class TestBaseResolutionScansFullDiff:
         assert receipt["resolved_via"] == "--base flag"
 
     def test_manifest_base_used_when_git_offers_nothing(self, feature_repo):
-        d = feature_repo / ".hermes"
+        d = feature_repo / ".apipe"
         d.mkdir()
         (d / "pipeline.yaml").write_text("version: 1\nbase: main\n")
         _git(feature_repo, "update-ref", "--no-deref", "-d",
@@ -178,11 +178,11 @@ class TestBaseResolutionScansFullDiff:
         assert code == 1
         receipt = _receipt(feature_repo)
         assert receipt["base"] == "main"
-        assert receipt["resolved_via"] == ".hermes/pipeline.yaml base:"
+        assert receipt["resolved_via"] == ".apipe/pipeline.yaml base:"
 
     def test_manifest_base_is_validated(self, feature_repo, capsys):
         """A non-string `base:` is a config error, not a silently ignored key."""
-        d = feature_repo / ".hermes"
+        d = feature_repo / ".apipe"
         d.mkdir()
         (d / "pipeline.yaml").write_text("version: 1\nbase: 42\n")
         code = main(["check", "--repo", str(feature_repo)])
@@ -191,13 +191,13 @@ class TestBaseResolutionScansFullDiff:
 
     def test_manifest_base_that_does_not_exist_falls_through(self, feature_repo):
         """A stale `base:` is skipped, not used — the chain continues."""
-        d = feature_repo / ".hermes"
+        d = feature_repo / ".apipe"
         d.mkdir()
         (d / "pipeline.yaml").write_text("version: 1\nbase: no-such-branch\n")
         code = main(["check", "--repo", str(feature_repo)])
         assert code == 1
         receipt = _receipt(feature_repo)
-        assert receipt["resolved_via"] != ".hermes/pipeline.yaml base:"
+        assert receipt["resolved_via"] != ".apipe/pipeline.yaml base:"
 
 
 class TestNoHeadOneFallback:
@@ -340,7 +340,7 @@ class TestNoHeadOneFallback:
 
         main(["check", "--repo", str(repo)])
         artifact = json.loads(
-            (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
         )
         assert artifact["exit_code"] == 2
         assert artifact["gates"] == [], "no gate may claim a verdict"
@@ -595,7 +595,7 @@ class TestNoHeadOneFallback:
         omitted argument away from regressing silently, which is how this
         defect shipped.
         """
-        from hermes_pipeline import diffsource
+        from agentic_pipeline import diffsource
 
         repo = tmp_path / "selfonly"
         repo.mkdir()
@@ -752,7 +752,7 @@ class TestNoHeadOneFallback:
         so the rejection has to live in the step, one omitted argument away
         from regressing silently.
         """
-        from hermes_pipeline import diffsource
+        from agentic_pipeline import diffsource
 
         repo = tmp_path / "single_branch"
         repo.mkdir()
@@ -798,7 +798,7 @@ class TestNoHeadOneFallback:
         * distance 1 (unpushed commits): the self-ref is a genuine ancestor
           the step's own guard never inspects, so ONLY the exclude refuses it.
         """
-        from hermes_pipeline import diffsource
+        from agentic_pipeline import diffsource
 
         # --- Case 1: distance 0. Both paths decline. ---
         at_tip = tmp_path / "at_tip"
@@ -1011,7 +1011,7 @@ class TestEmptyDiffIsADistinctState:
         # the receipt describes, not on an exit code: `empty-body` reads ADDED
         # lines, and the rules that read removed lines (comment-out,
         # test-deletion) need their own shape, covered separately.
-        from hermes_pipeline.g0 import parse_diff
+        from agentic_pipeline.g0 import parse_diff
         scanned = _git(repo, "diff", "--unified=0", f"{base}...HEAD").stdout
         parsed = {f.path: f for f in parse_diff(scanned)}
         assert sorted(parsed) == ["src/gone.py", "src/stub.py"]
@@ -1059,7 +1059,7 @@ class TestNonZeroDiffReturnCode:
         main(["check", "--repo", str(plain)])
         capsys.readouterr()
         artifact = json.loads(
-            (plain / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (plain / ".apipe" / "artifacts" / "last-check.json").read_text()
         )
         assert artifact["exit_code"] == 2
         assert artifact["gates"] == []

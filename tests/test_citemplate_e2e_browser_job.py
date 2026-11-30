@@ -9,14 +9,14 @@ from pathlib import Path
 
 import yaml
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import load_validate
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.manifest import load_validate
 
 REPO = Path(__file__).resolve().parents[1]
 
 
 def _e2e_job():
-    wf = generate_workflow(load_validate(REPO / ".hermes" / "pipeline.yaml"), REPO)
+    wf = generate_workflow(load_validate(REPO / ".apipe" / "pipeline.yaml"), REPO)
     return yaml.safe_load(wf)["jobs"]["e2e"]
 
 
@@ -53,5 +53,5 @@ def test_e2e_job_cannot_swallow_a_failing_browser_test():
 
 def test_e2e_job_runs_on_the_shared_self_hosted_labels_not_heavy():
     job = _e2e_job()
-    assert job["runs-on"] == ["self-hosted", "Linux", "X64", "hermes-pipeline"]
+    assert job["runs-on"] == ["self-hosted", "Linux", "X64", "agentic-pipeline"]
     assert job["timeout-minutes"] == 20

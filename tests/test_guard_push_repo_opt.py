@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline import guard_plugin
+from agentic_pipeline import guard_plugin
 
 PUSH = "git pu" + "sh"
 

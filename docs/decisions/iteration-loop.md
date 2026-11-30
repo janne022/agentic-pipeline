@@ -10,8 +10,8 @@ evidence:
   - "22 open PRs carrying 27,249 additions / 175 deletions; 18 green, 4 red, 8 CONFLICTING; 10 of the 22 are green AND mergeable (gh pr list --state open --json additions,deletions,mergeable,statusCheckRollup,createdAt)"
   - "10 of those 22 open PRs belong to a card whose status is already done; 8 of the 10 declare the PR URL itself as completion_contract (join tasks.completion_contract x tasks.status x pr headRefName)"
   - "the exact-PR-URL contract does not require the PR to be merged: the PR query reads state, the guard is `pr['state'] not in {'OPEN','MERGED'}` and the only terminal refusal is closed-and-unmerged, so a green OPEN head certifies a card (hermes_cli/kanban_pr_acceptance.py:76,142,185 on the live install)"
-  - "last 20 merged PRs (2026-09-26..2026-09-29): 18,184 additions / 163 deletions; 20/20 add or edit a test file; 8 touch src/hermes_pipeline/cli.py; 7 are repairs (title begins fix/test) of surfaces merged one to four days earlier"
-  - "module rework clusters, source files touched by more than one merged PR: src/hermes_pipeline/mergereview.py 4 (#34,#53,#54,#58), mergedecide.py 3 (#34,#53,#54), diffsource.py 3 (#20,#23,#25), repo_graph/{store,service}.py 3 each (#9,#62,#63)"
+  - "last 20 merged PRs (2026-09-26..2026-09-29): 18,184 additions / 163 deletions; 20/20 add or edit a test file; 8 touch src/agentic_pipeline/cli.py; 7 are repairs (title begins fix/test) of surfaces merged one to four days earlier"
+  - "module rework clusters, source files touched by more than one merged PR: src/agentic_pipeline/mergereview.py 4 (#34,#53,#54,#58), mergedecide.py 3 (#34,#53,#54), diffsource.py 3 (#20,#23,#25), repo_graph/{store,service}.py 3 each (#9,#62,#63)"
   - "the three merge-gate repair cards t_79a27aa7, t_7bbedf51, t_23fd4143 all have parents=[] -- no edge to the card that shipped the gate they repair (task_links)"
   - "the one fan-out of one feature across sibling cards, t_9e20fcd3 into 5 children, assembled into PR #12 and its QA audit t_2d4ce313 returned FAIL: 13 of 14 criteria pass, 1 blocking. docs/catalog-spec.md at 4d38a32faf computes the derived entry `state` two contradictory ways -- the state block after the table of 'which bucket a fact lands in' says precedence stale > unverified > verified, while 5.4 makes `verified` also require updated_at <= reviewed_at and makes unknown/unattributed outrank stale. PR #12 is still OPEN"
   - "tasks.result is empty on 140 of 152 done cards (12 carry a line); read through the latest run of each done card, task_runs.metadata parses as JSON on all 152, while changed_files is present-and-non-empty on only 30, empty on 6 and absent on 116 (the three sum to 152); project_id is NULL on 217 of 217 cards (re-measured 2026-09-30 03:46Z over 199 done cards, same reading: 40 / 10 / 149, JSON on all 199)"
@@ -40,7 +40,7 @@ Three applications, each reusing something this repository already owns:
    piece that is not usable on its own is a layer of one card, not a card.
 2. **The criterion names an observable the person who asked can perform** — a command that exits
    0, or a file whose content they read. "Draft §4 of the spec" is not an observable.
-   "`hpipe catalog match npm:left-pad` prints `state` and its two accounting lists" is.
+   "`apipe catalog match npm:left-pad` prints `state` and its two accounting lists" is.
 3. **A repair card carries a `parents` edge to the card that shipped the defect, and a fan-out
    card states what it consumes from its parents and what it owns.** The edge already exists in
    `task_links` and is simply not being used for repairs; the consume/own line is one line of card
@@ -71,7 +71,7 @@ PRs, **38,337 additions against 353 deletions** (109:1) across six days. The las
 carrying a test file**.
 
 **At the level of landed PRs the fear is not confirmed.** Reading the last 20 by their diffstat,
-titles and file sets: 8 add or extend a CLI verb (`src/hermes_pipeline/cli.py`), and the rest add a
+titles and file sets: 8 add or extend a CLI verb (`src/agentic_pipeline/cli.py`), and the rest add a
 gate, a skill, or a data contract. **Zero are stubs-that-need-a-sibling.** Nothing landed here
 returns a placeholder, and nothing landed here was unusable by itself. If the question were "does
 the ladder ship half-built commands", the answer would be no, and janne's suspicion would be
@@ -145,7 +145,7 @@ path. The fix is in *The board's record of what shipped* below.
 
 **The unit is the PR, and `done` is per PR at its exact head.** What carries state between the
 cards of one feature is not a feature object: it is the **path set** — the files the PRs touch.
-Every mechanism in this repository already keys on paths (`hpipe impact`, `decisions.scope_matches`,
+Every mechanism in this repository already keys on paths (`apipe impact`, `decisions.scope_matches`,
 doc-stale, co-change weights), and the diff names the path for free. A feature is therefore a path
 set, and its state is a fact about that set: which paths have an unmerged PR, which have a failing
 check, which have a repair with no owner.
@@ -284,7 +284,7 @@ order:
    the run) is where the handoff actually lands — every one of the 152 done cards writes it, against
    12 that carry a `tasks.result` line. Anything that asks the
    board "what shipped" should read there, not `tasks.result`. **This is a Hermes-kernel change,
-   not a hermes-pipeline change** (verified: no `hpipe` command reads the board; `uxreport.py` is
+   not a agentic-pipeline change** (verified: no `apipe` command reads the board; `uxreport.py` is
    UI-only). It is janne's call, and an upstream PR if he wants it — not a card in this repo, and
    not something this record mutates.
 2. **For a card whose contract is a PR URL, `changed_files` is already knowable from the PR's own
@@ -379,9 +379,9 @@ Gathered before writing this record, all read-only, on the live board and the me
 ```text
 sqlite3 ~/.hermes/kanban/boards/pipeline/kanban.db \
   "select status,count(*) from tasks group by 1"                       # 152 done of 217
-gh pr list --repo janne022/hermes-pipeline --state merged --limit 200 \
+gh pr list --repo janne022/agentic-pipeline --state merged --limit 200 \
   --json number,additions,deletions,changedFiles,files,headRefName      # 38 merged, 38337/353
-gh pr list --repo janne022/hermes-pipeline --state open --limit 200 \
+gh pr list --repo janne022/agentic-pipeline --state open --limit 200 \
   --json number,additions,deletions,mergeable,statusCheckRollup         # 22 open, 27249/175
 git show 4d38a32faf:docs/catalog-spec.md                                # 3.6 vs 5.4 on `state`
 git grep -n "ponytail:" origin/main                                     # 6 markers

@@ -109,7 +109,7 @@ def test_step_states_the_record_file_and_the_card_body_rule(
     path: Path, label: str
 ) -> None:
     body = _body(path)
-    assert ".hermes/deps/" in body, f"{label}: must name the record file location"
+    assert ".apipe/deps/" in body, f"{label}: must name the record file location"
     assert "card body" in body, f"{label}: the answer must be written into the card body"
 
 
@@ -147,7 +147,7 @@ def test_intake_falsification_record_reader_contract() -> None:
     """
     body = _body(INTAKE)
     section = _section(body, "### 1b. Settle the dependency route")
-    assert ".hermes/deps/" in section and "popularity.state" in section
+    assert ".apipe/deps/" in section and "popularity.state" in section
     assert "is incomplete" in section
     # The incompleteness must be tied to the record, not merely asserted:
     assert "without a record whose `popularity.state`" in section

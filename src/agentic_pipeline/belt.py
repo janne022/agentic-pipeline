@@ -1,0 +1,537 @@
+"""`apipe run`: the belt that drives one feature from intake to a merge decision (issue #275).
+
+The belt is a thin, restartable loop over the public ``Controller`` API. It owns
+no workflow state of its own beyond a small write-ahead file; the controller's
+feature record is the source of truth.
+
+The loop
+--------
+Each iteration re-reads ``get_feature`` and picks the next action from the
+*current* state, never from a remembered step index::
+
+    product direction not approved / feature parked      -> STOP
+    failure recorded by a previous run but not filed      -> record it
+    a milestone LEASED                                    -> run its worker
+    a milestone VERIFYING                                 -> independent verification
+    a milestone FAILED_RETRYABLE/BLOCKED/CHECKPOINTED     -> plan_retry: retry or STOP
+    INTEGRATION_READY (or CI_WAIT, CI not admitted)       -> observe_ci
+    CI admitted (ci_state SUCCESS)                        -> request_final_qa, then review
+    QA_READY                                              -> qa.review -> record_review_verdict
+    QA_APPROVED                                           -> merge decision (read-only) -> done
+    otherwise                                             -> schedule, quota, route, lease, work
+
+A milestone dispatch is: schedule -> ``check_quota_ceilings`` -> ``resolve_strategy`` ->
+``resolve_milestone_routing`` -> ``acquire_lease`` -> ``record_dispatch_routing`` ->
+``build_session_package`` -> worker start/observe. Success requests milestone
+verification; worker failure checkpoints (which releases the lease) and records a
+failed attempt with the worker's flags. ``plan_retry`` then decides retry or stop.
+Pending CI is a wait, not a schedule (decision ``deterministic-ci-waits``): failed CI
+returns the work to the implementer, passed CI requests the independent reviewer, and
+GitHub stays the merge authority. The belt never merges or releases.
+
+Stops (typed; each prints ``needed:`` and ``resume:``)
+------------------------------------------------------
+=====================  =====================================================================
+reason                 trigger
+=====================  =====================================================================
+product_direction      direction required and not ``approved``
+owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/CANCELLED,
+                       a ``decision_required`` that is not a spec ambiguity, an unknown
+                       feature state, or ``max_qa_rounds`` review rounds with defects
+spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
+budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded
+oracle_correction      ``plan_retry`` says ``test_correction_required``
+=====================  =====================================================================
+
+Waiting (exit 3) is not a stop: a worker still running after ``max_observe_polls`` or CI
+still pending after ``max_ci_polls``. Exit codes: 0 merge decision, 1 stop, 3 waiting,
+2 configuration error (``BeltConfigError``).
+
+Resume model
+------------
+Re-running ``apipe run --feature ID`` after a stop, a wait or a crash continues from the
+controller's state. Every mutating call carries a deterministic idempotency key built from
+(feature, operation, milestone, run id or revision), so a call repeated after a crash
+that had already committed is answered from the controller's cache. The run id of a
+dispatch is chosen and written to ``state_dir/<feature>.json`` (atomic replace) *before*
+``acquire_lease``; a LEASED milestone reuses its lease and run id, and the worker adapter
+is idempotent per run id, so a worker is never launched twice. The file also holds the PR
+number, the retry context from ``plan_retry``, and the QA defect-round counter.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+from . import agent_render, testing_contracts
+from .controller import Controller, ControllerError
+
+STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
+PARKED_STATES = ("PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED", "CANCELLED")
+WORK_STATES = ("READY", "ACTIVE", "QA_DEFECTS")
+POLL_SECONDS = 30
+_TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
+_UNFILED_FAILURE_STATES = ("LEASED", "VERIFYING") + _TO_RETRY_GATE
+
+
+class WorkerPort(Protocol):
+    def start(self, task: dict, role: str, context: str, ownership: dict) -> dict: ...
+    def observe(self, run: dict) -> dict: ...
+
+
+@dataclass(frozen=True)
+class Ports:
+    """Everything a harness adapter provides to the belt besides the controller."""
+
+    implementer: Any
+    verifier: Any  # plan(feature, milestone, strategy) -> kwargs of run_independent_milestone_verification
+    ci: Any  # observe(repo, pr_number) -> receipt
+    qa: Any  # review(feature_id, *, head_sha, pr_number) -> verdict
+    merge: Any  # decide(pr_number, head_sha) -> merge-decision verdict dict
+
+
+# harness name -> factory(project) -> Ports. Empty: real adapters are out of scope for #275.
+ADAPTERS: dict[str, Callable[[Path], Ports]] = {}
+
+
+class BeltConfigError(Exception):
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Decision:
+    reason: str
+    feature_id: str
+    milestone_id: str | None
+    needed: str
+    evidence: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RunResult:
+    outcome: str  # "merge_decision" | "decision" | "waiting"
+    decision: Decision | None = None
+    merge_verdict: dict[str, Any] | None = None
+    notes: tuple[str, ...] = ()
+    feature_id: str = ""
+    waiting_on: str = ""
+
+    @property
+    def exit_code(self) -> int:
+        return {"merge_decision": 0, "decision": 1, "waiting": 3}[self.outcome]
+
+    def render(self) -> list[str]:
+        out = [f"note: {n}" for n in self.notes]
+        if self.decision is not None:
+            d = self.decision
+            where = f" milestone {d.milestone_id}" if d.milestone_id else ""
+            out += [f"STOP {d.reason}: feature {d.feature_id}{where}: {d.evidence.get('summary', '')}",
+                    f"needed: {d.needed}", f"resume: apipe run --feature {d.feature_id}"]
+        elif self.merge_verdict is not None:
+            v = self.merge_verdict
+            out.append(f"merge decision: {v.get('decision')} (PR #{v.get('pr')} at {v.get('head_sha')})")
+            out += [f"  condition: {c}" for c in v.get("conditions") or []]
+        else:
+            out += [f"WAITING: {self.waiting_on}", f"resume: apipe run --feature {self.feature_id}"]
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"outcome": self.outcome, "exit_code": self.exit_code, "notes": list(self.notes),
+                "decision": dataclasses.asdict(self.decision) if self.decision else None,
+                "merge_verdict": self.merge_verdict, "waiting_on": self.waiting_on}
+
+
+def check_preflight(preflight: Callable[[str, Path], dict], harness: str, project: Path) -> tuple[str, ...]:
+    """Refuse on missing/misconfigured agent roles; return notes for unknown ones."""
+    report = preflight(harness, project)
+    bad = [f"{kind}: {', '.join(report.get(kind) or [])}" for kind in ("missing", "misconfigured") if report.get(kind)]
+    if bad:
+        raise BeltConfigError("agent_role_preflight_failed", "; ".join(bad))
+    return tuple(f"unknown agent role {r!r} (not a pipeline role)" for r in report.get("unknown") or [])
+
+
+class Belt:
+    def __init__(self, controller: Any, implementer: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
+                 harness: str, project: Path, state_dir: Path,
+                 preflight: Callable[[str, Path], dict] = agent_render.validate,
+                 strategy: Callable[..., tuple[dict, dict]] = testing_contracts.resolve_strategy,
+                 sleep: Callable[[float], None] = time.sleep,
+                 max_observe_polls: int = 60, max_ci_polls: int = 60, max_qa_rounds: int = 3) -> None:
+        self.ctl = controller
+        self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
+        self.harness, self.project, self.state_dir = harness, Path(project), Path(state_dir)
+        self.preflight, self.strategy, self.sleep = preflight, strategy, sleep
+        self.max_observe_polls, self.max_ci_polls, self.max_qa_rounds = max_observe_polls, max_ci_polls, max_qa_rounds
+        self.fid = ""
+        self.st: dict[str, Any] = {}
+
+    # -- entry --------------------------------------------------------------
+    def run(self, feature_id: str) -> RunResult:
+        notes = check_preflight(self.preflight, self.harness, self.project)
+        self.fid = feature_id
+        self.st = self._load()
+        steps = 0
+        while True:
+            feature = self.ctl.get_feature(feature_id)
+            steps += 1
+            if steps > 60 + 40 * len(feature["milestones"]):
+                raise RuntimeError(f"belt made no progress on {feature_id} after {steps} steps "
+                                   f"(feature_state={feature['feature_state']})")
+            out = self._step(feature)
+            if out is not None:
+                return dataclasses.replace(out, notes=notes, feature_id=feature_id)
+
+    # -- write-ahead state --------------------------------------------------
+    def _path(self) -> Path:
+        return self.state_dir / (re.sub(r"[^A-Za-z0-9_.-]", "_", self.fid) + ".json")
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            return json.loads(self._path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def _save(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.state_dir, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self.st, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self._path())
+
+    def _key(self, op: str, *parts: Any) -> str:
+        return ":".join(["belt", self.fid, op, *map(str, parts)])
+
+    # -- one iteration -------------------------------------------------------
+    def _step(self, f: dict) -> RunResult | None:
+        state = f["feature_state"]
+        pd = self.ctl.get_product_direction(self.fid)
+        if pd.get("required") and pd.get("state") != "approved":
+            return self._stop("product_direction", None, f"product direction is {pd.get('state')}",
+                              "approve the product direction for the feature", pd)
+        if state in PARKED_STATES:
+            gate = self._retry_gate(f) if state == "BLOCKED_EXTERNAL" else None
+            return gate or self._stop("owner_decision", None, f"feature is {state}",
+                                      f"decide how to proceed with the {state} feature: resume, re-approve or cancel it",
+                                      {"feature_state": state})
+        refused = self._refused_wait(f)
+        if refused is not None:
+            return refused
+        if self._file_pending_failure(f):
+            return self._refused_wait(f)
+        if state == "QA_DEFECTS" and self.st.get("qa_rounds", 0) >= self.max_qa_rounds:
+            return self._stop("owner_decision", None, f"QA found defects in {self.st['qa_rounds']} rounds",
+                              "review the QA defects and decide: fix the contract, accept, or cancel",
+                              {"qa_rounds": self.st["qa_rounds"]})
+        for wanted, action in (("LEASED", self._work), ("VERIFYING", self._verify)):
+            m = next((m for m in f["milestones"] if m["state"] == wanted), None)
+            if m is not None:
+                return action(f, m)
+        gate = self._retry_gate(f)
+        if gate is not None:
+            return gate
+        if state == "QA_APPROVED":
+            return self._merge_decision(f)
+        if state == "QA_READY":
+            return self._review(f)
+        if state == "CI_WAIT" and f.get("ci_state") == "SUCCESS":
+            return self._request_qa(f)
+        if state in ("INTEGRATION_READY", "CI_WAIT"):
+            return self._ci(f)
+        if state in WORK_STATES:
+            return self._schedule(f)
+        return self._stop("owner_decision", None, f"feature is in unhandled state {state}",
+                          "inspect the feature; the belt has no action for this state", {"feature_state": state})
+
+    def _stop(self, reason: str, mid: str | None, summary: str, needed: str, evidence: dict | None = None) -> RunResult:
+        assert reason in STOP_REASONS, reason
+        return RunResult("decision", Decision(reason, self.fid, mid, needed, {"summary": summary, **(evidence or {})}))
+
+    # -- retry planning -------------------------------------------------------
+    def _retry_gate(self, f: dict) -> RunResult | None:
+        for m in f["milestones"]:
+            if m["state"] not in _TO_RETRY_GATE:
+                continue
+            mid = m["id"]
+            plan = self.ctl.plan_retry(self.fid, mid)
+            action = plan.get("action")
+            if plan.get("retry"):
+                self.st.setdefault("retry", {})[mid] = {"context": plan.get("context"),
+                                                        "tier": "strong" if action == "retry_strong" else None}
+                self._save()
+            elif action != "none":
+                return self._failure_stop(mid, plan)
+        return None
+
+    def _failure_stop(self, mid: str, plan: dict) -> RunResult:
+        action, cls = plan.get("action"), plan.get("classification")
+        why = f"{action} after attempt {plan.get('attempt')} ({cls})"
+        if action == "decision_required" and cls == "spec-ambiguity":
+            return self._stop("spec_ambiguity", mid, why,
+                              f"answer the open specification question for {mid} and update the contract", plan)
+        if action == "budget_exhausted":
+            return self._stop("budget_exhausted", mid, why,
+                              f"raise the retry budget or change the approach for {mid}", plan)
+        if action == "test_correction_required":
+            return self._stop("oracle_correction", mid, why,
+                              f"approve a test correction for {mid} (the failing oracle is invalid)", plan)
+        return self._stop("owner_decision", mid, why, f"resolve the failure decision for {mid} ({action})", plan)
+
+    # -- dispatch -------------------------------------------------------------
+    def _schedule(self, f: dict) -> RunResult | None:
+        res = self.ctl.schedule_next_milestone(self.fid, expected_revision=f["revision"],
+                                               idempotency_key=self._key("schedule", f["revision"]))
+        mid = res.get("scheduled_milestone_id")
+        if mid is None:
+            return None
+        fresh = self.ctl.get_feature(self.fid)
+        return self._work(fresh, next(m for m in fresh["milestones"] if m["id"] == mid))
+
+    def _dispatch_for(self, f: dict, m: dict) -> dict:
+        """The write-ahead record of this dispatch; the run id exists before the lease does."""
+        d, active = self.st.get("dispatch"), m.get("active_lease_id")
+        if (d and d["milestone_id"] == m["id"] and not d.get("failure")
+                and (d.get("lease_id") == active or (active and d.get("lease_id") is None))):
+            if active and d.get("lease_id") is None:
+                d["lease_id"] = active
+                self._save()
+            return d
+        run_id = f"recovered-{active}" if active else f"belt-{self.fid}-{m['id']}-r{f['revision']}"
+        self.st["dispatch"] = d = {"milestone_id": m["id"], "run_id": run_id, "lease_id": active}
+        self._save()
+        return d
+
+    def _strategy(self, f: dict, m: dict) -> dict:
+        invariants = [i for i in (f.get("contract") or {}).get("invariants", []) if m["id"] in i.get("milestone_ids", [])]
+        strategy, _ = self.strategy(self.project, m["id"], m["surfaces"], m["risk"], m["architecture"],
+                                    m["visible_behavior"], invariants=invariants)
+        return strategy
+
+    def _work(self, f: dict, m: dict) -> RunResult | None:
+        mid, fid = m["id"], self.fid
+        d = self._dispatch_for(f, m)
+        run_id = d["run_id"]
+        leased = m["state"] == "LEASED"
+        if not leased:
+            quota = self.ctl.check_quota_ceilings(fid, mid)
+            if quota.get("exceeded"):
+                return self._stop("budget_exhausted", mid, quota.get("reason", "quota ceiling exceeded"),
+                                  f"raise the quota ceiling or change the approach for {mid}", quota)
+        strategy = self._strategy(f, m)
+        retry = self.st.get("retry", {}).get(mid) or {}
+        routing = self.ctl.resolve_milestone_routing(
+            fid, mid, surfaces=m["surfaces"], requested_tier=retry.get("tier"),
+            rationale=f"belt dispatch {run_id}", idempotency_key=self._key("route", run_id))
+        if not leased:
+            lease = self.ctl.acquire_lease(
+                fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id,
+                expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("lease", run_id))
+            d["lease_id"] = lease["lease"]["lease_id"]
+            self._save()
+        self.ctl.record_dispatch_routing(fid, mid, routing, run_id=run_id, lease_id=d["lease_id"],
+                                         idempotency_key=self._key("dispatch", run_id))
+        package = self.ctl.build_session_package(fid, mid)
+        context = str(package.get("prompt") or json.dumps(package, sort_keys=True))
+        if retry.get("context"):
+            context += "\n\nRetry context:\n" + json.dumps(retry["context"], sort_keys=True)
+        task = {"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": d["lease_id"],
+                "case_ids": m["case_ids"], "strategy": strategy, "routing": routing}
+        role = "frontend-worker" if "ui" in m["surfaces"] else "backend-worker"
+        d["worker_run"] = self.implementer.start(task, role, context, {"surfaces": m["surfaces"]})
+        self._save()
+        obs = self._poll_worker(d["worker_run"])
+        if obs is None:
+            return RunResult("waiting", waiting_on=f"worker run {run_id} for {mid} is still running")
+        if obs.get("pr_number") is not None:
+            self.st["pr_number"] = int(obs["pr_number"])
+            self._save()
+        if obs.get("state") != "completed":
+            d["failure"] = {"failing_ids": list(obs.get("failing_ids") or []), "output": str(obs.get("output", ""))[:4000],
+                            "infrastructure_error": bool(obs.get("infrastructure_error")),
+                            "oracle_invalid": bool(obs.get("oracle_invalid")),
+                            "spec_ambiguous": bool(obs.get("spec_ambiguous")), "recorded": False,
+                            "head_sha": obs.get("head_sha"), "changed_paths": list(obs.get("changed_paths") or []),
+                            "tests_run": list(obs.get("tests_run") or [])}
+            self._save()
+            self._file_failure(d)
+            return self._refused_wait(self.ctl.get_feature(fid))
+        self.ctl.request_milestone_verification(
+            fid, mid, lease_id=d["lease_id"], head_sha=obs.get("head_sha") or f["head_sha"],
+            summary=str(obs.get("output") or "worker completed"),
+            expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("verify-request", run_id))
+        return None
+
+    def _poll_worker(self, run: dict) -> dict | None:
+        for i in range(self.max_observe_polls):
+            obs = self.implementer.observe(run)
+            if obs.get("state") != "running":
+                return obs
+            if i + 1 < self.max_observe_polls:
+                self.sleep(POLL_SECONDS)
+        return None
+
+    # -- failures ---------------------------------------------------------------
+    def _file_pending_failure(self, f: dict) -> bool:
+        """Finish a failure a previous run persisted but did not get to record."""
+        d = self.st.get("dispatch")
+        if not d or not d.get("failure") or d["failure"]["recorded"]:
+            return False
+        m = next((m for m in f["milestones"] if m["id"] == d["milestone_id"]), None)
+        if m is None or m["state"] not in _UNFILED_FAILURE_STATES:
+            return False
+        self._file_failure(d)
+        return True
+
+    def _refused_wait(self, f: dict) -> RunResult | None:
+        """A failure the controller refused to classify stays refused until the owner acts: wait, never re-file."""
+        d = self.st.get("dispatch")
+        if not d or not (d.get("failure") or {}).get("refused"):
+            return None
+        m = next((m for m in f["milestones"] if m["id"] == d["milestone_id"]), None)
+        if m is None or m["state"] not in _UNFILED_FAILURE_STATES:
+            return None
+        mid, fl = d["milestone_id"], d["failure"]
+        # The owner acted (state moved, or a failed attempt was recorded since the refusal): carry on, no re-filing.
+        if m["state"] != fl.get("refused_state", m["state"]) or (
+                len(self.ctl.failure_attempts(self.fid, mid)) > fl.get("refused_attempts", 0)):
+            return None
+        return RunResult("waiting", waiting_on=(
+            f"owner action needed on milestone {mid}: the worker/verifier reported an oracle failure with no failing "
+            f"case ids; the belt did not record or reclassify it ({fl['refused']}). "
+            f"Worker output: {str(fl.get('output', ''))[:500]}"))
+
+    def _file_failure(self, d: dict) -> None:
+        mid, fl = d["milestone_id"], d["failure"]
+        f = self.ctl.get_feature(self.fid)
+        m = next(m for m in f["milestones"] if m["id"] == mid)
+        if m["state"] == "LEASED":  # checkpointing releases the lease so the failure can be recorded
+            self.ctl.record_checkpoint(
+                self.fid, mid, lease_id=m["active_lease_id"], head_sha=fl.get("head_sha") or f["head_sha"],
+                changed_paths=fl["changed_paths"], tests_run=fl["tests_run"], open_criteria=fl["failing_ids"],
+                owned_resources=[], next_command=[], expected_revision=f["revision"],
+                idempotency_key=self._key("checkpoint", d["run_id"]))
+        try:
+            self.ctl.record_failed_attempt(
+                self.fid, mid, recorder="belt", idempotency_key=self._key("fail", d["run_id"]),
+                failing_ids=fl["failing_ids"], output=fl["output"], infrastructure_error=fl["infrastructure_error"],
+                oracle_invalid=fl["oracle_invalid"], spec_ambiguous=fl["spec_ambiguous"])
+        except ControllerError as exc:
+            if exc.code != "oracle_failure_without_cases":
+                raise
+            fl["refused"] = "oracle_failure_without_cases"  # handled: waits on the owner, never re-filed
+            fl["refused_state"] = next(x for x in self.ctl.get_feature(self.fid)["milestones"] if x["id"] == mid)["state"]
+            fl["refused_attempts"] = len(self.ctl.failure_attempts(self.fid, mid))
+        fl["recorded"] = True
+        self._save()
+
+    # -- verification -----------------------------------------------------------
+    def _verify(self, f: dict, m: dict) -> RunResult | None:
+        mid, failure = m["id"], None
+        plan = self.verifier.plan(f, m, self._strategy(f, m))
+        try:
+            res = self.ctl.run_independent_milestone_verification(
+                self.fid, mid, **plan, expected_revision=f["revision"],
+                idempotency_key=self._key("verify", mid, f["revision"]))
+        except ControllerError as exc:
+            failure = {"failing_ids": [], "output": str(exc)}
+        else:
+            v = res.get("verification") or {}
+            if v.get("passed") is False:
+                failure = {"failing_ids": list(v.get("failing_ids") or []), "output": str(v.get("output", "")),
+                           **{k: bool(v.get(k)) for k in ("oracle_invalid", "infrastructure_error", "spec_ambiguous")}}
+        if failure is None:
+            self.st.get("retry", {}).pop(mid, None)
+            self._save()
+            return None
+        d = self.st.get("dispatch")
+        if not d or d["milestone_id"] != mid or d.get("failure"):
+            d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
+        d["failure"] = {"head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
+                        "infrastructure_error": False, "oracle_invalid": False, "spec_ambiguous": False,
+                        **failure}
+        self._save()
+        self._file_failure(d)
+        return self._refused_wait(self.ctl.get_feature(self.fid))
+
+    # -- CI, QA, merge ----------------------------------------------------------
+    def _pr(self) -> int | None:
+        return self.st.get("pr_number")
+
+    def _no_pr(self) -> RunResult:
+        return self._stop("owner_decision", None, "no pull request number is known for this feature",
+                          "open or identify the PR (a worker run must report pr_number), then resume")
+
+    def _ci(self, f: dict) -> RunResult | None:
+        pr = self._pr()
+        if pr is None:
+            return self._no_pr()
+        for i in range(self.max_ci_polls):
+            res = self.ctl.observe_ci(self.fid, pr_number=pr, observer=self.ci.observe)
+            if res.get("admitted") or res.get("observed_state") == "failed":
+                return None  # admitted: go to QA; failed: the loop schedules the implementer again
+            if i + 1 < self.max_ci_polls:
+                self.sleep(POLL_SECONDS)
+        return RunResult("waiting", waiting_on=f"CI for PR #{pr} is still pending")
+
+    def _request_qa(self, f: dict) -> RunResult | None:
+        pr = self._pr()
+        if pr is None:
+            return self._no_pr()
+        self.ctl.request_final_qa(self.fid, head_sha=f["head_sha"], pr_number=pr, expected_revision=f["revision"],
+                                  idempotency_key=self._key("qa-request", f["head_sha"], f["revision"]))
+        return None
+
+    def _review(self, f: dict) -> RunResult | None:
+        pr = self._pr()
+        if pr is None:
+            return self._no_pr()
+        head = f["head_sha"]
+        r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
+        self.ctl.record_review_verdict(
+            self.fid, head_sha=head, verdict=r["verdict"], reviewer=r.get("reviewer", "qa-judge"),
+            defects=r.get("defects") or None, review_content=r.get("review_content", ""),
+            expected_revision=f["revision"], idempotency_key=self._key("review", head, f["revision"]))
+        if r["verdict"] != "APPROVED":
+            self.st["qa_rounds"] = self.st.get("qa_rounds", 0) + 1
+            self._save()
+        return None
+
+    def _merge_decision(self, f: dict) -> RunResult:
+        pr = self._pr()
+        if pr is None:
+            return self._no_pr()
+        return RunResult("merge_decision", merge_verdict=self.merge.decide(pr, f["head_sha"]))
+
+
+def run_cli(args: Any) -> int:
+    """`apipe run`: adapter lookup, then preflight, then the controller database, then the belt."""
+    import sys
+
+    factory = ADAPTERS.get(args.harness)
+    if factory is None:
+        print(f"apipe run: harness_adapter_unavailable: no adapter for harness {args.harness!r}", file=sys.stderr)
+        return 2
+    project = args.project.resolve()
+    try:
+        report = agent_render.validate(args.harness, project)
+        check_preflight(lambda *_: report, args.harness, project)
+        ports = factory(project)
+        belt = Belt(Controller(args.db), ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
+                    harness=args.harness, project=project, state_dir=args.db.resolve().parent / "belt",
+                    preflight=lambda *_: report)
+        result = belt.run(args.feature)
+    except BeltConfigError as exc:
+        print(f"apipe run: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result.to_dict(), sort_keys=True) if args.as_json else "\n".join(result.render()))
+    return result.exit_code

@@ -1,0 +1,740 @@
+"""DuckDB-backed local graph store with stdlib fallback."""
+
+from __future__ import annotations
+
+import importlib
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+
+from .cochange import History
+from .docs import (
+    CAVEAT,
+    decision_result,
+    documentation_result,
+    doc_chain,
+    markdown_node_id,
+)
+from .extract import ExtractedGraph
+from .ir import FileFacts, GraphEdge, GraphNode
+from .orphans import adjudication_queue
+
+DUCK = "duckdb"
+SQLITE = "sqlite"
+ACTIVE_MARKER = "active.json"
+
+# The three edge types the markdown pass owns as one set (card t_52d5b97c D2.1).
+DOC_EDGE_TYPES = ("DOCUMENTED_BY", "RATIONALE_FOR", "SUPERSEDES")
+
+
+def _state_path(path: Path) -> Path:
+    """Keep snapshot state names distinct for DuckDB and SQLite stores."""
+    path = Path(path)
+    return path.with_name(f"{path.name}.state.json")
+
+
+def _active_marker_path(path: Path) -> Path:
+    return Path(path).parent / ACTIVE_MARKER
+
+
+def _is_sqlite_path(path: Path) -> bool:
+    return path.suffix in {".sqlite", ".sqlite3", ".db"}
+
+
+class GraphStore:
+    def __init__(self, path: Path, connection: Any, backend: str, mode: str) -> None:
+        self.path = Path(path)
+        self.connection = connection
+        self.backend = backend
+        self.mode = mode
+
+    @classmethod
+    def open(cls, path: Path, *, mode: str = "read") -> "GraphStore":
+        path = Path(path)
+        if mode == "read":
+            if not path.exists():
+                raise FileNotFoundError(path)
+            if _is_sqlite_path(path) or not duckdb_available():
+                return cls(path, sqlite3.connect(path), SQLITE, mode)
+            import duckdb
+
+            return cls(path, duckdb.connect(str(path), read_only=True), DUCK, mode)
+        if mode == "stdlib" or _is_sqlite_path(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return cls(path, sqlite3.connect(path), SQLITE, mode)
+        if duckdb_available():
+            import duckdb
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return cls(path, duckdb.connect(str(path)), DUCK, mode)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return cls(path, sqlite3.connect(path), SQLITE, mode)
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def replace_extracted(self, extracted: ExtractedGraph):
+        from .service import BuildReport
+
+        self._create_schema()
+        prior = self._load_file_rows()
+        if extracted.full_rebuild:
+            self.connection.execute("DELETE FROM nodes")
+            self.connection.execute("DELETE FROM edges")
+            self.connection.execute("DELETE FROM files")
+            prior = {}
+        for path in extracted.removed_files:
+            self._delete_file(path, extracted.service)
+        if not extracted.files:
+            # A deletion-only refresh still changes the partition. Only a truly
+            # empty change set advances metadata without touching graph rows.
+            self._replace_doc_edges(extracted.doc_edges)
+            self._write_snapshot(extracted, prior)
+            return self._report(extracted, snapshot_only=not extracted.removed_files)
+        self._upsert_file_rows(extracted)
+        # After the file rows: `_delete_file` clears every edge touching a
+        # file's own node ids, and a doc edge points at a markdown file node.
+        self._replace_doc_edges(extracted.doc_edges)
+        self._write_snapshot(extracted, prior)
+        return self._report(extracted)
+
+    def _replace_doc_edges(self, doc_edges) -> None:
+        """Install the markdown edge set as a unit.
+
+        The set is derived over the whole snapshot, so replacing it wholesale
+        is both cheaper and safer than per-file ownership: an incremental build
+        that changed one markdown file cannot leave the previous run's doc
+        edges for untouched files behind.
+        """
+        placeholders = ", ".join("?" for _ in DOC_EDGE_TYPES)
+        self.connection.execute(
+            f"DELETE FROM edges WHERE type IN ({placeholders})", list(DOC_EDGE_TYPES)
+        )
+        for edge in doc_edges:
+            self.connection.execute(
+                "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    edge.src,
+                    edge.dst,
+                    edge.type,
+                    edge.resolved,
+                    edge.confidence,
+                    edge.pass_name,
+                    edge.span_start,
+                    edge.span_end,
+                    _json(edge.props),
+                ],
+            )
+
+    def _write_snapshot(
+        self,
+        extracted: ExtractedGraph,
+        prior: dict[str, str] | None = None,
+    ) -> None:
+        snapshot_id = f"{extracted.service}:{extracted.git_sha}"
+        self.connection.execute("DELETE FROM snapshots")
+        self.connection.execute(
+            "INSERT INTO snapshots VALUES (?, ?, ?)",
+            (snapshot_id, extracted.git_sha, extracted.mode),
+        )
+        self.connection.commit()
+        self._save_state(extracted, snapshot_id, prior or {})
+        self._save_active_marker(extracted, snapshot_id)
+
+    def _report(
+        self,
+        extracted: ExtractedGraph,
+        *,
+        snapshot_only: bool = False,
+    ):
+        from .service import BuildReport
+
+        return BuildReport(
+            repo=extracted.repo,
+            store_path=self.path,
+            backend=self.backend,
+            mode=extracted.mode,
+            snapshot_id=f"{extracted.service}:{extracted.git_sha}",
+            files_indexed=0 if snapshot_only else len(extracted.files),
+            nodes_indexed=0 if snapshot_only else len(extracted.nodes),
+            edges_indexed=0 if snapshot_only else len(extracted.edges),
+            files_changed=() if snapshot_only else tuple(sorted(extracted.files)),
+            files_removed=() if snapshot_only else extracted.removed_files,
+        )
+
+    def _create_schema(self) -> None:
+        ddl = """
+            CREATE TABLE IF NOT EXISTS snapshots (
+                id VARCHAR PRIMARY KEY,
+                git_sha VARCHAR,
+                mode VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS files (
+                path VARCHAR PRIMARY KEY,
+                lang VARCHAR,
+                facts_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS nodes (
+                id VARCHAR PRIMARY KEY,
+                name VARCHAR,
+                type VARCHAR,
+                service VARCHAR,
+                lang VARCHAR,
+                file VARCHAR,
+                span_start INTEGER,
+                span_end INTEGER,
+                props_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS edges (
+                src VARCHAR,
+                dst VARCHAR,
+                type VARCHAR,
+                resolved VARCHAR,
+                confidence DOUBLE,
+                pass_name VARCHAR,
+                span_start INTEGER,
+                span_end INTEGER,
+                props_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS cochange (
+                src VARCHAR,
+                dst VARCHAR,
+                count INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS file_history (
+                path VARCHAR PRIMARY KEY,
+                last_commit VARCHAR,
+                last_date VARCHAR
+            );
+        """
+        if self.backend == SQLITE:
+            self.connection.executescript(ddl)
+        else:
+            for statement in ddl.split(";"):
+                if statement.strip():
+                    self.connection.execute(statement)
+
+    def _has_rows(self) -> bool:
+        return self.connection.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+
+    def _load_file_rows(self) -> dict[str, str]:
+        return {
+            row[0]: row[1]
+            for row in self.connection.execute("SELECT path, facts_json FROM files").fetchall()
+        }
+
+    def _delete_file(self, relative: str, service: str) -> None:
+        """Remove the complete old partition for one repository file.
+
+        File facts are the ownership boundary for an incremental update.  The
+        old symbols, both generated file nodes, and every edge touching that
+        partition must be removed before the new facts are inserted; deleting
+        only the new IDs leaves stale nodes after rename/replacement edits.
+        """
+        rows = self.connection.execute(
+            "SELECT facts_json FROM files WHERE path = ?", [relative]
+        ).fetchall()
+        node_ids: set[str] = set()
+        for (raw,) in rows:
+            facts = json.loads(raw)
+            node_ids.update(node["id"] for node in facts.get("nodes", []))
+            if facts.get("file_id"):
+                node_ids.add(facts["file_id"])
+        node_ids.update(
+            row[0]
+            for row in self.connection.execute(
+                "SELECT id FROM nodes WHERE file = ?", [relative]
+            ).fetchall()
+        )
+        node_ids.add(f"file:{service}/{relative}")
+        for node_id in sorted(node_ids):
+            self.connection.execute(
+                "DELETE FROM edges WHERE src = ? OR dst = ?", [node_id, node_id]
+            )
+        for node_id in sorted(node_ids):
+            self.connection.execute("DELETE FROM nodes WHERE id = ?", [node_id])
+        self.connection.execute("DELETE FROM files WHERE path = ?", [relative])
+
+    def _upsert_file_rows(self, extracted: ExtractedGraph) -> None:
+        changed = set(extracted.files)
+        for relative in sorted(changed):
+            # Replace, rather than merge, the whole file-owned partition.
+            self._delete_file(relative, extracted.service)
+            facts = extracted.files[relative]
+            for node in facts.nodes:
+                self.connection.execute(
+                    "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        node.id,
+                        node.name,
+                        node.type,
+                        node.service,
+                        node.lang,
+                        node.file,
+                        node.span[0] if node.span else None,
+                        node.span[1] if node.span else None,
+                        _json(node.props),
+                    ],
+                )
+            for edge in facts.edges:
+                self.connection.execute(
+                    "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        edge.src,
+                        edge.dst,
+                        edge.type,
+                        edge.resolved,
+                        edge.confidence,
+                        edge.pass_name,
+                        edge.span[0] if edge.span else None,
+                        edge.span[1] if edge.span else None,
+                        _json(edge.props),
+                    ],
+                )
+            file_id = f"file:{extracted.service}/{relative}"
+            if facts.lang != "text":
+                for node_id, node_type in (
+                    (file_id, "file"),
+                    (facts.file_id, "file"),
+                ):
+                    self.connection.execute(
+                        "DELETE FROM nodes WHERE id = ?", [node_id]
+                    )
+                    self.connection.execute(
+                        "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            node_id,
+                            relative if node_type == "file" else extracted.service,
+                            node_type,
+                            extracted.service,
+                            facts.lang,
+                            relative,
+                            None,
+                            None,
+                            _json(facts.props),
+                        ],
+                    )
+                for src, dst in (
+                    (f"{facts.lang}:{extracted.service}", facts.file_id),
+                    (f"{facts.lang}:{extracted.service}", file_id),
+                    (file_id, facts.file_id),
+                ):
+                    self.connection.execute(
+                        "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [src, dst, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
+                    )
+                for node in facts.nodes:
+                    self.connection.execute(
+                        "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [file_id, node.id, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
+                    )
+            self.connection.execute(
+                "INSERT INTO files VALUES (?, ?, ?)",
+                [relative, facts.lang, _json(_facts_dict(facts))],
+            )
+
+    def all_nodes(self) -> list[dict[str, Any]]:
+        """Every node row in the current snapshot, ordered by id.
+
+        Read-only whole-snapshot access for projections that render the graph
+        rather than look one value up. The existing ``query`` kinds stay the only
+        path for targeted lookups; this exists so a tree view does not have to
+        issue one query per node.
+        """
+        return self._query_nodes(
+            "SELECT * FROM nodes ORDER BY id", []
+        )
+
+    def all_edges(self) -> list[dict[str, Any]]:
+        """Every edge row in the current snapshot, ordered for determinism."""
+        return self._query_edges(
+            "SELECT * FROM edges ORDER BY src, dst, type, resolved, pass_name", []
+        )
+
+    def latest_snapshot(self) -> dict[str, Any]:
+        """The current snapshot's id, git sha and extraction mode."""
+        row = self.connection.execute(
+            "SELECT id, git_sha, mode FROM snapshots ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return {"id": None, "git_sha": None, "mode": None}
+        return {"id": row[0], "git_sha": row[1], "mode": row[2]}
+
+    def query(self, kind: str, value: str) -> Any:
+        if kind == "definition":
+            return self._query_nodes(
+                "SELECT * FROM nodes WHERE name = ? AND type IN ('function', 'class') ORDER BY id",
+                [value],
+            )
+        if kind == "references":
+            targets = {value}
+            bare_name = _stable_symbol_name(value)
+            if bare_name:
+                targets.add(bare_name)
+            placeholders = ", ".join("?" for _ in targets)
+            return self._query_edges(
+                f"SELECT * FROM edges WHERE (src IN ({placeholders}) OR dst IN ({placeholders})) "
+                "AND type IN ('CALLS', 'DEPENDS_ON') "
+                "ORDER BY src, dst, pass_name",
+                [*sorted(targets), *sorted(targets)],
+            )
+        if kind == "imports":
+            return self._query_edges(
+                "SELECT * FROM edges WHERE src = ? AND type = 'DEPENDS_ON' ORDER BY dst",
+                [value],
+            )
+        if kind == "neighbors":
+            return self._query_edges(
+                "SELECT * FROM edges WHERE src = ? OR dst = ? ORDER BY src, dst, type",
+                [value, value],
+            )
+        if kind == "cochange":
+            return self._cochange(value)
+        if kind == "orphans":
+            return self._orphans()
+        if kind == "documentation":
+            return self._documentation(value)
+        if kind == "decision":
+            return self._decision(value)
+        raise ValueError(f"unsupported graph query kind: {kind}")
+
+    def record_history(self, history: History) -> None:
+        """Rewrite the derived history rows: pair weights and last changes.
+
+        History is repository-wide, not file-partitioned, so it is replaced
+        whole on every build instead of patched per changed file. Commits
+        themselves are never stored — only what the queries need.
+        """
+
+        self._create_schema()
+        self.connection.execute("DELETE FROM cochange")
+        self.connection.execute("DELETE FROM file_history")
+        for (src, dst), count in sorted(history.pairs.items()):
+            self.connection.execute("INSERT INTO cochange VALUES (?, ?, ?)", [src, dst, count])
+        for path, (sha, date) in sorted(history.last_changed.items()):
+            self.connection.execute(
+                "INSERT INTO file_history VALUES (?, ?, ?)", [path, sha, date]
+            )
+        self.connection.commit()
+
+    def _history_rows(self) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, int]]]:
+        """History tables, or a GraphError.
+
+        An empty answer and an absent answer are different facts: without
+        history nothing can be called isolated, so this fails loudly rather
+        than reporting every file as an orphan.
+        """
+
+        from .service import GraphError
+
+        try:
+            changes = self.connection.execute(
+                "SELECT path, last_commit, last_date FROM file_history"
+            ).fetchall()
+            pairs = self.connection.execute("SELECT src, dst, count FROM cochange").fetchall()
+        except Exception as exc:  # duckdb CatalogException / sqlite no such table
+            raise GraphError(
+                f"this snapshot has no co-change history ({exc}); "
+                "run `apipe graph build --repo <repo>` to record it"
+            ) from exc
+        if not changes:
+            raise GraphError(
+                "this snapshot has no git history; "
+                "run `apipe graph build --repo <repo>` inside a git repository"
+            )
+        return list(changes), list(pairs)
+
+    def _cochange(self, value: str) -> list[dict[str, Any]]:
+        _, pairs = self._history_rows()
+        rows = [
+            {"src": src, "dst": dst, "count": count}
+            for src, dst, count in sorted(pairs, key=lambda row: (-row[2], row[0], row[1]))
+        ]
+        if value:
+            rows = [row for row in rows if value in (row["src"], row["dst"])]
+        return rows
+
+    def _orphans(self) -> list[dict[str, Any]]:
+        changes, pairs = self._history_rows()
+        return adjudication_queue(
+            nodes=self._query_nodes("SELECT * FROM nodes", []),
+            edges=self._query_edges("SELECT * FROM edges", []),
+            last_changed={path: (sha, date) for path, sha, date in changes},
+            pairs=((src, dst) for src, dst, _ in pairs),
+        )
+
+    def all_facts(self) -> dict[str, list[dict[str, Any]]]:
+        """One decoded read of both tables, for whole-graph consumers."""
+        return {
+            "nodes": self._query_nodes("SELECT * FROM nodes ORDER BY id", []),
+            "edges": self._query_edges(
+                "SELECT * FROM edges ORDER BY src, dst, type, pass_name", []
+            ),
+        }
+
+    def _markdown_nodes(self) -> list[dict[str, Any]]:
+        """Every indexed markdown file node, one row per file path.
+
+        A file carries two node rows by design (`file:<service>/<path>` and
+        `<lang>:<service>/<path>`), so the same file arrives twice. Keying on
+        the path reports it once, keeping the `markdown:` id that the
+        DOCUMENTED_BY / RATIONALE_FOR / SUPERSEDES edges use.
+        """
+        by_path: dict[str, dict[str, Any]] = {}
+        for row in self._query_nodes(
+            "SELECT * FROM nodes WHERE lang = 'markdown' AND file IS NOT NULL ORDER BY id",
+            [],
+        ):
+            if not row["file"]:
+                continue
+            existing = by_path.get(row["file"])
+            if existing is None or row["id"].startswith("markdown:"):
+                by_path[row["file"]] = row
+        return list(by_path.values())
+
+    def _record_payload(self, row: dict[str, Any]) -> dict[str, Any]:
+        """A decision record as the queries report it: path, body, status."""
+        return {
+            "node": row["id"],
+            "path": row["file"],
+            "key": row["props"].get("key"),
+            "status": row["props"].get("status"),
+            "scope": row["props"].get("scope"),
+            "supersedes": row["props"].get("supersedes"),
+            "decided_by": row["props"].get("decided_by"),
+            "decided_at": row["props"].get("decided_at"),
+            "decision": row["props"].get("decision", ""),
+        }
+
+    def _decision_records(self) -> list[dict[str, Any]]:
+        return [
+            self._record_payload(row)
+            for row in self._markdown_nodes()
+            if row["props"].get("key")
+        ]
+
+    def _documentation(self, value: str) -> dict[str, Any]:
+        """The doc chain and governing decisions for one node.
+
+        The chain is rebuilt from the snapshot's own markdown list rather than
+        from the stored DOCUMENTED_BY edges, so a query answers the question
+        even for a snapshot built before those edges existed.
+        """
+        markdown = self._markdown_nodes()
+        indexed = {row["file"] for row in markdown}
+        relative = _relative_for(self.connection, value)
+        documents = doc_chain(relative, indexed.__contains__) if relative else []
+        return documentation_result(
+            value,
+            relative or "",
+            documents,
+            {row["file"]: row["props"] for row in markdown},
+            self._decision_records(),
+        )
+
+    def _decision(self, value: str) -> dict[str, Any]:
+        return decision_result(value, self._decision_records())
+
+    def _query_nodes(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = self.connection.execute(sql, params).fetchall()
+        columns = [
+            "id", "name", "type", "service", "lang", "file", "span_start", "span_end", "props_json"
+        ]
+        return [_decode_node(dict(zip(columns, row))) for row in rows]
+
+    def _query_edges(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = self.connection.execute(sql, params).fetchall()
+        columns = [
+            "src", "dst", "type", "resolved", "confidence", "pass_name", "span_start", "span_end", "props_json"
+        ]
+        return [_decode_edge(dict(zip(columns, row))) for row in rows]
+
+    def _save_active_marker(self, extracted: ExtractedGraph, snapshot_id: str) -> None:
+        marker = {
+            "backend": self.backend,
+            "mode": extracted.mode,
+            "store": str(self.path),
+            "snapshot_id": snapshot_id,
+        }
+        _active_marker_path(self.path).write_text(
+            json.dumps(marker, sort_keys=True),
+            encoding="utf-8",
+        )
+
+    def _save_state(
+        self,
+        extracted: ExtractedGraph,
+        snapshot_id: str,
+        prior: dict[str, str] | None = None,
+    ) -> None:
+        state_path = _state_path(self.path)
+        merged: dict[str, Any] = {}
+        for path, raw in (prior or {}).items():
+            if path not in extracted.files and path not in extracted.removed_files:
+                merged[path] = json.loads(raw)
+        for path, facts in extracted.files.items():
+            merged[path] = _facts_dict(facts)
+        state_path.write_text(
+            json.dumps(
+                {
+                    "git_sha": extracted.git_sha,
+                    "repo_root": str(extracted.repo.resolve()),
+                    "snapshot_id": snapshot_id,
+                    "files": {path: merged[path] for path in sorted(merged)},
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
+
+def duckdb_available() -> bool:
+    try:
+        importlib.import_module("duckdb")
+        return True
+    except ImportError:
+        return False
+
+
+def load_state(store_path: Path) -> tuple[dict[str, FileFacts], str | None, str | None]:
+    state_path = _state_path(Path(store_path))
+    if not state_path.exists():
+        return {}, None, None
+    data = json.loads(state_path.read_text(encoding="utf-8"))
+    facts: dict[str, FileFacts] = {}
+    for path, raw in data.get("files", {}).items():
+        nodes = tuple(
+            GraphNode(
+                node["id"], node["name"], node["service"], node["lang"],
+                node["type"], node.get("file"), node.get("props", {}), node.get("span")
+            )
+            for node in raw.get("nodes", [])
+        )
+        edges = tuple(
+            GraphEdge(
+                edge["src"], edge["dst"], edge["type"], edge["resolved"],
+                edge["confidence"], edge["pass_name"], edge.get("span"), edge.get("props", {})
+            )
+            for edge in raw.get("edges", [])
+        )
+        facts[path] = FileFacts(
+            raw["lang"], raw["file_id"], nodes, edges,
+            raw.get("props", {}), raw.get("digest", "")
+        )
+    return facts, data.get("git_sha"), data.get("snapshot_id")
+
+
+def _facts_dict(facts: FileFacts) -> dict[str, Any]:
+    return {
+        "lang": facts.lang,
+        "file_id": facts.file_id,
+        "nodes": [
+            {
+                "id": node.id,
+                "name": node.name,
+                "service": node.service,
+                "lang": node.lang,
+                "type": node.type,
+                "file": node.file,
+                "props": node.props,
+                "span": node.span,
+            }
+            for node in facts.nodes
+        ],
+        "edges": [
+            {
+                "src": edge.src,
+                "dst": edge.dst,
+                "type": edge.type,
+                "resolved": edge.resolved,
+                "confidence": edge.confidence,
+                "pass_name": edge.pass_name,
+                "span": edge.span,
+                "props": edge.props,
+            }
+            for edge in facts.edges
+        ],
+        "props": facts.props,
+        "digest": facts.digest,
+    }
+
+
+def _relative_for(connection: Any, value: str) -> str | None:
+    """The repo-relative path a node id names, or None.
+
+    Accepts a stored node id (`file:`/`markdown:`/`<lang>:` with or without a
+    `#symbol` suffix) and a bare repo-relative path, so an agent can ask about
+    a symbol it just saw in a query result without a second lookup.
+    """
+    if not value:
+        return None
+    if "#" in value:
+        value = value.split("#", 1)[0]
+    for prefix in ("file:", "markdown:"):
+        if value.startswith(prefix):
+            value = value[len(prefix) :]
+            break
+    else:
+        for lang in ("python", "typescript", "tsx", "javascript"):
+            head = f"{lang}:"
+            if value.startswith(head):
+                value = value[len(head) :]
+                break
+    # Prefer the value as stored. Fall back to dropping the `<service>/`
+    # node-id segment only when a prefix was stripped — a bare repo-relative
+    # path may legitimately contain slashes (src/feature/deep/inner.py).
+    if "/" in value and not value.startswith("/"):
+        candidate = value
+        row = connection.execute("SELECT path FROM files WHERE path = ?", [candidate]).fetchone()
+        if row is not None:
+            return row[0]
+        known = connection.execute("SELECT file FROM nodes WHERE file = ? LIMIT 1", [candidate]).fetchone()
+        if known is not None:
+            return known[0]
+        value = value.split("/", 1)[1]
+    row = connection.execute(
+        "SELECT path FROM files WHERE path = ?", [value]
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    known = connection.execute(
+        "SELECT file FROM nodes WHERE file = ? LIMIT 1", [value]
+    ).fetchone()
+    return known[0] if known is not None else None
+
+
+def _stable_symbol_name(value: str) -> str | None:
+    """Return the raw extraction target for a stable node ID.
+
+    Syntactic calls currently retain their source spelling as evidence. A
+    query by stable ID must also find those raw-name edges, while callers can
+    still see exactly what the parser observed.
+    """
+    if "#" not in value:
+        return None
+    symbol_path = value.split("#", 1)[1]
+    # TypeScript overload discriminators are graph-only; strip them before
+    # comparing against the parser's raw call target.
+    symbol_path = symbol_path.split("@", 1)[0]
+    return symbol_path.rsplit(".", 1)[-1] or None
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def _decode_node(row: dict[str, Any]) -> dict[str, Any]:
+    row["props"] = json.loads(row.pop("props_json"))
+    start = row.pop("span_start")
+    end = row.pop("span_end")
+    row["span"] = [start, end] if start is not None and end is not None else None
+    return row
+
+
+def _decode_edge(row: dict[str, Any]) -> dict[str, Any]:
+    row["props"] = json.loads(row.pop("props_json"))
+    start = row.pop("span_start")
+    end = row.pop("span_end")
+    row["span"] = [start, end] if start is not None and end is not None else None
+    return row

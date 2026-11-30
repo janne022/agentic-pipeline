@@ -14,8 +14,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
 
-from hermes_pipeline.controller import Controller, ControllerError  # noqa: E402
-from hermes_pipeline.manifest import ManifestError, load_validate  # noqa: E402
+from agentic_pipeline.controller import Controller, ControllerError  # noqa: E402
+from agentic_pipeline.manifest import ManifestError, load_validate  # noqa: E402
 from test_p3_controller import (  # noqa: E402
     ATTESTING, AUTH, M1_CASE_IDS, PROJECT_ROOT, TEST_REPO, _init_git_repo, _sample_contract,
     _seed_eligible_qa,
@@ -50,9 +50,9 @@ class FakeMerge:
 
 def _root(tmp_path: Path, yaml_text: str | None) -> Path:
     root = tmp_path / "root"
-    (root / ".hermes").mkdir(parents=True)
+    (root / ".apipe").mkdir(parents=True)
     if yaml_text is not None:
-        (root / ".hermes" / "pipeline.yaml").write_text(yaml_text, encoding="utf-8")
+        (root / ".apipe" / "pipeline.yaml").write_text(yaml_text, encoding="utf-8")
     return root
 
 
@@ -134,7 +134,7 @@ def test_disabled_by_default_or_explicitly_refuses_release_disabled(tmp_path, ya
 
 
 def test_repo_manifest_keeps_release_off():
-    assert load_validate(PROJECT_ROOT / ".hermes" / "pipeline.yaml").release_enabled is False
+    assert load_validate(PROJECT_ROOT / ".apipe" / "pipeline.yaml").release_enabled is False
 
 
 # --- one test per missing condition ------------------------------------------
@@ -289,7 +289,7 @@ def test_landed_but_unasserted_merge_is_unresolved(tmp_path):
 
 
 def test_cli_submit_release_reports_release_disabled(tmp_path, capsys):
-    from hermes_pipeline.cli import main
+    from agentic_pipeline.cli import main
     ctrl, head = _eligible(tmp_path, None)
     rc = main(["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", FEATURE,
                "--expected-head-sha", head, "--idempotency-key", "cli-1"])

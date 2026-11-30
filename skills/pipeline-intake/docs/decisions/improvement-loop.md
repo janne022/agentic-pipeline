@@ -6,11 +6,11 @@ decided_at: 2026-09-29
 scope: skills/pipeline-intake
 supersedes: none
 evidence:
-  - "38 merged PRs on janne022/hermes-pipeline as of 2026-09-29, 25 of them in the five days before, i.e. all but the 13 merged on 2026-09-29 (gh pr list --state merged --limit 200)"
+  - "38 merged PRs on janne022/agentic-pipeline as of 2026-09-29, 25 of them in the five days before, i.e. all but the 13 merged on 2026-09-29 (gh pr list --state merged --limit 200)"
   - "docs/decisions/ was empty before this record, so no revisit condition was stored anywhere in the tree"
-  - "src/hermes_pipeline/decisions.py:229 already parses '## Revisit when' into revisit_when and :306 already answers scope_matches(scope, path) -- and that join already has a consumer: violations_for (:515) is the body of the blocking decision-citation gate, handed the diff's changed paths by runner.py:215-216 and listed in manifest.py:277. What has NO consumer is the condition text: revisit_when is read by the parser (:65, :229), by `decisions set` / `decisions get` (cli.py:97, :261) and by tests, and by nothing that acts on it"
-  - "git grep 'ponytail:' on main returns 7 lines; the convention's own scan rule `(#|//) ?ponytail:` -- owned by the ponytail-debt skill, a Hermes plugin skill at ~/.hermes/plugins/ponytail/skills/ponytail-debt, not a file in this tree -- matches 4 of them (src/hermes_pipeline/secrets.py:68, .hermes/pipeline/secrets.py:68, plugins/pipeline-guard/__init__.py:463 and :485). The 3 it misses are an indented comment (src/hermes_pipeline/mergereview.py:150), a docstring line (src/hermes_pipeline/impact.py:627), and tests/fixtures/verdict_comments.json:10, a review comment that merely quotes a marker"
-  - "scope breadth is the hit rate, measured over those 38 landings: 22 (58%) touch src/hermes_pipeline; 25 (66%) touch skills/ or .hermes/ (14 skills/ alone, 14 .hermes/ alone, 25 the union); 3 (8%) skills/pipeline-intake; 0 docs/"
+  - "src/agentic_pipeline/decisions.py:229 already parses '## Revisit when' into revisit_when and :306 already answers scope_matches(scope, path) -- and that join already has a consumer: violations_for (:515) is the body of the blocking decision-citation gate, handed the diff's changed paths by runner.py:215-216 and listed in manifest.py:277. What has NO consumer is the condition text: revisit_when is read by the parser (:65, :229), by `decisions set` / `decisions get` (cli.py:97, :261) and by tests, and by nothing that acts on it"
+  - "git grep 'ponytail:' on main returns 7 lines; the convention's own scan rule `(#|//) ?ponytail:` -- owned by the ponytail-debt skill, a Hermes plugin skill at ~/.hermes/plugins/ponytail/skills/ponytail-debt, not a file in this tree -- matches 4 of them (src/agentic_pipeline/secrets.py:68, .apipe/pipeline/secrets.py:68, plugins/pipeline-guard/__init__.py:463 and :485). The 3 it misses are an indented comment (src/agentic_pipeline/mergereview.py:150), a docstring line (src/agentic_pipeline/impact.py:627), and tests/fixtures/verdict_comments.json:10, a review comment that merely quotes a marker"
+  - "scope breadth is the hit rate, measured over those 38 landings: 22 (58%) touch src/agentic_pipeline; 25 (66%) touch skills/ or .apipe/ (14 skills/ alone, 14 .apipe/ alone, 25 the union); 3 (8%) skills/pipeline-intake; 0 docs/"
   - "kanban t_096f55ec (this spike: trigger selection); kanban t_e6ed72f9 (sibling: unit of iteration, owns the stub-vs-usable question)"
 ---
 
@@ -30,11 +30,11 @@ touched:
    nothing consumes is the condition text);
 2. a `ponytail:` marker whose own line the diff touches — the ceiling is being reached on the line
    that named it;
-3. a dependency record under `.hermes/deps/` for a package that the diff's manifest or lockfile
+3. a dependency record under `.apipe/deps/` for a package that the diff's manifest or lockfile
    change names.
 
-`hpipe revisit --repo . --since <ref>` performs that join offline — no network, no graph snapshot —
-prints the hits, and writes `.hermes/artifacts/last-revisit.json`. It joins only records whose status
+`apipe revisit --repo . --since <ref>` performs that join offline — no network, no graph snapshot —
+prints the hits, and writes `.apipe/artifacts/last-revisit.json`. It joins only records whose status
 is `accepted`: a condition attached to a decision nobody made is not an IOU, and every other surface
 in the repo (`violations_for`, `Decision.governs`) gates the same way. It is advisory by
 construction: exit 0 for `hit` and for `none`, exit 2 only when the diff cannot be obtained, never in
@@ -51,7 +51,7 @@ as a source, and any promotion of this command to a blocking gate. See *Rejected
 
 **What janne must decide** — this record stays `proposed` until he says which:
 
-- **accept**, and the next card builds `hpipe revisit` (one module, one CLI row, one test file);
+- **accept**, and the next card builds `apipe revisit` (one module, one CLI row, one test file);
 - **accept without the dependency source** (sources 1 and 2 only: the two authored condition stores);
 - **reject**, and the pipeline stays additive — the board keeps accumulating features and never
   re-opens one.
@@ -82,7 +82,7 @@ badly, never because the system guessed.
 
 Three sources, all already written by this repo:
 
-- `src/hermes_pipeline/decisions.py` stores `scope:` in frontmatter and parses the `## Revisit when`
+- `src/agentic_pipeline/decisions.py` stores `scope:` in frontmatter and parses the `## Revisit when`
   section into `revisit_when` (`:28`, `:65`, `:229`), and `scope_matches()` (`:306`) already answers
   "does this path fall under this record". **That join has a consumer and a gate already**:
   `violations_for` (`:515`) is the body of the blocking `decision-citation` gate, handed the diff's
@@ -95,8 +95,8 @@ Three sources, all already written by this repo:
   `~/.hermes/plugins/ponytail/skills/ponytail-debt`, not a file in this tree) already owns the scan
   rule (`(#|//) ?ponytail:`), including the rule that the comment prefix is what keeps prose *about*
   the convention out of the ledger.
-- `src/hermes_pipeline/depsscan.py` plus `.hermes/deps/<slug>.json` already hold a decided package's
-  popularity state and advisory headline, verified offline by `hpipe deps scan`.
+- `src/agentic_pipeline/depsscan.py` plus `.apipe/deps/<slug>.json` already hold a decided package's
+  popularity state and advisory headline, verified offline by `apipe deps scan`.
 
 So the missing piece is not a detector, and not even the join. It is one consumer **of the condition
 text**, plus the receipt that makes running it verifiable.
@@ -115,20 +115,20 @@ unit, and the cost when it is wrong.
   is on the record (`decisions get <key> --json` carries `revisit_when`). The join is the *same* join
   the `decision-citation` gate already performs (`violations_for`, `:515`, wired at `manifest.py:277`
   and fed by `runner.py:215-216`), which is the precedent to follow, not a helper to invent. Note for
-  the builder: the committed index `.hermes/decisions.json` deliberately carries only
+  the builder: the committed index `.apipe/decisions.json` deliberately carries only
   `path/status/scope/decided_at/supersedes`, so the condition must be read from the record, not the
   index. Nothing must be built to detect; the missing piece is a consumer of the condition text and
   the receipt.
 - **false positives**: the lowest of the five, and structural rather than statistical. A hit means an
   author wrote a scope and a clause and the change fell inside both. The residual error mode is a
   scope that is too broad — and the scope *is* the hit rate, measured: of the last 38 landings, 22
-  (58%) touch `src/hermes_pipeline`, 25 (66%) `skills/` or `.hermes/` (14 each, union 25), 3 (8%)
+  (58%) touch `src/agentic_pipeline`, 25 (66%) `skills/` or `.apipe/` (14 each, union 25), 3 (8%)
   `skills/pipeline-intake`, 0 `docs/`. A directory prefix is the format's unit (`_scope_dir`,
   `decisions.py:345`), so a record cannot be scoped to a single file; the author's choice is which
   directory, and the rule is the tightest one whose change bears on the condition.
 - **emits**: one card, and only when a hit exists.
 - **done**: the record is either superseded — a merged new record carrying `supersedes: <key>`, with
-  `hpipe decisions check` green; D1.3 rule 2 forbids rewriting the old file — or explicitly confirmed
+  `apipe decisions check` green; D1.3 rule 2 forbids rewriting the old file — or explicitly confirmed
   still true, in which case the completion names the record and the reason. A card closed with
   "looked at it" is not done.
 - **cost when wrong**: one record read at planning time, plus one card that closes as a
@@ -146,9 +146,9 @@ the gate already acts on.
 
 ### 1. A dependency changed
 
-- **signal**: exists in halves. `hpipe deps scan` (`depsscan.py`) already re-verifies
-  `.hermes/deps/<slug>.json` offline and emits `GATE:deps:` findings into
-  `.hermes/artifacts/last-deps-scan.json`; intake §1b already forces a record *before* a package is
+- **signal**: exists in halves. `apipe deps scan` (`depsscan.py`) already re-verifies
+  `.apipe/deps/<slug>.json` offline and emits `GATE:deps:` findings into
+  `.apipe/artifacts/last-deps-scan.json`; intake §1b already forces a record *before* a package is
   added. What is missing is the landed case: the package name is visible in the manifest/lockfile
   diff (`pyproject.toml` + `uv.lock` here, `package.json` + `pnpm-lock.yaml` where frontend), so the
   join is "changed lockfile line names a package that has a record".
@@ -158,7 +158,7 @@ the gate already acts on.
 - **emits**: one card, or nothing — never a gate failure. `deps scan` keeps owning verification, and
   D-E7 stands: promotion to a FAIL gate is a follow-up gated on a measured noise rate.
 - **done**: the record's advisory headline and popularity state are read and either acted on or
-  recorded as unchanged at the new version; `hpipe deps scan` still exits 0.
+  recorded as unchanged at the new version; `apipe deps scan` still exits 0.
 - **cost when wrong**: an interruption about a real advisory — the cheapest kind of wrong. A version
   bump that was supposed to take a fix must not pass silently; that is already this repo's rule for
   `replaces`.
@@ -167,9 +167,9 @@ the gate already acts on.
 
 ### 2. A shared abstraction changed (many callers route through it)
 
-- **signal**: exists, and needs a snapshot. `hpipe graph query references <symbol-id>` lists callers
-  and `hpipe impact <path>` already prints the bounded closure of a change
-  (`src/hermes_pipeline/impact.py`), advisory, at review start; `graph query orphans` is the
+- **signal**: exists, and needs a snapshot. `apipe graph query references <symbol-id>` lists callers
+  and `apipe impact <path>` already prints the bounded closure of a change
+  (`src/agentic_pipeline/impact.py`), advisory, at review start; `graph query orphans` is the
   consumable-symbol queue and PR #51 / the P5 graph card already own that surface. Nothing needs
   building for detection.
 - **false positives**: high as a *card* trigger and that is the whole point — a shared file's closure
@@ -183,12 +183,12 @@ the gate already acts on.
   to avoid.
 - **verdict**: **defer as a trigger.** Revive when a graph snapshot exists on the machine that runs
   the loop (the orphans queue can then join the same report) and when a measured number supports a
-  width threshold. `hpipe impact` also needs a built snapshot, and requiring a graph build at merge
+  width threshold. `apipe impact` also needs a built snapshot, and requiring a graph build at merge
   time is a cost this first version should not pay.
 
 ### 3. A pattern recurred N times (the same shape solved ad hoc in three places)
 
-- **signal**: none exists. `hpipe graph query cochange` measures *coupling* — pair weights from the
+- **signal**: none exists. `apipe graph query cochange` measures *coupling* — pair weights from the
   repository's own commits — and the README is explicit that nothing there judges which pair belongs
   together. Coupling is not duplication; two files that always change together are usually the
   opposite of a repeated solution. Detecting "the same shape solved three times" is semantic
@@ -262,7 +262,7 @@ Each of these is deferred, not dismissed, and each names what would revive it.
   wrong first version: it needs a graph snapshot, which this command deliberately does not. The
   README already defines its unit as adjudication; join it to the same report when a snapshot is
   available.
-- **Promoting `hpipe revisit` to a blocking gate** — the repo's own precedent (D-E7 for `deps scan`)
+- **Promoting `apipe revisit` to a blocking gate** — the repo's own precedent (D-E7 for `deps scan`)
   is advisory first, promotion only on a measured noise rate over real repositories. No measurement
   exists, so no gate. This is the single most important deferral: a gate here would make every
   landing red until the team learns to pass it by habit.
@@ -277,7 +277,7 @@ Each of these is deferred, not dismissed, and each names what would revive it.
 
 ## Design decisions
 
-**The join, precisely.** Input: a diff range, resolved by the same named base chain `hpipe check`
+**The join, precisely.** Input: a diff range, resolved by the same named base chain `apipe check`
 already uses (`--since <ref>` when CI names it, otherwise the resolution order documented in the
 README, including its refusal to fall back to `HEAD~1`). Then, per source:
 
@@ -285,7 +285,7 @@ README, including its refusal to fall back to `HEAD~1`). Then, per source:
 |---|---|---|
 | decision record | status is `accepted`, `scope_matches(record.scope, changed_path)`, and `revisit_when` is non-empty | the record file (the index omits `revisit_when`; read it through the index's `path`) |
 | `ponytail:` marker | an added or removed diff line matches the owning rule `(#\|//) ?ponytail:` | the marker line and the comment lines under it |
-| dependency record | a changed manifest/lockfile line names a package with `.hermes/deps/<slug>.json` | the record's advisory headline and popularity state, verbatim |
+| dependency record | a changed manifest/lockfile line names a package with `.apipe/deps/<slug>.json` | the record's advisory headline and popularity state, verbatim |
 
 Two conditions the table cannot hold in a cell. A `proposed`, `rejected` or `superseded` record never
 fires — a condition attached to a decision nobody made is not an IOU, and `Decision.governs`
@@ -297,7 +297,7 @@ That is also why this record sits at `skills/pipeline-intake/docs/decisions/impr
 its scope is `skills/pipeline-intake`, and only a repo-wide record sits at the repo root.
 
 **Three states, never collapsed** — the repo's own discipline (`SCANNED` / `EMPTY` / `ERROR` in
-`hpipe check`; `popular` / `below-threshold` / `unverified` in `deps scan`):
+`apipe check`; `popular` / `below-threshold` / `unverified` in `deps scan`):
 
 | state | meaning | exit |
 |---|---|---|
@@ -310,11 +310,11 @@ Plus a per-source state: a source that cannot be read at all (no records, no ind
 
 **The build spec** — one card, one sitting:
 
-1. `src/hermes_pipeline/revisit.py`: the join above, stdlib plus the existing package only, no
+1. `src/agentic_pipeline/revisit.py`: the join above, stdlib plus the existing package only, no
    network, no graph build, no writes to any record.
-2. `src/hermes_pipeline/cli.py`: one `revisit` subparser (`--repo`, `--since`, `--json`), following
+2. `src/agentic_pipeline/cli.py`: one `revisit` subparser (`--repo`, `--since`, `--json`), following
    `ux-report` and `deps scan` — an advisory report that is not in the ladder.
-3. Artifact `.hermes/artifacts/last-revisit.json` (already gitignored), shaped like
+3. Artifact `.apipe/artifacts/last-revisit.json` (already gitignored), shaped like
    `last-check.json`: state, hits, and a `provenance` block naming the resolved base, the exact diff
    command, and the file/line counts scanned.
 4. Hits capped at 5 printed, with a truthful `... and K more` line — never a silent truncation.
@@ -327,7 +327,7 @@ Plus a per-source state: a source that cannot be read at all (no records, no ind
    report, at most one card, and the per-source definition of done from *Decision*.
 
 **The lazy alternative, stated so it can be chosen.** If janne wants no new code at all, the step
-reduces to `hpipe decisions list --scope <changed path> --status accepted`, `hpipe decisions get
+reduces to `apipe decisions list --scope <changed path> --status accepted`, `apipe decisions get
 <key>` for each hit, and a grep of the diff for markers using the owner's rule — all of which exist.
 The cost is the one this repo already refuses elsewhere: no receipt, so the step is unverifiable and
 an agent that skips it manufactures evidence. That is the reason for the command, not enthusiasm for
@@ -340,7 +340,7 @@ commands.
 - **Sources never merge into one row.** A decision, a marker and a dependency are three different
   IOUs; the report keeps them apart so a reader can drop one without reading the others.
 - **The command never edits anything.** It reads records and writes one artifact. Retiring a record
-  is a decision (`hpipe decisions set` with `supersedes`), never a side effect of a report.
+  is a decision (`apipe decisions set` with `supersedes`), never a side effect of a report.
 - **The diff, not the working tree.** A dirty checkout must not produce a hit that no landing
   contains.
 - **The marker scan is line-anchored.** Only the lines the diff touches count; the comment prefix
@@ -356,17 +356,17 @@ commands.
 - **A record's scope is its hit rate.** `scope_matches` treats `*` as every path
   (`decisions.py:306-310`), so a record that governs everything fires on every landing, and hits
   that only ever close as "still true" are the failure *Revisit when* below names. Measured over the
-  last 38 landings: 22 (58%) touch `src/hermes_pipeline`, 25 (66%) `skills/` or `.hermes/` (14 each,
+  last 38 landings: 22 (58%) touch `src/agentic_pipeline`, 25 (66%) `skills/` or `.apipe/` (14 each,
   union 25), 3 (8%)
   `skills/pipeline-intake`, 0 `docs/`. This record is scoped to `skills/pipeline-intake` — the
   loop's step, the tightest directory whose change bears on its condition — and deliberately not to
-  the package the command will live in, because a `src/hermes_pipeline` scope would fire on most
+  the package the command will live in, because a `src/agentic_pipeline` scope would fire on most
   landings and say nothing. A directory prefix is the format's unit, so "the command's own file" is
   not expressible as a scope; the report prints the scope on every hit so an over-broad one is
   visible, and the remedy for one is a superseding record.
 - **Markers in docstrings, indented markers, or markers with no upgrade path are invisible.** The
   owning rule `(#|//) ?ponytail:` misses two of the seven `ponytail:` lines on `main` today
-  (`src/hermes_pipeline/mergereview.py:150`, `src/hermes_pipeline/impact.py:627`); `ponytail-debt` —
+  (`src/agentic_pipeline/mergereview.py:150`, `src/agentic_pipeline/impact.py:627`); `ponytail-debt` —
   a Hermes plugin skill at `~/.hermes/plugins/ponytail/skills/ponytail-debt`, not a file in this
   tree — owns that gap, and the join borrows its rule rather than defining a second scanner.
 - **The marker scan is line-anchored on the marker line, and the upgrade path is not on it.** All
@@ -375,9 +375,9 @@ commands.
   hit. Deliberate: the alternative widens the window until every comment near a marker counts.
   Revive by extending the window to the contiguous comment block under the marker when a real
   upgrade shows up as a miss.
-- **Source 3 cannot fire yet.** `.hermes/deps/` holds no record on `main` today
-  (`git ls-tree -r origin/main | grep -c '^\.hermes/deps/'` → 0), so the dependency source
-  contributes nothing until the first `.hermes/deps/<slug>.json` lands. Inert by absence of input,
+- **Source 3 cannot fire yet.** `.apipe/deps/` holds no record on `main` today
+  (`git ls-tree -r origin/main | grep -c '^\.apipe/deps/'` → 0), so the dependency source
+  contributes nothing until the first `.apipe/deps/<slug>.json` lands. Inert by absence of input,
   not by a broken rule — the same failure the whole loop has, one store over.
 - **No coupling, duplication, orphan, flake or staleness signal.** Those are the deferred classes,
   each for the reason given in *Rejected because*.
@@ -408,7 +408,7 @@ Invariants a contributor must keep true:
 ## Revisit when
 
 This record is re-opened when the loop's own measurement says it is noise or inert. Measured on
-`.hermes/artifacts/last-revisit.json` per run and on the board's cards per window:
+`.apipe/artifacts/last-revisit.json` per run and on the board's cards per window:
 
 - **window**: the first 20 landed PRs after the command ships, or 30 days, whichever is later.
   (At the observed rate — 38 merged PRs, 25 of them in the five days before — 20 PRs is roughly a
@@ -435,11 +435,11 @@ Gathered before writing this record (all read-only, against `origin/main` and Gi
 git grep -n "ponytail:" origin/main                         # 7 lines
 git grep -nE '(#|//) ?ponytail:' origin/main                # 4 of them, the owning rule
 git ls-tree -r origin/main --name-only | grep -c docs/decisions   # 0 -- the store is empty
-git show origin/main:src/hermes_pipeline/decisions.py       # :65,:229 revisit_when; :306 scope_matches; :515 violations_for
+git show origin/main:src/agentic_pipeline/decisions.py       # :65,:229 revisit_when; :306 scope_matches; :515 violations_for
 git grep -n "scope_matches" origin/main -- src tests        # :338 filter_records, :515 violations_for, one test
-git show origin/main:src/hermes_pipeline/runner.py | sed -n '211,216p'   # the diffs x scope join, in the ladder
+git show origin/main:src/agentic_pipeline/runner.py | sed -n '211,216p'   # the diffs x scope join, in the ladder
 gh pr list --state merged --limit 200 --json number --jq length          # 38
-gh pr list --state merged --limit 200 --json files --jq '[.[]|select(.files|any(.path|startswith("src/hermes_pipeline")))]|length'   # 22 of 38
+gh pr list --state merged --limit 200 --json files --jq '[.[]|select(.files|any(.path|startswith("src/agentic_pipeline")))]|length'   # 22 of 38  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
 git show pr41:scripts/doc-stale.py                          # NOFILES -> exit 1, on that PR's head only
 ```
 

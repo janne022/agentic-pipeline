@@ -14,10 +14,10 @@ import sys
 import uuid
 import yaml
 
-from hermes_pipeline.acceptance_executor import digest, execute, freeze, verify_frozen
-from hermes_pipeline.acceptance_reports import junit_results
-from hermes_pipeline.controller import Controller, validate_milestone_dag
-from hermes_pipeline.native_adapter import (
+from agentic_pipeline.acceptance_executor import digest, execute, freeze, verify_frozen
+from agentic_pipeline.acceptance_reports import junit_results
+from agentic_pipeline.controller import Controller, validate_milestone_dag
+from agentic_pipeline.native_adapter import (
     create_disposable_native_board,
     execute_rollback,
     probe_native_environment,
@@ -25,10 +25,10 @@ from hermes_pipeline.native_adapter import (
     run_fault_matrix_simulation,
     run_shadow_comparison,
 )
-from hermes_pipeline.testing_contracts import resolve_strategy, validate_contract
+from agentic_pipeline.testing_contracts import resolve_strategy, validate_contract
 
 root = Path(__file__).resolve().parents[1]
-out = root / ".hermes/artifacts/pipeline-v2" / f"p5-{uuid.uuid4()}"
+out = root / ".apipe/artifacts/pipeline-v2" / f"p5-{uuid.uuid4()}"
 out.mkdir(parents=True, mode=0o700)
 
 delivery_sha = digest((root / "features/pipeline-v2/delivery.feature").read_bytes())

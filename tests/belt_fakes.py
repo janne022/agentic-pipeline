@@ -1,6 +1,6 @@
-"""Fakes for the `hpipe run` belt tests (issue #275).
+"""Fakes for the `apipe run` belt tests (issue #275).
 
-`FakeController` stands in for ``hermes_pipeline.controller.Controller``. It
+`FakeController` stands in for ``agentic_pipeline.controller.Controller``. It
 models only the lifecycle the belt drives, but every call is checked against
 the real public API: the method must be in the frozen import-surface list, must
 not be private, and its arguments must bind to the real method's signature.
@@ -17,7 +17,7 @@ import copy
 import inspect
 from typing import Any
 
-from hermes_pipeline import controller as real_controller
+from agentic_pipeline import controller as real_controller
 
 
 class Crash(RuntimeError):

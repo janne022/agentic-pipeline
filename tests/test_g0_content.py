@@ -1,6 +1,6 @@
 """G0 slice B: tokens, allow-pragma, empty-body rules (comment 6 section 5)."""
 
-from hermes_pipeline.g0 import g0_scan
+from agentic_pipeline.g0 import g0_scan
 from test_g0_diff import make_diff
 
 
@@ -145,18 +145,18 @@ def test_a_fresh_vendor_does_not_self_flag(tmp_path):
     ``TODO_RE`` literal, the token literal `_empty_python_body` compares
     against, and the comment naming the token rule. So every repository that
     adopted the toolkit began by failing g0-laziness on the toolkit's own
-    source, and its first `hpipe init` commit could not go green. The escapes
+    source, and its first `apipe init` commit could not go green. The escapes
     belong in the vendored source (see dbguard.py for the same paradox), not in
     a hand-edited copy that the next re-vendor erases.
     """
-    from hermes_pipeline.init import VENDORED_MODULES, vendor_pipeline
+    from agentic_pipeline.init import VENDORED_MODULES, vendor_pipeline
 
     vendor_pipeline(tmp_path)
-    vendored = tmp_path / ".hermes" / "pipeline"
+    vendored = tmp_path / ".apipe" / "pipeline"
     diff = make_diff(
         [
             (
-                f".hermes/pipeline/{name}",
+                f".apipe/pipeline/{name}",
                 (vendored / name).read_text(encoding="utf-8").splitlines(),
                 [],
             )

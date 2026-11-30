@@ -15,7 +15,7 @@ wrapped command's status.
 
 The mode is FULL (fail closed) unless every check below passes:
 
-* the event is `pull_request` (`GITHUB_EVENT_NAME`) and `HPIPE_TESTS_FULL` is not 1;
+* the event is `pull_request` (`GITHUB_EVENT_NAME`) and `APIPE_TESTS_FULL` is not 1;
 * the base can be fetched and diffed (`git diff --name-status -M base...head`);
 * the changed set is non-empty and at most MAX_CHANGED files;
 * no changed path is a full trigger (test config, dependency pins, CI, the
@@ -52,7 +52,7 @@ MAX_CHANGED = 150
 FULL_THRESHOLD_PERCENT = 70
 LIST_LIMIT = 50
 
-PKG = "src/hermes_pipeline"
+PKG = "src/agentic_pipeline"  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
 TRIGGER_BASENAMES = {
     "conftest.py",
     "pyproject.toml",
@@ -63,14 +63,14 @@ TRIGGER_BASENAMES = {
     "tox.ini",
 }
 TRIGGER_EXACT = {
-    ".hermes/pipeline.yaml",
+    ".apipe/pipeline.yaml",
     "tools/affected_tests.py",
     "tools/graph_cache.py",
     f"{PKG}/__init__.py",
 }
 TRIGGER_PREFIXES = (
     ".github/",
-    ".hermes/pipeline/",
+    ".apipe/pipeline/",
     f"{PKG}/repo_graph/",
     "tests/fixtures/",
 )
@@ -439,8 +439,8 @@ def decide(
 
     try:
         files = list_universe(repo, universe, exclude)
-        if env.get("HPIPE_TESTS_FULL") == "1":
-            return full("HPIPE_TESTS_FULL=1")
+        if env.get("APIPE_TESTS_FULL") == "1":
+            return full("APIPE_TESTS_FULL=1")
         if env.get("GITHUB_EVENT_NAME") != "pull_request":
             return full(f"event is {env.get('GITHUB_EVENT_NAME') or 'not set'}, not pull_request")
         if changed is None:

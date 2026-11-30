@@ -6,10 +6,10 @@ import pytest
 
 def parser():
     # An assertion, not an import error, is the initial missing-behavior RED.
-    import hermes_pipeline
+    import agentic_pipeline
     import importlib.util
-    assert importlib.util.find_spec('hermes_pipeline.acceptance_reports'), 'strict acceptance report parser is missing'
-    from hermes_pipeline.acceptance_reports import cucumber_results, junit_results, ReportError
+    assert importlib.util.find_spec('agentic_pipeline.acceptance_reports'), 'strict acceptance report parser is missing'
+    from agentic_pipeline.acceptance_reports import cucumber_results, junit_results, ReportError
     return cucumber_results, junit_results, ReportError
 
 

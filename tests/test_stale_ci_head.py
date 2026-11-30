@@ -2,8 +2,8 @@ import sqlite3
 
 import pytest
 
-from hermes_pipeline.ci_admission import CIAdmissionAuthority
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.ci_admission import CIAdmissionAuthority
+from agentic_pipeline.controller import Controller, ControllerError
 
 
 HEAD = "a" * 40
@@ -352,7 +352,7 @@ def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
 
 
 def test_cli_submit_release_reports_release_disabled_without_a_provider(tmp_path, capsys, monkeypatch):
-    from hermes_pipeline.cli import main
+    from agentic_pipeline.cli import main
     ctrl = controller_with_feature(tmp_path)
     argv = ["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", "feature",
             "--expected-head-sha", HEAD]

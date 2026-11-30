@@ -1,4 +1,4 @@
-from hermes_pipeline.graph_view import _attribute_consumers
+from agentic_pipeline.graph_view import _attribute_consumers
 
 
 def test_local_name_shadows_only_the_leading_dotted_receiver():

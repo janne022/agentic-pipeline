@@ -19,7 +19,7 @@ TESTS = [
     "tests/test_refactor_rename.py::TestReportedOnly::test_string_comment_and_markdown_are_listed_and_untouched",  # g0:allow:secrets t_d8a19365
 ]
 
-TARGET = "src/hermes_pipeline/refactor_rename.py"
+TARGET = "src/agentic_pipeline/refactor_rename.py"
 
 # The mutation: rewrite whole LINES with a word-boundary regex, exactly the
 # text replace D4.3 rules out. Every identifier on the line goes, including

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from hermes_pipeline import graph_view
+from agentic_pipeline import graph_view
 
 
 def test_reference_evidence_is_scanned_once_per_path_not_once_per_row(

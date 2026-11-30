@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_pipeline import guard_adapter
+from agentic_pipeline import guard_adapter
 
-WHEEL_NAME = "hermes_pipeline-0.1.1-py3-none-any.whl"
+WHEEL_NAME = "agentic_pipeline-0.1.1-py3-none-any.whl"
 BAD_PIN = ("version: 1\ngate_source:\n  mode: release\n  version: \"0.1.1\"\n"
            "  sha256: \"zz\"\n")
 
@@ -30,11 +30,11 @@ def _target(tmp_path: Path, manifest: str, *, vendored_copy: bool = True) -> Pat
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     (repo / "a.txt").write_text("x\n")
-    (repo / ".hermes").mkdir()
-    (repo / ".hermes" / "pipeline.yaml").write_text(manifest, encoding="utf-8")
+    (repo / ".apipe").mkdir()
+    (repo / ".apipe" / "pipeline.yaml").write_text(manifest, encoding="utf-8")
     if vendored_copy:
-        (repo / ".hermes" / "pipeline").mkdir()
-        (repo / ".hermes" / "pipeline" / "run_gate.py").write_text("import sys\nsys.exit(0)\n")
+        (repo / ".apipe" / "pipeline").mkdir()
+        (repo / ".apipe" / "pipeline" / "run_gate.py").write_text("import sys\nsys.exit(0)\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init")
     return repo
@@ -52,9 +52,9 @@ def env(tmp_path, monkeypatch):
         f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n", encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("HPIPE_GATE_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("APIPE_GATE_CACHE", str(tmp_path / "cache"))
     monkeypatch.setattr(guard_adapter, "_push_base", lambda cwd: "main")
-    monkeypatch.delenv("HPIPE_DIFF_SOURCE", raising=False)
+    monkeypatch.delenv("APIPE_DIFF_SOURCE", raising=False)
     return log
 
 
@@ -79,7 +79,7 @@ def test_invalid_release_pin_blocks_instead_of_running_the_vendored_runner(
     calls = _record_runs(monkeypatch)
     failures = guard_adapter.push_gate_failures(str(repo), "HEAD")
     assert len(failures) == 1
-    assert failures[0].startswith("[gate-source] .hermes/pipeline.yaml pins release gates "
+    assert failures[0].startswith("[gate-source] .apipe/pipeline.yaml pins release gates "
                                   "but does not validate (")
     assert failures[0].endswith("); refusing to fall back to the vendored copy. "
                                 "Fix the manifest.")

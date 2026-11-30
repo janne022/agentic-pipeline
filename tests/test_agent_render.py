@@ -3,9 +3,9 @@ import tomllib
 
 import pytest
 
-from hermes_pipeline import agent_render as ar
-from hermes_pipeline.agent_roles import REQUIRED_ROLES, load_manifest
-from hermes_pipeline.cli import main
+from agentic_pipeline import agent_render as ar
+from agentic_pipeline.agent_roles import REQUIRED_ROLES, load_manifest
+from agentic_pipeline.cli import main
 
 ROLES = load_manifest()
 READ_ONLY = [n for n in REQUIRED_ROLES if ROLES[n]["access"] == "read-only"]
@@ -122,7 +122,7 @@ def test_doctor_missing_wrong_permission_unknown(tmp_path, capsys):
     del data["agent"]["qa-judge"]
     data["agent"]["researcher"]["permission"]["bash"] = "allow"
     data["agent"]["rogue"] = {}
-    data["agent"]["hpipe-reviewer"] = {}
+    data["agent"]["apipe-reviewer"] = {}
     path.write_text(json.dumps(data), encoding="utf-8")
     report = ar.validate("opencode", tmp_path)
     assert report["missing"] == ["qa-judge"]

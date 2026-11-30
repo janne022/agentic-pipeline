@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.cli import main
-from hermes_pipeline.controller import Controller
-from hermes_pipeline.traceability import TraceError, build_ledger
+from agentic_pipeline.cli import main
+from agentic_pipeline.controller import Controller
+from agentic_pipeline.traceability import TraceError, build_ledger
 
 HEAD = "1" * 40
 SHA = "a" * 64
@@ -202,7 +202,7 @@ def test_all_verified_has_no_traceability_refusal_and_list_is_bounded(tmp_path):
     assert _trace_reasons(res["reasons"]) == []
     assert _trace_reasons(ctrl.evaluate_release(FEATURE, expected_head_sha=HEAD)["reasons"]) == []
     many = {f"R{i}": f"c{i}" for i in range(30)}
-    from hermes_pipeline.traceability import unverified_requirements
+    from agentic_pipeline.traceability import unverified_requirements
     ledger = {"requirements": [{"requirement_id": r, "state": "missing"} for r in many]}
     out = unverified_requirements(ledger)
     assert len(out) == 21 and out[-1] == "...+10 more"

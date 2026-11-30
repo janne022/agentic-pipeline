@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
-from hermes_pipeline.mergereview import (
+from agentic_pipeline.mergereview import (
     SHA_RE,
     ReviewEvidence,
     ReviewGhError,
@@ -31,7 +31,7 @@ from hermes_pipeline.mergereview import (
     verdict_sign,
 )
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 
 VERDICT_FIXTURES = json.loads(
     (Path(__file__).parent / "fixtures" / "verdict_comments.json").read_text()
@@ -357,7 +357,7 @@ class TestVerdictSign:
     """The verdict's SIGN, read from the body (t_7bbedf51).
 
     The gate must not count a blocking verdict as a review. These bodies are
-    the real shapes posted on janne022/hermes-pipeline (PRs #40, #41, #53).
+    the real shapes posted on janne022/agentic-pipeline (PRs #40, #41, #53).
     """
 
     def test_request_changes_is_negative(self):
@@ -416,7 +416,7 @@ class TestVerdictSign:
 
 
 class TestRealVerdictBodies:
-    """The verdict comments actually posted on janne022/hermes-pipeline.
+    """The verdict comments actually posted on janne022/agentic-pipeline.
 
     Verbatim: a cleaned-up fixture is exactly how the first cut of this sign
     read passed its own test — the prose that broke it (a quoted requirement,

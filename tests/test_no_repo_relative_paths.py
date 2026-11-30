@@ -2,12 +2,12 @@
 
 ``Path(__file__).parents[2]`` is the repo root in a checkout and a directory in
 site-packages in an installed wheel. Every such multi-level climb in
-``src/hermes_pipeline`` is listed in ALLOWLIST with the reason and the follow-up
+``src/agentic_pipeline`` is listed in ALLOWLIST with the reason and the follow-up
 that removes it. A new hit fails; an entry that matches nothing also fails, so
 the list only shrinks. ``tests/test_wheel_install.py`` carries one strict xfail
 per user-visible step these entries break (none are left for the asset steps).
 
-Key format: ``"<path relative to src/hermes_pipeline>:<substring of the line>"``.
+Key format: ``"<path relative to src/agentic_pipeline>:<substring of the line>"``.
 An entry may match several lines in the file (one substring, several hits).
 """
 
@@ -16,12 +16,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-PKG = Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline"
+PKG = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline"
 HIT = re.compile(r"parents\[|\.parent\.parent")
 
 ALLOWLIST: dict[str, str] = {
     "assets.py:here.parents[2]": "the one resolver: identity-checked source layout "
-    "(<root>/src/hermes_pipeline + pyproject.toml), else the packaged data; "
+    "(<root>/src/agentic_pipeline + pyproject.toml), else the packaged data; "
     "every other module asks assets.path()",
     "agent_roles.py:target = args.target or Path(__file__)": "default --target is the "
     "checkout's .claude/agents; follow-up: require --target or use the cwd repo",
@@ -33,11 +33,11 @@ ALLOWLIST: dict[str, str] = {
     "a checkout only; follow-up: pass the root in explicitly",
     "native_adapter.py:shadow_controller.db\", root=Path(__file__)": "shadow harness runs "
     "from a checkout only; follow-up: pass the root in explicitly",
-    "manifest.py:repo_root = manifest_path.parent.parent": "manifest at <repo>/.hermes/"
+    "manifest.py:repo_root = manifest_path.parent.parent": "manifest at <repo>/.apipe/"
     "pipeline.yaml: climbs the target repo layout, not the package; follow-up: derive from "
     "an explicit repo argument",
     "init.py:ROOT = HERE.parent.parent": "inside the template text of the vendored "
-    "run_gate script written into a target repo (.hermes/pipeline -> repo root); not "
+    "run_gate script written into a target repo (.apipe/pipeline -> repo root); not "
     "executed from the package; legitimate, remove if the template changes",
     "station_update.py:cand = pkg.parent.parent": "dev-checkout fallback; identity-checked, "
     "returns None in an installed wheel (PR #332)",

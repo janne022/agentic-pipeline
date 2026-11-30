@@ -9,19 +9,19 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import controller as ctrl_mod
-from hermes_pipeline.acceptance_executor import verify_artifacts
+from agentic_pipeline import controller as ctrl_mod
+from agentic_pipeline.acceptance_executor import verify_artifacts
 
 
 def test_receipt_path_helper_accepts_a_plain_path_and_refuses_a_symlinked_parent(tmp_path):
     worktree = tmp_path / "wt"
-    (worktree / ".hermes").mkdir(parents=True)
-    rec = worktree / ".hermes" / "artifacts" / "controller" / "M1-x.json"
+    (worktree / ".apipe").mkdir(parents=True)
+    rec = worktree / ".apipe" / "artifacts" / "controller" / "M1-x.json"
     ctrl_mod._require_safe_receipt_path(worktree, rec)
     outside = tmp_path / "outside"
     outside.mkdir()
     try:
-        (worktree / ".hermes" / "artifacts").symlink_to(outside, target_is_directory=True)
+        (worktree / ".apipe" / "artifacts").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("directory symlinks are unavailable")
     with pytest.raises(ctrl_mod.ControllerError) as denied:
@@ -60,7 +60,7 @@ def _seed(conn, worktree: Path, n: int):
     rows_j, rows_e = [], []
     for i in range(n):
         mid = f"M{i % 7}"
-        rel = f".hermes/artifacts/controller/{mid}-{i:08x}-0000-0000-0000-000000000000.json"
+        rel = f".apipe/artifacts/controller/{mid}-{i:08x}-0000-0000-0000-000000000000.json"
         body = json.dumps({"i": i}).encode()
         (worktree / rel).parent.mkdir(parents=True, exist_ok=True)
         if i % 5 != 0:  # every 5th receipt file is missing: must be skipped

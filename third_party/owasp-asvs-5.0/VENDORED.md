@@ -11,7 +11,7 @@ license: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
 
 Attribution: OWASP Application Security Verification Standard 5.0.0, (c) OWASP
 Foundation and the ASVS contributors, licensed CC BY-SA 4.0. The JSON file is
-vendored unmodified; `hermes_pipeline.asvs` checks its sha256 against the line
+vendored unmodified; `agentic_pipeline.asvs` checks its sha256 against the line
 above and refuses to load on mismatch.
 
 Use: coverage intent, not certification. Mapping a contract to these
@@ -19,4 +19,4 @@ categories is not an ASVS assessment.
 
 To bump: download the new file at a new pinned commit, replace it, update
 `commit`, `tag`, `path`, `raw`, `sha256`, `size` here, and update
-`PINNED_VERSION` and `DATA_NAME` in `src/hermes_pipeline/asvs.py`.
+`PINNED_VERSION` and `DATA_NAME` in `src/agentic_pipeline/asvs.py`.

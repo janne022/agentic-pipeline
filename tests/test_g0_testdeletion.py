@@ -1,6 +1,6 @@
 """G0 slice C: test-deletion (a)+(b), skip markers (comment 6 section 5)."""
 
-from hermes_pipeline.g0 import g0_scan
+from agentic_pipeline.g0 import g0_scan
 from test_g0_diff import make_diff
 
 

@@ -15,8 +15,8 @@ from unittest.mock import patch
 
 import pytest
 
-from hermes_pipeline.repo_graph import build_graph, query_graph
-from hermes_pipeline.repo_graph.service import GraphError
+from agentic_pipeline.repo_graph import build_graph, query_graph
+from agentic_pipeline.repo_graph.service import GraphError
 
 
 def _write(path: Path, content: str) -> Path:
@@ -156,7 +156,7 @@ class TestHistoryCli:
     def test_build_reports_history_and_cli_serves_the_queue(
         self, tmp_path: Path, capsys
     ) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = _history_repo(tmp_path)
         assert main(["graph", "build", "--repo", str(repo), "--full"]) == 0
@@ -171,7 +171,7 @@ class TestHistoryCli:
 
     def test_orphan_queue_survives_the_sqlite_fallback(self, tmp_path: Path) -> None:
         repo = _history_repo(tmp_path)
-        store_module = sys.modules["hermes_pipeline.repo_graph.store"]
+        store_module = sys.modules["agentic_pipeline.repo_graph.store"]
         with patch.object(store_module, "duckdb_available", return_value=False):
             report = build_graph(repo, incremental=False)
 

@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.advise import build_advice
-from hermes_pipeline.advise import bundle as bundle_module
-from hermes_pipeline.advise.bundle import AdviceError, build_bundle, validate_bundle
+from agentic_pipeline.advise import build_advice
+from agentic_pipeline.advise import bundle as bundle_module
+from agentic_pipeline.advise.bundle import AdviceError, build_bundle, validate_bundle
 
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)
 ADVICE_DIR = Path(bundle_module.__file__).parent
@@ -139,8 +139,8 @@ class TestConfidenceCeilingBites:
         lifted, a generator asking for 1.0 gets 1.0, and the bundle no longer
         distinguishes "the tool measured this" from "the tool asserted this".
         """
-        import hermes_pipeline.advise.architecture_signal as arch
-        import hermes_pipeline.advise.typescript_signal as ts
+        import agentic_pipeline.advise.architecture_signal as arch
+        import agentic_pipeline.advise.typescript_signal as ts
 
         repo = _js_repo(tmp_path)
         honest = build_advice(repo, signal="typescript", now=NOW, offline=True, confidence=1.0)
@@ -181,7 +181,7 @@ class TestFreshnessBites:
     def test_age_is_measured_from_the_oldest_fact(self):
         from datetime import timedelta
 
-        from hermes_pipeline.advise.bundle import Detected
+        from agentic_pipeline.advise.bundle import Detected
 
         old = NOW - timedelta(days=2)
         bundle = build_bundle(
@@ -198,7 +198,7 @@ class TestFreshnessBites:
     def test_a_future_fact_does_not_produce_a_negative_age(self):
         from datetime import timedelta
 
-        from hermes_pipeline.advise.bundle import Detected
+        from agentic_pipeline.advise.bundle import Detected
 
         bundle = build_bundle(
             signal="typescript",

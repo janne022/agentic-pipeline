@@ -2,7 +2,7 @@
 
 Two surfaces the gate test file does not reach: the gate's position in the
 ladder (a FAIL must not be masked by an earlier gate, and the full run must
-still be green with no records), and the vendored `.hermes/pipeline/` copy CI
+still be green with no records), and the vendored `.apipe/pipeline/` copy CI
 actually executes.
 """
 
@@ -12,8 +12,8 @@ import json
 import subprocess
 import sys
 
-from hermes_pipeline.cli import main
-from hermes_pipeline.init import vendor_pipeline
+from agentic_pipeline.cli import main
+from agentic_pipeline.init import vendor_pipeline
 
 PR_BODY = "## Requirements\nr\n\n## Acceptance\na\n\n## Decisions\n\nnone\n"
 CLEAN = (
@@ -25,7 +25,7 @@ CLEAN = (
 
 def _repo(tmp_path):
     r = tmp_path / "repo"
-    (r / ".hermes").mkdir(parents=True)
+    (r / ".apipe").mkdir(parents=True)
     (r / "src").mkdir()
     (r / "src/app.py").write_text("x = 1\n")
     return r
@@ -55,7 +55,7 @@ def _run(repo, pr_body, gates=()):
     ]
     code = main([*args, *gates])
     artifact = json.loads(
-        (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+        (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
     )
     return code, {g["name"]: g for g in artifact["gates"]}
 
@@ -70,12 +70,12 @@ class TestLadderIntegration:
 
     def test_the_gate_is_ordered_after_pr_checklist_and_before_unit(self, tmp_path):
         repo = _repo(tmp_path)
-        (repo / ".hermes" / "pipeline.yaml").write_text(
+        (repo / ".apipe" / "pipeline.yaml").write_text(
             'version: 1\ngates:\n  unit: { cmd: "true" }\n'
         )
         _run(repo, PR_BODY)
         artifact = json.loads(
-            (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
         )
         names = [g["name"] for g in artifact["gates"]]
         assert names.index("pr-checklist") < names.index("decision-citation")
@@ -98,7 +98,7 @@ class TestLadderIntegration:
         gates = {
             g["name"]: g
             for g in json.loads(
-                (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+                (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
             )["gates"]
         }
         assert code == 1
@@ -136,17 +136,17 @@ class TestLadderIntegration:
         capsys.readouterr()
         assert code == 1
         assert gates["decision-citation"]["status"] == "FAIL"
-        assert not (repo / ".hermes" / "decisions.json").exists()
+        assert not (repo / ".apipe" / "decisions.json").exists()
 
 
 class TestVendoredCopy:
     def test_vendored_gates_run_in_a_fresh_checkout(self, tmp_path):
-        """CI executes .hermes/pipeline/run_gate.py with only pyyaml."""
+        """CI executes .apipe/pipeline/run_gate.py with only pyyaml."""
         checkout = tmp_path / "checkout"
         checkout.mkdir()
-        (checkout / ".hermes").mkdir()
+        (checkout / ".apipe").mkdir()
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
         subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
         subprocess.run(
             ["git", "-c", "user.email=t@t", "-c", "user.name=t",
@@ -161,17 +161,17 @@ class TestVendoredCopy:
             # A declared diff that names no files is EMPTY and runs no gate
             # (card t_f4729c55), so stage the vendored tree: `git diff HEAD`
             # must have something to scan for the gate to be planned.
-            "HPIPE_DIFF_SOURCE": "HEAD",
+            "APIPE_DIFF_SOURCE": "HEAD",
         }
         subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "decision-citation"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
         data = json.loads(
-            (checkout / ".hermes" / "artifacts" / "last-check.json").read_text()
+            (checkout / ".apipe" / "artifacts" / "last-check.json").read_text()
         )
         assert data["exit_code"] == 0
         assert [g["name"] for g in data["gates"]] == ["decision-citation"]
@@ -180,6 +180,6 @@ class TestVendoredCopy:
         target = tmp_path / "target"
         names = {f.name for f in vendor_pipeline(target)}
         assert "decisions.py" in names
-        text = (target / ".hermes" / "pipeline" / "decisions.py").read_text()
+        text = (target / ".apipe" / "pipeline" / "decisions.py").read_text()
         assert "from ." not in text
-        assert "hermes_pipeline" not in text
+        assert "agentic_pipeline" not in text

@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from hermes_pipeline import ci_snapshot
-from hermes_pipeline.mergeauth import SourceError
+from agentic_pipeline import ci_snapshot
+from agentic_pipeline.mergeauth import SourceError
 
 HEAD = "a" * 40
 BASE = "b" * 40

@@ -36,7 +36,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "pipeline-guard" / "__init__.py"
-RUN_GATE = Path(".hermes") / "pipeline" / "run_gate.py"  # relative to the pushed repo
+RUN_GATE = Path(".apipe") / "pipeline" / "run_gate.py"  # relative to the pushed repo
 PUSH_GATES = ("secrets", "g0-laziness", "db-guard")
 # Worst case 30 + 20 + 120 + 3 * 240 = 890 s, inside the 1200 s hook timeout in
 # .claude/settings.json: a hook that times out does not block the call.
@@ -48,7 +48,7 @@ _LEADING_CD_RE = re.compile(r"""^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)"
 
 
 def _load_plugin() -> Any:
-    spec = importlib.util.spec_from_file_location("hpipe_pipeline_guard", PLUGIN)
+    spec = importlib.util.spec_from_file_location("apipe_pipeline_guard", PLUGIN)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {PLUGIN}")
     module = importlib.util.module_from_spec(spec)
@@ -206,7 +206,7 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
         cwd=cwd, capture_output=True, timeout=120,
     )
     diff = f"refs/remotes/origin/{base}...{source}"
-    env = dict(os.environ, HPIPE_DIFF_SOURCE=diff, PYTHONUTF8="1")
+    env = dict(os.environ, APIPE_DIFF_SOURCE=diff, PYTHONUTF8="1")
     failures = []
     for gate in PUSH_GATES:
         proc = subprocess.run(

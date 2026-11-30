@@ -1,7 +1,7 @@
 """Lease ordering must come from an explicit sequence, never sqlite rowid (#194)."""
 import sqlite3
 
-from hermes_pipeline.controller import Controller
+from agentic_pipeline.controller import Controller
 
 _COLS = "feature_id, milestone_id, canonical_worktree, worker_id, run_id, status, acquired_at, expires_at"
 

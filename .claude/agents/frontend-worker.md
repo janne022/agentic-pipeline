@@ -1,7 +1,7 @@
 ---
 name: frontend-worker
 description: Implementer for a scoped frontend change in its own git worktree. Use for a planned card or PR with explicit acceptance criteria. Never reviews its own work.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__Claude_Browser__preview_start, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__find, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__Claude_Browser__read_console_messages, mcp__Claude_Browser__browser_batch, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__apipe-dev__wsl_pytest, mcp__apipe-dev__pr_state, mcp__apipe-dev__ci_failure, mcp__apipe-dev__run_gates, mcp__apipe-dev__diff_summary, mcp__Claude_Browser__preview_start, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__find, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__Claude_Browser__read_console_messages, mcp__Claude_Browser__browser_batch, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list
 model: sonnet
 ---
 
@@ -15,8 +15,8 @@ Rules:
   pipeline-guard hook runs the diff gates on push.
 - Do not weaken tests, invariants, fail-closed paths or security checks to make
   something pass. If a requirement cannot be met, stop and report why.
-- Generated files: edit `.hermes/pipeline.yaml` and regenerate
-  `.github/workflows/pipeline.yml` with `hpipe ci-template --repo .`; never
+- Generated files: edit `.apipe/pipeline.yaml` and regenerate
+  `.github/workflows/pipeline.yml` with `apipe ci-template --repo .`; never
   hand-edit the generated workflow.
 - Add or update tests for every behaviour change, including the failure path.
 - Before you push or hand back, run the focused tests yourself: the tests you
@@ -51,7 +51,7 @@ claiming visual verification.
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
 
-## Code graph (hpipe MCP tools)
+## Code graph (apipe MCP tools)
 
 Before changing a symbol, use `graph_definition` to locate it and
 `graph_references` / `graph_neighbors` to find its callers and dependents; use
@@ -60,7 +60,7 @@ run `decisions_list` (filter by `scope`) and `decisions_get` for each accepted
 decision whose scope the diff touches.
 Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
 snapshot, say so in your report and fall back to Grep; do not build one yourself
-unless asked (`hpipe graph build --repo <repo>`).
+unless asked (`apipe graph build --repo <repo>`).
 
 ## Efficient tool use
 
@@ -76,7 +76,7 @@ transcripts (1,547 tool calls) found most of it spent on the habits below.
   replace. (Seen: 86 heredoc edits.)
 - **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
   background command notifies you when it finishes. (Seen: 70 polls.)
-- **Use the `hpipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
+- **Use the `apipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
   returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
   - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
     snapshot of the worktree; counts, failing ids, traceback tails. Not

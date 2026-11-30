@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from hermes_pipeline import prompt_guard
+from agentic_pipeline import prompt_guard
 
 BODY = "aB3dE5gH7jK9" + "mN1pQ3sT5vW7yZ"  # 26 chars, high variety
 TAIL = "0123456789" + "Qx7Lm2Pz9R"
@@ -64,7 +64,7 @@ def test_each_detector_blocks_and_never_leaks(monkeypatch, capsys, detector):
     "text",
     [
         "Please refactor the guard module and add tests for the failure path.",
-        "see https://github.com/janne022/hermes-pipeline/pull/314 for context",
+        "see https://github.com/janne022/agentic-pipeline/pull/314 for context",
         "https://example.com/docs?page=2&q=token",
         "commit " + "a1b2c3d4e5" * 4 + " broke it",
         "id 123e4567-e89b-12d3-a456-426614174000 is the run",
@@ -97,7 +97,7 @@ def test_allow_marker_must_be_exact(monkeypatch, capsys):
 def test_internal_error_fails_open_with_warning(monkeypatch, capsys, stdin):
     code, out, err = _run(monkeypatch, capsys, stdin)
     assert code == 0 and out == ""
-    assert err.startswith("hpipe-prompt-guard:") and len(err.strip().splitlines()) == 1
+    assert err.startswith("apipe-prompt-guard:") and len(err.strip().splitlines()) == 1
 
 
 def test_large_prompt_is_fast(monkeypatch, capsys):

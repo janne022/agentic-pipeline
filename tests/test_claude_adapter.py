@@ -12,8 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "conformance"))
 
 from claude_fake import FakeClaude  # noqa: E402
-from hermes_pipeline import claude_adapter as ca  # noqa: E402
-from hermes_pipeline import model_routing as mr  # noqa: E402
+from agentic_pipeline import claude_adapter as ca  # noqa: E402
+from agentic_pipeline import model_routing as mr  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
@@ -45,7 +45,7 @@ def test_start_runs_in_worktree_with_role_flags(tmp_path):
     assert flag(argv, "--permission-mode") == "acceptEdits"
     assert flag(argv, "--tools") == "Read,Grep,Glob,Edit,Write,Bash"
     allowed = flag(argv, "--allowedTools").split(",")
-    assert "mcp__hpipe-dev__wsl_pytest" in allowed  # g0:allow:secrets #274 tool name, not a secret
+    assert "mcp__apipe-dev__wsl_pytest" in allowed  # g0:allow:secrets #274 tool name, not a secret
     assert flag(argv, "--disallowedTools") == "Task,Agent"
     assert flag(argv, "--max-turns") == "50"
     assert flag(argv, "--setting-sources") == "project,local"
@@ -157,7 +157,7 @@ MODEL = ("anthropic", "claude-test-model")
 
 
 def _router(available):
-    policy = json.loads((REPO_ROOT / ".hermes/model-policy.json").read_text("utf-8"))
+    policy = json.loads((REPO_ROOT / ".apipe/model-policy.json").read_text("utf-8"))
     for tier in ("strong", "standard", "cheap"):
         policy["tiers"][tier] = {"provider": MODEL[0], "model": MODEL[1]}
     policy["allowlist"].update(provider=MODEL[0], allowed_providers=[MODEL[0]], allowed_models=[MODEL[1]])

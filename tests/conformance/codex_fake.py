@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from hermes_pipeline.codex_adapter import CodexAdapterError
+from agentic_pipeline.codex_adapter import CodexAdapterError
 
 THREAD = "thr_conformance1"
 TURN = "turn_conformance1"

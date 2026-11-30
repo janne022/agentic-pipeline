@@ -11,7 +11,7 @@ therefore uses `check_cmd: "git diff --exit-code web/src/api"`.
 
 import pytest
 
-from hermes_pipeline.manifest import ManifestError, load_validate, plan_gates
+from agentic_pipeline.manifest import ManifestError, load_validate, plan_gates
 
 FASTAPI_REACT_EXAMPLE = """\
 version: 1
@@ -31,7 +31,7 @@ gates:
     cmd: "pnpm -C web test:e2e"
     services: [api, db]
 frontend:
-  journeys_dir: ".hermes/journeys"
+  journeys_dir: ".apipe/journeys"
   axe: true
 db_guard: { pattern: "test|ci" }
 supply_chain: { pnpm_minimumReleaseAge: 4320 }
@@ -57,7 +57,7 @@ gates:
 
 
 def write_manifest(tmp_path, text):
-    d = tmp_path / ".hermes"
+    d = tmp_path / ".apipe"
     d.mkdir(exist_ok=True)
     p = d / "pipeline.yaml"
     p.write_text(text)
@@ -103,7 +103,7 @@ class TestSchemaExamples:
         assert all(g["kind"] == "generic" for g in plan)
 
     def test_missing_manifest_yields_defaults(self, tmp_path):
-        m = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        m = load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         assert m.version == 1
         assert m.gates == {}
         assert m.ci_provider == "github-actions"

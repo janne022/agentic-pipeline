@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from hermes_pipeline.protected_set import detect_weakening, diff_findings
+from agentic_pipeline.protected_set import detect_weakening, diff_findings
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 

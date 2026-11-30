@@ -8,8 +8,8 @@ WARNING (D-A2) so these heuristics cannot break CI on first contact.
 
 import json
 
-from hermes_pipeline.g0 import g0_scan
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline.g0 import g0_scan
+from agentic_pipeline.runner import run_checks
 from test_g0_diff import make_diff
 
 
@@ -629,11 +629,11 @@ class TestWarningSeverity:
             assert findings(res, rule), rule
 
     def test_gate_status_is_warn_and_check_exits_zero(self, tmp_path):
-        """D-A2: advisory warnings must not turn `hpipe check` red."""
+        """D-A2: advisory warnings must not turn `apipe check` red."""
         diff = ui_diff(PROBE_TSX + ["<ul>{recipes.map(renderItem)}</ul>"])
-        (tmp_path / ".hermes").mkdir()
+        (tmp_path / ".apipe").mkdir()
         code = run_checks(tmp_path, diff=diff, pr_body=None)
-        artifact = json.loads((tmp_path / ".hermes/artifacts/last-check.json").read_text())
+        artifact = json.loads((tmp_path / ".apipe/artifacts/last-check.json").read_text())
         g0 = next(g for g in artifact["gates"] if g["name"] == "g0-laziness")
         assert g0["status"] == "WARN", g0
         assert not g0["violations"]

@@ -1,5 +1,5 @@
 import json
-from hermes_pipeline.mergeprovenance import trusted_review
+from agentic_pipeline.mergeprovenance import trusted_review
 from test_mergeprovenance import board, REPO, HEAD, COMMENT
 
 

@@ -6,15 +6,15 @@ import tempfile
 import pytest
 import yaml
 
-from hermes_pipeline.acceptance_executor import digest
-from hermes_pipeline.controller import Controller, validate_milestone_dag
-from hermes_pipeline.native_adapter import (
+from agentic_pipeline.acceptance_executor import digest
+from agentic_pipeline.controller import Controller, validate_milestone_dag
+from agentic_pipeline.native_adapter import (
     classify_flake_outcomes,
     evaluate_routing_benchmark,
     record_escaped_defect,
     run_chaos_recovery_suite,
 )
-from hermes_pipeline.testing_contracts import resolve_strategy, validate_contract
+from agentic_pipeline.testing_contracts import resolve_strategy, validate_contract
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -65,7 +65,7 @@ def test_flake_classification_and_escaped_defect_tracking():
         ctrl = Controller(base / "ctrl.db", root=ROOT)
         ctrl.create_feature(
             "feat-escaped-1",
-            repository="janne022/hermes-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+            repository="janne022/agentic-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
             worktree_path=str(base),
             branch="main",
             base_sha="b" * 40,

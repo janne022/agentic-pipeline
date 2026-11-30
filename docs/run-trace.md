@@ -4,9 +4,9 @@ Part of #265 (phase 0b). When output is wrong, name the station that let it
 through and fix that station. The run trace is the instrument: it lists what
 happened to one feature and attributes interventions and defects to stations.
 
-The CLI is `hpipe run-trace`. (`hpipe trace` is the separate requirement to
+The CLI is `apipe run-trace`. (`apipe trace` is the separate requirement to
 evidence ledger and is unchanged.) Both read the controller database
-(`--db`, default `.hermes/artifacts/pipeline-v2/controller.db`). Everything works
+(`--db`, default `.apipe/artifacts/pipeline-v2/controller.db`). Everything works
 when the controller is driven by hand; no provider is needed.
 
 ## Stations
@@ -36,11 +36,11 @@ type unknown to the table is shown under station `unknown` and listed under
 ## Recording during a trial
 
 ```
-hpipe run-trace note --feature F --kind intervention --station worker \
+apipe run-trace note --feature F --kind intervention --station worker \
     --reason "fixed the failing import by hand" --ref <pr/commit/url>
-hpipe run-trace note --feature F --kind defect --station spec-verification \
+apipe run-trace note --feature F --kind defect --station spec-verification \
     --found-at qa-review --reason "ambiguous requirement shipped" --ref PR#9
-hpipe run-trace note --feature F --kind observation --station ci \
+apipe run-trace note --feature F --kind observation --station ci \
     --reason "runner was offline" --code ci_admission_not_configured
 ```
 
@@ -62,8 +62,8 @@ for different content is refused with `idempotency_payload_conflict`.
 ## Reading the report
 
 ```
-hpipe run-trace report --feature F [--json]
-hpipe run-trace report --all [--json]
+apipe run-trace report --feature F [--json]
+apipe run-trace report --all [--json]
 ```
 
 The timeline is ordered by time and journal sequence and is deterministic. It
@@ -100,11 +100,11 @@ are not read yet), gate results unless noted, CI run details beyond the CI state
 ## Worked example
 
 ```
-$ hpipe run-trace note --feature checkout --kind defect --station spec-verification \
+$ apipe run-trace note --feature checkout --kind defect --station spec-verification \
     --found-at qa-review --reason "refund rule missing from requirements" --ref PR#9
-$ hpipe run-trace note --feature checkout --kind intervention --station worker \
+$ apipe run-trace note --feature checkout --kind intervention --station worker \
     --reason "hand-fixed rounding"
-$ hpipe run-trace report --feature checkout
+$ apipe run-trace report --feature checkout
 run trace: checkout
 timeline:
     1 2026-11-17T09:00:00+00:00 [spec] event FEATURE_CREATED actor=controller

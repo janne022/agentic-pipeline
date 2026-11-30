@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from hermes_pipeline.advise.registry import PackageTypes, package_types, resolve_version
+from agentic_pipeline.advise.registry import PackageTypes, package_types, resolve_version
 
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)
 
@@ -35,7 +35,7 @@ def _fake_registry(
     A package present in `documents` but absent from `unpkg` has *no readable
     file listing* — the "we could not look" case, never a fabricated zero.
     """
-    from hermes_pipeline.advise import registry
+    from agentic_pipeline.advise import registry
 
     calls: list[str] = []
     listings = unpkg or {}
@@ -242,7 +242,7 @@ class TestPackageTypes:
         def explode(url):  # pragma: no cover - the assertion is the point
             raise AssertionError("offline must not perform a lookup")
 
-        monkeypatch.setattr("hermes_pipeline.advise.registry._get_json", explode)
+        monkeypatch.setattr("agentic_pipeline.advise.registry._get_json", explode)
         result = package_types("express", "^4.21.2", offline=True, now=NOW)
         assert result.state == "unknown"
         assert "offline" in result.reason

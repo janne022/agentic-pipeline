@@ -4,7 +4,7 @@ Staged rollout of the portable lifecycle across harnesses. Check what each
 harness actually supports first:
 
 ```bash
-hpipe capabilities           # or --json; reads the table in portable-lifecycle-contract.md
+apipe capabilities           # or --json; reads the table in portable-lifecycle-contract.md
 ```
 
 Only a harness/capability reported `supported` may be relied on. `unverified`
@@ -18,12 +18,12 @@ Status marks: **verified** has deterministic test evidence in the repo;
 
 1. **Disposable repo, deterministic only (verified).** Run the shared tests
    (`uv run pytest -q`; Linux CI is authoritative) and
-   `hpipe check --all` on the target repository.
+   `apipe check --all` on the target repository.
 2. **Install gates and CI (verified for generation, untested per repo).**
-   `hpipe init --repo .`, edit `.hermes/pipeline.yaml`, then
-   `hpipe ci-template --repo .`. Review the generated workflow before commit.
+   `apipe init --repo .`, edit `.apipe/pipeline.yaml`, then
+   `apipe ci-template --repo .`. Review the generated workflow before commit.
 3. **Controller and board on a scratch database (verified by unit tests,
-   untested with a real team).** `hpipe board --init-db <scratch.db>`; see
+   untested with a real team).** `apipe board --init-db <scratch.db>`; see
    `docs/board.md`.
 4. **One harness, disposable end-to-end lifecycle (untested).** Intake through
    delegated implementation, exact-head CI, independent review and
@@ -38,9 +38,9 @@ Do not advance a stage while a required check is red on the exact head SHA.
 
 ## Rollback
 
-- **Gates / CI:** revert the commit that changed `.hermes/pipeline.yaml` and
+- **Gates / CI:** revert the commit that changed `.apipe/pipeline.yaml` and
   the generated `.github/workflows/pipeline.yml` together (regenerate with
-  `hpipe ci-template --repo .`; never hand-edit). Untested on a live repo.
+  `apipe ci-template --repo .`; never hand-edit). Untested on a live repo.
 - **Board:** stop the process; the database is unchanged by stopping. To roll
   back data, restore a copy of the controller database taken before the stage.
   The pipeline takes no automatic backup.
@@ -53,7 +53,7 @@ Do not advance a stage while a required check is red on the exact head SHA.
 ## Worktree hygiene
 
 ```bash
-hpipe worktrees [--repo PATH] [--base main] [--no-fetch] [--prune] [--json]
+apipe worktrees [--repo PATH] [--base main] [--no-fetch] [--prune] [--json]
 ```
 
 Lists every non-main worktree of the repo (also when run from inside one) with

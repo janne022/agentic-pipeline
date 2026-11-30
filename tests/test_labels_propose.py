@@ -1,4 +1,4 @@
-"""Tests for `hpipe labels propose` and the label proposal written by `hpipe init`.
+"""Tests for `apipe labels propose` and the label proposal written by `apipe init`.
 
 The proposal is a starting point the init agent assesses and tailors: areas
 come from the target repo's structure, and labels the repo already uses on
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hermes_pipeline import labels as lb
+from agentic_pipeline import labels as lb
 
 
 def touch(root: Path, *rels: str) -> None:
@@ -26,8 +26,8 @@ def touch(root: Path, *rels: str) -> None:
 def as_taxonomy(tmp_path: Path, text: str) -> lb.Taxonomy:
     """The proposal must load as a valid labels.yaml."""
     target = tmp_path / "check"
-    (target / ".hermes").mkdir(parents=True)
-    (target / ".hermes" / "labels.yaml").write_text(text, encoding="utf-8")
+    (target / ".apipe").mkdir(parents=True)
+    (target / ".apipe" / "labels.yaml").write_text(text, encoding="utf-8")
     return lb.load_taxonomy(target)
 
 
@@ -122,10 +122,10 @@ def test_propose_command_prints_and_writes_only_the_proposed_file(tmp_path, caps
     touch(repo, "lib/a.py")
     assert lb.labels_main(["propose", "--repo", str(repo)], gh=FakeGh([])) == 0
     assert "area/lib" in capsys.readouterr().out
-    assert not (repo / ".hermes").exists()
+    assert not (repo / ".apipe").exists()
     assert lb.labels_main(["propose", "--repo", str(repo), "--write"], gh=FakeGh([])) == 0
-    assert (repo / ".hermes" / "labels.yaml.proposed").is_file()
-    assert not (repo / ".hermes" / "labels.yaml").exists()
+    assert (repo / ".apipe" / "labels.yaml.proposed").is_file()
+    assert not (repo / ".apipe" / "labels.yaml").exists()
 
 
 def test_propose_reads_github_only_when_asked(tmp_path, capsys):
@@ -146,30 +146,30 @@ def test_proposal_is_deterministic(tmp_path):
     assert yaml.safe_load(lb.propose_labels(repo))["version"] == 1
 
 
-# --- hpipe init ----------------------------------------------------------------
+# --- apipe init ----------------------------------------------------------------
 
 
 def test_init_writes_a_label_proposal_and_never_labels_yaml(tmp_path, capsys):
-    from hermes_pipeline.init import init_repo
+    from agentic_pipeline.init import init_repo
 
     repo = tmp_path / "r"
     touch(repo, "lib/a.py")
     assert init_repo(repo) == 0
-    proposed = repo / ".hermes" / "labels.yaml.proposed"
+    proposed = repo / ".apipe" / "labels.yaml.proposed"
     assert proposed.is_file()
-    assert not (repo / ".hermes" / "labels.yaml").exists()
+    assert not (repo / ".apipe" / "labels.yaml").exists()
     as_taxonomy(tmp_path, proposed.read_text(encoding="utf-8"))
     out = capsys.readouterr().out
-    assert "labels.yaml.proposed" in out and "hpipe labels sync" in out
+    assert "labels.yaml.proposed" in out and "apipe labels sync" in out
 
 
 def test_init_leaves_an_existing_labels_yaml_alone(tmp_path, capsys):
-    from hermes_pipeline.init import init_repo
+    from agentic_pipeline.init import init_repo
 
     repo = tmp_path / "r"
     touch(repo, "lib/a.py")
-    (repo / ".hermes").mkdir(parents=True)
-    (repo / ".hermes" / "labels.yaml").write_text("version: 1\n", encoding="utf-8")
+    (repo / ".apipe").mkdir(parents=True)
+    (repo / ".apipe" / "labels.yaml").write_text("version: 1\n", encoding="utf-8")
     assert init_repo(repo) == 0
-    assert not (repo / ".hermes" / "labels.yaml.proposed").exists()
-    assert (repo / ".hermes" / "labels.yaml").read_text(encoding="utf-8") == "version: 1\n"
+    assert not (repo / ".apipe" / "labels.yaml.proposed").exists()
+    assert (repo / ".apipe" / "labels.yaml").read_text(encoding="utf-8") == "version: 1\n"

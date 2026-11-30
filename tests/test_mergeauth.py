@@ -25,8 +25,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import mergeauth
-from hermes_pipeline.mergeauth import (
+from agentic_pipeline import mergeauth
+from agentic_pipeline.mergeauth import (
     SourceError,
     actions_runs_for_sha,
     gh_api,
@@ -35,7 +35,7 @@ from hermes_pipeline.mergeauth import (
     run_job_outcomes,
 )
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 
 # A real historical run on PR 15's head (measured during recon):
 # ci run 36203564291 at 759120c..., job "unit" completed/success.
@@ -99,9 +99,9 @@ class TestGhApi:
         ])
         monkeypatch.setattr(subprocess, "run", fake)
         with pytest.raises(SourceError) as ei:
-            gh_api("repos/janne022/hermes-pipeline/compare/a...b")
+            gh_api("repos/janne022/agentic-pipeline/compare/a...b")
         message = str(ei.value)
-        assert "repos/janne022/hermes-pipeline/compare/a...b" in message
+        assert "repos/janne022/agentic-pipeline/compare/a...b" in message
         assert "404" in message
 
     def test_rate_limit_retries_with_backoff_then_names_blocked(
@@ -340,7 +340,7 @@ def test_repository_rulesets_and_legacy_protection_are_both_read(monkeypatch):
         return [{"contexts": ["security"], "checks": [{"context": "security", "app_id": 42}]}]
 
     monkeypatch.setattr(mergeauth, "_gh_api_pages", pages)
-    assert mergeauth.required_checks_for_branch("janne022/hermes-pipeline", "main") == [  # g0:allow:secrets t_068b4c5f non-secret test repository identifier
+    assert mergeauth.required_checks_for_branch("janne022/agentic-pipeline", "main") == [  # g0:allow:secrets t_068b4c5f non-secret test repository identifier
         ("security", 42), ("unit", 15368)]
     assert len(calls) == 2
     assert "/rules/branches/main" in calls[0]  # g0:allow:secrets t_068b4c5f non-secret ruleset endpoint path

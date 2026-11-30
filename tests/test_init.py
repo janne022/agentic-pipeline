@@ -1,4 +1,4 @@
-"""init: hpipe init — marker detection, PROPOSED manifest, vendoring, PR template."""
+"""init: apipe init — marker detection, PROPOSED manifest, vendoring, PR template."""
 
 import json
 import subprocess
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import yaml
 
-from hermes_pipeline.cli import main
-from hermes_pipeline.init import (
+from agentic_pipeline.cli import main
+from agentic_pipeline.init import (
     FRONTEND_UX_CHECKLIST,
     detect_markers,
     propose_manifest_yaml,
@@ -56,7 +56,7 @@ class TestDetectMarkers:
         """Undeclared (no manifest, no conventions block): artifacts decide.
 
         qa-judge round-6 blocker 1 (card t_20ad7065): the D-V2 default (pnpm)
-        is a proposal `hpipe init` may state, never a fact about the repo —
+        is a proposal `apipe init` may state, never a fact about the repo —
         it must not override the repo's own artifacts. So a package.json repo
         with no manifest and NO npm lockfile proposes `npm test`, exactly the
         pre-conventions behaviour. An npm repo handed `pnpm test` was the
@@ -123,13 +123,13 @@ class TestVendor:
         `import (...)` — the vendored runner must stay importable in a
         fresh checkout (t_721843ff: the wrap in runner.py caught this).
         """
-        from hermes_pipeline.init import _flat
+        from agentic_pipeline.init import _flat
 
         text = "from . import (\n    alpha,\n    beta,\n)\n"
         assert _flat(text) == "import alpha, beta\n"
 
     def test_vendors_flat_modules_no_relative_imports(self, tmp_path):
-        out = tmp_path / "target" / ".hermes" / "pipeline"
+        out = tmp_path / "target" / ".apipe" / "pipeline"
         files = vendor_pipeline(tmp_path / "target")
         names = {f.name for f in files}
         assert {"run_gate.py", "g0.py", "secrets.py", "dbguard.py",
@@ -137,7 +137,7 @@ class TestVendor:
         for f in files:
             text = f.read_text()
             assert "from ." not in text, f"{f.name} kept a relative import"
-            assert "hermes_pipeline" not in text
+            assert "agentic_pipeline" not in text
         assert out.exists()
 
     def test_vendored_runner_executes_in_fresh_checkout(self, tmp_path):
@@ -152,9 +152,9 @@ class TestVendor:
         """
         checkout = tmp_path / "checkout"
         checkout.mkdir()
-        (checkout / ".hermes").mkdir()
+        (checkout / ".apipe").mkdir()
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
         subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "--allow-empty", "-m", "init"],
@@ -172,13 +172,13 @@ class TestVendor:
                # The runner no longer guesses a base (t_2f933f3c): CI names the
                # diff. This is the shape the generated workflow uses, so the
                # vendored copy is exercised the way it will actually run.
-               "HPIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
+               "APIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "secrets"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
-        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        artifact = checkout / ".apipe" / "artifacts" / "last-check.json"
         assert artifact.exists(), proc.stdout + proc.stderr
         data = json.loads(artifact.read_text())
         # it ran the named gate, and its exit code matches what it recorded
@@ -201,9 +201,9 @@ class TestVendor:
         files, which is the base == HEAD case a push-to-default job hits.
         """
         checkout = tmp_path / "checkout_empty_declared"
-        (checkout / ".hermes").mkdir(parents=True)
+        (checkout / ".apipe").mkdir(parents=True)
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=checkout,
                        check=True)
         (checkout / "a.txt").write_text("x\n")
@@ -216,14 +216,14 @@ class TestVendor:
                         "commit", "-q", "--allow-empty", "-m", "noop"],
                        cwd=checkout, check=True)
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
-               "HPIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
+               "APIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "g0-laziness", "secrets"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
         combined = proc.stdout + proc.stderr
-        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        artifact = checkout / ".apipe" / "artifacts" / "last-check.json"
         assert artifact.exists(), combined
         data = json.loads(artifact.read_text())
         assert data["diff"]["state"] == "EMPTY", combined
@@ -236,43 +236,43 @@ class TestVendor:
         """The copy that runs is the one the generator produces — checked.
 
         This class pinned the vendored file SET; content was unpinned, so a fix
-        to `src/hermes_pipeline/secrets.py` could land while
-        `.hermes/pipeline/secrets.py` — the module the generated CI workflow
+        to `src/agentic_pipeline/secrets.py` could land while
+        `.apipe/pipeline/secrets.py` — the module the generated CI workflow
         actually executes — kept the old behaviour. That is a fix in a place
         that does not run (card t_67c7f1a4 point 3).
 
         Refresh with the generator, never by hand:
 
-            from hermes_pipeline.init import vendor_pipeline
+            from agentic_pipeline.init import vendor_pipeline
             vendor_pipeline(Path("."))
         """
-        from hermes_pipeline.init import VENDORED_MODULES, _flat
+        from agentic_pipeline.init import VENDORED_MODULES, _flat
 
         repo = Path(__file__).resolve().parent.parent
-        src_dir = repo / "src" / "hermes_pipeline"
-        vendored_dir = repo / ".hermes" / "pipeline"
+        src_dir = repo / "src" / "agentic_pipeline"
+        vendored_dir = repo / ".apipe" / "pipeline"
         assert vendored_dir.exists(), "this repo stopped vendoring its own gates"
         for name in VENDORED_MODULES:
             expected = _flat((src_dir / name).read_text(encoding="utf-8"))
             actual = (vendored_dir / name).read_text(encoding="utf-8")
             assert actual == expected, (
-                f".hermes/pipeline/{name} has drifted from "
-                f"src/hermes_pipeline/{name} — refresh it with "
+                f".apipe/pipeline/{name} has drifted from "
+                f"src/agentic_pipeline/{name} — refresh it with "
                 "vendor_pipeline(repo_root) and commit the result"
             )
 
     def test_vendored_runner_prints_the_exemption_note(self, tmp_path):
         """CI reads the VENDORED runner's stdout, so the note must be there.
 
-        The generated workflow runs `.hermes/pipeline/run_gate.py`, not the
-        `hpipe` CLI, and it does not upload `.hermes/artifacts/`. A note that
+        The generated workflow runs `.apipe/pipeline/run_gate.py`, not the
+        `apipe` CLI, and it does not upload `.apipe/artifacts/`. A note that
         only the CLI prints is invisible in CI — which is exactly where the
         reader needs it, since that is where "the gate passed" is read.
         """
         checkout = tmp_path / "checkout_notes"
-        (checkout / ".hermes").mkdir(parents=True)
+        (checkout / ".apipe").mkdir(parents=True)
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=checkout, check=True)
         (checkout / "a.txt").write_text("x\n")
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
@@ -289,9 +289,9 @@ class TestVendor:
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "-m", "probe"], cwd=checkout, check=True)
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
-               "HPIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
+               "APIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "secrets"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
@@ -311,9 +311,9 @@ class TestVendor:
         """
         checkout = tmp_path / "no_remote"
         checkout.mkdir()
-        (checkout / ".hermes").mkdir()
+        (checkout / ".apipe").mkdir()
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=checkout,
                        check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
@@ -322,7 +322,7 @@ class TestVendor:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "secrets"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
@@ -334,7 +334,7 @@ class TestVendor:
         """Blocker 2: the vendored `_resolve_base` carried the alphabetical bug.
 
         The generated workflow runs the vendored runner
-        (`run: python .hermes/pipeline/run_gate.py <gate>`), so the base
+        (`run: python .apipe/pipeline/run_gate.py <gate>`), so the base
         resolution there is the CI path, not a thinner copy of it. While it
         answered "first ref alphabetically" with no ancestry guard, it had the
         defect the `src/` side was fixed for: in a repo whose only ancestor ref
@@ -347,9 +347,9 @@ class TestVendor:
         """
         checkout = tmp_path / "selfref"
         checkout.mkdir()
-        (checkout / ".hermes").mkdir()
+        (checkout / ".apipe").mkdir()
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
 
         def git(*args):
             return subprocess.run(["git", *args], cwd=checkout, check=True,
@@ -375,7 +375,7 @@ class TestVendor:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "g0-laziness"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
@@ -398,12 +398,12 @@ class TestVendor:
             + combined
         )
         # And no artifact may claim a scan happened.
-        assert not (checkout / ".hermes" / "artifacts" /
+        assert not (checkout / ".apipe" / "artifacts" /
                     "last-check.json").exists(), (
             "a failing resolution must not leave a receipt claiming a scan: "
             + str(sorted(p.name for p in
-                         (checkout / ".hermes" / "artifacts").glob("*"))
-                   if (checkout / ".hermes" / "artifacts").exists() else [])
+                         (checkout / ".apipe" / "artifacts").glob("*"))
+                   if (checkout / ".apipe" / "artifacts").exists() else [])
         )
 
     def test_vendored_resolver_ranks_ancestors_not_alphabetical_order(self, tmp_path):
@@ -416,9 +416,9 @@ class TestVendor:
         """
         checkout = tmp_path / "sideways"
         checkout.mkdir()
-        (checkout / ".hermes").mkdir()
+        (checkout / ".apipe").mkdir()
         vendor_pipeline(checkout)
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
 
         def git(*args):
             return subprocess.run(["git", *args], cwd=checkout, check=True,
@@ -452,11 +452,11 @@ class TestVendor:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "g0-laziness"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
-        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        artifact = checkout / ".apipe" / "artifacts" / "last-check.json"
         assert artifact.exists(), proc.stdout + proc.stderr
         data = json.loads(artifact.read_text())
         receipt = data["diff"]
@@ -483,7 +483,7 @@ class TestVendor:
         assert data["exit_code"] == 1, json.dumps(data)
 
     def test_committed_vendored_runner_matches_its_generator(self, tmp_path):
-        """The committed `.hermes/pipeline/` must equal what vendoring emits.
+        """The committed `.apipe/pipeline/` must equal what vendoring emits.
 
         The vendored tree is not hand-maintained: `vendor_pipeline()` writes
         `run_gate.py` from `RUN_GATE_TEMPLATE` and the flat modules from
@@ -495,16 +495,16 @@ class TestVendor:
         two independent edits, and a reviewer cannot tell which one CI runs.
         """
         repo = Path(__file__).resolve().parent.parent
-        generated = tmp_path / "generated" / ".hermes" / "pipeline"
+        generated = tmp_path / "generated" / ".apipe" / "pipeline"
         generated.parent.mkdir(parents=True, exist_ok=True)
         vendor_pipeline(tmp_path / "generated")
         for produced in sorted(generated.iterdir()):
-            committed = repo / ".hermes" / "pipeline" / produced.name
+            committed = repo / ".apipe" / "pipeline" / produced.name
             assert committed.exists(), f"vendored file not committed: {produced.name}"
             assert produced.read_text(encoding="utf-8") == committed.read_text(
                 encoding="utf-8"
             ), (
-                f".hermes/pipeline/{produced.name} has drifted from what "
+                f".apipe/pipeline/{produced.name} has drifted from what "
                 "vendor_pipeline() emits — the generated CI workflow executes "
                 "the committed copy, so a fix applied to only one of the two is "
                 "a fix in a place that does not run"
@@ -516,7 +516,7 @@ class TestVendor:
                               capture_output=True, text=True)
 
     def _ci_shaped_checkout(self, tmp_path: Path, name: str) -> Path:
-        """A checkout whose `.hermes/pipeline/` is the COMMITTED tree, not a
+        """A checkout whose `.apipe/pipeline/` is the COMMITTED tree, not a
         freshly vendored one.
 
         The tests above call `vendor_pipeline()`, so they exercise a copy
@@ -527,30 +527,30 @@ class TestVendor:
         template but not in the committed copy would pass every other test here
         while CI keeps running the old resolver.
 
-        So this helper copies the repository's own `.hermes/pipeline/` and
+        So this helper copies the repository's own `.apipe/pipeline/` and
         nothing else. Content equivalence with the template is asserted
         separately by the drift guard above; this is the behavioural guard.
         """
         checkout = tmp_path / name
         checkout.mkdir()
-        committed_pipeline = Path(__file__).resolve().parent.parent / ".hermes" / "pipeline"
-        target = checkout / ".hermes" / "pipeline"
+        committed_pipeline = Path(__file__).resolve().parent.parent / ".apipe" / "pipeline"
+        target = checkout / ".apipe" / "pipeline"
         target.mkdir(parents=True, exist_ok=True)
         for src in sorted(committed_pipeline.rglob("*.py")):
-            # rglob("*.py"), not iterdir(): this repo's own `.hermes/pipeline/`
+            # rglob("*.py"), not iterdir(): this repo's own `.apipe/pipeline/`
             # gains a `__pycache__` the moment the vendored runner is executed
             # from it — which is what CI now does on every push, and what this
             # worktree does by construction. Reading that directory as a file
             # failed both of the tests that use this helper.
             (target / src.name).write_text(src.read_text(encoding="utf-8"),
                                            encoding="utf-8")
-        (checkout / ".hermes" / "pipeline.yaml").write_text("version: 1\n")
+        (checkout / ".apipe" / "pipeline.yaml").write_text("version: 1\n")
         return checkout
 
     def test_committed_vendored_runner_rejects_the_branchs_own_ref(self, tmp_path):
         """The COMMITTED vendored runner must not resolve the self-ref.
 
-        Runs the committed `.hermes/pipeline/run_gate.py` — the file the
+        Runs the committed `.apipe/pipeline/run_gate.py` — the file the
         generated workflow executes — rather than a freshly vendored copy, so
         a fix applied to only one of the two cannot pass. The repo is shaped
         like a `--single-branch` clone: the only ref under refs/remotes is the
@@ -574,7 +574,7 @@ class TestVendor:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "g0-laziness"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
@@ -628,11 +628,11 @@ class TestVendor:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "g0-laziness"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
-        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        artifact = checkout / ".apipe" / "artifacts" / "last-check.json"
         assert artifact.exists(), proc.stdout + proc.stderr
         data = json.loads(artifact.read_text())
         receipt = data["diff"]
@@ -670,13 +670,13 @@ class TestVendor:
 
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
-               "HPIPE_DIFF_SOURCE": f"{before}..HEAD"}
+               "APIPE_DIFF_SOURCE": f"{before}..HEAD"}
         proc = subprocess.run(
-            [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+            [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
              "secrets"],
             cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
         )
-        artifact = checkout / ".hermes" / "artifacts" / "last-check.json"
+        artifact = checkout / ".apipe" / "artifacts" / "last-check.json"
         assert artifact.exists(), proc.stdout + proc.stderr
         receipt = json.loads(artifact.read_text())["diff"]
 
@@ -690,7 +690,7 @@ class TestVendor:
 
 class TestPRTemplate:
     def test_checklist_lines_verbatim(self, tmp_path):
-        from hermes_pipeline.init import write_pr_template
+        from agentic_pipeline.init import write_pr_template
         path = write_pr_template(tmp_path)
         text = path.read_text()
         assert "## Requirements" in text and "## Acceptance" in text
@@ -700,10 +700,10 @@ class TestPRTemplate:
 
 
 class TestArtifactsDirIsIgnored:
-    """`hpipe init` must leave the directory the ladder writes its artifact in
+    """`apipe init` must leave the directory the ladder writes its artifact in
     ignored (t_444c2b5e).
 
-    The vendored ladder writes `.hermes/artifacts/last-check.json` on every
+    The vendored ladder writes `.apipe/artifacts/last-check.json` on every
     run and no generated workflow uploads it, so an un-ignored copy never
     reaches CI — it only dirties a local worktree, where a worker's
     `git add -A` commits a gate artifact.
@@ -717,7 +717,7 @@ class TestArtifactsDirIsIgnored:
     @staticmethod
     def _check_ignore(repo: Path) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["git", "check-ignore", "-v", ".hermes/artifacts/last-check.json"],
+            ["git", "check-ignore", "-v", ".apipe/artifacts/last-check.json"],
             cwd=repo, capture_output=True, text=True,
         )
 
@@ -725,9 +725,9 @@ class TestArtifactsDirIsIgnored:
         self._init(tmp_path)
         proc = self._check_ignore(tmp_path)
         assert proc.returncode == 0, (
-            "`hpipe init` left the directory the vendored ladder writes its "
+            "`apipe init` left the directory the vendored ladder writes its "
             "artifact into committable: `git check-ignore -v "
-            ".hermes/artifacts/last-check.json` exited "
+            ".apipe/artifacts/last-check.json` exited "
             f"{proc.returncode} ({proc.stdout}{proc.stderr})"
         )
 
@@ -736,7 +736,7 @@ class TestArtifactsDirIsIgnored:
         assert main(["init", "--repo", str(tmp_path)]) == 0
         lines = [line.strip() for line in
                  (tmp_path / ".gitignore").read_text().splitlines()]
-        assert lines.count(".hermes/artifacts/") == 1, lines
+        assert lines.count(".apipe/artifacts/") == 1, lines
 
     def test_existing_gitignore_is_kept_and_appended_to(self, tmp_path):
         """The skafferi shape: an adopter's own .gitignore, no entry.
@@ -773,13 +773,13 @@ class TestInitWritesUtf8Lf:
         emulate_windows_text_mode(monkeypatch)
         assert main(["init", "--repo", str(tmp_path)]) == 0
         for rel in (".gitignore", ".github/pull_request_template.md",
-                    ".hermes/pipeline.yaml.proposed"):
+                    ".apipe/pipeline.yaml.proposed"):
             data = (tmp_path / rel).read_bytes()
             assert b"\r" not in data, f"{rel} written with CRLF"
             data.decode("utf-8")
 
 
-PYCACHE_ENTRY = ".hermes/pipeline/__pycache__/"
+PYCACHE_ENTRY = ".apipe/pipeline/__pycache__/"
 NO_BYTECODE_VAR = "PYTHONDONTWRITEBYTECODE"  # g0:allow:secrets #297 env var name, not a credential
 
 
@@ -801,13 +801,13 @@ class TestVendoredBytecodeIsIgnored:
         assert main(["init", "--repo", str(tmp_path)]) == 0
         self._git(tmp_path, "add", "-A")
         self._git(tmp_path, "commit", "-q", "-m", "init")
-        run_env = dict(os.environ, HPIPE_DIFF_SOURCE="HEAD~1...HEAD")
+        run_env = dict(os.environ, APIPE_DIFF_SOURCE="HEAD~1...HEAD")
         run_env.pop(NO_BYTECODE_VAR, None)
         # Run without -B on purpose: the ignore entry is the backstop for a
         # hand-typed command that omits it.
-        subprocess.run([sys.executable, ".hermes/pipeline/run_gate.py", "secrets"],
+        subprocess.run([sys.executable, ".apipe/pipeline/run_gate.py", "secrets"],
                        cwd=tmp_path, env=run_env, capture_output=True, check=False)
-        assert (tmp_path / ".hermes" / "pipeline" / "__pycache__").is_dir(), (
+        assert (tmp_path / ".apipe" / "pipeline" / "__pycache__").is_dir(), (
             "precondition: the gate run should have written bytecode")
         porcelain = self._git(tmp_path, "status", "--porcelain", "-uall")
         assert "__pycache__" not in porcelain, porcelain
@@ -819,4 +819,4 @@ class TestVendoredBytecodeIsIgnored:
         lines = [l.strip() for l in
                  (tmp_path / ".gitignore").read_text(encoding="utf-8").splitlines()]
         assert lines.count(PYCACHE_ENTRY) == 1, lines
-        assert lines.count(".hermes/artifacts/") == 1, lines
+        assert lines.count(".apipe/artifacts/") == 1, lines

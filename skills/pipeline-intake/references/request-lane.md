@@ -53,7 +53,7 @@ makes the queue unreadable.
 
 When @user answers, the answer lands as a decision record —
 `<feature-root>/docs/decisions/<key>.md`, `## Decision` sufficient alone, superseded not
-edited, surfaced by `hpipe decisions` and its derived index. The card cites the key. A card
+edited, surfaced by `apipe decisions` and its derived index. The card cites the key. A card
 comment dies with the board and no agent reads it at the moment it matters.
 
 ## D-L5 — a shipped capability gets a soul line

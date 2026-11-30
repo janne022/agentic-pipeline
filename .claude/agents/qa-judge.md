@@ -1,7 +1,7 @@
 ---
 name: qa-judge
 description: Independent reviewer for a pipeline PR or change. Use after implementation, before merge, to verify acceptance criteria against the exact head. Must not be the agent that wrote the change. Read-only.
-tools: Read, Grep, Glob, Bash, mcp__hpipe-dev__wsl_pytest, mcp__hpipe-dev__pr_state, mcp__hpipe-dev__ci_failure, mcp__hpipe-dev__run_gates, mcp__hpipe-dev__diff_summary, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list
+tools: Read, Grep, Glob, Bash, mcp__apipe-dev__wsl_pytest, mcp__apipe-dev__pr_state, mcp__apipe-dev__ci_failure, mcp__apipe-dev__run_gates, mcp__apipe-dev__diff_summary, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list
 model: sonnet
 ---
 
@@ -92,7 +92,7 @@ FOLLOW-UPS item. Use `[]` when there are none. Schema
 The block must be valid JSON. The controller and the harvest reject unknown
 classes, stations and dispositions.
 
-## Code graph (hpipe MCP tools)
+## Code graph (apipe MCP tools)
 
 For each changed symbol, use `graph_references` / `graph_neighbors` to check the
 diff's blast radius (callers and dependents the change may break, and whether
@@ -101,7 +101,7 @@ tests cover them); use `graph_imports` for module dependencies. Check
 decision the diff touches is cited in `## Decisions`.
 Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
 snapshot, say so in your report and fall back to Grep; do not build one yourself
-unless asked (`hpipe graph build --repo <repo>`).
+unless asked (`apipe graph build --repo <repo>`).
 
 ## Efficient tool use
 
@@ -117,7 +117,7 @@ transcripts (1,547 tool calls) found most of it spent on the habits below.
   replace. (Seen: 86 heredoc edits.)
 - **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
   background command notifies you when it finishes. (Seen: 70 polls.)
-- **Use the `hpipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
+- **Use the `apipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
   returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
   - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
     snapshot of the worktree; counts, failing ids, traceback tails. Not

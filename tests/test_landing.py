@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from hermes_pipeline import landing, mergeauth
+from agentic_pipeline import landing, mergeauth
 
 HEAD, LAND, TIP, BLOB = (c * 40 for c in "abcd")
 REPO = "owner/repo"

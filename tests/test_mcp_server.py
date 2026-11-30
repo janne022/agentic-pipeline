@@ -1,6 +1,6 @@
-"""Behavior tests for the hpipe-mcp stdio surface (kanban card t_7ba5a158).
+"""Behavior tests for the apipe-mcp stdio surface (kanban card t_7ba5a158).
 
-One concept, two transports: every MCP tool is the `hpipe` CLI operation with a
+One concept, two transports: every MCP tool is the `apipe` CLI operation with a
 typed schema, so each tool's `results` is compared against the CLI's own stdout
 rather than against a fixture the tool also wrote.
 
@@ -23,8 +23,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import cli, mcp_server
-from hermes_pipeline.repo_graph import build_graph
+from agentic_pipeline import cli, mcp_server
+from agentic_pipeline.repo_graph import build_graph
 
 FIXTURE_RECORDS = {
     "docs/decisions/fixture-record.md": (
@@ -151,7 +151,7 @@ class _StdioClient:
 
     def __init__(self) -> None:
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "hermes_pipeline.mcp_server"],
+            [sys.executable, "-m", "agentic_pipeline.mcp_server"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -201,7 +201,7 @@ def _controller_db(path):
     """A minimal controller database with feature `f` (the test_corrections_list tool reads it)."""
     import sqlite3
     from contextlib import closing
-    from hermes_pipeline import test_correction
+    from agentic_pipeline import test_correction
     if path.exists():
         return
     with closing(sqlite3.connect(path)) as conn:
@@ -251,7 +251,7 @@ class TestToolSurface:
 
 
 class TestCliEquivalence:
-    """Every tool's `results` IS what the equivalent `hpipe` call prints."""
+    """Every tool's `results` IS what the equivalent `apipe` call prints."""
 
     def test_graph_definition_matches_the_cli(self, tmp_path, capsys):
         repo = _snapshot(tmp_path)
@@ -352,7 +352,7 @@ class TestCliEquivalence:
             mcp_server.call_tool("decisions_get", {"repo": str(repo), "key": "nope"})
 
         assert "unknown decision key: nope" in str(exc.value)
-        assert "hpipe decisions list" in str(exc.value)
+        assert "apipe decisions list" in str(exc.value)
 
 
 class TestProvenance:
@@ -379,7 +379,7 @@ class TestProvenance:
 
         assert "evidence, not proof" in listing["caveat"]
         assert "evidence, not proof" in record["caveat"]
-        assert "hpipe decisions get fixture-record" in record["caveat"]
+        assert "apipe decisions get fixture-record" in record["caveat"]
 
 
 class TestScope:
@@ -411,8 +411,8 @@ class TestScope:
         with pytest.raises(mcp_server.ToolError) as exc:
             mcp_server.call_tool("graph_definition", {"repo": str(repo), "symbol": "greet"})
 
-        assert f"hpipe graph build --repo {repo}" in str(exc.value)
-        assert not (repo / ".hermes" / "graph").exists()
+        assert f"apipe graph build --repo {repo}" in str(exc.value)
+        assert not (repo / ".apipe" / "graph").exists()
 
     def test_two_repos_never_read_each_others_snapshot(self, tmp_path):
         one = _snapshot(tmp_path / "one")
@@ -504,7 +504,7 @@ class TestBounds:
         assert row["truncated"] is True and row["omitted_chars"]["decision"] > 190_000
         assert "body_chars" in row["hint"] and "max_bytes" in row["hint"]
         assert "[... truncated," in row["decision"]
-        assert "hpipe decisions get huge-record" in envelope["caveat"]
+        assert "apipe decisions get huge-record" in envelope["caveat"]
 
     def test_a_larger_max_bytes_returns_more_and_is_clamped_to_the_cap(self, tmp_path):
         repo = _snapshot(tmp_path, record_chars=200_000)
@@ -767,13 +767,13 @@ class TestPackaging:
         )
 
         assert pyproject["project"]["version"] == mcp_server.SERVER_VERSION
-        assert pyproject["project"]["scripts"]["hpipe-mcp"] == "hermes_pipeline.mcp_server:main"
+        assert pyproject["project"]["scripts"]["apipe-mcp"] == "agentic_pipeline.mcp_server:main"
 
     def test_readme_documents_every_tool_the_registration_and_the_versioning_rule(self):
         readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
         assert "mcp_servers" in readme
-        assert "hpipe-mcp" in readme
+        assert "apipe-mcp" in readme
         for tool in mcp_server.TOOLS:
             assert tool["name"] in readme
         assert "additive" in readme

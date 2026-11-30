@@ -1,13 +1,13 @@
 """Hermes harness entry point for the pipeline-guard plugin.
 
-The rules live in ``hermes_pipeline.guard_plugin`` (in the wheel, so an installed
+The rules live in ``agentic_pipeline.guard_plugin`` (in the wheel, so an installed
 package can guard). This shim only lets Hermes keep loading the plugin by path
 from a checkout: it imports that module and re-exports its names, ``register``
-included. If ``hermes_pipeline`` is not importable, the checkout's ``src`` is put
+included. If ``agentic_pipeline`` is not importable, the checkout's ``src`` is put
 on ``sys.path``, found from this file's own location.
 
 The names are copies of the canonical module's, bound at import time. A test
-that monkeypatches module state must patch ``hermes_pipeline.guard_plugin``,
+that monkeypatches module state must patch ``agentic_pipeline.guard_plugin``,
 whose globals the functions actually read.
 """
 
@@ -20,13 +20,13 @@ from pathlib import Path
 
 def _canonical():
     try:
-        return importlib.import_module("hermes_pipeline.guard_plugin")
+        return importlib.import_module("agentic_pipeline.guard_plugin")
     except ImportError:
         src = str(Path(__file__).resolve().parents[2] / "src")
         if src not in sys.path:
             sys.path.insert(0, src)
         importlib.invalidate_caches()
-        return importlib.import_module("hermes_pipeline.guard_plugin")
+        return importlib.import_module("agentic_pipeline.guard_plugin")
 
 
 _canonical_module = _canonical()

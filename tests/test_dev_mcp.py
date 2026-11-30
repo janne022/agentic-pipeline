@@ -1,4 +1,4 @@
-"""hpipe-dev-mcp: the output parsers and the byte bound, on fixture text.
+"""apipe-dev-mcp: the output parsers and the byte bound, on fixture text.
 
 No test here needs WSL, `gh` or the network: the parsers are pure functions
 over captured output, and the tool bodies that shell out are exercised with
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import dev_mcp
+from agentic_pipeline import dev_mcp
 
 PYTEST_OUT = """\
 ..F.s..E                                                                 [100%]
@@ -250,7 +250,7 @@ def test_run_gates_reports_findings_only(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(dev_mcp, "_run", fake_run)
     out = dev_mcp.call_tool("run_gates", {"worktree": str(tmp_path), "base": "main",
                                           "gates": ["secrets", "g0-laziness", "db-guard", "supply-chain"]})
-    assert seen["env"]["HPIPE_DIFF_SOURCE"] == "refs/remotes/origin/main...HEAD"
+    assert seen["env"]["APIPE_DIFF_SOURCE"] == "refs/remotes/origin/main...HEAD"
     assert out["passed"] == ["secrets"]
     assert [g["gate"] for g in out["gates"]] == ["g0-laziness", "supply-chain", "db-guard"]
     assert out["gates"][0]["findings"][0].startswith("src/x.py:3")
@@ -261,10 +261,10 @@ def test_stdio_lists_the_tools() -> None:
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     )) + "\n"
-    proc = subprocess.run([sys.executable, "-m", "hermes_pipeline.dev_mcp"], input=frames,
+    proc = subprocess.run([sys.executable, "-m", "agentic_pipeline.dev_mcp"], input=frames,
                           capture_output=True, text=True, timeout=60)
     init, listing = (json.loads(line) for line in proc.stdout.splitlines())
-    assert init["result"]["serverInfo"]["name"] == "hpipe-dev-mcp"
+    assert init["result"]["serverInfo"]["name"] == "apipe-dev-mcp"
     names = {tool["name"] for tool in listing["result"]["tools"]}
     assert names == {"wsl_pytest", "pr_state", "ci_failure", "run_gates", "diff_summary"}
     for tool in listing["result"]["tools"]:
@@ -290,7 +290,7 @@ def test_stdio_frames_are_utf8_whatever_the_console_code_page() -> None:
     frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": "nope—é", "arguments": {}}}
     env = {**__import__("os").environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
-    proc = subprocess.run([sys.executable, "-m", "hermes_pipeline.dev_mcp"],
+    proc = subprocess.run([sys.executable, "-m", "agentic_pipeline.dev_mcp"],
                           input=(json.dumps(frame, ensure_ascii=False) + "\n").encode("utf-8"),
                           capture_output=True, env=env, timeout=60)
     reply = json.loads(proc.stdout.decode("utf-8"))

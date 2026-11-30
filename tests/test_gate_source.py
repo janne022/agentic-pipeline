@@ -2,7 +2,7 @@
 
 Covers the manifest key (R1), the release-mode CI rendering and the byte-identical
 vendored rendering (R3), push gates in the hook including the fail-closed fallback
-(R4), and `hpipe init` / `hpipe install doctor` (R5). No network: the wheel the hook
+(R4), and `apipe init` / `apipe install doctor` (R5). No network: the wheel the hook
 verifies is a local file, `uvx` is a recording stub on PATH, and the download is
 replaced by a function that copies a local file.
 """
@@ -19,21 +19,21 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hermes_pipeline import guard_adapter, install_claude
-from hermes_pipeline import extensions as ext
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.cli import main
-from hermes_pipeline.manifest import ManifestError, load_validate
+from agentic_pipeline import guard_adapter, install_claude
+from agentic_pipeline import extensions as ext
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.cli import main
+from agentic_pipeline.manifest import ManifestError, load_validate
 
 REPO = Path(__file__).resolve().parents[1]
 SHA = "a" * 64
 VERSION = "1.2.3"
 DEFAULT_URL = ("https://github.com/janne022/agentic-pipeline/releases/download/"
-               "v1.2.3/hermes_pipeline-1.2.3-py3-none-any.whl")
+               "v1.2.3/agentic_pipeline-1.2.3-py3-none-any.whl")
 
 
 def _manifest(tmp_path: Path, body: str) -> Path:
-    path = tmp_path / ".hermes" / "pipeline.yaml"
+    path = tmp_path / ".apipe" / "pipeline.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     return path
@@ -63,14 +63,14 @@ def test_release_mode_with_default_url(tmp_path):
     gs = m.gate_source
     assert (gs.mode, gs.version, gs.sha256) == ("release", VERSION, SHA)
     assert gs.url == DEFAULT_URL
-    assert gs.wheel_name == "hermes_pipeline-1.2.3-py3-none-any.whl"
+    assert gs.wheel_name == "agentic_pipeline-1.2.3-py3-none-any.whl"
 
 
 def test_release_mode_with_explicit_https_url(tmp_path):
-    url = "https://mirror.example.invalid/dl/hermes_pipeline-1.2.3-py3-none-any.whl"
+    url = "https://mirror.example.invalid/dl/agentic_pipeline-1.2.3-py3-none-any.whl"
     m = load_validate(_manifest(tmp_path, _release_block(f"  url: {url}\n")))
     assert m.gate_source.url == url
-    assert m.gate_source.wheel_name == "hermes_pipeline-1.2.3-py3-none-any.whl"
+    assert m.gate_source.wheel_name == "agentic_pipeline-1.2.3-py3-none-any.whl"
 
 
 def test_uppercase_sha_is_normalised(tmp_path):
@@ -128,9 +128,9 @@ def test_extensions_validate_a_release_manifest(tmp_path):
 
 
 def test_vendored_manifest_module_stays_pyyaml_only():
-    text = (REPO / ".hermes" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
+    text = (REPO / ".apipe" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
     assert "gate_source" in text
-    assert "import hermes_pipeline" not in text and "from hermes_pipeline" not in text
+    assert "import agentic_pipeline" not in text and "from agentic_pipeline" not in text
     assert "from ." not in text
 
 
@@ -148,7 +148,7 @@ def _release_workflow(tmp_path: Path, runs_on: str = "ubuntu-latest", stacks="[p
 
 
 def test_this_repos_vendored_rendering_is_byte_identical(tmp_path):
-    manifest = load_validate(REPO / ".hermes" / "pipeline.yaml")
+    manifest = load_validate(REPO / ".apipe" / "pipeline.yaml")
     assert manifest.gate_source.mode == "vendored"
     committed = (REPO / ".github" / "workflows" / "pipeline.yml").read_bytes().decode("utf-8")
     assert generate_workflow(manifest, REPO) == committed.replace("\r\n", "\n")
@@ -157,30 +157,30 @@ def test_this_repos_vendored_rendering_is_byte_identical(tmp_path):
 @pytest.mark.parametrize("runs_on", ["ubuntu-latest", "self-hosted"])
 def test_release_mode_replaces_the_vendored_runner(tmp_path, runs_on):
     text = _release_workflow(tmp_path, runs_on)
-    assert ".hermes/pipeline/run_gate.py" not in text
+    assert ".apipe/pipeline/run_gate.py" not in text
     for name in ("g0-laziness", "secrets", "db-guard", "supply-chain", "decision-citation"):
         steps = _jobs(text)[name]["steps"]
         runs = [s["run"] for s in steps if "run" in s]
-        gate_runs = [r for r in runs if "hpipe gate" in r]
+        gate_runs = [r for r in runs if "apipe gate" in r]
         assert gate_runs == [
-            f'uvx --from "$HPIPE_GATE_WHEEL" --python 3.12 hpipe gate {name}'], runs
+            f'uvx --from "$APIPE_GATE_WHEEL" --python 3.12 apipe gate {name}'], runs
         fetch = [s for s in steps if "sha256sum" in s.get("run", "")]
         assert len(fetch) == 1
         assert steps.index(fetch[0]) < steps.index(next(
-            s for s in steps if "hpipe gate" in s.get("run", "")))
+            s for s in steps if "apipe gate" in s.get("run", "")))
 
 
 def test_release_download_step_checks_the_pinned_sha(tmp_path):
     steps = _jobs(_release_workflow(tmp_path))["secrets"]["steps"]
     fetch = next(s for s in steps if "sha256sum" in s.get("run", ""))
-    assert fetch["env"]["HPIPE_GATE_URL"] == DEFAULT_URL
-    assert fetch["env"]["HPIPE_GATE_SHA256"] == SHA
+    assert fetch["env"]["APIPE_GATE_URL"] == DEFAULT_URL
+    assert fetch["env"]["APIPE_GATE_SHA256"] == SHA
     assert "set -euo pipefail" in fetch["run"]
     assert "sha256sum -c" in fetch["run"]
     assert "RUNNER_TEMP" in fetch["run"]
-    run_step = next(s for s in steps if "hpipe gate" in s.get("run", ""))
-    assert run_step["env"]["HPIPE_DIFF_SOURCE"] == "${{ steps.diff.outputs.source }}"
-    assert run_step["env"]["HPIPE_GATE_WHEEL"] == "${{ steps.gatewheel.outputs.wheel }}"
+    run_step = next(s for s in steps if "apipe gate" in s.get("run", ""))
+    assert run_step["env"]["APIPE_DIFF_SOURCE"] == "${{ steps.diff.outputs.source }}"
+    assert run_step["env"]["APIPE_GATE_WHEEL"] == "${{ steps.gatewheel.outputs.wheel }}"
     assert fetch["id"] == "gatewheel"
 
 
@@ -226,14 +226,14 @@ def hook_env(tmp_path, monkeypatch):
         "sys.exit(int(os.environ.get('STUB_EXIT', '0')))\n", encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("HPIPE_GATE_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("APIPE_GATE_CACHE", str(tmp_path / "cache"))
     monkeypatch.setattr(guard_adapter, "_push_base", lambda cwd: "main")
-    monkeypatch.delenv("HPIPE_DIFF_SOURCE", raising=False)
+    monkeypatch.delenv("APIPE_DIFF_SOURCE", raising=False)
     return log
 
 
 def _wheel(tmp_path: Path) -> tuple[Path, str]:
-    wheel = tmp_path / "src" / "hermes_pipeline-1.2.3-py3-none-any.whl"
+    wheel = tmp_path / "src" / "agentic_pipeline-1.2.3-py3-none-any.whl"
     wheel.parent.mkdir(exist_ok=True)
     wheel.write_bytes(b"not a real wheel; only its bytes matter here\n")
     return wheel, hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -245,11 +245,11 @@ def _target(tmp_path: Path, manifest: str | None, *, vendored_copy: bool = False
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     (repo / "a.txt").write_text("x\n")
     if manifest is not None:
-        (repo / ".hermes").mkdir()
-        (repo / ".hermes" / "pipeline.yaml").write_text(manifest, encoding="utf-8")
+        (repo / ".apipe").mkdir()
+        (repo / ".apipe" / "pipeline.yaml").write_text(manifest, encoding="utf-8")
     if vendored_copy:
-        (repo / ".hermes" / "pipeline").mkdir(parents=True, exist_ok=True)
-        (repo / ".hermes" / "pipeline" / "run_gate.py").write_text(
+        (repo / ".apipe" / "pipeline").mkdir(parents=True, exist_ok=True)
+        (repo / ".apipe" / "pipeline" / "run_gate.py").write_text(
             "import sys\nsys.exit(0)\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init")
@@ -275,7 +275,7 @@ def test_release_push_runs_the_cached_wheel_through_uvx(tmp_path, hook_env):
         prefix, _, rest = call.partition(" --python ")
         copy = Path(prefix.removeprefix("--from "))
         assert copy.name == wheel.name and copy.parent != cached.parent
-        assert rest == f"3.12 hpipe gate {gate}"
+        assert rest == f"3.12 apipe gate {gate}"
 
 
 def test_release_push_reports_a_failing_gate(tmp_path, hook_env, monkeypatch):
@@ -411,22 +411,22 @@ def test_init_release_proposes_the_key_and_skips_vendoring(tmp_path, capsys):
     repo.mkdir()
     assert main(["init", "--repo", str(repo), "--gate-source", "release",
                  "--version", VERSION, "--sha256", SHA]) == 0
-    assert not (repo / ".hermes" / "pipeline").exists()
-    proposed = yaml.safe_load((repo / ".hermes" / "pipeline.yaml.proposed").read_text())
+    assert not (repo / ".apipe" / "pipeline").exists()
+    proposed = yaml.safe_load((repo / ".apipe" / "pipeline.yaml.proposed").read_text())
     assert proposed["gate_source"] == {"mode": "release", "version": VERSION, "sha256": SHA}
-    (repo / ".hermes" / "pipeline.yaml").write_text(
-        (repo / ".hermes" / "pipeline.yaml.proposed").read_text())
-    assert load_validate(repo / ".hermes" / "pipeline.yaml").gate_source.mode == "release"
+    (repo / ".apipe" / "pipeline.yaml").write_text(
+        (repo / ".apipe" / "pipeline.yaml.proposed").read_text())
+    assert load_validate(repo / ".apipe" / "pipeline.yaml").gate_source.mode == "release"
     assert "skipped vendoring" in capsys.readouterr().out
 
 
 def test_init_release_with_url(tmp_path):
     repo = tmp_path / "t"
     repo.mkdir()
-    url = "https://mirror.example.invalid/hermes_pipeline-1.2.3-py3-none-any.whl"
+    url = "https://mirror.example.invalid/agentic_pipeline-1.2.3-py3-none-any.whl"
     assert main(["init", "--repo", str(repo), "--gate-source", "release", "--version",
                  VERSION, "--sha256", SHA, "--url", url]) == 0
-    proposed = yaml.safe_load((repo / ".hermes" / "pipeline.yaml.proposed").read_text())
+    proposed = yaml.safe_load((repo / ".apipe" / "pipeline.yaml.proposed").read_text())
     assert proposed["gate_source"]["url"] == url
 
 
@@ -438,7 +438,7 @@ def test_init_release_with_a_bad_pin_is_refused_and_writes_nothing(tmp_path, cap
     repo = tmp_path / "t"
     repo.mkdir()
     assert main(["init", "--repo", str(repo), "--gate-source", "release", *extra]) == 2
-    assert not (repo / ".hermes").exists()
+    assert not (repo / ".apipe").exists()
     assert "gate" in capsys.readouterr().err
 
 
@@ -452,17 +452,17 @@ def test_init_default_still_vendors(tmp_path):
     repo = tmp_path / "t"
     repo.mkdir()
     assert main(["init", "--repo", str(repo)]) == 0
-    assert (repo / ".hermes" / "pipeline" / "run_gate.py").is_file()
-    assert "gate_source" not in (repo / ".hermes" / "pipeline.yaml.proposed").read_text()
+    assert (repo / ".apipe" / "pipeline" / "run_gate.py").is_file()
+    assert "gate_source" not in (repo / ".apipe" / "pipeline.yaml.proposed").read_text()
 
 
 @pytest.fixture
 def installed(tmp_path, monkeypatch):
-    from hermes_pipeline import guard_hook
+    from agentic_pipeline import guard_hook
 
     monkeypatch.setattr(install_claude, "build_snapshot", lambda p: None)
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setenv("HPIPE_HOME", str(guard_hook.pipeline_root()))
+    monkeypatch.setenv("APIPE_HOME", str(guard_hook.pipeline_root()))
     repo = tmp_path / "target"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -477,20 +477,20 @@ def test_doctor_release_mode_needs_no_vendored_copy_and_reports_one_as_unused(
         installed, capsys):
     repo = installed
     assert main(["install", "claude", "--repo", str(repo)]) == 0
-    (repo / ".hermes" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
+    (repo / ".apipe" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
     capsys.readouterr()
     assert _doctor(repo) == 0
     out = capsys.readouterr().out
-    assert "unused" in out and ".hermes/pipeline/" in out
+    assert "unused" in out and ".apipe/pipeline/" in out
     assert "gate ladder file differs" not in out
 
 
 def test_doctor_release_mode_without_a_copy_is_clean(installed, capsys):
     repo = installed
     assert main(["install", "claude", "--repo", str(repo)]) == 0
-    (repo / ".hermes" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
+    (repo / ".apipe" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
     import shutil
-    shutil.rmtree(repo / ".hermes" / "pipeline")
+    shutil.rmtree(repo / ".apipe" / "pipeline")
     capsys.readouterr()
     assert _doctor(repo) == 0
     out = capsys.readouterr().out
@@ -500,7 +500,7 @@ def test_doctor_release_mode_without_a_copy_is_clean(installed, capsys):
 def test_doctor_release_mode_flags_a_malformed_pin(installed, capsys):
     repo = installed
     assert main(["install", "claude", "--repo", str(repo)]) == 0
-    (repo / ".hermes" / "pipeline.yaml").write_text(
+    (repo / ".apipe" / "pipeline.yaml").write_text(
         "version: 1\ngate_source: {mode: release, version: '1.2.3', sha256: 'abc'}\n")
     capsys.readouterr()
     # Like any invalid manifest, a malformed pin makes the doctor exit 2 and say why.
@@ -511,16 +511,16 @@ def test_doctor_release_mode_flags_a_malformed_pin(installed, capsys):
 def test_doctor_vendored_mode_is_unchanged(installed, capsys):
     repo = installed
     assert main(["install", "claude", "--repo", str(repo)]) == 0
-    (repo / ".hermes" / "pipeline.yaml").write_text("version: 1\n", encoding="utf-8")
-    (repo / ".hermes" / "pipeline" / "run_gate.py").write_text("# local edit\n")
+    (repo / ".apipe" / "pipeline.yaml").write_text("version: 1\n", encoding="utf-8")
+    (repo / ".apipe" / "pipeline" / "run_gate.py").write_text("# local edit\n")
     capsys.readouterr()
     assert _doctor(repo) == 1
-    assert "gate ladder file differs: .hermes/pipeline/run_gate.py" in capsys.readouterr().out
+    assert "gate ladder file differs: .apipe/pipeline/run_gate.py" in capsys.readouterr().out
 
 
 def test_install_claude_in_release_mode_does_not_vendor(installed, capsys):
     repo = installed
-    (repo / ".hermes").mkdir()
-    (repo / ".hermes" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
+    (repo / ".apipe").mkdir()
+    (repo / ".apipe" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
     assert main(["install", "claude", "--repo", str(repo)]) == 0
-    assert not (repo / ".hermes" / "pipeline").exists()
+    assert not (repo / ".apipe" / "pipeline").exists()

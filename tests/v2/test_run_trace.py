@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import run_trace
-from hermes_pipeline.cli import main
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline import run_trace
+from agentic_pipeline.cli import main
+from agentic_pipeline.controller import Controller, ControllerError
 
 _PKG = Path(run_trace.__file__).parent
 SRC_FILES = [_PKG / "controller.py", *sorted(_PKG.glob("_controller_*.py"))]

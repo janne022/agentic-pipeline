@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import mergerepo
-from hermes_pipeline.mergerepo import PullNumberError
+from agentic_pipeline import mergerepo
+from agentic_pipeline.mergerepo import PullNumberError
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 # A full 40-hex commit, used as the sample answer the mocked seam test below
 # hands to `pr_oid`. It is PR 15's head as MEASURED on 2026-09-30 (759120c6…;
 # PR 27's was 17fc8f46…) — recorded, never asserted: a PR's headRefOid moves on
@@ -27,7 +27,7 @@ REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
 # so the flip is invisible to the gate and only breaks whoever holds gh auth.
 # They assert the SHAPE a real read must return instead; re-measure the
 # recorded values with
-# `gh pr view <n> --repo janne022/hermes-pipeline --json headRefOid`.
+# `gh pr view <n> --repo janne022/agentic-pipeline --json headRefOid`.
 SAMPLE_SHA = "759120c6c5451893bbe2de5d004701b540f9ab1a"  # g0:allow:secrets t_690fe63b
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # THIS checkout, derived rather than hardcoded: these tests run real git

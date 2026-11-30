@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.graph_view import _call_shadowed_names, project_graph
+from agentic_pipeline.graph_view import _call_shadowed_names, project_graph
 
 
 def _sites(tmp_path: Path, source: str, lines: list[int], name: str = "source.py"):
@@ -94,8 +94,8 @@ def test_ts_default_destructuring_binds_only_targets(tmp_path):
 
 
 def test_deep_or_unreadable_parser_keeps_candidates_visible(tmp_path, monkeypatch):
-    from hermes_pipeline import graph_view
-    from hermes_pipeline.repo_graph import extract
+    from agentic_pipeline import graph_view
+    from agentic_pipeline.repo_graph import extract
     def fail(*args, **kwargs):
         raise RecursionError("too deep")
     monkeypatch.setattr(graph_view.ast, "parse", fail)

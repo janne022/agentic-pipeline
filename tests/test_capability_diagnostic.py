@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from hermes_pipeline import capabilities
-from hermes_pipeline.harness_inventory import HARNESSES
+from agentic_pipeline import capabilities
+from agentic_pipeline.harness_inventory import HARNESSES
 
 FAKE_INV = lambda: [{"harness": h, "status": "available", "version": "1.2.3"} for h in HARNESSES]  # noqa: E731
 

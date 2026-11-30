@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.controller import Controller, ControllerError
 
 
 @pytest.fixture

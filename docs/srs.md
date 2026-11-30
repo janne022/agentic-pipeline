@@ -1,25 +1,25 @@
 ---
 doc_id: system-srs
 kind: reference
-title: Hermes Pipeline system requirements specification
+title: agentic-pipeline system requirements specification
 status: current
 covers:
-  - src/hermes_pipeline/cli.py
-  - src/hermes_pipeline/manifest.py
-  - src/hermes_pipeline/runner.py
-  - src/hermes_pipeline/controller.py
-  - src/hermes_pipeline/testing_contracts.py
-  - src/hermes_pipeline/acceptance_executor.py
-  - src/hermes_pipeline/opencode_adapter.py
-  - src/hermes_pipeline/local_board.py
-  - src/hermes_pipeline/portable_ci.py
-  - src/hermes_pipeline/ci_verdict.py
-  - src/hermes_pipeline/mergedecide.py
-  - src/hermes_pipeline/landing.py
+  - src/agentic_pipeline/cli.py
+  - src/agentic_pipeline/manifest.py
+  - src/agentic_pipeline/runner.py
+  - src/agentic_pipeline/controller.py
+  - src/agentic_pipeline/testing_contracts.py
+  - src/agentic_pipeline/acceptance_executor.py
+  - src/agentic_pipeline/opencode_adapter.py
+  - src/agentic_pipeline/local_board.py
+  - src/agentic_pipeline/portable_ci.py
+  - src/agentic_pipeline/ci_verdict.py
+  - src/agentic_pipeline/mergedecide.py
+  - src/agentic_pipeline/landing.py
 fingerprint: sha256:1e4a0480d0b56ea0de110c6edcbd194d933c032ba834aad14100d4536a21c44a
 ---
 
-# Hermes Pipeline system requirements specification
+# agentic-pipeline system requirements specification
 
 | Field | Value |
 | --- | --- |
@@ -29,11 +29,11 @@ fingerprint: sha256:1e4a0480d0b56ea0de110c6edcbd194d933c032ba834aad14100d4536a21
 | Status | Current specification of the repository system; the portable-foundation stack (#139) is merged to main as of this date |
 | Owner | janne022 |
 | Companion | [Software test description](std.md) |
-| Scope | The Hermes Pipeline toolkit in this repository |
+| Scope | The agentic-pipeline toolkit in this repository |
 
 ## 1. Purpose and scope
 
-This SRS specifies the behaviour of the Hermes Pipeline: the `hpipe` CLI and gate engine, the repository evidence tools, the portable pipeline controller, acceptance and evidence contracts, harness adapters, the local board, CI/review/merge/landing evidence, and the governance mechanisms that keep documentation and decisions honest.
+This SRS specifies the behaviour of agentic-pipeline: the `apipe` CLI and gate engine, the repository evidence tools, the portable pipeline controller, acceptance and evidence contracts, harness adapters, the local board, CI/review/merge/landing evidence, and the governance mechanisms that keep documentation and decisions honest.
 
 It is a system specification, not a specification for products built with the pipeline. It records requirements that are implemented, partially implemented, refused by design, or proposed. Proposed requirements are linked to their tracking issues and MUST NOT be described as delivered.
 
@@ -75,7 +75,7 @@ A requirement whose evidence cannot be read is a hold, never a pass.
 | Repository | Holds source, contracts, tests, skills and decisions. |
 | Pipeline guard plugin | Enforces local completion, workspace, database, skill and evidence rules on Hermes tool calls; fails closed. |
 | Skill author | Maintains process and testing skills and their profile mapping. |
-| MCP client | Reads graph and decision records through `hpipe-mcp`; it cannot write. |
+| MCP client | Reads graph and decision records through `apipe-mcp`; it cannot write. |
 | Program auditor | Replays the completion ledger and the `verify-p1` to `verify-p6` scripts. |
 
 ### 3.1 System context
@@ -88,7 +88,7 @@ A requirement whose evidence cannot be read is a hold, never a pass.
  CI provider ------> exact-head --> |                   | --> release/landing
  repository <------ gates/tests --- +-------------------+
         |                                   |
-        +---- hpipe CLI / board / graph -----+
+        +---- apipe CLI / board / graph -----+
 ```
 
 ### 3.2 Trust boundaries
@@ -103,7 +103,7 @@ A requirement whose evidence cannot be read is a hold, never a pass.
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/hermes_pipeline/cli.py` | Dispatches `hpipe` commands, including `opencode`, `refactor`, `board` and `controller`. |
+| CLI | `src/agentic_pipeline/cli.py` | Dispatches `apipe` commands, including `opencode`, `refactor`, `board` and `controller`. |
 | Manifest and gate plan | `manifest.py` | Validates `pipeline.yaml`, orders the guard ladder, plans CI. |
 | Gate runner | `runner.py`, `diffsource.py` | Executes planned gates, reads an explicit diff, writes artefacts, maps exit codes. |
 | Generic gates | `g0.py`, `secrets.py`, `dbguard.py`, `prchecklist.py`, `supplychain.py`, `docclaims.py`, `decisions.py`, `contractorphans.py` | Repository and change hygiene. |
@@ -123,7 +123,7 @@ A requirement whose evidence cannot be read is a hold, never a pass.
 | CI/merge evidence | `ci_verdict.py`, `ci_wait.py`, `mergeauth.py`, `mergedecide.py`, `mergereview.py`, `mergeprovenance.py`, `mergerepo.py`, `landing.py` | Required-check, review, merge-decision, provenance and landing evidence. |
 | Local board | `local_board.py`, `local_board.html` | Loopback card creation and metadata editing. |
 | Pipeline guard | `plugins/pipeline-guard/__init__.py` | Pure-local Hermes tool-call enforcement with fail-closed rules. |
-| Agent skills | `skills/`, `.hermes/skills-to-profiles.tsv`, `scripts/sync-skills.sh` | Process and testing contracts, profile installation and drift detection. |
+| Agent skills | `skills/`, `.apipe/skills-to-profiles.tsv`, `scripts/sync-skills.sh` | Process and testing contracts, profile installation and drift detection. |
 | Program governance | `docs/pipeline-v2/completion-ledger.json`, `contracts/`, `scripts/verify-p*.py` | Program obligations, milestone contracts and reproduced evidence. |
 | Maintenance scripts | `scripts/doc-stale.py`, `scripts/comment-budget.py`, `scripts/stuck-card-monitor.py`, `scripts/ci-wait-tick.py` | Documentation freshness, comment budget, read-only board diagnostics, CI wait ticking. |
 | Documentation governance | `docclaims.py`, `docs/` | Citation/table checks and fingerprinted docs. |
@@ -134,39 +134,39 @@ Every user-visible capability in this repository is listed here so that no featu
 
 | Capability | Surface | Status | Requirement |
 | --- | --- | --- | --- |
-| Manifest validation and gate planning | `hpipe check` | Implemented | FR-CLI-001, FR-CLI-002, FR-CLI-004 |
-| Generic hygiene gates | `hpipe check` | Implemented | FR-CLI-003 |
-| Declared gates and contract drift/orphans | `hpipe check` | Implemented | FR-CLI-004 |
-| Explicit diff source | `hpipe check --diff/--base/--diff-source` | Implemented | FR-CLI-008 |
-| Gate artefact and exit codes | `hpipe check` | Implemented | FR-CLI-005 |
-| Manifest proposal and gate vendoring | `hpipe init` | Implemented | FR-CLI-007, FR-GEN-001 |
-| Generated CI workflow | `hpipe ci-template` | Implemented | FR-CLI-006, FR-GEN-002, FR-GEN-003 |
-| Declared-vs-detected toolchain report | `hpipe conventions` | Partial: Windows paths | FR-ADV-001 |
-| Flow-cost and clutter report | `hpipe ux-report` | Implemented | FR-ADV-002 |
-| Pre-work fact scan | `hpipe probe facts` | Implemented | FR-ADV-003 |
-| Migration/architecture evidence bundle | `hpipe advise` | Implemented | FR-ADV-004 |
-| Blast-radius closure | `hpipe impact` | Implemented | FR-EVD-003 |
-| Dependency decision evidence | `hpipe deps scan` | Implemented | FR-EVD-005 |
-| Decision records | `hpipe decisions list/get/set/index/check` | Implemented | FR-EVD-002 |
-| Repository graph build/query | `hpipe graph build/query` | Implemented | FR-EVD-001 |
-| Graph projections | `hpipe graph view` | Implemented | FR-INT-001 |
-| Scope-aware rename | `hpipe refactor rename` | Implemented | FR-INT-002 |
-| Read-only MCP tools | `hpipe-mcp` | Implemented | FR-INT-003 |
-| Durable feature/milestone controller | `hpipe controller` | Partial: several authority and revision guarantees remain open | FR-CTL-001 to FR-CTL-020 |
-| QA, CI, release and landing governance | `hpipe controller` | Partial: admission, review identity and landing target lack independent authority | FR-CTL-010 to FR-CTL-016 |
-| Risk routing, quotas and telemetry | `hpipe controller` | Partial: routing authorization depends on the caller | FR-CTL-017 to FR-CTL-019 |
-| Acceptance contracts and executor | `hpipe controller verify-milestone` | Implemented | FR-ACC-001 to FR-ACC-010 |
+| Manifest validation and gate planning | `apipe check` | Implemented | FR-CLI-001, FR-CLI-002, FR-CLI-004 |
+| Generic hygiene gates | `apipe check` | Implemented | FR-CLI-003 |
+| Declared gates and contract drift/orphans | `apipe check` | Implemented | FR-CLI-004 |
+| Explicit diff source | `apipe check --diff/--base/--diff-source` | Implemented | FR-CLI-008 |
+| Gate artefact and exit codes | `apipe check` | Implemented | FR-CLI-005 |
+| Manifest proposal and gate vendoring | `apipe init` | Implemented | FR-CLI-007, FR-GEN-001 |
+| Generated CI workflow | `apipe ci-template` | Implemented | FR-CLI-006, FR-GEN-002, FR-GEN-003 |
+| Declared-vs-detected toolchain report | `apipe conventions` | Partial: Windows paths | FR-ADV-001 |
+| Flow-cost and clutter report | `apipe ux-report` | Implemented | FR-ADV-002 |
+| Pre-work fact scan | `apipe probe facts` | Implemented | FR-ADV-003 |
+| Migration/architecture evidence bundle | `apipe advise` | Implemented | FR-ADV-004 |
+| Blast-radius closure | `apipe impact` | Implemented | FR-EVD-003 |
+| Dependency decision evidence | `apipe deps scan` | Implemented | FR-EVD-005 |
+| Decision records | `apipe decisions list/get/set/index/check` | Implemented | FR-EVD-002 |
+| Repository graph build/query | `apipe graph build/query` | Implemented | FR-EVD-001 |
+| Graph projections | `apipe graph view` | Implemented | FR-INT-001 |
+| Scope-aware rename | `apipe refactor rename` | Implemented | FR-INT-002 |
+| Read-only MCP tools | `apipe-mcp` | Implemented | FR-INT-003 |
+| Durable feature/milestone controller | `apipe controller` | Partial: several authority and revision guarantees remain open | FR-CTL-001 to FR-CTL-020 |
+| QA, CI, release and landing governance | `apipe controller` | Partial: admission, review identity and landing target lack independent authority | FR-CTL-010 to FR-CTL-016 |
+| Risk routing, quotas and telemetry | `apipe controller` | Partial: routing authorization depends on the caller | FR-CTL-017 to FR-CTL-019 |
+| Acceptance contracts and executor | `apipe controller verify-milestone` | Implemented | FR-ACC-001 to FR-ACC-010 |
 | Cucumber/Playwright/PostgreSQL acceptance suite | `pnpm acceptance` | Implemented | FR-ACC-011, FR-ACC-012 |
-| Harness version inventory | `hpipe harnesses` | Implemented | FR-HAR-001 |
-| OpenCode role-scoped adapter | `hpipe opencode` | Implemented for `1.18.10` | FR-HAR-002 to FR-HAR-014 |
+| Harness version inventory | `apipe harnesses` | Implemented | FR-HAR-001 |
+| OpenCode role-scoped adapter | `apipe opencode` | Implemented for `1.18.10` | FR-HAR-002 to FR-HAR-014 |
 | Codex and Claude probes | scripts | Partial: version/probe only | FR-HAR-013 |
 | Native Hermes adapter, shadow and rollback | `native_adapter.py`, verify scripts | Implemented pilot; no production activation | FR-NAT-001 to FR-NAT-005 |
 | Program completion ledger and contracts | `docs/pipeline-v2/`, `contracts/`, verify scripts | Implemented | FR-NAT-006, FR-NAT-007 |
 | Chaos, flake, escaped-defect and routing audits | `native_adapter.py`, P6 tests | Implemented | FR-NAT-008 |
-| Local board | `hpipe board` | Implemented | FR-BRD-001 to FR-BRD-006 |
-| Exact-head CI verdict and wait | `hpipe ci-verdict`, `hpipe ci-wait` | Implemented | FR-CI-001 to FR-CI-005 |
-| Merge decision and execution | `hpipe merge-decision`, `hpipe merge-exec` | Implemented | FR-CI-006, FR-CI-007 |
-| Landing verification | `hpipe controller verify-landing` | Partial: target is caller-selected | FR-CI-008 |
+| Local board | `apipe board` | Implemented | FR-BRD-001 to FR-BRD-006 |
+| Exact-head CI verdict and wait | `apipe ci-verdict`, `apipe ci-wait` | Implemented | FR-CI-001 to FR-CI-005 |
+| Merge decision and execution | `apipe merge-decision`, `apipe merge-exec` | Implemented | FR-CI-006, FR-CI-007 |
+| Landing verification | `apipe controller verify-landing` | Partial: target is caller-selected | FR-CI-008 |
 | Pipeline guard plugin | Hermes plugin hooks | Partial: Windows drive-letter escape | FR-GRD-001 to FR-GRD-004 |
 | Process and testing skills | `skills/` | Implemented | FR-SKL-001 to FR-SKL-004 |
 | Skill profile sync and drift detection | `scripts/sync-skills.sh` | Partial: POSIX shell | FR-SKL-003 |
@@ -184,13 +184,13 @@ Every user-visible capability in this repository is listed here so that no featu
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| FR-CLI-001 | `hpipe` MUST load and validate a repository manifest and reject invalid configuration with exit code 2. | Implemented |
+| FR-CLI-001 | `apipe` MUST load and validate a repository manifest and reject invalid configuration with exit code 2. | Implemented |
 | FR-CLI-002 | The gate ladder MUST execute in the declared order and stop at the first failure unless `--all` is requested. | Implemented |
 | FR-CLI-003 | Generic gates MUST cover laziness/test deletion, secrets, disposable database targets, PR checklist, supply chain and decision citation. | Implemented |
 | FR-CLI-004 | Declared gates (lint, typecheck, unit, build, contract drift, contract orphans, E2E) MUST run only when the manifest declares them. | Implemented |
 | FR-CLI-005 | A check run MUST return 0 for pass, 1 for violation and 2 for configuration error, and MUST write a structured artefact. | Implemented |
-| FR-CLI-006 | `hpipe ci-template` MUST emit a CI workflow that runs the same planned gates and pins its tools. | Implemented |
-| FR-CLI-007 | `hpipe init` MUST propose a manifest and vendor the gate runner without overwriting an existing manifest. | Implemented |
+| FR-CLI-006 | `apipe ci-template` MUST emit a CI workflow that runs the same planned gates and pins its tools. | Implemented |
+| FR-CLI-007 | `apipe init` MUST propose a manifest and vendor the gate runner without overwriting an existing manifest. | Implemented |
 | FR-CLI-008 | Diff-based gates MUST resolve an explicit diff source or a configured base, without an implicit `HEAD~1` fallback. | Implemented |
 | FR-CLI-009 | The CLI MUST expose graph, decisions, dependencies, conventions, impact, advise, harness inventory and board commands. | Implemented |
 | FR-CLI-010 | Local generic checks MUST NOT require caller-supplied pass/fail claims or network credentials. | Implemented |
@@ -354,7 +354,7 @@ These requirements are not implemented. They are tracked by issues #145 through 
 | --- | --- | --- |
 | FR-INT-001 | `graph view` MUST project one graph snapshot into system-tree, service-interior, contracts and provenance views, and MUST label syntactic or unresolved evidence as such. | Implemented |
 | FR-INT-002 | `refactor rename` MUST default to dry run, edit only concrete-syntax identifier nodes, refuse ambiguous or contract-bound renames, verify post-apply counts, respect snapshot freshness and use exit 0/1/2. | Implemented |
-| FR-INT-003 | `hpipe-mcp` MUST expose graph and decision reads over stdio JSON-RPC, MUST be read-only, and MUST map each tool to an existing `hpipe` operation. | Implemented |
+| FR-INT-003 | `apipe-mcp` MUST expose graph and decision reads over stdio JSON-RPC, MUST be read-only, and MUST map each tool to an existing `apipe` operation. | Implemented |
 | FR-INT-004 | A read-only MCP or graph view MUST NOT offer a write, rename or decision mutation tool. | Implemented |
 
 ### 5.13 Agent skills and process contracts
@@ -410,9 +410,9 @@ These requirements are not implemented. They are tracked by issues #145 through 
 
 ### 6.1 Command line
 
-The primary interface is `hpipe` with `check`, `init`, `ci-template`, `board`, `harnesses`, `graph` (`build`, `query`, `view`), `decisions` (`list`, `get`, `set`, `index`, `check`), `deps scan`, `conventions`, `ux-report`, `impact`, `advise`, `probe facts`, `ci-verdict`, `ci-wait`, `merge-decision`, `merge-exec`, `controller`, `opencode`, and `refactor rename` subcommands. Machine-readable commands SHOULD emit JSON.
+The primary interface is `apipe` with `check`, `init`, `ci-template`, `board`, `harnesses`, `graph` (`build`, `query`, `view`), `decisions` (`list`, `get`, `set`, `index`, `check`), `deps scan`, `conventions`, `ux-report`, `impact`, `advise`, `probe facts`, `ci-verdict`, `ci-wait`, `merge-decision`, `merge-exec`, `controller`, `opencode`, and `refactor rename` subcommands. Machine-readable commands SHOULD emit JSON.
 
-`refactor` and `opencode` are dispatched before the top-level parser and therefore do not appear in `hpipe --help`; their own help is authoritative. This is a presentation gap, not a capability gap.
+`refactor` and `opencode` are dispatched before the top-level parser and therefore do not appear in `apipe --help`; their own help is authoritative. This is a presentation gap, not a capability gap.
 
 ### 6.2 Local HTTP board
 
@@ -432,13 +432,13 @@ The primary interface is `hpipe` with `check`, `init`, `ci-template`, `board`, `
 ### 6.4 Provider and filesystem interfaces
 
 - GitHub reads occur through `gh` or the provider API with a read-only credential.
-- The controller database, `.hermes/artifacts/`, graph snapshots, decision indexes and evidence are filesystem state.
+- The controller database, `.apipe/artifacts/`, graph snapshots, decision indexes and evidence are filesystem state.
 - The system MUST NOT write to a live Hermes board or production database as part of adapter, gate or probe work.
 
 ### 6.5 MCP interface
 
 - Transport: newline-delimited JSON-RPC 2.0 over stdio, implemented with the standard library.
-- Entry point: `hpipe-mcp`.
+- Entry point: `apipe-mcp`.
 - Operations: read-only graph and decision tools; `initialize`, `tools/list`, `tools/call`, `ping` and notifications.
 - There is no write, rename, decision-set or lifecycle tool in this interface.
 
@@ -451,7 +451,7 @@ The primary interface is `hpipe` with `check`, `init`, `ci-template`, `board`, `
 
 ### 6.7 Skill and program interfaces
 
-- Skills are directories under `skills/` with a declared install depth and profile list in `.hermes/skills-to-profiles.tsv`.
+- Skills are directories under `skills/` with a declared install depth and profile list in `.apipe/skills-to-profiles.tsv`.
 - Program obligations are JSON entries in `docs/pipeline-v2/completion-ledger.json`; P1 to P6 contracts live under `contracts/`.
 - Verification entry points are `scripts/verify-p1.py` to `scripts/verify-p6.py` plus the Cucumber runner.
 

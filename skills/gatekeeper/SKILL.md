@@ -60,7 +60,7 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
 2. Establish the review scope from the current PR head (`gh pr view ... --json
    headRefOid,baseRefName,state,mergeable,mergeStateStatus`) and inspect the actual
    diff from the base to that SHA. A changed file list without content proves nothing.
-   The review scope MAY be bounded by `hpipe impact <changed path>` output when the
+   The review scope MAY be bounded by `apipe impact <changed path>` output when the
    diff's closure is available; criteria outside the closure are still fair game for
    the reviewer — the bound is advisory, never a gate.
 3. For each criterion, write a positive or negative result and the command or DOM
@@ -88,14 +88,14 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
    verdict posted, and the diff cleanly mergeable). The merge itself belongs to
    the **planner**, not you. If the card's body routes a merge decision, the
    planner runs it mechanically with
-   `hpipe merge-decision --repo <o/r> --pr <n>` (repo `janne022/hermes-pipeline`
+   `apipe merge-decision --repo <o/r> --pr <n>` (repo `janne022/agentic-pipeline`
    or the target repo). It prints `mergeable`, `not yet`, or `blocked` with live,
    per-condition evidence at the exact head SHA — the same five conditions this
    skill's review loop checks (required contexts at the head, a non-author review
    comment citing that head, mergeability, the gate ladder against the real PR
    diff, PR body headings). If it says `not yet`, name the returned unmet
    conditions; do not hand-write a second merge checklist. If it says
-   `mergeable`, `hpipe merge-exec --repo <o/r> --pr <n> --confirm` performs the
+   `mergeable`, `apipe merge-exec --repo <o/r> --pr <n> --confirm` performs the
    rebase-merge (never a merge commit and never a squash), re-checks the verdict
    immediately before acting, asserts from a throwaway worktree that the branch
    still merges, and asserts the resulting default-branch state. Verify its
@@ -169,7 +169,7 @@ a bypass.
 Before approval, inspect the task metadata, manifest, and diff for these items:
 
 - **G-E2 — contract equality:** for every code task, its `completion_contract` equals
-  the repository's `ci.contract` from `.hermes/pipeline.yaml`. Reject a missing,
+  the repository's `ci.contract` from `.apipe/pipeline.yaml`. Reject a missing,
   misspelled, or different contract; `local-only` is valid only for genuinely
   non-repository work, and any card that does not produce a PR — sweeps,
   decision/judgement cards, PR-ledger bookkeeping — must carry `local-only`, not
@@ -250,7 +250,7 @@ equally to findings raised by the implementer, a delegated reviewer, or a human.
   reviewer must state who performed the review.
 - A screenshot can hallucinate text, geometry, and numbers; DOM/AX confirmation is
   required before a UI finding counts.
-- A local `hpipe check` run is advisory. CI and branch protection are the authority.
+- A local `apipe check` run is advisory. CI and branch protection are the authority.
 - `PIPELINE_GUARD_DISABLE=1` is an emergency bypass, not a normal test environment.
 - A missing check is not a passing check. Distinguish a check that never ran from a
   pending check using the workflow trigger and job conditions.

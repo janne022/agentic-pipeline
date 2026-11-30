@@ -7,7 +7,7 @@ production dispatch, independent review, CI admission, or a live board
 migration.
 
 - Tested harness: OpenCode `1.18.10`.
-- Adapter: `src/hermes_pipeline/opencode_adapter.py`.
+- Adapter: `src/agentic_pipeline/opencode_adapter.py`.
 - Deterministic tests: `tests/test_opencode_adapter.py`.
 - Live probe: `scripts/probe_opencode_integration.py`.
 
@@ -20,18 +20,18 @@ Use an existing authenticated OpenCode account. Do not copy credentials into a
 disposable tree.
 
 ```powershell
-hpipe opencode version
-hpipe opencode capabilities
-hpipe opencode config --project . --model opencode/big-pickle --write
+apipe opencode version
+apipe opencode capabilities
+apipe opencode config --project . --model opencode/big-pickle --write
 ```
 
-`hpipe opencode config --write` refuses to replace an existing `opencode.json`
+`apipe opencode config --write` refuses to replace an existing `opencode.json`
 unless `--overwrite` is passed. The generated file contains only two agents:
 
 | Agent | Read/glob/grep/list | Edit/bash | Task delegation | External/web |
 | --- | --- | --- | --- | --- |
-| `hpipe-implementer` | allow | allow | deny | deny |
-| `hpipe-reviewer` | allow | deny | deny | deny |
+| `apipe-implementer` | allow | allow | deny | deny |
+| `apipe-reviewer` | allow | deny | deny | deny |
 
 Role permissions are tool exposure, not an OS sandbox and not an authenticated
 identity. A reviewer run with no observed write does not prove that an attempted
@@ -65,11 +65,11 @@ The adapter uses these native endpoints:
 ## Lifecycle mapping
 
 ```python
-from hermes_pipeline.opencode_adapter import OpenCodeAdapter, OpenCodeServer
+from agentic_pipeline.opencode_adapter import OpenCodeAdapter, OpenCodeServer
 
 server = OpenCodeServer(project_dir).start()
 adapter = OpenCodeAdapter(project_dir=project_dir, version="1.18.10", server=server)
-run = adapter.start(task, "hpipe-implementer", prompt, {
+run = adapter.start(task, "apipe-implementer", prompt, {
     "run_id": "run-1",
     "lease_id": lease_id,
     "head_sha": base_sha,
@@ -243,10 +243,10 @@ does not mutate a live board.
   so the summary is bound only by the receipt digest (a changed summary with a
   stale digest is refused) and reaches the controller as an untrusted claim.
 
-## Agent role config (`hpipe agent`)
+## Agent role config (`apipe agent`)
 
-`hpipe agent init --harness {claude,opencode,codex} [--repo .] [--force]`
-renders the six canonical roles from `src/hermes_pipeline/agent_roles_data/`
+`apipe agent init --harness {claude,opencode,codex} [--repo .] [--force]`
+renders the six canonical roles from `src/agentic_pipeline/agent_roles_data/`
 into the harness config: `.claude/agents/<role>.md`, the `agent` section of
 `opencode.json` (merged; unrelated keys and agents are kept), or a marked
 block of `[profiles.<role>]` tables in `.codex/config.toml` (read-only roles
@@ -254,7 +254,7 @@ get `sandbox_mode = "read-only"`). A differing existing file or entry is a
 conflict: the command lists it and exits 1 unless `--force` is given. No model
 names are rendered; the routing policy picks the model by tier.
 
-`hpipe agent doctor --harness ... [--repo .]` prints `missing:`,
+`apipe agent doctor --harness ... [--repo .]` prints `missing:`,
 `misconfigured:` and `unknown:` roles and exits 1 unless the config matches the
 manifest (0 when clean, 2 for an unreadable config). Neither command starts a
 harness. Whether the harness enforces the rendered permissions is unverified

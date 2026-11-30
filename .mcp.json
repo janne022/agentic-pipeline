@@ -1,12 +1,12 @@
 {
   "mcpServers": {
-    "hpipe": {
+    "apipe": {
       "command": "uv",
-      "args": ["run", "--quiet", "hpipe-mcp"]
+      "args": ["run", "--quiet", "apipe-mcp"]
     },
-    "hpipe-dev": {
+    "apipe-dev": {
       "command": "uv",
-      "args": ["run", "--quiet", "hpipe-dev-mcp"]
+      "args": ["run", "--quiet", "apipe-dev-mcp"]
     },
     "penpot": {
       "type": "http",

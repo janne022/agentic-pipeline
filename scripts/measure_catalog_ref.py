@@ -9,8 +9,8 @@ Runs PR-#12's REAL secrets module through parse_diff + scan_secrets:
 No gate rule is reimplemented here; the imports ARE the gate.
 """
 
-from hermes_pipeline.g0 import parse_diff
-from hermes_pipeline.secrets import scan_secrets
+from agentic_pipeline.g0 import parse_diff
+from agentic_pipeline.secrets import scan_secrets
 
 
 def diff_for(path: str, line: str) -> str:

@@ -7,7 +7,7 @@ import tempfile
 
 import pytest
 
-from hermes_pipeline.controller import (
+from agentic_pipeline.controller import (
     Controller,
     ControllerError,
     DEFAULT_CODEX_ALLOWLIST,
@@ -15,7 +15,7 @@ from hermes_pipeline.controller import (
     read_observed_model_configuration,
 )
 
-TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+TEST_REPO = "janne022/agentic-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 
 @pytest.fixture
@@ -316,7 +316,7 @@ def test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_re
 
 
 def test_controller_cli_p4_subcommands(disposable_repo):
-    from hermes_pipeline.controller import controller_cli_main
+    from agentic_pipeline.controller import controller_cli_main
     repo_dir, db_path = disposable_repo
 
     # 1. create feature

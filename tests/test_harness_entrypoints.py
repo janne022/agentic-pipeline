@@ -1,6 +1,6 @@
 import json
 
-from hermes_pipeline import cli, harness_inventory, local_board
+from agentic_pipeline import cli, harness_inventory, local_board
 
 
 def test_board_arguments_reach_board_entrypoint(monkeypatch):

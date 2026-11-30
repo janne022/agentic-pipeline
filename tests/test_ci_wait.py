@@ -3,7 +3,7 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from hermes_pipeline import ci_wait
+from agentic_pipeline import ci_wait
 
 
 def _waiting_board(path, count=1):
@@ -98,8 +98,8 @@ def test_observe_cli_is_read_only_and_emits_authoritative_receipt(monkeypatch, c
     assert json.loads(capsys.readouterr().out) == receipt
 
 
-def test_observe_is_reachable_from_the_real_hpipe_entrypoint(monkeypatch, capsys):
-    from hermes_pipeline import cli, ci_wait
+def test_observe_is_reachable_from_the_real_apipe_entrypoint(monkeypatch, capsys):
+    from agentic_pipeline import cli, ci_wait
     receipt = {"state": "passed", "head": "a" * 40, "base": "main"}
     monkeypatch.setattr(ci_wait, "verdict", lambda repo, number: receipt)
     assert cli.main(["ci-wait", "observe", "acme/app", "10"]) == 0
