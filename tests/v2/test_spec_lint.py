@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import cli, spec_lint
-from hermes_pipeline.testing_contracts import validate_planning_outputs
+from agentic_pipeline import cli, spec_lint
+from agentic_pipeline.testing_contracts import validate_planning_outputs
 
 CLEAN = Path(__file__).parent / 'fixtures' / 'spec_lint_clean.json'
 
@@ -125,7 +125,7 @@ def test_unreadable_or_invalid_input_exits_two(tmp_path, content, capsys):
     if content is not None:
         p.write_text(content, encoding='utf-8')
     assert cli.main(['spec', 'lint', str(p)]) == 2
-    assert 'hpipe spec lint' in capsys.readouterr().err
+    assert 'apipe spec lint' in capsys.readouterr().err
 
 
 def _unhashable(d):
@@ -163,7 +163,7 @@ def test_run_backstop_maps_unexpected_type_errors_to_exit_two(tmp_path, monkeypa
     p.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(spec_lint, 'lint', lambda c: {}[[]])
     assert cli.main(['spec', 'lint', str(p)]) == 2
-    assert 'hpipe spec lint' in capsys.readouterr().err
+    assert 'apipe spec lint' in capsys.readouterr().err
 
 
 def test_keyword_path_fires_without_a_write_surface_and_not_with_a_failure_case():

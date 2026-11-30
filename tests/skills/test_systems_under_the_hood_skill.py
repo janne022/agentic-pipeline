@@ -19,7 +19,7 @@ SKILL_NAME = "systems-under-the-hood"
 SKILL_DIR = ROOT / "skills" / SKILL_NAME
 SKILL = SKILL_DIR / "SKILL.md"
 REFERENCES = SKILL_DIR / "references"
-MANIFEST = ROOT / ".hermes" / "skills-to-profiles.tsv"
+MANIFEST = ROOT / ".apipe" / "skills-to-profiles.tsv"
 
 # The card's theme list, one file per theme. Named here so a deletion is a failure
 # rather than a smaller-but-green set.

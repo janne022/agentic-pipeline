@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from hermes_pipeline import mergeauth
+from agentic_pipeline import mergeauth
 
 
 @pytest.mark.parametrize('branch,allowed', [

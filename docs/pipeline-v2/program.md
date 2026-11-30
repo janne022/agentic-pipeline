@@ -15,7 +15,7 @@ This program is NOT complete until every Section 18 obligation and the extension
 
 One implementation owner, sequential milestone sessions on `feat/pipeline-v2-evidence-contracts`; one writer for this worktree. Planner owns contract semantics. An independent acceptance author/reviewer owns the oracle boundary. One comprehensive independent review, one bounded repair, then targeted verification; administrative waits do not spend source-review budget. Escalate remaining security/acceptance failures, never waive them.
 
-Candidate worktree: `/home/hermes/work/pipeline-v2`, base `dcfbde146754fd143b06b01af105846e53fa9103`, repository `janne022/hermes-pipeline`. Live pipeline `/home/hermes/hermes-pipeline-runtime` must not be edited. No production DB, active product card, existing review history, profile settings, installed skills, branch permission or merge authorization changes. Native runtime work, if necessary, is a tested idempotent local patch, never a Hermes fork/upstream PR. Prepare integration in shadow mode; retain existing final planner authorization until owner-approved cutover.
+Candidate worktree: `/home/hermes/work/pipeline-v2`, base `dcfbde146754fd143b06b01af105846e53fa9103`, repository `janne022/agentic-pipeline`. Live pipeline `/home/hermes/agentic-pipeline-runtime` must not be edited. No production DB, active product card, existing review history, profile settings, installed skills, branch permission or merge authorization changes. Native runtime work, if necessary, is a tested idempotent local patch, never a Hermes fork/upstream PR. Prepare integration in shadow mode; retain existing final planner authorization until owner-approved cutover.
 
 ## Executable milestones
 
@@ -37,4 +37,4 @@ Read this file, `progress.md`, current ledger, current Git head/status and only 
 
 ## Delivery gate
 
-Run all repository standard gates (`uv run pytest -q`, `uv run hpipe check --base origin/main` with required PR checklist when publishing) plus the new classified suites. Distinguish original baseline failures from regressions. Exact current-head CI, authenticated independent QA, protected merge policy, verified landing, pilot/rollback receipts and every completion-ledger obligation are required. Unavailable live external integration is NOT_MEASURED, never synthetic live evidence.
+Run all repository standard gates (`uv run pytest -q`, `uv run apipe check --base origin/main` with required PR checklist when publishing) plus the new classified suites. Distinguish original baseline failures from regressions. Exact current-head CI, authenticated independent QA, protected merge policy, verified landing, pilot/rollback receipts and every completion-ledger obligation are required. Unavailable live external integration is NOT_MEASURED, never synthetic live evidence.

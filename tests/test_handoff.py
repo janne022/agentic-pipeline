@@ -1,8 +1,8 @@
-"""Tests for `hpipe handoff` (#314 item 8): the next-session brief.
+"""Tests for `apipe handoff` (#314 item 8): the next-session brief.
 
 The brief is built from open PRs and issues (via `gh`, injected here as a fake
 runner), git worktrees (`worktrees.collect`, read-only, no fetch, no gh) and
-the guard refusals recorded in the activity ledger (`.hermes/runs/*.jsonl`
+the guard refusals recorded in the activity ledger (`.apipe/runs/*.jsonl`
 lines that carry a string `rule_id`). Output is bounded by a byte cap.
 """
 
@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import handoff
-from hermes_pipeline.cli import main as hpipe_main
+from agentic_pipeline import handoff
+from agentic_pipeline.cli import main as apipe_main
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -76,7 +76,7 @@ def pr(number, title, branch, sha, draft=False):
 
 
 def write_ledger(repo: Path, session: str, entries: list[dict | str]) -> None:
-    runs = repo / ".hermes" / "runs"
+    runs = repo / ".apipe" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     lines = [e if isinstance(e, str) else json.dumps(e) for e in entries]
     (runs / f"{session}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -233,14 +233,14 @@ def test_render_small_input_is_not_truncated(repo):
 
 def test_cli_prints_brief(repo, monkeypatch, capsys):
     monkeypatch.setattr(handoff, "_default_runner", FakeGh(prs=[pr(9, "Nine", "nine", SHA_A)]))
-    assert hpipe_main(["handoff", "--repo", str(repo)]) == 0
+    assert apipe_main(["handoff", "--repo", str(repo)]) == 0
     out = capsys.readouterr().out
     assert "#9" in out and "Nine" in out
 
 
 def test_cli_json(repo, monkeypatch, capsys):
     monkeypatch.setattr(handoff, "_default_runner", FakeGh(prs=[pr(9, "Nine", "nine", SHA_A)]))
-    assert hpipe_main(["handoff", "--repo", str(repo), "--json"]) == 0
+    assert apipe_main(["handoff", "--repo", str(repo), "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["prs"][0]["head_sha"] == SHA_A
     assert set(data) >= {"repo", "base", "branch", "head", "prs", "issues", "worktrees",
@@ -250,7 +250,7 @@ def test_cli_json(repo, monkeypatch, capsys):
 def test_cli_max_bytes(repo, monkeypatch, capsys):
     prs = [pr(n, f"title {n}", f"b{n}", SHA_A) for n in range(300)]
     monkeypatch.setattr(handoff, "_default_runner", FakeGh(prs=prs))
-    assert hpipe_main(["handoff", "--repo", str(repo), "--max-bytes", "1000"]) == 0
+    assert apipe_main(["handoff", "--repo", str(repo), "--max-bytes", "1000"]) == 0
     out = capsys.readouterr().out
     assert len(out.rstrip("\n").encode("utf-8")) <= 1000
 
@@ -258,7 +258,7 @@ def test_cli_max_bytes(repo, monkeypatch, capsys):
 def test_cli_out_file_is_utf8_lf(repo, monkeypatch, tmp_path):
     monkeypatch.setattr(handoff, "_default_runner", FakeGh(prs=[pr(9, "Ünïcode — dash", "n", SHA_A)]))
     out = tmp_path / "brief.md"
-    assert hpipe_main(["handoff", "--repo", str(repo), "--out", str(out)]) == 0
+    assert apipe_main(["handoff", "--repo", str(repo), "--out", str(out)]) == 0
     data = out.read_bytes()
     assert "Ünïcode — dash".encode("utf-8") in data
     assert b"\r\n" not in data
@@ -266,10 +266,10 @@ def test_cli_out_file_is_utf8_lf(repo, monkeypatch, tmp_path):
 
 def test_cli_gh_missing_still_exits_zero(repo, monkeypatch, capsys):
     monkeypatch.setattr(handoff, "_default_runner", FakeGh(fail="missing"))
-    assert hpipe_main(["handoff", "--repo", str(repo)]) == 0
+    assert apipe_main(["handoff", "--repo", str(repo)]) == 0
 
 
 def test_cli_not_a_git_repo_exits_2(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(handoff, "_default_runner", FakeGh())
-    assert hpipe_main(["handoff", "--repo", str(tmp_path)]) == 2
-    assert "hpipe handoff" in capsys.readouterr().err
+    assert apipe_main(["handoff", "--repo", str(tmp_path)]) == 2
+    assert "apipe handoff" in capsys.readouterr().err

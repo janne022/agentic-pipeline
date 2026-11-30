@@ -1,7 +1,7 @@
-"""Tests for `hpipe ticket` (#397): durable task tickets for elephant-goldfish handover.
+"""Tests for `apipe ticket` (#397): durable task tickets for elephant-goldfish handover.
 
 The main session (the elephant) writes one ticket per task under
-`.hermes/tickets/<id>.md`. Each subagent (a goldfish) starts from a bounded brief
+`.apipe/tickets/<id>.md`. Each subagent (a goldfish) starts from a bounded brief
 rendered from that ticket and must answer with a fixed-shape report, which
 `check-report` validates. Spec: plans/tickets/ticket-spec.md.
 """
@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import tickets
-from hermes_pipeline.cli import main as hpipe_main
+from agentic_pipeline import tickets
+from agentic_pipeline.cli import main as apipe_main
 
 SHA = "c" * 40
 
@@ -69,7 +69,7 @@ SOURCES:
 
 @pytest.fixture
 def repo(tmp_path):
-    (tmp_path / ".hermes").mkdir()
+    (tmp_path / ".apipe").mkdir()
     return tmp_path
 
 
@@ -89,7 +89,7 @@ def test_invalid_ids_rejected(repo, bad):
 
 def test_new_writes_exact_format(repo):
     path = make(repo, issue=397, branch="feat/widget")
-    assert path == repo / ".hermes" / "tickets" / "widget.md"
+    assert path == repo / ".apipe" / "tickets" / "widget.md"
     text = path.read_bytes().decode("utf-8")
     assert "\r" not in text
     assert text.startswith("# Ticket widget: Add widget\n\nissue: #397\nbranch: feat/widget\n\n## Goal\n")
@@ -179,7 +179,7 @@ def test_brief_contains_ticket_and_worker_shape(repo):
     make(repo, issue=397)
     brief = tickets.render_brief(repo, "widget", "backend-worker")
     assert brief.startswith("# Brief: ticket widget (backend-worker)\n")
-    assert ".hermes/tickets/widget.md" in brief
+    assert ".apipe/tickets/widget.md" in brief
     assert "R1. The widget exists." in brief
     assert "issue: #397" in brief
     assert "## Report" in brief
@@ -345,7 +345,7 @@ def test_list_tickets(repo):
     assert tickets.list_tickets(repo) == []
     make(repo, "b-two", title="Two", issue=2)
     make(repo, "a-one", title="One")
-    (repo / ".hermes" / "tickets" / "c-bad.md").write_text("garbage\n", encoding="utf-8")
+    (repo / ".apipe" / "tickets" / "c-bad.md").write_text("garbage\n", encoding="utf-8")
     rows = tickets.list_tickets(repo)
     assert [r["id"] for r in rows] == ["a-one", "b-two", "c-bad"]
     assert rows[0] == {"id": "a-one", "title": "One", "issue": "none", "branch": "none"}
@@ -362,16 +362,16 @@ def test_list_missing_hermes_dir(tmp_path):
 def test_cli_new_brief_list(repo, tmp_path, capsysbinary):
     draft = tmp_path / "draft.md"
     draft.write_text(DRAFT, encoding="utf-8")
-    rc = hpipe_main(["ticket", "new", "widget", "--title", "Add widget", "--from", str(draft),
+    rc = apipe_main(["ticket", "new", "widget", "--title", "Add widget", "--from", str(draft),
                      "--issue", "397", "--repo", str(repo)])
     assert rc == 0
     assert b"widget.md" in capsysbinary.readouterr().out
 
-    rc = hpipe_main(["ticket", "brief", "widget", "--role", "backend-worker", "--repo", str(repo)])
+    rc = apipe_main(["ticket", "brief", "widget", "--role", "backend-worker", "--repo", str(repo)])
     assert rc == 0
     assert b"# Brief: ticket widget (backend-worker)" in capsysbinary.readouterr().out
 
-    rc = hpipe_main(["ticket", "list", "--repo", str(repo), "--json"])
+    rc = apipe_main(["ticket", "list", "--repo", str(repo), "--json"])
     assert rc == 0
     assert json.loads(capsysbinary.readouterr().out)[0]["id"] == "widget"
 
@@ -380,17 +380,17 @@ def test_cli_new_existing_exit_2(repo, tmp_path, capsys):
     draft = tmp_path / "draft.md"
     draft.write_text(DRAFT, encoding="utf-8")
     args = ["ticket", "new", "widget", "--title", "T", "--from", str(draft), "--repo", str(repo)]
-    assert hpipe_main(args) == 0
+    assert apipe_main(args) == 0
     capsys.readouterr()
-    assert hpipe_main(args) == 2
-    assert "hpipe ticket:" in capsys.readouterr().err
+    assert apipe_main(args) == 2
+    assert "apipe ticket:" in capsys.readouterr().err
 
 
 def test_cli_brief_findings_file(repo, tmp_path, capsysbinary):
     make(repo)
     findings = tmp_path / "f.md"
     findings.write_text("- [blocking] a.py:1 bug", encoding="utf-8")
-    rc = hpipe_main(["ticket", "brief", "widget", "--role", "backend-worker",
+    rc = apipe_main(["ticket", "brief", "widget", "--role", "backend-worker",
                      "--findings", str(findings), "--repo", str(repo)])
     assert rc == 0
     assert b"[blocking] a.py:1 bug" in capsysbinary.readouterr().out
@@ -399,27 +399,27 @@ def test_cli_brief_findings_file(repo, tmp_path, capsysbinary):
 def test_cli_check_report_file_and_stdin(tmp_path, capsys, monkeypatch):
     report = tmp_path / "r.txt"
     report.write_text(WORKER_OK, encoding="utf-8")
-    assert hpipe_main(["ticket", "check-report", "--role", "backend-worker", "--from", str(report)]) == 0
+    assert apipe_main(["ticket", "check-report", "--role", "backend-worker", "--from", str(report)]) == 0
     capsys.readouterr()
 
     import io
     import sys
 
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"STATUS: done\nCOMMIT: none\n"), encoding="utf-8"))
-    assert hpipe_main(["ticket", "check-report", "--role", "backend-worker"]) == 1
-    assert "hpipe ticket:" in capsys.readouterr().err
+    assert apipe_main(["ticket", "check-report", "--role", "backend-worker"]) == 1
+    assert "apipe ticket:" in capsys.readouterr().err
 
 
 def test_cli_unknown_role_exit_2(repo, capsys):
     make(repo)
-    assert hpipe_main(["ticket", "brief", "widget", "--role", "nobody", "--repo", str(repo)]) == 2
-    assert "hpipe ticket:" in capsys.readouterr().err
+    assert apipe_main(["ticket", "brief", "widget", "--role", "nobody", "--repo", str(repo)]) == 2
+    assert "apipe ticket:" in capsys.readouterr().err
 
 
 def test_docs_exist():
     root = Path(__file__).resolve().parents[1]
     doc = (root / "docs" / "tickets.md").read_text(encoding="utf-8")
-    for cmd in ("hpipe ticket new", "hpipe ticket brief", "hpipe ticket check-report", "hpipe ticket list"):
+    for cmd in ("apipe ticket new", "apipe ticket brief", "apipe ticket check-report", "apipe ticket list"):
         assert cmd in doc
     assert "docs/tickets.md" in (root / "CLAUDE.md").read_text(encoding="utf-8")
     assert "tickets.md" in (root / "docs" / "handoff.md").read_text(encoding="utf-8")

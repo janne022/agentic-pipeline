@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import review_findings as rf
+from agentic_pipeline import review_findings as rf
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,7 +27,7 @@ BRACKET = """## qa-judge (Sonnet): REQUEST_CHANGES
 **Head:** `ef020f94e371`
 
 **[blocking] `strip_vendored` path parsing**
-- **Where:** `src/hermes_pipeline/g0.py:12`
+- **Where:** `src/agentic_pipeline/g0.py:12`
 - **Fix:** take the path from the +++ line.
 
 **Held up under probes:**
@@ -76,7 +76,7 @@ def test_bracket_blocking_is_one_finding_and_probe_section_is_skipped():
     p = rf.parse_comment(BRACKET)
     assert [f["severity"] for f in p["findings"]] == ["blocking", "advisory"]
     assert "Fix" in p["findings"][0]["text"]
-    assert p["findings"][0]["refs"] == ["src/hermes_pipeline/g0.py:12"]
+    assert p["findings"][0]["refs"] == ["src/agentic_pipeline/g0.py:12"]
     assert p["head"] == "ef020f94e371"
 
 

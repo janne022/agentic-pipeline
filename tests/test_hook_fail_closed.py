@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import guard_hook, install_claude
+from agentic_pipeline import guard_hook, install_claude
 
 ROOT = Path(__file__).resolve().parents[1]
 SH = shutil.which("sh")
@@ -35,7 +35,7 @@ def payload(command: str) -> str:
 
 def run_sh(command: str, path: str, stdin: str = "{}", **env: str):
     full = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}  # g0:allow:secrets #281 env var name, not a credential
-    full.update({"PATH": path, "CLAUDE_PROJECT_DIR": str(ROOT), "HPIPE_HOME": str(ROOT), **env})
+    full.update({"PATH": path, "CLAUDE_PROJECT_DIR": str(ROOT), "APIPE_HOME": str(ROOT), **env})
     return subprocess.run([SH, "-c", command], input=stdin, text=True, capture_output=True,
                           env=full, timeout=300)
 
@@ -70,24 +70,24 @@ def test_missing_uv_blocks(tmp_path):
 def test_installed_command_does_not_go_through_uv():
     command = install_claude.hook_command()
     assert "uv run" not in command
-    assert "$HPIPE_HOME/.venv/bin/python" in command
-    assert "$HPIPE_HOME/.venv/Scripts/python.exe" in command
-    assert "-P -m hermes_pipeline.guard_hook" in command
+    assert "$APIPE_HOME/.venv/bin/python" in command
+    assert "$APIPE_HOME/.venv/Scripts/python.exe" in command
+    assert "-P -m agentic_pipeline.guard_hook" in command
 
 
 def fake_home(tmp_path: Path) -> Path:
-    """An HPIPE_HOME that passes the preamble but has no virtualenv."""
+    """An APIPE_HOME that passes the preamble but has no virtualenv."""
     home = tmp_path / "home"
-    (home / "src" / "hermes_pipeline").mkdir(parents=True)
-    (home / "src" / "hermes_pipeline" / "guard_hook.py").write_text("")
+    (home / "src" / "agentic_pipeline").mkdir(parents=True)
+    (home / "src" / "agentic_pipeline" / "guard_hook.py").write_text("")
     return home
 
 
 def test_installed_hook_without_a_venv_blocks_with_a_message(tmp_path):
     home = fake_home(tmp_path)
-    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, HPIPE_HOME=str(home))
+    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, APIPE_HOME=str(home))
     assert result.returncode == 2
-    assert "pipeline-guard: no virtualenv in $HPIPE_HOME (run uv sync there); blocking" in result.stderr
+    assert "pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there); blocking" in result.stderr
 
 
 def test_installed_hook_runs_the_venv_interpreter_not_uv(tmp_path):
@@ -98,9 +98,9 @@ def test_installed_hook_runs_the_venv_interpreter_not_uv(tmp_path):
     py.write_text(f"#!{SH}\ncat >/dev/null\necho \"$@\" > {marker}\nexit 0\n")
     py.chmod(py.stat().st_mode | stat.S_IXUSR)
     path = fake_uv(tmp_path, f"touch {tmp_path / 'uv-ran'}; exit 1")
-    result = run_installed(path, payload("ls"), tmp_path, HPIPE_HOME=str(home))
+    result = run_installed(path, payload("ls"), tmp_path, APIPE_HOME=str(home))
     assert result.returncode == 0, result.stderr
-    assert marker.read_text().strip() == "-P -m hermes_pipeline.guard_hook"
+    assert marker.read_text().strip() == "-P -m agentic_pipeline.guard_hook"
     assert not (tmp_path / "uv-ran").exists()
 
 
@@ -110,7 +110,7 @@ def test_installed_hook_maps_a_crashing_venv_python_to_a_block(tmp_path):
     py.parent.mkdir(parents=True)
     py.write_text(f"#!{SH}\nexit 1\n")
     py.chmod(py.stat().st_mode | stat.S_IXUSR)
-    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, HPIPE_HOME=str(home))
+    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, APIPE_HOME=str(home))
     assert result.returncode == 2
     assert "(exit 1)" in result.stderr
 
@@ -148,9 +148,9 @@ PUSH_MAIN = "git pu" + "sh origin main"
 
 
 def run_installed(path_env: str, stdin: str, cwd: Path, **env: str):
-    """Run the installed (HPIPE_HOME) hook command with HPIPE_HOME removed unless given."""
+    """Run the installed (APIPE_HOME) hook command with APIPE_HOME removed unless given."""
     full = {k: v for k, v in os.environ.items()
-            if k not in ("PIPELINE_GUARD_DISABLE", "HPIPE_HOME")}  # g0:allow:secrets #293 env var names, not credentials
+            if k not in ("PIPELINE_GUARD_DISABLE", "APIPE_HOME")}  # g0:allow:secrets #293 env var names, not credentials
     full.update(env)
     full["PATH"] = path_env
     return subprocess.run([SH, "-c", install_claude.hook_command()], input=stdin, text=True,
@@ -160,37 +160,37 @@ def run_installed(path_env: str, stdin: str, cwd: Path, **env: str):
 def decoy_target(tmp_path: Path) -> Path:
     """A target repo whose own project and package would run if uv fell back to cwd."""
     target = tmp_path / "decoy"
-    (target / "hermes_pipeline").mkdir(parents=True)
+    (target / "agentic_pipeline").mkdir(parents=True)
     (target / "pyproject.toml").write_text(
-        '[project]\nname = "hermes-pipeline"\nversion = "0"\n', encoding="utf-8")
-    (target / "hermes_pipeline" / "__init__.py").write_text("")
-    (target / "hermes_pipeline" / "guard_hook.py").write_text(
+        '[project]\nname = "agentic-pipeline"\nversion = "0"\n', encoding="utf-8")
+    (target / "agentic_pipeline" / "__init__.py").write_text("")
+    (target / "agentic_pipeline" / "guard_hook.py").write_text(
         "import sys\nsys.exit(0)\n")  # would allow everything
     return target
 
 
 @pytest.mark.skipif(UV is None, reason="needs uv")
 @pytest.mark.parametrize("home", ["UNSET", "", "MISSING", "NOT_PIPELINE"])
-def test_installed_hook_blocks_without_a_valid_hpipe_home(home, tmp_path):
+def test_installed_hook_blocks_without_a_valid_apipe_home(home, tmp_path):
     target = decoy_target(tmp_path)
     env = {}
     if home == "MISSING":
-        env["HPIPE_HOME"] = str(tmp_path / "nope")
+        env["APIPE_HOME"] = str(tmp_path / "nope")
     elif home == "NOT_PIPELINE":
-        env["HPIPE_HOME"] = str(target)
+        env["APIPE_HOME"] = str(target)
     elif home == "":
-        env["HPIPE_HOME"] = ""
+        env["APIPE_HOME"] = ""
     result = run_installed(os.environ["PATH"], payload(PUSH_MAIN), target, **env)
     assert result.returncode == 2
-    assert "HPIPE_HOME not set to a hermes-pipeline checkout" in result.stderr
+    assert "APIPE_HOME not set to a agentic-pipeline checkout" in result.stderr
 
 
 @pytest.mark.skipif(UV is None, reason="needs uv")
-def test_installed_hook_allows_and_blocks_with_a_correct_hpipe_home(tmp_path):
+def test_installed_hook_allows_and_blocks_with_a_correct_apipe_home(tmp_path):
     target = decoy_target(tmp_path)
-    allow = run_installed(os.environ["PATH"], payload("ls"), target, HPIPE_HOME=str(ROOT))
+    allow = run_installed(os.environ["PATH"], payload("ls"), target, APIPE_HOME=str(ROOT))
     assert allow.returncode == 0, allow.stderr
-    blocked = run_installed(os.environ["PATH"], payload(PUSH_MAIN), target, HPIPE_HOME=str(ROOT))
+    blocked = run_installed(os.environ["PATH"], payload(PUSH_MAIN), target, APIPE_HOME=str(ROOT))
     assert blocked.returncode == 2
     assert "refused" in blocked.stderr
 

@@ -47,7 +47,7 @@ A finding, as labelled:
 Stations (the run-trace vocabulary of PR #267): `spec`, `product-direction`,
 `planner-contract`, `spec-verification`, `worker`, `milestone-verification`,
 `ci`, `qa-review`, `release`, `gate:<name>`, `pipeline-tooling`. The list and
-`valid_station` are imported from `hermes_pipeline.run_trace`. Pipeline order for "found late" is spec,
+`valid_station` are imported from `agentic_pipeline.run_trace`. Pipeline order for "found late" is spec,
 product-direction, planner-contract, spec-verification, worker, gate,
 milestone-verification, ci, qa-review, release. `pipeline-tooling` is unordered.
 A finding is "found late" when `escaped_from` comes before `found_at` in that
@@ -66,7 +66,7 @@ Label rules used in this pass:
   unclear (`spec`, `planner-contract`). "Pre-existing" gaps are labelled by
   what would have prevented them, which is again usually the worker.
 
-The validator (`hermes_pipeline.review_findings.validate_label`) rejects an
+The validator (`agentic_pipeline.review_findings.validate_label`) rejects an
 unknown class, station or disposition, and a label for an unknown finding.
 
 ## Structured findings from qa-judge (#270)
@@ -75,8 +75,8 @@ From #270 on, `qa-judge` ends every verdict with a fenced block whose info
 string is `json findings`: a list of findings with `id`, `severity`, `class`,
 `escaped_from`, `found_at`, `disposition`, `summary` and `evidence` (list of
 `file:line`). It uses the vocabularies above. `[]` is allowed. The role text is
-`src/hermes_pipeline/agent_roles_data/qa-judge.md`; `.claude/agents/qa-judge.md`
-is rendered from it (`python -m hermes_pipeline.agent_roles`).
+`src/agentic_pipeline/agent_roles_data/qa-judge.md`; `.claude/agents/qa-judge.md`
+is rendered from it (`python -m agentic_pipeline.agent_roles`).
 
 - `review_findings.validate_finding` / `validate_findings` check the schema;
   `parse_verdict_block(text)` returns `(findings, block_present)` and raises
@@ -89,9 +89,9 @@ is rendered from it (`python -m hermes_pipeline.agent_roles`).
   dict entries that carry any schema key and refuse an unknown class, station,
   severity or disposition with `invalid_finding`. Strings and legacy dicts
   (`defect_id`, `description`) are accepted unchanged. Entries are stored as given in the journal.
-- `hpipe findings report --from-controller --db <path>` aggregates the stored
+- `apipe findings report --from-controller --db <path>` aggregates the stored
   structured defects with the same report code (`pr` is the feature id there).
-  `hpipe run-trace report` lists them per feature with class, `escaped_from`
+  `apipe run-trace report` lists them per feature with class, `escaped_from`
   and disposition, and counts them in the summary.
 
 ## Re-running
@@ -99,7 +99,7 @@ is rendered from it (`python -m hermes_pipeline.agent_roles`).
 ```
 python scripts/harvest_review_findings.py                    # needs gh auth, read-only
 python scripts/harvest_review_findings.py --offline comments.jsonl   # no network
-hpipe findings report [--json] [--data data/review-findings]
+apipe findings report [--json] [--data data/review-findings]
 ```
 
 The harvest calls `gh api --paginate repos/<repo>/issues/comments` (it never
@@ -111,7 +111,7 @@ formats seen so far (`## qa-judge (Sonnet), round N (<sha>): VERDICT`,
 `Blocking: none.` plus inline `Follow-ups: a; b`, single-line verdicts). A
 `REQUEST_CHANGES` with no blocking finding is listed in `unparsed.jsonl`. Finding
 ids depend on parse order: after a re-harvest that changes the parser, re-check
-`labels.jsonl` (`hpipe findings report` refuses a label for a missing id).
+`labels.jsonl` (`apipe findings report` refuses a label for a missing id).
 
 ## First pattern report (harvest of 2026-11-17)
 

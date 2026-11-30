@@ -1,7 +1,7 @@
 """Strict testing contracts reject malformed and weaker assurance, not just bad JSON."""
 import copy
 import pytest
-from hermes_pipeline import acceptance_reports as reports
+from agentic_pipeline import acceptance_reports as reports
 
 
 def test_report_errors_expose_field_level_recovery_contract():
@@ -34,7 +34,7 @@ def feature():
     (lambda d: d.update(version=0), '$.version'),
 ])
 def test_feature_schema_rejects_bad_fields_and_coverage(mutation, path):
-    from hermes_pipeline.testing_contracts import ContractError
+    from agentic_pipeline.testing_contracts import ContractError
     data = feature()
     assert reports.validate_contract('feature', data) == data
     mutation(data)
@@ -46,7 +46,7 @@ def test_feature_schema_rejects_bad_fields_and_coverage(mutation, path):
 
 
 def test_strategy_resolves_and_loads_source_skills_for_each_required_layer():
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     assert callable(getattr(contracts, 'resolve_strategy', None)), 'planner strategy resolver is missing'
     from pathlib import Path
     strategy, skills = contracts.resolve_strategy(Path(__file__).resolve().parents[2], 'P1', ['db', 'ui', 'bdd'], 'high', 'served-postgresql', True)
@@ -57,7 +57,7 @@ def test_strategy_resolves_and_loads_source_skills_for_each_required_layer():
 
 
 def test_evidence_cannot_substitute_weaker_layers_or_environments():
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     assert callable(getattr(contracts, 'require_boundary', None)), 'layer/environment gate is missing'
     for required, actual in [('integration', 'unit'), ('postgresql-rls', 'mock-db'), ('real-served-browser', 'frontend-preview'), ('live-oauth', 'synthetic-session')]:
         with pytest.raises(contracts.ContractError, match='BOUNDARY_MISMATCH'):
@@ -65,7 +65,7 @@ def test_evidence_cannot_substitute_weaker_layers_or_environments():
 
 
 def test_milestone_admission_requires_selected_cases_and_measured_boundary():
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     assert callable(getattr(contracts, 'admit_check', None)), 'strategy-to-evidence admission is missing'
     check = {'layer': 'integration', 'environment': 'postgresql-rls', 'case_ids': ['persist', 'deny'], 'skill_sha256': 'a' * 64}
     observed = {'layer': 'integration', 'environment': 'postgresql-rls', 'case_ids': ['persist', 'deny'], 'skill_sha256': 'a' * 64, 'exit_code': 0, 'measurement': 'measured'}
@@ -78,7 +78,7 @@ def test_milestone_admission_requires_selected_cases_and_measured_boundary():
 
 
 def test_staged_testing_skills_install_and_detect_drift(tmp_path):
-    from hermes_pipeline import acceptance_executor as executor
+    from agentic_pipeline import acceptance_executor as executor
     from pathlib import Path
     assert callable(getattr(executor, 'verify_staged_skills', None)), 'staged skill parity check is missing'
     receipt = executor.verify_staged_skills(Path(__file__).resolve().parents[2], tmp_path / 'profiles')
@@ -114,7 +114,7 @@ def planned():
 
 def _approve(tmp_path, contract):
     import subprocess
-    from hermes_pipeline.controller import Controller
+    from agentic_pipeline.controller import Controller
     repo = tmp_path / 'repo'
     repo.mkdir()
     for cmd in (['init', '-q', '-b', 'main'], ['config', 'user.name', 't'], ['config', 'user.email', 't@example.invalid']):
@@ -147,7 +147,7 @@ def test_valid_planned_contract_is_approved(tmp_path):
     (lambda d: d['milestones'][0].update(failure_case_ids=['elsewhere']), 'failure_case_unassigned'),
 ])
 def test_planning_output_refusals_at_contract_approval(tmp_path, mutation, code):
-    from hermes_pipeline.controller import ControllerError
+    from agentic_pipeline.controller import ControllerError
     data = planned()
     mutation(data)
     with pytest.raises(ControllerError) as failure:
@@ -157,7 +157,7 @@ def test_planning_output_refusals_at_contract_approval(tmp_path, mutation, code)
 
 
 def test_milestone_omitting_risk_and_surfaces_is_checked_as_high_controller():
-    from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+    from agentic_pipeline.testing_contracts import ContractError, validate_planning_outputs
     data = planned()
     data.pop('invariants')
     for key in ('risk', 'surfaces'):
@@ -184,7 +184,7 @@ def test_milestone_omitting_risk_and_surfaces_is_checked_as_high_controller():
     (lambda d: d.update(schema_version=1), 'unsupported_schema_version'),
 ])
 def test_schema_version_refusals_say_re_plan(mutation, code):
-    from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+    from agentic_pipeline.testing_contracts import ContractError, validate_planning_outputs
     data = planned()
     mutation(data)
     with pytest.raises(ContractError) as failure:
@@ -195,7 +195,7 @@ def test_schema_version_refusals_say_re_plan(mutation, code):
 
 
 def test_other_refusals_keep_resubmit_action():
-    from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+    from agentic_pipeline.testing_contracts import ContractError, validate_planning_outputs
     data = planned()
     data.pop('invariants')
     with pytest.raises(ContractError) as failure:
@@ -204,7 +204,7 @@ def test_other_refusals_keep_resubmit_action():
 
 
 def test_low_risk_read_only_milestone_needs_neither_invariant_nor_failure_case():
-    from hermes_pipeline.testing_contracts import validate_planning_outputs
+    from agentic_pipeline.testing_contracts import validate_planning_outputs
     data = planned()
     data.pop('invariants')
     data['milestones'][0].update(risk='low', surfaces=['domain'])
@@ -226,7 +226,7 @@ def _examples():
 
 
 def _resolve(example, invariants=None):
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     return contracts.resolve_strategy(_root(), example['milestone'], example['surfaces'], example['risk'], 'served-postgresql', False,
                                       example['invariants'] if invariants is None else invariants)
 
@@ -240,7 +240,7 @@ def test_example_contracts_produce_expected_layers_and_invariant_evidence(name):
     linked = {c['layer']: c['invariant_ids'] for c in strategy['checks'] if 'invariant_ids' in c}
     assert linked == example['expected_invariant_ids']
     assert reports.validate_contract('strategy', strategy) == strategy
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     for layer, ids in linked.items():
         if layer not in contracts.INVARIANT_LAYERS:
             continue
@@ -257,7 +257,7 @@ def test_low_risk_contract_with_concurrency_invariant_requires_concurrency_layer
 
 
 def test_invariant_layers_union_with_risk_and_surface_layers_never_drop_them():
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     inv = [{'id': 'INV-1', 'statement': 's', 'verification': 'concurrency', 'milestone_ids': ['P1'], 'case_ids': ['c']}]
     base, _ = contracts.resolve_strategy(_root(), 'P1', ['db', 'ui', 'bdd'], 'high', 'served-postgresql', True)
     both, _ = contracts.resolve_strategy(_root(), 'P1', ['db', 'ui', 'bdd'], 'high', 'served-postgresql', True, inv)
@@ -270,7 +270,7 @@ def test_invariant_layers_union_with_risk_and_surface_layers_never_drop_them():
 
 @pytest.mark.parametrize('method', ['vibes', 'Concurrency', '', None])
 def test_unknown_invariant_method_is_rejected_by_strategy(method):
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     example = _examples()['concurrent-lease']
     bad = copy.deepcopy(example['invariants'])
     bad[0]['verification'] = method
@@ -280,7 +280,7 @@ def test_unknown_invariant_method_is_rejected_by_strategy(method):
 
 
 def test_every_method_maps_to_a_known_layer_or_none():
-    from hermes_pipeline import testing_contracts as contracts
+    from agentic_pipeline import testing_contracts as contracts
     assert set(contracts.INVARIANT_METHODS) == set(contracts.METHOD_LAYERS)
     assert all(layer is None or layer in contracts.LAYERS for layer in contracts.METHOD_LAYERS.values())
     assert set(contracts.INVARIANT_LAYERS) <= set(contracts.METHOD_LAYERS.values())

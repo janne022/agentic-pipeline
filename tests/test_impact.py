@@ -1,4 +1,4 @@
-"""Behavior tests for `hpipe impact`: the bounded blast-radius closure.
+"""Behavior tests for `apipe impact`: the bounded blast-radius closure.
 
 The fixture mirrors the shape the closure exists to trace — a React client
 whose only route to the backend is the typed api client (literal `/api/...`
@@ -13,9 +13,9 @@ import json
 from pathlib import Path
 import subprocess
 
-from hermes_pipeline.cli import main
-from hermes_pipeline.impact import _route_joins, impact_closure
-from hermes_pipeline.repo_graph import build_graph
+from agentic_pipeline.cli import main
+from agentic_pipeline.impact import _route_joins, impact_closure
+from agentic_pipeline.repo_graph import build_graph
 
 #: The fixture's crossing set: every (verb, path) the screen's calls reach.
 CROSSED = {
@@ -488,4 +488,4 @@ class TestCli:
 
         assert code == 2
         err = capsys.readouterr().err
-        assert "hpipe graph build" in err
+        assert "apipe graph build" in err

@@ -20,14 +20,14 @@ graph parser, store, snapshot policy, or query contract.
 There are two deliberately separate roles:
 
 1. Only a task designated for graph construction or maintenance may run
-   `hpipe graph build`. Ordinary workers query the existing snapshot and do not
+   `apipe graph build`. Ordinary workers query the existing snapshot and do not
    rebuild it.
 2. A graph result is navigation evidence, not proof. Read the referenced source
    before changing, approving, or reporting its behavior.
 
 The detailed IR, extraction, storage, and provenance design belongs to the
 `code-graph-navigation-systems` skill. This skill supplies the operating
-procedure for the lite `hpipe graph` tool rather than repeating that design.
+procedure for the lite `apipe graph` tool rather than repeating that design.
 
 ## Build or query
 
@@ -50,13 +50,13 @@ operational fact.
 Build or incrementally refresh a repository map:
 
 ```bash
-hpipe graph build --repo .
-hpipe graph build --repo . --full
+apipe graph build --repo .
+apipe graph build --repo . --full
 ```
 
 The default build compares content digests and reparses only changed files.
 `--full` reparses every file. The normal store is
-`.hermes/graph/repo.duckdb`.
+`.apipe/graph/repo.duckdb`.
 
 ### Build cost
 
@@ -75,12 +75,12 @@ from an earlier commit does not carry over to a later head.
 Query the latest snapshot:
 
 ```bash
-hpipe graph query --repo . definition greet
-hpipe graph query --repo . references python:service/src/app.py#greet
-hpipe graph query --repo . imports python:service/src/app.py
-hpipe graph query --repo . neighbors python:service/src/app.py#greet
-hpipe graph query --repo . cochange python:service/src/app.py
-hpipe graph query --repo . orphans
+apipe graph query --repo . definition greet
+apipe graph query --repo . references python:service/src/app.py#greet
+apipe graph query --repo . imports python:service/src/app.py
+apipe graph query --repo . neighbors python:service/src/app.py#greet
+apipe graph query --repo . cochange python:service/src/app.py
+apipe graph query --repo . orphans
 ```
 
 All commands emit JSON. A query with no rows means the snapshot has no recorded
@@ -90,7 +90,7 @@ inspection or route a refresh to a designated graph task.
 Tests and in-process integrations can use the equivalent Python API:
 
 ```python
-from hermes_pipeline.repo_graph import build_graph, query_graph
+from agentic_pipeline.repo_graph import build_graph, query_graph
 
 report = build_graph(".")
 nodes = query_graph(report.store_path, "definition", "greet")
@@ -113,7 +113,7 @@ about how coupled a pair "looks":
   rather than presenting a referenced file as isolated; a file in no commit is
   unmeasured, not isolated. Absent coupling is not proof of independence.
 - Both queries refuse to answer from a snapshot built without git history.
-  Repair that by running `hpipe graph build` in a git repository, not by
+  Repair that by running `apipe graph build` in a git repository, not by
   reading the empty result as a clean scan.
 - The queue is evidence for a human or planner to turn into cards. No scheduled
   cleanup loop consumes it; an unfalsifiable "find something to clean" job is
@@ -135,7 +135,7 @@ the re-index audit trail.
   digests.
 - Untracked files are indexed unless excluded. Check Git separately when VCS
   state matters.
-- `.hermes/graph/` is derived local data, not a replacement for Git. Keep it
+- `.apipe/graph/` is derived local data, not a replacement for Git. Keep it
   ignored unless repository policy explicitly tracks it.
 - Stable IDs use language, service, repository-relative path, and symbol path;
   unchanged source must rebuild to the same IDs.

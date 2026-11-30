@@ -5,12 +5,12 @@ import sqlite3
 
 import pytest
 
-from hermes_pipeline.mergeprovenance import ProvenanceError, trusted_review
+from agentic_pipeline.mergeprovenance import ProvenanceError, trusted_review
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_2f8897a3 non-secret fixture repository identifier; authorized by t_28a25e85
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_2f8897a3 non-secret fixture repository identifier; authorized by t_28a25e85
 HEAD = "a" * 40
-PR_URL = "https://github.com/janne022/hermes-pipeline/pull/9"
-COMMENT = {"id": 19, "html_url": "https://github.com/janne022/hermes-pipeline/pull/9#issuecomment-19"}
+PR_URL = "https://github.com/janne022/agentic-pipeline/pull/9"
+COMMENT = {"id": 19, "html_url": "https://github.com/janne022/agentic-pipeline/pull/9#issuecomment-19"}
 METADATA = {"published_pr": PR_URL, "reviewed_head": HEAD,
             "review_comment_id": COMMENT["id"], "review_comment_url": COMMENT["html_url"]}
 
@@ -98,7 +98,7 @@ def test_native_ready_task_review_request_uses_synthesized_origin(board, monkeyp
     implementer = conn.execute("SELECT run_id FROM task_events WHERE task_id=? AND kind='review_requested'",
                               (task,)).fetchone()[0]
     reviewer = native.claim_review_task(conn, task).current_run_id
-    unique_comment = {"id": 29, "html_url": "https://github.com/janne022/hermes-pipeline/pull/9#issuecomment-29"}
+    unique_comment = {"id": 29, "html_url": "https://github.com/janne022/agentic-pipeline/pull/9#issuecomment-29"}
     unique_metadata = {**METADATA, "review_comment_id": unique_comment["id"],
                        "review_comment_url": unique_comment["html_url"]}
     monkeypatch.setattr(kanban_pr_acceptance_store, "collect_acceptance",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from hermes_pipeline.guard_adapter import git_toplevel
+from agentic_pipeline.guard_adapter import git_toplevel
 
 
 def _git(cwd: Path, *args: str) -> str:

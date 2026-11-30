@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.secrets import scan_secrets
+from agentic_pipeline.secrets import scan_secrets
 from test_g0_diff import make_diff
 
 
@@ -47,7 +47,7 @@ def test_public_json_properties_six_lines_real_git_diff(tmp_path):
 
 @pytest.mark.parametrize("key", PUBLIC_JSON_KEYS)
 def test_public_property_does_not_hide_same_line_opaque_value(key):
-    from hermes_pipeline.secrets import _match_line
+    from agentic_pipeline.secrets import _match_line
 
     line = json.dumps({key: CREDENTIAL})
     assert _match_line(line) == ("high-entropy", CREDENTIAL)
@@ -218,7 +218,7 @@ class TestSecrets:
 #
 # The pragma on each is the repo's own documented escape hatch for a test that
 # MUST contain a high-entropy value, and it is load-bearing here rather than
-# cosmetic: `hpipe check` on this diff fails on every one of these lines
+# cosmetic: `apipe check` on this diff fails on every one of these lines
 # without it. That is the gate working correctly — a control value is
 # genuinely high entropy and the card requires it to fire — so the answer is
 # the pragma with a reference, not a quieter literal.
@@ -364,7 +364,7 @@ class TestEnumerateGitRefAllowlist:
         used as a substring test, the third would be. Exact equality exempts
         none of them, which is the property.
         """
-        from hermes_pipeline.secrets import EXEMPT_LITERALS
+        from agentic_pipeline.secrets import EXEMPT_LITERALS
 
         assert isinstance(EXEMPT_LITERALS, frozenset)
         assert "refs/remotes/origin/HEAD" in EXEMPT_LITERALS
@@ -392,7 +392,7 @@ class TestEnumerateGitRefAllowlist:
         """`HEAD` is in the set (D-ENT.2). It is 4 chars, so nothing fires
         today; the entry is pinned so a future length change cannot make the
         set quietly disagree with its own documentation."""
-        from hermes_pipeline.secrets import EXEMPT_LITERALS
+        from agentic_pipeline.secrets import EXEMPT_LITERALS
 
         assert "HEAD" in EXEMPT_LITERALS
 
@@ -406,11 +406,11 @@ class TestEnumerateGitRefAllowlist:
         that actually matters and cannot drift — the literal is present in the
         module CI runs AND in its generated twin.
 
-        `.hermes/pipeline/secrets.py` is the copy the generated CI workflow
+        `.apipe/pipeline/secrets.py` is the copy the generated CI workflow
         executes, so an exemption that reached only `src/` would be a fix in a
         place that does not run.
         """
-        from hermes_pipeline.secrets import EXEMPT_REASONS
+        from agentic_pipeline.secrets import EXEMPT_REASONS
 
         reason = EXEMPT_REASONS["refs/remotes/origin/HEAD"]
         assert "vendored" in reason, f"the reason no longer names the vendored copy: {reason!r}"
@@ -418,8 +418,8 @@ class TestEnumerateGitRefAllowlist:
         repo = Path(__file__).resolve().parent.parent
         literal = "refs/remotes/origin/HEAD"
         for relative in (
-            "src/hermes_pipeline/secrets.py",
-            ".hermes/pipeline/secrets.py",
+            "src/agentic_pipeline/secrets.py",
+            ".apipe/pipeline/secrets.py",
         ):
             path = repo / relative
             assert path.exists(), f"{relative} is gone, so the reason cannot hold"
@@ -443,7 +443,7 @@ class TestEnumerateGitRefAllowlist:
         still fires. The membership assertion below is unconditional and is the
         property this test owns; it holds either way.
         """
-        from hermes_pipeline.secrets import EXEMPT_LITERALS
+        from agentic_pipeline.secrets import EXEMPT_LITERALS
 
         for identifier in (
             "active_graph_store_path",  # g0:allow:secrets t_3b542ea9
@@ -457,7 +457,7 @@ class TestEnumerateGitRefAllowlist:
         Guards the *shape* of the set: a set that grew by pattern, or that
         picked up a credential-shaped string, fails here.
         """
-        from hermes_pipeline.secrets import EXEMPT_REASONS, EXEMPT_LITERALS
+        from agentic_pipeline.secrets import EXEMPT_REASONS, EXEMPT_LITERALS
 
         assert set(EXEMPT_REASONS) == set(EXEMPT_LITERALS)
         for literal, reason in EXEMPT_REASONS.items():
@@ -483,7 +483,7 @@ class TestEnumerateGitRefAllowlist:
         bare `HEAD` exception is the one ref name git defines outside the
         `refs/` namespace, and it is asserted separately below.
         """
-        from hermes_pipeline.secrets import EXEMPT_LITERALS
+        from agentic_pipeline.secrets import EXEMPT_LITERALS
 
         for literal in EXEMPT_LITERALS:
             proc = subprocess.run(
@@ -504,7 +504,7 @@ class TestEnumerateGitRefAllowlist:
 
     def test_exactly_one_entry_is_outside_the_refs_namespace(self):
         """`HEAD` is the only permitted non-`refs/` member; no second one."""
-        from hermes_pipeline.secrets import EXEMPT_LITERALS
+        from agentic_pipeline.secrets import EXEMPT_LITERALS
 
         outside = {
             literal for literal in EXEMPT_LITERALS
@@ -533,7 +533,7 @@ class TestEnumerateGitRefAllowlist:
 #
 #   PR #16: 32 of 32 rows were two decision keys — `typescript-migration` (20
 #   chars, 3.646 bits/char) and `architecture-style-v2` (21 chars, 3.849).
-#   PR #56: the `hpipe impact` field `unreadable_client_lines` (23 chars,
+#   PR #56: the `apipe impact` field `unreadable_client_lines` (23 chars,
 #   3.501) failed the gate, and the impacted work shipped under a 19-char key
 #   to clear it.
 #
@@ -627,7 +627,7 @@ class TestIdentifierShapedValuesAreNotSecrets:
         holding, this fails on the premise rather than quietly asserting
         nothing.
         """
-        from hermes_pipeline.secrets import (
+        from agentic_pipeline.secrets import (
             ENTROPY_THRESHOLD,
             _is_identifier_shaped,
             _shannon_entropy,

@@ -1,0 +1,2283 @@
+"""Pure-local pipeline enforcement for Hermes tool calls.
+
+The plugin deliberately imports only the standard library. Its rules use
+synthetic completion evidence supplied by Hermes; they perform no network or
+subprocess calls and read only the optional repository manifest. The one
+exception is ``push_base``, which no rule calls: the Claude Code hook uses it
+to pick a push's diff base and it runs ``gh`` and ``git`` to do so.
+"""
+
+from __future__ import annotations
+
+import logging
+import ntpath
+import os
+import re
+from pathlib import Path
+from typing import Any, Mapping
+
+
+def unquote(text: str) -> str:
+    """Percent-decode a ``file:`` URL part (stdlib ``urllib`` is not imported here)."""
+    raw = re.sub(
+        rb"%([0-9A-Fa-f]{2})",
+        lambda m: bytes([int(m.group(1), 16)]),
+        text.encode("utf-8", "surrogateescape"),
+    )
+    return raw.decode("utf-8", "surrogateescape")
+
+logger = logging.getLogger(__name__)
+
+_RULE_COMPLETION = "G-B2"
+_RULE_DEFAULT_BRANCH = "G-A"
+_RULE_DATABASE = "G-C"
+_RULE_PROFILE_SKILL = "G-D"
+_RULE_WORKSPACE_ESCAPE = "G-B3"
+_RULE_EVIDENCE = "G-B4"
+# Every rule id this plugin can emit, sorted. tests/test_guard_rule_ids.py keeps
+# it equal to the ids assigned to the _RULE_* constants (#335).
+RULE_IDS: tuple[str, ...] = (
+    "G-A",
+    "G-B2",
+    "G-B3",
+    "G-B4",
+    "G-C",
+    "G-D",
+    "G-E",
+    "G-Z",
+)
+_INTERNAL_ERROR = {
+    "action": "block",
+    "message": "pipeline-guard internal error (fail-closed)",
+}
+_DEFAULT_BRANCHES = frozenset({"main", "master"})
+_DEFAULT_DB_PATTERN = r"(?:^|[_\-.])(?:test|ci)(?:$|[_\-.])"
+_PR_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_PR_URL_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)"
+)
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_CANONICAL_REQUIRED_CHECKS = (
+    "g0-laziness",
+    "secrets",
+    "db-guard",
+    "pr-checklist",
+    "supply-chain",
+    "decision-citation",
+)
+_CANONICAL_DECLARED_CHECKS = (
+    "lint",
+    "typecheck",
+    "unit",
+    "build",
+    "contract-drift",
+    "contract-orphans",
+    "e2e",
+)
+
+_DESTRUCTIVE_SQL_RE = re.compile(
+    r"\b(?:DROP\s+(?:DATABASE|SCHEMA|TABLE)|TRUNCATE(?:\s+TABLE)?|CREATE\s+DATABASE)\b",  # db-guard:allow:db-name-unparseable the rule's own detection regex, not SQL
+    re.IGNORECASE,
+)
+_DESTRUCTIVE_CLI_RE = re.compile(
+    r"(?:\bmigrate\s+--down\b|\bdb\s+(?:drop|reset)\b|"
+    r"\bdb:schema:load\b|\bseed[-_]fake[-_]data\b)",
+    re.IGNORECASE,
+)
+_SQL_IDENTIFIER = r"(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[A-Za-z0-9_$-]+)"
+_SQL_DATABASE_RE = re.compile(
+    rf"\b(?:DROP|CREATE)\s+DATABASE\s+(?:IF\s+EXISTS\s+)?({_SQL_IDENTIFIER})",
+    re.IGNORECASE,
+)
+_SQL_SCHEMA_RE = re.compile(
+    rf"\bDROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?({_SQL_IDENTIFIER})(?:\s+CASCADE)?",
+    re.IGNORECASE,
+)
+_SQL_TABLE_RE = re.compile(
+    rf"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({_SQL_IDENTIFIER})(?:\s+CASCADE)?",
+    re.IGNORECASE,
+)
+_SQL_TRUNCATE_RE = re.compile(
+    rf"\bTRUNCATE\s+(?:TABLE\s+)?({_SQL_IDENTIFIER})",
+    re.IGNORECASE,
+)
+_CLI_FLAG_DATABASE_RE = re.compile(
+    r"--(?:db|database)(?:=|[ \t]+)([^\s;&|]+)",
+    re.IGNORECASE,
+)
+_CLI_POSITIONAL_DATABASE_RE = re.compile(
+    r"\bdb\s+(?:drop|reset)\s+(?!--[\w-]+(?:=|[ \t]))([^\s;&|]+)",
+    re.IGNORECASE,
+)
+
+
+def _block(rule_id: str, message: str) -> dict[str, str]:
+    directive = {"action": "block", "message": f"[{rule_id}] {message}"}
+    logger.warning("pipeline-guard blocked tool call: %s", directive["message"])
+    return directive
+
+
+def _string_map(value: Any) -> dict[str, str]:
+    """Read a small YAML subset without importing PyYAML or another package."""
+    if not isinstance(value, Mapping):
+        return {}
+    result: dict[str, str] = {}
+    for key, item in value.items():
+        if isinstance(item, (Mapping, list, tuple, set)):
+            continue
+        if item is not None and not isinstance(item, bool):
+            result[str(key)] = str(item)
+    return result
+
+
+def _load_manifest() -> dict[str, Any]:
+    """Load only ``ci.contract``, ``db_guard.pattern`` and the gates marker."""
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip()  # g0:allow:secrets t_f213080e
+    if not workspace:
+        return {}
+    manifest_path = Path(workspace) / ".apipe" / "pipeline.yaml"
+    try:
+        lines = manifest_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    try:
+        return _minimal_pipeline_yaml(lines)
+    except (TypeError, ValueError):
+        raise
+
+
+def _minimal_pipeline_yaml(lines: list[str]) -> dict[str, Any]:
+    """Parse the small mapping subset used by the hook.
+
+    Supported forms are indentation-based mappings and scalar values. Flow
+    mappings and lists are recognized only where the hook needs their key
+    presence. Any ambiguity is an error so the outer hook fails closed.
+    """
+    result: dict[str, Any] = {}
+    section: dict[str, Any] | None = None
+    section_name: str | None = None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if "\t" in line[:indent]:
+            raise ValueError("tabs are not supported in the pipeline manifest")
+        if indent == 0:
+            section = None
+            section_name = None
+            if ":" not in stripped:
+                continue
+            key, value = _split_yaml_pair(stripped)
+            if value == "":
+                section = {}
+                section_name = key
+                result[key] = section
+            else:
+                result[key] = _scalar(value)
+            continue
+        if section is None or section_name is None or ":" not in stripped:
+            continue
+        key, value = _split_yaml_pair(stripped)
+        section[key] = _yaml_marker(value) if key == "gates" else _scalar(value)
+    return result
+
+
+def _split_yaml_pair(value: str) -> tuple[str, str]:
+    key, separator, raw = value.partition(":")
+    if not separator or not key.strip():
+        raise ValueError("expected a key/value mapping")
+    return key.strip(), raw.strip()
+
+
+def _strip_yaml_comment(value: str) -> str:
+    quote = ""
+    for index, char in enumerate(value):
+        if char in {"'", '"'}:
+            if quote == char:
+                quote = ""
+            elif not quote:
+                quote = char
+        elif char == "#" and not quote and (index == 0 or value[index - 1].isspace()):
+            return value[:index].rstrip()
+    return value.strip()
+
+
+def _scalar(value: str) -> str:
+    value = _strip_yaml_comment(value)
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value
+
+
+def _yaml_marker(value: str) -> Any:
+    """Represent a gates section as present; its individual commands are unused."""
+    if value == "":
+        return {}
+    if value.startswith("{"):
+        return {"__present__": True}
+    return {"__present__": True}
+
+
+def _manifest_contract() -> str:
+    ci = _load_manifest().get("ci")
+    if isinstance(ci, Mapping):
+        value = ci.get("contract")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _db_guard_pattern() -> str:
+    db_guard = _load_manifest().get("db_guard")
+    if isinstance(db_guard, Mapping):
+        value = db_guard.get("pattern")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return _DEFAULT_DB_PATTERN
+
+
+_BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+
+def _flow_mapping(value: str) -> dict[str, str]:
+    """``{ owner: a, default_branch: b }`` -> its scalar pairs; ``{}`` if not one."""
+    value = _strip_yaml_comment(value)
+    if not (value.startswith("{") and value.endswith("}")):
+        return {}
+    result: dict[str, str] = {}
+    for pair in value[1:-1].split(","):
+        key, separator, raw = pair.partition(":")
+        if separator and key.strip():
+            result[key.strip()] = _scalar(raw.strip())
+    return result
+
+
+def _manifest_default_branch(repo: Path) -> str:
+    """``repo.default_branch`` of ``<repo>/.apipe/pipeline.yaml``, or ``""``."""
+    try:
+        lines = (repo / ".apipe" / "pipeline.yaml").read_text(encoding="utf-8").splitlines()
+        section = _minimal_pipeline_yaml(lines).get("repo")
+    except (OSError, UnicodeDecodeError, TypeError, ValueError):
+        return ""
+    if isinstance(section, str):
+        section = _flow_mapping(section)
+    value = section.get("default_branch") if isinstance(section, Mapping) else None
+    if isinstance(value, str) and _BRANCH_NAME_RE.match(value.strip()):
+        return value.strip()
+    return ""
+
+
+def _origin_head_branch(repo: Path) -> str:
+    """The branch ``refs/remotes/origin/HEAD`` points at, or ``""``."""
+    import subprocess  # push_base only; no rule reaches this
+
+    try:
+        out = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+            cwd=str(repo), capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    ref = out.stdout.strip()
+    if out.returncode != 0 or not ref.startswith("origin/"):
+        return ""
+    branch = ref.removeprefix("origin/")
+    return branch if _BRANCH_NAME_RE.match(branch) else ""
+
+
+def _pr_base_branch(repo: Path) -> str:
+    """The open PR's ``baseRefName`` for the checked-out branch, or ``""``."""
+    import subprocess  # push_base only; no rule reaches this
+
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"],
+            cwd=str(repo), capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    base = out.stdout.strip()
+    return base if out.returncode == 0 and base else ""
+
+
+def push_base(cwd: str) -> str:
+    """The branch a push's diff gates compare against (#307).
+
+    ``APIPE_PUSH_BASE``, else the open PR's base, else the pushed repository's
+    manifest ``repo.default_branch``, else ``origin/HEAD``, else ``main``. A
+    repository whose default branch is ``master`` has no ``origin/main``, so
+    the first push of a new branch (no PR yet) must not assume one.
+    """
+    explicit = os.environ.get("APIPE_PUSH_BASE", "").strip()
+    if explicit:
+        return explicit
+    repo = Path(cwd)
+    return (_pr_base_branch(repo) or _manifest_default_branch(repo)
+            or _origin_head_branch(repo) or "main")
+
+
+def _db_name_allowed(name: str, pattern: str) -> bool:
+    try:
+        return bool(re.search(pattern, name))
+    except re.error:
+        return False
+
+
+_GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                           "--exec-path", "--config-env"}
+# Push options whose value may be a separate word. `--force-with-lease`,
+# `--signed` and the like take a value only as `--opt=value`, so they are
+# plain flags here; treating them as value-taking swallowed `origin`.
+_PUSH_OPTIONS_WITH_VALUE = {"--repo", "--push-option", "-o", "--receive-pack", "--exec",
+                            "--recurse-submodules"}
+_PUSH_ALL_REFS = {"--all", "--mirror", "--branches"}
+# Long options of `git push -h` in git 2.43. git accepts any unambiguous prefix
+# of a long option, so `--mir` is `--mirror`; an exact match wins over a longer
+# option it prefixes (`--force` over `--force-with-lease`).
+_GIT_PUSH_LONG_OPTIONS = (
+    "--verbose", "--quiet", "--repo", "--all", "--branches", "--mirror", "--delete",
+    "--tags", "--dry-run", "--porcelain", "--force",
+    "--force-with-lease", "--no-force-with-lease",  # g0:allow:secrets #437 git option names, not credentials
+    "--force-if-includes", "--no-force-if-includes",
+    "--recurse-submodules", "--no-recurse-submodules",
+    "--thin", "--no-thin",
+    "--receive-pack", "--exec", "--set-upstream", "--progress", "--prune",
+    "--no-verify", "--verify", "--follow-tags", "--no-follow-tags", "--signed",
+    "--no-signed", "--atomic", "--no-atomic", "--push-option", "--ipv4", "--ipv6",
+    "--help",
+)
+
+
+def _canonical_push_option(token: str) -> str | None:
+    """The full long option a ``--x[=value]`` token means, or None when the
+    prefix is ambiguous or unknown (callers then act conservatively)."""
+    name = token.split("=", 1)[0]
+    if name in _GIT_PUSH_LONG_OPTIONS:
+        return name
+    matches = [option for option in _GIT_PUSH_LONG_OPTIONS if option.startswith(name)]
+    return matches[0] if len(matches) == 1 and len(name) > 2 else None
+_GIT_NAMES = {"git", "git.exe", "git.cmd"}
+_MAX_NESTING = 3
+# The flag after which a shell takes its script as one word. Only that word is
+# parsed again: other quoted text (a commit message) is data, not a command.
+_SCRIPT_FLAGS = {"-c", "-lc", "-ic", "-Command", "-command", "/c", "/C", "/k", "/K"}
+
+
+def _join_continuations(command: str) -> str:
+    """Fold line continuations: bash deletes backslash-newline (so ``ma\\<NL>in``
+    is ``main``); a PowerShell backtick-newline continues the line."""
+    return re.sub(r"`\r?\n", " ", re.sub(r"\\\r?\n", "", command))
+
+
+def _push_arguments(segment: list[str]) -> list[str] | None:
+    """The arguments after ``push`` when this segment runs ``git ... push``.
+
+    ``git`` may appear anywhere in the segment, not only as its first word:
+    any launcher (``cmd /c``, ``timeout 60``, ``nice``, ``xargs``, ``wsl``,
+    ``!``, ``then``, ``{``) can run it, and enumerating launchers fails open
+    on the next one. A quoted ``git`` (commit-message text) is one token with
+    spaces in it, so it never matches here.
+    """
+    for start, word in enumerate(segment):
+        if not word.lower().endswith(("git", "git.exe", "git.cmd", "git\"", "git'",
+                                      "git.exe\"", "git.exe'", "git.cmd\"", "git.cmd'")):
+            continue  # cheap pre-filter before the path check
+        if Path(word.strip("\"'")).name.lower() not in _GIT_NAMES:
+            continue
+        arguments = _arguments_after_push(segment, start + 1)
+        if arguments is not None:
+            return arguments
+    return None
+
+
+def _arguments_after_push(words: list[str], index: int) -> list[str] | None:
+    """Skip git's global options from ``index``; the words after ``push``, if it follows."""
+    while index < len(words):
+        token = words[index]
+        if token in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if index < len(words) and words[index] == "push":
+        return words[index + 1 :]
+    return None
+
+
+def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
+    """Argument lists of every ``git push`` in a command line.
+
+    The script word a shell is handed (``bash -c "..."``, ``pwsh -Command
+    "..."``, ``cmd /c "..."``) is parsed again as a command, a few levels deep.
+    Other quoted text, such as a commit message, is data and is not parsed.
+    """
+    found: list[list[str]] = []
+    for segment in _command_segments(_join_continuations(command)):
+        arguments = _push_arguments(segment)
+        if arguments is not None:
+            found.append(arguments)
+        if depth < _MAX_NESTING:
+            for previous, token in zip(segment, segment[1:]):
+                if previous in _SCRIPT_FLAGS and "git" in token and "push" in token:
+                    found.extend(_push_invocations(token, depth + 1))
+    if depth == 0:
+        found.extend(_raw_push_arguments(command))
+    return found
+
+
+# A raw-text pass backs the structural one. Text handed to an interpreter
+# (a heredoc piped to `bash`, `eval "..."`, `echo ... | bash`, `bash -ec`,
+# PowerShell `iex`) is a command to the shell but data to a tokenizer, and
+# enumerating interpreters fails open on the next one. So every `git ... push`
+# anywhere in the raw text is evaluated, with no exemptions: deciding which
+# spans are inert message text was itself bypassed twice in review (#177), so
+# a message that names a push to the default branch is refused, exactly as
+# the original `\bgit\s+push\b` rule refused it.
+_RAW_SEPARATORS_RE = re.compile(r"[\n;&|]")
+# Substitution syntax separates words (`"$(git push ...)"`, backticks).
+_RAW_WORD_BREAKS_RE = re.compile(r"[`()$]")
+# Quotes and backslashes join: the shell reads `m""ain`, `m'a'in`, `ma\in`
+# and `o"rig"in` as `main` and `origin`, so they are deleted, not split on.
+_RAW_JOINERS_RE = re.compile(r"""["'\\]""")
+_RAW_WINDOW = 32  # words examined after each `git`; keeps the scan linear
+
+
+_GLUED_GIT_RE = re.compile(r"(?:^|[^a-z0-9])git(?:\.exe|\.cmd)?$")
+
+
+def _is_git_word(raw: str) -> bool:
+    """True when a raw word names git: ``git``, ``g"it"``, ``\\git``, or a path
+    ending in ``git``/``git.exe`` (``/usr/bin/git``, ``...\\cmd\\git.exe``).
+    ``legit`` is not git, but a word with a non-alphanumeric prefix glued on
+    is: ``x='git`` (an assignment later ``eval``-ed), ``'!git`` (an alias),
+    ``--exec='git``."""
+    unquoted = re.sub(r"""["']""", "", raw)
+    basename = re.split(r"[\\/]", unquoted)[-1].lower()
+    joined = _RAW_JOINERS_RE.sub("", unquoted).lower()
+    return (basename in _GIT_NAMES or joined in _GIT_NAMES
+            or bool(_GLUED_GIT_RE.search(joined)))
+
+
+def _raw_push_arguments(command: str) -> list[list[str]]:
+    """Argument lists of every ``git ... push`` in the raw text."""
+    found: list[list[str]] = []
+    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
+    for piece in _RAW_SEPARATORS_RE.split(text):
+        raw_words = piece.split()
+        # A word that starts with `#` starts a shell comment: the rest of the
+        # piece is not part of the command (`git push #c` is a bare push).
+        # A quoted `#` is cut too, which only leaves fewer refspecs and so
+        # errs toward refusing.
+        for cut, word in enumerate(raw_words):
+            if _RAW_JOINERS_RE.sub("", word).startswith("#"):
+                raw_words = raw_words[:cut]
+                break
+        words = [_RAW_JOINERS_RE.sub("", word) for word in raw_words]
+        for index, raw in enumerate(raw_words):
+            if not _is_git_word(raw):
+                continue
+            arguments = _arguments_after_push(words[index + 1 : index + _RAW_WINDOW], 0)
+            if arguments is not None:
+                found.append(arguments)
+    return found
+
+
+def _refspec_destination(refspec: str) -> str:
+    """The branch a refspec updates on the remote (``+src:dst``, ``:dst``, ``name``).
+
+    git expands a destination of ``heads/x`` to ``refs/heads/x``, so both
+    prefixes name the same branch.
+    """
+    spec = refspec.removeprefix("+")
+    destination = spec.split(":", 1)[1] if ":" in spec else spec
+    for prefix in ("refs/heads/", "heads/"):
+        if destination.startswith(prefix):
+            return destination[len(prefix):]
+    return destination
+
+
+def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
+    """Positional words of a push (remote, refspecs) and whether all refs go."""
+    positional: list[str] = []
+    all_refs = False
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token.startswith("--") and len(token) > 2:
+            option = _canonical_push_option(token)
+            if option is None or option in _PUSH_ALL_REFS:
+                all_refs = True  # ambiguous or unknown: it may cover every ref
+            elif option in _PUSH_OPTIONS_WITH_VALUE and "=" not in token:
+                index += 2
+                continue
+        elif token in _PUSH_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if not token.startswith("-"):
+            positional.append(token)
+        index += 1
+    return positional, all_refs
+
+
+def _check_default_branch_push(command: str) -> dict[str, str] | None:
+    """Refuse a push that can update ``origin``'s default branch.
+
+    Each ``git push`` in the line is parsed the way git reads it: git's own
+    global options (``-C dir``, ``-c k=v``) come before ``push``, push options
+    may come before or after the remote, and a refspec's destination is what
+    lands on the remote (``+main``, ``HEAD:main``, ``x:refs/heads/main``,
+    ``x:heads/main`` and ``:main`` all update main). If an option's value is
+    miscounted, ``origin`` is still found among the positional words, so the
+    rule errs toward blocking.
+    """
+    for arguments in _push_invocations(command):
+        positional, all_refs = _push_positionals(arguments)
+        if "origin" in positional:
+            refspecs = positional[positional.index("origin") + 1 :]
+        elif not positional:
+            refspecs = []
+        else:
+            continue  # an explicit other remote
+        if all_refs:
+            return _block(
+                _RULE_DEFAULT_BRANCH,
+                "refused a git push of every branch to origin, which includes the default "
+                "branch; push your feature branch and open a PR.",
+            )
+        if not refspecs:
+            return _block(
+                _RULE_DEFAULT_BRANCH,
+                "refused an ambiguous git push to origin without an explicit non-default "
+                "refspec; use `git push origin HEAD:refs/heads/<feature>` and open a PR.",
+            )
+        for refspec in refspecs:
+            branch = _refspec_destination(refspec)
+            if branch in _DEFAULT_BRANCHES or (branch == "HEAD" and ":" not in refspec):
+                return _block(
+                    _RULE_DEFAULT_BRANCH,
+                    f"refused a git push targeting origin/{branch}; push your feature branch "
+                    "and open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
+                )
+    return None
+
+
+def _shell_tokens(value: str, escapes: bool = True) -> list[str]:
+    value = _shorten_long_words(value)
+    try:
+        import shlex
+
+        lexer = shlex.shlex(_comment_free(value, escapes), posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""  # comments are cut by _logical_lines, as bash does
+        if not escapes:
+            lexer.escape = ""
+            lexer.escapedquotes = ""
+        return list(lexer)
+    except ValueError:
+        return value.split()
+
+
+# G-C reads SQL words in data as if they ran (#308): an issue body passed on a
+# quoted heredoc, or a grep pattern. Such text is set aside only when every
+# command the line runs is in this list of commands that do not execute their
+# input. Anything else (a DB client, a shell, an interpreter, xargs, an unknown
+# script, a line that does not tokenize) keeps the whole text under check.
+_INERT_COMMANDS = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls",
+    "git", "gh", "cat", "echo", "printf", "tee", "head", "tail", "wc", "sort",
+    "uniq", "cut", "tr", "less", "more", "diff", "ls", "cd", "pwd", "true",
+    "false", "jq", "mkdir", "touch", "get-content", "write-output", "set-content",
+    "out-file", "add-content",
+})
+_SEARCH_COMMANDS = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls",
+})
+# Command or process substitution runs whatever it encloses, quoted or not.
+_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
+_HEREDOC_MARKER_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def _line_tokens(line: str) -> list[str]:
+    """One line's shell tokens; raises ``ValueError`` when it does not tokenize."""
+    import shlex
+
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # bash and shlex disagree on `#` inside a word
+    return list(lexer)
+
+
+def _split_heredocs(command: str) -> tuple[str, list[tuple[bool, str]]]:
+    """``(text without heredoc bodies, [(delimiter quoted, body), ...])``.
+
+    A ``<<`` counts only when it is its own token (not inside quotes) and is
+    the only one on its line; anything else raises ``ValueError``. Ending a
+    body on a stripped line ends it no later than bash would.
+    """
+    kept: list[str] = []
+    bodies: list[tuple[bool, str]] = []
+    terminator, quoted, body = "", False, []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                bodies.append((quoted, "\n".join(body)))
+                terminator, body = "", []
+            else:
+                body.append(line)
+            continue
+        kept.append(line)
+        if "<<" not in line:
+            continue
+        operators = [t for t in _line_tokens(_shorten_long_words(line)) if "<<" in t]
+        markers = list(_HEREDOC_MARKER_RE.finditer(line))
+        if operators != ["<<"] or len(markers) != 1:
+            if operators or markers:
+                raise ValueError("heredoc not recognised")
+            continue
+        if line.rstrip().endswith(("\\", "`")):
+            # The command continues on the next line, which bash reads before
+            # the body starts; joining that is not worth getting wrong.
+            raise ValueError("heredoc marker on a continued line")
+        quoted, terminator = bool(markers[0].group(1)), markers[0].group(2)
+    if terminator:  # bash reads an unterminated body to the end of input
+        bodies.append((quoted, "\n".join(body)))
+    return "\n".join(kept), bodies
+
+
+# Search options known not to run anything. Some search options do run a
+# command (`rg --pre`, `rg --hostname-bin`, `git grep -O`), so an option not
+# listed here keeps the whole line under check: an allowlist, not a denylist.
+# Every ASCII letter and digit except the ones some search tool treats as an
+# option that runs a command (`git grep -O`) or that no tool here documents.
+_INERT_SEARCH_SHORT = frozenset(
+    char for char in map(chr, range(48, 123)) if char.isalnum()
+) - frozenset("koDJKOQWXY")
+_INERT_SEARCH_LONG = frozenset({
+    "--",
+    "--line-number",
+    "--ignore-case",
+    "--smart-case",
+    "--case-sensitive",
+    "--fixed-strings",
+    "--word-regexp",
+    "--line-regexp",
+    "--invert-match",
+    "--only-matching",
+    "--count",
+    "--files-with-matches",
+    "--files",
+    "--recursive",
+    "--hidden",
+    "--no-ignore",
+    "--glob",
+    "--iglob",
+    "--type",
+    "--type-not",
+    "--context",
+    "--after-context",
+    "--before-context",
+    "--max-count",
+    "--regexp",
+    "--extended-regexp",
+    "--perl-regexp",
+    "--basic-regexp",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--color",
+    "--colour",
+    "--no-heading",
+    "--heading",
+    "--with-filename",
+    "--no-filename",
+    "--null",
+    "--json",
+    "--multiline",
+    "--max-depth",
+    "--follow",
+    "--text",
+    "--binary",
+    "--no-messages",
+    "--quiet",
+    "--silent",
+    "--cached",
+    "--untracked",
+    "--no-index",
+    "--full-name",
+    "--and",
+    "--or",
+    "--not",
+    "--all-match",
+    "--threads",
+    "--sort",
+    "--max-columns",
+    "--trim",
+    "--vimgrep",
+    "--stats",
+    "-pattern",
+    "-path",
+    "-literalpath",
+    "-simplematch",
+    "-casesensitive",
+    "-context",
+    "-list",
+    "-allmatches",
+    "-notmatch",
+    "-raw",
+    "-quiet",
+    "-encoding",
+    "-include",
+    "-exclude",
+    "-culture",
+    "-noemphasis",
+})
+
+
+def _inert_search_option(word: str) -> bool:
+    name = word.split("=", 1)[0].lower()
+    if name in _INERT_SEARCH_LONG:
+        return True
+    if word.startswith("--") or "=" in word:
+        return False
+    return len(word) > 1 and all(char in _INERT_SEARCH_SHORT for char in word[1:])
+
+
+def _command_name(word: str) -> str:
+    name = re.split(r"[/\\]", word)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(suffix)
+    return name
+
+
+def _git_subcommand(arguments: list[str]) -> str:
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            return word
+    return ""
+
+
+def _executed_segments(text: str) -> list[list[str]]:
+    """Commands of ``text``, with redirect operands removed; ``ValueError`` if untokenizable."""
+    segments: list[list[str]] = []
+    for line in _shorten_long_words(text).splitlines():
+        current: list[str] = []
+        skip_next = False
+        for token in _line_tokens(line):
+            if token and all(char in _SHELL_PUNCTUATION for char in token):
+                if any(char in token for char in ";|()\n") or not any(c in token for c in "<>"):
+                    if current:
+                        segments.append(current)
+                    current, skip_next = [], False
+                else:  # a redirect: its operand is a file name, not a command word
+                    skip_next = True
+                continue
+            if skip_next:
+                skip_next = False
+                continue
+            current.append(token)
+        if current:
+            segments.append(current)
+    return segments
+
+
+def _executed_text(command: str) -> str | None:
+    """The text a database rule should judge, or ``None`` to judge all of it.
+
+    Heredoc bodies (whose delimiter is quoted, or which hold no substitution)
+    and the arguments of a search command are data. They are dropped only when
+    every command on the line is in ``_INERT_COMMANDS``: ``cat <<EOF | psql``
+    or ``grep ... | psql`` still has its SQL judged.
+    """
+    try:
+        outside, bodies = _split_heredocs(command)
+        segments = _executed_segments(_join_continuations(outside))
+    except ValueError:
+        return None
+    pieces: list[str] = []
+    for segment in segments:
+        index = _command_index(segment)
+        if index >= len(segment):
+            pieces.append(" ".join(segment))
+            continue
+        name = _command_name(segment[index])
+        arguments = segment[index + 1:]
+        if name not in _INERT_COMMANDS:
+            return None
+        if name == "git" and any(
+            word == "-c" or word.startswith("--config-env") or word.startswith("--exec-path")
+            for word in arguments
+        ):
+            return None  # `git -c alias.x='!cmd'` runs a shell command
+        search = name in _SEARCH_COMMANDS or (
+            name == "git" and _git_subcommand(arguments) == "grep"
+        )
+        if not search:
+            pieces.append(" ".join(segment))
+            continue
+        if not all(_inert_search_option(word) for word in arguments if word.startswith("-")):
+            return None  # e.g. rg --pre/--hostname-bin, git grep -O run a command
+        kept = [word for word in arguments if _SUBSTITUTION_RE.search(word)]
+        pieces.append(" ".join(segment[: index + 1] + kept))
+    for quoted, body in bodies:
+        if not quoted and _SUBSTITUTION_RE.search(body):
+            pieces.append(body)
+    return "\n".join(pieces)
+
+
+_GUARD_CONFIG_INERT_COMMANDS = _INERT_COMMANDS - {"git", "gh"}
+
+
+def _heredoc_data_outside(command: str) -> str | None:
+    """The command text minus its heredoc bodies, when the bodies are only data.
+
+    ``None`` (judge the whole command) unless the command splits cleanly,
+    every command outside the bodies is in ``_INERT_COMMANDS`` (so none reads
+    its stdin as a program), and each body is quoted or holds no substitution.
+    """
+    try:
+        outside, bodies = _split_heredocs(command)
+        segments = _executed_segments(_join_continuations(outside))
+    except ValueError:
+        return None
+    for quoted, body in bodies:
+        if not quoted and _SUBSTITUTION_RE.search(body):
+            return None
+    for segment in segments:
+        index = _command_index(segment)
+        if index >= len(segment):
+            continue
+        name = _command_name(segment[index])
+        # git and gh can run a program that reads stdin (`git bisect run`,
+        # `git submodule foreach`, `git rebase -x`, aliases, `gh extension
+        # exec`), so they are not inert for this rule.
+        if name not in _GUARD_CONFIG_INERT_COMMANDS:
+            return None
+    if _GUARD_CONFIG_TEXT_RE.search(outside):
+        return None  # a protected path outside the bodies: judge the whole command
+    return outside
+
+
+def _check_database(command: str) -> dict[str, str] | None:
+    if not (_DESTRUCTIVE_SQL_RE.search(command) or _DESTRUCTIVE_CLI_RE.search(command)):
+        return None
+    executed = _executed_text(command)
+    if executed is not None:
+        command = executed
+        if not (_DESTRUCTIVE_SQL_RE.search(command) or _DESTRUCTIVE_CLI_RE.search(command)):
+            return None
+    names = [
+        match.group(1)
+        for pattern in (
+            _SQL_DATABASE_RE,
+            _SQL_SCHEMA_RE,
+            _SQL_TABLE_RE,
+            _SQL_TRUNCATE_RE,
+        )
+        for match in pattern.finditer(command)
+    ]
+    for pattern in (
+        _CLI_FLAG_DATABASE_RE,
+        _CLI_POSITIONAL_DATABASE_RE,
+    ):
+        names.extend(match.group(1) for match in pattern.finditer(command))
+    if not names:
+        return _block(
+            _RULE_DATABASE,
+            "refused a destructive database operation whose target could not be parsed; "
+            "state the database name explicitly and use a name matching test|ci.",
+        )
+    pattern = _db_guard_pattern()
+    if not all(_db_name_allowed(_unquote(name), pattern) for name in names):
+        return _block(
+            _RULE_DATABASE,
+            f"refused destructive database operation for {', '.join(map(_unquote, names))}; "
+            f"the database name must match {pattern}. Use a dedicated test|ci database.",
+        )
+    return None
+
+
+def _unquote(identifier: str) -> str:
+    if len(identifier) >= 2 and (
+        (identifier[0] == identifier[-1] == '"')
+        or (identifier[0] == identifier[-1] == "`")
+        or (identifier[0] == identifier[-1] == "]")
+    ):
+        return identifier[1:-1]
+    return identifier
+
+
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _on_windows() -> bool:
+    """The platform seam: True when paths and quoting are read the Windows way.
+
+    Called at each decision (never cached) so a test can force the Windows reading
+    on any host.
+    """
+    return os.name == "nt"
+
+
+def _looks_like_path(token: str) -> bool:
+    """A remote NAME is a bare word; anything path-shaped addresses the filesystem."""
+    # Accepted gap: a remote spelled `o:x` is read as a drive path here. Windows git
+    # reads a one-letter `X:` prefix as a drive too, so the rare false positive only
+    # affects a remote name git itself cannot use.
+    if _on_windows() and ("\\" in token or _DRIVE_RE.match(token) or token in (".", "..")):
+        # A bare `..` is the parent: the escape reading of `.\.` yields exactly that.
+        return True
+    if token.lower().startswith("file:"):
+        return True
+    return token.startswith(("/", "./", "../", "~")) or "/" in token
+
+
+_SHELL_PUNCTUATION = "();<>|&\n"
+_SHELL_SEPARATORS = {
+    "&&", "||", "|&", ";", ";;", ";&", "|", "&", "(", ")", "<", ">", "<<", ">>", "<<<", "\n",
+}
+# Words that wrap a command rather than being one; the real command follows them.
+_COMMAND_WRAPPERS = {"command", "env", "exec", "nohup", "sudo", "time"}
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """Drop heredoc bodies: a body is stdin data, never a command word."""
+    terminator = ""
+    kept: list[str] = []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                terminator = ""
+            continue
+        kept.append(line)
+        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
+        if marker:
+            terminator = marker.group(1)
+    return "\n".join(kept)
+
+
+# shlex builds each token by repeated string concatenation, so its cost grows
+# with the square of one word's length (a 1 MB word took ~20 s). A run of plain
+# word characters this long is shortened before tokenizing. The run excludes
+# every character with shell meaning AND the path characters `/` and `.`, so
+# a path is never cut: cutting `./`*300 + `../outside` or
+# `<pad>/profiles/x/skills/` changes where it points (#177 round 8). Only
+# path-free runs (base64, tokens, padding, flag clusters) shrink, and they keep
+# their first _LONG_WORD_KEEP characters, every distinct character of the rest
+# (a flag cluster's meaning is its set of letters: `-<a*600>t` keeps its `t`,
+# #177 round 9) and their last _LONG_WORD_TAIL characters.
+# A path built from tiny segments still reaches shlex whole; its cost is
+# bounded by _MAX_COMMAND_CHARS.
+_LONG_WORD_RE = re.compile(r"""[^\s;&|<>()'"`\\$#/.]{512,}""")
+_LONG_WORD_KEEP = 256
+_LONG_WORD_TAIL = 64
+# A command larger than this is refused rather than checked: the checks are
+# super-linear on some shapes, and a hook that times out does not block. Most
+# shapes take a few seconds at the cap; deep `a/a/a/...` paths can take longer
+# in path resolution (as on origin/main), still far inside the hook timeout.
+_MAX_COMMAND_CHARS = 256 * 1024
+_RULE_SIZE = "G-Z"
+
+
+# shlex also merges a run of punctuation into one token, with the same
+# quadratic cost; no shell operator is longer than a few characters.
+_LONG_PUNCTUATION_RE = re.compile(r"([;&|<>()])\1{8,}")
+
+
+def _shorten_run(run: str) -> str:
+    middle = run[_LONG_WORD_KEEP:-_LONG_WORD_TAIL]
+    return (run[:_LONG_WORD_KEEP] + "".join(sorted(set(middle)))
+            + run[-_LONG_WORD_TAIL:])
+
+
+def _shorten_long_words(command: str) -> str:
+    command = _LONG_PUNCTUATION_RE.sub(lambda m: m.group(0)[:8], command)
+    return _LONG_WORD_RE.sub(lambda m: _shorten_run(m.group(0)), command)
+
+
+_LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85  ")
+_COMMENT_STARTS = frozenset(" \t;&|()") | _LINE_BREAKS
+
+
+_ANSI_C_SIMPLE = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_HEX_DIGITS = frozenset("0123456789abcdef")
+_OCT_DIGITS = frozenset("01234567")
+
+
+def _ansi_c_word(body: str) -> str:
+    """The body of a ``$'...'`` quote as an equivalent POSIX single-quoted word.
+
+    Escapes are decoded the way bash does, so a target such as ``$'\\x2fout'``
+    reads as ``/out`` and not as a relative path. An escape that is not
+    recognised stays as written, as in bash. A decoded NUL ends the string.
+    """
+    out: list[str] = []
+    index, size = 0, len(body)
+    while index < size:
+        char = body[index]
+        if char != "\\" or index + 1 >= size:
+            out.append(char)
+            index += 1
+            continue
+        nxt = body[index + 1]
+        index += 2
+        if nxt in _ANSI_C_SIMPLE:
+            out.append(_ANSI_C_SIMPLE[nxt])
+        elif nxt in "xuU":
+            limit = {"x": 2, "u": 4, "U": 8}[nxt]
+            end = index
+            while end < size and end - index < limit and body[end].lower() in _HEX_DIGITS:
+                end += 1
+            if end == index:
+                out.append("\\" + nxt)
+            else:
+                value = int(body[index:end], 16)
+                if value > 0x10FFFF:
+                    out.append("\\" + nxt)
+                else:
+                    out.append(chr(value))
+                    index = end
+        elif nxt in _OCT_DIGITS:
+            end = index - 1
+            while end < size and end - (index - 1) < 3 and body[end] in _OCT_DIGITS:
+                end += 1
+            out.append(chr(int(body[index - 1:end], 8) & 0xFF))
+            index = end
+        elif nxt == "c" and index < size:
+            out.append(chr(ord(body[index]) & 0x1F))
+            index += 1
+        else:
+            out.append("\\" + nxt)
+    text = "".join(out)
+    if "\x00" in text:
+        text = text[: text.index("\x00")]
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+# Threat model for the scanner below and everything built on it: the attacker is
+# an agent writing a shell command that bash will run. The guard must not read
+# as data what bash runs as a command (a comment, a quoted word, a `$'...'`
+# word, a `#` inside a word are each decided here exactly as bash decides them,
+# and no lexer is left to decide them differently), and anything ambiguous
+# (an unterminated quote of any kind) refuses.
+def _logical_lines(text: str, escapes: bool) -> list[str] | None:
+    """Split ``text`` into lines, but not at a newline inside quotes.
+
+    One linear left-to-right scan. Outside quotes a ``#`` that starts a word
+    begins a comment up to the line break (quotes in it are ignored) and the
+    comment text is removed from the returned lines; a ``#`` inside a word is
+    ordinary. With ``escapes`` a backslash escapes the next character
+    (backslash-newline is a continuation, not a break). An unquoted ``$'`` opens
+    an ANSI-C quote, where a backslash escapes the next character and an
+    unescaped ``'`` ends it; each such word is rewritten as a POSIX
+    single-quoted word so shlex reads the same token boundaries as bash. That
+    holds for ``escapes=False`` too: ANSI-C escaping is bash's own, independent
+    of the Windows backslash-as-path reading, and ``$'...'`` is bash-only syntax
+    that a cmd or PowerShell path does not use. Returns ``None`` when the text
+    ends inside a quote, so the caller treats it exactly as unbalanced.
+    """
+    lines: list[str] = []
+    buf: list[str] = []
+    start = 0
+    quote = ""
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif quote == '"':
+            if escapes and char == "\\":
+                index += 1
+            elif char == '"':
+                quote = ""
+        elif escapes and char == "\\":
+            index += 1
+            if text.startswith("\r\n", index):
+                index += 1
+        elif char == "$" and text.startswith("'", index + 1):
+            end = index + 2
+            while end < size and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            if end >= size:
+                return None
+            buf.append(text[start:index])
+            buf.append(_ansi_c_word(text[index + 2:end]))
+            index = end
+            start = end + 1
+        elif char == "'" or char == '"':
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_STARTS):
+            buf.append(text[start:index])
+            while index + 1 < size and text[index + 1] not in _LINE_BREAKS:
+                index += 1
+            start = index + 1
+        elif char in _LINE_BREAKS:
+            buf.append(text[start:index])
+            lines.append("".join(buf))
+            buf = []
+            if text.startswith("\r\n", index):
+                index += 1
+            start = index + 1
+        index += 1
+    if quote:
+        return None
+    tail = "".join(buf) + text[start:]
+    if tail:
+        lines.append(tail)
+    return lines
+
+
+def _comment_free(text: str, escapes: bool) -> str:
+    """``text`` with comments cut and ANSI-C words rewritten; ``ValueError`` if unbalanced."""
+    lines = _logical_lines(text, escapes)
+    if lines is None:
+        raise ValueError("No closing quotation")
+    return "\n".join(lines)
+
+
+def _command_segments(
+    command: str, escapes: bool = True, strict: bool = False
+) -> list[list[str]]:
+    """Split a command line into one token list per command.
+
+    Quoting has to be resolved before a word can be called a command word: a
+    ``git`` or ``cd`` inside a commit message is data, and this repo's own
+    commits talk about both.
+
+    ``escapes=False`` makes the backslash an ordinary character: the reading of a
+    Windows path with backslash separators, which POSIX parsing would mangle.
+    """
+    command = _shorten_long_words(command)
+    try:
+        import shlex
+
+        tokens: list[str] = []
+        # A newline is a command separator, but shlex eats it as whitespace:
+        # tokenize line by line so `cd /out\n git status` is two commands.
+        lines = _logical_lines(_strip_heredoc_bodies(command), escapes)
+        if lines is None:
+            raise ValueError("No closing quotation")
+        for line in lines:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
+            # Split on whitespace and shell punctuation only: a word such as
+            # `C:/Windows` or `HEAD:main` must stay one token.
+            lexer.whitespace_split = True
+            lexer.commenters = ""  # already cut by _logical_lines
+            if not escapes:
+                lexer.escape = ""
+                lexer.escapedquotes = ""
+            line_tokens = list(lexer)
+            if line_tokens:
+                tokens.extend(line_tokens)
+                tokens.append("\n")
+    except ValueError:
+        if strict:
+            raise
+        # Unbalanced quotes: one opaque segment, so a later real target still counts.
+        return [_shell_tokens(command, escapes)]
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in _SHELL_SEPARATORS:
+            if current:
+                segments.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _command_index(segment: list[str]) -> int:
+    """Index of the command a segment runs, past env assignments and wrappers."""
+    index = 0
+    while index < len(segment):
+        token = segment[index]
+        if _ENV_ASSIGNMENT_RE.match(token) or token in _COMMAND_WRAPPERS:
+            index += 1
+            while index < len(segment) and segment[index].startswith("-"):
+                index += 1
+            continue
+        break
+    return index
+
+
+def _git_targets(command: str) -> list[tuple[str, str]]:
+    """Return ``(condition, target)`` for git invocations that name a filesystem target."""
+    # On Windows a backslash is a path separator for cmd/PowerShell but an escape for
+    # Git Bash, and the command text does not say which shell runs it. Read it both
+    # ways and check every target either reading yields: ambiguity refuses (fail
+    # closed). The POSIX reading alone is what runs elsewhere.
+    # The no-escape reading runs first so the escape reading can be compared with it.
+    readings = (False, True) if _on_windows() else (True,)
+    seen: set[tuple[str, str]] = set()
+    targets: list[tuple[str, str]] = []
+    plain: set[str] = set()  # targets of the no-escape (Windows path) reading
+    for escapes in readings:
+        try:
+            segments = _command_segments(command, escapes, strict=True)
+            broken = False
+            extra: list[tuple[str, str]] = []
+        except ValueError:
+            segments = _command_segments(command, escapes)
+            broken = True
+            extra = [] if _quotes_balance(command, escapes) else _piece_targets(command, escapes)
+        for condition, target in [*_git_targets_of(segments, escapes), *extra]:
+            # An unbalanced quote leaves a target half-tokenized (`git -C "/out`
+            # reads as the relative `"/out`), so a target that still carries a
+            # quote character cannot be resolved: it is refused, not guessed.
+            if broken and _QUOTE_RE.search(target):
+                condition = _UNBALANCED_CONDITION
+            if not escapes:
+                plain.add(target)
+            elif _emulating_windows() and _is_unescaped_path_spelling(target, plain):
+                continue
+            found = (condition, target)
+            if found not in seen:
+                seen.add(found)
+                targets.append(found)
+    return targets
+
+
+_PATH_BACKSLASH_RE = re.compile(r"\\(?=[\w.])")
+
+
+def _is_unescaped_path_spelling(target: str, plain: set[str]) -> bool:
+    """True when ``target`` is only the escape reading of a Windows path spelling.
+
+    ``C:\\ws\\sub`` read with escapes is ``C:wssub``, a path nobody typed. On a
+    POSIX host that emulates Windows, such a target is skipped when the no-escape
+    reading already yielded a spelling whose every backslash precedes a name
+    character (``\\ ``, ``\\"`` and other real escapes keep the target checked).
+    Native Windows keeps both readings unfiltered.
+    """
+    if ".." in re.split(r"[\\/]", target):
+        # Stripping joined `.\.` into a real parent step the typed spelling lacks:
+        # keep the target checked (fail closed).
+        return False
+    return any(
+        "\\" in raw
+        and raw.replace("\\", "") == target
+        and len(_PATH_BACKSLASH_RE.findall(raw)) == raw.count("\\")
+        for raw in plain
+    )
+
+
+def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
+    """Targets of a command whose quotes do not balance, read piece by piece.
+
+    An unbalanced quote earlier in the line swallows a later git segment
+    (``echo " ; git -C /out status``). The text is cut at every separator
+    character, quoted or not, and each piece is read on its own: a piece that
+    reads is checked as usual, and a piece that names git but cannot be read is
+    refused. A piece without git (``echo don't``) is harmless data. Only used
+    when the whole text does not balance; a quote spanning lines does.
+    """
+    targets: list[tuple[str, str]] = []
+    text = _strip_heredoc_bodies(_join_continuations(command))
+    for piece in re.split(r"[;&|\n]+", text):
+        try:
+            inner = _command_segments(piece, escapes, strict=True)
+        except ValueError:
+            if _GIT_BOUNDARY_RE.search(piece):
+                targets.append((_UNBALANCED_CONDITION, piece.strip()[:80]))
+            continue
+        targets.extend(_git_targets_of(inner, escapes))
+    return targets
+
+
+def _quotes_balance(command: str, escapes: bool) -> bool:
+    """True when the whole text (newlines as plain whitespace) tokenizes."""
+    import shlex
+
+    try:
+        lexer = shlex.shlex(
+            _comment_free(_strip_heredoc_bodies(_shorten_long_words(command)), escapes),
+            posix=True,
+        )
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        if not escapes:
+            lexer.escape = ""
+            lexer.escapedquotes = ""
+        list(lexer)
+    except ValueError:
+        return False
+    return True
+
+
+_GIT_BOUNDARY_RE = re.compile(
+    r"(?<![A-Za-z0-9])git(?:\.exe|\.cmd)?(?![A-Za-z0-9])", re.IGNORECASE
+)
+_QUOTE_RE = re.compile(r"""["']""")
+_UNBALANCED_CONDITION = "git target with an unbalanced quote"
+_GIT_COMMAND_NAMES = frozenset({"git", "git.exe", "git.cmd"})
+
+
+def _is_git_command(word: str) -> bool:
+    """``git``, ``git.exe`` or ``git.cmd``, with or without a path prefix (either separator)."""
+    return re.split(r"[\\/]", word.lower())[-1] in _GIT_COMMAND_NAMES
+
+
+_SCRIPT_FLAG_RE = re.compile(r"^-[A-Za-z]*c$")
+_SCRIPT_WORDS = {"-command", "/c", "/k", "/r", "eval", "iex", "invoke-expression"}
+_GIT_WORD_RE = re.compile(r"git", re.IGNORECASE)
+
+
+def _script_tokens(segment: list[str]) -> list[str]:
+    """Words a shell, ``cmd`` or PowerShell will parse again as a command line."""
+    return [
+        token
+        for previous, token in zip(segment, segment[1:])
+        if previous.lower() in _SCRIPT_WORDS or _SCRIPT_FLAG_RE.match(previous)
+    ]
+
+
+def _git_targets_of(
+    segments: list[list[str]], escapes: bool = True, depth: int = 0
+) -> list[tuple[str, str]]:
+    commands = [
+        (index, segment)
+        for segment in segments
+        if (index := _command_index(segment)) < len(segment)
+    ]
+    words = [segment[index].lower() for index, segment in commands]
+    targets: list[tuple[str, str]] = []
+    for segment in segments:
+        # A launcher (`call`, `start "" git`, `cmd /c`, `xargs`, `sudo`, ...) can sit
+        # before git, and listing launchers fails open on the next one, so git is
+        # looked for at any position in the segment.
+        for position, word in enumerate(segment):
+            if _is_git_command(word):
+                targets.extend(_git_arguments_targets(segment[position + 1 :]))
+        # A script word handed to a shell is a command line of its own.
+        for script in _script_tokens(segment):
+            if not _GIT_WORD_RE.search(script):
+                continue
+            if depth >= _MAX_NESTING:
+                targets.append((_UNBALANCED_CONDITION, script))
+                continue
+            try:
+                inner = _command_segments(script, escapes, strict=True)
+            except ValueError:
+                targets.append((_UNBALANCED_CONDITION, script))
+                continue
+            targets.extend(_git_targets_of(inner, escapes, depth + 1))
+    for (index, segment), word in zip(commands, words):
+        if word == "cd" and (
+            any(_is_git_command(w) for w in words)
+            # The unbalanced-quote fallback is one opaque segment: `cd "x && git status`.
+            or any(_is_git_command(t) for t in segment)
+        ):
+            target = next((t for t in segment[index + 1 :] if _looks_like_path(t)), "")
+            if target:
+                targets.append(("git after cd", target))
+    return targets
+
+
+def _git_arguments_targets(arguments: list[str]) -> list[tuple[str, str]]:
+    targets: list[tuple[str, str]] = []
+    for position, token in enumerate(arguments):
+        if token == "-C" and position + 1 < len(arguments):
+            targets.append(("git -C", arguments[position + 1]))
+    verb = next((i for i, token in enumerate(arguments) if token == "push"), None)
+    if verb is not None:
+        for token in arguments[verb + 1 :]:
+            if token.startswith("-"):
+                continue
+            if _looks_like_path(token):
+                targets.append(("git push destination", token))
+            break
+    return targets
+
+
+_MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
+
+
+def _msys_drive_path(target: str, windows: bool) -> str:
+    """Git Bash spells ``C:/x`` as ``/c/x``; on Windows only, give the drive form.
+
+    On POSIX ``/c/x`` is a real directory, so it is left alone. ``/mnt/c/...`` is
+    WSL's spelling and WSL runs POSIX Python, where it is a real path too.
+    """
+    if not windows:
+        return target
+    match = _MSYS_DRIVE_RE.match(target)
+    if match is None:
+        return target
+    return f"{match.group(1).upper()}:/{target[match.end():].lstrip('/')}"
+
+
+def _file_url_path(target: str, windows: bool) -> str:
+    """The filesystem path a ``file:`` URL names; any other target is returned as is.
+
+    ``file:///x`` and ``file://localhost/x`` are ``/x`` (``file:///C:/x`` is
+    ``C:/x`` on Windows). Any other host names a network share (``//host/x``),
+    which is outside every workspace. ``file:x`` and ``file:/x`` are plain paths.
+    """
+    if target[:5].lower() != "file:":
+        return target
+    rest = target[5:]
+    if not rest.startswith("//"):
+        return unquote(rest)
+    authority, slash, tail = rest[2:].partition("/")
+    path = unquote(slash + tail)
+    if authority.lower() in ("", "localhost"):
+        if windows and re.match(r"^/[A-Za-z]:", path):
+            path = path[1:]
+        return path
+    return "//" + unquote(authority) + path
+
+
+def _emulating_windows() -> bool:
+    """The Windows reading is forced on a POSIX host (the test seam)."""
+    return _on_windows() and os.name != "nt"
+
+
+def _nt_contains(workspace: Path, target: str) -> tuple[str, bool]:
+    """Resolve ``target`` against ``workspace`` with ntpath rules, on strings.
+
+    Both separators count, a drive or UNC path is absolute, ``..`` is folded and
+    the comparison is case-folded with a component boundary. A POSIX workspace has
+    no drive, so any drive or UNC target is outside. Accepted gap: symlinks are
+    not resolved here; native Windows (os.name == "nt") keeps the real resolve.
+    """
+    raw = _file_url_path(target, True)
+    raw = os.path.expanduser(_msys_drive_path(raw, True))
+    base = str(workspace)
+    drive, rest = ntpath.splitdrive(raw)
+    if drive or rest[:1] in ("\\", "/"):
+        full = raw  # drive-qualified, UNC or rooted: absolute
+    else:
+        full = ntpath.join(base, raw)
+    resolved = ntpath.normpath(full)
+    norm = ntpath.normcase(resolved)
+    root = ntpath.normcase(ntpath.normpath(base))
+    prefix = root if root.endswith("\\") else root + "\\"
+    return resolved, norm == root or norm.startswith(prefix)
+
+
+def _resolve_target(workspace: Path, target: str) -> Path:
+    target = _file_url_path(target, _on_windows())
+    path = Path(os.path.expanduser(_msys_drive_path(target, _on_windows())))
+    return path if path.is_absolute() else workspace / path
+
+
+def _widen_to_project(workspace: Path) -> Path:
+    """Widen a worktree workspace to the project checkout named by CLAUDE_PROJECT_DIR.
+
+    The Claude adapter sets the workspace to the git toplevel of the shell's cwd, so
+    inside ``<project>/.worktrees/x`` the sibling worktrees and the main checkout look
+    like escapes. When the (resolved) workspace lies inside the project toplevel, the
+    project toplevel becomes the boundary; it never grows beyond it. Unset, empty,
+    missing or unrelated: the workspace is returned unchanged. No subprocess: the
+    toplevel is the nearest ancestor of the resolved project dir holding ``.git``.
+    """
+    raw = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+    if not raw:
+        return workspace
+    try:
+        project = Path(os.path.expanduser(_msys_drive_path(raw, _on_windows()))).resolve()
+        if not project.is_dir():
+            return workspace
+        for candidate in (project, *project.parents):
+            if (candidate / ".git").exists():
+                project = candidate
+                break
+    except (OSError, RuntimeError, ValueError):
+        return workspace
+    return project if workspace.is_relative_to(project) else workspace
+
+
+def _check_workspace_escape(command: str) -> dict[str, str] | None:
+    """Refuse a git command aimed outside the worker's own workspace.
+
+    ``workspace_kind=dir`` legitimately points at a shared clone, so a work tree
+    at the workspace is not itself the violation: only a target that resolves out
+    of the workspace is.
+    """
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip()  # g0:allow:secrets t_f213080e
+    if not workspace or not re.search(r"\bgit\b", command, re.IGNORECASE):
+        return None
+    root = Path(workspace)
+    if not (root / ".git").exists():
+        # Not a clone: there is no repository to escape from (the scratch case).
+        return None
+    inside = _widen_to_project(root.resolve())
+    for condition, target in _git_targets(command):
+        if condition == _UNBALANCED_CONDITION:
+            return _block(
+                _RULE_WORKSPACE_ESCAPE,
+                f"refused {target!r}: the command has an unbalanced quote or a script nested "
+                "too deeply to read, so the git target cannot be resolved against the "
+                "worker workspace. Quote the path completely.",
+            )
+        if _emulating_windows():
+            resolved, within = _nt_contains(inside, target)
+        else:
+            resolved = _resolve_target(inside, target).resolve()
+            within = resolved.is_relative_to(inside)
+        if not within:
+            return _block(
+                _RULE_WORKSPACE_ESCAPE,
+                f"refused {condition} {target!r}: it resolves to {resolved}, outside the "
+                f"worker workspace {inside}. Run git against the workspace clone, or ask the "
+                "planner for a card whose workspace is that directory.",
+            )
+    # ponytail: known ceilings, all fail-open, none of them observed in practice.
+    #   - not parsed (#218, accepted): `powershell -EncodedCommand`, backticks and
+    #     `$(...)` substitutions, `python -c "os.system(...)"`, shell variables, and
+    #     the `GIT_DIR` / `-c core.worktree` overrides.
+    #   - native-Windows filesystem semantics (symlinks, case, 8.3 short names) are
+    #     only confirmed on a Windows host; the forced reading on POSIX
+    #     (`_on_windows` seam) models the parse and ntpath path arithmetic only.
+    #   - a target behind an unexpanded shell variable (`git -C "$DIR"`, `cd "$DIR"`)
+    #     resolves as a literal `$DIR`; upgrade with os.path.expandvars/os.environ.
+    #   - `-c core.worktree=/outside` and --git-dir/--work-tree/GIT_DIR env overrides
+    #     are not parsed; upgrade by scanning `-c` and `--git-dir`/`--work-tree` values.
+    #   - `cd /outside && git -C /workspace ...` is refused even though the git target
+    #     is in-workspace: the cd did change where the command runs. Deliberate; keep it
+    #     unless a real in-workspace command of that shape shows up.
+    #   - a work tree reached through a symlinked parent compares resolved paths only.
+    #   Closed (#319): a mid-word `#` is no longer a comment for any lexer, and
+    #   `$'...'` words are scanned as bash scans them. Still open: an ANSI-C
+    #   escape that decodes differently from bash's locale-dependent handling
+    #   (`\x` bytes above 0x7f are read as code points).
+    return None
+
+
+def _check_stated_evidence(args: Mapping[str, Any]) -> dict[str, str] | None:
+    """Refuse a ``done`` that states nothing, on the local-only / no-contract path.
+
+    Evidence is ``summary``, else ``result`` (the tool's documented fallback) —
+    mirrors the install's own ``_gate_empty_completion``, which accepts either.
+    """
+    for field in ("summary", "result"):
+        value = args.get(field)
+        if isinstance(value, str) and value.strip():
+            return None
+    # ponytail: a non-empty summary of any length proves nothing about the work;
+    # score it (length, changed files, evidence keys) when a repeatable quality
+    # floor is worth the false positives.
+    return _block(
+        _RULE_EVIDENCE,
+        "refused a completion with no stated evidence: summary (or result) is empty or "
+        "whitespace-only on a local-only/no-contract card. State what changed and how it was "
+        "verified; independent verification is the reviewer's job.",
+    )
+
+
+def _check_completion(args: Mapping[str, Any]) -> dict[str, str] | None:
+    if not os.environ.get("HERMES_KANBAN_TASK", "").strip():
+        return None
+    contract = _manifest_contract()
+    if not contract or contract == "local-only":
+        return _check_stated_evidence(args)
+    repo_contract = _PR_URL_RE.fullmatch(contract)
+    if repo_contract:
+        contract = repo_contract.group(1)
+    if not _PR_REPO_RE.fullmatch(contract):
+        return _block(
+            _RULE_COMPLETION,
+            f"cannot validate completion contract {contract!r}; expected OWNER/REPO.",
+        )
+    metadata = args.get("metadata")
+    if not isinstance(metadata, Mapping):
+        metadata = {}
+    if metadata.get("ci_pending") is True:
+        wait_plan = metadata.get("ci_wait_plan")
+        if isinstance(wait_plan, str) and wait_plan.strip():
+            return None
+        return _block(
+            _RULE_COMPLETION,
+            "ci_pending requires a non-empty ci_wait_plan; record the wait cadence and "
+            "heartbeat duty while CI runs.",
+        )
+    expected = (
+        "exact-head evidence: metadata {pr: <n>, head_sha: <current PR head sha>, "
+        "contract: \"<OWNER/REPO>\"} matching the current PR head; required check names "
+        f"must use canonical names: {', '.join(_CANONICAL_REQUIRED_CHECKS)}; declared: "
+        f"{', '.join(_CANONICAL_DECLARED_CHECKS)}"
+    )
+    changed_files = metadata.get("changed_files", [])
+    needs_workflow_approval = _touches_enforcement_config(changed_files)
+    if needs_workflow_approval and metadata.get("workflows_change_approved") is not True:
+        return _block(
+            _RULE_COMPLETION,
+            "changed_files touches .github/workflows/** or the manifest gates: section; "
+            "record workflows_change_approved: true after the out-of-band approval, then "
+            f"provide {expected}.",
+        )
+    if metadata.get("contract") != contract:
+        return _block(_RULE_COMPLETION, f"missing or mismatched contract; provide {expected}.")
+    number = metadata.get("pr")
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return _block(_RULE_COMPLETION, f"pr must be a positive integer; provide {expected}.")
+    head_sha = metadata.get("head_sha")
+    if not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha):
+        return _block(_RULE_COMPLETION, f"head_sha must be a 40-character Git SHA; provide {expected}.")
+    current_head = _current_pr_head(number)
+    if current_head is None:
+        # Outside a CI PR event there is no trusted local current-head source.
+        # The board's completion_contract performs the authoritative exact-head
+        # check immediately after this deterministic evidence-format gate.
+        return None
+    if current_head != head_sha:
+        return _block(
+            _RULE_COMPLETION,
+            f"head_sha {head_sha} is stale; current PR head is {current_head}. Commit/push "
+            f"fixes, wait for required checks, then provide {expected}.",
+        )
+    if needs_workflow_approval and metadata.get("workflows_change_approved") is not True:
+        return _block(
+            _RULE_COMPLETION,
+            "workflows_change_approved: true is required after workflow/gates changes.",
+        )
+    return None
+
+
+# User-extension code and config run inside the pipeline; changing them needs
+# the owner's approval like workflows do. Own copy: the plugin is standalone.
+_EXTENSION_DIRS = (".apipe/roles/", ".apipe/steps/", ".apipe/extensions/")
+
+
+def _touches_enforcement_config(changed_files: Any) -> bool:
+    if isinstance(changed_files, str):
+        changed_files = [changed_files]
+    if not isinstance(changed_files, (list, tuple, set)):
+        return False
+    for path in changed_files:
+        normalized = str(path).replace("\\", "/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        if normalized.startswith(".github/workflows/"):
+            return True
+        if normalized.startswith(_EXTENSION_DIRS):
+            return True
+        if normalized in {".apipe/pipeline.yaml", ".apipe/pipeline.yml"}:
+            return True
+    return False
+
+
+def _current_pr_head(number: int) -> str | None:
+    """Return a trusted PR head when the host is running the PR's CI event.
+
+    Standard GitHub Actions variables are host-supplied context, not network
+    I/O. Local workers do not have them; in that case the platform's native
+    ``completion_contract`` performs the authoritative exact-head check after
+    this lightweight evidence-format gate.
+    """
+    ref = os.environ.get("GITHUB_REF", "")
+    if ref not in {f"refs/pull/{number}/head", f"refs/pull/{number}/merge"}:
+        return None
+    head_sha = os.environ.get("GITHUB_SHA", "").strip().lower()
+    return head_sha if _SHA_RE.fullmatch(head_sha) else None
+
+
+# Tools that put caller-supplied bytes at a caller-named path. A rule wired
+# into one of them only is a rule the others walk past, so the whole set is
+# named here and `test_dispatch_reaches_the_rule_for_every_write_tool` asserts
+# each one is actually routed.
+_SKILL_WRITE_TOOLS = frozenset(
+    {"write_file", "patch", "edit_file", "str_replace_editor"}
+)
+
+# A profile's installed copies live under <root>/profiles/<name>/{skills,plugins}/.
+# Both trees are the mechanism's output and neither is an edit surface: the
+# skills tree was the parent card's defect, and the plugins tree sat outside
+# the rule for two unrelated reasons -- this pattern stopped at ``skills/``,
+# and the manifest had no plugin row at all. The trailing tree segment is the
+# boundary: a profile's memories, sessions, caches and state.db are its own
+# working state, not installs, and guarding them would make the profile
+# unusable.
+_PROFILE_SKILL_PATH_RE = re.compile(
+    r"(?<![\w-])profiles/[^/\s]+/(?:skills|plugins)(?:/|$)"
+)
+
+# A plugin may keep its own scratch below its own directory, and that subtree
+# is working state, not an install. The carve-out is anchored to the profile's
+# plugin tree -- the ``cache`` segment has to sit below
+# ``profiles/<name>/plugins/<plugin>/`` -- and is never a substring test: by
+# substring, ``profiles/<name>/plugins/cache/<file>`` (a plugin literally named
+# cache, which IS an install) would be exempted, and so would any real install
+# that happens to live under a directory named cache, which on this host is one
+# `TMPDIR` away. A candidate carrying a ``..`` segment gets no carve-out,
+# because ``.../cache/../x`` names a file outside the cache it reads as being
+# inside.
+_PROFILE_PLUGIN_CACHE_RE = re.compile(
+    r"(?<![\w-])profiles/[^/\s]+/plugins/[^/\s]+/(?:[^/\s]+/)*cache(?:/|$)"
+)
+
+# A data flush through the shell (`>`, `>>`) names its destination inline, so
+# it is matched by pattern. It is checked over the WHOLE command, across every
+# stage, because it is not tied to a writer program: `sed -n 1,10p IN > OUT`
+# writes through the redirect the moment OUT is the thing being protected,
+# which is why a read-only sed with a redirect onto the profile tree is still
+# a writer.
+_SHELL_SKILL_WRITERS = (
+    re.compile(r"(?<![\w>])>{1,2}(?!&)\s*\"?'?([^\s\"'|;]+)"),
+)
+
+# Writers whose destination is a *file argument* are read from the token
+# stream instead of by pattern: a pattern cannot say which argument that is
+# (`sed -i s/a/b/ /path` and `cp -t DIR SRC` differ in which operand is the
+# thing being written, and both shapes' wrong-side guesses walked past a rule
+# that read as correct). Each is parsed by its own manual semantics, below.
+#
+# `sed` is treated as a writer ONLY when the stage carries an in-place arm
+# (`-i`, `--in-place[=SUFFIX]`, packed short clusters like `-is/a/b/`)
+# and GNU's `-i~` suffix form). A sed with no in-place arm cannot modify
+# its file argument, and the read-only probe a reviewer runs against the
+# profile copy (`sed -n 1,10p <copy>`) must stay usable.
+#
+# `tee`'s default semantics *are* write, so it is unconditionally a writer
+# (`tee -a` appends, the same class of difference as `>>`, which is already
+# blocked).
+_TOKEN_WRITERS = frozenset({"sed", "tee", "cp"})
+
+# cp's dest-first arm: `-t DEST`, `-tDEST`, `--target-directory[=DEST]`
+# name the destination; every remaining operand is a source. Without that
+# arm the destination is the LAST operand (the GNU/BSD dest-last form).
+#
+# Short flags pack into one cluster (`-at DEST`, `-rtDEST`), so the arm is
+# found by scanning the cluster's bytes rather than by an exact `-t` token.
+# GNU getopt's cluster rule: a letter that takes an argument swallows the
+# REST of its own token as that argument, so `-S`/`-b`/`-Z` end the scan
+# before a later `t` (e.g. `-St.bak` is `-S t.bak`, not a target-directory).
+_CP_DEST_LONG = "--target-directory"
+_CP_DEST_SHORT = "t"
+_CP_CLUSTER_ARG_SHORT = "SbZ"
+
+# A command is a sequence of pipelines; each stage is an independent writer.
+_COMMAND_SEPARATORS = re.compile(r"[|;&\n]+|&&|\|\|")
+
+# Commands that write profile skill copies ON PURPOSE. The mechanism is the
+# documented path for delivering a skill; refusing it would make the guard
+# block its own remedy, which is a worse defect than the one it closes. The
+# carve-out is anchored PER STAGE in `_stage_is_mechanism`, not by a substring
+# of the whole command: a compound command that names the mechanism and then
+# hand-writes a profile copy is exactly the shape a substring match wrongly
+# exempts.
+_MECHANISM_COMMAND = "scripts/sync-skills.sh"
+_MECHANISM_BASENAME = "sync-skills.sh"
+_MECHANISM_INTERPRETERS = frozenset({"bash", "sh", "dash", "ksh", "zsh", "source", "."})
+
+_SKILL_WRITE_REFUSAL = (
+    "refused a hand write to a profile's installed copy: {path}. "
+    "Installed skills and plugins are the mechanism's output, not an edit "
+    "surface -- a profile-local edit exists in no commit and is overwritten "
+    "by the next sync, and it is the direction the drift check cannot see. "
+    "Edit the source and run the mechanism instead: change `skills/<name>/` "
+    "or `plugins/<name>/` in the repository, declare the destination in "
+    "`.apipe/skills-to-profiles.tsv` (a profile with no row is never "
+    "delivered or checked), then run `bash scripts/sync-skills.sh`. If this "
+    "belongs in the repository, say so and open a card for it -- do not "
+    "promote a local edit into an unvetted artifact. To bypass deliberately, "
+    "set PIPELINE_GUARD_DISABLE=1."
+)
+
+
+def _check_profile_skill_write(
+    *, command: str = "", path: Any = None
+) -> dict[str, str] | None:
+    """Block a hand write to a profile's installed skill or plugin copy.
+
+    Two entry shapes: a write tool naming a ``path``, and a shell command
+    whose writer names one. The rule is evaluated per command stage: the
+    mechanism carve-out protects only the stage whose own command words are
+    the mechanism, never a later stage that merely shares the command line
+    with it. The refusal names the mechanism because a bare "no" leaves the
+    caller with no way through, and a guard that blocks legitimate work is
+    only tolerable if it says what to do instead.
+    """
+    if not command and not isinstance(path, str):
+        return None
+
+    for candidate in _profile_skill_targets(command=command, path=path):
+        return _block(_RULE_PROFILE_SKILL, _SKILL_WRITE_REFUSAL.format(path=candidate))
+    return None
+
+
+def _profile_skill_targets(*, command: str, path: Any) -> list[str]:
+    """Every path in this call that lands inside a profile's install tree."""
+    if isinstance(path, str) and _is_profile_skill_path(path):
+        return [path]
+    if not command:
+        return []
+
+    return [
+        target
+        for target in dict.fromkeys(_shell_write_targets(command))
+        if _is_profile_skill_path(target)
+    ]
+
+
+def _shell_write_targets(command: str) -> list[str]:
+    """Every destination the shared write detection finds in a shell command."""
+    found: list[str] = []
+    # The redirect arm runs over the whole command, across every stage: a
+    # redirect is not tied to a writer program, so even a read-only stage
+    # whose redirect lands on the profile tree is a writer through it.
+    for pattern in _SHELL_SKILL_WRITERS:
+        for match in pattern.finditer(command):
+            found.extend(_write_targets(match))
+    for stage in _COMMAND_SEPARATORS.split(command):
+        found.extend(_stage_write_targets(stage))
+    return found
+
+
+def _write_targets(match: re.Match[str]) -> list[str]:
+    """The destination a redirect match names (group 1)."""
+    return [match.group(1)]
+
+
+def _stage_write_targets(stage: str) -> list[str]:
+    """File arguments every token-stream writer in this stage names.
+
+    Splitting on the pipeline/sequence separators first is what makes this
+    sound: `cp` at the end of one stage is a different writer from `sed -i`
+    at the start of the next, and a stage that never names a writer
+    contributes nothing.
+
+    The mechanism carve-out is anchored per stage: only a stage whose own
+    command words invoke the mechanism is exempt, so a compound command that
+    names the mechanism and then hand-writes is still evaluated stage by
+    stage.
+    """
+    tokens = _shell_tokens(stage)
+    if not tokens:
+        return []
+    if _stage_is_mechanism(tokens):
+        return []
+    writer = Path(tokens[0]).name
+    if writer not in _TOKEN_WRITERS:
+        return []
+    if writer == "sed":
+        return _sed_write_targets(tokens)
+    if writer == "cp":
+        return _cp_write_targets(tokens)
+    return [token for token in tokens[1:] if not token.startswith("-")]
+
+
+def _stage_is_mechanism(tokens: list[str]) -> bool:
+    """True only when THIS stage's command words are the mechanism.
+
+    Deliberately a token-level check, not a substring of the command: a
+    stage that merely mentions the mechanism later (or after a separator)
+    is not the mechanism.
+    """
+    lead = Path(tokens[0]).name
+    if lead == _MECHANISM_BASENAME:
+        return True
+    interpreter = lead in _MECHANISM_INTERPRETERS
+    if not interpreter:
+        return False
+    for token in tokens[1:]:
+        if token.startswith("-"):
+            continue
+        if Path(token).name == _MECHANISM_BASENAME or _MECHANISM_COMMAND in token:
+            return True
+        # The interpreter's own script argument ends the interpreter words.
+        break
+    return False
+
+
+# sed has one in-place arm; everything else a stage can carry is compatible
+# with it. The byte after `i` distinguishes the bare flag from the packed
+# forms: `-is…` (GNU treats the rest as the suffix), `-i~`, `-ie`, all name
+# the same in-place writer, and so do `--in-place` and `--in-place=SUFFIX`.
+def _sed_has_inplace_arm(tokens: list[str]) -> bool:
+    for token in tokens[1:]:
+        if token == "--":
+            break
+        if token.startswith("--in-place"):
+            return True
+        if token.startswith("-i") and not token.startswith("--"):
+            return True
+    return False
+
+
+def _sed_write_targets(tokens: list[str]) -> list[str]:
+    """sed file arguments, or nothing when the stage cannot write in place.
+
+    Without the in-place arm sed is read-only: it cannot modify its file
+    argument, and blocking it would refuse the exact read-only probe a
+    reviewer runs against a profile copy. With the in-place arm the script
+    and the file arguments are both conservatively collected: the packed
+    shapes (`-is/a/b/ FILE`) also put the script inside a flag token, and
+    over-collecting a script token that is not a profile path is harmless
+    because the profile-path filter discards it.
+    """
+    if not _sed_has_inplace_arm(tokens):
+        return []
+    return [token for token in tokens[1:] if not token.startswith("-")]
+
+
+def _cp_write_targets(tokens: list[str]) -> list[str]:
+    """cp's destination per its own operand grammar.
+
+    With the dest-first arm (`-t DEST`, `-tDEST`, `--target-directory[=DEST]`)
+    the flagged directory is the destination and every other operand is a
+    source. The short arm is read from the packed cluster: the `t` may sit
+    inside `-at`, and the byte after it is the DIR when present, else the
+    next token is. Without the arm the destination is the last operand
+    (dest-last). The old pattern modeled only dest-last and captured the
+    SOURCE on the dest-first shape.
+    """
+    operands: list[str] = []
+    dest: str | None = None
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            operands.extend(tokens[index + 1 :])
+            break
+        if token.startswith("--"):
+            if token == _CP_DEST_LONG and index + 1 < len(tokens):
+                dest = tokens[index + 1]
+                index += 1
+            elif token.startswith(_CP_DEST_LONG + "="):
+                dest = token[len(_CP_DEST_LONG) + 1 :]
+            index += 1
+            continue
+        if token.startswith("-") and len(token) > 1:
+            # A single-dash token is a cluster of short flags. Scan its bytes:
+            # `t` names the destination, and a letter that takes an argument
+            # ends the cluster (its own argument is the rest of the token).
+            cluster = token[1:]
+            for position, letter in enumerate(cluster):
+                if letter == _CP_DEST_SHORT:
+                    remainder = cluster[position + 1 :]
+                    if remainder:
+                        dest = remainder
+                    elif index + 1 < len(tokens):
+                        dest = tokens[index + 1]
+                        index += 1
+                    break
+                if letter in _CP_CLUSTER_ARG_SHORT:
+                    break
+            index += 1
+            continue
+        operands.append(token)
+        index += 1
+    if dest is None:
+        if not operands:
+            return []
+        dest = operands[-1]
+    return [dest]
+
+
+def _is_profile_skill_path(candidate: str) -> bool:
+    """True for an installed-copy path, false for a review worktree.
+
+    Both shapes are decided by the same anchored patterns rather than by a
+    substring: an install is `profiles/<name>/{skills,plugins}/...`, and a
+    review worktree is `profiles/<name>/cache/scratch/...`, whose trees belong
+    to a checkout and are never loaded by the profile. A `cache/scratch` test
+    for "anywhere in the string" would exempt a real install whose ancestor
+    directory happened to be named that -- which is exactly what happened
+    here while this rule was being written, because this host's TMPDIR is
+    itself a scratch directory. The one deliberate carve-out, a plugin's own
+    cache, is anchored the same way, and a path that walks back out of it with
+    `..` is refused the carve-out.
+    """
+    normalized = str(candidate).replace("\\", "/").strip("\"'")
+    if ".." not in normalized.split("/") and _PROFILE_PLUGIN_CACHE_RE.search(normalized):
+        return False
+    return bool(_PROFILE_SKILL_PATH_RE.search(normalized))
+
+
+# --- G-E: the files that configure the guard ---------------------------------
+#
+# Threat model: an agent in the session's workspace tries to switch off or
+# redirect its own guard by editing the files Claude Code reads it from
+# (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
+# `.claude/hooks/**`) or the installed role definitions (`.claude/agents/**`;
+# editing qa-judge's instructions is the same self-weakening path). The owner,
+# or `apipe install claude` run outside the session, changes them.
+# Accepted gaps (also listed in docs/install-claude.md): user- and
+# enterprise-level Claude Code settings (outside the repo); a script written
+# first and run later; paths assembled at run time (variables,
+# `os.path.join`, `$(...)`); `cd .claude && echo > settings.json`; a symlink
+# created and written through in one shell command; bulk git operations that
+# never name the path (`git checkout .`, `git restore .`, `git apply`,
+# `git am`, `git reset --hard`, a merge or pull that changes the files);
+# `find . -name settings.json -delete` (the name is not a start path);
+# `rsync --remove-source-files` sources; Windows 8.3 names and alternate data
+# streams; an `env` block set anywhere the doctor does not read.
+_RULE_GUARD_CONFIG = "G-E"
+
+_GUARD_CONFIG_PATH_RE = re.compile(
+    r"(?:^|/)(?:\.claude(?:$|/(?:settings(?:\.local)?\.json$|hooks(?:/|$)|agents(?:/|$)))"
+    r"|\.mcp\.json$)"
+)
+_GUARD_CONFIG_TEXT_RE = re.compile(
+    r"[^\s\"'()=,;<>|&]*(?:\.claude[/\\](?:settings(?:\.local)?\.json|hooks|agents)"
+    r"|\.mcp\.json)[^\s\"'()=,;<>|&]*",
+    re.IGNORECASE,
+)
+_PLAIN_WRITERS = frozenset(
+    {
+        "rm", "mv", "install", "ln", "truncate", "unlink", "shred", "rmdir",  # db-guard:allow:db-name-unparseable #295 shell writer name, not SQL
+        "set-content", "add-content", "out-file", "remove-item", "copy-item",
+        "move-item", "new-item", "clear-content", "rename-item", "ri", "del",
+        "erase", "ni", "sc", "ac", "mi", "cpi", "rni", "copy", "move", "ren",
+    }
+)
+_INTERPRETER_WORD_RE = re.compile(
+    r"(?<![\w.-])(?:python[\d.]*|pythonw|py|node|nodejs|perl|ruby|php|deno|bun|pwsh|powershell|sh|bash|zsh|dash|ksh)"
+    r"(?:\.exe)?(?![\w-])",
+    re.IGNORECASE,
+)
+_INTERPRETER_FLAG_RE = re.compile(
+    _INTERPRETER_WORD_RE.pattern
+    + r"[^\n]*?\s-(?:[a-z]*[cepr]|command|encodedcommand|-eval)(?=[\s'\"]|$)",
+    re.IGNORECASE,
+)
+
+_GUARD_CONFIG_REFUSAL = (
+    "refused a write to {path}: this file configures the pipeline guard "
+    "(`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, "
+    "`.claude/hooks/**` and the installed `.claude/agents/**`), and a "
+    "constraint the agent can write is only a suggestion. The owner changes "
+    "it, or `apipe install claude` run outside the agent session. Reading is "
+    "allowed. To bypass deliberately, set PIPELINE_GUARD_DISABLE=1."
+)
+
+
+def _check_guard_config_write(
+    *, command: str = "", path: Any = None
+) -> dict[str, str] | None:
+    """Block a write to the files that configure the guard (rule G-E)."""
+    if isinstance(path, str):
+        candidates = [path]
+    elif command:
+        candidates = _guard_config_shell_targets(command)
+    else:
+        return None
+    for candidate in candidates:
+        if _is_guard_config_path(candidate):
+            return _block(_RULE_GUARD_CONFIG, _GUARD_CONFIG_REFUSAL.format(path=candidate))
+    return None
+
+
+_CONFIG_REDIRECT_RE = re.compile(r"""(?<!<)>{1,2}(?![&(])\s*["']?([^\s"'|;&<>]+)""")
+_LIST_WRITERS = frozenset({"curl", "wget", "rsync", "ex", "vi", "vim", "nvim", "awk", "gawk"})
+_GIT_PATH_VERBS = frozenset({"rm", "mv", "restore", "checkout", "stash", "reset", "clean"})
+
+
+def _flag_values(rest: list[str]) -> list[str]:
+    """Operands, plus the value glued to a flag (`-ofile`, `--output=file`)."""
+    found: list[str] = []
+    for token in rest:
+        if not token.startswith("-"):
+            found.append(token)
+        elif token.startswith("--") and "=" in token:
+            found.append(token.split("=", 1)[1])
+        elif not token.startswith("--") and len(token) > 2:
+            found.append(token[2:])
+    return found
+
+
+def _git_verb_operands(rest: list[str]) -> list[str]:
+    index = 0
+    while index < len(rest) and rest[index].startswith("-"):
+        index += 2 if rest[index] in _GIT_OPTIONS_WITH_VALUE else 1
+    if index >= len(rest) or rest[index] not in _GIT_PATH_VERBS:
+        return []
+    return [token for token in rest[index + 1:] if not token.startswith("-")]
+
+
+def _find_targets(rest: list[str]) -> list[str]:
+    """A `find` that deletes or execs a writer: its start paths are the targets."""
+    lowered = [token.casefold() for token in rest]
+    execs = any(t in ("-exec", "-execdir", "-ok", "-okdir") for t in lowered)
+    if "-delete" not in lowered and not (execs and any(t in _PLAIN_WRITERS or t in ("tee", "cp", "sed") for t in lowered)):
+        return []
+    starts: list[str] = []
+    for token in rest:
+        if token.startswith(("-", "(", "!")):
+            break
+        starts.append(token)
+    return starts
+
+
+_CONFIG_WRITER_NAMES = (
+    _PLAIN_WRITERS | _LIST_WRITERS
+    | {"tee", "sed", "cp", "perl", "dd", "rsync", "find", "git", "sponge", "tar"}
+)
+
+
+def _writer_targets(name: str, tokens: list[str], position: int) -> list[str]:
+    """Destinations the writer at ``tokens[position]`` names in its stage."""
+    rest = tokens[position + 1:]
+    operands = [token for token in rest if not token.startswith("-")]
+    if name in _PLAIN_WRITERS or name in ("tee", "sponge"):
+        return operands
+    if name == "tar":
+        extracting = any(re.match(r"^-[A-Za-z]*x", t) or t in ("--extract", "--get") for t in rest)
+        old_style = bool(rest) and re.match(r"^[A-Za-z]*x[A-Za-z]*$", rest[0]) is not None
+        return operands if extracting or old_style else []
+    if name == "sed":
+        return _sed_write_targets(tokens[position:])
+    if name == "cp":
+        return _cp_write_targets(tokens[position:])
+    if name.startswith("perl"):
+        return operands if any(re.match(r"^-[A-Za-z]*i", t) for t in rest) else []
+    if name == "dd":
+        return [token[3:] for token in rest if token.startswith("of=")]
+    if name == "rsync":
+        return operands[-1:]  # the destination; sources are only read
+    if name in ("awk", "gawk"):
+        return _flag_values(rest) if any("inplace" in t for t in rest) else []
+    if name in _LIST_WRITERS:
+        return _flag_values(rest)
+    if name == "find":
+        return _find_targets(rest)
+    return _git_verb_operands(rest)
+
+
+def _guard_config_shell_targets(command: str) -> list[str]:
+    targets = list(_shell_write_targets(command))
+    # The skill rule's redirect pattern needs a non-word byte before `>`, so
+    # `echo x>.mcp.json` walks past it; this one does not.
+    targets.extend(m.group(1) for m in _CONFIG_REDIRECT_RE.finditer(command))
+    heredoc = "<<" in command
+    for stage in _COMMAND_SEPARATORS.split(command):
+        tokens = _shell_tokens(stage)
+        # A writer may sit behind any wrapper (`sudo`, `env X=1`, `xargs -n1`,
+        # `nice`, `find -exec`): look at every position, not just the first.
+        for position, word in enumerate(tokens):
+            name = Path(word).name.casefold()
+            if name.endswith(".exe"):
+                name = name[:-4]
+            if name not in _CONFIG_WRITER_NAMES:
+                continue
+            # The first writer consumes the rest of the stage as its operands,
+            # so stop here: scanning on would be quadratic on hostile input.
+            targets.extend(_writer_targets(name, tokens, position))
+            break
+    # Interpreter one-liners and heredoc scripts carry their program as text,
+    # and the stage split above is not quote-aware (`;` inside the script
+    # would cut it), so the whole command is scanned: any protected path the
+    # command names next to an interpreter's (or `sh -c`'s) `-c`/`-e` flag, or
+    # in a command with a heredoc, counts as a write target. Over-blocks a
+    # read-only one-liner on purpose; `python x.py` and
+    # `python -m json.tool .mcp.json` carry no script text and stay allowed.
+    # A heredoc whose every command is inert only feeds the body to stdin as
+    # data (#395), so that branch scans the text outside the bodies; any other
+    # shape keeps the whole-command scan.
+    heredoc_text = command
+    if heredoc:
+        outside = _heredoc_data_outside(command)
+        if outside is not None:
+            heredoc_text = outside
+    if _INTERPRETER_FLAG_RE.search(command) or (
+        heredoc and _INTERPRETER_WORD_RE.search(heredoc_text)
+    ):
+        scan = command if _INTERPRETER_FLAG_RE.search(command) else heredoc_text
+        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(scan))
+    return targets
+
+
+def _is_guard_config_path(candidate: str) -> bool:
+    """True when ``candidate`` names a guard configuration file in the workspace.
+
+    Absolute forms (lexical and symlink-resolved, against the workspace and
+    the process cwd) must land inside the workspace. A relative form is also
+    matched by its own suffix, so `../.mcp.json` from a subdirectory is not
+    missed. Comparison is case-insensitive (Windows, macOS) and handles
+    `./`, `..`, `\\`, MSYS `/c/...` and `file:` spellings.
+    """
+    raw = str(candidate).strip().strip("\"'")
+    if not raw:
+        return False
+    windows = _on_windows()
+    path = Path(os.path.expanduser(_msys_drive_path(_file_url_path(raw, windows), windows)))
+    if not path.is_absolute() and _GUARD_CONFIG_PATH_RE.search(_config_text(os.path.normpath(path))):
+        return True
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "").strip() or os.getcwd()  # g0:allow:secrets t_f213080e
+    try:
+        inside = _config_text(Path(workspace).resolve()).rstrip("/")
+    except (OSError, RuntimeError):
+        return True  # cannot place the workspace: refuse rather than allow
+    for base in dict.fromkeys([Path(workspace), Path(os.getcwd())]):
+        full = path if path.is_absolute() else base / path
+        forms = [Path(os.path.normpath(full))]
+        try:
+            forms.append(full.resolve())
+        except (OSError, RuntimeError):
+            pass
+        for form in forms:
+            text = _config_text(form)
+            if text == inside or text.startswith(inside + "/"):
+                if _GUARD_CONFIG_PATH_RE.search(text[len(inside):]):
+                    return True
+    return False
+
+
+def _config_text(path: Any) -> str:
+    text = str(path).replace("\\", "/").casefold()
+    while "//" in text:
+        text = text.replace("//", "/")
+    if _on_windows():  # Windows ignores trailing dots and spaces in a name
+        text = "/".join(part.rstrip(". ") or part for part in text.split("/"))
+    return text
+
+
+def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
+    """Return a hard block directive, or ``None`` to allow the tool call."""
+    if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
+        return None
+    try:
+        arguments = args if isinstance(args, Mapping) else {}
+        if tool_name == "terminal":
+            command = arguments.get("command", "")
+            if not isinstance(command, str):
+                return _block(
+                    _RULE_DEFAULT_BRANCH,
+                    "refused a terminal call without a readable command string.",
+                )
+            if len(command) > _MAX_COMMAND_CHARS:
+                return _block(
+                    _RULE_SIZE,
+                    f"refused a {len(command)}-character command: over the "
+                    f"{_MAX_COMMAND_CHARS}-character limit the guard can check in time. "
+                    "Write large content to a file and pass the file instead.",
+                )
+            return (
+                _check_default_branch_push(command)
+                or _check_workspace_escape(command)
+                or _check_database(command)
+                or _check_profile_skill_write(command=command)
+                or _check_guard_config_write(command=command)
+            )
+        if tool_name == "kanban_complete":
+            return _check_completion(arguments)
+        if tool_name in _SKILL_WRITE_TOOLS:
+            return _check_profile_skill_write(
+                path=arguments.get("path")
+            ) or _check_guard_config_write(path=arguments.get("path"))
+        return None
+    except Exception:
+        logger.warning("pipeline-guard rule raised; failing closed", exc_info=True)
+        return dict(_INTERNAL_ERROR)
+
+
+def register(ctx) -> None:
+    ctx.register_hook("pre_tool_call", _on_pre_tool_call)

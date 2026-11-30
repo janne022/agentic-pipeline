@@ -6,8 +6,8 @@ import pytest
 
 
 def executor():
-    assert importlib.util.find_spec('hermes_pipeline.acceptance_executor'), 'independent acceptance executor is missing'
-    from hermes_pipeline import acceptance_executor
+    assert importlib.util.find_spec('agentic_pipeline.acceptance_executor'), 'independent acceptance executor is missing'
+    from agentic_pipeline import acceptance_executor
     return acceptance_executor
 
 
@@ -28,14 +28,14 @@ def test_harness_freeze_rejects_source_mutation_and_forged_baseline(tmp_path):
 
 def test_harness_freeze_covers_split_controller_modules(tmp_path):
     module = executor()
-    pkg = tmp_path / 'src' / 'hermes_pipeline'
+    pkg = tmp_path / 'src' / 'agentic_pipeline'
     pkg.mkdir(parents=True)
     (pkg / 'controller.py').write_text('facade')
     core = pkg / '_controller_core.py'
     core.write_text('journal')
     baseline = module.freeze(tmp_path)
-    assert 'src/hermes_pipeline/_controller_core.py' in baseline
-    assert 'src/hermes_pipeline/controller.py' in baseline
+    assert 'src/agentic_pipeline/_controller_core.py' in baseline
+    assert 'src/agentic_pipeline/controller.py' in baseline
     digest = module.digest(baseline)
     module.verify_frozen(tmp_path, baseline, digest)
     core.write_text('journal weakened')
@@ -46,7 +46,7 @@ def test_harness_freeze_covers_split_controller_modules(tmp_path):
 def test_harness_freeze_covers_every_real_controller_module():
     module = executor()
     repo_root = Path(__file__).resolve().parents[2]
-    existing = {str(p.relative_to(repo_root)) for p in (repo_root / 'src' / 'hermes_pipeline').glob('_controller_*.py') if p.is_file()}
+    existing = {str(p.relative_to(repo_root)) for p in (repo_root / 'src' / 'agentic_pipeline').glob('_controller_*.py') if p.is_file()}
     assert existing, 'expected at least one _controller_*.py module'
     assert existing <= set(module.freeze(repo_root))
 

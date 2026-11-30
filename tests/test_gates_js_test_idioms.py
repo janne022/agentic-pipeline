@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from hermes_pipeline.g0 import g0_scan
-from hermes_pipeline.secrets import scan_secrets
+from agentic_pipeline.g0 import g0_scan
+from agentic_pipeline.secrets import scan_secrets
 from test_g0_diff import make_diff
 
 NOOP = "() => " + "{}"

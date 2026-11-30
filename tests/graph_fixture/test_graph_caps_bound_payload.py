@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import fx_repo, project_low  # noqa: F401
-from hermes_pipeline.graph_view import NODE_CAPS, project_graph
+from agentic_pipeline.graph_view import NODE_CAPS, project_graph
 
 REPO: Path  # bound to the fixture repository by ``_bind_repo``
 
@@ -188,7 +188,7 @@ class TestCapsBoundThePayload:
         assert interior["entry_points_shown"] == len(interior["entry_points"])
 
     def test_forcing_a_cap_to_one_bounds_the_payload(self, real: dict) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:

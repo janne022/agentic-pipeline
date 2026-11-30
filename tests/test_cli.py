@@ -1,6 +1,6 @@
-"""cli: hpipe entrypoint — check / ci-template / init, exit codes 0/1/2."""
+"""cli: apipe entrypoint — check / ci-template / init, exit codes 0/1/2."""
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 CLEAN_DIFF = (
     "diff --git a/src/app.py b/src/app.py\n"
@@ -41,14 +41,14 @@ class TestCheck:
         code = main(["check", "--repo", str(tmp_path), "--diff", str(diff),
                      "--pr-body", str(body)])
         assert code == 0
-        assert (tmp_path / ".hermes" / "artifacts" / "last-check.json").exists()
+        assert (tmp_path / ".apipe" / "artifacts" / "last-check.json").exists()
 
     def test_check_violation_exit_1(self, tmp_path):
         diff = _write(tmp_path, "d.patch", TODO_DIFF)
         assert main(["check", "--repo", str(tmp_path), "--diff", str(diff)]) == 1
 
     def test_check_bad_manifest_exit_2(self, tmp_path):
-        d = tmp_path / ".hermes"
+        d = tmp_path / ".apipe"
         d.mkdir()
         (d / "pipeline.yaml").write_text("version: 9\n")
         diff = _write(tmp_path, "d.patch", CLEAN_DIFF)
@@ -68,7 +68,7 @@ class TestCheck:
 class TestNotesReachTheUser:
     """D-ENT.3: an exemption a reader cannot see is the failure mode.
 
-    The notes were recorded in the artifact only. `.hermes/artifacts/` is
+    The notes were recorded in the artifact only. `.apipe/artifacts/` is
     gitignored, the generated workflow never uploads it, and the vendored
     runner CI actually executes printed nothing at all — so on a CI log the
     exemption was indistinguishable from the rule never having fired. These
@@ -96,7 +96,7 @@ class TestNotesReachTheUser:
 
 class TestCITemplate:
     def test_ci_template_writes_workflow_and_prints_path(self, tmp_path, capsys):
-        d = tmp_path / ".hermes"
+        d = tmp_path / ".apipe"
         d.mkdir()
         (d / "pipeline.yaml").write_text("version: 1\nstacks: [python]\n")
         code = main(["ci-template", "--repo", str(tmp_path)])
@@ -116,7 +116,7 @@ class TestInit:
         assert code == 0
         out = capsys.readouterr().out
         assert "unit: pytest -q" in out
-        assert (tmp_path / ".hermes" / "pipeline.yaml.proposed").exists()
+        assert (tmp_path / ".apipe" / "pipeline.yaml.proposed").exists()
         assert (tmp_path / ".github" / "pull_request_template.md").exists()
         # PROPOSES for a human to commit — never writes the real manifest
-        assert not (tmp_path / ".hermes" / "pipeline.yaml").exists()
+        assert not (tmp_path / ".apipe" / "pipeline.yaml").exists()

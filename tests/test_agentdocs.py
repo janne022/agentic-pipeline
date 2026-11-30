@@ -1,4 +1,4 @@
-"""Per-service agent docs generator (agentdocs) and `hpipe docs agents`."""
+"""Per-service agent docs generator (agentdocs) and `apipe docs agents`."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import agentdocs as ad
-from hermes_pipeline.cli import main
+from agentic_pipeline import agentdocs as ad
+from agentic_pipeline.cli import main
 
 DECISIONS = [
     {"id": "d-root", "title": "everywhere", "scope": "*"},
@@ -76,7 +76,7 @@ def test_monorepo_three_agents_md(tmp_path):
 
 
 def test_excluded_and_vendored_dirs_get_no_files(tmp_path):
-    for d in ("node_modules/x", ".worktrees/w", ".hermes/h", ".claude/c", "third/lib"):
+    for d in ("node_modules/x", ".worktrees/w", ".apipe/h", ".claude/c", "third/lib"):
         _svc(tmp_path, d)
     _gen(tmp_path, vendored=["third/lib"])
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("AGENTS.md")) == ["AGENTS.md"]
@@ -110,7 +110,7 @@ def test_existing_import_line_is_respected_but_fenced_one_is_not(tmp_path):
     assert (tmp_path / "CLAUDE.md").read_text(encoding="utf-8") == "@AGENTS.md\n"
     (tmp_path / "CLAUDE.md").write_text("```\n@AGENTS.md\n```\n", encoding="utf-8")
     _gen(tmp_path)
-    assert "hpipe:agents-import BEGIN" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "apipe:agents-import BEGIN" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_unbalanced_markers_error_and_nothing_written(tmp_path):

@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import feature_surfaces as surfaces
-from hermes_pipeline import features
-from hermes_pipeline.features import REGISTRY, Feature, validate
+from agentic_pipeline import feature_surfaces as surfaces
+from agentic_pipeline import features
+from agentic_pipeline.features import REGISTRY, Feature, validate
 
 REPO = Path(__file__).resolve().parents[1]
 GUARD_NOTE ="guard ids are enumerated in PR 2 of #335 (RULE_IDS in plugins/pipeline-guard)"
@@ -39,10 +39,10 @@ def _assert_complete(kind: str, registry=None) -> None:
     missing, stale = _gaps(kind, registry)
     msgs = []
     if missing:
-        msgs.append(f"{kind} surfaces with no entry in src/hermes_pipeline/features.py: "
+        msgs.append(f"{kind} surfaces with no entry in src/agentic_pipeline/features.py: "
                     f"{sorted(missing)}; add one line to REGISTRY per id")
     if stale:
-        msgs.append(f"entries in src/hermes_pipeline/features.py with no {kind} surface: "
+        msgs.append(f"entries in src/agentic_pipeline/features.py with no {kind} surface: "
                     f"{sorted(stale)}; remove them or restore the feature")
     assert not msgs, "\n".join(msgs)
 
@@ -60,7 +60,7 @@ def test_registry_is_sorted_and_unique():
 
 
 def test_ids_are_name_neutral():
-    assert not [f.id for f in REGISTRY if "hermes" in f.id.lower() or "hpipe" in f.id.lower()]
+    assert not [f.id for f in REGISTRY if "hermes" in f.id.lower() or "apipe" in f.id.lower()]
 
 
 @pytest.mark.parametrize("bad", ["cli:hermes-thing", "cli:HPipe-thing"])
@@ -183,8 +183,8 @@ def test_non_default_reach_without_reason_fails_validation():
 
 def test_importing_the_registry_is_cheap():
     code = ("import sys, time; t = time.perf_counter(); "
-            "import hermes_pipeline.features as f; "
-            "import hermes_pipeline.feature_surfaces; "
+            "import agentic_pipeline.features as f; "
+            "import agentic_pipeline.feature_surfaces; "
             "print(time.perf_counter() - t, 'yaml' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     seconds, yaml_loaded = out.stdout.split()

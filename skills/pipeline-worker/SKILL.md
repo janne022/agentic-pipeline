@@ -32,7 +32,7 @@ your own PR, or claim completion from a local run.
 - Read the card with `kanban_show`; acceptance criteria and exclusions in the BODY
   are the execution contract.
 - Read repository instructions (`AGENTS.md`, contributing docs) and
-  `.hermes/pipeline.yaml` if present. A missing manifest means default gates only.
+  `.apipe/pipeline.yaml` if present. A missing manifest means default gates only.
 - Use `terminal` for Git, tests, gates, GitHub, and package managers; use
   `read_file`, `search_files`, and `write_file` for repository work. Record actual output.
 - `test-driven-development` supplies the red-green-refactor discipline. Load it and
@@ -69,7 +69,7 @@ this gate is frontend as much as backend), stop: do not choose, and do not start
 the feature. Surface the route question to the planner/Janne and wait for the
 answer to land in the card body. The routes are `package` and
 `self_implemented` — those exact values match the record schema in
-`.hermes/deps/<slug>.json`, whose `popularity.state` is one of `popular`,
+`.apipe/deps/<slug>.json`, whose `popularity.state` is one of `popular`,
 `below-threshold`, `unverified` (see intake step 1b); a card whose body already
 records a settled route does not re-ask (a retry re-reads the card, it does not
 interrupt Janne again). If the card names no route and no record exists, that is
@@ -105,10 +105,10 @@ the blocker instead of weakening the test.
 
 ### 3. Run the local advisory ladder
 
-Use the repository's installed `hpipe` when available:
+Use the repository's installed `apipe` when available:
 
 ```text
-hpipe check
+apipe check
 ```
 
 Run it from the task workspace, after committing the change or otherwise ensuring
@@ -121,7 +121,7 @@ configures them; do not fabricate a command for an absent gate. Record every gat
 result and the exact command. A violation is printed as
 `GATE:<rule>:<path>:<line>: <evidence>`; preserve the full line and exit code.
 
-`hpipe check` exit codes are `0` pass, `1` violation, and `2` config error. Fix a
+`apipe check` exit codes are `0` pass, `1` violation, and `2` config error. Fix a
 real violation, correct the manifest or invocation when configuration is wrong, and
 re-run. A skipped optional gate must be reported as skipped, never as passed.
 
@@ -142,7 +142,7 @@ The PR body must contain these exact headings:
 - [ ] <criterion and the check that settles it>
 
 ## Gate evidence
-- `hpipe check` → exit <code> (advisory local run; CI is authoritative)
+- `apipe check` → exit <code> (advisory local run; CI is authoritative)
 - <additional command> → exit <code>
 - Required CI: <check names> on <head SHA>
 ```
@@ -182,13 +182,13 @@ When the exact head is green, request independent review:
 
 ```text
 kanban_request_review(
-  summary="Implemented <behavior>; local hpipe exit <code>; exact-head CI green.",
+  summary="Implemented <behavior>; local apipe exit <code>; exact-head CI green.",
   metadata={
     "pr": <number>,
     "head_sha": "<full SHA>",
     "contract": "<OWNER>/<REPO>",
     "checks": ["<required check>", "..."],
-    "local_gate_evidence": "hpipe check → <code>"
+    "local_gate_evidence": "apipe check → <code>"
   },
   reviewer="qa-judge"
 )
@@ -294,7 +294,7 @@ own text, so trust these over it:
 - Never push to `main`, `master`, or another default branch, even for a one-line fix.
 - A red test that was not run is not TDD evidence; a skipped test is not a passing
   test. Do not delete, weaken, or comment out a test to make a run green.
-- `hpipe check` exit `2` means configuration is wrong, not that the implementation
+- `apipe check` exit `2` means configuration is wrong, not that the implementation
   is clean. Distinguish a violation from a malformed manifest.
 - Local checks are advisory. CI, branch protection, and the exact head are the
   authority; never copy a local result into completion evidence as if it were CI.
@@ -314,7 +314,7 @@ Before requesting review, confirm all of the following from actual output:
 - the branch is `kanban/<task-id>-...` and no default-branch push was attempted;
 - the focused test was observed failing, then passing, and the relevant suite is
   green;
-- `hpipe check` was run with its actual exit code and every violation line preserved;
+- `apipe check` was run with its actual exit code and every violation line preserved;
 - the PR body contains `## Requirements`, `## Acceptance`, and gate evidence;
 - required CI checks are successful on the full current head SHA, with the check
   names and conclusions recorded;
@@ -323,4 +323,4 @@ Before requesting review, confirm all of the following from actual output:
 
 If any item is unknown, the task is not ready for review. Do not mark it complete.
 
-Run `hpipe probe facts --repo . --scope <path-prefix> [--json]`; record evidence, not decisions.
+Run `apipe probe facts --repo . --scope <path-prefix> [--json]`; record evidence, not decisions.

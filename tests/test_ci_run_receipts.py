@@ -3,7 +3,7 @@
 Two independent properties, both about a reader of the log:
 
 - D-CI.2 — the run NAMES the base and the exact diff command. The resolved
-  path already did (t_2f933f3c); the path CI uses, `HPIPE_DIFF_SOURCE`, did
+  path already did (t_2f933f3c); the path CI uses, `APIPE_DIFF_SOURCE`, did
   not, so a CI log could not say what was scanned.
 - D-CI.3 — a SKIP is reported as a SKIP, with its reason, in the workflow
   summary. `db-guard`/`pr-checklist`/`supply-chain` legitimately skip on a
@@ -48,14 +48,14 @@ def _checkout(tmp_path: Path) -> Path:
     """A CI-shaped checkout carrying the COMMITTED vendored tree."""
     checkout = tmp_path / "ci"
     checkout.mkdir()
-    target = checkout / ".hermes" / "pipeline"
+    target = checkout / ".apipe" / "pipeline"
     target.mkdir(parents=True, exist_ok=True)
-    for src in sorted((REPO / ".hermes" / "pipeline").rglob("*.py")):
+    for src in sorted((REPO / ".apipe" / "pipeline").rglob("*.py")):
         # `rglob("*.py")` because running the runner from this very directory
         # leaves a `__pycache__` behind, and a directory is not a file.
         (target / src.name).write_text(src.read_text(encoding="utf-8"),
                                        encoding="utf-8")
-    (checkout / ".hermes" / "pipeline.yaml").write_text(
+    (checkout / ".apipe" / "pipeline.yaml").write_text(
         'version: 1\ngates:\n  unit: { cmd: "pytest -q" }\n', encoding="utf-8"
     )
     _git(checkout, "init", "-q", "-b", "main")
@@ -81,7 +81,7 @@ def _run(checkout: Path, gate: str, **env_extra) -> subprocess.CompletedProcess:
         **env_extra,
     }
     return subprocess.run(
-        [sys.executable, str(checkout / ".hermes" / "pipeline" / "run_gate.py"),
+        [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
          *([gate] if gate else [])],
         cwd=checkout, env=env, capture_output=True, text=True, timeout=180,
     )
@@ -93,7 +93,7 @@ class TestTheRunNamesTheDiffItScanned:
     def test_declared_source_prints_base_and_command(self, tmp_path):
         checkout = _checkout(tmp_path)
         proc = _run(checkout, "secrets",
-                    HPIPE_DIFF_SOURCE="origin/main...HEAD")
+                    APIPE_DIFF_SOURCE="origin/main...HEAD")
         combined = proc.stdout + proc.stderr
         assert "base: origin/main" in combined, (
             f"the declared-source path did not print the base:\n{combined}"
@@ -114,7 +114,7 @@ class TestTheRunNamesTheDiffItScanned:
         # under test is where the printed base comes from.
         _git(checkout, "branch", "release", "origin/main")
         proc = _run(checkout, "secrets",
-                    HPIPE_DIFF_SOURCE="release...HEAD")
+                    APIPE_DIFF_SOURCE="release...HEAD")
         combined = proc.stdout + proc.stderr
         assert "release...HEAD" in combined, (
             f"the run did not echo the ref range it actually diffed:\n"
@@ -145,7 +145,7 @@ class TestSkipsAreReportedAsSkips:
         checkout = _checkout(tmp_path)
         summary = tmp_path / "summary.md"
         summary.write_text("", encoding="utf-8")
-        _run(checkout, "secrets", HPIPE_DIFF_SOURCE="origin/main...HEAD",
+        _run(checkout, "secrets", APIPE_DIFF_SOURCE="origin/main...HEAD",
              GITHUB_STEP_SUMMARY=str(summary))
         text = summary.read_text(encoding="utf-8")
         assert "origin/main" in text, (
@@ -158,15 +158,15 @@ class TestSkipsAreReportedAsSkips:
     def test_no_summary_is_written_when_actions_is_not_listening(self, tmp_path):
         """A local run must not invent a summary nobody reads."""
         checkout = _checkout(tmp_path)
-        _run(checkout, "secrets", HPIPE_DIFF_SOURCE="origin/main...HEAD")
-        assert not (checkout / ".hermes" / "artifacts" / "summary.md").exists()
+        _run(checkout, "secrets", APIPE_DIFF_SOURCE="origin/main...HEAD")
+        assert not (checkout / ".apipe" / "artifacts" / "summary.md").exists()
 
     def test_a_failing_gate_is_marked_fail_in_the_summary(self, tmp_path):
         checkout = _checkout(tmp_path)
         summary = tmp_path / "summary.md"
         summary.write_text("", encoding="utf-8")
         proc = _run(checkout, "secrets",
-                    HPIPE_DIFF_SOURCE="origin/main...HEAD",
+                    APIPE_DIFF_SOURCE="origin/main...HEAD",
                     GITHUB_STEP_SUMMARY=str(summary))
         assert proc.returncode == 1
         text = summary.read_text(encoding="utf-8")
@@ -181,7 +181,7 @@ class TestSkipsAreReportedAsSkips:
         rendered row no longer lines up with its header — the record stops
         being readable as the thing it records.
         """
-        from hermes_pipeline.runner import format_run_summary
+        from agentic_pipeline.runner import format_run_summary
 
         gates = [{
             "name": "secrets",
@@ -215,7 +215,7 @@ class TestNoSummaryIsNotAPass:
         checkout = _checkout(tmp_path)
         unwritable = tmp_path / "nodir" / "summary.md"
         proc = _run(checkout, "secrets",
-                    HPIPE_DIFF_SOURCE="origin/main...HEAD",
+                    APIPE_DIFF_SOURCE="origin/main...HEAD",
                     GITHUB_STEP_SUMMARY=str(unwritable))
         assert proc.returncode == 1, (
             "the run's own verdict changed because the summary was not "
@@ -233,7 +233,7 @@ def test_every_generic_gate_reports_its_own_outcome(gate, tmp_path):
     at all — an empty report that reads exactly like a clean one.
     """
     checkout = _checkout(tmp_path)
-    proc = _run(checkout, gate, HPIPE_DIFF_SOURCE="origin/main...HEAD")
+    proc = _run(checkout, gate, APIPE_DIFF_SOURCE="origin/main...HEAD")
     combined = proc.stdout + proc.stderr
     assert f": {gate}" in combined, (
         f"job '{gate}' produced no line naming its own gate, so an empty "

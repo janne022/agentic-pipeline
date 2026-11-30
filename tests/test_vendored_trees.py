@@ -9,9 +9,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from hermes_pipeline.manifest import ManifestError, load_validate  # noqa: E402
-from hermes_pipeline.runner import run_checks  # noqa: E402
-from hermes_pipeline.secrets import JSON_PROPERTY_REASONS, scan_secrets  # noqa: E402
+from agentic_pipeline.manifest import ManifestError, load_validate  # noqa: E402
+from agentic_pipeline.runner import run_checks  # noqa: E402
+from agentic_pipeline.secrets import JSON_PROPERTY_REASONS, scan_secrets  # noqa: E402
 from test_g0_diff import make_diff  # noqa: E402
 
 GOOD_SHA = "0123456789abcdef" * 2 + "01234567"
@@ -27,7 +27,7 @@ BAD = {
 
 
 def _manifest(tmp_path, body):
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("version: 1\n" + body)
     return p
@@ -45,7 +45,7 @@ def _repo(tmp_path, vendored=("skills/imp",), prov=GOOD_PROV):
 
 def _gate(repo, name, diff):
     code = run_checks(repo, diff=diff, only=[name])
-    data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+    data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
     return code, data["gates"][0]
 
 
@@ -300,8 +300,8 @@ class TestDotSegmentPaths:
 
 
 MANIFEST_DIFF = (
-    "diff --git a/.hermes/pipeline.yaml b/.hermes/pipeline.yaml\n"
-    "--- a/.hermes/pipeline.yaml\n+++ b/.hermes/pipeline.yaml\n"
+    "diff --git a/.apipe/pipeline.yaml b/.apipe/pipeline.yaml\n"
+    "--- a/.apipe/pipeline.yaml\n+++ b/.apipe/pipeline.yaml\n"
 )
 
 
@@ -357,7 +357,7 @@ class TestVendoredListChangeNote:
 def test_codeowners_gives_the_owner_the_manifest():
     text = (Path(__file__).parent.parent / ".github" / "CODEOWNERS").read_text()
     rules = [ln.split() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
-    assert ["/.hermes/pipeline.yaml", "@janne022"] in rules
+    assert ["/.apipe/pipeline.yaml", "@janne022"] in rules
 
 
 def test_zero_context_removal_of_the_first_entry_is_noted(tmp_path):

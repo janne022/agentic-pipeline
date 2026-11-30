@@ -1,4 +1,4 @@
-"""Freeze the public surface of ``hermes_pipeline.controller`` (issue #278).
+"""Freeze the public surface of ``agentic_pipeline.controller`` (issue #278).
 
 The controller is being split into sibling modules. Everything below must keep
 holding while code moves: importable names, the ``Controller`` method set, the
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import controller as ctl
+from agentic_pipeline import controller as ctl
 
 SRC = Path(ctl.__file__).resolve().parent
 
@@ -119,7 +119,7 @@ def test_patch_seam_is_read_from_the_hub_module(seam, monkeypatch):
             for fn in _functions(member):
                 if seam in _code_names(fn.__code__):
                     users.append(name)
-                    # A patch on hermes_pipeline.controller only takes effect if the method
+                    # A patch on agentic_pipeline.controller only takes effect if the method
                     # resolves the name in that module namespace: either its globals are the
                     # hub's, or it reads it as an attribute of a call-time hub import and the
                     # name is not a global of its own module.
@@ -258,7 +258,7 @@ def test_import_has_no_side_effects(tmp_path):
     work.mkdir()
     env = {"HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(SRC.parent)}
     proc = subprocess.run(
-        [sys.executable, "-B", "-W", "error", "-c", "import hermes_pipeline.controller"],
+        [sys.executable, "-B", "-W", "error", "-c", "import agentic_pipeline.controller"],
         cwd=work, env=env, capture_output=True, text=True, timeout=120,
     )
     assert proc.returncode == 0, proc.stderr

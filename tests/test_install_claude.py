@@ -1,4 +1,4 @@
-"""`hpipe install claude` / `hpipe install doctor` on a throwaway target repo."""
+"""`apipe install claude` / `apipe install doctor` on a throwaway target repo."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import guard_hook, install_claude
-from hermes_pipeline.cli import main
+from agentic_pipeline import guard_hook, install_claude
+from agentic_pipeline.cli import main
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -35,7 +35,7 @@ def _no_graph_build(monkeypatch):
 @pytest.fixture(autouse=True)
 def _uv_on_path(monkeypatch):
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setenv("HPIPE_HOME", str(guard_hook.pipeline_root()))
+    monkeypatch.setenv("APIPE_HOME", str(guard_hook.pipeline_root()))
 
 
 def run(*args: str) -> int:
@@ -51,31 +51,31 @@ def doctor(target: Path) -> int:
 
 
 def commit_manifest(target: Path) -> None:
-    proposed = target / ".hermes" / "pipeline.yaml.proposed"
-    (target / ".hermes" / "pipeline.yaml").write_text(
+    proposed = target / ".apipe" / "pipeline.yaml.proposed"
+    (target / ".apipe" / "pipeline.yaml").write_text(
         proposed.read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def test_install_into_empty_repo_writes_everything(target, capsys):
     assert install(target) == 0
     out = capsys.readouterr().out
-    assert "hpipe install doctor" in out
-    assert "review it and commit as .hermes/pipeline.yaml" in out
+    assert "apipe install doctor" in out
+    assert "review it and commit as .apipe/pipeline.yaml" in out
     settings = json.loads((target / ".claude" / "settings.json").read_text())
     entry = settings["hooks"]["PreToolUse"][0]
     assert entry["matcher"] == "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
-    assert "hermes_pipeline.guard_hook" in entry["hooks"][0]["command"]
+    assert "agentic_pipeline.guard_hook" in entry["hooks"][0]["command"]
     assert str(guard_hook.pipeline_root()) not in entry["hooks"][0]["command"]
     assert "uv run" not in entry["hooks"][0]["command"]
-    assert '"$HPIPE_HOME/.venv/bin/python"' in entry["hooks"][0]["command"]
+    assert '"$APIPE_HOME/.venv/bin/python"' in entry["hooks"][0]["command"]
     mcp = json.loads((target / ".mcp.json").read_text())
-    assert mcp["mcpServers"]["hpipe"]["args"] == [
-        "run", "--quiet", "--project", "${HPIPE_HOME}", "hpipe-mcp"]
-    assert set(mcp["mcpServers"]) == {"hpipe", "hpipe-dev"}
+    assert mcp["mcpServers"]["apipe"]["args"] == [
+        "run", "--quiet", "--project", "${APIPE_HOME}", "apipe-mcp"]
+    assert set(mcp["mcpServers"]) == {"apipe", "apipe-dev"}
     assert (target / ".claude" / "agents" / "qa-judge.md").is_file()
-    assert (target / ".hermes" / "pipeline" / "run_gate.py").is_file()
-    assert (target / ".hermes" / "pipeline.yaml.proposed").is_file()
-    assert not (target / ".hermes" / "pipeline.yaml").exists()
+    assert (target / ".apipe" / "pipeline" / "run_gate.py").is_file()
+    assert (target / ".apipe" / "pipeline.yaml.proposed").is_file()
+    assert not (target / ".apipe" / "pipeline.yaml").exists()
     md = (target / "CLAUDE.md").read_text()
     assert install_claude.BLOCK_BEGIN in md and install_claude.BLOCK_END in md
     for banned in ("WSL", "jev-decide", "Penpot", "hermes-d-wsl"):
@@ -87,7 +87,7 @@ def test_dry_run_writes_nothing(target, capsys):
     assert "would write" in capsys.readouterr().out
     assert not (target / ".claude").exists()
     assert not (target / "CLAUDE.md").exists()
-    assert not (target / ".hermes").exists()
+    assert not (target / ".apipe").exists()
 
 
 def test_second_run_is_idempotent_and_ci_follows_manifest(target, capsys):
@@ -105,13 +105,13 @@ def test_second_run_is_idempotent_and_ci_follows_manifest(target, capsys):
 
 
 def test_refuses_differing_content_without_force(target, capsys):
-    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"hpipe": {"command": "x"}}}))
+    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"apipe": {"command": "x"}}}))
     assert install(target) == 1
-    assert "mcpServers.hpipe differs" in capsys.readouterr().err
+    assert "mcpServers.apipe differs" in capsys.readouterr().err
     assert not (target / "CLAUDE.md").exists()  # nothing was written
     assert install(target, "--force") == 0
     mcp = json.loads((target / ".mcp.json").read_text())
-    assert mcp["mcpServers"]["hpipe"]["command"] == "uv"
+    assert mcp["mcpServers"]["apipe"]["command"] == "uv"
 
 
 def test_refuses_differing_guard_entry_gate_and_role(target):
@@ -123,7 +123,7 @@ def test_refuses_differing_guard_entry_gate_and_role(target):
     assert install(target) == 1
     assert install(target, "--force") == 0
     assert json.loads(path.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] == 1200
-    (target / ".hermes" / "pipeline" / "run_gate.py").write_text("# local edit\n")
+    (target / ".apipe" / "pipeline" / "run_gate.py").write_text("# local edit\n")
     assert install(target) == 1
     (target / ".claude" / "agents" / "planner.md").write_text("mine\n")
     assert install(target, "--force") == 0
@@ -147,7 +147,7 @@ def test_merge_preserves_unrelated_keys(target):
     assert pre[0]["matcher"] == "Read" and len(pre) == 2
     mcp = json.loads((target / ".mcp.json").read_text())
     assert mcp["x"] == 1 and mcp["mcpServers"]["other"] == {"command": "o"}
-    assert "hpipe-dev" in mcp["mcpServers"]
+    assert "apipe-dev" in mcp["mcpServers"]
 
 
 def test_claude_md_block_replaced_only_between_markers(target):
@@ -180,39 +180,39 @@ def test_doctor_reports_each_finding(target, capsys):
 
     (target / "CLAUDE.md").unlink()
     (target / ".claude" / "agents" / "qa-judge.md").unlink()
-    (target / ".hermes" / "pipeline" / "run_gate.py").unlink()
-    (target / ".hermes" / "pipeline.yaml").unlink()
-    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"hpipe": {"command": "x"}}}))
+    (target / ".apipe" / "pipeline" / "run_gate.py").unlink()
+    (target / ".apipe" / "pipeline.yaml").unlink()
+    (target / ".mcp.json").write_text(json.dumps({"mcpServers": {"apipe": {"command": "x"}}}))
     settings_path = target / ".claude" / "settings.json"
     settings_path.write_text(json.dumps({"hooks": {}}))
     assert doctor(target) == 1
     out = capsys.readouterr().out
-    for expected in ("guard hook entry missing", "mcpServers.hpipe differs",
-                     "mcpServers.hpipe-dev missing", "agent role missing: qa-judge",
+    for expected in ("guard hook entry missing", "mcpServers.apipe differs",
+                     "mcpServers.apipe-dev missing", "agent role missing: qa-judge",
                      "gate ladder file missing", "pipeline.yaml missing",
                      "CLAUDE.md rules block missing"):
         assert expected in out
 
 
-def test_install_prints_how_to_set_hpipe_home(target, capsys):
+def test_install_prints_how_to_set_apipe_home(target, capsys):
     assert install(target) == 0
-    assert f"export HPIPE_HOME={guard_hook.pipeline_root()}" in capsys.readouterr().out
+    assert f"export APIPE_HOME={guard_hook.pipeline_root()}" in capsys.readouterr().out
 
 
-def test_doctor_flags_hpipe_home_unset(target, monkeypatch, capsys):
-    assert install(target) == 0
-    commit_manifest(target)
-    monkeypatch.delenv("HPIPE_HOME")
-    assert doctor(target) == 1
-    assert "HPIPE_HOME is not set" in capsys.readouterr().out
-
-
-def test_doctor_flags_hpipe_home_not_a_checkout(target, monkeypatch, tmp_path, capsys):
+def test_doctor_flags_apipe_home_unset(target, monkeypatch, capsys):
     assert install(target) == 0
     commit_manifest(target)
-    monkeypatch.setenv("HPIPE_HOME", str(tmp_path / "gone"))
+    monkeypatch.delenv("APIPE_HOME")
     assert doctor(target) == 1
-    assert "is not a hermes-pipeline checkout" in capsys.readouterr().out
+    assert "APIPE_HOME is not set" in capsys.readouterr().out
+
+
+def test_doctor_flags_apipe_home_not_a_checkout(target, monkeypatch, tmp_path, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    monkeypatch.setenv("APIPE_HOME", str(tmp_path / "gone"))
+    assert doctor(target) == 1
+    assert "is not a agentic-pipeline checkout" in capsys.readouterr().out
 
 
 def _write_old_form(target: Path) -> str:
@@ -221,7 +221,7 @@ def _write_old_form(target: Path) -> str:
     settings = json.loads(path.read_text())
     hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]
     hook["command"] = guard_hook.fail_closed_command(
-        f'uv run --quiet --project "{root}" python -P -m hermes_pipeline.guard_hook')
+        f'uv run --quiet --project "{root}" python -P -m agentic_pipeline.guard_hook')
     path.write_text(json.dumps(settings))
     mcp_path = target / ".mcp.json"
     mcp = json.loads(mcp_path.read_text())
@@ -261,8 +261,8 @@ def test_committed_install_passes_the_targets_own_secrets_gate(target):
     for name in git("ls-files").splitlines():
         text = (target / name).read_bytes().decode("utf-8", "replace")
         assert root not in text and root.replace("\\", "/") not in text, name
-    env = {**os.environ, "HPIPE_DIFF_SOURCE": f"{base}...HEAD", "PYTHONUTF8": "1"}
-    gate = subprocess.run([sys.executable, ".hermes/pipeline/run_gate.py", "secrets"],
+    env = {**os.environ, "APIPE_DIFF_SOURCE": f"{base}...HEAD", "PYTHONUTF8": "1"}
+    gate = subprocess.run([sys.executable, ".apipe/pipeline/run_gate.py", "secrets"],
                           cwd=target, env=env, text=True, capture_output=True, timeout=120)
     assert gate.returncode == 0, gate.stdout + gate.stderr
 
@@ -271,9 +271,9 @@ def _hook_argv(target: Path) -> list[str]:
     command = json.loads((target / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     # Same module the installed command runs; the venv interpreter only supplies the env.
-    assert command.endswith('"$py" -P -m hermes_pipeline.guard_hook'
+    assert command.endswith('"$py" -P -m agentic_pipeline.guard_hook'
                             + guard_hook.FAIL_CLOSED_TAIL)
-    return [sys.executable, "-P", "-m", "hermes_pipeline.guard_hook"]
+    return [sys.executable, "-P", "-m", "agentic_pipeline.guard_hook"]
 
 
 def _run_hook(target: Path, command: str, **env: str):
@@ -295,7 +295,7 @@ def test_installed_hook_blocks_push_to_main_and_allows_harmless(target):
 
 def test_target_cannot_shadow_the_guard_with_its_own_module(target):
     assert install(target) == 0
-    shadow = target / "hermes_pipeline"
+    shadow = target / "agentic_pipeline"
     shadow.mkdir()
     (shadow / "__init__.py").write_text("")
     (shadow / "guard_hook.py").write_text("import sys\nsys.exit(0)\n")
@@ -308,17 +308,17 @@ def test_doctor_flags_missing_venv(target, monkeypatch, tmp_path, capsys):
     commit_manifest(target)
     capsys.readouterr()
     home = tmp_path / "home"
-    (home / "src" / "hermes_pipeline").mkdir(parents=True)
-    (home / "src" / "hermes_pipeline" / "guard_hook.py").write_text("")
-    (home / "src" / "hermes_pipeline" / "guard_plugin.py").write_text("")
-    monkeypatch.setenv("HPIPE_HOME", str(home))
+    (home / "src" / "agentic_pipeline").mkdir(parents=True)
+    (home / "src" / "agentic_pipeline" / "guard_hook.py").write_text("")
+    (home / "src" / "agentic_pipeline" / "guard_plugin.py").write_text("")
+    monkeypatch.setenv("APIPE_HOME", str(home))
     assert doctor(target) == 1
     assert "no virtualenv in" in capsys.readouterr().out
 
 
 def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_path):
     root = tmp_path / "checkout"
-    for rel in ("src/hermes_pipeline/guard_hook.py", "src/hermes_pipeline/guard_plugin.py"):
+    for rel in ("src/agentic_pipeline/guard_hook.py", "src/agentic_pipeline/guard_plugin.py"):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text("")
     calls = []
@@ -376,26 +376,26 @@ def test_doctor_flags_hook_without_isolated_python(target, capsys):
     assert "lacks `python -P`" in capsys.readouterr().out
 
 
-def test_doctor_flags_hpipe_home_env_in_project_settings(target, capsys):
+def test_doctor_flags_apipe_home_env_in_project_settings(target, capsys):
     assert install(target) == 0
     commit_manifest(target)
     assert doctor(target) == 0
     capsys.readouterr()
     path = target / ".claude" / "settings.json"
     data = json.loads(path.read_text())
-    data["env"] = {"HPIPE_HOME": str(target / "decoy")}
+    data["env"] = {"APIPE_HOME": str(target / "decoy")}
     path.write_text(json.dumps(data))
     assert doctor(target) == 1
-    assert ".claude/settings.json sets env.HPIPE_HOME" in capsys.readouterr().out
+    assert ".claude/settings.json sets env.APIPE_HOME" in capsys.readouterr().out
 
 
-def test_doctor_flags_hpipe_home_env_in_local_settings(target, capsys):
+def test_doctor_flags_apipe_home_env_in_local_settings(target, capsys):
     assert install(target) == 0
     commit_manifest(target)
     (target / ".claude" / "settings.local.json").write_text(
-        json.dumps({"env": {"HPIPE_HOME": "/x"}}))
+        json.dumps({"env": {"APIPE_HOME": "/x"}}))
     assert doctor(target) == 1
-    assert ".claude/settings.local.json sets env.HPIPE_HOME" in capsys.readouterr().out
+    assert ".claude/settings.local.json sets env.APIPE_HOME" in capsys.readouterr().out
 
 
 def test_doctor_flags_hook_command_that_differs_from_installed_form(target, capsys):
@@ -420,8 +420,8 @@ def test_installed_hook_refuses_edits_of_its_own_configuration(target):
     assert install(target) == 0
     # repo writes by the main thread are the main-thread fence's business (#311),
     # not this test's: opt out so the config-protection rule is what is exercised
-    (target / ".hermes").mkdir(exist_ok=True)
-    (target / ".hermes" / "pipeline.yaml").write_text(
+    (target / ".apipe").mkdir(exist_ok=True)
+    (target / ".apipe" / "pipeline.yaml").write_text(
         "claude:\n  main_thread_writes: allow\n", encoding="utf-8")
     for tool, key in (("Write", "file_path"), ("Edit", "file_path"),
                       ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
@@ -439,30 +439,30 @@ def test_guard_hook_fails_closed_without_the_guard(monkeypatch, tmp_path, capsys
     assert "fail-closed" in capsys.readouterr().err
 
 
-# --- hpipe MCP tools by default: allow-list, graph snapshot, doctor note ---
+# --- apipe MCP tools by default: allow-list, graph snapshot, doctor note ---
 
 def _allow(target: Path) -> list[str]:
     return json.loads((target / ".claude" / "settings.json").read_text())["permissions"]["allow"]
 
 
-def test_settings_allow_list_has_read_only_hpipe_tools_once(target):
+def test_settings_allow_list_has_read_only_apipe_tools_once(target):
     assert install(target) == 0
     assert install(target) == 0
     allow = _allow(target)
-    assert allow.count("mcp__hpipe") == 1
-    assert not any("hpipe-dev" in a for a in allow)
+    assert allow.count("mcp__apipe") == 1
+    assert not any("apipe-dev" in a for a in allow)
 
 
 def test_allow_list_merges_with_existing_entries(target):
     path = target / ".claude" / "settings.json"
     path.parent.mkdir()
-    path.write_text(json.dumps({"permissions": {"allow": ["Bash(ls:*)", "mcp__hpipe"],
+    path.write_text(json.dumps({"permissions": {"allow": ["Bash(ls:*)", "mcp__apipe"],
                                                 "deny": ["WebFetch"]}}))
     assert install(target) == 0
     data = json.loads(path.read_text())
     assert data["permissions"]["deny"] == ["WebFetch"]
     allow = data["permissions"]["allow"]
-    assert allow == ["Bash(ls:*)", "mcp__hpipe"]
+    assert allow == ["Bash(ls:*)", "mcp__apipe"]
 
 
 def test_malformed_allow_list_is_refused(target, capsys):
@@ -510,7 +510,7 @@ def test_doctor_notes_missing_snapshot_with_build_command(target, monkeypatch, c
     rc = doctor(target)
     out = capsys.readouterr().out
     assert "note: no graph snapshot" in out
-    assert f"hpipe graph build --repo {target.resolve()}" in out
+    assert f"apipe graph build --repo {target.resolve()}" in out
     assert rc == 0  # a note, not a finding
 
 
@@ -538,11 +538,11 @@ def test_doctor_flags_missing_allow_entry(target, capsys):
     path.write_text(json.dumps(data))
     capsys.readouterr()
     assert doctor(target) == 1
-    assert "permissions.allow lacks 'mcp__hpipe'" in capsys.readouterr().out
+    assert "permissions.allow lacks 'mcp__apipe'" in capsys.readouterr().out
 
 
 def _ladder_files(target: Path) -> list[Path]:
-    return sorted((target / ".hermes" / "pipeline").glob("*.py"))
+    return sorted((target / ".apipe" / "pipeline").glob("*.py"))
 
 
 def test_doctor_accepts_crlf_ladder_copies(target, capsys):
@@ -560,11 +560,11 @@ def test_doctor_still_flags_real_ladder_difference(target, capsys):
     p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n") + b"# tampered\r\n")
     capsys.readouterr()
     doctor(target)
-    assert f"gate ladder file differs: .hermes/pipeline/{p.name}" in capsys.readouterr().out
+    assert f"gate ladder file differs: .apipe/pipeline/{p.name}" in capsys.readouterr().out
 
 
 def test_install_writes_lf_from_a_crlf_station_checkout(target, tmp_path, monkeypatch, capsys):
-    from hermes_pipeline import init
+    from agentic_pipeline import init
     station = tmp_path / "station"
     station.mkdir()
     for name in init.VENDORED_MODULES:
@@ -639,7 +639,7 @@ def test_doctor_flags_missing_or_differing_main_agent(target, capsys):
 
 
 def test_main_agent_is_the_manifest_main_session_role():
-    from hermes_pipeline import agent_roles
+    from agentic_pipeline import agent_roles
     assert install_claude.MAIN_AGENT == agent_roles.main_session_role()
 
 # --- release mode (installed from a wheel, no station checkout) ---
@@ -649,14 +649,14 @@ def release(monkeypatch, tmp_path):
     """Pretend the package comes from a wheel: no checkout, scripts in a scratch dir."""
     scripts = tmp_path / "venv" / "bin"
     scripts.mkdir(parents=True)
-    exe = scripts / "hpipe-guard"
+    exe = scripts / "apipe-guard"
     exe.write_text("#!/bin/sh\nexit 0\n")
     exe.chmod(0o755)
     for name in install_claude.MCP_SERVERS.values():
         (scripts / name).write_text("#!/bin/sh\nexit 0\n")
     monkeypatch.setattr(install_claude, "running_checkout", lambda: None)
     monkeypatch.setattr(install_claude, "scripts_dir", lambda: scripts)
-    monkeypatch.delenv("HPIPE_HOME", raising=False)
+    monkeypatch.delenv("APIPE_HOME", raising=False)
     return exe
 
 
@@ -668,7 +668,7 @@ def _hook_text(target: Path) -> str:
 def test_hook_command_checkout_mode_is_unchanged():
     cmd = install_claude.hook_command("checkout")
     assert cmd.startswith(install_claude.HOME_PREAMBLE)
-    assert cmd.endswith('"$py" -P -m hermes_pipeline.guard_hook' + guard_hook.FAIL_CLOSED_TAIL)
+    assert cmd.endswith('"$py" -P -m agentic_pipeline.guard_hook' + guard_hook.FAIL_CLOSED_TAIL)
 
 
 def test_hook_command_defaults_to_checkout_when_running_from_source():
@@ -680,7 +680,7 @@ def test_hook_command_release_mode_is_an_absolute_path_with_a_fail_closed_tail(r
     assert cmd == install_claude.hook_command("release")
     assert release.as_posix() in cmd
     assert cmd.endswith(guard_hook.FAIL_CLOSED_TAIL)
-    assert "HPIPE_HOME" not in cmd and "uv " not in cmd and "$PATH" not in cmd
+    assert "APIPE_HOME" not in cmd and "uv " not in cmd and "$PATH" not in cmd
 
 
 def test_release_hook_blocks_when_the_executable_is_missing(release):
@@ -704,13 +704,13 @@ def test_release_install_then_doctor_is_clean(target, release, capsys):
     assert install(target) == 0
     assert release.as_posix() in _hook_text(target)
     out = capsys.readouterr().out
-    assert "HPIPE_HOME" not in out
+    assert "APIPE_HOME" not in out
     commit_manifest(target)
     assert doctor(target) == 0, capsys.readouterr().out
-    record = json.loads((target / ".hermes" / "station.json").read_text())
+    record = json.loads((target / ".apipe" / "station.json").read_text())
     assert record["source"] == "release" and record["commit"] is None
     servers = json.loads((target / ".mcp.json").read_text())["mcpServers"]
-    assert "HPIPE_HOME" not in json.dumps(servers)
+    assert "APIPE_HOME" not in json.dumps(servers)
 
 
 def test_doctor_flags_a_release_executable_that_no_longer_exists(target, release, capsys):
@@ -726,7 +726,7 @@ def test_doctor_flags_a_release_hook_pointing_elsewhere(target, release, tmp_pat
     assert install(target) == 0
     commit_manifest(target)
     settings = target / ".claude" / "settings.json"
-    other = tmp_path / "evil" / "hpipe-guard"
+    other = tmp_path / "evil" / "apipe-guard"
     settings.write_text(settings.read_text().replace(release.as_posix(), other.as_posix()))
     capsys.readouterr()
     assert doctor(target) == 1
@@ -740,5 +740,5 @@ def test_release_install_never_names_a_path_inside_the_target(target, release):
 
 def test_checkout_install_records_source_checkout(target):
     assert install(target) == 0
-    record = json.loads((target / ".hermes" / "station.json").read_text())
+    record = json.loads((target / ".apipe" / "station.json").read_text())
     assert record["source"] == "checkout" and record["commit"]

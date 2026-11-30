@@ -3,7 +3,7 @@
 Run: uv run python scripts/verify-p2.py
 Executes P2 pytest unit/integration/concurrency/crash suite, runs the real
 Cucumber P2 slices (@lifecycle, @recovery, @leases, @contract, @evidence,
-@fixtures) against the hpipe controller and disposable repositories, verifies
+@fixtures) against the apipe controller and disposable repositories, verifies
 frozen delivery.feature hash, records rebaseline from P1 to P2 harness, and
 classifies remaining P3-P6 scenarios honestly.
 """
@@ -16,13 +16,13 @@ import sys
 import uuid
 import yaml
 
-from hermes_pipeline.acceptance_executor import digest, execute, freeze, rebaseline, verify_frozen
-from hermes_pipeline.acceptance_reports import junit_results
-from hermes_pipeline.controller import Controller, validate_milestone_dag
-from hermes_pipeline.testing_contracts import resolve_strategy, validate_contract
+from agentic_pipeline.acceptance_executor import digest, execute, freeze, rebaseline, verify_frozen
+from agentic_pipeline.acceptance_reports import junit_results
+from agentic_pipeline.controller import Controller, validate_milestone_dag
+from agentic_pipeline.testing_contracts import resolve_strategy, validate_contract
 
 root = Path(__file__).resolve().parents[1]
-out = root / ".hermes/artifacts/pipeline-v2" / f"p2-{uuid.uuid4()}"
+out = root / ".apipe/artifacts/pipeline-v2" / f"p2-{uuid.uuid4()}"
 out.mkdir(parents=True, mode=0o700)
 
 delivery_sha = digest((root / "features/pipeline-v2/delivery.feature").read_bytes())
@@ -55,7 +55,7 @@ junit_summary = junit_results(
         "tests.v2.test_controller::test_worker_interruption_recovery_preserves_dirty_work_and_cleans_only_owned_resources",
         "tests.v2.test_controller::test_durable_outbox_crash_reconciliation_and_native_shadow_bridge",
         "tests.v2.test_controller::test_native_compatibility_bridge_and_safe_db_guard",
-        "tests.v2.test_controller::test_hpipe_controller_cli_end_to_end",
+        "tests.v2.test_controller::test_apipe_controller_cli_end_to_end",
     },
 )
 
@@ -107,7 +107,7 @@ disp_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=disp_repo,
 
 c_state = ctrl.create_feature(
     "pipeline-v2-P2",
-    repository="janne022/hermes-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+    repository="janne022/agentic-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
     worktree_path=str(disp_repo),
     branch="main",
     base_sha=disp_head,

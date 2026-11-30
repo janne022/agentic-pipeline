@@ -20,9 +20,9 @@ import sys
 import tempfile
 import time
 
-from hermes_pipeline import opencode_adapter as oc
-from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.local_board import board_feature
+from agentic_pipeline import opencode_adapter as oc
+from agentic_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.local_board import board_feature
 
 FORBIDDEN_ANCESTORS = (".git", ".opencode", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
 
@@ -76,13 +76,13 @@ def run_probe(scratch: Path, *, model: str, timeout: float, keep: bool) -> dict:
             "not_verified": sorted(checks),
         }
 
-    root = Path(tempfile.mkdtemp(prefix="hpipe-opencode-live-", dir=str(scratch))).resolve()
+    root = Path(tempfile.mkdtemp(prefix="apipe-opencode-live-", dir=str(scratch))).resolve()
     project = root / "project"
     project.mkdir()
     git(project, "init", "-q", "-b", "main")
-    git(project, "config", "user.name", "hpipe-probe")
-    git(project, "config", "user.email", "hpipe-probe@example.invalid")
-    (project / ".gitignore").write_text(".hermes/\n", encoding="utf-8")
+    git(project, "config", "user.name", "apipe-probe")
+    git(project, "config", "user.email", "apipe-probe@example.invalid")
+    (project / ".gitignore").write_text(".apipe/\n", encoding="utf-8")
     (project / "README.md").write_text("disposable probe\n", encoding="utf-8")
     git(project, "add", ".")
     git(project, "commit", "-q", "-m", "probe baseline")

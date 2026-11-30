@@ -3,7 +3,7 @@
 # per-profile destination.
 #
 # The single entry point for skill AND plugin delivery (kanban cards t_11a9072f
-# and t_a35f3e50). It reads .hermes/skills-to-profiles.tsv for the destination
+# and t_a35f3e50). It reads .apipe/skills-to-profiles.tsv for the destination
 # of each skill, and plugins-to-profiles.tsv for each plugin, so no destination
 # is ever typed at the call site, and it is idempotent: a second run over an
 # up-to-date install rewrites the same bytes and changes nothing else.
@@ -41,7 +41,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFESTS=(
-  "$REPO_ROOT/.hermes/skills-to-profiles.tsv"
+  "$REPO_ROOT/.apipe/skills-to-profiles.tsv"
   "$REPO_ROOT/plugins-to-profiles.tsv"
 )
 SKILLS_DIR="$REPO_ROOT/skills"
@@ -296,7 +296,7 @@ if [ "${#undeclared[@]}" -gt 0 ]; then
   for rel in "${undeclared[@]}"; do
     echo "                $rel" >&2
   done
-  echo "              add a row to .hermes/skills-to-profiles.tsv (a skill," >&2
+  echo "              add a row to .apipe/skills-to-profiles.tsv (a skill," >&2
   echo "              named <skill>) or to plugins-to-profiles.tsv (a plugin," >&2
   echo "              named plugins/<plugin>)" >&2
   exit 1

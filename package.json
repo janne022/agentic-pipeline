@@ -1,5 +1,5 @@
 {
-  "name": "hermes-pipeline-acceptance",
+  "name": "agentic-pipeline-acceptance",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.24.0",

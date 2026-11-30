@@ -85,7 +85,7 @@ def test_v4_and_c9_contract() -> None:
 def test_pr_checklist_lines_are_verbatim() -> None:
     content = SKILL.read_text(encoding="utf-8")
     expected = [
-        "- [ ] journeys added/updated under `.hermes/journeys/` — every feature has failure + empty scenarios",
+        "- [ ] journeys added/updated under `.apipe/journeys/` — every feature has failure + empty scenarios",
         "- [ ] every async action verified in idle / waiting / failed states (R1)",
         "- [ ] failed submit preserves typed input (R2)",
         "- [ ] destructive actions name the object in a confirm, or undo within 5 s (R3)",
@@ -127,7 +127,7 @@ def test_v0_rule_boundaries_match_the_engine() -> None:
     A doc that understates a rule's blindness is a truth defect of the same kind
     D-A3 closed: it tells a reader a green V0 means more than it does.
     """
-    from hermes_pipeline.g0 import g0_scan
+    from agentic_pipeline.g0 import g0_scan
 
     def ui(added):
         diff = "\n".join(
@@ -189,7 +189,7 @@ def test_v0_rule_boundaries_match_the_engine() -> None:
 
 def test_v0_severity_matches_the_gate_engine() -> None:
     """The documented severity is the severity the engine implements."""
-    from hermes_pipeline.g0 import g0_scan
+    from agentic_pipeline.g0 import g0_scan
 
     diff = "\n".join(
         [

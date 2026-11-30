@@ -1,4 +1,4 @@
-# Working in hermes-pipeline with Claude Code
+# Working in agentic-pipeline with Claude Code
 
 This repository is the Hermes pipeline. Claude Code sessions here work under
 the same pipeline: the guard hook, the gates and the role split below are
@@ -24,7 +24,7 @@ traceable, move checks to where defects start, remove rules that never fire.
     `.claude/agents/**`) that it can recognise in tool calls and command text.
     It is a pattern guard, not a sandbox: see "The guard protects its own
     configuration" in `docs/install-claude.md` for what it misses. The owner
-    changes these files, or `hpipe install claude` run outside the session;
+    changes these files, or `apipe install claude` run outside the session;
     agents here cannot;
   - no shell command over 256 KiB (it is refused rather than checked; write
     large content with the Write tool or to a file first).
@@ -32,7 +32,7 @@ traceable, move checks to where defects start, remove rules that never fire.
   On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
   gates against `origin/<base>...HEAD`, where the base is the PR base, else
   the manifest's `repo.default_branch`, else `origin/HEAD`, else `main`
-  (override it with `HPIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
+  (override it with `APIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
   hook needs `uv` on `PATH`; without it, or if the guard cannot start or
   crashes, the hook command exits 2 and blocks (any status other than 0 or 2
   is mapped to 2, because Claude Code only blocks on 2).
@@ -43,8 +43,8 @@ traceable, move checks to where defects start, remove rules that never fire.
   `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
   Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
   are not rendered.
-- **MCP**: `hpipe` (`uv run hpipe-mcp`, approved on first use) provides read-only graph and decision
-  queries. `hpipe-dev` (`uv run hpipe-dev-mcp`, dev-only) runs the routine
+- **MCP**: `apipe` (`uv run apipe-mcp`, approved on first use) provides read-only graph and decision
+  queries. `apipe-dev` (`uv run apipe-dev-mcp`, dev-only) runs the routine
   shell jobs (WSL pytest, PR state, CI failure, gates, diff summary) and
   returns bounded summaries; see "Efficient tool use" below. It runs `git`,
   `gh`, `uv` and `wsl`, but writes neither tracked files nor GitHub.
@@ -65,17 +65,17 @@ vendored; do not edit them.
 1. **One change, one branch.** Work in a worktree under `.worktrees/`. Push
    with `git push origin HEAD:refs/heads/<branch>` and open a PR. Never commit
    to `main` directly. After opening a PR, run
-   `uv run hpipe labels apply --pr <n> --apply` (see `docs/labels.md`).
-   For subagent handover, write a ticket and dispatch with `hpipe ticket brief`;
+   `uv run apipe labels apply --pr <n> --apply` (see `docs/labels.md`).
+   For subagent handover, write a ticket and dispatch with `apipe ticket brief`;
    see `docs/tickets.md`.
 2. **PR body.** It needs `## Requirements` and `## Acceptance` (the
    `pr-checklist` gate). It also needs `## Decisions`, citing each accepted
-   decision in `.hermes/decisions.json` whose scope the diff touches, or `none`
+   decision in `.apipe/decisions.json` whose scope the diff touches, or `none`
    (the `decision-citation` gate).
 3. **Gates.** To run any gate locally:
 
    ```bash
-   HPIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .hermes/pipeline/run_gate.py <gate>
+   APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py <gate>
    ```
 
    An intentional finding gets a reviewed inline marker, for example
@@ -83,15 +83,15 @@ vendored; do not edit them.
 
    Third-party code that is vendored byte-for-byte is excluded from the
    `secrets`, `g0-laziness` and `db-guard` diff gates only by listing its
-   directory under a top-level `vendored:` list in `.hermes/pipeline.yaml`
+   directory under a top-level `vendored:` list in `.apipe/pipeline.yaml`
    (repo-relative POSIX directories; no globs, `..` or duplicates; matched by
    path component). Each listed directory must carry a `VENDORED.md` with
    `source: <https URL>` and `commit: <40-hex sha>` lines; a directory with
    changes and no valid `VENDORED.md` fails the gate. `VENDORED.md` itself is
    always scanned, and each gate prints a `note: <gate>: skipped <n> vendored
    file(s) under <dir>` line. Never edit vendored files to add allow markers.
-4. **Generated CI.** Edit `.hermes/pipeline.yaml`, then run
-   `PYTHONUTF8=1 uv run hpipe ci-template --repo .` to regenerate
+4. **Generated CI.** Edit `.apipe/pipeline.yaml`, then run
+   `PYTHONUTF8=1 uv run apipe ci-template --repo .` to regenerate
    `.github/workflows/pipeline.yml`. Never hand-edit the generated file.
 5. **Independent review.** The agent that wrote a change does not approve it.
    Before merge, run the `qa-judge` subagent on the PR's exact head SHA.
@@ -124,7 +124,7 @@ vendored; do not edit them.
 10. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
     may expand, review and comment on them when asked, but never plan or
     implement them as work until the owner removes the label.
-    `uv run hpipe labels work` lists the pickable issues.
+    `uv run apipe labels work` lists the pickable issues.
 
 ## Tests
 
@@ -147,7 +147,7 @@ transcripts (1,547 tool calls) found most of it spent on the habits below.
   replace. (Seen: 86 heredoc edits.)
 - **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
   background command notifies you when it finishes. (Seen: 70 polls.)
-- **Use the `hpipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
+- **Use the `apipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
   returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
   - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
     snapshot of the worktree; counts, failing ids, traceback tails. Not

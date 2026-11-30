@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.g0 import is_js_test_file
+from agentic_pipeline.g0 import is_js_test_file
 
 
 @pytest.mark.parametrize(
@@ -43,6 +43,6 @@ def test_other_extensions_do_not_match(path: str) -> None:
 
 def test_vendored_g0_copy_is_byte_identical() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert (root / ".hermes" / "pipeline" / "g0.py").read_bytes() == (
-        root / "src" / "hermes_pipeline" / "g0.py"
+    assert (root / ".apipe" / "pipeline" / "g0.py").read_bytes() == (
+        root / "src" / "agentic_pipeline" / "g0.py"
     ).read_bytes()

@@ -1,0 +1,1539 @@
+"""Scheduling, lease, session-package, checkpoint, supervised-resource, recovery, routing,
+telemetry and quota/escalation methods of the Controller (#278).
+
+A pure move out of the hub module ``agentic_pipeline.controller``; method bodies are unchanged except where a
+body reads a name that tests patch on ``agentic_pipeline.controller`` (``_git_source_is_current`` and
+``_milestone_evidence_current`` are read through a call-time hub import).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import time
+from typing import Any
+import uuid
+
+from .acceptance_executor import digest
+from .model_routing import narrow_allowlist, trusted_allowlist
+from .testing_contracts import SHA, resolve_strategy
+from ._controller_base import (
+    DEFAULT_CODEX_ALLOWLIST,
+    ControllerError,
+    _is_supervised_metadata,
+    _invalidate_stale_milestones,
+    _now_iso,
+    _require_request_actor,
+    _worktree_paths_overlap,
+    can_transition_milestone,
+    evaluate_risk_rubric,
+    validate_safe_db_target,
+)
+
+
+class _DispatchMixin:
+    """Scheduling, lease, session-package, checkpoint, supervised-resource, recovery, routing, telemetry and escalation methods."""
+
+    def _require_dependency_worktree_current(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone: sqlite3.Row) -> None:
+        from . import controller as _hub  # tests patch _git_source_is_current on agentic_pipeline.controller
+        if json.loads(milestone["depends_on_json"]) and not _hub._git_source_is_current(
+            Path(feature["canonical_worktree"]), feature["head_sha"], self._owned_receipt_paths(conn, feature)
+        ):
+            raise ControllerError("stale_dependency_worktree", "$.canonical_worktree",
+                                  "clean worktree on the recorded prerequisite head", feature["canonical_worktree"],
+                                  category="ACCEPTANCE_GAP", retryable=False)
+
+    def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
+        from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
+        _evidence_current = _hub._milestone_evidence_current  # bound here: a nested genexpr would make _hub a cell variable
+        feature = self._require_feature_row(conn, feature_id)
+        rows = conn.execute(
+            "SELECT * FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
+            (feature_id,),
+        ).fetchall()
+        by_id = {r["milestone_id"]: r for r in rows}
+        for r in rows:
+            if r["state"] in {"QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE"}:
+                deps = json.loads(r["depends_on_json"])
+                if all(d in by_id and _evidence_current(conn, feature, feature["head_sha"], d) for d in deps):
+                    return r["milestone_id"]
+        return None
+
+    def schedule_next_milestone(
+        self,
+        feature_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
+        idem_payload = {"op": "schedule_next_milestone", "feature_id": feature_id}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_feature_dependencies(conn, feature_id)
+                row = self._require_feature_row(conn, feature_id)
+                self._require_worktree_available(conn, row["canonical_worktree"], owner=feature_id)
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    if row["revision"] != (cached.get("state") or {}).get("revision"):
+                        raise ControllerError("stale_schedule_receipt", "$.idempotency_key", "current schedule receipt",
+                                              idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
+                    cached_milestone = cached.get("scheduled_milestone_id")
+                    if cached_milestone is not None:
+                        milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                                 (feature_id, cached_milestone)).fetchone()
+                        if milestone is None:
+                            raise ControllerError("stale_schedule_receipt", "$.idempotency_key", "current milestone", idempotency_key)
+                        self._require_dependency_worktree_current(conn, row, milestone)
+                    conn.execute("COMMIT")
+                    return cached
+                self._require_revision(row, expected_revision)
+                if row["feature_state"] not in {"READY", "ACTIVE", "QA_DEFECTS"}:
+                    raise ControllerError(
+                        "illegal_feature_transition",
+                        "$.feature_state",
+                        "READY, ACTIVE, or QA_DEFECTS",
+                        row["feature_state"],
+                    )
+                next_mid = self._earliest_ready_milestone(conn, feature_id)
+                if next_mid is not None:
+                    milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                             (feature_id, next_mid)).fetchone()
+                    self._require_dependency_worktree_current(conn, row, milestone)
+                new_rev = int(row["revision"]) + 1
+                if next_mid is not None:
+                    new_f_state = "ACTIVE"
+                elif row["feature_state"] != "QA_DEFECTS" and _hub._milestone_evidence_current(conn, row, row["head_sha"]):
+                    new_f_state = "INTEGRATION_READY"
+                else:
+                    # No available work can mean an active lease or blocked
+                    # dependency; it does not establish integration readiness.
+                    new_f_state = row["feature_state"]
+                conn.execute(
+                    "UPDATE features SET feature_state = ?, revision = ?, updated_at = ? WHERE feature_id = ?",
+                    (new_f_state, new_rev, _now_iso(), feature_id),
+                )
+                state = self._serialize_feature(conn, feature_id)
+                res = {"scheduled_milestone_id": next_mid, "state": state}
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=next_mid,
+                    event_type="MILESTONE_SCHEDULED",
+                    actor_role="controller",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=expected_revision,
+                    new_revision=new_rev,
+                    source_head_sha=row["head_sha"],
+                    contract_hash=row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details={"scheduled_milestone_id": next_mid},
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def expire_leases(self, *, now_epoch: float | None = None) -> list[str]:
+        now = float(now_epoch if now_epoch is not None else time.time())
+        expired_ids: list[str] = []
+        if self.process_supervisor is not None:
+            with self._connect() as conn:
+                due = conn.execute("SELECT feature_id, milestone_id, lease_id FROM leases "
+                                   "WHERE status = 'ACTIVE' AND expires_at <= ?", (now,)).fetchall()
+            for d in due:
+                self._terminate_supervised_before_txn(d["feature_id"], d["milestone_id"], d["lease_id"],
+                                                      idempotency_key=None, expected_revision=None)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM leases WHERE status = 'ACTIVE' AND expires_at <= ?",
+                    (now,),
+                ).fetchall()
+                for l_row in rows:
+                    lid = l_row["lease_id"]
+                    fid = l_row["feature_id"]
+                    mid = l_row["milestone_id"]
+                    try:
+                        self._stop_supervised_writers_for_release(conn, lid)
+                    except ControllerError:
+                        # Fail closed (#168): the lease stays ACTIVE (worktree held, worker transitions
+                        # refused because the TTL passed) until recover_interrupted_worker reports it.
+                        continue
+                    feature = self._require_feature_row(conn, fid)
+                    conn.execute(
+                        "UPDATE leases SET status = 'EXPIRED', fenced_reason = 'ttl_expired' WHERE lease_id = ?",
+                        (lid,),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE milestones
+                           SET active_lease_id = NULL,
+                               state = CASE WHEN state IN ('LEASED', 'RUNNING') THEN 'CHECKPOINTED' ELSE state END
+                         WHERE feature_id = ? AND milestone_id = ? AND active_lease_id = ?
+                        """,
+                        (fid, mid, lid),
+                    )
+                    new_rev = int(feature["revision"]) + 1
+                    conn.execute("UPDATE features SET revision = ?, updated_at = ? WHERE feature_id = ?",
+                                 (new_rev, _now_iso(), fid))
+                    state = self._serialize_feature(conn, fid)
+                    details = {"lease_id": lid, "expired_at": now, "expires_at": l_row["expires_at"]}
+                    self._append_journal(
+                        conn, feature_id=fid, milestone_id=mid, event_type="MILESTONE_LEASE_EXPIRED",  # g0:allow:secrets docs/portable-lifecycle-contract.md public event enum
+                        actor_role="controller", run_id=l_row["run_id"], lease_id=lid,
+                        expected_revision=feature["revision"], new_revision=new_rev,
+                        source_head_sha=feature["head_sha"], contract_hash=feature["contract_sha256"],
+                        evidence_ids=[], idempotency_key="lease-expiry-" + str(uuid.uuid4()),
+                        payload_for_idempotency={"op": "expire_lease", "lease_id": lid},
+                        details=details, result_snapshot=state,
+                    )
+                    expired_ids.append(lid)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return expired_ids
+
+    def acquire_lease(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        worker_id: str,
+        run_id: str,
+        expected_revision: int,
+        ttl_seconds: int = 1800,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ControllerError("invalid_worker_id", "$.worker_id", "nonempty string", worker_id)
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ControllerError("invalid_run_id", "$.run_id", "nonempty string", run_id)
+        idem_payload = {
+            "op": "acquire_lease",
+            "feature_id": feature_id,
+            "milestone_id": milestone_id,
+            "worker_id": worker_id.strip(),
+            "run_id": run_id.strip(),
+        }
+        self.expire_leases()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_feature_dependencies(conn, feature_id)
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    lease_id = (cached.get("lease") or {}).get("lease_id")
+                    self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                    current = self._require_feature_row(conn, feature_id)
+                    if current["revision"] != (cached.get("state") or {}).get("revision"):
+                        raise ControllerError("stale_lease_receipt", "$.idempotency_key", "current lease receipt",
+                                              idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
+                    milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                             (feature_id, milestone_id)).fetchone()
+                    if milestone is None:
+                        raise ControllerError("stale_lease_receipt", "$.idempotency_key", "current milestone", idempotency_key)
+                    self._require_dependency_worktree_current(conn, current, milestone)
+                    self._require_worktree_available(conn, current["canonical_worktree"], excluding_lease=lease_id)
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                self._require_revision(f_row, expected_revision)
+                if f_row["feature_state"] not in {"READY", "ACTIVE", "QA_DEFECTS"}:
+                    raise ControllerError(
+                        "illegal_feature_transition",
+                        "$.feature_state",
+                        "READY, ACTIVE, or QA_DEFECTS",
+                        f_row["feature_state"],
+                    )
+                self._require_worktree_available(conn, f_row["canonical_worktree"])  # no owner exemption: a second lease is a second writer
+                self._require_no_verification_reservation(conn, f_row["canonical_worktree"])
+                m_row = conn.execute(
+                    "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                    (feature_id, milestone_id),
+                ).fetchone()
+                if m_row is None:
+                    raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
+                if not can_transition_milestone(m_row["state"], "LEASED") and m_row["state"] != "CHECKPOINTED":
+                    raise ControllerError(
+                        "illegal_milestone_transition",
+                        "$.milestone.state",
+                        "QUEUED, CHECKPOINTED, or FAILED_RETRYABLE",
+                        m_row["state"],
+                    )
+                self._require_verified_dependencies(conn, feature_id, m_row)
+                self._require_dependency_worktree_current(conn, f_row, m_row)
+                self._require_product_direction(conn, f_row, milestone_id, worker_id)
+                self._require_spec_verification(conn, f_row, worker_id.strip())
+                self._require_failure_decision_clear(conn, f_row, milestone_id)
+                now = time.time()
+                lease_id = "lease-" + str(uuid.uuid4())
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO leases (
+                            lease_id, feature_id, milestone_id, canonical_worktree,
+                            worker_id, run_id, status, acquired_at, expires_at, lease_seq
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?,
+                                  (SELECT COALESCE(MAX(lease_seq), 0) + 1 FROM leases))
+                        """,
+                        (
+                            lease_id,
+                            feature_id,
+                            milestone_id,
+                            f_row["canonical_worktree"],
+                            worker_id.strip(),
+                            run_id.strip(),
+                            now,
+                            now + max(1, int(ttl_seconds)),
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ControllerError(
+                        "worktree_lease_busy",
+                        "$.canonical_worktree",
+                        "exclusive active worktree lease",
+                        f_row["canonical_worktree"],
+                    ) from exc
+
+                new_rev = int(f_row["revision"]) + 1
+                conn.execute(
+                    "UPDATE milestones SET state = 'RUNNING', active_lease_id = ? WHERE feature_id = ? AND milestone_id = ?",
+                    (lease_id, feature_id, milestone_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET feature_state = 'ACTIVE',
+                           worker_attempts = worker_attempts + 1,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (new_rev, _now_iso(), feature_id),
+                )
+                state = self._serialize_feature(conn, feature_id)
+                lease_obj = {
+                    "lease_id": lease_id,
+                    "feature_id": feature_id,
+                    "milestone_id": milestone_id,
+                    "canonical_worktree": f_row["canonical_worktree"],
+                    "worker_id": worker_id.strip(),
+                    "run_id": run_id.strip(),
+                    "status": "ACTIVE",
+                    "acquired_at": now,
+                    "expires_at": now + max(1, int(ttl_seconds)),
+                }
+                res = {"lease": lease_obj, "state": state}
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=milestone_id,
+                    event_type="MILESTONE_LEASE_ACQUIRED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                    actor_role="controller",
+                    run_id=run_id.strip(),
+                    lease_id=lease_id,
+                    expected_revision=expected_revision,
+                    new_revision=new_rev,
+                    source_head_sha=f_row["head_sha"],
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details=lease_obj,
+                    result_snapshot=res,
+                )
+                conn.execute("COMMIT")
+                return res
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def _require_active_lease(
+        self, conn: sqlite3.Connection, feature_id: str, milestone_id: str, lease_id: str
+    ) -> sqlite3.Row:
+        l_row = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+        m_row = conn.execute(
+            "SELECT active_lease_id FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+            (feature_id, milestone_id),
+        ).fetchone()
+        if (
+            l_row is None
+            or l_row["status"] != "ACTIVE"
+            or l_row["feature_id"] != feature_id
+            or l_row["milestone_id"] != milestone_id
+            or m_row is None
+            or m_row["active_lease_id"] != lease_id
+            or float(l_row["expires_at"]) <= time.time()
+        ):
+            raise ControllerError(
+                "stale_or_fenced_lease",
+                "$.lease_id",
+                "active unfenced lease for this feature and milestone",
+                lease_id,
+                category="RUN_PROTOCOL_ERROR",
+                retryable=False,
+                required_action="stop writing from stale worker; only the active lease owner may record transitions",
+            )
+        feature = self._require_feature_row(conn, feature_id)
+        self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id, owner=feature_id)
+        return l_row
+
+    def _historical_worker_receipt(self, conn: sqlite3.Connection, feature_id: str, milestone_id: str,
+                                   lease_id: str, cached: dict[str, Any], reason: str) -> dict[str, Any]:
+        feature = self._require_feature_row(conn, feature_id)
+        lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+        if (lease is None or lease["feature_id"] != feature_id or lease["milestone_id"] != milestone_id
+                or lease["status"] != "RELEASED" or lease["fenced_reason"] != reason
+                or cached.get("revision") != feature["revision"]):
+            raise ControllerError("stale_worker_receipt", "$.idempotency_key", "current historical worker receipt", None,
+                                  category="RUN_PROTOCOL_ERROR", retryable=False)
+        self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id, owner=feature_id)
+        return {**cached, "receipt_observation": "historical_unverified", "worktree_reuse_authorized": False}
+
+    def build_session_package(self, feature_id: str, milestone_id: str) -> dict[str, Any]:
+        """Assemble a compact, source-pinned fresh-session package without chat history."""
+        with self._connect() as conn:
+            return self._build_session_package(conn, feature_id, milestone_id)
+
+    def _build_session_package(self, conn: sqlite3.Connection, feature_id: str, milestone_id: str) -> dict[str, Any]:
+        f_row = self._require_feature_row(conn, feature_id)
+        m_row = conn.execute(
+            "SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+            (feature_id, milestone_id),
+        ).fetchone()
+        if m_row is None:
+            raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
+        all_m = conn.execute(
+            "SELECT milestone_id, state, verified_head_sha, verified_evidence_id FROM milestones WHERE feature_id = ? ORDER BY ordinal ASC",
+            (feature_id,),
+        ).fetchall()
+        verified_m = [
+            {
+                "milestone_id": r["milestone_id"],
+                "head_sha": r["verified_head_sha"],
+                "evidence_id": r["verified_evidence_id"],
+            }
+            for r in all_m
+            if r["state"] == "VERIFIED"
+        ]
+        surfaces = json.loads(m_row["surfaces_json"])
+        strategy, skills = resolve_strategy(
+            self.root,
+            milestone_id,
+            surfaces,
+            m_row["risk"],
+            m_row["architecture"],
+            bool(m_row["visible_behavior"]),
+        )
+        worktree = Path(f_row["canonical_worktree"])
+        current_head = f_row["head_sha"]
+        dirty = None
+        if (worktree / ".git").exists():
+            try:
+                current_head = subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+                ).strip()
+                dirty = bool(
+                    subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip()
+                )
+            except Exception:
+                dirty = None
+        return {
+            "feature_id": feature_id,
+            "contract_version": f_row["contract_version"],
+            "contract_sha256": f_row["contract_sha256"],
+            "milestone_id": milestone_id,
+            "milestone_status": m_row["state"],
+            "canonical_worktree": f_row["canonical_worktree"],
+            "branch": f_row["branch"],
+            "base_sha": f_row["base_sha"],
+            "head_sha": current_head,
+            "dirty": dirty,
+            "required_requirements": json.loads(m_row["requirements_json"]),
+            "required_scenarios": json.loads(m_row["case_ids_json"]),
+            "previously_verified_milestones": verified_m,
+            "open_substantive_defects": json.loads(m_row["open_defects_json"]),
+            "checkpoint": json.loads(m_row["checkpoint_json"]) if m_row["checkpoint_json"] else None,
+            "strategy": strategy,
+            "loaded_skills": {k: digest(v.encode("utf-8")) for k, v in skills.items()},
+            "completion_rule": "checkpoint, milestone_done, genuinely_blocked; NEVER feature_done from worker text",
+        }
+
+    def record_checkpoint(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        lease_id: str,
+        head_sha: str,
+        changed_paths: list[str],
+        tests_run: list[str],
+        open_criteria: list[str],
+        owned_resources: list[str],
+        next_command: list[str],
+        expected_revision: int,
+        idempotency_key: str,
+        actor_role: str = "worker",
+    ) -> dict[str, Any]:
+        _require_request_actor(actor_role)
+        if not isinstance(head_sha, str) or not re.fullmatch(SHA, head_sha):
+            raise ControllerError("invalid_head_sha", "$.head_sha", SHA, head_sha)
+        ckpt = {
+            "head_sha": head_sha,
+            "changed_paths": list(changed_paths),
+            "tests_run": list(tests_run),
+            "open_criteria": list(open_criteria),
+            "owned_resources": list(owned_resources),
+            "next_command": list(next_command),
+            "recorded_at": _now_iso(),
+        }
+        idem_payload = {
+            "op": "record_checkpoint",
+            "feature_id": feature_id,
+            "milestone_id": milestone_id,
+            "lease_id": lease_id,
+            "checkpoint": {key: value for key, value in ckpt.items() if key != "recorded_at"},
+        }
+        if actor_role != "worker":
+            idem_payload["actor_role"] = actor_role
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    cached = self._historical_worker_receipt(conn, feature_id, milestone_id, lease_id, cached, "checkpointed")
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                self._require_revision(f_row, expected_revision)
+                l_row = self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                new_rev = int(f_row["revision"]) + 1
+                self._stop_supervised_writers_for_release(conn, lease_id)
+                conn.execute(
+                    "UPDATE leases SET status = 'RELEASED', fenced_reason = 'checkpointed' WHERE lease_id = ?",
+                    (lease_id,),
+                )
+                conn.execute(
+                    """
+                    UPDATE milestones
+                       SET state = 'CHECKPOINTED',
+                           active_lease_id = NULL,
+                           checkpoint_json = ?
+                     WHERE feature_id = ? AND milestone_id = ?
+                    """,
+                    (json.dumps(ckpt, sort_keys=True), feature_id, milestone_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET head_sha = ?,
+                           runtime_continuations = runtime_continuations + 1,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (head_sha, new_rev, _now_iso(), feature_id),
+                )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
+                state = self._serialize_feature(conn, feature_id)
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=milestone_id,
+                    event_type="MILESTONE_CHECKPOINTED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                    actor_role=actor_role,
+                    run_id=l_row["run_id"],
+                    lease_id=lease_id,
+                    expected_revision=expected_revision,
+                    new_revision=new_rev,
+                    source_head_sha=head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details=ckpt,
+                    result_snapshot=state,
+                )
+                conn.execute("COMMIT")
+                return state
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def register_owned_resource(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        lease_id: str,
+        resource_type: str,
+        resource_id: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if resource_type not in {"process", "container", "database_namespace"}:
+            raise ControllerError("invalid_resource_type", "$.resource_type", "process|container|database_namespace", resource_type)
+        if resource_type == "database_namespace":
+            validate_safe_db_target(resource_id)
+        if isinstance(metadata, dict) and ({"supervised", "supervisor_instance", "termination"} & set(metadata)):
+            raise ControllerError("supervised_metadata_reserved", "$.metadata",
+                                  "caller metadata without supervised, supervisor_instance or termination keys",
+                                  metadata, retryable=False,
+                                  required_action="launch the process with spawn_supervised_process instead")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                r_key = f"{lease_id}:{resource_type}:{resource_id}"
+                existing = conn.execute("SELECT metadata_json FROM owned_resources WHERE resource_key = ?",
+                                        (r_key,)).fetchone()
+                if existing is not None and _is_supervised_metadata(existing["metadata_json"]):
+                    raise ControllerError("supervised_resource_conflict", "$.resource_id",
+                                          "identifier not already recorded by the process supervisor", resource_id,
+                                          retryable=False)
+                now = time.time()
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO owned_resources (
+                        resource_key, lease_id, feature_id, milestone_id,
+                        resource_type, resource_id, metadata_json, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)
+                    """,
+                    (
+                        r_key,
+                        lease_id,
+                        feature_id,
+                        milestone_id,
+                        resource_type,
+                        str(resource_id),
+                        json.dumps(metadata or {}, sort_keys=True),
+                        now,
+                    ),
+                )
+                conn.execute("COMMIT")
+                return {
+                    "resource_key": r_key,
+                    "lease_id": lease_id,
+                    "resource_type": resource_type,
+                    "resource_id": str(resource_id),
+                    "status": "ACTIVE",
+                }
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def spawn_supervised_process(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        lease_id: str,
+        argv: list[str],
+        cwd: str | Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Launch a worker process through the trusted supervisor and record it for the active lease."""
+        sup = self.process_supervisor
+        if sup is None or not sup.available:
+            caps = sup.capabilities() if sup is not None else {"available": False, "reason": "no process supervisor"}
+            raise ControllerError("process_supervision_unavailable", "$.process_supervisor",
+                                  "available trusted process supervisor (Linux child subreaper)", caps.get("reason"),
+                                  category="INFRA_WAIT", retryable=False,
+                                  required_action="run the controller on Linux with a ProcessSupervisor; "
+                                                  "caller-registered PIDs are never trusted")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                f_row = self._require_feature_row(conn, feature_id)
+                proc = sup.spawn(lease_id, list(argv), cwd=str(cwd or f_row["canonical_worktree"]), env=env)
+                metadata = proc.metadata()
+                r_key = f"{lease_id}:process:{proc.handle_id}"
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO owned_resources (
+                            resource_key, lease_id, feature_id, milestone_id,
+                            resource_type, resource_id, metadata_json, status, created_at
+                        ) VALUES (?, ?, ?, ?, 'process', ?, ?, 'ACTIVE', ?)
+                        """,
+                        (r_key, lease_id, feature_id, milestone_id, proc.handle_id,
+                         json.dumps(metadata, sort_keys=True), time.time()),
+                    )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    # Never leave an unrecorded supervised writer running.
+                    sup.discard(proc)
+                    raise
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        return {"resource_key": r_key, "lease_id": lease_id, "resource_type": "process",
+                "resource_id": proc.handle_id, "status": "ACTIVE", "metadata": metadata}
+
+    def _supervised_row_owned(self, row: sqlite3.Row) -> bool:
+        sup = self.process_supervisor
+        if sup is None or row["resource_type"] != "process" or not _is_supervised_metadata(row["metadata_json"]):
+            return False
+        meta = json.loads(row["metadata_json"])
+        return meta.get("supervisor_instance") == sup.instance_id and sup.owns(row["lease_id"], row["resource_id"])
+
+    def _resolve_resources_for_lease(self, conn: sqlite3.Connection, lease_id: str) -> dict[str, Any]:
+        """Classify every recorded resource from the supervisor's stored termination outcomes.
+
+        No signal is sent here: termination runs before the write transaction opens
+        (``_terminate_supervised_before_txn``). A supervised root without a stored outcome, for
+        example one spawned after that step, is unverified, so the caller fails closed.
+        Only processes this controller's supervisor instance spawned can be cleaned. Caller-registered
+        identifiers, containers, database namespaces and records from another supervisor instance stay
+        unresolved; they are never signalled or deleted.
+        """
+        rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? ORDER BY created_at, resource_key",
+                            (lease_id,)).fetchall()
+        sup = self.process_supervisor
+        supervised_keys = {r["resource_key"] for r in rows
+                           if r["resource_type"] == "process" and _is_supervised_metadata(r["metadata_json"])}
+        owned_keys = {r["resource_key"] for r in rows if r["resource_key"] in supervised_keys and self._supervised_row_owned(r)}
+        outcomes: dict[str, dict[str, Any]] = {}
+        if owned_keys and sup is not None:
+            outcomes = {o["handle_id"]: o for o in sup.outcomes(lease_id)}
+        cleaned: list[dict[str, Any]] = []
+        unresolved: list[dict[str, Any]] = []
+        now = time.time()
+        for row in rows:
+            base = {"resource_type": row["resource_type"], "resource_id": row["resource_id"],
+                    "recorded_status": row["status"]}
+            if row["resource_key"] in owned_keys and row["resource_id"] in outcomes:
+                termination = outcomes[row["resource_id"]]
+                entry = {**base, "supervised": True,
+                         "termination_requested": termination.get("termination_requested") is True,
+                         "outcome": termination["outcome"], "termination": termination}
+                if termination["outcome"] == "terminated_verified":
+                    meta = json.loads(row["metadata_json"])
+                    meta["termination"] = termination
+                    conn.execute("UPDATE owned_resources SET status = 'CLEANED', cleaned_at = ?, metadata_json = ? "
+                                 "WHERE resource_key = ?",
+                                 (now if row["cleaned_at"] is None else row["cleaned_at"],
+                                  json.dumps(meta, sort_keys=True), row["resource_key"]))
+                    cleaned.append(entry)
+                else:
+                    unresolved.append(entry)
+            elif row["resource_key"] in supervised_keys:
+                unresolved.append({**base, "supervised": True, "termination_requested": False,
+                                   "outcome": "unverified_foreign_supervisor_instance"})
+            else:
+                # A worker-supplied identifier does not prove ownership of an OS resource.
+                unresolved.append({**base, "outcome": "unverified_no_supervisor"})
+        verified = (bool(supervised_keys) and owned_keys == supervised_keys and sup is not None
+                    and sup.attests_writers_terminated(lease_id) is True)
+        requested = any(o.get("termination_requested") is True for o in outcomes.values())
+        return {"cleaned": cleaned, "unresolved": unresolved, "termination_requested": requested,
+                "worker_termination_verified": verified}
+
+    def _terminate_supervised_before_txn(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        lease_id: str,
+        *,
+        idempotency_key: str | None,
+        expected_revision: int | None,
+        recovery: bool = False,
+    ) -> None:
+        """Terminate this supervisor's processes for a lease before any write lock is taken.
+
+        The checks mirror the transaction that follows, so a duplicate, stale or fenced request
+        signals nothing. The transaction re-checks everything and classifies only stored outcomes.
+        If state changed in between, it fails closed; at worst a worker has already been stopped
+        while its lease stays held.
+        """
+        sup = self.process_supervisor
+        if sup is None:
+            return
+        with self._connect() as conn:
+            if idempotency_key is not None and conn.execute(
+                    "SELECT 1 FROM journal_events WHERE idempotency_key = ?", (idempotency_key,)).fetchone():
+                return
+            f_row = conn.execute("SELECT revision FROM features WHERE feature_id = ?", (feature_id,)).fetchone()
+            if f_row is None or (expected_revision is not None and f_row["revision"] != expected_revision):
+                return
+            l_row = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+            if l_row is None or l_row["feature_id"] != feature_id or l_row["milestone_id"] != milestone_id:
+                return
+            if recovery:
+                if l_row["status"] not in {"ACTIVE", "EXPIRED"} or self._has_newer_worktree_lease(conn, l_row):
+                    return
+            elif l_row["status"] != "ACTIVE":
+                return
+            rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' "
+                                "AND status = 'ACTIVE'", (lease_id,)).fetchall()
+            owned = [r for r in rows if self._supervised_row_owned(r)]
+        if owned:
+            sup.terminate_lease(lease_id)
+
+    def _stop_supervised_writers_for_release(self, conn: sqlite3.Connection, lease_id: str) -> None:
+        """Before any ownership release, stop and verify supervised writers, or refuse (#168).
+
+        Leases without supervised processes keep their previous behaviour. A lease with a supervised
+        process that this controller cannot terminate and verify is not released.
+        """
+        active = [r for r in conn.execute(
+            "SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' AND status = 'ACTIVE'",
+            (lease_id,)) if _is_supervised_metadata(r["metadata_json"])]
+        if not active:
+            return
+        result = self._resolve_resources_for_lease(conn, lease_id)
+        if not result["worker_termination_verified"]:
+            raise ControllerError(
+                "worker_termination_unverified",
+                "$.lease_id",
+                "supervised worker process tree verified terminated before ownership release",
+                lease_id,
+                category="INFRA_WAIT",
+                retryable=False,
+                required_action="recover the lease with recover_interrupted_worker; the worktree stays held",
+            )
+
+    def _cleaned_receipt_matches(self, conn: sqlite3.Connection, lease_id: str, cached: dict[str, Any]) -> bool:
+        """A cached recovery receipt may claim cleanup only for supervisor-verified rows recorded in the database."""
+        cleaned = cached.get("cleaned_resources")
+        verified = cached.get("worker_termination_verified")
+        if not isinstance(cleaned, list) or verified not in (True, False):
+            return False
+        recorded = set()
+        for row in conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND status = 'CLEANED'", (lease_id,)):
+            meta = json.loads(row["metadata_json"] or "{}")
+            if (row["resource_type"] == "process" and meta.get("supervised") is True
+                    and (meta.get("termination") or {}).get("outcome") == "terminated_verified"):
+                recorded.add(row["resource_id"])
+        claimed = set()
+        for entry in cleaned:
+            if (not isinstance(entry, dict) or entry.get("outcome") != "terminated_verified"
+                    or entry.get("supervised") is not True or entry.get("resource_id") not in recorded):
+                return False
+            claimed.add(entry["resource_id"])
+        if cleaned and claimed != recorded:
+            return False
+        return not verified or bool(cleaned)
+
+    def _has_newer_worktree_lease(self, conn: sqlite3.Connection, lease: sqlite3.Row) -> bool:
+        return any(_worktree_paths_overlap(lease["canonical_worktree"], later["canonical_worktree"])
+                   for later in conn.execute(
+                       "SELECT canonical_worktree FROM leases WHERE lease_seq > (SELECT lease_seq FROM leases WHERE lease_id = ?)",
+                       (lease["lease_id"],)))
+
+    def recover_interrupted_worker(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        lease_id: str,
+        outcome: str,
+        expected_revision: int,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        normalized = outcome.strip().lower().replace(" ", "_")
+        if normalized not in {
+            "zero_exit_without_protocol",
+            "crash_after_commit",
+            "runtime_deadline",
+            "no_receipt",
+        }:
+            raise ControllerError(
+                "invalid_recovery_outcome",
+                "$.outcome",
+                "zero_exit_without_protocol | crash_after_commit | runtime_deadline | no_receipt",
+                outcome,
+            )
+        idem_payload = {
+            "op": "recover_interrupted_worker",
+            "feature_id": feature_id,
+            "milestone_id": milestone_id,
+            "lease_id": lease_id,
+            "outcome": normalized,
+        }
+        self._terminate_supervised_before_txn(feature_id, milestone_id, lease_id, idempotency_key=idempotency_key,
+                                              expected_revision=expected_revision, recovery=True)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                if cached is not None:
+                    current = self._require_feature_row(conn, feature_id)
+                    cached_lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+                    if (current["revision"] != (cached.get("state") or {}).get("revision") or cached_lease is None
+                            or cached_lease["status"] != "FENCED" or self._has_newer_worktree_lease(conn, cached_lease)
+                            or not self._cleaned_receipt_matches(conn, lease_id, cached)
+                            or cached.get("candidate_quiescence_verified") is not False
+                            or not isinstance(cached.get("unresolved_resources"), list)):
+                        raise ControllerError("stale_recovery_receipt", "$.idempotency_key", "current recovery receipt",
+                                              idempotency_key, category="RUN_PROTOCOL_ERROR", retryable=False)
+                    conn.execute("COMMIT")
+                    return cached
+                f_row = self._require_feature_row(conn, feature_id)
+                self._require_revision(f_row, expected_revision)
+                l_row = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+                if l_row is None or l_row["feature_id"] != feature_id or l_row["milestone_id"] != milestone_id:
+                    raise ControllerError("lease_not_found", "$.lease_id", "known lease_id", lease_id)
+                m_row = conn.execute("SELECT state, active_lease_id FROM milestones WHERE feature_id = ? AND milestone_id = ?",
+                                     (feature_id, milestone_id)).fetchone()
+                later_lease = self._has_newer_worktree_lease(conn, l_row)
+                recoverable = m_row is not None and not later_lease and (
+                    (l_row["status"] == "ACTIVE" and m_row["active_lease_id"] == lease_id and m_row["state"] in {"LEASED", "RUNNING"})
+                    or (l_row["status"] == "EXPIRED" and m_row["active_lease_id"] is None and m_row["state"] == "CHECKPOINTED")
+                )
+                if not recoverable:
+                    raise ControllerError("stale_or_fenced_lease", "$.lease_id", "latest recoverable worker lease", lease_id,
+                                          category="RUN_PROTOCOL_ERROR", retryable=False)
+
+                worktree = Path(f_row["canonical_worktree"])
+                head_sha = f_row["head_sha"]
+                dirty_paths: list[str] | None = None
+                if (worktree / ".git").exists():
+                    try:
+                        head_sha = subprocess.check_output(
+                            ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+                        ).strip()
+                        porcelain = subprocess.check_output(
+                            ["git", "status", "--porcelain"], cwd=worktree, text=True
+                        ).splitlines()
+                        dirty_paths = [line[3:].strip() for line in porcelain if len(line) > 3]
+                    except Exception:
+                        dirty_paths = None
+
+                resolution = self._resolve_resources_for_lease(conn, lease_id)
+                cleaned_resources = resolution["cleaned"]
+                unresolved_resources = resolution["unresolved"]
+                termination_verified = resolution["worker_termination_verified"]
+                conn.execute(
+                    "UPDATE leases SET status = 'FENCED', fenced_reason = ? WHERE lease_id = ?",
+                    (normalized, lease_id),
+                )
+                ckpt = {
+                    "head_sha": head_sha,
+                    "dirty_preserved": None,
+                    "dirty_paths": dirty_paths,
+                    "interruption_outcome": normalized,
+                    "cleaned_resources": cleaned_resources,
+                    "unresolved_resources": unresolved_resources,
+                    "termination_requested": resolution["termination_requested"],
+                    "worker_termination_verified": termination_verified,
+                    "candidate_quiescence_verified": False,
+                    "recovered_at": _now_iso(),
+                }
+                conn.execute(
+                    """
+                    UPDATE milestones
+                       SET state = 'CHECKPOINTED',
+                           active_lease_id = NULL,
+                           checkpoint_json = ?
+                     WHERE feature_id = ? AND milestone_id = ?
+                    """,
+                    (json.dumps(ckpt, sort_keys=True), feature_id, milestone_id),
+                )
+                new_rev = int(f_row["revision"]) + 1
+                conn.execute(
+                    """
+                    UPDATE features
+                       SET head_sha = ?,
+                           runtime_continuations = runtime_continuations + 1,
+                           revision = ?,
+                           updated_at = ?
+                     WHERE feature_id = ?
+                    """,
+                    (head_sha, new_rev, _now_iso(), feature_id),
+                )
+                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
+                state = self._serialize_feature(conn, feature_id)
+                resumed_pkg = self._build_session_package(conn, feature_id, milestone_id)
+                resumed_pkg["observation"] = "historical_unverified"
+                result = {
+                    "fenced_lease_id": lease_id,
+                    "outcome": normalized,
+                    "category": "RUN_PROTOCOL_ERROR" if normalized == "zero_exit_without_protocol" else "INFRA_WAIT",
+                    "candidate_preserved": None,
+                    "dirty_paths": dirty_paths,
+                    "cleaned_resources": cleaned_resources,
+                    "unresolved_resources": unresolved_resources,
+                    "termination_requested": resolution["termination_requested"],
+                    "worker_termination_verified": termination_verified,
+                    "candidate_quiescence_verified": False,
+                    "resumed_session_package": resumed_pkg,
+                    "state": state,
+                }
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=milestone_id,
+                    event_type="RUN_EXITED_WITHOUT_TERMINAL",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                    actor_role="controller",
+                    run_id=l_row["run_id"],
+                    lease_id=lease_id,
+                    expected_revision=expected_revision,
+                    new_revision=new_rev,
+                    source_head_sha=head_sha,
+                    contract_hash=f_row["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key,
+                    payload_for_idempotency=idem_payload,
+                    details={
+                        "outcome": normalized,
+                        "dirty_paths": dirty_paths,
+                        "cleaned_resources": cleaned_resources,
+                        "unresolved_resources": unresolved_resources,
+                        "termination_requested": resolution["termination_requested"],
+                    },
+                    result_snapshot=result,
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return result
+
+    def resolve_milestone_routing(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        risk_scores: dict[str, Any] | None = None,
+        requested_tier: str | None = None,
+        requested_model: str | None = None,
+        requested_provider: str | None = None,
+        allowlist: dict[str, Any] | None = None,
+        user_override: dict[str, Any] | None = None,
+        surfaces: list[str] | None = None,
+        rationale: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            feat = self._require_feature_row(conn, feature_id)
+            eff_allowlist = narrow_allowlist(
+                trusted_allowlist(self.root, DEFAULT_CODEX_ALLOWLIST), allowlist
+            )
+            allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
+            allowed_models = eff_allowlist.get("allowed_models", ["gpt-6-luna", "gpt-6.1-sol"])
+            tier_defaults = eff_allowlist.get(
+                "tier_defaults",
+                {"economy": "gpt-6-luna", "standard": "gpt-6-luna", "strong": "gpt-6.1-sol"},
+            )
+
+            is_override = False
+            if user_override and isinstance(user_override, dict):
+                is_override = True
+                tier = str(user_override.get("tier") or "standard")
+                model = str(user_override.get("model") or tier_defaults.get(tier, "gpt-6-luna"))
+                provider = str(user_override.get("provider") or eff_allowlist.get("provider", "openai-codex"))
+                reason = str(user_override.get("reason") or "User explicit override")
+            else:
+                provider = requested_provider or eff_allowlist.get("provider", "openai-codex")
+                if risk_scores or surfaces:
+                    rubric = evaluate_risk_rubric(risk_scores or {}, surfaces=surfaces)
+                    tier = rubric["requested_tier"]
+                    reason = rationale or rubric["rationale"]
+                elif requested_tier:
+                    tier = requested_tier
+                    reason = rationale or f"Requested tier {requested_tier}"
+                else:
+                    tier = "standard"
+                    reason = rationale or "Default standard tier"
+                model = requested_model or tier_defaults.get(tier, "gpt-6-luna")
+
+            if provider not in allowed_providers:
+                raise ControllerError(
+                    "unauthorized_provider",
+                    "$.provider",
+                    f"one of {allowed_providers}",
+                    provider,
+                    category="SECURITY_INCIDENT",
+                    retryable=False,
+                    required_action="use locally authorized Codex model provider",
+                )
+            if model not in allowed_models:
+                raise ControllerError(
+                    "unauthorized_model",
+                    "$.model",
+                    f"one of {allowed_models}",
+                    model,
+                    category="SECURITY_INCIDENT",
+                    retryable=False,
+                    required_action="use locally authorized Codex model",
+                )
+
+            selection_id = f"sel-{uuid.uuid4().hex[:12]}"
+            now = _now_iso()
+            retry_policy = {
+                "same_defect_limit": 2,
+                "escalate_on_substantive_repeat": True,
+            }
+
+            conn.execute(
+                """
+                INSERT INTO model_selections (
+                    selection_id, feature_id, milestone_id, routing_policy_version,
+                    risk_json, requested_tier, requested_model, requested_provider,
+                    resolved_model, resolved_provider, rationale, user_override,
+                    retry_policy_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    selection_id,
+                    feature_id,
+                    milestone_id,
+                    1,
+                    json.dumps(risk_scores or {}),
+                    tier,
+                    requested_model or model,
+                    requested_provider or provider,
+                    model,
+                    provider,
+                    reason,
+                    1 if is_override else 0,
+                    json.dumps(retry_policy),
+                    now,
+                ),
+            )
+
+            rec = {
+                "selection_id": selection_id,
+                "feature_id": feature_id,
+                "milestone_id": milestone_id,
+                "routing_policy_version": 1,
+                "risk": risk_scores or {},
+                "requested_tier": tier,
+                "requested_model": requested_model or model,
+                "requested_provider": requested_provider or provider,
+                "resolved_model": model,
+                "resolved_provider": provider,
+                "rationale": reason,
+                "user_override": is_override,
+                "retry_policy": retry_policy,
+                "created_at": now,
+            }
+
+            self._append_journal(
+                conn,
+                feature_id=feature_id,
+                milestone_id=milestone_id,
+                event_type="MODEL_ROUTED",
+                actor_role="planner",
+                run_id=None,
+                lease_id=None,
+                expected_revision=feat["revision"],
+                new_revision=feat["revision"] + 1,
+                source_head_sha=feat["head_sha"],
+                contract_hash=feat["contract_sha256"],
+                evidence_ids=[],
+                idempotency_key=idempotency_key or f"model-route-{selection_id}",
+                payload_for_idempotency={"selection": rec},
+                details={"selection_id": selection_id},
+                result_snapshot={"resolved_model": model, "resolved_provider": provider},
+            )
+            conn.execute(
+                "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
+                (now, feature_id),
+            )
+            return rec
+
+    def record_dispatch_routing(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        routing: dict[str, Any],
+        *,
+        run_id: str,
+        lease_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Journal the routing record of a dispatched run (the adapter's ``routing`` field)."""
+        with self._connect() as conn:
+            feat = self._require_feature_row(conn, feature_id)
+            self._append_journal(
+                conn,
+                feature_id=feature_id,
+                milestone_id=milestone_id,
+                event_type="MODEL_DISPATCH_ROUTED",  # g0:allow:secrets journal event name, not a credential
+                actor_role="controller",
+                run_id=run_id,
+                lease_id=lease_id,
+                expected_revision=feat["revision"],
+                new_revision=feat["revision"] + 1,
+                source_head_sha=feat["head_sha"],
+                contract_hash=feat["contract_sha256"],
+                evidence_ids=[],
+                idempotency_key=idempotency_key or f"dispatch-route-{run_id}",
+                payload_for_idempotency={"routing": routing, "run_id": run_id},
+                details={"routing": routing},
+                result_snapshot={
+                    "resolved_provider": routing.get("resolved_provider"),
+                    "resolved_model": routing.get("resolved_model"),
+                },
+            )
+            conn.execute(
+                "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
+                (_now_iso(), feature_id),
+            )
+            return dict(routing)
+
+    def record_telemetry(
+        self,
+        feature_id: str,
+        *,
+        dedup_key: str,
+        milestone_id: str | None = None,
+        model: str = "gpt-6-luna",
+        provider: str = "openai-codex",
+        calls: int = 1,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int | None = None,
+        wall_time_seconds: float = 0.0,
+        known_cost_dollars: float | None = None,
+        retries_administrative: int = 0,
+        retries_substantive: int = 0,
+        human_interventions: int = 0,
+        first_pass_verified: bool | None = None,
+        first_pass_qa: bool | None = None,
+        escaped_defects: int = 0,
+        landed_outcome: bool = False,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM telemetry_events WHERE dedup_key = ?",
+                (dedup_key,),
+            ).fetchone()
+            if existing is not None:
+                row_dict = dict(existing)
+                row_dict["deduplicated"] = True
+                return row_dict
+
+            tot_tokens = total_tokens if total_tokens is not None else (prompt_tokens + completion_tokens)
+            cost_str = f"{known_cost_dollars:.4f}" if known_cost_dollars is not None else "NOT_MEASURED"
+            event_id = f"telem-{uuid.uuid4().hex[:12]}"
+            now = _now_iso()
+
+            fp_ver = 1 if first_pass_verified is True else (0 if first_pass_verified is False else None)
+            fp_qa = 1 if first_pass_qa is True else (0 if first_pass_qa is False else None)
+
+            conn.execute(
+                """
+                INSERT INTO telemetry_events (
+                    event_id, feature_id, milestone_id, model, provider,
+                    calls, prompt_tokens, completion_tokens, total_tokens,
+                    wall_time_seconds, cost, retries_administrative,
+                    retries_substantive, human_interventions, first_pass_verified,
+                    first_pass_qa, escaped_defects, landed_outcome, dedup_key, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    feature_id,
+                    milestone_id,
+                    model,
+                    provider,
+                    calls,
+                    prompt_tokens,
+                    completion_tokens,
+                    tot_tokens,
+                    wall_time_seconds,
+                    cost_str,
+                    retries_administrative,
+                    retries_substantive,
+                    human_interventions,
+                    fp_ver,
+                    fp_qa,
+                    escaped_defects,
+                    1 if landed_outcome else 0,
+                    dedup_key,
+                    now,
+                ),
+            )
+
+            rec = {
+                "event_id": event_id,
+                "feature_id": feature_id,
+                "milestone_id": milestone_id,
+                "model": model,
+                "provider": provider,
+                "calls": calls,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": tot_tokens,
+                "wall_time_seconds": wall_time_seconds,
+                "cost": cost_str,
+                "retries_administrative": retries_administrative,
+                "retries_substantive": retries_substantive,
+                "human_interventions": human_interventions,
+                "first_pass_verified": first_pass_verified,
+                "first_pass_qa": first_pass_qa,
+                "escaped_defects": escaped_defects,
+                "landed_outcome": landed_outcome,
+                "dedup_key": dedup_key,
+                "deduplicated": False,
+                "created_at": now,
+            }
+            return rec
+
+    def get_telemetry(self, feature_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM telemetry_events WHERE feature_id = ?",
+                (feature_id,),
+            ).fetchall()
+            if not rows:
+                return {
+                    "feature_id": feature_id,
+                    "events_count": 0,
+                    "totals": {
+                        "calls": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "wall_time_seconds": 0.0,
+                        "cost": "NOT_MEASURED",
+                        "retries": {"administrative": 0, "substantive": 0, "total": 0},
+                        "human_interventions": 0,
+                        "escaped_defects": 0,
+                    },
+                    "quality": {
+                        "first_pass_milestone_rate": 1.0,
+                        "first_pass_qa_approved": False,
+                        "verified_landed_outcome": False,
+                    },
+                    "by_model": {},
+                }
+
+            tot_calls = sum(r["calls"] for r in rows)
+            tot_pt = sum(r["prompt_tokens"] for r in rows)
+            tot_ct = sum(r["completion_tokens"] for r in rows)
+            tot_tokens = sum(r["total_tokens"] for r in rows)
+            tot_wall = sum(r["wall_time_seconds"] for r in rows)
+            ret_admin = sum(r["retries_administrative"] for r in rows)
+            ret_sub = sum(r["retries_substantive"] for r in rows)
+            tot_hi = sum(r["human_interventions"] for r in rows)
+            tot_esc = sum(r["escaped_defects"] for r in rows)
+            landed = any(bool(r["landed_outcome"]) for r in rows)
+
+            costs = [r["cost"] for r in rows]
+            if all(c != "NOT_MEASURED" for c in costs) and costs:
+                cost_summary = f"{sum(float(c) for c in costs):.4f}"
+            else:
+                cost_summary = "NOT_MEASURED"
+
+            ver_rows = [r["first_pass_verified"] for r in rows if r["first_pass_verified"] is not None]
+            fp_rate = (sum(1 for v in ver_rows if v == 1) / len(ver_rows)) if ver_rows else 1.0
+            fp_qa = any(r["first_pass_qa"] == 1 for r in rows)
+
+            by_model: dict[str, Any] = {}
+            for r in rows:
+                key = f"{r['provider']}/{r['model']}"
+                if key not in by_model:
+                    by_model[key] = {
+                        "provider": r["provider"],
+                        "model": r["model"],
+                        "calls": 0,
+                        "total_tokens": 0,
+                        "wall_time_seconds": 0.0,
+                        "cost": "NOT_MEASURED",
+                    }
+                by_model[key]["calls"] += r["calls"]
+                by_model[key]["total_tokens"] += r["total_tokens"]
+                by_model[key]["wall_time_seconds"] += r["wall_time_seconds"]
+
+            return {
+                "feature_id": feature_id,
+                "events_count": len(rows),
+                "totals": {
+                    "calls": tot_calls,
+                    "prompt_tokens": tot_pt,
+                    "completion_tokens": tot_ct,
+                    "total_tokens": tot_tokens,
+                    "wall_time_seconds": tot_wall,
+                    "cost": cost_summary,
+                    "retries": {
+                        "administrative": ret_admin,
+                        "substantive": ret_sub,
+                        "total": ret_admin + ret_sub,
+                    },
+                    "human_interventions": tot_hi,
+                    "escaped_defects": tot_esc,
+                },
+                "quality": {
+                    "first_pass_milestone_rate": fp_rate,
+                    "first_pass_qa_approved": fp_qa,
+                    "verified_landed_outcome": landed,
+                },
+                "by_model": by_model,
+            }
+
+    def check_quota_ceilings(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        ceilings: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        limits = ceilings or {
+            "max_tokens": 500_000,
+            "max_calls": 30,
+            "max_wall_time_seconds": 1800.0,
+        }
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM telemetry_events WHERE feature_id = ? AND (milestone_id = ? OR milestone_id IS NULL)",
+                (feature_id, milestone_id),
+            ).fetchall()
+            tot_tokens = sum(r["total_tokens"] for r in rows)
+            tot_calls = sum(r["calls"] for r in rows)
+            tot_wall = sum(r["wall_time_seconds"] for r in rows)
+
+            exceeded_metric = None
+            observed_val: float | int = 0
+            limit_val: float | int = 0
+            if "max_tokens" in limits and tot_tokens >= limits["max_tokens"]:
+                exceeded_metric = "tokens"
+                observed_val = tot_tokens
+                limit_val = limits["max_tokens"]
+            elif "max_calls" in limits and tot_calls >= limits["max_calls"]:
+                exceeded_metric = "calls"
+                observed_val = tot_calls
+                limit_val = limits["max_calls"]
+            elif "max_wall_time_seconds" in limits and tot_wall >= limits["max_wall_time_seconds"]:
+                exceeded_metric = "wall_time_seconds"
+                observed_val = tot_wall
+                limit_val = limits["max_wall_time_seconds"]
+
+            if exceeded_metric:
+                return {
+                    "exceeded": True,
+                    "metric": exceeded_metric,
+                    "observed": observed_val,
+                    "ceiling": limit_val,
+                    "action": "CHECKPOINT_DECISION",
+                    "completion_allowed": False,
+                    "reason": f"Quota ceiling exceeded on {exceeded_metric}: {observed_val} >= {limit_val}; yields checkpoint/decision, never completion",
+                }
+            return {
+                "exceeded": False,
+                "action": "CONTINUE",
+                "completion_allowed": True,
+                "observed": {
+                    "tokens": tot_tokens,
+                    "calls": tot_calls,
+                    "wall_time_seconds": tot_wall,
+                },
+                "limits": limits,
+            }
+
+    def evaluate_escalation(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        trigger_event: str,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        non_substantive = {
+            "CI_WAIT",
+            "CI_PENDING",
+            "QUOTA_TIMING",
+            "RATE_LIMIT",
+            "SCHEMA_ERROR",
+            "METADATA_ERROR",
+            "INFRA_OUTAGE",
+            "PORT_CONFLICT",
+        }
+        if trigger_event in non_substantive:
+            return {
+                "escalated": False,
+                "trigger_event": trigger_event,
+                "category": "ADMINISTRATIVE_WAIT",
+                "reason": f"Non-substantive trigger {trigger_event} does not trigger failure escalation",
+            }
+
+        substantive = {
+            "SUBSTANTIVE_QA_DEFECT_REPEAT",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+            "SUBSTANTIVE_VERIFICATION_FAILURE_REPEAT",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+            "CONTEXT_INABILITY",
+            "CROSS_LAYER_ARCHITECTURE_FAILURE",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        }
+        if trigger_event in substantive:
+            with self._connect() as conn:
+                last_sel = conn.execute(
+                    "SELECT * FROM model_selections WHERE feature_id = ? AND milestone_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (feature_id, milestone_id),
+                ).fetchone()
+                current_tier = last_sel["requested_tier"] if last_sel else "standard"
+                tier_order = ["economy", "standard", "strong"]
+                idx = tier_order.index(current_tier) if current_tier in tier_order else 1
+                new_tier = tier_order[min(idx + 1, len(tier_order) - 1)]
+                new_model = DEFAULT_CODEX_ALLOWLIST["tier_defaults"].get(new_tier, "gpt-6.1-sol")
+                new_provider = DEFAULT_CODEX_ALLOWLIST["provider"]
+
+                return {
+                    "escalated": True,
+                    "trigger_event": trigger_event,
+                    "old_tier": current_tier,
+                    "new_tier": new_tier,
+                    "resolved_model": new_model,
+                    "resolved_provider": new_provider,
+                    "reason": f"Escalated to {new_tier} on substantive defect repeat ({trigger_event})",
+                }
+
+        return {
+            "escalated": False,
+            "trigger_event": trigger_event,
+            "reason": f"Unrecognized trigger {trigger_event}",
+        }
+
+    def evaluate_demotion(
+        self,
+        feature_id: str,
+        milestone_id: str,
+        *,
+        requested_tier: str,
+        owner_approved: bool = False,
+        historical_runs_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not owner_approved:
+            raise ControllerError(
+                "demotion_refused",
+                "$.owner_approved",
+                "true",
+                "false",
+                category="POLICY_REFUSAL",
+                retryable=False,
+                required_action="demotion requires explicit owner approval",
+            )
+        data = historical_runs_data or {}
+        first_pass_rate = data.get("first_pass_rate", 0.0)
+        runs_count = data.get("runs_count", 0)
+        if first_pass_rate < 0.90 or runs_count < 3:
+            raise ControllerError(
+                "demotion_refused",
+                "$.first_pass_rate",
+                ">=0.90 across >=3 runs",
+                f"rate={first_pass_rate}, runs={runs_count}",
+                category="POLICY_REFUSAL",
+                retryable=False,
+                required_action="demotion requires measured data supporting reliable simple task",
+            )
+        return {
+            "demotion_approved": True,
+            "new_tier": requested_tier,
+            "resolved_model": DEFAULT_CODEX_ALLOWLIST["tier_defaults"].get(requested_tier, "gpt-6-luna"),
+            "resolved_provider": DEFAULT_CODEX_ALLOWLIST["provider"],
+        }

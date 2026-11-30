@@ -2,15 +2,15 @@
 import pytest
 import yaml
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import ManifestError, load_validate
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.manifest import ManifestError, load_validate
 
 
 def test_configured_runner_is_used_only_by_its_manifest(tmp_path):
     manifest = tmp_path / "pipeline.yaml"
-    manifest.write_text("version: 1\nstacks: [python]\nci:\n  runs_on: [self-hosted, Linux, X64, hermes-pipeline]\n")
+    manifest.write_text("version: 1\nstacks: [python]\nci:\n  runs_on: [self-hosted, Linux, X64, agentic-pipeline]\n")
     jobs = yaml.safe_load(generate_workflow(load_validate(manifest), repo_root=tmp_path))["jobs"]
-    assert all(job["runs-on"] == ["self-hosted", "Linux", "X64", "hermes-pipeline"] for job in jobs.values())
+    assert all(job["runs-on"] == ["self-hosted", "Linux", "X64", "agentic-pipeline"] for job in jobs.values())
     assert "pipx install uv" not in generate_workflow(load_validate(manifest), repo_root=tmp_path)
     assert all("setup-python" not in str(job["steps"]) for job in jobs.values())
     assert all("uv run --no-project --python 3.12 --with pyyaml==6.0.3" in str(jobs[name]["steps"])
@@ -69,11 +69,11 @@ def test_allow_fork_prs_must_be_bool(tmp_path):
         load_validate(manifest)
 
 
-SHARED = ["self-hosted", "Linux", "X64", "hermes-pipeline"]
+SHARED = ["self-hosted", "Linux", "X64", "agentic-pipeline"]
 HEAVY = SHARED + ["hermes-heavy"]
 
 
-def _gate_jobs(tmp_path, gate_runs_on, ci="[self-hosted, Linux, X64, hermes-pipeline]"):
+def _gate_jobs(tmp_path, gate_runs_on, ci="[self-hosted, Linux, X64, agentic-pipeline]"):
     manifest = tmp_path / "pipeline.yaml"
     manifest.write_text(
         "version: 1\nstacks: [python]\n"
@@ -84,7 +84,7 @@ def _gate_jobs(tmp_path, gate_runs_on, ci="[self-hosted, Linux, X64, hermes-pipe
 
 
 def test_gate_runs_on_list_applies_to_that_job_only(tmp_path):
-    jobs = _gate_jobs(tmp_path, "[self-hosted, Linux, X64, hermes-pipeline, hermes-heavy]")
+    jobs = _gate_jobs(tmp_path, "[self-hosted, Linux, X64, agentic-pipeline, hermes-heavy]")
     assert jobs["unit"]["runs-on"] == HEAVY
     assert all(j["runs-on"] == SHARED for n, j in jobs.items() if n != "unit")
     assert "setup-python" not in str(jobs["unit"]["steps"])

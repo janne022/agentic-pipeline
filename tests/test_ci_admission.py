@@ -1,8 +1,8 @@
 import pytest
 
-from hermes_pipeline import ci_admission
-from hermes_pipeline.ci_admission import CIAdmissionAuthority
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline import ci_admission
+from agentic_pipeline.ci_admission import CIAdmissionAuthority
+from agentic_pipeline.controller import Controller, ControllerError
 
 HEAD = "a" * 40
 OTHER = "c" * 40

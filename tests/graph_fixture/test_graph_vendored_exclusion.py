@@ -1,6 +1,6 @@
 """The code graph does not index owner-listed vendored trees.
 
-Vendored third-party code (`vendored:` in `.hermes/pipeline.yaml`) is not
+Vendored third-party code (`vendored:` in `.apipe/pipeline.yaml`) is not
 this repository's code. Indexing it lets its call sites resolve by name onto
 the repository's own symbols, which corrupts consumer attribution.
 """
@@ -10,9 +10,9 @@ import logging
 import pytest
 from pathlib import Path
 
-from hermes_pipeline.graph_view import _indexed_py_files
-from hermes_pipeline.repo_graph import extract
-from hermes_pipeline.repo_graph.extract import (
+from agentic_pipeline.graph_view import _indexed_py_files
+from agentic_pipeline.repo_graph import extract
+from agentic_pipeline.repo_graph.extract import (
     clear_vendored_cache,
     discover_files,
     vendored_dirs,
@@ -43,7 +43,7 @@ def _repo(tmp_path: Path, manifest: str | None) -> Path:
     _write(root, "vendor/lib-other/keep.ts", "export function keep() {}\n")
     _write(root, "vendor/lib/VENDORED.md", PROVENANCE)
     if manifest is not None:
-        _write(root, ".hermes/pipeline.yaml", manifest)
+        _write(root, ".apipe/pipeline.yaml", manifest)
     return root
 
 
@@ -149,7 +149,7 @@ def test_cache_invalidates_when_the_manifest_changes(tmp_path, monkeypatch):
     root = _repo(tmp_path, "vendored:\n  - vendor/lib\n")
     calls = _count_manifest_reads(monkeypatch)
     assert vendored_dirs(root) == (("vendor", "lib"),)
-    _write(root, ".hermes/pipeline.yaml", "vendored: []\n")
+    _write(root, ".apipe/pipeline.yaml", "vendored: []\n")
     assert vendored_dirs(root) == ()
     assert calls[0] == 2
 

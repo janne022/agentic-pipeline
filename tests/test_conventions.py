@@ -4,7 +4,7 @@ Card t_ef540eb0. Layout:
 - TestConventionsValidation            — manifest schema (D-V1/D-V2), defaults, exit 2
 - TestDetectMarkersHonoursDeclaredManager — the D-V3 regression in detect_markers
 - TestJsGateNote                       — the visible D-V3 init assumption note
-- TestConventionsReport*               — the `hpipe conventions` CLI contract
+- TestConventionsReport*               — the `apipe conventions` CLI contract
   (undeclared honesty D-V9, conflicts D-V6, aspire WARN D-V4, services D-V5)
 - TestCheckUntouched                   — D-V7: the gate ladder cannot move
 """
@@ -19,12 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.init import (
+from agentic_pipeline.init import (
     _js_gate_note,
     detect_markers,
     proposal_summary,
 )
-from hermes_pipeline.manifest import (
+from agentic_pipeline.manifest import (
     CANONICAL_GENERIC,
     GATE_KEYS,
     LADDER_ORDER,
@@ -36,7 +36,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def write_manifest(tmp_path: Path, text: str) -> Path:
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return p
@@ -48,7 +48,7 @@ def write_manifest(tmp_path: Path, text: str) -> Path:
 
 class TestConventionsValidation:
     def test_missing_manifest_defaults_conventions(self, tmp_path):
-        m = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        m = load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         # g0:allow:secrets t_ef540eb0 — fixture asserts the D-V2 default map;
         # the long key name is the pipeline's vocabulary, not a secret.
         assert m.conventions.to_dict() == {
@@ -128,8 +128,8 @@ _ALLOWED = {
 # ---------------------------------------------------------------------------
 
 def _repo_with_declared_js(tmp_path: Path, manager: str) -> Path:
-    (tmp_path / ".hermes").mkdir(parents=True)
-    (tmp_path / ".hermes" / "pipeline.yaml").write_text(
+    (tmp_path / ".apipe").mkdir(parents=True)
+    (tmp_path / ".apipe" / "pipeline.yaml").write_text(
         f"version: 1\nconventions:\n  js_package_manager: {manager}\n"
     )
     (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
@@ -138,8 +138,8 @@ def _repo_with_declared_js(tmp_path: Path, manager: str) -> Path:
 
 def _repo_with_declared_js_no_pkg(tmp_path: Path, manager: str) -> Path:
     """Declares a JS manager but has no package.json at all (auto vocab test)."""
-    (tmp_path / ".hermes").mkdir(parents=True)
-    (tmp_path / ".hermes" / "pipeline.yaml").write_text(
+    (tmp_path / ".apipe").mkdir(parents=True)
+    (tmp_path / ".apipe" / "pipeline.yaml").write_text(
         f"version: 1\nconventions:\n  js_package_manager: {manager}\n"
     )
     return tmp_path
@@ -207,8 +207,8 @@ class TestDetectMarkersHonoursDeclaredManager:
         D-V2 default."""
         repo = tmp_path / "r"
         repo.mkdir()
-        (repo / ".hermes").mkdir()
-        (repo / ".hermes" / "pipeline.yaml").write_text(
+        (repo / ".apipe").mkdir()
+        (repo / ".apipe" / "pipeline.yaml").write_text(
             "version: 1\nconventions:\n  multi_project_orchestrator: none\n"
         )
         (repo / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
@@ -245,8 +245,8 @@ class TestJsGateNote:
         """Round-1 blocking fix: a conventions block without the js key means
         the gate falls back to artifacts, so the note must not claim pnpm."""
         repo = tmp_path
-        (repo / ".hermes").mkdir()
-        (repo / ".hermes" / "pipeline.yaml").write_text(
+        (repo / ".apipe").mkdir()
+        (repo / ".apipe" / "pipeline.yaml").write_text(
             "version: 1\nconventions:\n  multi_project_orchestrator: none\n"
         )
         (repo / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
@@ -256,7 +256,7 @@ class TestJsGateNote:
 
 
 class TestJsGateNoteWiredToCliFlow:
-    """qa-judge blocker 1: the note must appear in REAL `hpipe init` output.
+    """qa-judge blocker 1: the note must appear in REAL `apipe init` output.
 
     `_js_gate_note` must be called by a product path (`proposal_summary`),
     not just by tests.
@@ -268,12 +268,12 @@ class TestJsGateNoteWiredToCliFlow:
         assert "proposed unit gate assumes pnpm; no pnpm-lock.yaml found" in out
 
     def test_init_repo_cli_flow_prints_the_note(self, tmp_path):
-        """The end-to-end flow: real `init_repo` (what `hpipe init` calls)."""
+        """The end-to-end flow: real `init_repo` (what `apipe init` calls)."""
         repo = _repo_with_declared_js(tmp_path, "pnpm")
         proc = subprocess.run(
             [
                 sys.executable, "-c",
-                "import sys; from hermes_pipeline.init import init_repo; "
+                "import sys; from agentic_pipeline.init import init_repo; "
                 "sys.exit(init_repo(" + json.dumps(str(repo)) + "))",
             ],
             capture_output=True,
@@ -285,14 +285,14 @@ class TestJsGateNoteWiredToCliFlow:
 
 
 # ---------------------------------------------------------------------------
-# 4. `hpipe conventions` — CLI contract via subprocess
+# 4. `apipe conventions` — CLI contract via subprocess
 # ---------------------------------------------------------------------------
 
 def _run_conventions(repo: Path):
     proc = subprocess.run(
         [
             sys.executable, "-c",
-            "import sys; from hermes_pipeline.cli import main; "
+            "import sys; from agentic_pipeline.cli import main; "
             "sys.exit(main(['conventions', '--repo', " + json.dumps(str(repo)) + "]))",
         ],
         capture_output=True,
@@ -312,8 +312,8 @@ PACKAGE_JSON = '{"name": "svc"}'
 
 
 def _manifest(tmp_path: Path, block: str = "") -> None:
-    (tmp_path / ".hermes").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".hermes" / "pipeline.yaml").write_text(f"version: 1\n{block}")
+    (tmp_path / ".apipe").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".apipe" / "pipeline.yaml").write_text(f"version: 1\n{block}")
 
 
 class TestConventionsReportUndeclared:
@@ -327,7 +327,7 @@ class TestConventionsReportUndeclared:
     def test_artifact_written(self, tmp_path):
         _manifest(tmp_path)
         _run_conventions(tmp_path)
-        out = tmp_path / ".hermes" / "artifacts" / "last-conventions.json"
+        out = tmp_path / ".apipe" / "artifacts" / "last-conventions.json"
         assert out.exists()
         data = json.loads(out.read_text())
         assert data["conventions"]["js_package_manager"] == "undeclared"
@@ -421,7 +421,7 @@ class TestConventionsReportAspire:
         proc = _run_conventions(tmp_path)
         assert proc.returncode == 0
         out = json.loads(
-            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+            (tmp_path / ".apipe" / "artifacts" / "last-conventions.json").read_text()
         )
         services = out["services"]
         assert set(services) == {"web", "server"}
@@ -435,7 +435,7 @@ class TestConventionsReportAspire:
         _service(tmp_path / "svc" / "src" / "pkg", "pyproject.toml", PYPROJECT)
         proc = _run_conventions(tmp_path)
         out = json.loads(
-            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+            (tmp_path / ".apipe" / "artifacts" / "last-conventions.json").read_text()
         )
         assert out["services"] == ["svc"]
 
@@ -450,7 +450,7 @@ class TestConventionsReportAspire:
         proc = _run_conventions(tmp_path)
         assert proc.returncode == 0
         out = json.loads(
-            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+            (tmp_path / ".apipe" / "artifacts" / "last-conventions.json").read_text()
         )
         assert out["services"] == ["app"]
         assert "WARNING" not in proc.stdout
@@ -465,7 +465,7 @@ class TestConventionsReportAspire:
         _service(tmp_path / "real", "go.mod", "module real\n")
         proc = _run_conventions(tmp_path)
         out = json.loads(
-            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+            (tmp_path / ".apipe" / "artifacts" / "last-conventions.json").read_text()
         )
         assert set(out["services"]) == {"svc", "real"}
         assert "svc/.venv" not in out["services"]
@@ -510,7 +510,7 @@ class TestPartialBlockPerKeyDeclaredness:
         _manifest(tmp_path, "conventions:\n  multi_project_orchestrator: none\n")
         _run_conventions(tmp_path)
         data = json.loads(
-            (tmp_path / ".hermes" / "artifacts" / "last-conventions.json").read_text()
+            (tmp_path / ".apipe" / "artifacts" / "last-conventions.json").read_text()
         )
         assert data["conventions"] == {
             "js_package_manager": "undeclared",
@@ -552,10 +552,10 @@ class TestConventionsCliSemantics:
     def test_documented_in_readme(self):
         """Acceptance: the subcommand is documented in the README CLI table."""
         readme = (REPO / "README.md").read_text()
-        assert "hpipe conventions" in readme
+        assert "apipe conventions" in readme
 
 # ---------------------------------------------------------------------------
-# 5. D-V7: `hpipe check` untouched — the ladder cannot see this block
+# 5. D-V7: `apipe check` untouched — the ladder cannot see this block
 # ---------------------------------------------------------------------------
 
 class TestCheckUntouched:
@@ -573,21 +573,21 @@ class TestCheckUntouched:
         gates main's manifest now declares, `conventions:` adds NOTHING to
         GATE_KEYS, CANONICAL_GENERIC or LADDER_ORDER — and a manifest with a
         conventions block validates to the same gate plan as one without."""
-        from hermes_pipeline.manifest import GATE_KEYS as GK
-        from hermes_pipeline.manifest import LADDER_ORDER as LO, CANONICAL_GENERIC as CG
+        from agentic_pipeline.manifest import GATE_KEYS as GK
+        from agentic_pipeline.manifest import LADDER_ORDER as LO, CANONICAL_GENERIC as CG
 
         assert not any("convention" in k for k in GK)
         assert not any("convention" in n for n, _ in LO)
         assert not any("convention" in k for k in CG)
 
         _manifest(tmp_path)
-        m_conv = load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+        m_conv = load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         assert "conventions" not in m_conv.raw.get("gates", {})
         assert m_conv.conventions is not None
 
     def test_run_checks_identical_with_and_without_block(self, tmp_path):
         """run_checks exit code + gate list identical with/without conventions."""
-        from hermes_pipeline.runner import run_checks
+        from agentic_pipeline.runner import run_checks
 
         diff = (
             "diff --git a/src/app.py b/src/app.py\n"
@@ -597,11 +597,11 @@ class TestCheckUntouched:
 
         def run(block: str):
             repo = tmp_path / ("r_" + ("block" if block else "plain"))
-            (repo / ".hermes").mkdir(parents=True)
-            (repo / ".hermes" / "pipeline.yaml").write_text(f"version: 1\n{block}")
+            (repo / ".apipe").mkdir(parents=True)
+            (repo / ".apipe" / "pipeline.yaml").write_text(f"version: 1\n{block}")
             code = run_checks(repo, diff=diff)
             data = json.loads(
-                (repo / ".hermes" / "artifacts" / "last-check.json").read_text()
+                (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
             )
             return code, [g["name"] for g in data["gates"]], [g["status"] for g in data["gates"]]
 

@@ -4,7 +4,7 @@ Status: offline only. No provider is contacted; nothing here probes a live model
 
 ## Policy
 
-`.hermes/model-policy.json` (CODEOWNERS) holds the tiers (`strong`, `standard`, `cheap`),
+`.apipe/model-policy.json` (CODEOWNERS) holds the tiers (`strong`, `standard`, `cheap`),
 the allowlist, optional `routes`, `harnesses` and `ceilings`. A per-call allowlist or
 ceiling may only narrow it. Precedence for the tier of a stage/role:
 run override, harness, project, global (shipped defaults). The winning layer is recorded.

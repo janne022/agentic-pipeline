@@ -1,4 +1,4 @@
-"""Behavior tests for the `hpipe graph view` command.
+"""Behavior tests for the `apipe graph view` command.
 
 The export path must be a real command whose output the view reads, so these
 tests drive the CLI exactly as a person or an agent would and assert on what
@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 
 def _commit(repo: Path) -> Path:
@@ -68,7 +68,7 @@ class TestGraphViewCommand:
         assert exit_code == 2
         err = capsys.readouterr().err
         assert "no graph snapshot" in err
-        assert "hpipe graph build" in err
+        assert "apipe graph build" in err
 
     def test_view_builds_the_snapshot_on_request(
         self, seeded: Path, capsys: pytest.CaptureFixture[str]

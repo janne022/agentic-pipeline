@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.controller import Controller, ControllerError
 
 HERE = Path(__file__).resolve().parent
 HEAD = "a" * 40

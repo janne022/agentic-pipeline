@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_pipeline import controller as ctl
+from agentic_pipeline import controller as ctl
 import importlib.util
 from pathlib import Path
 

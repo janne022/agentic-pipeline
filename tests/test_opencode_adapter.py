@@ -6,8 +6,8 @@ import urllib.error
 
 import pytest
 
-from hermes_pipeline import opencode_adapter as oc
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline import opencode_adapter as oc
+from agentic_pipeline.controller import Controller, ControllerError
 
 
 SESSION = "ses_testabc123"

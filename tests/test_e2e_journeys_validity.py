@@ -7,7 +7,7 @@ Rule 4: scenario titles are shaped ``Capability - state``.
 
 import json
 
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline.runner import run_checks
 
 CLEAN_DIFF = (
     "diff --git a/src/app.py b/src/app.py\n"
@@ -23,9 +23,9 @@ E2E_MANIFEST = "version: 1\ngates:\n  e2e: { cmd: \"true\" }\n"
 
 def make_repo(tmp_path, feature_text: str, stem: str = "add-recipe", tag: bool = True):
     repo = tmp_path / "repo"
-    (repo / ".hermes").mkdir(parents=True)
-    (repo / ".hermes" / "pipeline.yaml").write_text(E2E_MANIFEST)
-    journeys = repo / ".hermes" / "journeys"
+    (repo / ".apipe").mkdir(parents=True)
+    (repo / ".apipe" / "pipeline.yaml").write_text(E2E_MANIFEST)
+    journeys = repo / ".apipe" / "journeys"
     journeys.mkdir()
     (journeys / f"{stem}.feature").write_text(feature_text)
     if tag:
@@ -39,7 +39,7 @@ def make_repo(tmp_path, feature_text: str, stem: str = "add-recipe", tag: bool =
 
 def gate_after(repo):
     code = run_checks(repo, diff=CLEAN_DIFF, only=["e2e"])
-    data = json.loads((repo / ".hermes/artifacts/last-check.json").read_text())
+    data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
     return code, data["gates"][0]
 
 
@@ -155,8 +155,8 @@ class TestRule4:
 class TestSkip:
     def test_absent_journeys_dir_skips_with_note(self, tmp_path):
         repo = tmp_path / "repo"
-        (repo / ".hermes").mkdir(parents=True)
-        (repo / ".hermes" / "pipeline.yaml").write_text(E2E_MANIFEST)
+        (repo / ".apipe").mkdir(parents=True)
+        (repo / ".apipe" / "pipeline.yaml").write_text(E2E_MANIFEST)
         code, gate = gate_after(repo)
         assert code == 0
         assert gate["status"] == "PASS"
@@ -164,7 +164,7 @@ class TestSkip:
 
     def test_empty_journeys_dir_skips_with_note(self, tmp_path):
         repo = make_repo(tmp_path, "Feature: x\n", tag=False)
-        (repo / ".hermes" / "journeys" / "add-recipe.feature").unlink()
+        (repo / ".apipe" / "journeys" / "add-recipe.feature").unlink()
         code, gate = gate_after(repo)
         assert code == 0
         assert gate["status"] == "PASS"
@@ -175,7 +175,7 @@ class TestEncoding:
     def test_non_utf8_feature_is_read_tolerantly_not_a_crash(self, tmp_path):
         """A cp1252 byte must not raise out of the pre-check (no gate status)."""
         repo = make_repo(tmp_path, COMPLETE)
-        feature = repo / ".hermes" / "journeys" / "add-recipe.feature"
+        feature = repo / ".apipe" / "journeys" / "add-recipe.feature"
         feature.write_bytes(COMPLETE.encode("utf-8") + b"  # en dash \x96 latin-1\n")
         code, gate = gate_after(repo)
         assert code == 0, gate

@@ -1,4 +1,4 @@
-"""Slot limit, wait bound, clamp and run timeout of the hpipe-dev tools."""
+"""Slot limit, wait bound, clamp and run timeout of the apipe-dev tools."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from hermes_pipeline import dev_mcp, dev_slots
+from agentic_pipeline import dev_mcp, dev_slots
 
 
 def test_second_acquire_waits_then_gets_the_slot(tmp_path: Path) -> None:
@@ -44,7 +44,7 @@ def test_two_slots_allow_two_holders(tmp_path: Path) -> None:
 
 def test_lock_of_a_dead_process_is_acquirable(tmp_path: Path) -> None:
     code = (
-        "import sys, time; from pathlib import Path; from hermes_pipeline import dev_slots\n"
+        "import sys, time; from pathlib import Path; from agentic_pipeline import dev_slots\n"
         "s = dev_slots.try_acquire('dead', Path(sys.argv[1]), 1)\n"
         "print('held' if s else 'none', flush=True); time.sleep(60)\n"
     )
@@ -79,9 +79,9 @@ def test_clamp_math() -> None:
 
 
 def test_env_overrides(monkeypatch) -> None:
-    monkeypatch.setenv("HPIPE_DEV_TEST_SLOTS", "3")
+    monkeypatch.setenv("APIPE_DEV_TEST_SLOTS", "3")
     monkeypatch.setenv(dev_slots.WAIT_ENV, "99999")
-    monkeypatch.setenv("HPIPE_DEV_TEST_TIMEOUT_S", "bogus")
+    monkeypatch.setenv("APIPE_DEV_TEST_TIMEOUT_S", "bogus")
     assert dev_slots.slot_count() == 3
     assert dev_slots.wait_limit_s() == dev_slots.TOTAL_CAP_S - dev_slots.MIN_RUN_S
     assert dev_slots.run_limit_s() == dev_slots.DEFAULT_RUN_S
@@ -99,8 +99,8 @@ def test_run_timeout_kills_the_process_and_flags_timed_out() -> None:
 
 def test_wsl_pytest_reports_busy_when_the_slot_is_held(tmp_path: Path, monkeypatch) -> None:
     locks = tmp_path / "locks"
-    monkeypatch.setenv("HPIPE_DEV_LOCK_DIR", str(locks))
-    monkeypatch.setenv("HPIPE_DEV_TEST_SLOTS", "1")
+    monkeypatch.setenv("APIPE_DEV_LOCK_DIR", str(locks))
+    monkeypatch.setenv("APIPE_DEV_TEST_SLOTS", "1")
     monkeypatch.setenv(dev_slots.WAIT_ENV, "0")
     wt = tmp_path / "wt-1"
     wt.mkdir()

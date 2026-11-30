@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
-from hermes_pipeline import mergedecide
-from hermes_pipeline.mergedecide import merge_exec
+from agentic_pipeline import mergedecide
+from agentic_pipeline.mergedecide import merge_exec
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 NEW = "a" * 40
 
@@ -66,7 +66,7 @@ def _mergeable_script(monkeypatch, *, head=HEAD, merge_calls=None,
     """
     state = {"mtime": 0}
     paths = changed_paths if changed_paths is not None else [
-        "src/hermes_pipeline/mergedecide.py"]
+        "src/agentic_pipeline/mergedecide.py"]
 
     def merge_commit(argv):
         state["mtime"] += 1

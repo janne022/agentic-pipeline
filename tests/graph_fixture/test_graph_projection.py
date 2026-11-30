@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.graph_view import (
+from agentic_pipeline.graph_view import (
     GraphViewError,
     NODE_CAPS,
     VERIFICATION,
@@ -146,7 +146,7 @@ class TestSnapshotDiscipline:
 
         message = str(excinfo.value)
         assert "no graph snapshot" in message
-        assert "hpipe graph build --repo" in message
+        assert "apipe graph build --repo" in message
 
     def test_missing_snapshot_reports_the_fact_without_building(
         self, tmp_path: Path
@@ -157,7 +157,7 @@ class TestSnapshotDiscipline:
         with pytest.raises(GraphViewError):
             read_snapshot(repo)
 
-        assert not (repo / ".hermes" / "graph").exists()
+        assert not (repo / ".apipe" / "graph").exists()
 
     def test_read_snapshot_reports_the_mode_backend_and_counts(self, seeded: Path) -> None:
         snapshot = read_snapshot(seeded, build=True)
@@ -322,7 +322,7 @@ class TestContractMatching:
                 assert "no connecting graph edge" in contract["classification_reading"]
 
     def test_unmatched_contract_states_which_side_is_missing(self, seeded: Path) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         view = project_graph(seeded, build=True)
         contracts = view["contracts"]
@@ -593,7 +593,7 @@ class TestBounding:
             assert info["truncated"] is False
 
     def test_a_graph_over_the_cap_is_truncated_and_says_so(self, seeded: Path) -> None:
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         original = dict(graph_view.NODE_CAPS)
         try:
@@ -642,7 +642,7 @@ class TestDegradedCoverage:
 
 class TestZeroMatchDiscipline:
     def test_a_query_value_with_no_rows_reports_no_recorded_match(self, seeded: Path) -> None:
-        from hermes_pipeline.graph_view import find_node, lookup_result
+        from agentic_pipeline.graph_view import find_node, lookup_result
 
         result = lookup_result(read_snapshot(seeded, build=True), "definition", "not_a_symbol")
 
@@ -651,7 +651,7 @@ class TestZeroMatchDiscipline:
         assert "absent from source" in result["reading"]
 
     def test_a_resolved_symbol_reports_the_rows_it_found(self, seeded: Path) -> None:
-        from hermes_pipeline.graph_view import lookup_result
+        from agentic_pipeline.graph_view import lookup_result
 
         result = lookup_result(read_snapshot(seeded, build=True), "definition", "greet")
 
@@ -687,7 +687,7 @@ class TestNoSnapshotProjection:
         with pytest.raises(GraphViewError) as excinfo:
             project_graph(repo, build=False)
 
-        assert "hpipe graph build --repo" in str(excinfo.value)
+        assert "apipe graph build --repo" in str(excinfo.value)
 
     def test_a_missing_repo_is_reported_as_a_path_problem(self, tmp_path: Path) -> None:
         with pytest.raises(GraphViewError) as excinfo:

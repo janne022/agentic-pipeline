@@ -80,4 +80,4 @@ evidence:
 A change that answers none of them waits.
 
 The current plan that follows from this is in
-[#265](https://github.com/janne022/hermes-pipeline/issues/265).
+[#265](https://github.com/janne022/agentic-pipeline/issues/265).

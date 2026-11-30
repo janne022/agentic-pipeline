@@ -83,7 +83,7 @@ def test_runner_labels_match_release_without_heavy(cd):
     release = _load(WORKFLOWS / "release.yml")
     labels = _job(cd)["runs-on"]
     assert labels == release["jobs"]["release"]["runs-on"]
-    assert labels == ["self-hosted", "Linux", "X64", "hermes-pipeline"]
+    assert labels == ["self-hosted", "Linux", "X64", "agentic-pipeline"]
     assert "hermes-heavy" not in labels
 
 
@@ -139,7 +139,7 @@ def test_dev_version_and_smoke_test_exist(cd):
     runs = _runs(cd)
     assert ".dev" in runs and "rev-list --count HEAD" in runs
     assert "uv version" in runs
-    assert 'hpipe" --help' in runs and "import hermes_pipeline" in runs
+    assert 'apipe" --help' in runs and "import agentic_pipeline" in runs
     assert "SHA256SUMS" in runs and "sha256sum -c" in runs
     assert "oras pull" in runs
 
@@ -166,8 +166,8 @@ def test_push_step_passes_real_file_names_to_oras(cd, tmp_path):
     """A '*.whl:<type>' word is not a glob match, so bash would pass it literally."""
     dist = tmp_path / "dist"
     dist.mkdir()
-    for name in ("hermes_pipeline-0.1.0.dev7-py3-none-any.whl",
-                 "hermes_pipeline-0.1.0.dev7.tar.gz", "SHA256SUMS"):
+    for name in ("agentic_pipeline-0.1.0.dev7-py3-none-any.whl",
+                 "agentic_pipeline-0.1.0.dev7.tar.gz", "SHA256SUMS"):
         (dist / name).write_text("x")
     stub = tmp_path / "bin"
     stub.mkdir()
@@ -177,7 +177,7 @@ def test_push_step_passes_real_file_names_to_oras(cd, tmp_path):
     env = {
         "PATH": f"{stub}{os.pathsep}{os.environ.get('PATH', '')}",
         "RUNNER_TEMP": str(tmp_path),
-        "OCI_REF": "ghcr.io/o/r/hermes-pipeline",
+        "OCI_REF": "ghcr.io/o/r/agentic-pipeline",
         "HEAD_SHA": "a" * 40,
         "DEV_VERSION": "0.1.0.dev7",
         "REPOSITORY": "o/r",
@@ -185,15 +185,15 @@ def test_push_step_passes_real_file_names_to_oras(cd, tmp_path):
     }
     subprocess.run(["bash", "-c", _push_step(cd)["run"]], cwd=tmp_path, env=env, check=True)
     args = log.read_text().splitlines()
-    assert "hermes_pipeline-0.1.0.dev7-py3-none-any.whl:application/vnd.hermes-pipeline.wheel.v1" in args
-    assert "hermes_pipeline-0.1.0.dev7.tar.gz:application/vnd.hermes-pipeline.sdist.v1" in args
+    assert "agentic_pipeline-0.1.0.dev7-py3-none-any.whl:application/vnd.agentic-pipeline.wheel.v1" in args
+    assert "agentic_pipeline-0.1.0.dev7.tar.gz:application/vnd.agentic-pipeline.sdist.v1" in args
     assert "SHA256SUMS:text/plain" in args
     assert not any("*" in a for a in args)
 
 
 def test_push_step_refuses_a_missing_wheel(cd, tmp_path):
     (tmp_path / "dist").mkdir()
-    (tmp_path / "dist" / "hermes_pipeline-0.1.0.dev7.tar.gz").write_text("x")
+    (tmp_path / "dist" / "agentic_pipeline-0.1.0.dev7.tar.gz").write_text("x")
     env = {"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(tmp_path),
            "OCI_REF": "x", "HEAD_SHA": "a" * 40, "DEV_VERSION": "0.1.0.dev7"}
     res = subprocess.run(["bash", "-c", _push_step(cd)["run"]], cwd=tmp_path, env=env,

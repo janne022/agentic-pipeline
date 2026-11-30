@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.controller import Controller, ControllerError, DEFAULT_CODEX_ALLOWLIST
-from hermes_pipeline.model_routing import (
+from agentic_pipeline.controller import Controller, ControllerError, DEFAULT_CODEX_ALLOWLIST
+from agentic_pipeline.model_routing import (
     ModelPolicyError,
     ModelPolicyVersionError,
     load_model_policy,
@@ -18,17 +18,17 @@ from hermes_pipeline.model_routing import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+TEST_REPO = "janne022/agentic-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 
 def _policy() -> dict:
-    return json.loads((REPO_ROOT / ".hermes/model-policy.json").read_text(encoding="utf-8"))
+    return json.loads((REPO_ROOT / ".apipe/model-policy.json").read_text(encoding="utf-8"))
 
 
 def _write(root: Path, data) -> None:
-    (root / ".hermes").mkdir(parents=True, exist_ok=True)
+    (root / ".apipe").mkdir(parents=True, exist_ok=True)
     text = data if isinstance(data, str) else json.dumps(data)
-    (root / ".hermes/model-policy.json").write_text(text, encoding="utf-8")
+    (root / ".apipe/model-policy.json").write_text(text, encoding="utf-8")
 
 
 def test_shipped_policy_is_valid_and_matches_default_allowlist():
@@ -189,7 +189,7 @@ def test_policy_in_linked_worktree_is_ignored_and_main_root_policy_used(tmp_path
 
 
 def test_policy_root_refuses_worktrees_checkout_without_git(tmp_path):
-    from hermes_pipeline.model_routing import policy_root
+    from agentic_pipeline.model_routing import policy_root
 
     inside = tmp_path / ".worktrees" / "x"
     inside.mkdir(parents=True)
@@ -207,7 +207,7 @@ def test_per_call_provider_and_tier_defaults_warn(key, value):
 
 # --- resolver (#145 PR C) ---------------------------------------------------
 
-from hermes_pipeline import model_routing as mr  # noqa: E402
+from agentic_pipeline import model_routing as mr  # noqa: E402
 
 
 def _bound_policy() -> dict:

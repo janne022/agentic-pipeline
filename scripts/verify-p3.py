@@ -2,7 +2,7 @@
 
 Run: uv run python scripts/verify-p3.py
 Executes P3 pytest suite, runs the real Cucumber P3 scenarios (@ci, @qa,
-@visual, @release) against the hpipe controller and disposable repositories,
+@visual, @release) against the apipe controller and disposable repositories,
 verifies frozen delivery.feature hash, records rebaseline to P3 harness, and
 classifies remaining P4-P6 scenarios honestly.
 """
@@ -15,13 +15,13 @@ import sys
 import uuid
 import yaml
 
-from hermes_pipeline.acceptance_executor import digest, execute, freeze, rebaseline, verify_frozen
-from hermes_pipeline.acceptance_reports import junit_results
-from hermes_pipeline.controller import Controller, validate_milestone_dag
-from hermes_pipeline.testing_contracts import resolve_strategy, validate_contract
+from agentic_pipeline.acceptance_executor import digest, execute, freeze, rebaseline, verify_frozen
+from agentic_pipeline.acceptance_reports import junit_results
+from agentic_pipeline.controller import Controller, validate_milestone_dag
+from agentic_pipeline.testing_contracts import resolve_strategy, validate_contract
 
 root = Path(__file__).resolve().parents[1]
-out = root / ".hermes/artifacts/pipeline-v2" / f"p3-{uuid.uuid4()}"
+out = root / ".apipe/artifacts/pipeline-v2" / f"p3-{uuid.uuid4()}"
 out.mkdir(parents=True, mode=0o700)
 
 delivery_sha = digest((root / "features/pipeline-v2/delivery.feature").read_bytes())
@@ -87,7 +87,7 @@ disp_repo.mkdir(parents=True)
 subprocess.run(["git", "init", "-q", "-b", "main"], cwd=disp_repo, check=True)
 subprocess.run(["git", "config", "user.name", "janne022"], cwd=disp_repo, check=True)
 subprocess.run(["git", "config", "user.email", "jannis020609@gmail.com"], cwd=disp_repo, check=True)
-(disp_repo / ".gitignore").write_text(".hermes/\n__pycache__/\n*.pyc\n")
+(disp_repo / ".gitignore").write_text(".apipe/\n__pycache__/\n*.pyc\n")
 (disp_repo / "test_p3_smoke.py").write_text("def test_p3():\n    assert True\n")
 subprocess.run(["git", "add", "."], cwd=disp_repo, check=True)
 subprocess.run(["git", "commit", "-q", "-m", "init disposable"], cwd=disp_repo, check=True)
@@ -95,7 +95,7 @@ disp_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=disp_repo,
 
 c_state = ctrl.create_feature(
     "pipeline-v2-P3",
-    repository="janne022/hermes-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+    repository="janne022/agentic-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
     worktree_path=str(disp_repo),
     branch="main",
     base_sha=disp_head,

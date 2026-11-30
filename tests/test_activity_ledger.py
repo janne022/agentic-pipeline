@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import activity_ledger as al
-from hermes_pipeline.cli import main as cli_main
+from agentic_pipeline import activity_ledger as al
+from agentic_pipeline.cli import main as cli_main
 
 CMD_TEXT = "echo marker-command-text-zq"
 
@@ -22,7 +22,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def ledger(root: Path, session: str = "s1") -> list[dict]:
-    p = root / ".hermes" / "runs" / f"{session}.jsonl"
+    p = root / ".apipe" / "runs" / f"{session}.jsonl"
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
 
 
@@ -41,7 +41,7 @@ def test_main_write_is_attributed_to_main(repo):
     assert e["actor"] == "main" and e["tool"] == "Write" and e["path"] == "a.py"
     assert e["agent_id"] is None
     assert set(e) == {"ts", "event", "actor", "agent_id", "tool", "path"}
-    assert "TOP" not in (repo / ".hermes/runs/s1.jsonl").read_text()
+    assert "TOP" not in (repo / ".apipe/runs/s1.jsonl").read_text()
 
 
 def test_subagent_edit_is_attributed_to_agent_type(repo):
@@ -57,12 +57,12 @@ def test_agent_spawn_defaults_to_general_purpose(repo):
     a, b = ledger(repo)
     assert a["spawn"] == "general-purpose" and a["model"] is None
     assert b["spawn"] == "qa-judge" and b["model"] == "sonnet"
-    assert "CMD_TEXT PROMPT" not in (repo / ".hermes/runs/s1.jsonl").read_text()
+    assert "CMD_TEXT PROMPT" not in (repo / ".apipe/runs/s1.jsonl").read_text()
 
 
 def test_bash_command_text_never_stored(repo):
     al.record(payload(tool="Bash", tool_input={"command": CMD_TEXT}), repo)
-    text = (repo / ".hermes/runs/s1.jsonl").read_text()
+    text = (repo / ".apipe/runs/s1.jsonl").read_text()
     assert "marker-command-text" not in text and "echo" not in text
     assert ledger(repo)[0]["path"] is None
 
@@ -70,12 +70,12 @@ def test_bash_command_text_never_stored(repo):
 @pytest.mark.parametrize("sid", ["../x", "a/b", "", "a b", None, 5])
 def test_bad_session_id_refused(repo, sid):
     al.record(payload(tool="Bash", session_id=sid), repo)
-    assert not (repo / ".hermes").exists()
+    assert not (repo / ".apipe").exists()
 
 
 def test_gitignore_created(repo):
     al.record(payload(tool="Bash"), repo)
-    assert (repo / ".hermes/runs/.gitignore").read_text().strip() == "*"
+    assert (repo / ".apipe/runs/.gitignore").read_text().strip() == "*"
     al.record(payload(tool="Bash"), repo)
     assert len(ledger(repo)) == 2
 
@@ -111,7 +111,7 @@ def test_hook_main_exits_zero_on_garbage(repo, monkeypatch):
 
 
 def test_hook_main_exits_zero_on_unwritable_root(repo, monkeypatch):
-    (repo / ".hermes").write_text("a file, so mkdir fails")
+    (repo / ".apipe").write_text("a file, so mkdir fails")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
     err = io.StringIO()
     rc = al.hook_main(io.StringIO(json.dumps(payload(tool="Bash"))), io.StringIO(), err)
@@ -122,11 +122,11 @@ def test_hook_main_outside_git_repo_does_nothing(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     p = payload(tool="Bash", cwd=str(tmp_path))
     assert al.hook_main(io.StringIO(json.dumps(p)), io.StringIO(), io.StringIO()) == 0
-    assert not (tmp_path / ".hermes").exists()
+    assert not (tmp_path / ".apipe").exists()
 
 
 def test_module_entry_point_runs_as_script(repo):
-    r = subprocess.run([sys.executable, "-m", "hermes_pipeline.activity_ledger"],
+    r = subprocess.run([sys.executable, "-m", "agentic_pipeline.activity_ledger"],
                        input="garbage", capture_output=True, text=True)
     assert r.returncode == 0
 
@@ -158,7 +158,7 @@ def test_empty_table():
 
 
 def _write_session(root: Path, session: str, rows: list[dict]) -> Path:
-    d = root / ".hermes" / "runs"
+    d = root / ".apipe" / "runs"
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{session}.jsonl"
     p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")

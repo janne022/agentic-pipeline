@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import pytest
 
-from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.native_adapter import (
+from agentic_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.native_adapter import (
     probe_native_environment,
     create_disposable_native_board,
     NativeBoardAdapter,

@@ -11,15 +11,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.manifest import ManifestError, load_validate
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.manifest import ManifestError, load_validate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CANCEL_API = "actions/runs/$GITHUB_RUN_ID/cancel"
 
 
 def _write(tmp_path, ci_extra=""):
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
         "version: 1\nstacks: [python]\n"

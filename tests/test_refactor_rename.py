@@ -1,4 +1,4 @@
-r"""Behavior tests for ``hpipe refactor rename`` (card t_d8a19365).
+r"""Behavior tests for ``apipe refactor rename`` (card t_d8a19365).
 
 Fixtures carry deliberately odd formatting and alignment: the rewrite is a
 concrete-syntax splice on identifier nodes, so only the identifier byte span
@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.cli import main
-from hermes_pipeline.repo_graph import build_graph, query_graph
+from agentic_pipeline.cli import main
+from agentic_pipeline.repo_graph import build_graph, query_graph
 
 
 def _write(path: Path, content: str) -> None:
@@ -24,12 +24,12 @@ def _write(path: Path, content: str) -> None:
 
 
 def _seed_commit(repo: Path) -> None:
-    # Mirror the real repo: the graph store lives under .hermes/ and stays
+    # Mirror the real repo: the graph store lives under .apipe/ and stays
     # invisible to `git status --porcelain`, so a fixture yields exactly the
     # source files it wrote.
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)
-    (repo / ".git" / "info" / "exclude").write_text(".hermes/\n", encoding="utf-8")
+    (repo / ".git" / "info" / "exclude").write_text(".apipe/\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(
         ["git", "-c", "user.name=Kanban Test",
@@ -356,7 +356,7 @@ class TestBlocks:
 
     def test_boundary_edge_on_the_symbol_refuses(self, tmp_path: Path, capsys) -> None:
         """With a PUBLISHES_TO edge recorded, the same rename refuses."""
-        import hermes_pipeline.refactor_rename as rr
+        import agentic_pipeline.refactor_rename as rr
 
         repo, store = self._setup(tmp_path, "def delta(a):\n    return a\n")
         original = rr._boundary_edges
@@ -436,7 +436,7 @@ class TestVerification:
         """The negative test: when the post-apply re-extraction reports a real
         node/edge delta for an affected file, the rename is a FAILURE with the
         file and both counts named."""
-        import hermes_pipeline.refactor_rename as rr
+        import agentic_pipeline.refactor_rename as rr
 
         repo, store = _simple_repo(tmp_path)
         real = rr._affected_counts
@@ -471,15 +471,15 @@ class TestVerification:
         """Guards the negative test: a real rename really is count-stable."""
         repo, store = _simple_repo(tmp_path)
         before = __import__(
-            "hermes_pipeline.refactor_rename", fromlist=["_affected_counts"]
+            "agentic_pipeline.refactor_rename", fromlist=["_affected_counts"]
         )._affected_counts(str(store), ["src/alu.py"])
 
         _run(repo, SIMPLE_SYMBOL, "sum_bits", store, capsys, "--apply")
 
-        from hermes_pipeline.repo_graph.service import active_graph_store_path
+        from agentic_pipeline.repo_graph.service import active_graph_store_path
 
         after = __import__(
-            "hermes_pipeline.refactor_rename", fromlist=["_affected_counts"]
+            "agentic_pipeline.refactor_rename", fromlist=["_affected_counts"]
         )._affected_counts(str(active_graph_store_path(repo)), ["src/alu.py"])
         assert before == after
 
@@ -497,7 +497,7 @@ class TestSnapshotDiscipline:
         state_file = Path(str(store) + ".state.json")
         state_before = state_file.read_text(encoding="utf-8")
         marker_before = sorted(
-            p.name for p in (repo / ".hermes" / "graph").iterdir()
+            p.name for p in (repo / ".apipe" / "graph").iterdir()
         )
         # Edit the very file the rename would touch, AFTER the snapshot.
         _write(
@@ -514,7 +514,7 @@ class TestSnapshotDiscipline:
         assert "reindex" in payload["blocks"][0]["next_step"]
         # it must NOT rebuild, and must NOT write
         assert state_file.read_text(encoding="utf-8") == state_before
-        assert sorted(p.name for p in (repo / ".hermes" / "graph").iterdir()) == \
+        assert sorted(p.name for p in (repo / ".apipe" / "graph").iterdir()) == \
             marker_before
         text = (repo / "src" / "alu.py").read_text(encoding="utf-8")
         assert "sum_bits" not in text
@@ -600,7 +600,7 @@ class TestBoundedDisplay:
 class TestConsoleScript:
     """The real entry point must reach the rename.
 
-    ``hpipe`` is a console script that calls ``main()`` with NO argv, so a
+    ``apipe`` is a console script that calls ``main()`` with NO argv, so a
     dispatch that only inspects a passed-in list is dead in production. The
     unit tests all pass an explicit argv and cannot see this.
     """
@@ -608,7 +608,7 @@ class TestConsoleScript:
     def test_console_script_reaches_the_rename(self, tmp_path: Path) -> None:
         repo, _ = _simple_repo(tmp_path)
         proc = subprocess.run(
-            ["uv", "run", "hpipe", "refactor", "rename", "--repo", str(repo),
+            ["uv", "run", "apipe", "refactor", "rename", "--repo", str(repo),
              "--symbol", SIMPLE_SYMBOL, "--to", "sum_bits"],
             cwd=Path(__file__).resolve().parent.parent,
             capture_output=True, text=True,

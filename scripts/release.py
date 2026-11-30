@@ -85,7 +85,7 @@ def cmd_tag(root: Path, remote: str = "origin", branch: str = "main") -> int:
 
 
 def main(argv: list[str] | None = None, root: Path | None = None) -> int:
-    parser = argparse.ArgumentParser(description="hermes-pipeline release helper")
+    parser = argparse.ArgumentParser(description="agentic-pipeline release helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
     bump = sub.add_parser("bump", help="bump the pyproject version")
     bump.add_argument("part", choices=["patch", "minor", "major"])

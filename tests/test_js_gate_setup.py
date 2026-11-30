@@ -4,9 +4,9 @@ import json
 import pytest
 import yaml
 
-from hermes_pipeline.citemplate import generate_workflow
-from hermes_pipeline.init import detect_markers, propose_manifest_yaml
-from hermes_pipeline.manifest import ManifestError, load_validate
+from agentic_pipeline.citemplate import generate_workflow
+from agentic_pipeline.init import detect_markers, propose_manifest_yaml
+from agentic_pipeline.manifest import ManifestError, load_validate
 
 SCRIPTS = {"typecheck": "tsc --noEmit", "lint": "next lint", "test": "vitest run",
            "build": "next build"}
@@ -27,7 +27,7 @@ def _repo(tmp_path, *, pm=None, lock=None, nvmrc="20", engines=None):
 
 
 def _manifest(tmp_path, body):
-    p = tmp_path / ".hermes" / "pipeline.yaml"
+    p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(body)
     return load_validate(p)

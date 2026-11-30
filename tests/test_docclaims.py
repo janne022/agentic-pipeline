@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import docclaims
-from hermes_pipeline.cli import main as hpipe
-from hermes_pipeline.manifest import LADDER_ORDER, ManifestError, load_validate, plan_gates
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline import docclaims
+from agentic_pipeline.cli import main as apipe
+from agentic_pipeline.manifest import LADDER_ORDER, ManifestError, load_validate, plan_gates
+from agentic_pipeline.runner import run_checks
 
 ROOT = Path(__file__).resolve().parents[1]
 CLEAN_DIFF = (
@@ -67,7 +67,7 @@ def make_repo(tmp_path, *, registers=(1, 17), manifest=None, docs=None,
     if write_manifest:
         write(
             tmp_path,
-            ".hermes/pipeline.yaml",
+            ".apipe/pipeline.yaml",
             manifest or manifest_text(id_pattern=id_pattern),
         )
     write(tmp_path, "docs/decisions.md", register_text(*registers))
@@ -78,12 +78,12 @@ def make_repo(tmp_path, *, registers=(1, 17), manifest=None, docs=None,
 
 def check(tmp_path, *gates):
     diff = write(tmp_path, "d.patch", CLEAN_DIFF)
-    return hpipe(["check", "--repo", str(tmp_path), "--diff", str(diff), *gates])
+    return apipe(["check", "--repo", str(tmp_path), "--diff", str(diff), *gates])
 
 
 def artifact(tmp_path):
     return json.loads(
-        (Path(tmp_path) / ".hermes" / "artifacts" / "last-check.json").read_text()
+        (Path(tmp_path) / ".apipe" / "artifacts" / "last-check.json").read_text()
     )
 
 
@@ -225,8 +225,8 @@ def _spec():
 
 class TestManifestSpec:
     def test_all_three_fields_default(self, tmp_path):
-        write(tmp_path, ".hermes/pipeline.yaml", "version: 1\ndoc_claims: {}\n")
-        spec = load_validate(tmp_path / ".hermes/pipeline.yaml").doc_claims
+        write(tmp_path, ".apipe/pipeline.yaml", "version: 1\ndoc_claims: {}\n")
+        spec = load_validate(tmp_path / ".apipe/pipeline.yaml").doc_claims
         assert spec.citation_registers == []
         assert spec.markdown == [docclaims.DEFAULT_MARKDOWN[0]]
         assert spec.id_pattern == docclaims.DEFAULT_ID_PATTERN
@@ -245,18 +245,18 @@ class TestManifestSpec:
     def test_empty_citation_registers_is_a_config_error(self, tmp_path):
         write(
             tmp_path,
-            ".hermes/pipeline.yaml",
+            ".apipe/pipeline.yaml",
             "version: 1\ndoc_claims: { citation_registers: [] }\n",
         )
         with pytest.raises(ManifestError) as ei:
-            load_validate(tmp_path / ".hermes" / "pipeline.yaml")
+            load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         assert any("citation_registers" in e for e in ei.value.errors)
         assert check(tmp_path, "doc-claims") == 2
 
     def test_the_config_error_names_the_field_on_stderr(self, tmp_path, capsys):
         write(
             tmp_path,
-            ".hermes/pipeline.yaml",
+            ".apipe/pipeline.yaml",
             "version: 1\ndoc_claims: { citation_registers: [] }\n",
         )
         assert check(tmp_path, "doc-claims") == 2
@@ -267,8 +267,8 @@ class TestManifestSpec:
         assert "doc-claims" not in [
             g["name"] for g in plan_gates(load_validate(tmp_path / "none"))
         ]
-        write(tmp_path, ".hermes/pipeline.yaml", manifest_text(registers=None))
-        plan = {g["name"]: g for g in plan_gates(load_validate(tmp_path / ".hermes/pipeline.yaml"))}
+        write(tmp_path, ".apipe/pipeline.yaml", manifest_text(registers=None))
+        plan = {g["name"]: g for g in plan_gates(load_validate(tmp_path / ".apipe/pipeline.yaml"))}
         assert plan["doc-claims"]["kind"] == "declared"
 
 
@@ -290,14 +290,14 @@ class TestLadderAndReadmeAgree:
 
 class TestVendoring:
     def test_docclaims_is_vendored_byte_identical(self, tmp_path):
-        from hermes_pipeline.init import VENDORED_MODULES, vendor_pipeline
+        from agentic_pipeline.init import VENDORED_MODULES, vendor_pipeline
 
         assert "docclaims.py" in VENDORED_MODULES
-        source = ROOT / "src" / "hermes_pipeline" / "docclaims.py"
-        committed = ROOT / ".hermes" / "pipeline" / "docclaims.py"
+        source = ROOT / "src" / "agentic_pipeline" / "docclaims.py"
+        committed = ROOT / ".apipe" / "pipeline" / "docclaims.py"
         assert committed.read_bytes() == source.read_bytes()
         vendor_pipeline(tmp_path / "fresh")
-        assert (tmp_path / "fresh" / ".hermes" / "pipeline" / "docclaims.py").read_bytes() \
+        assert (tmp_path / "fresh" / ".apipe" / "pipeline" / "docclaims.py").read_bytes() \
             == source.read_bytes()
 
     def test_no_new_runtime_dependency(self):

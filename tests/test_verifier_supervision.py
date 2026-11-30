@@ -11,9 +11,9 @@ import time
 import pytest
 import yaml
 
-from hermes_pipeline import controller as ctrl_mod
-from hermes_pipeline.controller import controller_cli_main
-from hermes_pipeline.process_supervisor import ProcessSupervisor, SupervisorUnavailable
+from agentic_pipeline import controller as ctrl_mod
+from agentic_pipeline.controller import controller_cli_main
+from agentic_pipeline.process_supervisor import ProcessSupervisor, SupervisorUnavailable
 sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
 from test_controller import TEST_REPO, _init_git_repo, _sample_contract
 
@@ -83,7 +83,7 @@ def test_t1_verify_milestone_end_to_end_isolated(tmp_path, monkeypatch, capsys):
     ctx = _prepare(tmp_path)
     _request(ctx)
     db, root, repo, head, lease_id = ctx
-    monkeypatch.setenv("HPIPE_LEASE_TOKEN", "secret-lease-value")
+    monkeypatch.setenv("APIPE_LEASE_TOKEN", "secret-lease-value")
     monkeypatch.setenv("GH_TOKEN", "x-gh-value")
     out_file = tmp_path / "probe.json"
     capsys.readouterr()
@@ -91,14 +91,14 @@ def test_t1_verify_milestone_end_to_end_isolated(tmp_path, monkeypatch, capsys):
     probe = json.loads(out_file.read_text())
     assert probe["pgid"] != os.getpgid(0)
     assert probe["sid"] != os.getsid(0)
-    assert "HPIPE_LEASE_TOKEN" not in probe["env"] and "GH_TOKEN" not in probe["env"]
-    assert "HPIPE_VERIFIER" in probe["env"]
+    assert "APIPE_LEASE_TOKEN" not in probe["env"] and "GH_TOKEN" not in probe["env"]
+    assert "APIPE_VERIFIER" in probe["env"]
     ctrl = ctrl_mod.Controller(db, root=root)
     assert ctrl.get_feature("f")["milestones"]["M1"]["state"] == "VERIFIED"
     events = [e for e in ctrl.list_events("f") if e["event_type"] == "MILESTONE_VERIFIED"]
     iso = events[0]["details"]["verifier_isolation"]
     assert iso["pgid"] == probe["pgid"] and iso["sid"] == probe["sid"]
-    assert iso["env_keys"] == sorted(iso["env_keys"]) and "HPIPE_VERIFIER" in iso["env_keys"]
+    assert iso["env_keys"] == sorted(iso["env_keys"]) and "APIPE_VERIFIER" in iso["env_keys"]
     assert "GH_TOKEN" not in iso["env_keys"]
     dumped = json.dumps(events, default=str)
     assert "secret-lease-value" not in dumped and "x-gh-value" not in dumped
@@ -206,7 +206,7 @@ def test_t4_run_isolated_refuses_when_unavailable(tmp_path):
 
 
 def test_attestation_follows_availability():
-    from hermes_pipeline._controller_base import ProcessSupervisorAttestation
+    from agentic_pipeline._controller_base import ProcessSupervisorAttestation
     sup = ProcessSupervisor()
     att = ProcessSupervisorAttestation(sup)
     assert att.attests_verifier_isolation("f", "M1") is sup.available
@@ -216,17 +216,17 @@ def test_attestation_follows_availability():
 
 
 def test_t5_env_scrub():
-    from hermes_pipeline._controller_verification import scrub_verifier_env
+    from agentic_pipeline._controller_verification import scrub_verifier_env
     env = {
         "PATH": "/bin", "HOME": "/h", "LANG": "C", "LC_ALL": "C", "TMPDIR": "/t", "TERM": "xterm",
         "PYTHONHASHSEED": "0", "PYTHONPATH": "/evil", "PYTHONSTARTUP": "/x",
-        "HPIPE_LEASE_TOKEN": "a", "HPIPE_LEASE_ID": "a", "HPIPE_WORKER_ID": "a", "GH_TOKEN": "a", "GITHUB_TOKEN": "a",
+        "APIPE_LEASE_TOKEN": "a", "APIPE_LEASE_ID": "a", "APIPE_WORKER_ID": "a", "GH_TOKEN": "a", "GITHUB_TOKEN": "a",
         "AWS_SECRET_ACCESS_KEY": "a", "MY_CREDENTIALS": "a", "DB_PASSWORD": "a", "OPENAI_API_KEY": "a",
         "lower_token": "a",  # g0:allow:secrets #276 fake variable name for the scrub test
         "HERMES_SUPERVISION_TOKEN": "a", "LC_TOKEN": "a", "RANDOM_OTHER": "a",  # g0:allow:secrets #276 fake variable names for the scrub test
     }
     out = scrub_verifier_env(env)
     assert out == {"PATH": "/bin", "HOME": "/h", "LANG": "C", "LC_ALL": "C", "TMPDIR": "/t", "TERM": "xterm",
-                   "PYTHONHASHSEED": "0", "HPIPE_VERIFIER": "1"}
-    assert scrub_verifier_env({}) == {"HPIPE_VERIFIER": "1"}
+                   "PYTHONHASHSEED": "0", "APIPE_VERIFIER": "1"}
+    assert scrub_verifier_env({}) == {"APIPE_VERIFIER": "1"}
     assert env["GH_TOKEN"] == "a"  # input untouched

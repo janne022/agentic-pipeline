@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import controller as controller_module, run_trace
-from hermes_pipeline.cli import main
-from hermes_pipeline.controller import Controller, ControllerError
+from agentic_pipeline import controller as controller_module, run_trace
+from agentic_pipeline.cli import main
+from agentic_pipeline.controller import Controller, ControllerError
 
 HEAD = "a" * 40
 

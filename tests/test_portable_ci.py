@@ -2,7 +2,7 @@ import copy
 
 import pytest
 
-from hermes_pipeline import ci_verdict, mergeauth, portable_ci
+from agentic_pipeline import ci_verdict, mergeauth, portable_ci
 
 HEAD = "a" * 40
 BASE = "b" * 40

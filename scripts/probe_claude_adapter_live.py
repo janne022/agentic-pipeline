@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hermes_pipeline import claude_adapter as ca  # noqa: E402
+from agentic_pipeline import claude_adapter as ca  # noqa: E402
 
 HEAD = "0" * 40
 PLAN = [("qa-judge", "Reply with exactly: REVIEWER_PROBE_OK. Use no tools."),

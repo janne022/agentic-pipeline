@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.graph_view import (
+from agentic_pipeline.graph_view import (
     _ROW_STATES,
     CLASSIFICATIONS,
     UNMATCHED_CONSUMED,
@@ -69,7 +69,7 @@ def _own_clause(row: dict) -> str:
 @pytest.fixture(scope="module")
 def population(noisy) -> dict:
     """The same repository, projected with the cap removed."""
-    from hermes_pipeline import graph_view
+    from agentic_pipeline import graph_view
 
     original = dict(graph_view.NODE_CAPS)
     try:
@@ -89,7 +89,7 @@ def capped(noisy, population) -> dict:
     tests that use ``capped``, and without this dependency no snapshot exists
     in that worker's ``noisy`` repository.
     """
-    from hermes_pipeline import graph_view
+    from agentic_pipeline import graph_view
 
     original = dict(graph_view.NODE_CAPS)
     try:
@@ -140,7 +140,7 @@ class TestAGlossDescribesItsOwnRow:
         states it gives a share to, and at 250 of 2950 the nine matched
         ``runner-invoked`` rows are none of them.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         saved = graph_view.NODE_CAPS["contracts"]
         try:
@@ -307,7 +307,7 @@ class TestTheRowsAnAgentReadsFirst:
         a reader meets first, did not. Held as a measured claim about the
         payload rather than a phrase, so a reword cannot pass it.
         """
-        from hermes_pipeline import graph_view
+        from agentic_pipeline import graph_view
 
         saved = graph_view.NODE_CAPS["contracts"]
         try:

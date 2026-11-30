@@ -1,4 +1,4 @@
-"""`hpipe advise` CLI: both signals, both renderings, read-only, exit codes."""
+"""`apipe advise` CLI: both signals, both renderings, read-only, exit codes."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.cli import main
+from agentic_pipeline.cli import main
 
 
 def _run(*args):
@@ -95,7 +95,7 @@ class TestCliContract:
         proc = subprocess.run(
             [
                 sys.executable, "-c",
-                "import sys; from hermes_pipeline.cli import main; "
+                "import sys; from agentic_pipeline.cli import main; "
                 "sys.exit(main(sys.argv[1:]))",
                 *argv,
             ],
@@ -130,7 +130,7 @@ class TestCliIsReadOnly:
         git("init", "-b", "main")
         git("config", "user.email", "t@example.com")
         git("config", "user.name", "t")
-        _write(js_repo / ".gitignore", ".hermes/\n")
+        _write(js_repo / ".gitignore", ".apipe/\n")
         git("add", "-A")
         git("commit", "-m", "init")
 
@@ -161,11 +161,11 @@ class TestCliIsReadOnly:
         assert _run(
             "advise", "--signal", "typescript", "--repo", str(repo), "--json"
         ) == 0
-        assert not (repo / ".hermes" / "graph" / "repo.duckdb").exists()
+        assert not (repo / ".apipe" / "graph" / "repo.duckdb").exists()
 
     def test_an_existing_snapshot_keeps_its_mtime(self, tmp_path, capsys):
         """A real snapshot is read, never rewritten, never re-indexed."""
-        from hermes_pipeline.repo_graph import build_graph
+        from agentic_pipeline.repo_graph import build_graph
 
         repo = tmp_path / "pyrepo"
         _write(repo / "src" / "app.py", "def greet():\n    return 'hi'\n")

@@ -10,12 +10,12 @@ import subprocess
 import uuid
 import yaml
 
-from hermes_pipeline.acceptance_executor import execute, require_negative_control, digest, freeze, verify_frozen, verify_staged_skills
-from hermes_pipeline.testing_contracts import resolve_strategy, require_boundary, admit_check, ContractError
-from hermes_pipeline.testing_contracts import validate_contract
+from agentic_pipeline.acceptance_executor import execute, require_negative_control, digest, freeze, verify_frozen, verify_staged_skills
+from agentic_pipeline.testing_contracts import resolve_strategy, require_boundary, admit_check, ContractError
+from agentic_pipeline.testing_contracts import validate_contract
 
 root = Path(__file__).resolve().parents[1]
-out = root / '.hermes/artifacts/pipeline-v2' / f'p1-{uuid.uuid4()}'
+out = root / '.apipe/artifacts/pipeline-v2' / f'p1-{uuid.uuid4()}'
 out.mkdir(mode=0o700)
 results = {}
 baseline = freeze(root)

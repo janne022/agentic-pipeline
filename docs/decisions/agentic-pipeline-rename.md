@@ -6,7 +6,7 @@ decided_at: 2026-11-20
 scope: pyproject.toml
 supersedes: none
 evidence:
-  - "Owner approval 2026-11-20: pivot from hermes-pipeline to a release-friendly, user-configurable agentic-pipeline"
+  - "Owner approval 2026-11-20: pivot from agentic-pipeline to a release-friendly, user-configurable agentic-pipeline"
   - "pyproject.toml declares the MIT license; the repository had no LICENSE file before this record"
 ---
 
@@ -14,7 +14,7 @@ evidence:
 
 ## Decision
 
-The project pivots from "hermes-pipeline" to a release-friendly, user-configurable "agentic-pipeline". Hermes runtime integration remains as one optional adapter.
+The project pivots from "agentic-pipeline" to a release-friendly, user-configurable "agentic-pipeline". Hermes runtime integration remains as one optional adapter.
 
 ### Names
 
@@ -26,7 +26,7 @@ The project pivots from "hermes-pipeline" to a release-friendly, user-configurab
 
 ### Compatibility
 
-Old names keep working for one minor release, each with a single deprecation note: the `hpipe*` scripts, `HPIPE_*` variables, the `.hermes/pipeline.yaml` layout, the `hermes_pipeline` import, and a real file at `src/hermes_pipeline/guard_hook.py` (installed hooks test that path). 0.2.0 ships the rename; 0.3.0 removes the fallbacks, and not before existing installs ran `apipe migrate`. A repo with both old and new manifests is refused, never guessed. Guard protection covers both names during the window.
+Old names keep working for one minor release, each with a single deprecation note: the `apipe*` scripts, `APIPE_*` variables, the `.apipe/pipeline.yaml` layout, the `agentic_pipeline` import, and a real file at `src/agentic_pipeline/guard_hook.py` (installed hooks test that path). 0.2.0 ships the rename; 0.3.0 removes the fallbacks, and not before existing installs ran `apipe migrate`. A repo with both old and new manifests is refused, never guessed. Guard protection covers both names during the window.
 
 ### Configuration
 

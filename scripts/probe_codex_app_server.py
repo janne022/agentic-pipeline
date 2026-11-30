@@ -145,7 +145,7 @@ def run_probe(scratch: Path, timeout: int = 120) -> dict:
               "not_verified": ["permission_enforcement", "reviewer_independence", "ci_binding", "child_recovery"]}
     scratch = scratch.resolve()
     try:
-        with tempfile.TemporaryDirectory(prefix="hpipe-app-server-", dir=scratch, ignore_cleanup_errors=True) as work:
+        with tempfile.TemporaryDirectory(prefix="apipe-app-server-", dir=scratch, ignore_cleanup_errors=True) as work:
             work_path = Path(work).resolve()
             if work_path.parent != scratch:
                 return {**report, "reason": "invalid_workdir"}
@@ -175,7 +175,7 @@ def run_probe(scratch: Path, timeout: int = 120) -> dict:
                     proc.stdin.write(json.dumps(obj) + "\n")
                     proc.stdin.flush()
 
-                send("initialize", {"clientInfo": {"name": "hpipe_probe", "title": "Pipeline delegation probe",
+                send("initialize", {"clientInfo": {"name": "apipe_probe", "title": "Pipeline delegation probe",
                                                      "version": "0.1.0"},
                                     "capabilities": {"experimentalApi": True}}, 1)
                 deadline = time.monotonic() + timeout

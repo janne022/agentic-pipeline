@@ -1,8 +1,8 @@
 # Catalog spec — the decision-keyed package and idiom catalog
 
 Status: specification. No code in this PR.
-Card: `t_9e20fcd3` (spec half) · sibling: `t_57cd00ba` (`hpipe deps scan`, evidence half) · behaviour half: `t_be0c5375`
-Repository: **`janne022/hermes-pipeline`**, file `docs/catalog-spec.md` (§1 says why this repo and not a separate one).
+Card: `t_9e20fcd3` (spec half) · sibling: `t_57cd00ba` (`apipe deps scan`, evidence half) · behaviour half: `t_be0c5375`
+Repository: **`janne022/agentic-pipeline`**, file `docs/catalog-spec.md` (§1 says why this repo and not a separate one).
 Registry values in §2 and §8.5 were measured 2026-09-25 and are reproducible per §8.5.
 
 ---
@@ -56,16 +56,16 @@ the load-bearing part. Everything else is scaffolding around it.
 
 ## 1. Decision: where the catalog lives
 
-**Decision: the catalog lives in `hermes-pipeline`, not in a separate repo.**
+**Decision: the catalog lives in `agentic-pipeline`, not in a separate repo.**
 
 Layout, mirroring the vendored-runner precedent already in this codebase
-(`.hermes/pipeline/*.py` is a vendored copy of `src/hermes_pipeline/*.py`):
+(`.apipe/pipeline/*.py` is a vendored copy of `src/agentic_pipeline/*.py`):
 
-| what | path in `hermes-pipeline` | role |
+| what | path in `agentic-pipeline` | role |
 |---|---|---|
-| schema + loader + query | `src/hermes_pipeline/catalog/` | **code** (follow-up card) |
-| curated entries | `src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json` | **data**, shipped as package data |
-| optional per-repo pin | `<repo>/.hermes/catalog/` | a frozen snapshot, same vendoring idea |
+| schema + loader + query | `src/agentic_pipeline/catalog/` | **code** (follow-up card) |
+| curated entries | `src/agentic_pipeline/catalog/entries/<ecosystem>/<slug>.json` | **data**, shipped as package data |
+| optional per-repo pin | `<repo>/.apipe/catalog/` | a frozen snapshot, same vendoring idea |
 
 Read resolution order: repo-pinned snapshot first, then the bundled corpus.
 
@@ -73,8 +73,8 @@ Read resolution order: repo-pinned snapshot first, then the bundled corpus.
 
 1. **It must be readable offline at read time.** A catalog that is only in a
    git repo the agent has to clone is a catalog that is unavailable exactly
-   when it is needed. Shipping it as package data of `hermes-pipeline` means
-   `uv add hermes-pipeline` brings the corpus with it, zero network, zero
+   when it is needed. Shipping it as package data of `agentic-pipeline` means
+   `uv add agentic-pipeline` brings the corpus with it, zero network, zero
    extra tooling.
 2. **The governance is the deliverable.** Janne's rule is that he reviews a new
    dependency. A catalog entry is a dependency decision by another route, so it
@@ -95,10 +95,10 @@ If the corpus ever outgrows one package's release cadence — say it needs
 per-entry provenance from independent contributors, or sub-minute incremental
 updates — split it then, with the entries moving first and the schema staying.
 
-**Consequence for `hpipe`:** the bundled corpus is package data, so
-`hpipe catalog` must work from an installed wheel with **no network and no
+**Consequence for `apipe`:** the bundled corpus is package data, so
+`apipe catalog` must work from an installed wheel with **no network and no
 repo checkout**. A test must install the built wheel into a clean venv and run
-`hpipe catalog list` from it.
+`apipe catalog list` from it.
 
 ---
 
@@ -179,7 +179,7 @@ accounting lists (§3.6), and `superseded.to[]` cross-entry references (§3.5).
 ### 3.1 Entry scope
 
 One JSON object per file at
-`src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json`, UTF-8, LF.
+`src/agentic_pipeline/catalog/entries/<ecosystem>/<slug>.json`, UTF-8, LF.
 The entry object is **closed**: a key not in this table or in §3.2 (on a
 candidate) is a validation error (V4). Optional keys are marked; everything else
 is required. **Required means the key is present; `null` is a permitted value
@@ -572,7 +572,7 @@ and an implementer must not add it back. An advisory is a property of a specific
 (`version_floor`, never `latest`) and repo-free (`works_in`, not a dependency
 list). Storing it means one of three wrong things: a versionless "this package is
 vulnerable" claim, a pinned snapshot that silently ages, or a second advisory
-client in the toolkit. The need is met by routing instead: `hpipe catalog show`
+client in the toolkit. The need is met by routing instead: `apipe catalog show`
 ends with a line naming the per-version scan command that owns advisories for the
 lockfile. The owner is the evidence scanner's card, not the catalog's.
 
@@ -839,14 +839,14 @@ What the example demonstrates, and what it deliberately does not:
 ### 3.12 Findings against the shipped corpus and spec
 
 Measured, not read: the three entries as they exist on `origin/main` of
-`hermes-pipeline`, checked against the §3.10 rules by the same script
+`agentic-pipeline`, checked against the §3.10 rules by the same script
 (`drift_check.py`, scratch, §3.14).
 
 | id | finding | evidence |
 |---|---|---|
-| F1 | **Candidate metadata is at entry scope, so one candidate's facts apply to all of them.** `js-date-formatting` declares `license` (MIT, dayjs's), `maintainers` (`["iamkun"]`) and `last_release` at the entry, while `moment`, `luxon` and `date-fns` are candidates with no licence of their own. The entry reads as "moment is MIT, maintained by iamkun". | `src/hermes_pipeline/catalog/entries/npm/js-date-formatting.json:137` (`license`), `:176` (`maintainers`), `:179` (`last_release`) |
+| F1 | **Candidate metadata is at entry scope, so one candidate's facts apply to all of them.** `js-date-formatting` declares `license` (MIT, dayjs's), `maintainers` (`["iamkun"]`) and `last_release` at the entry, while `moment`, `luxon` and `date-fns` are candidates with no licence of their own. The entry reads as "moment is MIT, maintained by iamkun". | `src/agentic_pipeline/catalog/entries/npm/js-date-formatting.json:137` (`license`), `:176` (`maintainers`), `:179` (`last_release`) |
 | F2 | **`repo_example` is entry scope**, so it is attributable to no candidate. `py-date-arithmetic`'s example demonstrates `current_answer` (`stdlib`), not the median; and it carries no `measured_at`, which the shipped §3.6 requires — so the example cannot age. | `.../pypi/py-date-arithmetic.json:145-149` |
-| F3 | **An evidence `url` that is not a URL.** `superseded.evidence[1].url` is `"janne022/skafferi@c15ab9ab…:services/core/src/…/check.py"`. It violates the shipped §3.2.2 (`url` is "the exact address") and is **silently unvalidated**: the shipped loader's `entry_refs()` only validates URLs containing `/blob/`, so this item passes load without any check. | `.../pypi/py-date-arithmetic.json:76`; loader `src/hermes_pipeline/catalog/__init__.py::entry_refs` |
+| F3 | **An evidence `url` that is not a URL.** `superseded.evidence[1].url` is `"janne022/skafferi@c15ab9ab…:services/core/src/…/check.py"`. It violates the shipped §3.2.2 (`url` is "the exact address") and is **silently unvalidated**: the shipped loader's `entry_refs()` only validates URLs containing `/blob/`, so this item passes load without any check. | `.../pypi/py-date-arithmetic.json:76`; loader `src/agentic_pipeline/catalog/__init__.py::entry_refs` |
 | F4 | **`cost.verified_at` is unsatisfiable with `verification: unverified`.** Shipped §3.4 requires `verified_at` for every model other than `unknown` while defaulting `verification` to `unverified`, so `{model: free, verification: unverified}` demands a measurement date that does not exist — an author must invent one or claim a verification they did not do. This contract requires `verified_at` iff `verification == verified` (V15). | shipped spec §3.4 |
 | F5 | **`deprecated_measured_at` is required by the shipped §3.5 and absent from every shipped entry**, so the deprecation fact has no age and cannot go stale. Under this section it is an `unknown` fact and the entry computes to `unverified`. | all three corpus files; §3.5 of the shipped spec |
 | F6 | **A hand-written `entry_state` on every shipped entry**, one of which is `"verified"` while its own `reviewed_at` is `"2026-09-25"` and its `deprecated` fact has no measurement date. A derived field that can be written by hand is a self-assessment. | `.../npm/js-date-formatting.json` (`entry_state: "verified"`), `.../pypi/py-date-arithmetic.json` (`"unverified"`) |
@@ -900,7 +900,7 @@ run through this repo's **real** `secrets` gate as added diff lines
 (`gate_check.py`, scratch), which is how the gate is invoked — it scans a diff,
 not a tree. **0 violations.** The mechanism is worth knowing when the integrator
 merges this: the high-entropy rule requires a `'` or `"` delimiter
-(`src/hermes_pipeline/secrets.py`, `_match_line`), so a commit SHA written in
+(`src/agentic_pipeline/secrets.py`, `_match_line`), so a commit SHA written in
 backticks inside spec prose is clean, while the same SHA as a JSON string value
 is a violation — which is why `repo_example.ref` is a URL in the corpus and the
 prose here never writes a bare SHA into a JSON block.
@@ -925,7 +925,7 @@ rejects an entry that collapses them.
 | role | who | may write | may **not** write | recorded as |
 |---|---|---|---|---|
 | **author** | any agent or human working a card, or an agent that found the need unprompted | `decision`, `context`, `tags`, `median_answer`, `current_answer`, `alternatives[]`, `do_not_use_when`, `cost` prose, `works_in`, `repo_example`, and every `superseded` field | `reviewed_by`, `reviewed_at`, anything claiming `verified` that was not measured, any evidence item it did not fetch | `provenance.seeded_by`, `provenance.seeded_at`, `provenance.source_card` |
-| **evidence validator** | *a re-run, not a person*: `hpipe catalog seed --recheck` fetches every evidence item's `url` again and compares `value` / `content_head` byte-for-byte | nothing. It reports | — | `provenance.evidence_run` names the runnable artifact a validator re-runs |
+| **evidence validator** | *a re-run, not a person*: `apipe catalog seed --recheck` fetches every evidence item's `url` again and compares `value` / `content_head` byte-for-byte | nothing. It reports | — | `provenance.evidence_run` names the runnable artifact a validator re-runs |
 | **approver** | a human reviewer on the approval PR (shipped §4.2's rule; in practice Janne) | exactly `provenance.admission`, `reviewed_at`, `reviewed_by` | every other field, in that revision | `reviewed_by`, `reviewed_at`, `provenance.admission` |
 
 **P1 — the validator is the re-run.** "Who validated the evidence" has an answer
@@ -1065,7 +1065,7 @@ The mechanical form:
 
 ### 4.4 The admission checklist
 
-The order `hpipe catalog verify` checks, so a failing entry names the first rule
+The order `apipe catalog verify` checks, so a failing entry names the first rule
 it broke rather than a pile:
 
 1. **shape** — entry contract §3.10 `V1`–`V25` (closed keys, enums, candidate
@@ -1192,9 +1192,9 @@ the manifest is the only thing that dates a snapshot.**
 
 | what | path | role |
 |---|---|---|
-| the corpus | `src/hermes_pipeline/catalog/entries/<ecosystem>/<slug>.json` | the entries (unchanged from §1) |
-| the manifest | `src/hermes_pipeline/catalog/seed/manifest.json` | **new**: the snapshot's index, its date, and its digests |
-| a repo pin | `<repo>/.hermes/catalog/` (§1) | a frozen copy of both, imported offline |
+| the corpus | `src/agentic_pipeline/catalog/entries/<ecosystem>/<slug>.json` | the entries (unchanged from §1) |
+| the manifest | `src/agentic_pipeline/catalog/seed/manifest.json` | **new**: the snapshot's index, its date, and its digests |
+| a repo pin | `<repo>/.apipe/catalog/` (§1) | a frozen copy of both, imported offline |
 
 An artifact that is only a directory of files cannot answer "which snapshot is
 this, and is it the one I reviewed"; a manifest can, in one line, without a
@@ -1209,17 +1209,17 @@ fact is a second answer to the same question, and §6.2/§6.3 exist to forbid th
   "catalog_version": 1,
   "snapshot_at": "2026-09-29",
   "generated_by": "planner",
-  "generator": "hpipe catalog seed --manifest",
+  "generator": "apipe catalog seed --manifest",
   "corpus_hash": "sha256:9ea41e8c59…",
   "entries": [
-    {"slug": "js-date-formatting",  "ecosystem": "npm",   "path": "src/hermes_pipeline/catalog/entries/npm/js-date-formatting.json",  "sha256": "sha256:ee5904b614…", "seeded_at": "2026-09-25"},
-    {"slug": "dotnet-json",         "ecosystem": "nuget", "path": "src/hermes_pipeline/catalog/entries/nuget/dotnet-json.json",      "sha256": "sha256:74cbe8692b…", "seeded_at": "2026-09-25"},
-    {"slug": "py-date-arithmetic",  "ecosystem": "pypi",  "path": "src/hermes_pipeline/catalog/entries/pypi/py-date-arithmetic.json", "sha256": "sha256:8fa6c956e7…", "seeded_at": "2026-09-25"}
+    {"slug": "js-date-formatting",  "ecosystem": "npm",   "path": "src/agentic_pipeline/catalog/entries/npm/js-date-formatting.json",  "sha256": "sha256:ee5904b614…", "seeded_at": "2026-09-25"},
+    {"slug": "dotnet-json",         "ecosystem": "nuget", "path": "src/agentic_pipeline/catalog/entries/nuget/dotnet-json.json",      "sha256": "sha256:74cbe8692b…", "seeded_at": "2026-09-25"},
+    {"slug": "py-date-arithmetic",  "ecosystem": "pypi",  "path": "src/agentic_pipeline/catalog/entries/pypi/py-date-arithmetic.json", "sha256": "sha256:8fa6c956e7…", "seeded_at": "2026-09-25"}
   ],
   "evidence_snapshot": {
-    "path": ".hermes/deps",
+    "path": ".apipe/deps",
     "snapshot_at": "2026-09-29",
-    "recorded_by": "hpipe deps scan --refresh"
+    "recorded_by": "apipe deps scan --refresh"
   }
 }
 ```
@@ -1299,8 +1299,8 @@ Adopted from the entry contract §3.6, with the two rows this card must settle
 
 | fact | measured from | stale after | refresh with | who |
 |---|---|---|---|---|
-| `popularity` | `popularity.measured_at` | 30 d | `hpipe deps scan --refresh` | **`t_57cd00ba`** — the catalog never refreshes it |
-| `deprecated` | `deprecated_measured_at` | 30 d | `hpipe catalog seed <slug> --refresh` | catalog |
+| `popularity` | `popularity.measured_at` | 30 d | `apipe deps scan --refresh` | **`t_57cd00ba`** — the catalog never refreshes it |
+| `deprecated` | `deprecated_measured_at` | 30 d | `apipe catalog seed <slug> --refresh` | catalog |
 | `cost` | `cost.verified_at` | 90 d | `seed <slug> --refresh` (human re-reads the pricing page) | catalog |
 | `license` | **oldest** `measured_at` among its evidence items | 180 d | `seed <slug> --refresh` | catalog |
 | `unpacked_size` | `unpacked_size.measured_at` | 180 d | `seed <slug> --refresh` | catalog |
@@ -1328,7 +1328,7 @@ Adopted from the entry contract §3.6, with the two rows this card must settle
 | T1 | a window lapsed (`state: stale`, `stale_facts[]` names it) | the lapsed facts | `seed <slug> --refresh` | yes |
 | T2 | `verify --max-staleness-days N` fails in CI | the entries it names, fact by fact | same | yes |
 | T3 | `verify` fails on `snapshot_age_days > N` | the whole snapshot: re-measure every lapsed entry, then re-date the snapshot | `seed <slug> --refresh` per entry, then `seed --manifest` | yes, then no |
-| T4 | `t_57cd00ba` advanced its snapshot | `popularity.evidence_ref` and the manifest's `evidence_snapshot` | `hpipe deps scan --refresh`, then the catalog only re-points / downgrades | yes, in the scanner |
+| T4 | `t_57cd00ba` advanced its snapshot | `popularity.evidence_ref` and the manifest's `evidence_snapshot` | `apipe deps scan --refresh`, then the catalog only re-points / downgrades | yes, in the scanner |
 | T5 | a registry fact actually changed (a licence, a release) | the candidates whose claims it touches | `seed --recheck` (find it) → `seed <slug> --refresh` (fix it) | yes |
 | T6 | the corpus `schema_version` bumps | every entry | migration in the same PR as the schema change | no |
 | T7 | a mapping is wrong or the replacement died | the edge, via the history move (§4.5.3) | approval revision | no |
@@ -1522,17 +1522,17 @@ contradicts it.
 
 ---
 
-## 6. Relationship to `t_57cd00ba` (`hpipe deps scan`)
+## 6. Relationship to `t_57cd00ba` (`apipe deps scan`)
 
 ### 6.1 The division of labour
 
-| | `t_57cd00ba` — `hpipe deps scan` | the catalog |
+| | `t_57cd00ba` — `apipe deps scan` | the catalog |
 |---|---|---|
 | scope | **this repo's** actual dependency decisions | **cross-repo** judgement |
-| record | `.hermes/deps/<slug>.json` | `entries/<ecosystem>/<slug>.json` |
+| record | `.apipe/deps/<slug>.json` | `entries/<ecosystem>/<slug>.json` |
 | owns | popularity, thresholds, OSV advisories, chosen version, route, who decided | the decision key, median vs current, cost, `do_not_use_when`, `works_in`, `repo_example` |
 | network | `--refresh` only | `seed` only, authoring-time |
-| writes to | `.hermes/artifacts/last-deps-scan.json` | the bundled corpus |
+| writes to | `.apipe/artifacts/last-deps-scan.json` | the bundled corpus |
 | verdict | `popular` / `below-threshold` / `unverified` | *no verdict — it presents options* |
 
 ### 6.2 The overlap, named and killed
@@ -1552,7 +1552,7 @@ Concretely, and this is the rule a future reader must not accidentally break:
   to `null`. `value` is left as it is — V16 permits an unverified popularity to
   carry a `value` (§3.11's example does), and §3.6 reads the fact from the value
   that is there.
-- `hpipe deps scan --refresh` is the **only** writer of popularity facts, in
+- `apipe deps scan --refresh` is the **only** writer of popularity facts, in
   both files. It is also what advances `popularity.evidence_ref` for a
   catalog entry — the two stay in step because one writes both.
 - The **deprecation-claim rule** (§3.5.1, `V12`) is a genuine overlap, and the split
@@ -1561,10 +1561,10 @@ Concretely, and this is the rule a future reader must not accidentally break:
   loader checks the claim against its own `deprecated` field; it never queries.
 - **`deprecated` has a named writer, which an earlier draft omitted.** Its
   30-day window (§5.2) is measured from `deprecated_measured_at` (§3.2), and
-  the only thing that advances it is **`hpipe catalog seed <slug> --refresh`** —
+  the only thing that advances it is **`apipe catalog seed <slug> --refresh`** —
   the same authoring-time network path as §5.1, run against an *existing* entry.
   A 20-entry corpus therefore does not silently rot on `deprecated`: it goes
-  `stale` at 30 days and `hpipe catalog verify --max-staleness-days 30` fails
+  `stale` at 30 days and `apipe catalog verify --max-staleness-days 30` fails
   the build, naming the entries whose `deprecated_measured_at` lapsed. This
   keeps the §6.2 split intact — `deps scan` still writes popularity only, and
   the catalog still writes `deprecated` only — while making the owner of that
@@ -1588,7 +1588,7 @@ is §8.8's, and it is emitted as a `routes[]` entry on **every** read as well as
 on the refusal of an advisory filter:
 
 ```
-advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin.
+advisories: not evaluated here - run `apipe deps scan --lockfile <path>` for the version you pin.
 ```
 
 That is the honest answer and it points at the owner.
@@ -1620,7 +1620,7 @@ The catalog never writes a lockfile, never runs a package manager, never edits
 `package.json` / `pyproject.toml` / `*.csproj`. A recommendation is not
 permission to install — the `dependency-adoption` rule, and
 `t_be0c5375`'s hard block, are the authority there. Reads are offline
-(`uv run hpipe catalog …` works from a wheel with no network); the only network
+(`uv run apipe catalog …` works from a wheel with no network); the only network
 path is the `seed` family (§5.1), at authoring time, and it refuses to run under
 CI.
 
@@ -2095,7 +2095,7 @@ It therefore fails the request.**
   "filters_applied": [],
   "results": [],
   "empty": {"reason": "unsupported_filter", "filter": "advisories"},
-  "routes": ["advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin."]
+  "routes": ["advisories: not evaluated here - run `apipe deps scan --lockfile <path>` for the version you pin."]
 }
 ```
 
@@ -2157,7 +2157,7 @@ already carries — measured 2026-09-25 and reproducible per §8.5 — and nothi
 here claims a measurement this document does not have.
 
 ```
-$ hpipe catalog match --need "date arithmetic in a react app" \
+$ apipe catalog match --need "date arithmetic in a react app" \
     --ecosystem npm --license-class permissive --cost free
 ```
 
@@ -2288,7 +2288,7 @@ Response, abbreviated — the full object is the envelope of §8.2:
                    "reviewed_at": "2026-09-25"}
   }],
   "empty": null,
-  "routes": ["advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin."]
+  "routes": ["advisories: not evaluated here - run `apipe deps scan --lockfile <path>` for the version you pin."]
 }
 ```
 
@@ -2320,7 +2320,7 @@ current.
 ### 8.11 Worked example B — PyPI data validation
 
 ```
-$ hpipe catalog match --need "validate request data in a fastapi service" \
+$ apipe catalog match --need "validate request data in a fastapi service" \
     --ecosystem pypi --license-class permissive --license-verified unverified
 ```
 
@@ -2450,7 +2450,7 @@ under the one filter that can hide it.
 ### 8.12 Worked example C — NuGet HTTP client, where the median is an idiom
 
 ```
-$ hpipe catalog match --need "http client in a dotnet service" \
+$ apipe catalog match --need "http client in a dotnet service" \
     --ecosystem nuget --license-class permissive
 ```
 
@@ -2538,7 +2538,7 @@ $ hpipe catalog match --need "http client in a dotnet service" \
                    "reviewed_at": null}
   }],
   "empty": null,
-  "routes": ["advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the version you pin."]
+  "routes": ["advisories: not evaluated here - run `apipe deps scan --lockfile <path>` for the version you pin."]
 }
 ```
 
@@ -2563,10 +2563,10 @@ $ hpipe catalog match --need "http client in a dotnet service" \
 Requesting advisories in this same query is refused, not answered:
 
 ```
-$ hpipe catalog match --need "http client in a dotnet service" \
+$ apipe catalog match --need "http client in a dotnet service" \
     --ecosystem nuget --advisories none-known
 (exit 1)
-advisories: not evaluated here - run `hpipe deps scan --lockfile <path>` for the
+advisories: not evaluated here - run `apipe deps scan --lockfile <path>` for the
 version you pin.
 --advisories none-known    unsupported_filter   <- the catalog has no version to
                                                   check; see the route above
@@ -2617,13 +2617,13 @@ silently changed in another card's territory.
 
 | CLI | envelope |
 |---|---|
-| `hpipe catalog list [filters]` | `verb: "list"`, no `need` |
-| `hpipe catalog show <slug>` | `verb: "show"`, `slug` |
-| `hpipe catalog match --need TEXT [filters]` | `verb: "match"`, `need` |
-| `hpipe catalog explain <name> [--history]` | `verb: "explain"`, `name`, `history` |
-| `hpipe catalog read --request <file\|->` | the envelope verbatim, the machine interface |
-| `hpipe catalog verify [--max-staleness-days N] [--max-snapshot-age-days N]` | the same read with no filters, over the whole corpus; exit non-zero when the staleness gate fails (`--max-staleness-days`, per fact) or when the snapshot itself is older than `--max-snapshot-age-days` (default 180, §5.1 P9 — the one and only wall-clock read in the catalog). Offline, and the only command CI needs. |
-| `hpipe catalog seed <slug>` | write path, not a read. Network, authoring-time only, refuses to run under CI. |
+| `apipe catalog list [filters]` | `verb: "list"`, no `need` |
+| `apipe catalog show <slug>` | `verb: "show"`, `slug` |
+| `apipe catalog match --need TEXT [filters]` | `verb: "match"`, `need` |
+| `apipe catalog explain <name> [--history]` | `verb: "explain"`, `name`, `history` |
+| `apipe catalog read --request <file\|->` | the envelope verbatim, the machine interface |
+| `apipe catalog verify [--max-staleness-days N] [--max-snapshot-age-days N]` | the same read with no filters, over the whole corpus; exit non-zero when the staleness gate fails (`--max-staleness-days`, per fact) or when the snapshot itself is older than `--max-snapshot-age-days` (default 180, §5.1 P9 — the one and only wall-clock read in the catalog). Offline, and the only command CI needs. |
+| `apipe catalog seed <slug>` | write path, not a read. Network, authoring-time only, refuses to run under CI. |
 
 Flags map 1:1 onto `filters` keys: `--ecosystem` → `ecosystem`,
 `--license-class` → `license_class`, `--license-commercial-use` →
@@ -2721,13 +2721,13 @@ whose empty-result output is unusable.
 `catalog match` **produces the comparison**; `t_be0c5375` **owns the question**.
 The sequence, unchanged by this spec:
 
-1. Intake hits a decision → `hpipe catalog match --need "…"` (§8).
+1. Intake hits a decision → `apipe catalog match --need "…"` (§8).
 2. If an entry is returned: the agent presents `median_answer`, `current_answer`,
    `alternatives`, with `license`, `cost` and `do_not_use_when` — and asks Janne
    **once per feature** (D-S4).
 3. If no entry is returned: seed one (§5.1) and ask from it.
 4. The answer lands in the card body (D-S5), the route goes in
-   `.hermes/deps/<slug>.json` (`t_57cd00ba`), and `hpipe deps scan --refresh`
+   `.apipe/deps/<slug>.json` (`t_57cd00ba`), and `apipe deps scan --refresh`
    fills the evidence.
 
 **The catalog does not decide and does not ask.** Presenting options to a human
@@ -2738,7 +2738,7 @@ is `t_be0c5375`'s job; a catalog that decides on its own is an auto-rank, and
 
 ## 10. Acceptance test for this spec
 
-**A second reader can implement `hpipe catalog` from this document without
+**A second reader can implement `apipe catalog` from this document without
 asking a question.** Specifically, without asking:
 
 1. What is an entry keyed on, and why not on a package? (§2, with the measured
@@ -2809,7 +2809,7 @@ wiring. Those are the follow-up implementation card.
 
 | # | decision | where |
 |---|---|---|
-| S1 | The catalog lives in `hermes-pipeline`, as package data, offline-readable from an installed wheel. | §1 |
+| S1 | The catalog lives in `agentic-pipeline`, as package data, offline-readable from an installed wheel. | §1 |
 | S2 | The key is the **decision**; the stable key is `slug`; `median_answer`/`current_answer` are a pair, never a ranking. | §2, §3.1 |
 | S3 | Every fact about a package lives on the candidate that names it; an entry-scope copy is a validation error. | §3.0–§3.2, V4/V6 |
 | S4 | `superseded` is governed by `median_answer.still_reasonable == false`, not by name inequality; `superseded.from == median_answer.name`. | §3.5.1, V9/V10 |
@@ -2832,8 +2832,8 @@ wiring. Those are the follow-up implementation card.
 
 | item | why it is not settled here |
 |---|---|
-| How the manifest is packaged so `hpipe catalog list` works from an installed wheel (package-data entry, build hook). | §1 requires the behaviour, not the mechanism. |
-| The Python layout of `src/hermes_pipeline/catalog/` (module names, loader vs validator split, where the id→class licence map lives). | No reader or entry file depends on it. |
+| How the manifest is packaged so `apipe catalog list` works from an installed wheel (package-data entry, build hook). | §1 requires the behaviour, not the mechanism. |
+| The Python layout of `src/agentic_pipeline/catalog/` (module names, loader vs validator split, where the id→class licence map lives). | No reader or entry file depends on it. |
 | CLI flag spellings beyond the 1:1 map in §8.15, and whether `catalog` is a subcommand group or flat verbs. | The envelope is the interface; the CLI is sugar (§8.1, §8.15). |
 | The exact text render layout, subject to the must-print list in §8.15. | Rendering, not semantics. |
 | The `seed` / `seed --recheck` output format and exit-code text. | Only the exit statuses (0 / 1 / refuse under CI) are behavioural. |
@@ -2852,7 +2852,7 @@ wiring. Those are the follow-up implementation card.
 | The `advisories` route sentence | **§8.8's sentence is canonical**; §6.3 points at it instead of quoting a second copy. |
 | `superseded.history` naming | **`superseded.history[]`**, a required key with `[]` for a first write (D-P5, §3.5, V26). |
 | `provenance.admission` on an unadmitted proposal | **`null` exactly while `reviewed_at` is `null`**; the review pair and the merge URL move together (§3.7, §4.1, V25). The §3.11 example carries `admission: null` for this reason. |
-| Which repository holds the spec | **`janne022/hermes-pipeline`, `docs/catalog-spec.md`.** §1's reasoning is about the *corpus*, and it applies to the spec by the same three arguments: the entries ship as package data of this repo, the governance gates that an entry must pass already exist here, and a spec in a second repository would be a second place for §3 and the entries to disagree. |
+| Which repository holds the spec | **`janne022/agentic-pipeline`, `docs/catalog-spec.md`.** §1's reasoning is about the *corpus*, and it applies to the spec by the same three arguments: the entries ship as package data of this repo, the governance gates that an entry must pass already exist here, and a spec in a second repository would be a second place for §3 and the entries to disagree. |
 
 ---
 
@@ -2870,7 +2870,7 @@ open work rather than as results.
 | The rules bite: a specification whose validator accepts everything proves nothing | the same script mutates the example seven ways (flipped `still_reasonable`, a licence asserted without an id, a candidate with no licence block, `verified` cost with no measurement, metadata hoisted to entry scope, attributed popularity with no date, a history row with no `changed_by`) | 7 of 7 rejected |
 | §3.6's one order is visible to the checks, not merely written | three non-vacuity runs: `check_spec_integration.py` with the staleness branch removed, the same with §3.6's precedence flipped `stale`-first, and `check_provenance_lifecycle.py` with the same flip — each re-run against this file | all three **fail** (exit 1): the lapsed+unknown fixture loses its `stale_facts` in the first, computes `stale` in the other two. Restored, both checks exit 0 — the check that passed either way is the blind spot F-1 shipped through |
 | §5.8's fixtures cover the combined case | `check_provenance_lifecycle.py` (scratch, card `t_a497fad7`, extended for `t_c9d86dbc`): six fixtures including `F-lapsed-and-unknown`, computed against this section's own `manifest.snapshot_at` | `F` computes `unverified` with `stale_facts: [popularity (47d)]` and `unknown_facts: [license]`; the embedded block is compared byte-for-byte on every run |
-| No literal this repo's own `secrets` gate refuses | `uv run --frozen hpipe check --diff <the real PR diff, merge-base 2ff684b…HEAD>` | `PASS: g0-laziness`, `PASS: secrets`, `PASS: db-guard`, exit 0. Note the shape of this gate: it scans a **diff**, not a tree, so the same command with no diff argument passes vacuously — which is exactly how the previous revision shipped a `repo_example.ref` shape the gate rejects (§3.4 fixes it to a pinned URL). |
+| No literal this repo's own `secrets` gate refuses | `uv run --frozen apipe check --diff <the real PR diff, merge-base 2ff684b…HEAD>` | `PASS: g0-laziness`, `PASS: secrets`, `PASS: db-guard`, exit 0. Note the shape of this gate: it scans a **diff**, not a tree, so the same command with no diff argument passes vacuously — which is exactly how the previous revision shipped a `repo_example.ref` shape the gate rejects (§3.4 fixes it to a pinned URL). |
 | The repository's own suite | `uv run --frozen pytest -q` at this head | 212 passed — a specification-only change, so the count is unchanged from the head it replaces |
 | The section drafts themselves | authored and checked on cards `t_dd42f52f`, `t_a497fad7`, `t_1fa62cdb`, each with its own scratch check attached to that card (§3.14, §5.8, §8.16) | those cards' handoffs |
 | The three entries on `origin/main` | **not** conforming: 5–7 §3.10 violations each (§3.12). They are migrated by the implementation card. | open work, named |

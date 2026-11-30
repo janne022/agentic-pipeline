@@ -39,12 +39,12 @@ ATTESTING = AttestingSupervisor()
 
 def _controller():
     import importlib.util
-    assert importlib.util.find_spec("hermes_pipeline.controller"), "P2 controller module is missing"
-    from hermes_pipeline import controller
+    assert importlib.util.find_spec("agentic_pipeline.controller"), "P2 controller module is missing"
+    from agentic_pipeline import controller
     return controller
 
 
-TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+TEST_REPO = "janne022/agentic-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 
 # All case ids (happy path plus failure path) a milestone of _sample_contract requires.
@@ -116,7 +116,7 @@ def _init_git_repo(path: Path) -> str:
 
 def _attempt_acquire_in_worker(args: tuple[str, str, str, str, int]) -> dict:
     db_path, feature_id, milestone_id, worker_id, revision = args
-    from hermes_pipeline import controller
+    from agentic_pipeline import controller
     ctrl = controller.Controller(Path(db_path), supervisor=ATTESTING)
     try:
         res = ctrl.acquire_lease(
@@ -525,7 +525,7 @@ def test_default_receipts_support_dependent_milestones_without_allowing_arbitrar
     assert m2["milestones"]["M2"]["state"] == "VERIFIED"
     assert ctrl.run_independent_milestone_verification("default-deps", "M2", **args) == m2
     assert ctrl.verify_journal_replay("default-deps")
-    (repo / ".hermes" / "artifacts" / "controller" / "unowned.json").write_text("other")
+    (repo / ".apipe" / "artifacts" / "controller" / "unowned.json").write_text("other")
     with pytest.raises(ctrl_mod.ControllerError) as stale:
         ctrl.run_independent_milestone_verification("default-deps", "M2", **args)
     assert stale.value.code == "stale_verification_receipt"
@@ -545,7 +545,7 @@ def test_failed_default_verification_does_not_leave_generated_receipt(tmp_path):
     with pytest.raises(ctrl_mod.ControllerError) as failed:
         ctrl.run_independent_milestone_verification("failed-default", "M1", command_argv=[sys.executable, "-c", "raise SystemExit(1)"], **args)
     assert failed.value.code == "verification_command_failed"
-    assert not (repo / ".hermes" / "artifacts" / "controller").exists()
+    assert not (repo / ".apipe" / "artifacts" / "controller").exists()
     assert ctrl.run_independent_milestone_verification("failed-default", "M1", command_argv=[sys.executable, "-c", "pass"], **args)["milestones"]["M1"]["state"] == "VERIFIED"
 
 
@@ -553,14 +553,14 @@ def test_generated_receipt_never_follows_a_worktree_escape(tmp_path):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     _init_git_repo(repo)
-    (repo / ".gitignore").write_text(".hermes\n")
+    (repo / ".gitignore").write_text(".apipe\n")
     subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "ignore runtime path"], cwd=repo, check=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     outside = tmp_path / "outside"
     outside.mkdir()
     try:
-        (repo / ".hermes").symlink_to(outside, target_is_directory=True)
+        (repo / ".apipe").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("directory symlinks are unavailable")
     ctrl = ctrl_mod.Controller(tmp_path / "controller.db", supervisor=ATTESTING)
@@ -1451,8 +1451,8 @@ def test_native_compatibility_bridge_and_safe_db_guard(tmp_path):
     assert exc_meta.value.field_path == "$.metadata.verification.cited_defects"
 
 
-def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
-    from hermes_pipeline.cli import main as hpipe_main
+def test_apipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
+    from agentic_pipeline.cli import main as apipe_main
     import yaml
 
     db_path = tmp_path / "cli_controller.db"
@@ -1472,7 +1472,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
 
     root_dir = str(Path(__file__).resolve().parents[2])
     assert (
-        hpipe_main(
+        apipe_main(
             [
                 "controller",
                 "--db",
@@ -1497,7 +1497,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
         == 0
     )
     assert (
-        hpipe_main(
+        apipe_main(
             [
                 "controller",
                 "--db",
@@ -1518,7 +1518,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
         == 0
     )
     assert (
-        hpipe_main(
+        apipe_main(
             [
                 "controller",
                 "--db",
@@ -1544,7 +1544,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
     )
     ctrl = _controller().Controller(db_path, root=Path(root_dir), supervisor=ATTESTING)
     lease_id = ctrl.get_feature("cli-feat")["milestones"]["M1"]["active_lease_id"]
-    assert hpipe_main([
+    assert apipe_main([
         "controller", "--db", str(db_path), "--repo", root_dir, "request-verification",
         "--feature", "cli-feat", "--milestone", "M1", "--lease-id", lease_id,
         "--head-sha", head, "--summary", "worker completed", "--expected-revision", "3",
@@ -1553,7 +1553,7 @@ def test_hpipe_controller_cli_end_to_end(tmp_path, capsys, monkeypatch):
     # Only Linux gets a ProcessSupervisor (#276); pin a platform without one.
     monkeypatch.setattr(sys, "platform", "win32")
     assert (
-        hpipe_main(
+        apipe_main(
             [
                 "controller",
                 "--db",

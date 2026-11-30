@@ -1,13 +1,13 @@
 """Build hook: ship repo files inside the wheel as package data.
 
 The design workflow files, the ASVS data and the contract table live outside
-``src/hermes_pipeline`` (``hermes_pipeline.assets`` reads them from the checkout
+``src/agentic_pipeline`` (``agentic_pipeline.assets`` reads them from the checkout
 when running from source). A wheel build maps them to
-``hermes_pipeline/assets/<repo-relative path>``; the table is
+``agentic_pipeline/assets/<repo-relative path>``; the table is
 ``[tool.hatch.build.targets.wheel.hooks.custom.assets]`` in ``pyproject.toml``.
 
 Editable installs skip this: the files are already beside the source, and a
-force-include would create ``site-packages/hermes_pipeline/`` and shadow the
+force-include would create ``site-packages/agentic_pipeline/`` and shadow the
 source package with a namespace package.
 """
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-PREFIX = "hermes_pipeline/assets/"
+PREFIX = "agentic_pipeline/assets/"
 
 
 class AssetsBuildHook(BuildHookInterface):

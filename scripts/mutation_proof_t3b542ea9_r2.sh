@@ -22,14 +22,14 @@
 # per-file and loud.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-if [ ! -f src/hermes_pipeline/secrets.py ]; then
-  echo "FATAL: not at the repo root (no src/hermes_pipeline/secrets.py)"
+if [ ! -f src/agentic_pipeline/secrets.py ]; then
+  echo "FATAL: not at the repo root (no src/agentic_pipeline/secrets.py)"
   exit 8
 fi
 
-SECRETS=src/hermes_pipeline/secrets.py
-RUNNER=src/hermes_pipeline/runner.py
-INIT=src/hermes_pipeline/init.py
+SECRETS=src/agentic_pipeline/secrets.py
+RUNNER=src/agentic_pipeline/runner.py
+INIT=src/agentic_pipeline/init.py
 
 # The fix is COMMITTED first, so `git checkout --` restores exactly the fixed
 # state and no patch juggling is needed. An earlier version captured the fix as
@@ -44,7 +44,7 @@ fi
 echo "fix is committed at $(git rev-parse --short HEAD); revert is git checkout --"
 
 revendor() {
-  uv run python -c "from pathlib import Path; from hermes_pipeline.init import vendor_pipeline; vendor_pipeline(Path('.'))" >/dev/null
+  uv run python -c "from pathlib import Path; from agentic_pipeline.init import vendor_pipeline; vendor_pipeline(Path('.'))" >/dev/null
 }
 
 run_tests() {

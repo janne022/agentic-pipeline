@@ -8,12 +8,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from hermes_pipeline import run_trace
+from agentic_pipeline import run_trace
 
 from test_controller_import_surface import PATCHED_GLOBALS
 
 REPO = Path(__file__).resolve().parents[1]
-PKG = REPO / "src" / "hermes_pipeline"
+PKG = REPO / "src" / "agentic_pipeline"
 TESTS = REPO / "tests"
 
 
@@ -234,11 +234,11 @@ def test_every_append_journal_call_uses_a_known_event_type_form():
         assert re.fullmatch(r'"[A-Z][A-Z_]+"(\s*#.*)?|event_type', value), f"unrecognised event_type form: {value!r}"
 
 
-_PATCH_STR = re.compile(r"""setattr\(\s*["']hermes_pipeline\.controller\.(\w+)["']""")
+_PATCH_STR = re.compile(r"""setattr\(\s*["']agentic_pipeline\.controller\.(\w+)["']""")
 _ALIAS_BINDS = [
-    re.compile(r"import\s+hermes_pipeline\.controller\s+as\s+(\w+)"),
-    re.compile(r"from\s+hermes_pipeline\s+import\s+(?:[\w\s,]*,\s*)?controller\s+as\s+(\w+)"),
-    re.compile(r"(\w+)\s*=\s*importlib\.import_module\(\s*[\"']hermes_pipeline\.controller[\"']\s*\)"),
+    re.compile(r"import\s+agentic_pipeline\.controller\s+as\s+(\w+)"),
+    re.compile(r"from\s+agentic_pipeline\s+import\s+(?:[\w\s,]*,\s*)?controller\s+as\s+(\w+)"),
+    re.compile(r"(\w+)\s*=\s*importlib\.import_module\(\s*[\"']agentic_pipeline\.controller[\"']\s*\)"),
 ]
 
 
@@ -261,7 +261,7 @@ def test_patched_controller_globals_are_listed_in_import_surface():
     assert {"freeze", "verify_github_landing"} <= derived, f"scanner no longer finds known patches: {sorted(derived)}"
     missing = derived - set(PATCHED_GLOBALS)
     assert not missing, (
-        "tests patch hermes_pipeline.controller globals that tests/test_controller_import_surface.py "
+        "tests patch agentic_pipeline.controller globals that tests/test_controller_import_surface.py "
         f"PATCHED_GLOBALS does not cover: {sorted(missing)}"
     )
 
@@ -269,10 +269,10 @@ def test_patched_controller_globals_are_listed_in_import_surface():
 # Every src/ or scripts/ file that names controller.py by path, with why. A new path-based consumer
 # must be reviewed (does it need the _controller_*.py modules too?) and added here.
 CONTROLLER_PY_PATH_ALLOWLIST = {
-    "src/hermes_pipeline/_controller_base.py": "docstring: provenance note for code moved out of controller.py",
-    "src/hermes_pipeline/_controller_core.py": "docstring: provenance note for code moved out of controller.py",
-    "src/hermes_pipeline/run_trace.py": "defined_refusal_codes reads controller.py plus _controller_*.py (comment and docstring mention it)",
-    "src/hermes_pipeline/acceptance_executor.py": "freeze digests controller.py and _controller_*.py as frozen harness",
+    "src/agentic_pipeline/_controller_base.py": "docstring: provenance note for code moved out of controller.py",
+    "src/agentic_pipeline/_controller_core.py": "docstring: provenance note for code moved out of controller.py",
+    "src/agentic_pipeline/run_trace.py": "defined_refusal_codes reads controller.py plus _controller_*.py (comment and docstring mention it)",
+    "src/agentic_pipeline/acceptance_executor.py": "freeze digests controller.py and _controller_*.py as frozen harness",
 }
 
 

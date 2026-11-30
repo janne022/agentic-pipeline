@@ -3,7 +3,7 @@ key: deterministic-ci-waits
 status: accepted
 decided_by: janne
 decided_at: 2026-10-10
-scope: src/hermes_pipeline
+scope: src/agentic_pipeline
 supersedes: none
 evidence:
   - "Janne-approved CI-reader and opt-in wake-up contract: kanban t_3b550e05"
@@ -38,18 +38,18 @@ The job runs every five minutes, handles at most one due wait per tick, and uses
 Start an opt-in wait only from the task's active owned worker run, after publishing the PR:
 
 ```sh
-uv run hpipe ci-wait begin --task TASK_ID --pr-url https://github.com/OWNER/REPO/pull/NUMBER --reviewer qa-judge
+uv run apipe ci-wait begin --task TASK_ID --pr-url https://github.com/OWNER/REPO/pull/NUMBER --reviewer qa-judge
 ```
 
 Read-only verdict:
 
 ```sh
-uv run hpipe ci-verdict --repo OWNER/REPO --pr NUMBER
+uv run apipe ci-verdict --repo OWNER/REPO --pr NUMBER
 ```
 
 ## Native review prerequisite protocol
 
-`hpipe ci-wait observe OWNER/REPO NUMBER` emits the same JSON verdict without
+`apipe ci-wait observe OWNER/REPO NUMBER` emits the same JSON verdict without
 importing any native board writer. This is the supported read-only subprocess
 boundary for the local native review-gate candidate. Required policy must be
 nonempty and the PR must still be open; old-head or absent-policy green is not

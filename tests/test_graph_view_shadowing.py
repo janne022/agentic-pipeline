@@ -14,7 +14,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.graph_view import VERIFICATION, project_graph
+from agentic_pipeline.graph_view import VERIFICATION, project_graph
 
 
 def _write(path: Path, content: str) -> None:

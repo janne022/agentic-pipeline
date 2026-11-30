@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline.catalog import CatalogEntryError, load, parse_ref
+from agentic_pipeline.catalog import CatalogEntryError, load, parse_ref
 
 
 def _corpus_files() -> list[Path]:
-    root = resources.files("hermes_pipeline") / "catalog" / "entries"
+    root = resources.files("agentic_pipeline") / "catalog" / "entries"
     out = []
     for eco in ("npm", "pypi", "nuget"):
         d = Path(str(root)) / eco

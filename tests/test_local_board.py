@@ -6,8 +6,8 @@ import threading
 
 import pytest
 
-from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.local_board import PAGE, BoardServer, init_controller_database, is_controller_database, main
+from agentic_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.local_board import PAGE, BoardServer, init_controller_database, is_controller_database, main
 
 
 @pytest.fixture
@@ -190,8 +190,8 @@ def test_create_rejects_unsafe_worktree_path_or_repository(board, tmp_path, fiel
     ("invalid_repository", 400), ("anything_else", 400),
 ])
 def test_board_error_table_maps_write_errors_and_hides_read_causes(code, status):
-    from hermes_pipeline.controller import ControllerError
-    from hermes_pipeline.local_board import board_error_reply
+    from agentic_pipeline.controller import ControllerError
+    from agentic_pipeline.local_board import board_error_reply
     exc = ControllerError(code, "$.x", "expected", "actual")
     assert board_error_reply(exc, read=False)[0] == status
     assert board_error_reply(exc, read=False)[1]["error"] == code
@@ -311,7 +311,7 @@ def test_board_has_no_approve_merge_release_or_cancel_endpoint(board, tmp_path, 
 
 
 def test_board_page_offers_only_the_three_permitted_requests():
-    from hermes_pipeline.local_board import BOARD_ACTIONS, PAGE
+    from agentic_pipeline.local_board import BOARD_ACTIONS, PAGE
     assert BOARD_ACTIONS == ('checkpoint', 'block', 'request-verification')
     import re
     page = PAGE.read_text(encoding='utf-8').lower()
@@ -381,7 +381,7 @@ def test_card_get_survives_non_object_contract_json(board, tmp_path, raw):
 
 
 def test_board_shows_product_direction_state_and_approver(board, tmp_path):
-    from hermes_pipeline.controller import product_direction_hash
+    from agentic_pipeline.controller import product_direction_hash
     server, controller = board
     (tmp_path / 'design').mkdir()
     for name in ('PRODUCT.md', 'DESIGN.md', 'design/APPROVED.md'):

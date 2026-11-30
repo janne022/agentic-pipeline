@@ -1,16 +1,16 @@
 ---
 doc_id: traceability-ledger
 kind: feature
-title: Requirement-to-evidence traceability ledger (hpipe trace)
+title: Requirement-to-evidence traceability ledger (apipe trace)
 status: current
 covers:
-  - src/hermes_pipeline/traceability.py
+  - src/agentic_pipeline/traceability.py
 fingerprint: sha256:2f46f5700b7c64995b7ab0ddf4e6c5f444d3ad506988bef47620834d6d1bb979
 ---
 
-`hpipe trace <feature>` prints a read-only ledger that joins each requirement of a
+`apipe trace <feature>` prints a read-only ledger that joins each requirement of a
 feature's testing contract to its acceptance cases and to the evidence receipts that name
-those cases. (`hpipe run-trace` is a different command; see `docs/run-trace.md`.)
+those cases. (`apipe run-trace` is a different command; see `docs/run-trace.md`.)
 
 # Requirement-to-evidence traceability ledger
 
@@ -22,15 +22,15 @@ the worktree (the CLI opens the database with `mode=ro`).
 ## Using it
 
 ```bash
-hpipe trace FEATURE                       # text ledger
-hpipe trace FEATURE --json                # JSON export
-hpipe trace FEATURE --check               # exit 1 when any requirement is not verified
-hpipe trace FEATURE --db PATH             # default .hermes/artifacts/pipeline-v2/controller.db
+apipe trace FEATURE                       # text ledger
+apipe trace FEATURE --json                # JSON export
+apipe trace FEATURE --check               # exit 1 when any requirement is not verified
+apipe trace FEATURE --db PATH             # default .apipe/artifacts/pipeline-v2/controller.db
 ```
 
 Exit codes: 0 on success, 1 when `--check` finds a requirement that is not `verified`,
 2 when the database is missing, unreadable or the feature is unknown (the message goes to
-stderr as `hpipe trace: ...`).
+stderr as `apipe trace: ...`).
 
 ## Behaviour worth knowing
 

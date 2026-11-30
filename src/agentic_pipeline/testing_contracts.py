@@ -1,0 +1,356 @@
+"""Small strict schema vocabulary for planner-owned testing contracts.
+
+No schema inference or extra-field tolerance at this trust boundary. Validation
+checks declarations, never certifies that a command or assertion actually ran.
+"""
+from __future__ import annotations
+
+import re
+import hashlib
+from pathlib import Path
+
+from . import asvs as _asvs
+
+
+class ContractError(ValueError):
+    def __init__(self, code, field_path, expected_schema, provided):
+        self.code = code
+        self.field_path = field_path
+        self.expected_schema = expected_schema
+        self.provided_type = type(provided).__name__
+        self.retryable = True
+        self.required_action = ('re-plan the contract at the current schema_version; there is no automatic migration'
+                                if code in ('MISSING_SCHEMA_VERSION', 'UNSUPPORTED_SCHEMA_VERSION')  # g0:allow:secrets #363 public refusal codes, not credentials
+                                else 'correct the indicated field and resubmit the same contract')
+        super().__init__(f'{code}: {field_path}: expected {expected_schema}; got {self.provided_type}')
+
+
+class _Optional(list):
+    """Schema marker: key may be absent; if present it is a nonempty unique list."""
+
+
+# Object fields are all required (except _Optional lists); no arbitrary keys. Lists are nonempty and unique.
+ID = r'[A-Za-z][A-Za-z0-9_.:-]{0,127}'
+CASE_ID = r'[A-Za-z][A-Za-z0-9_.:;-]{0,511}'
+HASH = r'[0-9a-f]{64}'
+SHA = r'[0-9a-f]{40}'
+CORE_LAYERS = ('unit', 'integration', 'browser-e2e', 'bdd-acceptance', 'accessibility', 'visual-regression', 'security')
+# Layers only an invariant's verification method can demand (#147); each has a testing-<layer> skill.
+INVARIANT_LAYERS = ('property-based', 'concurrency', 'recovery', 'model-checking', 'infrastructure-experiment')
+LAYERS = CORE_LAYERS + INVARIANT_LAYERS
+HARNESS_CASE = 'owned-served-harness-proves-persistent-tenant-boundaries;browser-submission-persists-through-the-real-backend'
+DB_CASE = 'evidence-controlled-engineering-delivery;real-postgresql-authorization-and-persistence-are-exercised'
+SCHEMAS = {
+    'requirement': {'id': ID, 'description': str, 'assurance': [{'kind': ('scenario', 'gate', 'review'), 'reference': str}]},
+    'coverage': {'requirement_id': ID, 'case_ids': [CASE_ID], 'layer': LAYERS},
+    'milestone': {'id': ID, 'requirements': [ID], 'case_ids': [CASE_ID]},
+    'feature': {'id': ID, 'version': int, 'contract_sha256': HASH, 'requirements': ['requirement'], 'coverage': ['coverage'], 'milestones': ['milestone']},
+    'strategy': {'milestone_id': ID, 'surfaces': [str], 'risk': ('low', 'high'), 'architecture': str,
+                 'visible_behavior': bool, 'checks': [{'layer': LAYERS, 'skill_sha256': HASH, 'command_argv': [str],
+                 'environment': str, 'case_ids': [CASE_ID], 'negative_controls': [str],
+                 'invariant_ids': _Optional([ID])}]},
+    'evidence': {'feature_id': ID, 'milestone_id': ID, 'repository': str, 'head_sha': SHA, 'dirty': bool,
+                 'contract_sha256': HASH, 'harness_sha256': HASH, 'fixture_sha256': HASH,
+                 'runner_sha256': HASH, 'run_id': ID, 'layer': LAYERS, 'environment': str,
+                 'command_argv': [str], 'case_ids': [CASE_ID], 'exit_code': int,
+                 'artifacts': [{'path': str, 'sha256': HASH}], 'skill_sha256': HASH},
+}
+
+
+def _validate(schema, value, path):
+    if isinstance(schema, str) and schema in SCHEMAS:
+        return _validate(SCHEMAS[schema], value, path)
+    valid = True
+    if isinstance(schema, dict):
+        if type(value) is not dict:
+            valid = False
+        else:
+            for key in sorted(k for k in set(schema) - set(value) if not isinstance(schema[k], _Optional)):
+                raise ContractError('MISSING_FIELD', f'{path}.{key}', repr(schema[key]), None)
+            for key in sorted(set(value) - set(schema)):
+                raise ContractError('UNKNOWN_FIELD', f'{path}.{key}', 'no additional fields', value[key])
+            for key, rule in schema.items():
+                if key not in value:
+                    continue
+                _validate(rule, value[key], f'{path}.{key}')
+    elif isinstance(schema, list):
+        if type(value) is not list or not value:
+            valid = False
+        else:
+            if len({repr(item) for item in value}) != len(value):
+                raise ContractError('DUPLICATE', path, 'unique entries', value)
+            for index, item in enumerate(value):
+                _validate(schema[0], item, f'{path}[{index}]')
+    elif isinstance(schema, tuple):
+        valid = type(value) is str and value in schema
+    elif isinstance(schema, str):
+        valid = type(value) is str and re.fullmatch(schema, value) is not None
+    else:
+        valid = type(value) is schema
+        if schema is str:
+            valid = valid and bool(value.strip())
+        if schema is int:
+            valid = valid and value >= 0
+    if not valid:
+        raise ContractError('INVALID_FIELD', path, repr(schema), value)
+
+
+def validate_contract(kind: str, document: dict) -> dict:
+    if kind not in SCHEMAS:
+        raise ContractError('UNKNOWN_SCHEMA', '$', repr(tuple(SCHEMAS)), kind)
+    _validate(SCHEMAS[kind], document, '$')
+    if kind == 'feature':
+        if document['version'] < 1:
+            raise ContractError('INVALID_FIELD', '$.version', 'positive version', document['version'])
+        ids = {r['id'] for r in document['requirements']}
+        covered = {c['requirement_id'] for c in document['coverage']}
+        assigned = {r for m in document['milestones'] for r in m['requirements']}
+        if ids != covered or ids != assigned or len(ids) != len(document['requirements']):
+            raise ContractError('COVERAGE_GAP', '$.coverage', 'every unique requirement covered and assigned exactly by ID', document['coverage'])
+        cases = {c for row in document['coverage'] for c in row['case_ids']}
+        if cases != {c for m in document['milestones'] for c in m['case_ids']}:
+            raise ContractError('CASE_GAP', '$.milestones', 'assigned cases equal covered cases', document['milestones'])
+        for requirement in document['requirements']:
+            selected = {c for row in document['coverage'] if row['requirement_id'] == requirement['id'] for c in row['case_ids']}
+            if any(a['reference'] not in selected for a in requirement['assurance']):
+                raise ContractError('COVERAGE_GAP', '$.coverage', 'assurance references selected case or gate IDs', requirement['assurance'])
+    return document
+
+
+SCHEMA_VERSION = 2
+WRITE_SURFACES = frozenset({'db', 'api', 'auth', 'controller'})
+# Closed vocabulary of invariant verification methods -> the test layer each one requires.
+# 'gate' and 'review' are verified outside the test layers and add none; 'test' and 'property'
+# are the original v2 names, kept as aliases of unit and property-based.
+METHOD_LAYERS = {'test': 'unit', 'unit': 'unit', 'integration': 'integration', 'security': 'security',
+                 'property': 'property-based', 'property-based': 'property-based',
+                 'concurrency': 'concurrency', 'browser': 'browser-e2e', 'recovery': 'recovery',
+                 'model-checking': 'model-checking', 'infrastructure-experiment': 'infrastructure-experiment',
+                 'gate': None, 'review': None}
+INVARIANT_METHODS = tuple(METHOD_LAYERS)
+# Planning-output fields live beside the strict feature schema; the controller strips
+# them before validate_contract('feature', ...) and checks them here instead.
+PLANNING_FIELDS = ('schema_version', 'invariants', 'architecture_notes', 'asvs')
+MILESTONE_PLANNING_FIELDS = ('failure_case_ids',)
+INVARIANT_SCHEMA = {'id': ID, 'statement': str, 'verification': INVARIANT_METHODS,
+                    'milestone_ids': [ID], 'case_ids': [CASE_ID]}
+
+
+def _id_list(value, path):
+    if type(value) is not list or len(set(map(repr, value))) != len(value):
+        raise ContractError('INVALID_FIELD', path, 'list of unique ids', value)
+    for index, item in enumerate(value):
+        _validate(ID, item, f'{path}[{index}]')
+    return value
+
+
+def validate_asvs_scope(contract: dict) -> list[str] | None:
+    """Check the optional ``asvs`` declaration against the pinned ASVS list.
+
+    Shape: ``{version, in_scope: [category], mappings: [{category,
+    requirement_ids, invariant_ids, asvs_ids}]}``. Refuses a version other than
+    the pinned one, unknown categories or ASVS ids, mappings outside the scope,
+    unknown requirement/invariant ids and any in-scope category that no
+    requirement or invariant maps to. Returns the in-scope categories (None when
+    the contract declares no ASVS scope). This is coverage intent, not
+    certification: it does not show the mapped cases pass.
+    """
+    if 'asvs' not in contract:
+        return None
+    decl = contract['asvs']
+    if type(decl) is not dict or set(decl) != {'version', 'in_scope', 'mappings'}:
+        raise ContractError('INVALID_FIELD', '$.asvs', 'object with exactly version, in_scope, mappings', decl)
+    if decl['version'] != _asvs.PINNED_VERSION:
+        raise ContractError('ASVS_VERSION_MISMATCH', '$.asvs.version', f'pinned ASVS version {_asvs.PINNED_VERSION}', decl['version'])  # g0:allow:secrets #148 public refusal code, not a credential
+    try:
+        known, known_ids = _asvs.categories(), _asvs.requirement_ids()
+    except _asvs.AsvsError as exc:
+        raise ContractError('ASVS_DATA_UNVERIFIED', '$.asvs', f'verified pinned ASVS data ({exc})', None) from exc  # g0:allow:secrets #148 public refusal code, not a credential
+    scope = _id_list(decl['in_scope'], '$.asvs.in_scope')
+    if not scope:
+        raise ContractError('INVALID_FIELD', '$.asvs.in_scope', 'nonempty list of ASVS categories', scope)
+    for cat in scope:
+        if cat not in known:
+            raise ContractError('ASVS_UNKNOWN_CATEGORY', '$.asvs.in_scope', 'category of pinned ASVS 5.0.0', cat)  # g0:allow:secrets #148 public refusal code, not a credential
+    if type(decl['mappings']) is not list:
+        raise ContractError('INVALID_FIELD', '$.asvs.mappings', 'list of mappings', decl['mappings'])
+    req_ids = {r['id'] for r in contract.get('requirements', []) if type(r) is dict and 'id' in r}
+    inv_ids = {i['id'] for i in contract.get('invariants', []) if type(i) is dict and 'id' in i}
+    mapped = set()
+    for index, row in enumerate(decl['mappings']):
+        path = f'$.asvs.mappings[{index}]'
+        if type(row) is not dict or set(row) != {'category', 'requirement_ids', 'invariant_ids', 'asvs_ids'}:
+            raise ContractError('INVALID_FIELD', path, 'object with exactly category, requirement_ids, invariant_ids, asvs_ids', row)
+        if row['category'] not in known:
+            raise ContractError('ASVS_UNKNOWN_CATEGORY', f'{path}.category', 'category of pinned ASVS 5.0.0', row['category'])  # g0:allow:secrets #148 public refusal code, not a credential
+        if row['category'] not in scope:
+            raise ContractError('ASVS_OUT_OF_SCOPE', f'{path}.category', 'a category listed in asvs.in_scope', row['category'])  # g0:allow:secrets #148 public refusal code, not a credential
+        reqs = _id_list(row['requirement_ids'], f'{path}.requirement_ids')
+        invs = _id_list(row['invariant_ids'], f'{path}.invariant_ids')
+        for rid in reqs:
+            if rid not in req_ids:
+                raise ContractError('UNKNOWN_REQUIREMENT', f'{path}.requirement_ids', 'declared requirement ids', rid)
+        for iid in invs:
+            if iid not in inv_ids:
+                raise ContractError('UNKNOWN_INVARIANT', f'{path}.invariant_ids', 'declared invariant ids', iid)
+        for aid in _id_list(row['asvs_ids'], f'{path}.asvs_ids'):
+            if aid not in known_ids:
+                raise ContractError('ASVS_UNKNOWN_ID', f'{path}.asvs_ids', 'requirement id of pinned ASVS 5.0.0', aid)  # g0:allow:secrets #148 public refusal code, not a credential
+            if aid != row['category'] and not aid.startswith(row['category'] + '.'):
+                raise ContractError('ASVS_ID_OUTSIDE_CATEGORY', f'{path}.asvs_ids', f'id under {row["category"]}', aid)  # g0:allow:secrets #148 public refusal code, not a credential
+        if reqs or invs:
+            mapped.add(row['category'])
+    for cat in scope:
+        # a mapped section also covers its chapter, never the reverse
+        if cat not in mapped and not any(m.startswith(cat + '.') for m in mapped):
+            raise ContractError('ASVS_UNMAPPED_CATEGORY', '$.asvs.in_scope', 'unmapped in-scope ASVS category: map a requirement or invariant to it', cat)  # g0:allow:secrets #148 public refusal code, not a credential
+    return list(scope)
+
+
+def validate_planning_outputs(contract: dict) -> None:
+    """Refuse contracts whose risk, invariants or failure paths are not declared.
+
+    Declarations only: this does not certify that a covering case exists in the
+    repository or passes. No migration: any schema_version other than the current
+    one is refused, so in-flight contracts must be re-planned.
+    """
+    version = contract.get('schema_version')
+    if 'schema_version' not in contract:
+        raise ContractError('MISSING_SCHEMA_VERSION', '$.schema_version', f'schema_version == {SCHEMA_VERSION}', None)  # g0:allow:secrets #147 public refusal code, not a credential
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise ContractError('UNSUPPORTED_SCHEMA_VERSION', '$.schema_version', f'schema_version == {SCHEMA_VERSION}; no automatic migration', version)  # g0:allow:secrets #147 public refusal code, not a credential
+    if 'architecture_notes' in contract:
+        _validate([str], contract['architecture_notes'], '$.architecture_notes')
+    milestones = {m['id']: m for m in contract['milestones']}
+    invariants = contract.get('invariants', [])
+    if 'invariants' in contract and (type(invariants) is not list or not invariants):
+        raise ContractError('INVALID_FIELD', '$.invariants', 'nonempty list of invariants', invariants)
+    seen = set()
+    guarded = set()
+    for index, inv in enumerate(invariants):
+        path = f'$.invariants[{index}]'
+        if type(inv) is dict and 'case_ids' in inv and inv['case_ids'] == []:
+            raise ContractError('INVARIANT_UNCOVERED', f'{path}.case_ids', 'at least one covering case', inv['case_ids'])
+        _validate(INVARIANT_SCHEMA, inv, path)
+        if inv['id'] in seen:
+            raise ContractError('DUPLICATE', f'{path}.id', 'unique invariant id', inv['id'])
+        seen.add(inv['id'])
+        allowed = set()
+        for mid in inv['milestone_ids']:
+            if mid not in milestones:
+                raise ContractError('UNKNOWN_MILESTONE', f'{path}.milestone_ids', 'declared milestone ids', mid)
+            allowed |= set(milestones[mid].get('case_ids') or [])
+            guarded.add(mid)
+        if not set(inv['case_ids']) <= allowed:
+            raise ContractError('INVARIANT_UNCOVERED', f'{path}.case_ids', 'cases assigned to the constrained milestones', inv['case_ids'])
+    for mid, m in milestones.items():
+        path = f'$.milestones[{mid}]'
+        # Effective values: the controller defaults an omitted risk to high and omitted surfaces to controller.
+        risk = m.get('risk', 'high')
+        surfaces = m.get('surfaces', ['controller'])
+        if risk == 'high' and mid not in guarded:
+            raise ContractError('HIGH_RISK_NO_INVARIANT', f'{path}.risk', 'an invariant naming this high-risk milestone', mid)
+        failure = m.get('failure_case_ids')
+        if failure is not None:
+            _validate([CASE_ID], failure, f'{path}.failure_case_ids')
+            if not set(failure) <= set(m.get('case_ids') or []):
+                raise ContractError('FAILURE_CASE_UNASSIGNED', f'{path}.failure_case_ids', 'subset of milestone case_ids', failure)  # g0:allow:secrets #147 public refusal code, not a credential
+        if set(surfaces or []) & WRITE_SURFACES and not failure:
+            raise ContractError('NO_FAILURE_PATH_CASE', f'{path}.failure_case_ids', 'failure-path case for mutation/write surface', failure)  # g0:allow:secrets #147 public refusal code, not a credential
+    validate_asvs_scope(contract)
+
+
+def require_boundary(required: str, observed: str) -> None:
+    if required != observed:
+        raise ContractError('BOUNDARY_MISMATCH', '$.environment', required, observed)
+
+
+def admit_check(check: dict, observed: dict) -> None:
+    """Compare independently observed results, not a worker's verified flag.
+
+    This check is necessary, not sufficient: the executor must own the observed
+    object and separately read report/artifact bytes and verify frozen provenance.
+    """
+    for field in ('layer', 'environment', 'skill_sha256'):
+        if observed.get(field) != check[field]:
+            raise ContractError('BOUNDARY_MISMATCH', f'$.{field}', check[field], observed.get(field))
+    if not set(check['case_ids']).issubset(set(observed.get('case_ids', []))):
+        raise ContractError('MISSING_REQUIRED', '$.case_ids', repr(check['case_ids']), observed.get('case_ids'))
+    if observed.get('measurement') != 'measured' or type(observed.get('exit_code')) is not int or observed['exit_code'] != 0:
+        raise ContractError('NOT_MEASURED_OR_FAILED', '$.measurement', 'measured successful execution', observed.get('measurement'))  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+
+
+def invariant_layers(invariants, milestone: str) -> dict:
+    """Map layer -> sorted invariant ids that demand it, for invariants constraining `milestone`.
+
+    Refuses unknown verification methods (closed vocabulary, METHOD_LAYERS).
+    """
+    demanded: dict = {}
+    for index, inv in enumerate(invariants or []):
+        _validate(INVARIANT_SCHEMA, inv, f'$.invariants[{index}]')
+        if milestone not in inv['milestone_ids']:
+            continue
+        layer = METHOD_LAYERS[inv['verification']]
+        if layer is not None:
+            demanded.setdefault(layer, set()).add(inv['id'])
+    return {layer: sorted(ids) for layer, ids in demanded.items()}
+
+
+def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
+                     architecture: str, visible_behavior: bool, invariants: list | None = None) -> tuple[dict, dict]:
+    """Resolve required layers and load candidate skill text, not installed copies.
+
+    `invariants` is the contract's invariant list; the layer named by the verification
+    method of each invariant on this milestone is unioned with the risk/surface layers.
+    """
+    if not surfaces or set(surfaces) - {'domain', 'db', 'api', 'ui', 'bdd', 'auth', 'controller'}:
+        raise ContractError('UNKNOWN_SURFACE', '$.surfaces', 'known changed surfaces', surfaces)
+    layers = {'unit'}
+    if set(surfaces) & {'db', 'api', 'auth', 'controller'}:
+        layers.add('integration')
+    if 'bdd' in surfaces:
+        layers.add('bdd-acceptance')
+    if visible_behavior or 'ui' in surfaces:
+        layers.update({'browser-e2e', 'accessibility', 'visual-regression'})
+    if risk == 'high' or set(surfaces) & {'db', 'auth'}:
+        layers.add('security')
+    demanded = invariant_layers(invariants, milestone)
+    layers.update(demanded)
+    skills = {}
+    for layer in ['foundations', *sorted(layers)]:
+        path = root / 'skills' / f'testing-{layer}' / 'SKILL.md'
+        text = path.read_text()
+        for section in ('Applicability', 'Repository tooling and fixtures', 'Assertion strength and negative paths',
+                        'Isolation and cleanup', 'Required evidence', 'Forbidden shortcuts', 'Deterministic gate'):
+            if f'## {section}' not in text:
+                raise ContractError('INVALID_SKILL', str(path), section, text)
+        skills[layer] = text
+    environments = {'unit': 'python-unit', 'integration': 'postgresql-rls', 'browser-e2e': 'real-served-browser',
+                    'bdd-acceptance': 'cucumber', 'accessibility': 'served-ax-keyboard',
+                    'visual-regression': 'reviewed-visual-baseline', 'security': 'postgresql-rls',
+                    'property-based': 'python-property', 'concurrency': 'concurrent-interleaving',
+                    'recovery': 'crash-restart', 'model-checking': 'bounded-model-checker',
+                    'infrastructure-experiment': 'disposable-infrastructure'}
+    def _argv(layer):
+        if layer == 'unit':
+            return ['uv', 'run', 'pytest', 'tests/v2', '-q']
+        if layer in INVARIANT_LAYERS:
+            return ['uv', 'run', 'pytest', 'tests', '-q', '-m', layer]
+        return ['uv', 'run', 'python', '-m', 'agentic_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else [])
+
+    def _cases(layer):
+        if layer in INVARIANT_LAYERS:
+            return sorted({c for inv in invariants if inv['id'] in demanded[layer] for c in inv['case_ids']})
+        return ['tests.v2.test_testing_contracts::test_evidence_cannot_substitute_weaker_layers_or_environments'] if layer == 'unit' else [DB_CASE if layer in {'integration', 'security'} else HARNESS_CASE]
+
+    checks = [{'layer': layer, 'skill_sha256': hashlib.sha256(skills[layer].encode()).hexdigest(),
+               'command_argv': _argv(layer),
+               'environment': environments[layer],
+               'case_ids': _cases(layer),
+               'negative_controls': ['missing-persistence', 'broken-authorization'] if layer in {'integration', 'security', 'bdd-acceptance'} else ['preview' if layer == 'browser-e2e' else 'missing-required-measurement'],
+               **({'invariant_ids': demanded[layer]} if layer in demanded else {})}
+              for layer in sorted(layers)]
+    strategy = {'milestone_id': milestone, 'surfaces': surfaces, 'risk': risk, 'architecture': architecture,
+                'visible_behavior': visible_behavior, 'checks': checks}
+    validate_contract('strategy', strategy)
+    return strategy, skills

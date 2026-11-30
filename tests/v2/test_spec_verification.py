@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import controller as ctl
+from agentic_pipeline import controller as ctl
 
 pytestmark = pytest.mark.real_spec_verification  # these tests exercise the gate itself
 
@@ -170,7 +170,7 @@ def test_legacy_contract_without_schema_version_is_not_gated(tmp_path):
     (" w1 ", None, {"w2"}, []),
 ])
 def test_conflicting_roles_strip_before_comparing(verifier, approver, workers, expected):
-    from hermes_pipeline import spec_verification as sv
+    from agentic_pipeline import spec_verification as sv
     assert sv.conflicting_roles(verifier, planner="planner", approver=approver, workers=workers) == expected
 
 

@@ -2,7 +2,7 @@ import json
 import subprocess
 from types import SimpleNamespace
 
-from hermes_pipeline import harness_inventory
+from agentic_pipeline import harness_inventory
 
 
 def test_inventory_runs_only_version_and_never_claims_delegation(monkeypatch):

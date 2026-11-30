@@ -17,7 +17,7 @@ INSPIRATION = ROOT / "skills" / "frontend-inspiration-sources" / "SKILL.md"
 
 ROUTING_TEMPLATE = """Routing templates (planner copies verbatim; `<...>` substituted per task):
 
-- backend-worker code task: `assignee=\"backend-worker\"`, `skills=[\"pipeline-worker\"]`, `completion_contract=\"<OWNER>/<REPO>\"` (must equal `ci.contract` in the repo's `.hermes/pipeline.yaml`), `parents=[<intake/feature parent>]`, body = numbered acceptance bullets, each independently verifiable.
+- backend-worker code task: `assignee=\"backend-worker\"`, `skills=[\"pipeline-worker\"]`, `completion_contract=\"<OWNER>/<REPO>\"` (must equal `ci.contract` in the repo's `.apipe/pipeline.yaml`), `parents=[<intake/feature parent>]`, body = numbered acceptance bullets, each independently verifiable.
 - frontend-worker: `skills=[\"pipeline-worker\",\"frontend-ux\"]` (frontend-ux extends pipeline-worker, never replaces — binding from t_055d26be).
 - qa-judge review task: `skills=[\"gatekeeper\"]`.
 - planner task: `skills=[\"pipeline-intake\"]`.
@@ -106,7 +106,7 @@ def test_frontmatter_related_skills_resolve_in_repository() -> None:
 def test_intake_contains_binding_routing_template_and_decomposition_rules() -> None:
     _, body = _parts(INTAKE)
     assert ROUTING_TEMPLATE in body
-    assert ".hermes/pipeline.yaml" in body
+    assert ".apipe/pipeline.yaml" in body
     assert "G0-only" in body
     assert "Feature:" in body and "Scenario:" in body and "Given" in body
     assert "## Out of scope" in body
@@ -190,7 +190,7 @@ def test_intake_requires_a_rendered_surface_differential_for_ui_cards() -> None:
     _, body = _parts(INTAKE)
     for phrase in (
         "rendered-surface differential",
-        "harness journey (`*-browser.mjs`, `.hermes/journeys/`) that covers it",
+        "harness journey (`*-browser.mjs`, `.apipe/journeys/`) that covers it",
         "its assertion — `assert signup",
         "`incomplete` is unverified",
         "Never waive the design pass in a card",

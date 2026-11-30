@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = ROOT / "skills" / "clean-architecture"
 SKILL = SKILL_DIR / "SKILL.md"
 REFERENCES_DIR = SKILL_DIR / "references"
-MANIFEST = ROOT / ".hermes" / "skills-to-profiles.tsv"
+MANIFEST = ROOT / ".apipe" / "skills-to-profiles.tsv"
 
 # The themes this skill owns, one file each. Every file must earn its place:
 # a reference that is pure prose with no decision table is not a rule a worker

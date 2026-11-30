@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import cli, mergedecide
+from agentic_pipeline import cli, mergedecide
 
-REPO = "janne022/hermes-pipeline"  # g0:allow:secrets t_690fe63b
+REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
 
 
@@ -112,7 +112,7 @@ class TestMergeExecCli:
             "ok": True,
             "decision": "executed",
             "head_sha": HEAD,
-            "landed_paths": ["src/hermes_pipeline/mergedecide.py"],
+            "landed_paths": ["src/agentic_pipeline/mergedecide.py"],
             "land_sha": "a" * 40,
             "pr_state": "MERGED",
         })

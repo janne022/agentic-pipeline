@@ -19,12 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import acceptance_executor as ae
-from hermes_pipeline import extensions as ext
-from hermes_pipeline import mergedecide
+from agentic_pipeline import acceptance_executor as ae
+from agentic_pipeline import extensions as ext
+from agentic_pipeline import mergedecide
 
 REPO = Path(__file__).resolve().parents[1]
-SECTIONS_KEY = ".hermes/pipeline.yaml#line"
+SECTIONS_KEY = ".apipe/pipeline.yaml#line"
 
 
 def write(root: Path, rel: str, text: str) -> Path:
@@ -35,7 +35,7 @@ def write(root: Path, rel: str, text: str) -> Path:
 
 
 def guard_module():
-    from hermes_pipeline import guard_plugin
+    from agentic_pipeline import guard_plugin
 
     return guard_plugin
 
@@ -46,7 +46,7 @@ def guard_module():
 
 
 def test_extension_dirs_constant():
-    assert ext.EXTENSION_DIRS == (".hermes/roles/", ".hermes/steps/", ".hermes/extensions/")
+    assert ext.EXTENSION_DIRS == (".apipe/roles/", ".apipe/steps/", ".apipe/extensions/")
     assert ext.LINE_SECTIONS == ("gates", "roles", "flow", "ports", "extensions")
 
 
@@ -64,10 +64,10 @@ def test_mergedecide_and_guard_share_the_extension_dirs():
 
 
 @pytest.mark.parametrize("rel", [
-    ".hermes/roles/db.md",
-    ".hermes/steps/perf.py",
-    ".hermes/extensions/my-ci/extension.yaml",
-    ".hermes/extensions/my-ci/pkg/mod.py",
+    ".apipe/roles/db.md",
+    ".apipe/steps/perf.py",
+    ".apipe/extensions/my-ci/extension.yaml",
+    ".apipe/extensions/my-ci/pkg/mod.py",
 ])
 def test_freeze_digests_extension_files(tmp_path, rel):
     path = write(tmp_path, rel, "v1")
@@ -81,10 +81,10 @@ def test_freeze_digests_extension_files(tmp_path, rel):
 
 
 def test_adding_an_extension_file_changes_the_harness(tmp_path):
-    write(tmp_path, ".hermes/roles/a.md", "a")
+    write(tmp_path, ".apipe/roles/a.md", "a")
     baseline = ae.freeze(tmp_path)
     digest = ae.digest(baseline)
-    write(tmp_path, ".hermes/steps/new.py", "sneaky")
+    write(tmp_path, ".apipe/steps/new.py", "sneaky")
     with pytest.raises(ValueError, match="HARNESS_CHANGED"):
         ae.verify_frozen(tmp_path, baseline, digest)
 
@@ -97,7 +97,7 @@ def test_adding_an_extension_file_changes_the_harness(tmp_path):
     ("extensions: []\n", "extensions:\n  - {package: a}\n"),
 ])
 def test_line_sections_of_the_manifest_are_frozen(tmp_path, before, after):
-    p = write(tmp_path, ".hermes/pipeline.yaml", "version: 1\n" + before)
+    p = write(tmp_path, ".apipe/pipeline.yaml", "version: 1\n" + before)
     baseline = ae.freeze(tmp_path)
     assert SECTIONS_KEY in baseline
     digest = ae.digest(baseline)
@@ -109,7 +109,7 @@ def test_line_sections_of_the_manifest_are_frozen(tmp_path, before, after):
 def test_other_manifest_keys_and_formatting_do_not_change_the_harness(tmp_path):
     """Only the sections that shape the line are frozen, canonically: comments,
     key order and unrelated keys (vendored, conventions) are not."""
-    p = write(tmp_path, ".hermes/pipeline.yaml",
+    p = write(tmp_path, ".apipe/pipeline.yaml",
               "version: 1\nvendored: [a]\ngates:\n  unit: {cmd: pytest, timeout_minutes: 5}\n")
     baseline = ae.freeze(tmp_path)
     digest = ae.digest(baseline)
@@ -119,7 +119,7 @@ def test_other_manifest_keys_and_formatting_do_not_change_the_harness(tmp_path):
 
 
 def test_unreadable_manifest_fails_closed(tmp_path):
-    p = write(tmp_path, ".hermes/pipeline.yaml", "version: 1\ngates:\n  unit: {cmd: x}\n")
+    p = write(tmp_path, ".apipe/pipeline.yaml", "version: 1\ngates:\n  unit: {cmd: x}\n")
     baseline = ae.freeze(tmp_path)
     digest = ae.digest(baseline)
     p.write_text("gates: [unclosed\n", encoding="utf-8")
@@ -133,15 +133,15 @@ def test_no_manifest_means_no_sections_entry(tmp_path):
 
 def test_freeze_does_not_follow_symlinks_out_of_extension_dirs(tmp_path):
     outside = write(tmp_path, "outside/secret.py", "x")
-    (tmp_path / ".hermes/steps").mkdir(parents=True)
-    (tmp_path / ".hermes/steps/link.py").symlink_to(outside)
+    (tmp_path / ".apipe/steps").mkdir(parents=True)
+    (tmp_path / ".apipe/steps/link.py").symlink_to(outside)
     baseline = ae.freeze(tmp_path)
     # The link itself is recorded (by its target text), never the outside file's path.
-    assert ".hermes/steps/link.py" in baseline
+    assert ".apipe/steps/link.py" in baseline
     assert not any(k.startswith("outside/") for k in baseline)
     digest = ae.digest(baseline)
-    (tmp_path / ".hermes/steps/link.py").unlink()
-    (tmp_path / ".hermes/steps/link.py").symlink_to(write(tmp_path, "outside/other.py", "y"))
+    (tmp_path / ".apipe/steps/link.py").unlink()
+    (tmp_path / ".apipe/steps/link.py").symlink_to(write(tmp_path, "outside/other.py", "y"))
     with pytest.raises(ValueError, match="HARNESS_CHANGED"):
         ae.verify_frozen(tmp_path, baseline, digest)
 
@@ -156,21 +156,21 @@ def test_this_repo_freeze_includes_the_line_sections():
 
 
 @pytest.mark.parametrize("path", [
-    ".hermes/roles/db.md",
-    ".hermes/steps/perf.py",
-    ".hermes/extensions/my-ci/extension.yaml",
-    "./.hermes/roles/x.md",
-    ".hermes\\roles\\x.md",
+    ".apipe/roles/db.md",
+    ".apipe/steps/perf.py",
+    ".apipe/extensions/my-ci/extension.yaml",
+    "./.apipe/roles/x.md",
+    ".apipe\\roles\\x.md",
 ])
 def test_extension_paths_are_enforcement_config_for_the_guard(path):
     assert guard_module()._touches_enforcement_config([path]) is True
 
 
 @pytest.mark.parametrize("path", [
-    ".hermes/labels.yaml",
-    ".hermes/rolesx/a.md",
-    "docs/.hermes/roles/a.md",
-    ".hermes/decisions.json",
+    ".apipe/labels.yaml",
+    ".apipe/rolesx/a.md",
+    "docs/.apipe/roles/a.md",
+    ".apipe/decisions.json",
 ])
 def test_lookalike_paths_are_not_enforcement_config(path):
     assert guard_module()._touches_enforcement_config([path]) is False
@@ -179,17 +179,17 @@ def test_lookalike_paths_are_not_enforcement_config(path):
 def test_existing_enforcement_paths_still_count():
     guard = guard_module()
     assert guard._touches_enforcement_config([".github/workflows/pipeline.yml"]) is True
-    assert guard._touches_enforcement_config([".hermes/pipeline.yaml"]) is True
+    assert guard._touches_enforcement_config([".apipe/pipeline.yaml"]) is True
 
 
 @pytest.mark.parametrize("path, expected", [
-    (".hermes/roles/db.md", True),
-    (".hermes/steps/perf.py", True),
-    (".hermes/extensions/x/extension.yaml", True),
+    (".apipe/roles/db.md", True),
+    (".apipe/steps/perf.py", True),
+    (".apipe/extensions/x/extension.yaml", True),
     (".github/workflows/pipeline.yml", True),
-    (".hermes/pipeline.yaml", True),
-    (".hermes/labels.yaml", False),
-    ("src/hermes_pipeline/extensions.py", False),
+    (".apipe/pipeline.yaml", True),
+    (".apipe/labels.yaml", False),
+    ("src/agentic_pipeline/extensions.py", False),
 ])
 def test_mergedecide_enforcement_paths(path, expected):
     assert mergedecide._is_enforcement_path(path) is expected

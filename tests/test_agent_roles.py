@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import agent_roles as ar
+from agentic_pipeline import agent_roles as ar
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ROOT / ".claude" / "agents"
@@ -99,7 +99,7 @@ def test_unknown_tool_fails_closed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("short,full", [
-    ("dev:wsl_pytest", "mcp__hpipe-dev__wsl_pytest"),  # g0:allow:secrets #311 tool name, not a secret
+    ("dev:wsl_pytest", "mcp__apipe-dev__wsl_pytest"),  # g0:allow:secrets #311 tool name, not a secret
     ("penpot:execute_code", "mcp__penpot__execute_code"),
     ("browser:navigate", "mcp__Claude_Browser__navigate"),  # g0:allow:secrets #311 tool name, not a secret
     ("Read", "Read"),
@@ -159,23 +159,23 @@ def test_main_reports_refusal_with_exit_2(tmp_path: Path, monkeypatch: pytest.Mo
     assert ar.main(["--check", "--target", str(tmp_path)]) == 2
 
 
-def test_every_role_holds_every_hpipe_mcp_tool() -> None:
-    from hermes_pipeline.mcp_server import TOOLS
+def test_every_role_holds_every_apipe_mcp_tool() -> None:
+    from agentic_pipeline.mcp_server import TOOLS
 
     names = {t["name"] for t in TOOLS}
     assert {"graph_definition", "graph_references", "decisions_get"} <= names
     for role_name, role in ar.load_manifest().items():
         rendered = {ar._claude_tool(t) for t in role["tools"]}
-        missing = {f"mcp__hpipe__{n}" for n in names} - rendered
+        missing = {f"mcp__apipe__{n}" for n in names} - rendered
         assert not missing, f"{role_name} lacks {sorted(missing)}"
-        assert not any(t.startswith("mcp__hpipe-dev__") and "graph" in t for t in rendered)
+        assert not any(t.startswith("mcp__apipe-dev__") and "graph" in t for t in rendered)
 
 
-def test_render_lists_hpipe_tools_in_frontmatter() -> None:
+def test_render_lists_apipe_tools_in_frontmatter() -> None:
     text = ar.render_all(optional=True)["planner"]
     tools_line = next(line for line in text.splitlines() if line.startswith("tools:"))
-    assert "mcp__hpipe__graph_references" in tools_line
-    assert "hpipe:" not in tools_line
+    assert "mcp__apipe__graph_references" in tools_line
+    assert "apipe:" not in tools_line
 
 
 def test_every_role_prompt_mentions_the_graph_tools() -> None:
@@ -187,17 +187,17 @@ def test_every_role_prompt_mentions_the_graph_tools() -> None:
             assert "graph_references" in body, name
 
 
-def test_unknown_hpipe_shorthand_is_not_expanded_silently(tmp_path: Path) -> None:
-    manifest = _mutate(tmp_path, lambda roles: _role(roles, "planner")["tools"].append("hpipe:"))
+def test_unknown_apipe_shorthand_is_not_expanded_silently(tmp_path: Path) -> None:
+    manifest = _mutate(tmp_path, lambda roles: _role(roles, "planner")["tools"].append("apipe:"))
     with pytest.raises(ar.RoleError, match="cannot be represented"):
         ar.load_manifest(manifest)
 
 
 @pytest.mark.parametrize("name", [*ar.REQUIRED_ROLES, "designer"])
 def test_role_prompts_reference_no_pipeline_repo_only_files(name: str) -> None:
-    """`install claude` copies roles into a target that has no skills/, docs/ or src/hermes_pipeline/."""
+    """`install claude` copies roles into a target that has no skills/, docs/ or src/agentic_pipeline/."""
     body = (ar.DATA / f"{name}.md").read_text(encoding="utf-8")
-    for prefix in ("skills/", "docs/", "src/hermes_pipeline/", "plugins/", "scripts/"):
+    for prefix in ("skills/", "docs/", "src/agentic_pipeline/", "plugins/", "scripts/"):
         assert prefix not in body, f"{name}.md references {prefix}"
 
 
@@ -222,7 +222,7 @@ def test_planner_is_the_only_main_session_role() -> None:
 def test_planner_role_tools_stay_read_only() -> None:
     """Headless/kanban runs use `tools`, which stay read-only; only the rendered
     Claude agent file gains the main-session tools."""
-    from hermes_pipeline.claude_adapter import role_configuration
+    from agentic_pipeline.claude_adapter import role_configuration
     role = ar.load_manifest()["planner"]
     assert role["access"] == "read-only"
     assert not (ar.WRITE_TOOLS | ar.DELEGATE_TOOLS) & set(role["tools"])
@@ -235,7 +235,7 @@ def test_rendered_planner_can_orchestrate_as_main_session() -> None:
     tools = _frontmatter_tools(text)
     for t in MAIN_TOOLS:
         assert f", {t}," in f", {tools},"
-    assert "mcp__hpipe-dev__pr_state" in tools
+    assert "mcp__apipe-dev__pr_state" in tools
     agent = tools[tools.index("Agent("):]
     agent = agent[len("Agent("):agent.index(")")]
     names = {n.strip() for n in agent.split(",")}
@@ -261,9 +261,9 @@ def test_planner_body_states_what_the_main_session_may_do() -> None:
 def test_planner_dispatches_through_tickets() -> None:
     # #397: the ticket is the only channel between the planner and its subagents
     body = " ".join((ar.DATA / "planner.md").read_text(encoding="utf-8").split())
-    assert "hpipe ticket new" in body
-    assert "hpipe ticket brief" in body
-    assert "hpipe ticket check-report" in body
+    assert "apipe ticket new" in body
+    assert "apipe ticket brief" in body
+    assert "apipe ticket check-report" in body
     assert "do not fill the gaps yourself" in body
 
 

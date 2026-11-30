@@ -125,7 +125,7 @@ def test_hook_blocks_a_write_to_an_installed_profile_skill() -> None:
     _shell("git status"),
     _shell("uv run pytest -q tests/test_g0.py"),
     {"tool_name": "Edit", "cwd": str(ROOT),
-     "tool_input": {"file_path": str(ROOT / "src" / "hermes_pipeline" / "g0.py")}},
+     "tool_input": {"file_path": str(ROOT / "src" / "agentic_pipeline" / "g0.py")}},
     {"tool_name": "Read", "cwd": str(ROOT), "tool_input": {"file_path": "README.md"}},
 ])
 def test_hook_allows_ordinary_calls(payload: dict[str, object]) -> None:
@@ -170,7 +170,7 @@ def test_push_gates_block_a_branch_that_adds_a_secret(tmp_path: Path) -> None:
     git("config", "user.email", "t@example.invalid")
     git("config", "user.name", "t")
     # The pushed repository's own vendored runner is what the hook runs.
-    shutil.copytree(ROOT / ".hermes" / "pipeline", work / ".hermes" / "pipeline",
+    shutil.copytree(ROOT / ".apipe" / "pipeline", work / ".apipe" / "pipeline",
                     ignore=shutil.ignore_patterns("__pycache__"))
     (work / "README.md").write_text("x\n")
     git("add", ".")
@@ -183,11 +183,11 @@ def test_push_gates_block_a_branch_that_adds_a_secret(tmp_path: Path) -> None:
     git("commit", "-qm", "add key")
 
     import os
-    os.environ["HPIPE_PUSH_BASE"] = "main"
+    os.environ["APIPE_PUSH_BASE"] = "main"
     try:
         failures = pipeline_guard.push_gate_failures(str(work))
     finally:
-        del os.environ["HPIPE_PUSH_BASE"]
+        del os.environ["APIPE_PUSH_BASE"]
     assert any(f.startswith("[secrets]") for f in failures), failures
 
     # The same push, located from the command rather than the session cwd (below).
@@ -204,7 +204,7 @@ def test_first_push_in_a_master_default_repo_diffs_against_master(
         sys.path.pop(0)
     if subprocess.run(["uv", "--version"], capture_output=True).returncode != 0:
         pytest.skip("uv is not on PATH")
-    monkeypatch.delenv("HPIPE_PUSH_BASE", raising=False)
+    monkeypatch.delenv("APIPE_PUSH_BASE", raising=False)
 
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check=True)
@@ -216,9 +216,9 @@ def test_first_push_in_a_master_default_repo_diffs_against_master(
 
     git(seed, "config", "user.email", "t@example.invalid")
     git(seed, "config", "user.name", "t")
-    shutil.copytree(ROOT / ".hermes" / "pipeline", seed / ".hermes" / "pipeline",
+    shutil.copytree(ROOT / ".apipe" / "pipeline", seed / ".apipe" / "pipeline",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    (seed / ".hermes" / "pipeline.yaml").write_text(
+    (seed / ".apipe" / "pipeline.yaml").write_text(
         "version: 1\nrepo: { owner: o, name: n, default_branch: master }\n", encoding="utf-8")
     (seed / "README.md").write_text("x\n")
     git(seed, "add", ".")
@@ -298,7 +298,7 @@ def test_settings_wire_the_hook_and_the_mcp_server() -> None:
     (hook,) = entry["hooks"]
     assert ".claude/hooks/pipeline_guard.py" in hook["command"]
     mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
-    assert mcp["mcpServers"]["hpipe"]["args"][-1] == "hpipe-mcp"
+    assert mcp["mcpServers"]["apipe"]["args"][-1] == "apipe-mcp"
     penpot = mcp["mcpServers"]["penpot"]
     assert penpot["url"].endswith("/mcp/stream?userToken=${PENPOT_MCP_KEY}")
     assert settings["env"]["IMPECCABLE_LIVE_COPY_AGENT"] == "chat"  # g0:allow:secrets design-workflow env var name and value "chat", not a credential
@@ -320,7 +320,7 @@ def test_agents_define_the_canonical_roles_with_least_privilege() -> None:
              if not p.stem.startswith("impeccable-")}
     assert set(found) == ROLES
     assert list(AGENTS.glob("impeccable-*.md")), "vendored impeccable agents missing"
-    from hermes_pipeline import agent_roles
+    from agentic_pipeline import agent_roles
 
     main = agent_roles.main_session_role()
     spec = agent_roles.load_manifest()[main]["main_session"]
@@ -351,10 +351,10 @@ def test_designer_has_no_shell_or_network_tools() -> None:
     builtin = {t for t in tools if not t.startswith("mcp__")}
     mcp = tools - builtin
     assert builtin == {"Read", "Grep", "Glob", "Write", "Edit"}  # no Bash, WebFetch, WebSearch
-    assert not any("hpipe-dev" in t for t in tools)
+    assert not any("apipe-dev" in t for t in tools)
     browser = {f"mcp__Claude_Browser__{n}" for n in ("navigate", "get_page_text", "read_page", "computer", "resize_window")}  # g0:allow:secrets #311 tool names, not secrets
     assert any(t.startswith("mcp__penpot__") for t in mcp), "designer should hold Penpot tools"
-    assert all(t.startswith(("mcp__penpot__", "mcp__hpipe__")) or t in browser for t in mcp), sorted(mcp)  # nothing else
+    assert all(t.startswith(("mcp__penpot__", "mcp__apipe__")) or t in browser for t in mcp), sorted(mcp)  # nothing else
 
 
 def test_committed_config_holds_only_the_penpot_key_placeholder() -> None:
@@ -384,7 +384,7 @@ def test_penpot_compose_has_vendored_provenance() -> None:
 
 def test_penpot_vendored_dir_holds_only_vendored_content_and_is_listed() -> None:
     import yaml
-    config = yaml.safe_load((ROOT / ".hermes" / "pipeline.yaml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((ROOT / ".apipe" / "pipeline.yaml").read_text(encoding="utf-8"))
     assert "tools/penpot/upstream" in config["vendored"]
     names = {p.name for p in (ROOT / "tools" / "penpot" / "upstream").iterdir()}
     assert names == {"VENDORED.md", "docker-compose.yaml"}

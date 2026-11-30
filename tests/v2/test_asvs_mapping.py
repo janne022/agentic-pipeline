@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import asvs
-from hermes_pipeline import controller as ctl
-from hermes_pipeline.testing_contracts import ContractError, validate_planning_outputs
+from agentic_pipeline import asvs
+from agentic_pipeline import controller as ctl
+from agentic_pipeline.testing_contracts import ContractError, validate_planning_outputs
 
 pytestmark = pytest.mark.real_spec_verification
 

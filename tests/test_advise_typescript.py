@@ -12,9 +12,9 @@ import json
 
 import pytest
 
-from hermes_pipeline.advise import build_advice
-from hermes_pipeline.advise.registry import PackageTypes
-from hermes_pipeline.advise.toolchain import ToolchainFacts
+from agentic_pipeline.advise import build_advice
+from agentic_pipeline.advise.registry import PackageTypes
+from agentic_pipeline.advise.toolchain import ToolchainFacts
 
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)
 DETECTORS = {"js-without-ts", "ts-version-drift", "untyped-deps", "agent-navigation-gain"}
@@ -33,7 +33,7 @@ def _write(path, text):
 def _python_repo(root):
     """A TypeScript-free Python repo — this repository's own shape."""
     repo = root / "pyrepo"
-    _write(repo / "src" / "hermes_pipeline" / "app.py", "def greet():\n    return 'hi'\n")
+    _write(repo / "src" / "agentic_pipeline" / "app.py", "def greet():\n    return 'hi'\n")
     _write(repo / "pyproject.toml", '[project]\nname = "pyrepo"\nversion = "0.1.0"\n')
     return repo
 
@@ -103,7 +103,7 @@ class TestAllFourDetectorsAlwaysReport:
         )
         entry = _detectors(bundle)["agent-navigation-gain"]
         assert entry["status"] == "unknown"
-        assert ".hermes/graph" in entry["evidence"]
+        assert ".apipe/graph" in entry["evidence"]
         assert "never builds" in entry["evidence"]
 
 
@@ -420,9 +420,9 @@ def _snapshot_store(repo, nodes, edges):
     these tests construct the rows directly: that pins the SQL's *scope* (only
     edges whose source node is JavaScript/TypeScript) rather than the parser.
     """
-    from hermes_pipeline.repo_graph import store as storage
+    from agentic_pipeline.repo_graph import store as storage
 
-    path = repo / ".hermes" / "graph" / "repo.sqlite3"
+    path = repo / ".apipe" / "graph" / "repo.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
     store = storage.GraphStore.open(path, mode="stdlib")
     store._create_schema()

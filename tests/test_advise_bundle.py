@@ -1,4 +1,4 @@
-"""Behaviour tests for the `hpipe advise` evidence bundle contract (D3.1)."""
+"""Behaviour tests for the `apipe advise` evidence bundle contract (D3.1)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from hermes_pipeline.advise import AdviceError, build_advice
-from hermes_pipeline.advise.bundle import validate_bundle
+from agentic_pipeline.advise import AdviceError, build_advice
+from agentic_pipeline.advise.bundle import validate_bundle
 
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)
 
@@ -117,7 +117,7 @@ class TestFreshness:
 
     def test_a_stale_toolchain_fact_ages_the_whole_bundle(self, tmp_path):
         """The oldest fact wins: one week-old toolchain data, all of it shows."""
-        from hermes_pipeline.advise.toolchain import ToolchainFacts
+        from agentic_pipeline.advise.toolchain import ToolchainFacts
 
         repo = _js_repo(tmp_path)
         stale_at = NOW - timedelta(days=3)
@@ -166,7 +166,7 @@ class TestSignalsAndShape:
 
 
 def _typed_and_untyped(fetched_at=None):
-    from hermes_pipeline.advise.registry import PackageTypes
+    from agentic_pipeline.advise.registry import PackageTypes
 
     at = fetched_at or NOW
     table = {

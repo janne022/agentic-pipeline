@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from hermes_pipeline import review_findings as rf  # noqa: E402
+from agentic_pipeline import review_findings as rf  # noqa: E402
 
 _JQ = ".[] | {id, html_url, issue_url, created_at, body}"
 
@@ -31,7 +31,7 @@ def fetch(repo: str) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--repo", default="janne022/hermes-pipeline")  # g0:allow:secrets #265 repo slug, not a credential
+    ap.add_argument("--repo", default="janne022/agentic-pipeline")  # g0:allow:secrets #265 repo slug, not a credential
     ap.add_argument("--offline", type=Path, help="JSONL of comments instead of calling gh")
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "review-findings")  # g0:allow:secrets #265 repo path, not a credential
     ap.add_argument("--min-pr", type=int, default=120)

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from hermes_pipeline.cli import main
-from hermes_pipeline.decisions import load_decisions, record_paths
+from agentic_pipeline.cli import main
+from agentic_pipeline.decisions import load_decisions, record_paths
 
 
 def _make_record(repo, key, decision="Use vertical slices."):
@@ -95,6 +95,6 @@ def test_vendored_decisions_copy_matches_except_import(tmp_path):
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    src = (root / "src" / "hermes_pipeline" / "decisions.py").read_text(encoding="utf-8")
-    vendored = (root / ".hermes" / "pipeline" / "decisions.py").read_text(encoding="utf-8")
+    src = (root / "src" / "agentic_pipeline" / "decisions.py").read_text(encoding="utf-8")
+    vendored = (root / ".apipe" / "pipeline" / "decisions.py").read_text(encoding="utf-8")
     assert vendored == src.replace("from .g0 import", "from g0 import")

@@ -1,6 +1,6 @@
 """G0 slice D: comment-out pairing (difflib >= 0.9; thresholds per spec)."""
 
-from hermes_pipeline.g0 import g0_scan
+from agentic_pipeline.g0 import g0_scan
 from test_g0_diff import make_diff
 
 

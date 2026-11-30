@@ -2,7 +2,7 @@
 
 Design: docs/extending.md (roles), decision `user-extensions`. A repo can add a
 role, extend a built-in, append house rules to a built-in, or remove a
-replaceable built-in. `hpipe agent init/validate`, `hpipe install claude` and the
+replaceable built-in. `apipe agent init/validate`, `apipe install claude` and the
 belt's preflight all see the same merged set, so an overlay edit is not
 `misconfigured` while a hand edit of a rendered file still is.
 
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import agent_render, agent_roles
-from hermes_pipeline import extensions as ext
+from agentic_pipeline import agent_render, agent_roles
+from agentic_pipeline import extensions as ext
 
 REPO = Path(__file__).resolve().parents[1]
 BUILTIN = agent_roles.load_manifest()
@@ -32,7 +32,7 @@ def write(root: Path, rel: str, text: str) -> Path:
 
 
 def manifest(root: Path, body: str) -> Path:
-    return write(root, ".hermes/pipeline.yaml", "version: 1\n" + body)
+    return write(root, ".apipe/pipeline.yaml", "version: 1\n" + body)
 
 
 def body_of(name: str) -> str:
@@ -41,24 +41,24 @@ def body_of(name: str) -> str:
 
 @pytest.fixture
 def overlay(tmp_path):
-    write(tmp_path, ".hermes/roles/db.md", "You implement schema migrations.\n")
-    write(tmp_path, ".hermes/roles/house.md", "House rule: no ORMs.\n")
-    write(tmp_path, ".hermes/roles/sec.md", "You review for security defects only.\n")
+    write(tmp_path, ".apipe/roles/db.md", "You implement schema migrations.\n")
+    write(tmp_path, ".apipe/roles/house.md", "House rule: no ORMs.\n")
+    write(tmp_path, ".apipe/roles/sec.md", "You review for security defects only.\n")
     manifest(tmp_path, """
 roles:
   db-worker:
     slot: implementer
     extends: backend-worker
     description: "Implements schema migrations and RLS policies."
-    body: .hermes/roles/db.md
+    body: .apipe/roles/db.md
     skills: [testing-integration, testing-security]
   sec-reviewer:
     slot: reviewer
     extends: qa-judge
     description: "Security-only reviewer."
-    body: .hermes/roles/sec.md
+    body: .apipe/roles/sec.md
   backend-worker:
-    append: .hermes/roles/house.md
+    append: .apipe/roles/house.md
   frontend-worker:
     remove: true
 """)
@@ -128,7 +128,7 @@ def test_invalid_overlay_refuses_to_render(tmp_path):
 
 def test_overlay_body_is_read_at_render_time(overlay):
     before = agent_roles.render_all(project=overlay)["db-worker"]
-    write(overlay, ".hermes/roles/db.md", "Changed.\n")
+    write(overlay, ".apipe/roles/db.md", "Changed.\n")
     after = agent_roles.render_all(project=overlay)["db-worker"]
     assert before != after and after.split("---\n", 2)[2].startswith("Changed.\n")
 

@@ -1,7 +1,7 @@
 """The classifier is only trustworthy if it holds on a repository with real shapes.
 
 These tests were the bulk of ``test_graph_projection_real_repo``: they ran the
-projection against ``hermes-pipeline`` itself. The false-positive classes that
+projection against ``agentic-pipeline`` itself. The false-positive classes that
 dominate a real codebase - imported helpers, names bound by an enclosing
 assignment, fixtures consumed as parameters, handlers a framework dispatches -
 are *constructs*, so ``fixture_repo`` carries each of them under the names the
@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import fx_repo  # noqa: F401
-from hermes_pipeline import graph_view
-from hermes_pipeline.graph_view import NODE_CAPS, VERIFICATION, project_graph
+from agentic_pipeline import graph_view
+from agentic_pipeline.graph_view import NODE_CAPS, VERIFICATION, project_graph
 
 REPO: Path  # bound to the fixture repository by ``real``
 

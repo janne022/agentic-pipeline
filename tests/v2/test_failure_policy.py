@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import failure_policy as fp
-from hermes_pipeline import model_routing as mr
-from hermes_pipeline import test_correction as tc
-from hermes_pipeline.failure_handoff import HandoffConfig
+from agentic_pipeline import failure_policy as fp
+from agentic_pipeline import model_routing as mr
+from agentic_pipeline import test_correction as tc
+from agentic_pipeline.failure_handoff import HandoffConfig
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +19,7 @@ STANDARD = ("openai-codex", "gpt-6-luna")
 
 
 def _router():
-    data = json.loads((REPO_ROOT / ".hermes/model-policy.json").read_text(encoding="utf-8"))
+    data = json.loads((REPO_ROOT / ".apipe/model-policy.json").read_text(encoding="utf-8"))
     data["tiers"]["strong"] = {"provider": STRONG[0], "model": STRONG[1]}
     data["tiers"]["standard"] = {"provider": STANDARD[0], "model": STANDARD[1]}
     data["tiers"]["cheap"] = {"provider": STANDARD[0], "model": STANDARD[1]}
@@ -233,7 +233,7 @@ def test_resume_context_is_exactly_the_bounded_artifact_plus_summaries(env):
 def test_doc_example_is_valid_and_matches_artifact_fields():
     import dataclasses
     import re
-    from hermes_pipeline.failure_handoff import FailureHandoff
+    from agentic_pipeline.failure_handoff import FailureHandoff
     text = (REPO_ROOT / "docs" / "failure-handoff.md").read_text(encoding="utf-8")
     example = json.loads(re.search(r"```json\n(.*?)\n```", text, re.S).group(1))
     assert set(example["context"]["handoff"]) == {f.name for f in dataclasses.fields(FailureHandoff)}

@@ -12,10 +12,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tests" / "conformance"))
 
 from codex_fake import FakeAppServer  # noqa: E402
-from hermes_pipeline import codex_adapter as cx  # noqa: E402
-from hermes_pipeline import model_routing as mr  # noqa: E402
-from hermes_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES, load_manifest  # noqa: E402
-from hermes_pipeline.controller import Controller  # noqa: E402
+from agentic_pipeline import codex_adapter as cx  # noqa: E402
+from agentic_pipeline import model_routing as mr  # noqa: E402
+from agentic_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES, load_manifest  # noqa: E402
+from agentic_pipeline.controller import Controller  # noqa: E402
 
 HEAD = "a" * 40
 OWNERSHIP = {"run_id": "run-1", "lease_id": "lease-1", "head_sha": HEAD, "generation": 1}
@@ -25,7 +25,7 @@ STANDARD = ("openai-codex", "gpt-6-luna")
 
 
 def _policy(**extra) -> dict:
-    data = json.loads((REPO_ROOT / ".hermes/model-policy.json").read_text(encoding="utf-8"))
+    data = json.loads((REPO_ROOT / ".apipe/model-policy.json").read_text(encoding="utf-8"))
     data["tiers"]["strong"] = {"provider": STRONG[0], "model": STRONG[1]}
     data["tiers"]["standard"] = {"provider": STANDARD[0], "model": STANDARD[1]}
     data["tiers"]["cheap"] = {"provider": STANDARD[0], "model": STANDARD[1]}
@@ -107,7 +107,7 @@ def test_ceiling_with_missing_usage_fails_closed_and_override_only_lowers():
 
 @pytest.mark.parametrize("bad", [{"max_tokens": 0}, {"max_tokens": True}, {"bogus": 1}, [1]])
 def test_policy_rejects_bad_ceilings(bad):
-    data = json.loads((REPO_ROOT / ".hermes/model-policy.json").read_text(encoding="utf-8"))
+    data = json.loads((REPO_ROOT / ".apipe/model-policy.json").read_text(encoding="utf-8"))
     data["ceilings"] = bad
     with pytest.raises(mr.ModelPolicyError):
         mr.validate_model_policy(data)
@@ -181,7 +181,7 @@ def test_controller_journals_dispatch_routing(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     ctrl = Controller(tmp_path / "c.db", root=root)
-    ctrl.create_feature("feat-r", repository="janne022/hermes-pipeline", worktree_path=str(root),  # g0:allow:secrets public repository identifier
+    ctrl.create_feature("feat-r", repository="janne022/agentic-pipeline", worktree_path=str(root),  # g0:allow:secrets public repository identifier
                         branch="main", base_sha="a" * 40, idempotency_key="create-feat-r")
     rec = mr.route_dispatch(_policy(), "review", "qa-judge", availability=ALL)
     ctrl.record_dispatch_routing("feat-r", "M1", rec, run_id="run-1")

@@ -5,12 +5,12 @@ Status: P1 bootstrap milestone gate satisfied at candidate level; NOT whole-prog
 ## Commands and scope
 
 - `pnpm install --frozen-lockfile --ignore-scripts`: exact runner/driver install.
-- `PLAYWRIGHT_BROWSERS_PATH="$PWD/.hermes/artifacts/pipeline-v2/browsers" pnpm exec playwright install chromium`: install into this candidate's dedicated cache. Executor always uses this directory. On this host the initial invocation without that setting automatically pruned two older shared Playwright-managed browser cache directories; this was unintended and is recorded rather than hidden. No container, live profile, shared DB or listener was changed.
+- `PLAYWRIGHT_BROWSERS_PATH="$PWD/.apipe/artifacts/pipeline-v2/browsers" pnpm exec playwright install chromium`: install into this candidate's dedicated cache. Executor always uses this directory. On this host the initial invocation without that setting automatically pruned two older shared Playwright-managed browser cache directories; this was unintended and is recorded rather than hidden. No container, live profile, shared DB or listener was changed.
 - `uv run pytest tests/v2 -q`: schema, normalization, strategy, artifact, freeze, rebaseline, staged-skill parity and negative-control gate unit tests.
 - `uv run python scripts/verify-p1.py`: independent subprocess Cucumber executions, actual browser/PostgreSQL fixture, deliberate faults, staged skill installation/drift/repair verification, classified full-suite discovery, source skill loading and content-addressed receipts.
-- `uv run python -m hermes_pipeline.acceptance_executor [--db]`: one real runner execution; local executor receipt only, never a QA/CI certificate.
+- `uv run python -m agentic_pipeline.acceptance_executor [--db]`: one real runner execution; local executor receipt only, never a QA/CI certificate.
 
-Artifacts live under `.hermes/artifacts/pipeline-v2/p1-<uuid>/`. Each invocation allocates new fixture names and fresh artifact paths. The script's zero exit certifies only its P1 harness/negative-control/staged-skill subset. The summary explicitly preserves unmeasured accessibility/visual obligations, staged-only skill installation, and later-phase undefined scenarios. Never use the full-suite dry run as meaningful missing-behavior RED.
+Artifacts live under `.apipe/artifacts/pipeline-v2/p1-<uuid>/`. Each invocation allocates new fixture names and fresh artifact paths. The script's zero exit certifies only its P1 harness/negative-control/staged-skill subset. The summary explicitly preserves unmeasured accessibility/visual obligations, staged-only skill installation, and later-phase undefined scenarios. Never use the full-suite dry run as meaningful missing-behavior RED.
 
 ## Candidate adoption
 
@@ -33,7 +33,7 @@ Read version-specific Cucumber configuration, World and hooks docs at `https://g
 
 ## Candidate manifest registration and staged verification
 
-Attended operator approval registered all eight testing skills in `.hermes/skills-to-profiles.tsv` at commit `c3cc3e69d1167b7e5172866db4318fe686e65dcf`:
+Attended operator approval registered all eight testing skills in `.apipe/skills-to-profiles.tsv` at commit `c3cc3e69d1167b7e5172866db4318fe686e65dcf`:
 
     testing-foundations       software-development backend-worker frontend-worker planner qa-judge
     testing-unit              software-development backend-worker frontend-worker planner qa-judge
@@ -44,7 +44,7 @@ Attended operator approval registered all eight testing skills in `.hermes/skill
     testing-visual-regression software-development backend-worker frontend-worker planner qa-judge
     testing-security          software-development backend-worker frontend-worker planner qa-judge
 
-Staged verification (`verify_staged_skills` in `hermes_pipeline.acceptance_executor` and `tests/skills/test_skill_sync.py`, `test_sync_skills_ref.py`, `test_skill_shadow_prune.py`) runs `scripts/sync-skills.sh` against an owned disposable `HERMES_PROFILE_ROOT`:
+Staged verification (`verify_staged_skills` in `agentic_pipeline.acceptance_executor` and `tests/skills/test_skill_sync.py`, `test_sync_skills_ref.py`, `test_skill_shadow_prune.py`) runs `scripts/sync-skills.sh` against an owned disposable `HERMES_PROFILE_ROOT`:
 - initial install exits 0 across all declared skills and plugins;
 - `--check --ref HEAD` exits 0 and verifies committed-ref byte parity;
 - a deliberate single-byte mutation in a staged testing skill fails `--check --ref HEAD` with exit 1 and `DRIFT`;
@@ -81,4 +81,4 @@ A contract change changes its `contract_sha256`, so evidence recorded against an
 
 ## Next seams
 
-P1 freezes the initial harness hashes (`harness-freeze.json`) and hands off to P2 (`t_4675f024`). P2 must implement the cohesive `hpipe` controller package and CLI entry points, dedicated SQLite append-only journal + materialized state, optimistic revisions, idempotency payload binding, canonical-worktree exclusive leases/fencing, milestone DAG/session packages, independent executor reproduction, and checkpoint/timeout/crash/rc0 recovery, plus bind the `@lifecycle`, `@recovery`, `@leases`, `@contract`, `@evidence`, `@fixtures` Cucumber slices against the real controller. P3 adds QA accounting, exact-head CI waiting and release governor. P4 adds authorized Codex-only model routing and telemetry. P5 runs the native adapter, disposable product replay pilot, shadow comparison and rollback. P6 completes the full Section 18 + QE audit, single PR publication and one comprehensive independent QA review. All program ledger obligations stay `OPEN` or `IN_PROGRESS` until full program verification.
+P1 freezes the initial harness hashes (`harness-freeze.json`) and hands off to P2 (`t_4675f024`). P2 must implement the cohesive `apipe` controller package and CLI entry points, dedicated SQLite append-only journal + materialized state, optimistic revisions, idempotency payload binding, canonical-worktree exclusive leases/fencing, milestone DAG/session packages, independent executor reproduction, and checkpoint/timeout/crash/rc0 recovery, plus bind the `@lifecycle`, `@recovery`, `@leases`, `@contract`, `@evidence`, `@fixtures` Cucumber slices against the real controller. P3 adds QA accounting, exact-head CI waiting and release governor. P4 adds authorized Codex-only model routing and telemetry. P5 runs the native adapter, disposable product replay pilot, shadow comparison and rollback. P6 completes the full Section 18 + QE audit, single PR publication and one comprehensive independent QA review. All program ledger obligations stay `OPEN` or `IN_PROGRESS` until full program verification.

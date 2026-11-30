@@ -17,17 +17,17 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
 
-from hermes_pipeline import approval_signature as sig  # noqa: E402
-from hermes_pipeline import test_correction as tc  # noqa: E402
-from hermes_pipeline._controller_approvals import payload_for  # noqa: E402
-from hermes_pipeline.acceptance_executor import freeze  # noqa: E402
-from hermes_pipeline.controller import Controller, ControllerError, controller_cli_main  # noqa: E402
-from hermes_pipeline.manifest import ManifestError, load_validate  # noqa: E402
+from agentic_pipeline import approval_signature as sig  # noqa: E402
+from agentic_pipeline import test_correction as tc  # noqa: E402
+from agentic_pipeline._controller_approvals import payload_for  # noqa: E402
+from agentic_pipeline.acceptance_executor import freeze  # noqa: E402
+from agentic_pipeline.controller import Controller, ControllerError, controller_cli_main  # noqa: E402
+from agentic_pipeline.manifest import ManifestError, load_validate  # noqa: E402
 from test_release_boundary import FEATURE, _eligible  # noqa: E402
 from test_test_correction import SKIP, _git, env  # noqa: E402,F401  (env is a fixture)
 
 HAVE_SSH = shutil.which("ssh-keygen") is not None
-MANIFEST = "approvals:\n  allowed_signers: .hermes/allowed_signers\n  require_signature: [{kinds}]\n"
+MANIFEST = "approvals:\n  allowed_signers: .apipe/allowed_signers\n  require_signature: [{kinds}]\n"
 
 
 # --- ssh-keygen backends ------------------------------------------------------------------------------
@@ -102,13 +102,13 @@ def keys(request, tmp_path, monkeypatch):
 
 
 def _write_signers(root: Path, keys, *pairs: tuple[str, str]) -> None:
-    (root / ".hermes").mkdir(parents=True, exist_ok=True)
-    (root / ".hermes" / "allowed_signers").write_text("".join(keys.allowed_line(p, k) for p, k in pairs), encoding="utf-8")
+    (root / ".apipe").mkdir(parents=True, exist_ok=True)
+    (root / ".apipe" / "allowed_signers").write_text("".join(keys.allowed_line(p, k) for p, k in pairs), encoding="utf-8")
 
 
 def _configure(root: Path, keys, kinds: str, *pairs: tuple[str, str]) -> None:
-    (root / ".hermes").mkdir(parents=True, exist_ok=True)
-    (root / ".hermes" / "pipeline.yaml").write_text(MANIFEST.format(kinds=kinds), encoding="utf-8")
+    (root / ".apipe").mkdir(parents=True, exist_ok=True)
+    (root / ".apipe" / "pipeline.yaml").write_text(MANIFEST.format(kinds=kinds), encoding="utf-8")
     _write_signers(root, keys, *(pairs or (("owner", "owner-key"),)))
 
 
@@ -136,7 +136,7 @@ def test_canonical_payload_is_sorted_compact_json():
 def test_manifest_defaults_to_no_signature_required(tmp_path):
     m = load_validate(tmp_path / "missing.yaml")
     assert m.approvals_require_signature == [] and m.approvals_allowed_signers is None
-    assert load_validate(Path(__file__).resolve().parents[1] / ".hermes" / "pipeline.yaml").approvals_require_signature == []
+    assert load_validate(Path(__file__).resolve().parents[1] / ".apipe" / "pipeline.yaml").approvals_require_signature == []
 
 
 def test_manifest_accepts_valid_approvals(tmp_path):
@@ -144,7 +144,7 @@ def test_manifest_accepts_valid_approvals(tmp_path):
     p.write_text(MANIFEST.format(kinds="test_correction, review_verdict, test_correction"), encoding="utf-8")
     m = load_validate(p)
     assert m.approvals_require_signature == ["test_correction", "review_verdict"]
-    assert m.approvals_allowed_signers == ".hermes/allowed_signers"
+    assert m.approvals_allowed_signers == ".apipe/allowed_signers"
 
 
 @pytest.mark.parametrize("text", [
@@ -166,8 +166,8 @@ def test_manifest_rejects_bad_approvals(tmp_path, text):
 
 
 def test_vendored_manifest_stays_in_sync():
-    src = (Path(__file__).resolve().parents[1] / "src" / "hermes_pipeline" / "manifest.py").read_text(encoding="utf-8")
-    vendored = (Path(__file__).resolve().parents[1] / ".hermes" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline" / "manifest.py").read_text(encoding="utf-8")
+    vendored = (Path(__file__).resolve().parents[1] / ".apipe" / "pipeline" / "manifest.py").read_text(encoding="utf-8")
     assert "_validate_approvals" in vendored
     def section(text):
         tail = text.split("def _validate_approvals", 1)[1]
@@ -179,7 +179,7 @@ def test_vendored_manifest_stays_in_sync():
 
 def test_verify_accepts_only_the_allowed_key_payload_and_principal(keys, tmp_path):
     _write_signers(tmp_path, keys, ("owner", "owner-key"))
-    signers = tmp_path / ".hermes" / "allowed_signers"
+    signers = tmp_path / ".apipe" / "allowed_signers"
     payload = b'{"a":1}'
     good = keys.sign(payload, "owner-key")
     assert sig.verify(payload, good, allowed_signers_path=signers, principal="owner").principal == "owner"
@@ -297,10 +297,10 @@ def test_correction_unsigned_kind_stays_unsigned_when_only_reviews_require_signa
 
 def test_correction_broken_config_fails_closed(env, keys):
     e = _correction(env, keys)
-    (e.root / ".hermes" / "pipeline.yaml").write_text("approvals: [broken\n", encoding="utf-8")
+    (e.root / ".apipe" / "pipeline.yaml").write_text("approvals: [broken\n", encoding="utf-8")
     _refused("approval_signature_invalid", _approve, e, keys.sign(_corr_payload(e), "owner-key"))
-    (e.root / ".hermes" / "pipeline.yaml").write_text(MANIFEST.format(kinds="test_correction"), encoding="utf-8")
-    (e.root / ".hermes" / "allowed_signers").unlink()  # signers file gone: nothing can verify
+    (e.root / ".apipe" / "pipeline.yaml").write_text(MANIFEST.format(kinds="test_correction"), encoding="utf-8")
+    (e.root / ".apipe" / "allowed_signers").unlink()  # signers file gone: nothing can verify
     _refused("approval_signature_invalid", _approve, e, keys.sign(_corr_payload(e), "owner-key"))
 
 
@@ -309,21 +309,21 @@ def test_correction_broken_config_fails_closed(env, keys):
 def test_freeze_covers_the_configured_allowed_signers_file(tmp_path, keys):
     _configure(tmp_path, keys, "test_correction")
     before = freeze(tmp_path)
-    assert ".hermes/allowed_signers" in before
-    with (tmp_path / ".hermes" / "allowed_signers").open("a", encoding="utf-8") as fh:
+    assert ".apipe/allowed_signers" in before
+    with (tmp_path / ".apipe" / "allowed_signers").open("a", encoding="utf-8") as fh:
         fh.write(keys.allowed_line("owner", "agent-key"))
-    assert freeze(tmp_path)[".hermes/allowed_signers"] != before[".hermes/allowed_signers"]
+    assert freeze(tmp_path)[".apipe/allowed_signers"] != before[".apipe/allowed_signers"]
 
 
 def test_freeze_without_approvals_config_is_unchanged(tmp_path):
-    assert ".hermes/allowed_signers" not in freeze(tmp_path)
+    assert ".apipe/allowed_signers" not in freeze(tmp_path)
 
 
 def test_candidate_changing_allowed_signers_is_refused_at_verification(env, keys):
     e = _correction(env, keys)
     _approve(e, keys.sign(_corr_payload(e), "owner-key"))  # cover the weakening so the signer check is what refuses
     (e.repo / "tests" / "test_b.py").write_text("def test_b():\n    assert 1\n")  # the fixture also weakened test_b
-    signers = e.repo / ".hermes" / "allowed_signers"
+    signers = e.repo / ".apipe" / "allowed_signers"
     signers.parent.mkdir(parents=True, exist_ok=True)
     signers.write_text(keys.allowed_line("worker", "agent-key"), encoding="utf-8")  # the worker adds its own key
     _git(e.repo, "add", "-A")
@@ -435,7 +435,7 @@ def test_cli_print_payload_matches_what_the_controller_verifies(tmp_path, keys, 
 
 def test_invalid_unrelated_section_neither_disables_nor_blocks_approvals(env, keys):
     e = _correction(env, keys)
-    with (e.root / ".hermes" / "pipeline.yaml").open("a", encoding="utf-8") as fh:
+    with (e.root / ".apipe" / "pipeline.yaml").open("a", encoding="utf-8") as fh:
         fh.write("release:\n  enabled: maybe\n")  # invalid, but not an approvals problem
     _refused("approval_signature_required", _approve, e, None)
     assert _approve(e, keys.sign(_corr_payload(e), "owner-key"))["status"] == "APPROVED"

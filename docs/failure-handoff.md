@@ -5,8 +5,8 @@ next. A fresh worker is given a bounded failure report, never a replayed
 conversation. This is not crash replay: nothing here preserves or resumes
 in-progress work after a crash (see `recover_interrupted_worker` for that).
 
-Code: `src/hermes_pipeline/failure_handoff.py` (artifact, classifier, caps),
-`src/hermes_pipeline/failure_policy.py` (ledger and routing),
+Code: `src/agentic_pipeline/failure_handoff.py` (artifact, classifier, caps),
+`src/agentic_pipeline/failure_policy.py` (ledger and routing),
 `Controller.record_failed_attempt`, `plan_retry`, `resolve_failure_decision`,
 `failure_attempts`.
 

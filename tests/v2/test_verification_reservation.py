@@ -183,7 +183,7 @@ def test_reservation_ttl_exceeds_verify_timeout(tmp_path, timeout):
 
 
 def test_verification_ttl_helper_keeps_floor_and_adds_margin():
-    from hermes_pipeline import _controller_base as base
+    from agentic_pipeline import _controller_base as base
     assert base.verification_reservation_ttl(1.0) == base.VERIFICATION_RESERVATION_TTL
     assert base.verification_reservation_ttl(900.0) == 900.0 + base.VERIFICATION_RESERVATION_MARGIN
 

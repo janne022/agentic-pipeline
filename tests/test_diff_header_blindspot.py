@@ -4,9 +4,9 @@ they are ordinary removed/added content and every gate must scan them."""
 import subprocess
 from pathlib import Path
 
-from hermes_pipeline.dbguard import scan_db_guard
-from hermes_pipeline.g0 import g0_scan, parse_diff
-from hermes_pipeline.secrets import scan_secrets
+from agentic_pipeline.dbguard import scan_db_guard
+from agentic_pipeline.g0 import g0_scan, parse_diff
+from agentic_pipeline.secrets import scan_secrets
 
 # Assembled so this file does not trip the repo's own gates.
 _KEY = "AK" + "IA" + "ABCDEFGHIJKLMNOP"

@@ -20,11 +20,11 @@ Run from the repository root, with that tree's own interpreter:
 import sys
 from pathlib import Path
 
-import hermes_pipeline.diffsource as module
+import agentic_pipeline.diffsource as module
 
 tree = Path(__file__).resolve().parent.parent
 module_path = Path(module.__file__).resolve()
-local_src = (tree / "src" / "hermes_pipeline" / "diffsource.py").resolve()
+local_src = (tree / "src" / "agentic_pipeline" / "diffsource.py").resolve()
 pyvenv = Path(sys.prefix) / "pyvenv.cfg"
 
 print("module :", module_path)

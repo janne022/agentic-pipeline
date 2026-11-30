@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import A_FILE, fx_repo  # noqa: F401
-from hermes_pipeline.graph_view import GraphViewError, _prose_free, project_graph
+from agentic_pipeline.graph_view import GraphViewError, _prose_free, project_graph
 
 REPO: Path  # bound to the fixture repository by ``_bind_repo``
 

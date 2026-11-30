@@ -1,8 +1,8 @@
-# hpipe handoff
+# apipe handoff
 
 See also: `docs/tickets.md` (durable task tickets for subagent handover).
 
-`hpipe handoff [--repo .] [--base main] [--max-bytes N] [--json] [--out FILE]`
+`apipe handoff [--repo .] [--base main] [--max-bytes N] [--json] [--out FILE]`
 prints a short Markdown brief for the next session.
 
 ## What is read
@@ -10,7 +10,7 @@ prints a short Markdown brief for the next session.
 - Open PRs and open issues: `gh pr list` and `gh issue list` (50 each). If `gh`
   is missing or fails, the failure is listed under Errors and the exit code is 0.
 - Git worktrees: `worktrees.collect` with no fetch and no `gh`.
-- Guard refusals: `.hermes/runs/*.jsonl` lines that carry a string `rule_id`,
+- Guard refusals: `.apipe/runs/*.jsonl` lines that carry a string `rule_id`,
   grouped by rule with up to three top `command_shape` values (120 characters each).
 
 ## What is never read or copied

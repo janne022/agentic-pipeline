@@ -64,8 +64,8 @@ def make_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / "skills" / "pipeline-worker").mkdir(parents=True)
     (repo / "skills" / "pipeline-worker" / "SKILL.md").write_text(SKILL_BODY, encoding="utf-8")
-    (repo / ".hermes").mkdir()
-    (repo / ".hermes" / "skills-to-profiles.tsv").write_text(MANIFEST, encoding="utf-8")
+    (repo / ".apipe").mkdir()
+    (repo / ".apipe" / "skills-to-profiles.tsv").write_text(MANIFEST, encoding="utf-8")
     (repo / "scripts").mkdir()
     (repo / "scripts" / "sync-skills.sh").write_text(
         SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"

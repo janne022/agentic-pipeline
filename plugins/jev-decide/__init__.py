@@ -277,8 +277,8 @@ def _openrouter_transport(
         data=body,
         headers={
             **headers,
-            "HTTP-Referer": "https://github.com/janne022/hermes-pipeline",
-            "X-Title": "hermes-pipeline jev-decide",
+            "HTTP-Referer": "https://github.com/janne022/agentic-pipeline",
+            "X-Title": "agentic-pipeline jev-decide",
         },
         method="POST",
     )

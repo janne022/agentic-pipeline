@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import guard_adapter, guard_hook
+from agentic_pipeline import guard_adapter, guard_hook
 
 PUSH = "git pu" + "sh"
 
 # Fails when the diff the hook asks for cannot be obtained, like a real gate.
 RUNNER = (
     "import os, subprocess, sys\n"
-    "sys.exit(subprocess.run(['git', 'diff', '--quiet', os.environ['HPIPE_DIFF_SOURCE']]).returncode"
+    "sys.exit(subprocess.run(['git', 'diff', '--quiet', os.environ['APIPE_DIFF_SOURCE']]).returncode"
     " and 1)\n"
 )
 
@@ -39,7 +39,7 @@ def repo(tmp_path: Path) -> Path:
     top = tmp_path / "work"
     top.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(top)], check=True)
-    gate = top / ".hermes" / "pipeline" / "run_gate.py"
+    gate = top / ".apipe" / "pipeline" / "run_gate.py"
     gate.parent.mkdir(parents=True)
     gate.write_text(RUNNER, encoding="utf-8")
     _git("add", "-A", cwd=top)

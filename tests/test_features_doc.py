@@ -7,9 +7,9 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from hermes_pipeline import cli
-from hermes_pipeline.features import KINDS, REGISTRY
-from hermes_pipeline.features_doc import (
+from agentic_pipeline import cli
+from agentic_pipeline.features import KINDS, REGISTRY
+from agentic_pipeline.features_doc import (
     BEGIN,
     END,
     apply_block,
@@ -105,7 +105,7 @@ def test_readme_block_matches_render():
     block = committed_block(README.read_text(encoding="utf-8"))
     assert block is not None, "README.md lost its features markers"
     expected = f"{BEGIN}\n{render_readme_section(REGISTRY)}{END}"
-    assert block == expected, "README feature list is stale; run `hpipe features readme --write`"
+    assert block == expected, "README feature list is stale; run `apipe features readme --write`"
 
 
 def test_pipes_are_escaped():
@@ -126,7 +126,7 @@ def test_details_blank_line_rule():
 
 def test_known_gap_link_and_opt_in_flag():
     out = render_readme_section(REGISTRY)
-    assert "[#335](https://github.com/janne022/hermes-pipeline/issues/335)" in out
+    assert "[#335](https://github.com/janne022/agentic-pipeline/issues/335)" in out
     assert "opt-in (`--design`)" in out
 
 

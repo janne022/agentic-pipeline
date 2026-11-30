@@ -11,24 +11,24 @@ Next.js 16 repo with pnpm and vitest, GitHub Actions CI on `ubuntu-latest`
 (lint, typecheck, test, build) and Vercel deploys from `master`. A merge there
 reaches production. Substitute your own repo, branch and CI as needed.
 
-Every `hpipe` command in the code blocks of this file is checked against the real
+Every `apipe` command in the code blocks of this file is checked against the real
 command line by `tests/test_trial_runbook.py`, so a renamed command or flag fails
 the test suite. Placeholders are written `<like-this>`.
 
 ## What is automated and what is not
 
 Supervised mode means a person or the orchestrating session performs every
-step below by hand. There is no `hpipe run` loop yet (#275).
+step below by hand. There is no `apipe run` loop yet (#275).
 
 | Step | Status in this trial |
 | --- | --- |
-| Install into the target (`hpipe install claude`) | automated command |
+| Install into the target (`apipe install claude`) | automated command |
 | Owner draft to contract JSON | by hand: the orchestrating session asks the `planner` agent for a plan, then writes the contract file itself (the planner agent is read-only when spawned as a subagent) |
 | `spec lint`, approvals, schedule, lease, verification request, QA admission, review record | controller commands, each run by hand |
 | Implementation | by hand: the orchestrating session starts the `backend-worker` or `frontend-worker` subagent in a worktree; no adapter starts it (#274) |
 | QA | by hand: the session runs `qa-judge` on the exact head and posts the verdict on the PR itself (`qa-judge` never writes to GitHub) |
 | Merge | `merge-decision` and `merge-exec --confirm`, run by hand |
-| `verify-milestone` | on Linux the CLI wires in the `ProcessSupervisor` and runs the command in its own session and process group with a scrubbed environment (no `HPIPE_LEASE*`, `HPIPE_WORKER*`, token, secret, credential, password or API-key variables); the journal records pgid, sid and env names. On Windows and macOS it is still refused with `verification_supervision_unsupported`: do not work around it, take milestone evidence from the target's CI (#276). |
+| `verify-milestone` | on Linux the CLI wires in the `ProcessSupervisor` and runs the command in its own session and process group with a scrubbed environment (no `APIPE_LEASE*`, `APIPE_WORKER*`, token, secret, credential, password or API-key variables); the journal records pgid, sid and env names. On Windows and macOS it is still refused with `verification_supervision_unsupported`: do not work around it, take milestone evidence from the target's CI (#276). |
 | `submit-release` | refused with `release_disabled` unless `release.enabled: true` (#277); then it merges through `merge-exec`. |
 | Approver and verifier names | plain strings, not authenticated (#279). The controller catches self-approval by name, not a caller who lies. |
 
@@ -54,25 +54,25 @@ Work through this once before the first feature. Tick every line.
 - [ ] The target's CI runs on pull requests and the required checks are named
   (for andaluz: lint, typecheck, test, build). `merge-exec` waits for all of them
   on the exact head.
-- [ ] The hermes-pipeline checkout is in a stable place. The hook loads the
+- [ ] The agentic-pipeline checkout is in a stable place. The hook loads the
   guard from it; if it moves, re-run the installer with `--force`.
 - [ ] The merge policy is agreed with the owner. For andaluz: merge on green CI
   after an independent `qa-judge` APPROVE on the exact head, no per-merge owner
   approval. If a merge breaks the live site, record a station defect and stop the
   next feature until it is fixed.
 
-Install, in this order (from the hermes-pipeline checkout):
+Install, in this order (from the agentic-pipeline checkout):
 
 ```bash
-hpipe install claude --repo <target-checkout> --dry-run
-hpipe install claude --repo <target-checkout>
-hpipe install doctor --harness claude --repo <target-checkout>
+apipe install claude --repo <target-checkout> --dry-run
+apipe install claude --repo <target-checkout>
+apipe install doctor --harness claude --repo <target-checkout>
 ```
 
 Show the owner the dry-run plan before the real install. Details and overwrite
 rules are in `docs/install-claude.md`. Review
-`.hermes/pipeline.yaml.proposed` in the target, commit it as
-`.hermes/pipeline.yaml`, then run the installer again so it generates
+`.apipe/pipeline.yaml.proposed` in the target, commit it as
+`.apipe/pipeline.yaml`, then run the installer again so it generates
 `.github/workflows/pipeline.yml`. `doctor` must exit 0 before the first feature.
 Open the install as its own PR on the target.
 
@@ -80,13 +80,13 @@ Open the install as its own PR on the target.
 
 Conventions used below:
 
-- The controller database is the default `.hermes/artifacts/pipeline-v2/controller.db`
-  under the directory you run from. Pass `--db` to `hpipe controller` and
-  `hpipe run-trace` if you keep it elsewhere. Keep one database per trial.
+- The controller database is the default `.apipe/artifacts/pipeline-v2/controller.db`
+  under the directory you run from. Pass `--db` to `apipe controller` and
+  `apipe run-trace` if you keep it elsewhere. Keep one database per trial.
 - `<f>` is the feature id, for example `andaluz-test-setup`.
 - `--idempotency-key` is any unique string for that call; a retry with the same
   key replays the first result. `--expected-revision` is the `revision` that
-  `hpipe controller status --feature <f>` printed last; refresh it after each call.
+  `apipe controller status --feature <f>` printed last; refresh it after each call.
 - Work in a worktree of the target under `.worktrees/<f>`, branch `claude/<f>`.
 
 ### Step 1: the owner's draft becomes a contract
@@ -101,8 +101,8 @@ be true, and what must never happen (see `docs/writing-requirements.md`).
 3. Lint it. Findings are advice; they never block:
 
 ```bash
-hpipe spec lint <contract.json>
-hpipe spec lint <contract.json> --json
+apipe spec lint <contract.json>
+apipe spec lint <contract.json> --json
 ```
 
 4. Hand the findings to the owner. The owner revises the draft or the contract.
@@ -117,7 +117,7 @@ Create the feature record. `--base-sha` is the target's default branch head the
 worktree was cut from.
 
 ```bash
-hpipe controller create-feature --feature <f> --repository <owner/name> --worktree <abs-worktree-path> --branch claude/<f> --base-sha <sha> --idempotency-key <f>-create
+apipe controller create-feature --feature <f> --repository <owner/name> --worktree <abs-worktree-path> --branch claude/<f> --base-sha <sha> --idempotency-key <f>-create
 ```
 
 If the feature is UI work (the contract sets `requires_product_direction`), the
@@ -128,14 +128,14 @@ hash the owner reviewed. The approver must differ from the requester and from
 every worker.
 
 ```bash
-hpipe controller product-direction-status --feature <f> --json
-hpipe controller approve-product-direction --feature <f> --approver <owner-name> --requester <session-name> --artifact-hash <current-hash>
+apipe controller product-direction-status --feature <f> --json
+apipe controller approve-product-direction --feature <f> --approver <owner-name> --requester <session-name> --artifact-hash <current-hash>
 ```
 
 Approve the contract. The owner is the approver:
 
 ```bash
-hpipe controller approve-contract --feature <f> --contract-file <contract.json> --expected-revision <n> --approver <owner-name> --idempotency-key <f>-contract
+apipe controller approve-contract --feature <f> --contract-file <contract.json> --expected-revision <n> --approver <owner-name> --idempotency-key <f>-contract
 ```
 
 `approve-contract` refuses a contract without `schema_version: 2` (or with any
@@ -151,7 +151,7 @@ hash is in the `approve-contract` output. Any change to the contract makes the
 verdict stale.
 
 ```bash
-hpipe controller record-spec-verification --feature <f> --verifier spec-verifier --planner planner --contract-hash <hash> --verdict ACCEPTED --finding "<one finding per flag>"
+apipe controller record-spec-verification --feature <f> --verifier spec-verifier --planner planner --contract-hash <hash> --verdict ACCEPTED --finding "<one finding per flag>"
 ```
 
 A `REJECTED` or `INCONCLUSIVE` verdict goes back to the owner (step 1), not
@@ -160,10 +160,10 @@ forward.
 ### Step 3: schedule, lease, implement, request verification
 
 ```bash
-hpipe controller status --feature <f>
-hpipe controller schedule --feature <f> --expected-revision <n> --idempotency-key <f>-schedule-1
-hpipe controller acquire-lease --feature <f> --milestone <milestone-id> --worker backend-worker --run-id <run-id> --expected-revision <n> --idempotency-key <f>-lease-1
-hpipe controller session-package --feature <f> --milestone <milestone-id>
+apipe controller status --feature <f>
+apipe controller schedule --feature <f> --expected-revision <n> --idempotency-key <f>-schedule-1
+apipe controller acquire-lease --feature <f> --milestone <milestone-id> --worker backend-worker --run-id <run-id> --expected-revision <n> --idempotency-key <f>-lease-1
+apipe controller session-package --feature <f> --milestone <milestone-id>
 ```
 
 `schedule` names the next ready milestone. `acquire-lease` is refused until the
@@ -176,13 +176,13 @@ approved test correction.
 When the worker has committed, request verification for that head:
 
 ```bash
-hpipe controller request-verification --feature <f> --milestone <milestone-id> --lease-id <lease-id> --head-sha <sha> --summary "<what changed>" --expected-revision <n> --idempotency-key <f>-verify-1
+apipe controller request-verification --feature <f> --milestone <milestone-id> --lease-id <lease-id> --head-sha <sha> --summary "<what changed>" --expected-revision <n> --idempotency-key <f>-verify-1
 ```
 
 `verify-milestone` is the independent re-execution step and is refused on this
 host until #276. Skip it. Instead run the target's own checks in the worktree
 (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`) and let CI be the
-evidence. If the worker dies, use `hpipe controller recover-worker`
+evidence. If the worker dies, use `apipe controller recover-worker`
 (see `docs/pipeline-v2/operator-runbook.md`).
 
 ### Step 4: CI, then QA
@@ -194,8 +194,8 @@ Let CI finish. On Linux, record it through the observer, which reads the PR's
 exact head and admits only a passed receipt:
 
 ```bash
-hpipe controller observe-ci --feature <f> --pr <pr-number>
-hpipe controller request-qa --feature <f> --head-sha <sha> --pr <pr-number> --expected-revision <n> --idempotency-key <f>-qa-1
+apipe controller observe-ci --feature <f> --pr <pr-number>
+apipe controller request-qa --feature <f> --head-sha <sha> --pr <pr-number> --expected-revision <n> --idempotency-key <f>-qa-1
 ```
 
 `process-ci --ci-state SUCCESS` is refused by design; do not try it. A
@@ -208,15 +208,15 @@ review posts the verdict as a PR comment, and records it in the controller. The
 reviewer name must differ from `--author`.
 
 ```bash
-hpipe controller record-review --feature <f> --head-sha <sha> --verdict APPROVED --reviewer qa-judge --reviewer-role qa-judge --author backend-worker --review-url <pr-comment-url> --expected-revision <n> --idempotency-key <f>-review-1
+apipe controller record-review --feature <f> --head-sha <sha> --verdict APPROVED --reviewer qa-judge --reviewer-role qa-judge --author backend-worker --review-url <pr-comment-url> --expected-revision <n> --idempotency-key <f>-review-1
 ```
 
 Verdicts are `APPROVED`, `DEFECTS_FOUND`, `INCONCLUSIVE`, `REJECTED_VISUAL` and
 `REJECTED_A11Y`. On `DEFECTS_FOUND` (pass the defects with `--defects-json`), the worker repairs, then:
 
 ```bash
-hpipe controller record-repair --help
-hpipe controller verify-targeted --help
+apipe controller record-repair --help
+apipe controller verify-targeted --help
 ```
 
 (use their `--help` for the exact arguments, and see the operator runbook for the
@@ -234,9 +234,9 @@ Check the verdict, then merge. `merge-exec` without `--confirm` only prints the
 verdict. With `--confirm` it merges and targets the exact head.
 
 ```bash
-hpipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
-hpipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
-hpipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --confirm
+apipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
+apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
+apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --confirm
 ```
 
 Use `--base origin/master` for andaluz (the default is `origin/main`). A change
@@ -248,23 +248,23 @@ After the merge, check the deployment on Vercel is healthy and look at the live
 site. Then record the landing, using the merge commit:
 
 ```bash
-hpipe controller verify-landing --feature <f> --landing-sha <merge-commit> --target-branch master --idempotency-key <f>-landing
-hpipe controller evaluate-release --feature <f> --expected-head-sha <sha>
+apipe controller verify-landing --feature <f> --landing-sha <merge-commit> --target-branch master --idempotency-key <f>-landing
+apipe controller evaluate-release --feature <f> --expected-head-sha <sha>
 ```
 
 `evaluate-release` is read-only evidence. `submit-release` is disabled unless
-`release.enabled: true` is set in `.hermes/pipeline.yaml` (README, "Release");
+`release.enabled: true` is set in `.apipe/pipeline.yaml` (README, "Release");
 `merge-exec` stays the manual release path.
 
 ## 3. Recording: what to note at each step
 
-Record with `hpipe run-trace note` the moment it happens, not at the end. The
+Record with `apipe run-trace note` the moment it happens, not at the end. The
 station vocabulary and event mapping are in `docs/run-trace.md`.
 
 ```bash
-hpipe run-trace note --feature <f> --kind intervention --station <station> --reason "<what you did by hand>" --ref <pr-or-commit-or-url>
-hpipe run-trace note --feature <f> --kind defect --station <station-that-should-have-caught-it> --found-at <station-where-found> --reason "<what was wrong>" --ref <pr-or-commit-or-url>
-hpipe run-trace note --feature <f> --kind observation --station <station> --reason "<what you saw>" --code <refusal-code>
+apipe run-trace note --feature <f> --kind intervention --station <station> --reason "<what you did by hand>" --ref <pr-or-commit-or-url>
+apipe run-trace note --feature <f> --kind defect --station <station-that-should-have-caught-it> --found-at <station-where-found> --reason "<what was wrong>" --ref <pr-or-commit-or-url>
+apipe run-trace note --feature <f> --kind observation --station <station> --reason "<what you saw>" --code <refusal-code>
 ```
 
 - `--kind intervention`: you did something a station should have done. `--station`
@@ -300,9 +300,9 @@ or `qa-review`.
 ## 4. Reading the report and filing a station defect
 
 ```bash
-hpipe run-trace report --feature <f>
-hpipe run-trace report --feature <f> --json
-hpipe run-trace report --all
+apipe run-trace report --feature <f>
+apipe run-trace report --feature <f> --json
+apipe run-trace report --all
 ```
 
 Read the summary, top down:

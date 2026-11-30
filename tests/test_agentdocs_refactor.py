@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 
-from hermes_pipeline import agentdocs, conventions, init, install_claude
+from agentic_pipeline import agentdocs, conventions, init, install_claude
 
 
 def _touch(root: Path, rel: str) -> None:
@@ -45,7 +45,7 @@ def test_apply_managed_block_matches_apply_block():
         assert new == old_new
         assert bool(problems) == bool(old_problems)
     assert install_claude.apply_block(f"{b}\n", False)[1] == [
-        "CLAUDE.md: unbalanced hpipe markers; fix by hand"]
+        "CLAUDE.md: unbalanced apipe markers; fix by hand"]
     assert install_claude.apply_block(stale, False)[1] == [
         "CLAUDE.md: managed rules block differs"]
     new, _ = install_claude.apply_block(stale, True)
@@ -58,5 +58,5 @@ def test_agentdocs_is_vendored_and_self_contained():
     assert init._flat(src) == src  # no package-relative imports to rewrite
     with tempfile.TemporaryDirectory() as tmp:
         init.vendor_pipeline(Path(tmp))
-        out = (Path(tmp) / ".hermes" / "pipeline" / "agentdocs.py").read_text(encoding="utf-8")
+        out = (Path(tmp) / ".apipe" / "pipeline" / "agentdocs.py").read_text(encoding="utf-8")
     assert out == src

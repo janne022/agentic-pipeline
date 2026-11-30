@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_pipeline import agent_roles
-from hermes_pipeline import extensions as ext
-from hermes_pipeline.cli import main as hpipe
-from hermes_pipeline.manifest import CANONICAL_GENERIC, ManifestError, load_validate
+from agentic_pipeline import agent_roles
+from agentic_pipeline import extensions as ext
+from agentic_pipeline.cli import main as apipe
+from agentic_pipeline.manifest import CANONICAL_GENERIC, ManifestError, load_validate
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -32,7 +32,7 @@ def write(repo: Path, rel: str, text: str) -> Path:
 
 
 def manifest(repo: Path, body: str) -> Path:
-    return write(repo, ".hermes/pipeline.yaml", "version: 1\n" + body)
+    return write(repo, ".apipe/pipeline.yaml", "version: 1\n" + body)
 
 
 def errors_of(repo: Path) -> list[str]:
@@ -134,7 +134,7 @@ gates:
     assert names[i + 1:i + 3] == ["license-headers", "perf"]
     lic = next(g for g in flow["gates"] if g["name"] == "license-headers")
     assert lic["origin"] == "user" and lic["wired"] is False
-    assert lic["source"] == ".hermes/pipeline.yaml"
+    assert lic["source"] == ".apipe/pipeline.yaml"
     assert lic["required"] is True
     assert any("gates.custom" in n for n in flow["not_wired"])
 
@@ -166,7 +166,7 @@ def test_custom_gate_schema_errors(tmp_path, body, needle):
     assert needle in joined(errors_of(tmp_path))
 
 
-def test_hpipe_check_refuses_custom_gates_until_they_run(tmp_path):
+def test_apipe_check_refuses_custom_gates_until_they_run(tmp_path):
     """Fail closed: a declared required gate is never silently skipped."""
     p = manifest(tmp_path, 'gates:\n  custom:\n    x: {cmd: "true"}\n')
     with pytest.raises(ManifestError) as ei:
@@ -181,9 +181,9 @@ def test_hpipe_check_refuses_custom_gates_until_they_run(tmp_path):
 ])
 def test_manifest_load_warns_for_declared_but_unwired_sections(tmp_path, section, body):
     """manifest.py is vendored into CI (pyyaml only), so it cannot import the
-    extension loader. It warns and points at `hpipe ext validate` instead."""
+    extension loader. It warns and points at `apipe ext validate` instead."""
     m = load_validate(manifest(tmp_path, body))
-    assert any(w.startswith(section + ":") and "not wired" in w and "hpipe ext validate" in w
+    assert any(w.startswith(section + ":") and "not wired" in w and "apipe ext validate" in w
                for w in m.warnings)
 
 
@@ -193,7 +193,7 @@ def test_manifest_does_not_warn_about_roles_once_they_are_rendered(tmp_path):
 
 
 def test_manifest_stays_importable_without_the_package():
-    src = (REPO / "src/hermes_pipeline/manifest.py").read_text(encoding="utf-8")
+    src = (REPO / "src/agentic_pipeline/manifest.py").read_text(encoding="utf-8")
     assert "extensions" not in [line.split()[1].lstrip(".") for line in src.splitlines()
                                 if line.startswith(("from .", "import "))]
 
@@ -204,14 +204,14 @@ def test_manifest_stays_importable_without_the_package():
 
 
 def test_new_role_extending_a_builtin_inherits_and_overrides(tmp_path):
-    write(tmp_path, ".hermes/roles/db.md", "Do migrations.\n")
+    write(tmp_path, ".apipe/roles/db.md", "Do migrations.\n")
     manifest(tmp_path, """
 roles:
   db-worker:
     slot: implementer
     extends: backend-worker
     description: "Implements schema migrations."
-    body: .hermes/roles/db.md
+    body: .apipe/roles/db.md
     skills: [testing-integration]
 """)
     flow = ext.effective_flow(tmp_path)
@@ -220,16 +220,16 @@ roles:
     assert db["origin"] == "user" and db["slot"] == "implementer"
     assert db["access"] == "write"
     assert db["tools"] == base["tools"]
-    assert db["body"] == ".hermes/roles/db.md"
+    assert db["body"] == ".apipe/roles/db.md"
     assert db["skills"] == ["testing-integration"]
     assert db["wired"] is True  # rendered since phase 4
 
 
 def test_append_and_remove_on_builtins(tmp_path):
-    write(tmp_path, ".hermes/roles/house.md", "House rules.\n")
+    write(tmp_path, ".apipe/roles/house.md", "House rules.\n")
     manifest(tmp_path, """
 roles:
-  backend-worker: {append: .hermes/roles/house.md}
+  backend-worker: {append: .apipe/roles/house.md}
   frontend-worker: {remove: true}
 """)
     flow = ext.effective_flow(tmp_path)
@@ -237,7 +237,7 @@ roles:
     assert "frontend-worker" not in names
     assert flow["removed_roles"] == ["frontend-worker"]
     be = next(r for r in flow["roles"] if r["name"] == "backend-worker")
-    assert be["origin"] == "builtin+user" and be["append"] == ".hermes/roles/house.md"
+    assert be["origin"] == "builtin+user" and be["append"] == ".apipe/roles/house.md"
     # Removing frontend-worker also removes the built-in ui routing rule.
     assert [r["role"] for r in flow["routing"]] == ["backend-worker"]
 
@@ -249,15 +249,15 @@ def test_new_role_needs_slot_description_and_body_or_extends(tmp_path):
 
 
 def test_new_role_without_extends_needs_access_and_tools(tmp_path):
-    write(tmp_path, ".hermes/roles/a.md", "x\n")
-    manifest(tmp_path, 'roles:\n  a: {slot: helper, description: "A", body: .hermes/roles/a.md}\n')
+    write(tmp_path, ".apipe/roles/a.md", "x\n")
+    manifest(tmp_path, 'roles:\n  a: {slot: helper, description: "A", body: .apipe/roles/a.md}\n')
     msg = joined(errors_of(tmp_path))
     assert "access" in msg and "tools" in msg
 
 
 @pytest.mark.parametrize("slot", ["reviewer", "verifier"])
 def test_reviewer_and_verifier_roles_must_be_read_only(tmp_path, slot):
-    write(tmp_path, ".hermes/roles/r.md", "x\n")
+    write(tmp_path, ".apipe/roles/r.md", "x\n")
     manifest(tmp_path, f"""
 roles:
   sec:
@@ -265,7 +265,7 @@ roles:
     description: "Security review"
     access: write
     tools: [Read, Edit]
-    body: .hermes/roles/r.md
+    body: .apipe/roles/r.md
 """)
     assert "read-only" in joined(errors_of(tmp_path))
 
@@ -281,10 +281,10 @@ def test_reviewer_extending_a_writer_is_refused(tmp_path):
     ("[Read, Write]", "read-only"),
 ])
 def test_role_tool_rules_reuse_the_role_validator(tmp_path, tools, needle):
-    write(tmp_path, ".hermes/roles/h.md", "x\n")
+    write(tmp_path, ".apipe/roles/h.md", "x\n")
     manifest(tmp_path, f"""
 roles:
-  h: {{slot: helper, description: "H", access: read-only, tools: {tools}, body: .hermes/roles/h.md}}
+  h: {{slot: helper, description: "H", access: read-only, tools: {tools}, body: .apipe/roles/h.md}}
 """)
     assert needle in joined(errors_of(tmp_path))
 
@@ -296,11 +296,11 @@ def test_removing_the_last_reviewer_is_refused(tmp_path):
 
 
 def test_qa_judge_can_be_replaced_by_another_reviewer(tmp_path):
-    write(tmp_path, ".hermes/roles/r.md", "x\n")
+    write(tmp_path, ".apipe/roles/r.md", "x\n")
     manifest(tmp_path, """
 roles:
   qa-judge: {remove: true}
-  strict-judge: {slot: reviewer, extends: qa-judge, description: "Stricter", body: .hermes/roles/r.md}
+  strict-judge: {slot: reviewer, extends: qa-judge, description: "Stricter", body: .apipe/roles/r.md}
 """)
     flow = ext.effective_flow(tmp_path)
     assert [r["name"] for r in flow["roles"] if r["slot"] == "reviewer"] == ["strict-judge"]
@@ -315,20 +315,20 @@ def test_slot_minimums_hold(tmp_path, victims, slot):
     assert slot in joined(errors_of(tmp_path))
 
 
-@pytest.mark.parametrize("path", ["../outside.md", "/etc/passwd", "docs/x.md", ".hermes/roles/missing.md",
-                                  ".hermes/roles/x.txt"])
+@pytest.mark.parametrize("path", ["../outside.md", "/etc/passwd", "docs/x.md", ".apipe/roles/missing.md",
+                                  ".apipe/roles/x.txt"])
 def test_role_body_paths_are_confined_to_hermes_roles(tmp_path, path):
     write(tmp_path, "docs/x.md", "x\n")
-    write(tmp_path, ".hermes/roles/x.txt", "x\n")
+    write(tmp_path, ".apipe/roles/x.txt", "x\n")
     manifest(tmp_path, f'roles:\n  backend-worker: {{append: "{path}"}}\n')
     assert "append" in joined(errors_of(tmp_path))
 
 
 def test_role_body_symlink_escape_is_refused(tmp_path):
     outside = write(tmp_path, "secret.md", "x\n")
-    (tmp_path / ".hermes/roles").mkdir(parents=True)
-    (tmp_path / ".hermes/roles/link.md").symlink_to(outside)
-    manifest(tmp_path, "roles:\n  backend-worker: {append: .hermes/roles/link.md}\n")
+    (tmp_path / ".apipe/roles").mkdir(parents=True)
+    (tmp_path / ".apipe/roles/link.md").symlink_to(outside)
+    manifest(tmp_path, "roles:\n  backend-worker: {append: .apipe/roles/link.md}\n")
     assert "append" in joined(errors_of(tmp_path))
 
 
@@ -401,10 +401,10 @@ flow:
 
 
 def test_steps_are_reported_with_kind_and_not_wired(tmp_path):
-    write(tmp_path, ".hermes/roles/s.md", "x\n")
+    write(tmp_path, ".apipe/roles/s.md", "x\n")
     manifest(tmp_path, """
 roles:
-  sec-reviewer: {slot: reviewer, extends: qa-judge, description: "Sec", body: .hermes/roles/s.md}
+  sec-reviewer: {slot: reviewer, extends: qa-judge, description: "Sec", body: .apipe/roles/s.md}
 flow:
   steps:
     - {id: perf, at: after_verify, run: "python perf.py", when: {surfaces: [api]}, on_fail: return_to_worker}
@@ -458,30 +458,30 @@ flow:
 
 
 def test_port_from_a_declared_extension(tmp_path):
-    write(tmp_path, ".hermes/extensions/my-ci/extension.yaml", "api_version: 1\nname: my-ci\n")
+    write(tmp_path, ".apipe/extensions/my-ci/extension.yaml", "api_version: 1\nname: my-ci\n")
     manifest(tmp_path, """
 extensions:
-  - {package: hpipe-ext-gitlab}
-  - {path: .hermes/extensions/my-ci}
+  - {package: apipe-ext-gitlab}
+  - {path: .apipe/extensions/my-ci}
 ports:
-  ci: "hpipe-ext-gitlab:GitLabCI"
+  ci: "apipe-ext-gitlab:GitLabCI"
   worker: "my-ci:Worker"
 """)
     flow = ext.effective_flow(tmp_path)
-    assert flow["ports"]["ci"] == {"impl": "hpipe-ext-gitlab:GitLabCI", "origin": "user"}
+    assert flow["ports"]["ci"] == {"impl": "apipe-ext-gitlab:GitLabCI", "origin": "user"}
     assert flow["ports"]["worker"]["origin"] == "user"
     assert flow["ports"]["merge"] == {"impl": "builtin", "origin": "builtin"}
-    assert [e["name"] for e in flow["extensions"]] == ["hpipe-ext-gitlab", "my-ci"]
+    assert [e["name"] for e in flow["extensions"]] == ["apipe-ext-gitlab", "my-ci"]
 
 
 @pytest.mark.parametrize("body, needle", [
     ('ports:\n  deploy: "x:Y"', "deploy"),
     ('ports:\n  ci: "undeclared:Thing"', "undeclared"),
     ('ports:\n  ci: "no-colon"', "ci"),
-    ("extensions:\n  - {path: .hermes/extensions/absent}", "absent"),
+    ("extensions:\n  - {path: .apipe/extensions/absent}", "absent"),
     ("extensions:\n  - {path: ../elsewhere}", "path"),
     ("extensions:\n  - {package: 'not a name!'}", "package"),
-    ("extensions:\n  - {package: a, path: .hermes/extensions/a}", "exactly one"),
+    ("extensions:\n  - {package: a, path: .apipe/extensions/a}", "exactly one"),
     ("extensions:\n  - {package: a}\n  - {package: a}", "duplicate"),
 ])
 def test_port_and_extension_errors(tmp_path, body, needle):
@@ -490,8 +490,8 @@ def test_port_and_extension_errors(tmp_path, body, needle):
 
 
 def test_repo_local_extension_needs_matching_api_version(tmp_path):
-    write(tmp_path, ".hermes/extensions/old/extension.yaml", "api_version: 0\nname: old\n")
-    manifest(tmp_path, "extensions:\n  - {path: .hermes/extensions/old}\n")
+    write(tmp_path, ".apipe/extensions/old/extension.yaml", "api_version: 0\nname: old\n")
+    manifest(tmp_path, "extensions:\n  - {path: .apipe/extensions/old}\n")
     assert "api_version" in joined(errors_of(tmp_path))
 
 
@@ -532,13 +532,13 @@ def test_spine_gates_cannot_be_removed_or_made_optional(tmp_path):
 
 def test_cli_ext_validate_ok(tmp_path, capsys):
     manifest(tmp_path, "")
-    assert hpipe(["ext", "validate", "--repo", str(tmp_path)]) == 0
+    assert apipe(["ext", "validate", "--repo", str(tmp_path)]) == 0
     assert "ok" in capsys.readouterr().out
 
 
 def test_cli_ext_validate_prints_every_error_and_exits_2(tmp_path, capsys):
     manifest(tmp_path, "ports:\n  deploy: 'x:Y'\nflow:\n  steps:\n    - {id: a, at: nowhere, run: x}\n")
-    assert hpipe(["ext", "validate", "--repo", str(tmp_path)]) == 2
+    assert apipe(["ext", "validate", "--repo", str(tmp_path)]) == 2
     out = capsys.readouterr()
     text = out.out + out.err
     assert "deploy" in text and "nowhere" in text
@@ -546,18 +546,18 @@ def test_cli_ext_validate_prints_every_error_and_exits_2(tmp_path, capsys):
 
 def test_cli_ext_validate_lists_not_wired_sections(tmp_path, capsys):
     manifest(tmp_path, "flow:\n  steps:\n    - {id: a, at: after_ci, run: x}\n")
-    assert hpipe(["ext", "validate", "--repo", str(tmp_path)]) == 0
+    assert apipe(["ext", "validate", "--repo", str(tmp_path)]) == 0
     assert "not wired" in capsys.readouterr().out
 
 
 def test_cli_flow_show_json_matches_effective_flow(tmp_path, capsys):
     manifest(tmp_path, 'gates:\n  custom:\n    x: {cmd: "true", after: secrets}\n')
-    assert hpipe(["flow", "show", "--repo", str(tmp_path), "--json"]) == 0
+    assert apipe(["flow", "show", "--repo", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == ext.effective_flow(tmp_path)
 
 
 def test_cli_flow_show_text_tags_origin(tmp_path, capsys):
     manifest(tmp_path, 'gates:\n  custom:\n    x: {cmd: "true", after: secrets}\n')
-    assert hpipe(["flow", "show", "--repo", str(tmp_path)]) == 0
+    assert apipe(["flow", "show", "--repo", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "secrets" in out and "[spine]" in out and "[user]" in out

@@ -1,4 +1,4 @@
-"""`hpipe install claude --design` (#301) on a throwaway target repo."""
+"""`apipe install claude --design` (#301) on a throwaway target repo."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hermes_pipeline import agent_roles, guard_hook, install_claude
-from hermes_pipeline.cli import main
+from agentic_pipeline import agent_roles, guard_hook, install_claude
+from agentic_pipeline.cli import main
 
 SKILL_FILE = ".claude/skills/impeccable/SKILL.md"
 DESIGN_FILES = (".claude/agents/designer.md", ".claude/agents/impeccable-documenter.md",
@@ -39,7 +39,7 @@ def _no_graph_build(monkeypatch):
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setenv("HPIPE_HOME", str(guard_hook.pipeline_root()))
+    monkeypatch.setenv("APIPE_HOME", str(guard_hook.pipeline_root()))
 
 
 def install(target: Path, *extra: str) -> int:
@@ -52,8 +52,8 @@ def doctor(target: Path) -> int:
 
 def with_manifest(target: Path) -> None:
     assert install(target) == 0
-    proposed = target / ".hermes" / "pipeline.yaml.proposed"
-    (target / ".hermes" / "pipeline.yaml").write_text(
+    proposed = target / ".apipe" / "pipeline.yaml.proposed"
+    (target / ".apipe" / "pipeline.yaml").write_text(
         proposed.read_text(encoding="utf-8"), encoding="utf-8")
 
 
@@ -121,7 +121,7 @@ def test_no_design_flag_writes_no_design_files(target):
     assert "penpot" not in (target / ".mcp.json").read_text()
     settings = json.loads((target / ".claude" / "settings.json").read_text())
     assert set(settings["hooks"]) == {"PreToolUse"}
-    assert "vendored" not in (target / ".hermes" / "pipeline.yaml").read_text()
+    assert "vendored" not in (target / ".apipe" / "pipeline.yaml").read_text()
     assert doctor(target) == 0
 
 
@@ -156,7 +156,7 @@ def test_conflicts_need_force(target, capsys):
 def test_vendored_list_is_added_and_the_secrets_gate_skips_it(target):
     git(target, "commit", "-q", "--allow-empty", "-m", "empty")
     with_manifest(target)
-    manifest = target / ".hermes" / "pipeline.yaml"
+    manifest = target / ".apipe" / "pipeline.yaml"
     before = manifest.read_text(encoding="utf-8")
     git(target, "add", "-A")
     git(target, "commit", "-q", "-m", "plain install")
@@ -170,8 +170,8 @@ def test_vendored_list_is_added_and_the_secrets_gate_skips_it(target):
         assert (target / d / "VENDORED.md").is_file()
     git(target, "add", "-A")
     git(target, "commit", "-q", "-m", "design")
-    env = {**os.environ, "HPIPE_DIFF_SOURCE": f"{base}...HEAD", "PYTHONUTF8": "1"}
-    gate = subprocess.run([sys.executable, ".hermes/pipeline/run_gate.py", "secrets"],
+    env = {**os.environ, "APIPE_DIFF_SOURCE": f"{base}...HEAD", "PYTHONUTF8": "1"}
+    gate = subprocess.run([sys.executable, ".apipe/pipeline/run_gate.py", "secrets"],
                           cwd=target, env=env, text=True, capture_output=True, timeout=300)
     out = gate.stdout + gate.stderr
     assert gate.returncode == 0, out
@@ -196,12 +196,12 @@ def test_add_vendored_keeps_the_rest_of_the_manifest():
 
 def test_without_manifest_it_notes_and_a_later_run_adds_vendored(target, capsys):
     assert install(target, "--design") == 0
-    assert "no .hermes/pipeline.yaml yet" in capsys.readouterr().out
-    proposed = target / ".hermes" / "pipeline.yaml.proposed"
-    (target / ".hermes" / "pipeline.yaml").write_text(
+    assert "no .apipe/pipeline.yaml yet" in capsys.readouterr().out
+    proposed = target / ".apipe" / "pipeline.yaml.proposed"
+    (target / ".apipe" / "pipeline.yaml").write_text(
         proposed.read_text(encoding="utf-8"), encoding="utf-8")
     assert install(target, "--design") == 0
-    assert ".claude/skills/impeccable" in (target / ".hermes" / "pipeline.yaml").read_text()
+    assert ".claude/skills/impeccable" in (target / ".apipe" / "pipeline.yaml").read_text()
 
 
 def test_doctor_flags_design_drift(target, capsys):

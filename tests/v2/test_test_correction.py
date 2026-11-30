@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from hermes_pipeline import test_correction as tc
+from agentic_pipeline import test_correction as tc
 from test_controller import ATTESTING, M1_CASE_IDS, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 SKIP = "import pytest\n@pytest.mark." + "skip\ndef test_{n}():\n    assert 1\n"

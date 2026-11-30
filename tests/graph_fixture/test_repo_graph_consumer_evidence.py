@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hermes_pipeline.repo_graph import extract
+from agentic_pipeline.repo_graph import extract
 
 
 def _position(source: bytes, needle: str, occurrence: int = 0) -> tuple[int, int]:

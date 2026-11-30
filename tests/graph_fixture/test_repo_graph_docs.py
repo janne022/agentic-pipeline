@@ -14,7 +14,7 @@ import subprocess
 
 import pytest
 
-from hermes_pipeline.repo_graph import build_graph, query_graph
+from agentic_pipeline.repo_graph import build_graph, query_graph
 
 CAVEAT_FIELD = "caveat"
 
@@ -389,7 +389,7 @@ class TestDocQueries:
     def test_missing_snapshot_reports_the_fact_and_builds_nothing(
         self, tmp_path: Path, capsys
     ) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = tmp_path / "no-snapshot"
         repo.mkdir()
@@ -402,10 +402,10 @@ class TestDocQueries:
             assert code == 2
         err = capsys.readouterr().err
         assert err.count("graph error:") == 2
-        assert not (repo / ".hermes").exists()
+        assert not (repo / ".apipe").exists()
 
     def test_cli_emits_the_two_kinds_as_json(self, tmp_path: Path, capsys) -> None:
-        from hermes_pipeline.cli import main
+        from agentic_pipeline.cli import main
 
         repo = _fixture_repo(tmp_path)
         assert main(["graph", "build", "--repo", str(repo), "--full"]) == 0

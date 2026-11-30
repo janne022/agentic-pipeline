@@ -19,8 +19,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / "skills" / "pipeline-worker" / "SKILL.md"
-PROPOSED_MANIFEST = ROOT / ".hermes" / "pipeline.yaml.proposed"
-MANIFEST = ROOT / ".hermes" / "pipeline.yaml"
+PROPOSED_MANIFEST = ROOT / ".apipe" / "pipeline.yaml.proposed"
+MANIFEST = ROOT / ".apipe" / "pipeline.yaml"
 
 STACK_HEADING = "## Stack"
 

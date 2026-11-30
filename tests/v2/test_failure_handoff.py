@@ -1,7 +1,7 @@
 import json
 import pytest
 
-from hermes_pipeline.failure_handoff import (
+from agentic_pipeline.failure_handoff import (
     CLASSIFICATIONS, FailureEvidence, HandoffConfig, HandoffConfigError, MIN_CAP, build_handoff, redact,
 )
 

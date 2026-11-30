@@ -1,6 +1,6 @@
 """G0 slice A: unified-diff parsing + extension census (SINGLE/MULTI/stacks-floor)."""
 
-from hermes_pipeline.g0 import DiffFile, classify_mode, g0_scan, parse_diff
+from agentic_pipeline.g0 import DiffFile, classify_mode, g0_scan, parse_diff
 
 
 def make_diff(entries):

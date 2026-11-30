@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from fixture_repo import fx_repo, project_lifted  # noqa: F401
-from hermes_pipeline.graph_view import project_graph
-from hermes_pipeline.runner import run_checks
+from agentic_pipeline.graph_view import project_graph
+from agentic_pipeline.runner import run_checks
 
 
 @pytest.fixture(scope="module")
@@ -263,8 +263,8 @@ def test_real_repository_step_calls_reach_the_fixture_export(real):  # noqa: F81
 ])
 def test_contract_orphans_gate_holds_no_resolved_import_call(tmp_path, probe):
     repo = tmp_path / "repo"
-    (repo / ".hermes").mkdir(parents=True)
-    (repo / ".hermes" / "pipeline.yaml").write_text(
+    (repo / ".apipe").mkdir(parents=True)
+    (repo / ".apipe" / "pipeline.yaml").write_text(
         "version: 1\ngates:\n  contract_orphans: {}\n", encoding="utf-8")
     for name, text in probe.items():
         (repo / name).write_text(text, encoding="utf-8")
@@ -272,7 +272,7 @@ def test_contract_orphans_gate_holds_no_resolved_import_call(tmp_path, probe):
     definition = next(iter(probe))
     for name in probe:
         code = run_checks(repo, diff=_diff(name), only=["contract-orphans"])
-        gates = json.loads((repo / ".hermes" / "artifacts" / "last-check.json").read_text())["gates"]
+        gates = json.loads((repo / ".apipe" / "artifacts" / "last-check.json").read_text())["gates"]
         violations = next(g for g in gates if g["name"] == "contract-orphans")["violations"]
         assert not any("unresolved possible calls" in item for item in violations), (name, violations)
         # The first probe's nested helper is deliberately uncalled, so only the
@@ -288,8 +288,8 @@ def _diff(path: str) -> str:
 
 def test_contract_orphans_gate_passes_an_imported_typescript_call(tmp_path):
     repo = tmp_path / "repo"
-    (repo / ".hermes").mkdir(parents=True)
-    (repo / ".hermes" / "pipeline.yaml").write_text(
+    (repo / ".apipe").mkdir(parents=True)
+    (repo / ".apipe" / "pipeline.yaml").write_text(
         "version: 1\ngates:\n  contract_orphans: {}\n", encoding="utf-8")
     (repo / "candidate.ts").write_text("export function worker(){}\n", encoding="utf-8")
     (repo / "caller.ts").write_text(
@@ -298,7 +298,7 @@ def test_contract_orphans_gate_passes_an_imported_typescript_call(tmp_path):
     _commit(repo)
     def violations(path: str) -> tuple[int, list[str]]:
         code = run_checks(repo, diff=_diff(path), only=["contract-orphans"])
-        gates = json.loads((repo / ".hermes" / "artifacts" / "last-check.json").read_text())["gates"]
+        gates = json.loads((repo / ".apipe" / "artifacts" / "last-check.json").read_text())["gates"]
         return code, next(g for g in gates if g["name"] == "contract-orphans")["violations"]
 
     # worker is consumed through the import, so its definition holds nothing.

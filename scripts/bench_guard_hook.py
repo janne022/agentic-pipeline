@@ -4,8 +4,8 @@
         [--cwd DIR] [-n 20] [--warmups 2]
 
 ``--command`` defaults to the installed-target hook command
-(``hermes_pipeline.install_claude.hook_command()``), run under ``sh -c`` with
-the payload on stdin; ``HPIPE_HOME`` must point at a checkout with a ``.venv``.
+(``agentic_pipeline.install_claude.hook_command()``), run under ``sh -c`` with
+the payload on stdin; ``APIPE_HOME`` must point at a checkout with a ``.venv``.
 Nothing is run but the command itself: no git commands of its own.
 """
 
@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     command = args.command
     if command is None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-        from hermes_pipeline import install_claude
+        from agentic_pipeline import install_claude
 
         command = install_claude.hook_command()
     times = sorted(bench(command, args.payload.read_text(encoding="utf-8"), args.cwd,

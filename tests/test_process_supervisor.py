@@ -15,12 +15,12 @@ import time
 
 import pytest
 
-from hermes_pipeline import process_supervisor as ps
-from hermes_pipeline.controller import Controller, ControllerError
-from hermes_pipeline.native_adapter import _DETACHING_WORKER, _wait_for_pid_file, _wait_past_start_tick
+from agentic_pipeline import process_supervisor as ps
+from agentic_pipeline.controller import Controller, ControllerError
+from agentic_pipeline.native_adapter import _DETACHING_WORKER, _wait_for_pid_file, _wait_past_start_tick
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="process supervision is Linux-only")
-TEST_REPO = "janne022/hermes-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
+TEST_REPO = "janne022/agentic-pipeline"  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
 
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
 IGNORE_TERM = """
