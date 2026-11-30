@@ -12,6 +12,16 @@
             "timeout": 1200
           }
         ]
+      },
+      {
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$APIPE_HOME\" ] && [ -f \"$APIPE_HOME/src/agentic_pipeline/guard_hook.py\" ] || { echo \"pipeline-guard: APIPE_HOME not set to a agentic-pipeline checkout; blocking\" >&2; exit 2; }; if [ -x \"$APIPE_HOME/.venv/Scripts/python.exe\" ]; then py=\"$APIPE_HOME/.venv/Scripts/python.exe\"; elif [ -x \"$APIPE_HOME/.venv/bin/python\" ]; then py=\"$APIPE_HOME/.venv/bin/python\"; else echo 'pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there); blocking' >&2; exit 2; fi; \"$py\" -P -m agentic_pipeline.guard_hook; s=$?; [ \"$s\" = 0 ] || [ \"$s\" = 2 ] || { echo \"pipeline-guard: guard could not start (exit $s); blocking\" >&2; exit 2; }; exit \"$s\"",
+            "timeout": 1200
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -51,5 +61,10 @@
   },
   "env": {
     "IMPECCABLE_LIVE_COPY_AGENT": "chat"
+  },
+  "permissions": {
+    "allow": [
+      "mcp__apipe"
+    ]
   }
 }

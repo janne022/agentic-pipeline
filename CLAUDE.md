@@ -160,3 +160,45 @@ transcripts (1,547 tool calls) found most of it spent on the habits below.
     findings only for the rest.
   - `diff_summary(worktree, base)`: `--stat` plus hunk headers per file; then
     Read just the hunks you need.
+
+<!-- apipe:claude-rules begin (managed by `apipe install claude`) -->
+## Pipeline rules (Claude Code mode)
+
+The guard hook and the gates enforce parts of this; the rest is expected.
+
+1. **One change, one branch.** Work in a worktree (for example under
+   `.worktrees/`). Push with `git push origin HEAD:refs/heads/<branch>` and
+   open a PR. Never commit to or push `main`/`master`, and never push without
+   an explicit refspec.
+2. **PR body.** It needs `## Requirements` and `## Acceptance`, and
+   `## Decisions` citing each accepted decision (backticked key) whose scope
+   the diff touches, or `none`.
+3. **Gates.** Run a gate locally with
+   `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .apipe/pipeline/run_gate.py <gate>`.
+   An intentional finding gets a reviewed inline marker such as
+   `# g0:allow:secrets <ref>`; do not weaken a gate.
+4. **Generated CI.** Edit `.apipe/pipeline.yaml`, then regenerate
+   `.github/workflows/pipeline.yml` with `apipe ci-template --repo .`. Never
+   hand-edit the generated file.
+5. **Independent review.** The agent that wrote a change does not approve it.
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA; it
+   never writes to GitHub, the requesting session posts the verdict.
+   - **Merge bar.** A finding blocks only if it is a regression against the
+     base branch or breaks a guarantee the PR itself states. Anything else
+     becomes a follow-up issue and the reviewer approves.
+   - **Round limit.** At most 3 review rounds per PR. If round 3 still
+     requests changes, stop and put the remaining findings to the owner.
+6. **Scope.** One concern per PR. Keep refactors of security-sensitive code
+   separate from features.
+7. **Acceptance items must be checkable:** a command, a test or an observable
+   result. Open-ended investigation goes in a follow-up issue.
+8. **Shallow stacks.** Base a PR on the default branch unless it truly needs
+   another unmerged PR.
+9. **Use the code graph and decision tools.** The `apipe` MCP server is
+   read-only. Before changing or reviewing a symbol, use `graph_definition` to
+   locate it and `graph_references` / `graph_neighbors` to find its callers
+   and dependents; use `graph_imports` for module dependencies. Before writing
+   a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted
+   decisions whose scope the diff touches. If a tool reports no snapshot, say
+   so and fall back to Grep (`apipe graph build --repo .` builds one).
+<!-- apipe:claude-rules end -->
