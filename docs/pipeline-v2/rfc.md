@@ -1,11 +1,11 @@
-# Engineering Pipeline 2.0
+# Hermes Engineering Pipeline 2.0
 ## Executable Acceptance, Milestone Workers, Adaptive Models, and Evidence-Gated Delivery
 
 Repository note: the untouched supplied document is archived in `rfc.original.md.gz`. This readable copy adds only this note, JSONC highlighting for an annotated example, and six explicit secret-scanner annotations on public enum strings. Requirements and identifiers are unchanged; the pipeline's security gate is not weakened.
 
 **Status:** Proposed architecture and implementation mandate for the GPT-6.1 Sol planner  
 **Prepared:** 16 October 2026  
-**Audience:** Planner/orchestrator implementer, pipeline maintainer, QA reviewer, and repository owners  
+**Audience:** Planner/orchestrator implementer, Hermes pipeline maintainer, QA reviewer, and repository owners  
 **Intent:** A serious redesign, not a cosmetic adjustment or a quick Gherkin experiment  
 **Scope:** The user's custom Hermes + Kanban software-delivery workflow; not a request to change current project cards or production systems immediately
 
@@ -25,7 +25,7 @@ Repository note: the untouched supplied document is archived in `rfc.original.md
 
 # Executive decision
 
-Rebuild the software-delivery pipeline around **executable Gherkin scenarios** as its first-class product acceptance contract, **small durable milestones** executed in **fresh bounded worker sessions**, **risk- and complexity-aware model routing**, and a **transactional, evidence-gated controller** that owns state transitions and release/merge checks. Maintain one cohesive feature card and normally one feature branch/PR, but stop treating one worker invocation or one conversation as equivalent to the feature lifecycle.
+Rebuild the Hermes development pipeline around **executable Gherkin scenarios** as its first-class product acceptance contract, **small durable milestones** executed in **fresh bounded worker sessions**, **risk- and complexity-aware model routing**, and a **transactional, evidence-gated controller** that owns state transitions and release/merge checks. Maintain one cohesive feature card and normally one feature branch/PR, but stop treating one worker invocation or one conversation as equivalent to the feature lifecycle.
 
 The implementation must be ambitious and rigorous. It must test the pipeline itself, including the failure modes below. It should not be simplified into “write some `.feature` files and run Cucumber.” Real success means a model cannot deliver an unfinished feature as complete, a pending CI run cannot exhaust the QA budget, a worker crash cannot orphan delivery state, Gherkin step definitions cannot silently become no-op proof, and a merge cannot occur against a different commit from the one that was verified.
 
@@ -1091,7 +1091,7 @@ Document each as an architecture decision record with considered alternatives, a
 
 # 22. Direct execution brief for GPT-6.1 Sol
 
-> **Role:** You are the technical planner/architect for a serious software-delivery pipeline redesign. Treat this RFC as design intent and acceptance guidance, not as proof of current source-code structure. Inspect and verify the installed Hermes tools, Kanban lifecycle, runner, CI integration, review validator and repository constraints before coding. Preserve current protected rules and active feature work until an authorized migration is ready.
+> **Role:** You are the technical planner/architect for a serious Hermes development pipeline redesign. Treat this RFC as design intent and acceptance guidance, not as proof of current source-code structure. Inspect and verify the installed Hermes tools, Kanban lifecycle, runner, CI integration, review validator and repository constraints before coding. Preserve current protected rules and active feature work until an authorized migration is ready.
 >
 > **Objective:** Deliver a fault-tolerant, auditable, efficient pipeline where planner-approved executable Gherkin is the product acceptance contract, fresh sessions implement durable milestones, model tiers are assigned according to risk, and verified evidence—not worker prose—controls QA and merge eligibility.
 >

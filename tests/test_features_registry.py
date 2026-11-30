@@ -63,7 +63,7 @@ def test_ids_are_name_neutral():
     assert not [f.id for f in REGISTRY if "hermes" in f.id.lower() or "apipe" in f.id.lower()]
 
 
-@pytest.mark.parametrize("bad", ["cli:hermes-thing", "cli:HPipe-thing"])
+@pytest.mark.parametrize("bad", ["cli:hermes-thing", "cli:APipe-thing"])
 def test_name_bearing_id_is_rejected(bad):
     assert "name-neutral" in _problems([_entry(id=bad)])
 
