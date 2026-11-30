@@ -200,7 +200,7 @@ class TestRealRepositoryCoverage:
     def test_the_tree_covers_the_repository_modules(self, real: dict) -> None:
         modules = {c["name"] for c in real["system_tree"]["children"]}
 
-        assert "src/agentic_pipeline" in modules
+        assert "src/agentic_pipeline" in modules  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
         assert "tests" in modules
 
     def test_every_file_node_carries_a_doc_pointer_when_one_exists(

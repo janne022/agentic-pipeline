@@ -439,7 +439,7 @@ git show origin/main:src/agentic_pipeline/decisions.py       # :65,:229 revisit_
 git grep -n "scope_matches" origin/main -- src tests        # :338 filter_records, :515 violations_for, one test
 git show origin/main:src/agentic_pipeline/runner.py | sed -n '211,216p'   # the diffs x scope join, in the ladder
 gh pr list --state merged --limit 200 --json number --jq length          # 38
-gh pr list --state merged --limit 200 --json files --jq '[.[]|select(.files|any(.path|startswith("src/agentic_pipeline")))]|length'   # 22 of 38
+gh pr list --state merged --limit 200 --json files --jq '[.[]|select(.files|any(.path|startswith("src/agentic_pipeline")))]|length'   # 22 of 38  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
 git show pr41:scripts/doc-stale.py                          # NOFILES -> exit 1, on that PR's head only
 ```
 

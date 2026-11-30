@@ -197,7 +197,7 @@ def test_unknown_apipe_shorthand_is_not_expanded_silently(tmp_path: Path) -> Non
 def test_role_prompts_reference_no_pipeline_repo_only_files(name: str) -> None:
     """`install claude` copies roles into a target that has no skills/, docs/ or src/agentic_pipeline/."""
     body = (ar.DATA / f"{name}.md").read_text(encoding="utf-8")
-    for prefix in ("skills/", "docs/", "src/agentic_pipeline/", "plugins/", "scripts/"):
+    for prefix in ("skills/", "docs/", "src/agentic_pipeline/", "plugins/", "scripts/"):  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
         assert prefix not in body, f"{name}.md references {prefix}"
 
 

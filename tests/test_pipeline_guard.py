@@ -15,7 +15,7 @@ import yaml
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "pipeline-guard"
 HEAD_SHA = "a" * 40
-CONTRACT = "janne022/agentic-pipeline"
+CONTRACT = "janne022/agentic-pipeline"  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: repository name, not a secret
 
 
 PLUGIN_SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline" / "guard_plugin.py"

@@ -30,7 +30,7 @@ requires = ["hatchling==1.32.4"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/agentic_pipeline"]
+packages = ["src/agentic_pipeline"]  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
 
 # hatch_build.py maps each listed repo path to agentic_pipeline/assets/<same path>
 # in the wheel (not in editable installs); read it through agentic_pipeline.assets.path(rel).

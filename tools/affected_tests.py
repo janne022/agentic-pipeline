@@ -52,7 +52,7 @@ MAX_CHANGED = 150
 FULL_THRESHOLD_PERCENT = 70
 LIST_LIMIT = 50
 
-PKG = "src/agentic_pipeline"
+PKG = "src/agentic_pipeline"  # g0:allow:secrets docs/decisions/agentic-pipeline-rename.md: package path, not a secret
 TRIGGER_BASENAMES = {
     "conftest.py",
     "pyproject.toml",
