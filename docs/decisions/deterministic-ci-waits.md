@@ -3,7 +3,7 @@ key: deterministic-ci-waits
 status: accepted
 decided_by: janne
 decided_at: 2026-10-10
-scope: src/agentic_pipeline
+scope: src/agentic_pipeline/**
 supersedes: none
 evidence:
   - "Janne-approved CI-reader and opt-in wake-up contract: kanban t_3b550e05"

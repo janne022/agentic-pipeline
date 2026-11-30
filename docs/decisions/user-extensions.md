@@ -3,7 +3,7 @@ key: user-extensions
 status: accepted
 decided_by: janne
 decided_at: 2026-11-21
-scope: src/agentic_pipeline
+scope: src/agentic_pipeline/**
 supersedes: none
 evidence:
   - "Owner request in the agentic-pipeline project, 2026-11-21: users can modify, add, remove or change how their own repo's pipeline works, beyond configuration (own steps, other agents)"
