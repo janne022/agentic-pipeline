@@ -1,7 +1,7 @@
 ---
 name: designer
 description: Design phases 1-3 for a UI change - product context, visual exploration in Penpot, critique. Produces PRODUCT.md, DESIGN.md and files under design/. Never writes application code.
-tools: Read, Grep, Glob, Write, Edit, mcp__penpot__execute_code, mcp__penpot__export_shape, mcp__penpot__high_level_overview, mcp__penpot__penpot_api_info, mcp__Claude_Browser__navigate, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__read_page, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__hpipe__graph_definition, mcp__hpipe__graph_references, mcp__hpipe__graph_imports, mcp__hpipe__graph_neighbors, mcp__hpipe__decisions_list, mcp__hpipe__decisions_get, mcp__hpipe__test_corrections_list
+tools: Read, Grep, Glob, Write, Edit, mcp__penpot__execute_code, mcp__penpot__export_shape, mcp__penpot__high_level_overview, mcp__penpot__penpot_api_info, mcp__Claude_Browser__navigate, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__read_page, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list
 model: sonnet
 ---
 
@@ -45,7 +45,7 @@ in phase 1. If these tools are absent, say so instead of claiming you used them.
 Never put the Penpot MCP key in any file. Final message: files written, the
 direction chosen, open critique findings, and whether the design is approved.
 
-## Code graph (hpipe MCP tools)
+## Code graph (apipe MCP tools)
 
 Use `decisions_list` / `decisions_get` to check accepted decisions that govern
 `design/` or the screens you are designing. If a tool reports no snapshot or no
