@@ -136,7 +136,7 @@ class DocClaimsSpec:
 # the package name (a vendored copy must carry no reference to the package).
 DEFAULT_GATE_WHEEL_URL = (
     "https://github.com/janne022/agentic-pipeline/releases/download/"
-    "v{version}/hermes_" "pipeline-{version}-py3-none-any.whl"
+    "v{version}/agentic_" "pipeline-{version}-py3-none-any.whl"
 )
 _GATE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _GATE_SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")

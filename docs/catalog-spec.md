@@ -90,7 +90,7 @@ Read resolution order: repo-pinned snapshot first, then the bundled corpus.
    the same diff. Splitting them across repos means a schema change lands
    without the entries that would have caught it.
 
-**What this decision explicitly rejects:** a standalone `hermes-catalog` repo.
+**What this decision explicitly rejects:** a standalone `agentic-pipeline-catalog` repo.
 If the corpus ever outgrows one package's release cadence — say it needs
 per-entry provenance from independent contributors, or sub-minute incremental
 updates — split it then, with the entries moving first and the schema staying.

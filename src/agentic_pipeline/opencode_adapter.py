@@ -38,7 +38,7 @@ ROLES = (ROLE_IMPLEMENTER, ROLE_REVIEWER)
 
 ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
     ROLE_IMPLEMENTER: {
-        "description": "Hermes pipeline implementer: may read, edit, and run commands in the assigned worktree.",
+        "description": "agentic-pipeline implementer: may read, edit, and run commands in the assigned worktree.",
         "mode": "primary",
         "permission": {
             "read": "allow",
@@ -54,7 +54,7 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
         },
     },
     ROLE_REVIEWER: {
-        "description": "Hermes pipeline reviewer: read-only inspection; no edits, commands, delegation, or network.",
+        "description": "agentic-pipeline reviewer: read-only inspection; no edits, commands, delegation, or network.",
         "mode": "primary",
         "permission": {
             "read": "allow",

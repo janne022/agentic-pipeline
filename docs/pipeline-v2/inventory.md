@@ -2,10 +2,10 @@
 
 ## Verified checkouts and authority
 
-- Candidate: `/home/hermes/work/pipeline-v2`, branch `feat/pipeline-v2-evidence-contracts`, based on origin/main `dcfbde146754fd143b06b01af105846e53fa9103` of `janne022/agentic-pipeline`.
-- Installed apipe tree: `/home/hermes/agentic-pipeline-runtime`, detached at that same SHA when inspected. Do not edit the installed tree.
-- Native Hermes: `/home/hermes/.hermes/hermes-agent`, revision `300228d24c593f779055204753921fbe9a2163c5` plus existing local patches/untracked native tests. `/home/hermes/hermes` is NOT the source checkout. An initial delegated discovery stopped at that incorrect path; its absence finding does not establish missing native APIs.
-- Public launcher `/home/hermes/.local/bin/hermes` delegates to native `.apipe/bin/hermes`. `hermes --print-runtime-command` returns the supported isolated interpreter/bootstrap argv. Do not reconstruct its interpreter from redacted displayed paths or mix apipe's venv with native site packages.
+- Candidate: `/home/<user>/work/pipeline-v2`, branch `feat/pipeline-v2-evidence-contracts`, based on origin/main `dcfbde146754fd143b06b01af105846e53fa9103` of `janne022/agentic-pipeline`.
+- Installed apipe tree: `/home/<user>/agentic-pipeline-runtime`, detached at that same SHA when inspected. Do not edit the installed tree.
+- Native Hermes: `/home/<user>/.hermes/hermes-agent`, revision `300228d24c593f779055204753921fbe9a2163c5` plus existing local patches/untracked native tests. `/home/<user>/hermes` is NOT the source checkout. An initial delegated discovery stopped at that incorrect path; its absence finding does not establish missing native APIs.
+- Public launcher `/home/<user>/.local/bin/hermes` delegates to native `.apipe/bin/hermes`. `hermes --print-runtime-command` returns the supported isolated interpreter/bootstrap argv. Do not reconstruct its interpreter from redacted displayed paths or mix apipe's venv with native site packages.
 - apipe candidate uses `uv sync --frozen`; Python 3.14.7; pytest 8.4.2. Existing dependencies: PyYAML, DuckDB and tree-sitter grammars. No BDD/browser driver was installed at initial discovery. Node, pnpm and Docker are available.
 
 ## Native-to-target mapping

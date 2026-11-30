@@ -1,7 +1,7 @@
 ---
 doc_id: system-std
 kind: reference
-title: Hermes Pipeline software test description
+title: agentic-pipeline software test description
 status: current
 covers:
   - tests/test_manifest.py
@@ -59,7 +59,7 @@ covers:
 fingerprint: sha256:ddfc41a52bb474105d59ceef1951587de57fe2789e967b52be8326e1d13728e1
 ---
 
-# Hermes Pipeline software test description
+# agentic-pipeline software test description
 
 | Field | Value |
 | --- | --- |
@@ -69,7 +69,7 @@ fingerprint: sha256:ddfc41a52bb474105d59ceef1951587de57fe2789e967b52be8326e1d137
 | Status | Current description of the repository test system; the portable-foundation stack (#139) is merged to main as of this date |
 | Owner | janne022 |
 | Companion | [System requirements specification](srs.md) |
-| Scope | Tests and evidence for the Hermes Pipeline toolkit in this repository |
+| Scope | Tests and evidence for the agentic-pipeline toolkit in this repository |
 
 ## 1. Purpose and scope
 

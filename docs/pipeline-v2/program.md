@@ -15,7 +15,7 @@ This program is NOT complete until every Section 18 obligation and the extension
 
 One implementation owner, sequential milestone sessions on `feat/pipeline-v2-evidence-contracts`; one writer for this worktree. Planner owns contract semantics. An independent acceptance author/reviewer owns the oracle boundary. One comprehensive independent review, one bounded repair, then targeted verification; administrative waits do not spend source-review budget. Escalate remaining security/acceptance failures, never waive them.
 
-Candidate worktree: `/home/hermes/work/pipeline-v2`, base `dcfbde146754fd143b06b01af105846e53fa9103`, repository `janne022/agentic-pipeline`. Live pipeline `/home/hermes/agentic-pipeline-runtime` must not be edited. No production DB, active product card, existing review history, profile settings, installed skills, branch permission or merge authorization changes. Native runtime work, if necessary, is a tested idempotent local patch, never a Hermes fork/upstream PR. Prepare integration in shadow mode; retain existing final planner authorization until owner-approved cutover.
+Candidate worktree: `/home/<user>/work/pipeline-v2`, base `dcfbde146754fd143b06b01af105846e53fa9103`, repository `janne022/agentic-pipeline`. Live pipeline `/home/<user>/agentic-pipeline-runtime` must not be edited. No production DB, active product card, existing review history, profile settings, installed skills, branch permission or merge authorization changes. Native runtime work, if necessary, is a tested idempotent local patch, never a Hermes fork/upstream PR. Prepare integration in shadow mode; retain existing final planner authorization until owner-approved cutover.
 
 ## Executable milestones
 

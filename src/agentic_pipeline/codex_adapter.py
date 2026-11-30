@@ -48,12 +48,12 @@ ROLE_DEFINITIONS: dict[str, dict[str, Any]] = {
     ROLE_IMPLEMENTER: {
         "sandbox": "workspace-write",
         "sandbox_policy": {"type": "workspaceWrite"},
-        "instructions": "Hermes pipeline implementer: work only inside the assigned worktree.",
+        "instructions": "agentic-pipeline implementer: work only inside the assigned worktree.",
     },
     ROLE_REVIEWER: {
         "sandbox": "read-only",
         "sandbox_policy": {"type": "readOnly"},
-        "instructions": "Hermes pipeline reviewer: read-only inspection; make no edits.",
+        "instructions": "agentic-pipeline reviewer: read-only inspection; make no edits.",
     },
 }
 APPROVAL_POLICY = "never"
@@ -344,7 +344,7 @@ class CodexAdapter:
                                     category="SECURITY_INCIDENT")
         if not self._initialized:
             self.transport.request("initialize", {
-                "clientInfo": {"name": "apipe_adapter", "title": "Hermes pipeline adapter", "version": "0.1.0"},
+                "clientInfo": {"name": "apipe_adapter", "title": "agentic-pipeline adapter", "version": "0.1.0"},
                 "capabilities": {"experimentalApi": True}})
             self.transport.notify("initialized", {})
             self._initialized = True

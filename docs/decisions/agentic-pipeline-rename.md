@@ -6,7 +6,7 @@ decided_at: 2026-11-20
 scope: pyproject.toml
 supersedes: none
 evidence:
-  - "Owner approval 2026-11-20: pivot from agentic-pipeline to a release-friendly, user-configurable agentic-pipeline"
+  - "Owner approval 2026-11-20: pivot from hermes-pipeline to a release-friendly, user-configurable agentic-pipeline"
   - "pyproject.toml declares the MIT license; the repository had no LICENSE file before this record"
 ---
 
@@ -14,7 +14,7 @@ evidence:
 
 ## Decision
 
-The project pivots from "agentic-pipeline" to a release-friendly, user-configurable "agentic-pipeline". Hermes runtime integration remains as one optional adapter.
+The project pivots from "hermes-pipeline" to a release-friendly, user-configurable "agentic-pipeline". Hermes runtime integration remains as one optional adapter.
 
 ### Names
 

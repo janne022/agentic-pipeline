@@ -1,6 +1,6 @@
 # North star
 
-Hermes is a production line for software built by agents. The programmer
+agentic-pipeline is a production line for software built by agents. The programmer
 designs the line and judges what comes off it. They do not stand at every
 station.
 

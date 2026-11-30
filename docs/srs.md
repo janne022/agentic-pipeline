@@ -1,7 +1,7 @@
 ---
 doc_id: system-srs
 kind: reference
-title: Hermes Pipeline system requirements specification
+title: agentic-pipeline system requirements specification
 status: current
 covers:
   - src/agentic_pipeline/cli.py
@@ -19,7 +19,7 @@ covers:
 fingerprint: sha256:1e4a0480d0b56ea0de110c6edcbd194d933c032ba834aad14100d4536a21c44a
 ---
 
-# Hermes Pipeline system requirements specification
+# agentic-pipeline system requirements specification
 
 | Field | Value |
 | --- | --- |
@@ -29,11 +29,11 @@ fingerprint: sha256:1e4a0480d0b56ea0de110c6edcbd194d933c032ba834aad14100d4536a21
 | Status | Current specification of the repository system; the portable-foundation stack (#139) is merged to main as of this date |
 | Owner | janne022 |
 | Companion | [Software test description](std.md) |
-| Scope | The Hermes Pipeline toolkit in this repository |
+| Scope | The agentic-pipeline toolkit in this repository |
 
 ## 1. Purpose and scope
 
-This SRS specifies the behaviour of the Hermes Pipeline: the `apipe` CLI and gate engine, the repository evidence tools, the portable pipeline controller, acceptance and evidence contracts, harness adapters, the local board, CI/review/merge/landing evidence, and the governance mechanisms that keep documentation and decisions honest.
+This SRS specifies the behaviour of agentic-pipeline: the `apipe` CLI and gate engine, the repository evidence tools, the portable pipeline controller, acceptance and evidence contracts, harness adapters, the local board, CI/review/merge/landing evidence, and the governance mechanisms that keep documentation and decisions honest.
 
 It is a system specification, not a specification for products built with the pipeline. It records requirements that are implemented, partially implemented, refused by design, or proposed. Proposed requirements are linked to their tracking issues and MUST NOT be described as delivered.
 

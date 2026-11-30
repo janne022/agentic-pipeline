@@ -1,6 +1,6 @@
 # Working in agentic-pipeline with Claude Code
 
-This repository is the Hermes pipeline. Claude Code sessions here work under
+This repository is agentic-pipeline. Claude Code sessions here work under
 the same pipeline: the guard hook, the gates and the role split below are
 enforced or expected, not optional.
 
@@ -118,8 +118,8 @@ vendored; do not edit them.
    checklist that gates the merge.
 8. **Shallow stacks.** Base a PR on `main` unless it truly needs another
    unmerged PR. Do not let independent work wait behind an epic-sized base.
-9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on the owner's
-   machine). Only `unit` is a required check on `main`, but every pipeline job
+9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on a
+   self-hosted Windows machine). Only `unit` is a required check on `main`, but every pipeline job
    must pass. A green run counts only for the head SHA it ran on.
 10. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
     may expand, review and comment on them when asked, but never plan or

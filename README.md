@@ -262,7 +262,7 @@ Do Prerequisites and Core first. Then add only the harnesses you use.
 | Docker | Penpot only | see [Design toolchain](#design-toolchain) |
 | Node and pnpm | feature and board tests | `pnpm install` from the repo root |
 
-CI runs on self-hosted runners (WSL on the owner's machine), not GitHub-hosted
+CI runs on self-hosted runners (WSL on a self-hosted Windows machine), not GitHub-hosted
 ones. A fork needs its own runner, or a changed `ci.runs_on` in
 `.apipe/pipeline.yaml` followed by
 `PYTHONUTF8=1 uv run apipe ci-template --repo .`.

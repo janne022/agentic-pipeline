@@ -58,7 +58,7 @@ def default_cache_dir() -> Path:
     override = os.environ.get("HERMES_GRAPH_CACHE_DIR")
     if override:
         return Path(override)
-    return Path(os.environ.get("RUNNER_TOOL_CACHE") or Path.home() / ".cache") / "hermes-graph"
+    return Path(os.environ.get("RUNNER_TOOL_CACHE") or Path.home() / ".cache") / "agentic-pipeline-graph"
 
 
 @contextlib.contextmanager
