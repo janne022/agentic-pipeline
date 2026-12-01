@@ -166,6 +166,30 @@ def test_odd_option_shapes_stay_gated_not_none(command, source):
     assert guard_adapter.pushed_source(command) == source
 
 
+@pytest.mark.parametrize("command, source", [
+    (f"{PUSH} origin HEAD:refs/heads/x 2>&1", "HEAD"),
+    (f"{PUSH} -q origin HEAD:refs/heads/x 2>&1 | grep -v hint | tail -3", "HEAD"),
+    (f"{PUSH} origin feat 2>/dev/null", "feat"),
+    (f"{PUSH} origin feat > log.txt", "feat"),
+    (f"{PUSH} origin feat >log.txt", "feat"),
+    (f"{PUSH} origin feat &>log", "feat"),
+    (f"{PUSH} origin feat 2> err.txt", "feat"),
+    (f"{PUSH} origin --delete old 2>&1", None),
+])
+def test_redirections_are_not_the_pushed_ref(command, source):
+    assert guard_adapter.pushed_source(command) == source
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin main 2>&1",
+    f"{PUSH} 2>&1",
+])
+def test_default_branch_rule_still_refuses_with_a_redirect(command, repo, monkeypatch, capsys):
+    _no_gates(monkeypatch)
+    code, _err = _hook(command, repo, monkeypatch, capsys)
+    assert code == 2
+
+
 def test_mixed_push_runs_the_gates_on_head(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",

@@ -201,8 +201,38 @@ def _is_delete_flag(token: str) -> bool:
     return token in ("--delete", "-d")
 
 
+_REDIRECT_OP = r"\d*(?:>>?|>&|>\||<|<&|<>|&>>?)"
+_REDIRECT_ONLY_RE = re.compile(rf"^{_REDIRECT_OP}$")
+_REDIRECT_GLUED_RE = re.compile(rf"^{_REDIRECT_OP}\S+$")
+
+
+def _without_redirections(arguments: list[str]) -> list[str]:
+    """``arguments`` minus shell redirections (``2>&1``, ``> log``, ``&>log``).
+
+    The plugin's tokenizers split ``2>&1`` into ``2``, ``>&``, ``1`` and leave
+    ``2>``/``>log`` as words; none of them is a refspec.
+    """
+    kept: list[str] = []
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        following = arguments[index + 1] if index + 1 < len(arguments) else None
+        if _REDIRECT_ONLY_RE.match(token):
+            index += 2  # the operator and its target
+        elif _REDIRECT_GLUED_RE.match(token):
+            index += 1
+        elif token.isdigit() and following is not None and _REDIRECT_ONLY_RE.match(following):
+            index += 1  # the fd number shlex split off
+        else:
+            kept.append(token)
+            index += 1
+    return kept
+
+
 def pushed_source(command: str) -> str | None:
     """The local ref a push sends: the first non-deletion refspec's source, else ``HEAD``.
+
+    Shell redirections after the push (``2>&1``, ``> log``) are ignored.
 
     ``git push origin other:refs/heads/other`` sends ``other``, so that is what
     the gates must diff; a bare name pushes itself; ``HEAD`` falls back to
@@ -215,7 +245,8 @@ def pushed_source(command: str) -> str | None:
     invocations = plugin._push_invocations(command)
     sends = not invocations
     source_found: str | None = None
-    for arguments in invocations:
+    for raw_arguments in invocations:
+        arguments = _without_redirections(raw_arguments)
         positional, _all = plugin._push_positionals(arguments)
         refspecs = positional[1:]
         deleting = any(_is_delete_flag(token) for token in arguments)
