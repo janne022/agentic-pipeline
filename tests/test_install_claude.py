@@ -752,3 +752,86 @@ def test_checkout_install_records_source_checkout(target):
     assert install(target) == 0
     record = json.loads((target / ".apipe" / "station.json").read_text())
     assert record["source"] == "checkout" and record["commit"]
+
+
+LEGACY_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
+LEGACY_COMMAND = ('uv run --quiet --no-project --python 3.12 python '
+                  '"$CLAUDE_PROJECT_DIR/.claude/hooks/pipeline_guard.py"; s=$?; '
+                  '[ $s -eq 0 ] || [ $s -eq 2 ] || exit 2; exit $s')
+UNRELATED = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo other-tool"}]}
+
+
+def _legacy() -> dict:
+    return {"matcher": LEGACY_MATCHER,
+            "hooks": [{"type": "command", "command": LEGACY_COMMAND}]}
+
+
+def _write_pre(target: Path, pre: list) -> Path:
+    path = target / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hooks": {"PreToolUse": pre}}, indent=2) + "\n")
+    return path
+
+
+def _guard_entries(target: Path) -> list:
+    pre = _settings(target)["hooks"]["PreToolUse"]
+    return [e for e in pre if install_claude._is_guard_like(e)]
+
+
+def test_force_replaces_legacy_guard_entry_and_keeps_unrelated(target):
+    _write_pre(target, [UNRELATED, _legacy()])
+    assert install(target, "--force") == 0
+    pre = _settings(target)["hooks"]["PreToolUse"]
+    assert _guard_entries(target) == [install_claude.hook_entry("checkout")]
+    assert UNRELATED in pre
+
+
+def test_legacy_guard_entry_without_force_is_a_conflict_and_writes_nothing(target, capsys):
+    path = _write_pre(target, [UNRELATED, _legacy()])
+    before = path.read_text()
+    assert install(target) == 1
+    assert "legacy/duplicate guard entry" in capsys.readouterr().err
+    assert path.read_text() == before
+
+
+def test_force_dedupes_a_duplicated_guard_entry(target):
+    ours = install_claude.hook_entry("checkout")
+    _write_pre(target, [ours, UNRELATED, json.loads(json.dumps(ours))])
+    assert install(target, "--force") == 0
+    assert _guard_entries(target) == [ours]
+    assert UNRELATED in _settings(target)["hooks"]["PreToolUse"]
+
+
+def test_doctor_flags_two_guard_entries(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"].append(install_claude.hook_entry("checkout"))
+    path.write_text(json.dumps(data))
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "more than one guard entry" in out
+    assert "--force" in out
+
+
+def test_doctor_flags_guard_entry_naming_a_missing_script(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"].append(_legacy())
+    path.write_text(json.dumps(data))
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert ".claude/hooks/pipeline_guard.py" in out
+
+
+def test_doctor_is_clean_for_one_guard_entry_and_an_unrelated_hook(target):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = target / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"].append(UNRELATED)
+    path.write_text(json.dumps(data))
+    assert doctor(target) == 0

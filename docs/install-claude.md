@@ -71,6 +71,11 @@ instead of letting it through. `doctor` flags a hook installed without that
 tail ("fails open"); re-run the installer with `--force`. It loads the guard from the checkout `APIPE_HOME` points at; if that is wrong
 the hook fails closed (exit 2) and `doctor` reports it.
 
+`--force` also replaces a legacy guard entry (the old `pipeline_guard.py` dev hook or a
+pre-rename `guard_hook` form) and removes duplicates, so one guard entry remains and other
+`PreToolUse` hooks are kept; without `--force` such an entry is a conflict and nothing is
+written. `doctor` flags more than one guard entry and a guard entry naming a missing script.
+
 ### Main-thread fence
 
 The main session orchestrates; workers implement. Before the other rules, the

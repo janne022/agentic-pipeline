@@ -263,6 +263,44 @@ def _names_our_guard(command: str) -> bool:
     return HOOK_MODULE in command or RELEASE_EXE in command
 
 
+#: Substrings that mark an earlier guard form: the dev-hook script, the guard module or
+#: adapter under any package name (also the pre-rename `hermes_pipeline.guard_hook`) and the
+#: pre-rename `hpipe-guard` executable. Narrow on purpose: other tools' hooks do not match.
+LEGACY_GUARD_MARKERS = ("pipeline_guard.py", "guard_hook", "guard_adapter", "hpipe-guard")
+
+
+def _guard_commands(entry: Any) -> list[str]:
+    """Commands of a PreToolUse entry that name our guard or a legacy form of it."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return []
+    cmds = [str(h.get("command", "")) for h in entry["hooks"] if isinstance(h, dict)]
+    return [c for c in cmds
+            if _names_our_guard(c) or any(m in c for m in LEGACY_GUARD_MARKERS)]
+
+
+def _is_guard_like(entry: Any) -> bool:
+    """Our guard entry or a legacy/foreign form of it (see LEGACY_GUARD_MARKERS)."""
+    return bool(_guard_commands(entry))
+
+
+_SCRIPT_PATH = re.compile(r"""[^\s"']+\.py""")
+
+
+def _missing_guard_scripts(pre: list, target: Path) -> list[str]:
+    """`.py` paths named by guard-like commands that do not exist under `target`."""
+    missing: list[str] = []
+    for entry in pre:
+        for command in _guard_commands(entry):
+            if _names_our_guard(command):
+                continue  # our own form: the other doctor checks cover it
+            for raw in _SCRIPT_PATH.findall(command):
+                shown = raw.replace("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR")
+                path = Path(shown.replace("$CLAUDE_PROJECT_DIR", str(target)))
+                if not path.is_file() and shown not in missing:
+                    missing.append(shown)
+    return missing
+
+
 #: One server-level rule (Claude Code: `mcp__<server>` allows every tool of that server), so
 #: a new tool needs no settings change and no per-tool literal for the secrets gate to flag.
 #: Only the read-only `apipe` server; never `apipe-dev`.
@@ -305,15 +343,20 @@ def _merge_hook(data: dict[str, Any], force: bool, mode: str | None = None
     pre = hooks.setdefault("PreToolUse", [])
     if not isinstance(pre, list):
         raise InstallError("settings.json: hooks.PreToolUse must be a list")
-    for i, entry in enumerate(pre):
-        if _is_our_hook(entry):
-            if entry == want:
-                return data, []
-            if not force:
-                return data, ["settings.json: hooks.PreToolUse guard entry differs"]
-            pre[i] = want
+    idx = [i for i, entry in enumerate(pre) if _is_guard_like(entry)]
+    if not idx:
+        pre.append(want)
+        return data, []
+    if len(idx) == 1 and _is_our_hook(pre[idx[0]]):
+        if pre[idx[0]] == want:
             return data, []
-    pre.append(want)
+        if not force:
+            return data, ["settings.json: hooks.PreToolUse guard entry differs"]
+    elif not force:
+        return data, ["settings.json: hooks.PreToolUse has a legacy/duplicate guard entry"]
+    first = idx[0]
+    hooks["PreToolUse"] = [want if i == first else e for i, e in enumerate(pre)
+                           if i == first or i not in idx]
     return data, []
 
 
@@ -825,6 +868,15 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
     ours = [e for e in pre if _is_our_hook(e)] if isinstance(pre, list) else []
     mode = "checkout"
+    guard_like = [e for e in pre if _is_guard_like(e)] if isinstance(pre, list) else []
+    if len(guard_like) > 1:
+        findings.append(f".claude/settings.json: hooks.PreToolUse has {len(guard_like)} guard "
+                        "entries (more than one guard entry); run "
+                        "`apipe install claude --force` outside the session")
+    for script in (_missing_guard_scripts(pre, target) if isinstance(pre, list) else []):
+        findings.append(f".claude/settings.json: a guard entry names a script that does not "
+                        f"exist: {script}; run `apipe install claude --force` outside the "
+                        "session")
     if not ours:
         findings.append("guard hook entry missing from .claude/settings.json")
     else:
