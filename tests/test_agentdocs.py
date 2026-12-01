@@ -72,7 +72,37 @@ def test_monorepo_three_agents_md(tmp_path):
     _gen(tmp_path)
     found = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("AGENTS.md"))
     assert found == ["AGENTS.md", "api/AGENTS.md", "web/AGENTS.md"]
-    assert (tmp_path / "web" / "CLAUDE.md").read_text(encoding="utf-8").count("@AGENTS.md") == 1
+    assert not (tmp_path / "web" / "CLAUDE.md").exists()
+    assert not (tmp_path / "api" / "CLAUDE.md").exists()
+
+
+def test_two_services_agents_only_root_claude_is_bare_import(tmp_path):
+    _svc(tmp_path, "svc-a", "pyproject.toml", "[project]\nname='a'\n")
+    _svc(tmp_path, "svc-b")
+    _gen(tmp_path)
+    assert (tmp_path / "svc-a" / "AGENTS.md").is_file()
+    assert (tmp_path / "svc-b" / "AGENTS.md").is_file()
+    assert not (tmp_path / "svc-a" / "CLAUDE.md").exists()
+    assert not (tmp_path / "svc-b" / "CLAUDE.md").exists()
+    assert (tmp_path / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    services = ad.service_dirs(tmp_path, ad.EXCLUDED_DIRS)
+    assert ad.check(tmp_path, services, DECISIONS) == []
+
+
+def test_service_claude_md_hides_agents_md(tmp_path):
+    _svc(tmp_path, "svc-a")
+    _gen(tmp_path)
+    services = ad.service_dirs(tmp_path, ad.EXCLUDED_DIRS)
+    p = tmp_path / "svc-a" / "CLAUDE.md"
+    p.write_text("plain rules\n", encoding="utf-8")
+    assert ad.check(tmp_path, services, DECISIONS) == [
+        "svc-a/CLAUDE.md: hides AGENTS.md; delete it or import @AGENTS.md"]
+    (res, probs), _ = _gen(tmp_path)
+    assert probs == [] and p.read_text(encoding="utf-8") == "plain rules\n"
+    p.write_text("rules\n@AGENTS.md\n", encoding="utf-8")
+    assert ad.check(tmp_path, services, DECISIONS) == []
+    _gen(tmp_path)
+    assert p.read_text(encoding="utf-8") == "rules\n@AGENTS.md\n"
 
 
 def test_excluded_and_vendored_dirs_get_no_files(tmp_path):
