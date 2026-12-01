@@ -423,3 +423,66 @@ def test_docs_exist():
         assert cmd in doc
     assert "docs/tickets.md" in (root / "CLAUDE.md").read_text(encoding="utf-8")
     assert "tickets.md" in (root / "docs" / "handoff.md").read_text(encoding="utf-8")
+
+
+# --- prototype tournament shapes (#509) ------------------------------------
+
+PROTO_OK = """\
+OPTION: queue
+BRANCH: spike/queue
+STATUS: done
+COMMANDS:
+- uv run pytest -q -> 3 passed
+RESULTS:
+- latency: 5ms
+- simplicity: missing
+BUDGET:
+- time: 10 min
+- tool calls: 12
+- lines changed: 80
+UNVERIFIED:
+- none
+"""
+
+JUDGE_OK = """\
+PICK: queue
+TABLE:
+- queue | latency | 5ms
+- poll | latency | 50ms
+REASONS:
+- faster
+UNVERIFIED:
+- none
+"""
+
+
+def test_new_accepts_prototypes_section_in_canonical_order(repo):
+    draft = DRAFT.replace("## Out of scope", "## Files\n- a.py\n\n## Prototypes\nrubric\n\n## Out of scope")
+    text = make(repo, draft_text=draft).read_text(encoding="utf-8")
+    assert text.index("## Acceptance") < text.index("## Prototypes") < text.index("## Files") < text.index("## Out of scope")
+
+
+def test_prototype_and_judge_reports_ok():
+    assert tickets.check_report("prototype", PROTO_OK).startswith("OPTION: queue")
+    assert tickets.check_report("prototype-judge", JUDGE_OK).startswith("PICK: queue")
+
+
+@pytest.mark.parametrize("role,good,old,new,problem", [
+    ("prototype", PROTO_OK, "spike/queue", "feat/queue", "BRANCH must start with 'spike/'"),
+    ("prototype", PROTO_OK, "- tool calls: 12\n", "", "'tool calls:'"),
+    ("prototype", PROTO_OK, "- uv run pytest -q -> 3 passed", "- none", "COMMANDS must list"),
+    ("prototype-judge", JUDGE_OK, "- poll | latency | 50ms", "- poll | 50ms", "exactly 3"),
+    ("prototype-judge", JUDGE_OK, "PICK: queue", "PICK: other", "not the option of any TABLE row"),
+])
+def test_prototype_report_violations(role, good, old, new, problem):
+    with pytest.raises(tickets.ReportViolation, match=problem):
+        tickets.check_report(role, good.replace(old, new))
+
+
+def test_judge_pick_none_ok():
+    tickets.check_report("prototype-judge", JUDGE_OK.replace("PICK: queue", "PICK: NONE"))
+
+
+def test_brief_prototype_shape(repo):
+    make(repo)
+    assert "BRANCH: spike/" in tickets.render_brief(repo, "widget", role="prototype")
