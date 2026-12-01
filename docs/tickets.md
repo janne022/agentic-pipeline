@@ -11,7 +11,13 @@ the only durable channel; transcripts are never passed on.
 ticket and `qa-judge` reads it at the exact head. Ids match
 `^[a-z0-9][a-z0-9-]{0,63}$`. Layout: `# Ticket <id>: <title>`, `issue: #<n>|none`,
 `branch: <branch>|none`, then `## Goal`, `## Requirements`, `## Acceptance`
-(required) and optionally `## Files`, `## Out of scope`, `## Decisions`.
+(required) and optionally `## Prototypes`, `## Files`, `## Out of scope`,
+`## Decisions`, in that order.
+
+`## Prototypes` belongs to the prototype tournament at planning forks (#509). It
+holds the options to build, the frozen rubric (one criterion per line, fixed
+before any prototype runs) and the budgets (time, tool calls, lines changed)
+each prototype worker gets. The judge must not be the planner.
 
 The main session creates tickets with `apipe ticket new`, because the guard
 fence blocks its Edit/Write tools.
@@ -42,5 +48,14 @@ Other errors exit 2.
   needs a `[blocking]` finding.
 - notes (`spec-verifier`, `researcher`, `planner`, 2000 bytes): `SUMMARY`,
   `FINDINGS`, `SOURCES`.
+- prototype (role `prototype`, 2500 bytes; #509 tournament): `OPTION`,
+  `BRANCH` (must start with `spike/`), `STATUS`, `COMMANDS` (`<command> ->
+  <result>`; `done` needs a real one), `RESULTS` (`<criterion>: <evidence>`, one
+  per rubric criterion, `<criterion>: missing` allowed), `BUDGET` (must include
+  lines starting `time:`, `tool calls:` and `lines changed:`), `UNVERIFIED`.
+- judge (role `prototype-judge`, 4000 bytes; #509 tournament): `PICK` (an option
+  name or `NONE`), `TABLE` (`<option> | <criterion> | <evidence or missing>`,
+  exactly three fields per row; a `PICK` other than `NONE` must be the option of
+  a row), `REASONS`, `UNVERIFIED`. The judge must not be the planner.
 
 Text before the first key or after the last list is a violation.
