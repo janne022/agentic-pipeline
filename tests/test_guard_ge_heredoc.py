@@ -29,6 +29,7 @@ ALLOWED = [
     "cat > notes.md <<EOF\nedit .mcp.json later\nEOF",
     "cat <<EOF\n$(date)\nEOF",
     "cat <<EOF\n$((1+1)) .mcp.json\nEOF",
+    "cat <<EOF\n$((n * 2)) .mcp.json\nEOF",
 ]
 
 BLOCKED = [
@@ -36,6 +37,8 @@ BLOCKED = [
     "cat > /tmp/x <<EOF\n`echo hi > .mcp.json`\nEOF",
     "cat <<EOF\n$(cp x .claude/settings.json)\nEOF",
     "cat <<EOF\n$( (echo x) > .mcp.json)\nEOF",
+    "cat <<EOF\n$((echo x) > .mcp.json)\nEOF",
+    "cat <<EOF\n$((echo x)>.mcp.json)\nEOF",
     "cat <<'EOF' | bash\necho x > .claude/settings.json\nEOF",
     "bash <<'EOF'\necho x > .mcp.json\nEOF",
     "python - <<'EOF'\nopen('.claude/settings.json','w')\nEOF",

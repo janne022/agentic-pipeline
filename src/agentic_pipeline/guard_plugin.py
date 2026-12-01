@@ -2400,7 +2400,7 @@ def _guard_config_shell_targets(command: str) -> list[str]:
     return targets
 
 
-_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\((?!\()|`")
+_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\((?!\([^()]*\)\))|`")
 
 
 def _heredoc_runs_substitution(command: str) -> bool:
