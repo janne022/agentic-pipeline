@@ -807,6 +807,40 @@ def _executed_segments(text: str) -> list[list[str]]:
     return segments
 
 
+# `git` and `gh` are inert (their heredoc is data) only for subcommands known
+# not to run another program with the heredoc as stdin. `git bisect run`,
+# `git submodule foreach`, `git rebase -x`, `gh extension exec`, git `!`
+# aliases and gh extensions do run one. An allowlist, not a denylist: aliases
+# and extensions look like unknown subcommands, and a denylist fails open on
+# the next executing one (#457).
+_GIT_INERT_SUBCOMMANDS = frozenset({
+    "commit", "tag", "notes", "hash-object", "apply", "log", "show", "diff",
+    "status", "grep", "cat-file", "mktree", "commit-tree", "check-ignore",
+    "check-attr", "rev-parse", "branch", "add", "push", "fetch", "ls-files",
+    "ls-tree", "blame", "shortlog", "describe", "config",
+})
+_GH_INERT_SUBCOMMANDS = frozenset({"issue", "pr", "release", "gist", "api", "label", "repo"})
+_GH_REPO_INERT = frozenset({"view", "list", "create"})
+
+
+def _git_inert(arguments: list[str]) -> bool:
+    sub = _git_subcommand(arguments)
+    if sub not in _GIT_INERT_SUBCOMMANDS:
+        return False
+    # `git config --edit` starts an editor.
+    return not (sub == "config" and any(word in ("--edit", "-e") for word in arguments))
+
+
+def _gh_inert(arguments: list[str]) -> bool:
+    words = [word for word in arguments if not word.startswith("-")]
+    if not words or words[0] not in _GH_INERT_SUBCOMMANDS:
+        return False
+    # Every `gh pr` subcommand is allowed: none runs a user-chosen program.
+    if words[0] == "repo":
+        return len(words) > 1 and words[1] in _GH_REPO_INERT
+    return True
+
+
 def _executed_text(command: str) -> str | None:
     """The text a database rule should judge, or ``None`` to judge all of it.
 
@@ -831,10 +865,13 @@ def _executed_text(command: str) -> str | None:
         if name not in _INERT_COMMANDS:
             return None
         if name == "git" and any(
-            word == "-c" or word.startswith("--config-env") or word.startswith("--exec-path")
-            for word in arguments
+            word.startswith(("-c", "--config", "--exec-path")) for word in arguments
         ):
             return None  # `git -c alias.x='!cmd'` runs a shell command
+        if name == "git" and not _git_inert(arguments):
+            return None
+        if name == "gh" and not _gh_inert(arguments):
+            return None
         search = name in _SEARCH_COMMANDS or (
             name == "git" and _git_subcommand(arguments) == "grep"
         )
