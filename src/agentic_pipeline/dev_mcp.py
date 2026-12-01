@@ -374,12 +374,14 @@ def acceptance_counts(body: str) -> dict[str, int]:
 
 _VERDICT = re.compile(r"^\W*VERDICT:\W*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)\b", re.M)
 _HEAD_LINE = re.compile(r"^\W*HEAD:\W*([0-9a-f]{7,40})\b", re.M)
-# Heading form posted on PRs: "## qa-judge (Sonnet), round 1 (`2673bbd`): APPROVE"
+# Verdict lines posted on PRs, heading or plain, with optional bold:
+# "## qa-judge (Sonnet), round 1 (`2673bbd`): APPROVE",
+# "**qa-judge round 2: APPROVE** at head `<sha>`", "qa-judge verdict: **APPROVE** on head `<sha>`."
 _VERDICT_HEADING = re.compile(
-    r"^#{1,6}[ \t]*qa-judge\b(?P<rest>[^\n]*?)[ \t]*:[ \t]*\W*"
-    r"(?P<verdict>APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)\b[^\n]*$", re.M)
+    r"^[ \t#*_>]*qa-judge\b(?P<rest>[^\n]*?)[ \t]*:[ \t*_`]*"
+    r"(?P<verdict>APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)\b(?P<tail>[^\n]*)$", re.M)
 _ROUND = re.compile(r"\bround[ \t]+(\d+)", re.I)
-_SHORT_SHA = re.compile(r"\b([0-9a-f]{7,40})\b")
+_SHORT_SHA = re.compile(r"\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b")
 
 
 def last_verdict(items: list[dict[str, Any]], head_sha: str) -> dict[str, Any] | None:
@@ -388,19 +390,25 @@ def last_verdict(items: list[dict[str, Any]], head_sha: str) -> dict[str, Any] |
     for item in sorted(items, key=lambda i: i.get("createdAt") or i.get("submittedAt") or ""):
         body = item.get("body") or ""
         verdicts = _VERDICT.findall(body)
-        round_no = None
         head = _HEAD_LINE.search(body)
         judged = head.group(1) if head else None
+        matches = list(_VERDICT_HEADING.finditer(body))
+        line_round = line_sha = None
+        if matches:
+            line = matches[-1]
+            text = line.group("rest") + " " + line.group("tail")
+            rnd = _ROUND.search(text)
+            line_round = int(rnd.group(1)) if rnd else None
+            sha = _SHORT_SHA.search(text)
+            line_sha = sha.group(1) if sha else None
         if not verdicts:
-            heading = _VERDICT_HEADING.search(body)
-            if not heading:
+            if not matches:
                 continue
-            verdicts = [heading.group("verdict")]
-            rest = heading.group("rest")
-            rnd = _ROUND.search(rest)
-            round_no = int(rnd.group(1)) if rnd else None
-            sha = _SHORT_SHA.search(rest)
-            judged = sha.group(1) if sha else judged
+            verdicts = [matches[-1].group("verdict")]
+            judged = line_sha or judged
+        else:
+            judged = judged or line_sha
+        round_no = line_round
         found = {
             "verdict": verdicts[-1],
             "round": round_no,

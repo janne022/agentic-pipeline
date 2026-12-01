@@ -161,6 +161,64 @@ def test_last_verdict_parses_heading_comments_across_rounds() -> None:
     assert dev_mcp.last_verdict(items[2:], "1111111aa") is None
 
 
+_SHA_A = "e7cefd638760"
+
+
+@pytest.mark.parametrize("body, verdict, head, round_no", [
+    # PR 428
+    (f"**qa-judge verdict: APPROVE** on head `{_SHA_A}`", "APPROVE", _SHA_A, None),
+    ("**qa-judge verdict, round 2: APPROVE** on head `de3557104d7b`",
+     "APPROVE", "de3557104d7b", 2),
+    # PR 438: prose line plus VERDICT/HEAD lines
+    ("qa-judge verdict, round 2, at head `2e007948acee`\n\n"
+     "VERDICT: APPROVE\nHEAD: 2e007948acee",
+     "APPROVE", "2e007948acee", None),
+    # PR 442: sha before the colon, plus a bare VERDICT line
+    ("**qa-judge at dcaedd11127d: APPROVE**\n\nVERDICT: APPROVE", "APPROVE", "dcaedd11127d", None),
+    # PR 443: round after the sha
+    ("**qa-judge verdict: APPROVE** at head `7748d56db66a` (round 2).",
+     "APPROVE", "7748d56db66a", 2),
+    # PR 446: "at `sha`" without "head"
+    ("**qa-judge round 1: REQUEST_CHANGES** at `0b79733e1e38`.",
+     "REQUEST_CHANGES", "0b79733e1e38", 1),
+    ("**qa-judge round 2: APPROVE** at head `f1c6bc97405e`.",
+     "APPROVE", "f1c6bc97405e", 2),
+    # PR 449 / 453: bold on the verdict only
+    ("qa-judge verdict: **APPROVE** on head `5a57c2cefdaf`.",
+     "APPROVE", "5a57c2cefdaf", None),
+    ("qa-judge verdict: **APPROVE** on head `6f006fc7633b`.",
+     "APPROVE", "6f006fc7633b", None),
+    # PR 454 / 455
+    ("**qa-judge verdict: APPROVE** on head `662c09eb5d1d`",
+     "APPROVE", "662c09eb5d1d", None),
+    ("**qa-judge verdict: APPROVE** on head `adf6063aede4`",
+     "APPROVE", "adf6063aede4", None),
+    # PR 493: round and sha on the line, VERDICT/HEAD below
+    ("**qa-judge round 3: APPROVE** at head `93d9a88276b2`\n\n"
+     "VERDICT: APPROVE\nHEAD: 93d9a88276b2",
+     "APPROVE", "93d9a88276b2", 3),
+    # VERDICT line wins over the qa-judge line; round from the line, sha from HEAD:
+    ("**qa-judge round 1: APPROVE** at head `1111111`\n\nVERDICT: REQUEST_CHANGES\nHEAD: 2222222",
+     "REQUEST_CHANGES", "2222222", 1),
+    # HEAD: line fills in when the line has no sha
+    ("**qa-judge round 2: APPROVE**\n\nHEAD: 3333333", "APPROVE", "3333333", 2),
+])
+def test_last_verdict_parses_posted_comment_forms(body, verdict, head, round_no) -> None:
+    got = dev_mcp.last_verdict([{"body": body, "createdAt": "2026-11-20T00:00:00Z"}], head)
+    assert got is not None
+    assert (got["verdict"], got["head"], got["round"]) == (verdict, head, round_no)
+    assert got["head_matches"] is True
+
+
+@pytest.mark.parametrize("body", [
+    "I will ask qa-judge to review this: APPROVE pending",
+    "qa-judge was run",
+    "Asked qa-judge: verdict will follow",
+])
+def test_last_verdict_ignores_prose_mentions(body) -> None:
+    assert dev_mcp.last_verdict([{"body": body}], "abc1234") is None
+
+
 CHECKS = json.loads("""[
   {"name": "unit", "workflow": "pipeline", "bucket": "fail", "state": "FAILURE"},
   {"name": "secrets", "workflow": "pipeline", "bucket": "pass", "state": "SUCCESS"},
