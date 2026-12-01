@@ -214,9 +214,21 @@ def test_last_verdict_parses_posted_comment_forms(body, verdict, head, round_no)
     "I will ask qa-judge to review this: APPROVE pending",
     "qa-judge was run",
     "Asked qa-judge: verdict will follow",
+    "> qa-judge round 1: APPROVE at head abc1234",
+    "qa-judge: APPROVE this when CI is green",
 ])
 def test_last_verdict_ignores_prose_mentions(body) -> None:
     assert dev_mcp.last_verdict([{"body": body}], "abc1234") is None
+
+
+@pytest.mark.parametrize("body,head,round_no", [
+    ("**qa-judge round 2: APPROVE** at head `abcdefa`", "abcdefa", 2),
+    ("qa-judge verdict: APPROVE on head abcdefab", "abcdefab", None),
+])
+def test_last_verdict_reads_all_letter_shas(body, head, round_no) -> None:
+    got = dev_mcp.last_verdict([{"body": body}], head)
+    assert got is not None
+    assert (got["verdict"], got["head"], got["round"]) == ("APPROVE", head, round_no)
 
 
 CHECKS = json.loads("""[
