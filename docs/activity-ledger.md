@@ -6,7 +6,7 @@ status: current
 covers:
   - src/agentic_pipeline/activity_ledger.py
   - tests/test_activity_ledger.py
-fingerprint: sha256:fd5d95a3b5b4b5836a4de70e32242417826573476ab3222d818e5161fe9a290a
+fingerprint: sha256:9bab40d87fd5a81b6daa240ce969bf729e24c923977440df841e88c49b75add9
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
@@ -60,10 +60,9 @@ up to five indented `<count>  <shape>` lines. Default: all sessions combined.
 No ledger files exits 2; a ledger without refusals prints `no guard refusals
 recorded`.
 
-Only installed target repos (running `python -m agentic_pipeline.guard_hook`)
-record refusals. This repo's own dev hook `.claude/hooks/pipeline_guard.py`
-does not go through `guard_hook`, so its refusals are not recorded until the
-owner wires it (follow-up; agents cannot edit `.claude/hooks`).
+Every repo running `python -m agentic_pipeline.guard_hook` records refusals.
+That includes this repo, which runs the installed guard in checkout mode (the
+old `.claude/hooks/pipeline_guard.py` dev hook is gone).
 
 ## Behaviour worth knowing
 

@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from agentic_pipeline import guard_adapter, install_claude
+
 ROOT = Path(__file__).resolve().parents[1]
-HOOK = ROOT / ".claude" / "hooks" / "pipeline_guard.py"
 AGENTS = ROOT / ".claude" / "agents"
 ROLES = {"planner", "researcher", "spec-verifier", "backend-worker",
          "frontend-worker", "qa-judge", "designer"}
@@ -23,12 +24,20 @@ WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 
 
 def _run_hook(payload: object, *, env_extra: dict[str, str] | None = None,
-              cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in __import__("os").environ.items()
+              cwd: Path = ROOT, main_thread: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run the packaged guard (`python -m agentic_pipeline.guard_hook`) on a payload.
+
+    Payloads are subagent calls (``agent_id`` set) unless ``main_thread`` is true, so the
+    main-thread fence (#311) does not refuse the rules under test by accident.
+    """
+    env = {k: v for k, v in os.environ.items()
            if k not in {"PIPELINE_GUARD_DISABLE", "HERMES_KANBAN_WORKSPACE"}}  # g0:allow:secrets #146 env var name, not a credential
+    env["PYTHONPATH"] = str(ROOT / "src")
     env.update(env_extra or {})
+    if isinstance(payload, dict) and not main_thread:
+        payload = {"agent_id": "t1", **payload}
     return subprocess.run(
-        [sys.executable, str(HOOK)],
+        [sys.executable, "-m", "agentic_pipeline.guard_hook"],
         input=payload if isinstance(payload, str) else json.dumps(payload),
         capture_output=True, text=True, env=env, cwd=cwd, timeout=60,
     )
@@ -75,11 +84,7 @@ def test_hook_resolves_the_workspace_from_a_subdirectory_cwd(tmp_path: Path) -> 
 
 
 def test_push_gates_diff_the_ref_being_pushed() -> None:
-    sys.path.insert(0, str(HOOK.parent))
-    try:
-        import pipeline_guard  # type: ignore[import-not-found]
-    finally:
-        sys.path.pop(0)
+    pipeline_guard = guard_adapter
     assert pipeline_guard.pushed_source("git push origin other:refs/heads/other") == "other"
     assert pipeline_guard.pushed_source("git push -u origin feat/x") == "feat/x"
     assert pipeline_guard.pushed_source("git push origin +feat/x") == "feat/x"
@@ -90,11 +95,7 @@ def test_push_gates_diff_the_ref_being_pushed() -> None:
 
 
 def test_hook_timeout_exceeds_the_worst_case_push_gate_time() -> None:
-    sys.path.insert(0, str(HOOK.parent))
-    try:
-        import pipeline_guard  # type: ignore[import-not-found]
-    finally:
-        sys.path.pop(0)
+    pipeline_guard = guard_adapter
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
     timeout = settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
     worst = 30 + 20 + 120 + len(pipeline_guard.PUSH_GATES) * pipeline_guard.GATE_TIMEOUT_S
@@ -150,11 +151,7 @@ def test_the_documented_bypass_disables_the_hook() -> None:
 
 def test_push_gates_block_a_branch_that_adds_a_secret(tmp_path: Path) -> None:
     """A feature push runs the diff gates; a committed fake key is refused."""
-    sys.path.insert(0, str(HOOK.parent))
-    try:
-        import pipeline_guard  # type: ignore[import-not-found]
-    finally:
-        sys.path.pop(0)
+    pipeline_guard = guard_adapter
     if subprocess.run(["uv", "--version"], capture_output=True).returncode != 0:
         pytest.skip("uv is not on PATH")
 
@@ -197,11 +194,7 @@ def test_push_gates_block_a_branch_that_adds_a_secret(tmp_path: Path) -> None:
 def test_first_push_in_a_master_default_repo_diffs_against_master(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#307: no PR and no origin/main; the base is the repo's own default branch."""
-    sys.path.insert(0, str(HOOK.parent))
-    try:
-        import pipeline_guard  # type: ignore[import-not-found]
-    finally:
-        sys.path.pop(0)
+    pipeline_guard = guard_adapter
     if subprocess.run(["uv", "--version"], capture_output=True).returncode != 0:
         pytest.skip("uv is not on PATH")
     monkeypatch.delenv("APIPE_PUSH_BASE", raising=False)
@@ -248,12 +241,7 @@ def _assert_push_directory(pipeline_guard: object, work: Path, tmp_path: Path) -
 
 
 def _import_adapter() -> object:
-    sys.path.insert(0, str(HOOK.parent))
-    try:
-        import pipeline_guard  # type: ignore[import-not-found]
-    finally:
-        sys.path.pop(0)
-    return pipeline_guard
+    return guard_adapter
 
 
 def test_push_directory_falls_back_to_cwd_for_a_missing_target(tmp_path: Path) -> None:
@@ -296,7 +284,7 @@ def test_settings_wire_the_hook_and_the_mcp_server() -> None:
     (entry,) = settings["hooks"]["PreToolUse"]
     assert set(entry["matcher"].split("|")) >= {"Bash", "PowerShell", "Write", "Edit"}
     (hook,) = entry["hooks"]
-    assert ".claude/hooks/pipeline_guard.py" in hook["command"]
+    assert "agentic_pipeline.guard_hook" in hook["command"]
     mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
     assert mcp["mcpServers"]["apipe"]["args"][-1] == "apipe-mcp"
     penpot = mcp["mcpServers"]["penpot"]
@@ -306,6 +294,21 @@ def test_settings_wire_the_hook_and_the_mcp_server() -> None:
         commands = [h["command"] for e in settings["hooks"][event] for h in e["hooks"]]
         assert any("impeccable/scripts/impeccable" in c and c.endswith("hook")
                    for c in commands), event
+
+
+def test_this_repo_runs_the_installed_guard_and_nothing_else() -> None:
+    """Drift guard (#484): one PreToolUse guard entry, the checkout-mode install, no dev hook."""
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    (entry,) = settings["hooks"]["PreToolUse"]  # a second guard entry fails the unpack
+    assert entry["matcher"] == install_claude.HOOK_MATCHER
+    (hook,) = entry["hooks"]
+    assert hook["command"] == install_claude.hook_command("checkout")
+    assert settings["agent"] == "planner"
+    assert "mcp__apipe" in settings["permissions"]["allow"]
+    servers = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert servers["apipe"] == install_claude.mcp_entry("apipe-mcp", "checkout")
+    assert servers["apipe-dev"] == install_claude.mcp_entry("apipe-dev-mcp", "checkout")
+    assert not (ROOT / ".claude" / "hooks" / "pipeline_guard.py").exists()
 
 
 def _frontmatter(path: Path) -> dict[str, str]:
@@ -416,9 +419,13 @@ def test_designer_write_outside_its_scope_is_blocked(path: str) -> None:
     assert "designer may write only" in proc.stderr
 
 
-def test_designer_scope_does_not_bind_other_agents_or_the_main_session() -> None:
+def test_designer_scope_does_not_bind_other_agents_or_the_main_session(tmp_path: Path) -> None:
     assert _run_hook(_designer_write("src/app.tsx", agent="backend-worker")).returncode == 0
-    assert _run_hook(_designer_write("src/app.tsx", agent=None)).returncode == 0
+    # No agent_id: a main-session call. The fence looks only at a git work tree, so aim it
+    # at a directory that is none (a main-session write inside this tree is refused by it).
+    nogit = {"CLAUDE_PROJECT_DIR": str(tmp_path)}
+    assert _run_hook(_designer_write("src/app.tsx", agent=None), main_thread=True,
+                     env_extra=nogit).returncode == 0
 
 
 def test_rendered_skills_match_their_sources() -> None:

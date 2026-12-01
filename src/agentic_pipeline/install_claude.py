@@ -91,7 +91,7 @@ The guard hook and the gates enforce parts of this; the rest is expected.
    `## Decisions` citing each accepted decision (backticked key) whose scope
    the diff touches, or `none`.
 3. **Gates.** Run a gate locally with
-   `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python .apipe/pipeline/run_gate.py <gate>`.
+   `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py <gate>`.
    An intentional finding gets a reviewed inline marker such as
    `# g0:allow:secrets <ref>`; do not weaken a gate.
 4. **Generated CI.** Edit `.apipe/pipeline.yaml`, then regenerate

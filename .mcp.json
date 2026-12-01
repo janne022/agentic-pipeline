@@ -2,11 +2,23 @@
   "mcpServers": {
     "apipe": {
       "command": "uv",
-      "args": ["run", "--quiet", "apipe-mcp"]
+      "args": [
+        "run",
+        "--quiet",
+        "--project",
+        "${APIPE_HOME}",
+        "apipe-mcp"
+      ]
     },
     "apipe-dev": {
       "command": "uv",
-      "args": ["run", "--quiet", "apipe-dev-mcp"]
+      "args": [
+        "run",
+        "--quiet",
+        "--project",
+        "${APIPE_HOME}",
+        "apipe-dev-mcp"
+      ]
     },
     "penpot": {
       "type": "http",

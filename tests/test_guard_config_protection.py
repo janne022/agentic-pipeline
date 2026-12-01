@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import sys
 import types
@@ -287,10 +286,8 @@ def test_deliberate_bypass_still_works(guard, monkeypatch):
 
 
 def test_claude_hook_routes_every_write_tool(guard, tmp_path, monkeypatch):
-    hook_path = Path(__file__).resolve().parents[1] / ".claude" / "hooks" / "pipeline_guard.py"
-    spec = importlib.util.spec_from_file_location("apipe_hook_under_test", hook_path)
-    hook = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(hook)
+    from agentic_pipeline import guard_adapter as hook
+
     monkeypatch.setattr(hook, "workspace_root", lambda cwd: str(tmp_path))
     for tool, key in (("Write", "file_path"), ("Edit", "file_path"),
                       ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):

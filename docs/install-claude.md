@@ -42,10 +42,14 @@ installed file that still holds an absolute pipeline path (the old form);
 
 ## The guard
 
-The hook runs the same adapter and rules as this repo's own guard
-(`agentic_pipeline.guard_adapter`, the logic behind
-`.claude/hooks/pipeline_guard.py`); nothing is copied into the target, so it
-cannot drift. Push gates run the target's own `.apipe/pipeline/run_gate.py`.
+The hook runs the adapter and rules in `agentic_pipeline.guard_adapter`; this
+repo runs the same installed guard (checkout mode, `APIPE_HOME` = the main
+checkout; the former `.claude/hooks/pipeline_guard.py` was retired in #484).
+Nothing is copied into the target, so it cannot drift. The guard code is
+whatever the main checkout's `.venv` runs, so a guard change made in a worktree
+is enforced only after merge, pull and `uv sync` in the main checkout. An unset
+`APIPE_HOME` blocks every call, and sessions must be restarted after pulling a
+settings change. Push gates run the target's own `.apipe/pipeline/run_gate.py`.
 `PIPELINE_GUARD_DISABLE=1` bypasses it as before.
 
 The hook command does not go through `uv run`: it runs the checkout's virtualenv

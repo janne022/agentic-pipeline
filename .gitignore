@@ -12,3 +12,5 @@ tools/penpot/.env
 # impeccable per-developer state
 .impeccable/config.local.json
 .impeccable/live/sessions/
+# Local pipeline artifacts (written by .apipe/pipeline/ — never committed)
+.apipe/pipeline/__pycache__/

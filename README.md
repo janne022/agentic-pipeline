@@ -325,7 +325,9 @@ test-cost surfaces is in [`docs/test-suite-cost.md`](docs/test-suite-cost.md).
 **You get.** The repo's own `.claude/` and `.mcp.json`, picked up when you open
 the repo in Claude Code:
 
-- A guard hook (`.claude/hooks/pipeline_guard.py`). It refuses pushes to
+- A guard hook, the installed guard (`python -m agentic_pipeline.guard_hook`,
+  checkout mode, run from `$APIPE_HOME`; see
+  [docs/install-claude.md](docs/install-claude.md)). It refuses pushes to
   `main`, pushes without an explicit refspec, git aimed outside the workspace,
   destructive database commands on non-test names, and hand edits to installed
   profile skills. On `git push` it first runs the `secrets`, `g0-laziness` and

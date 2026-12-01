@@ -22,8 +22,8 @@ an unreadable payload or a rule that raises blocks rather than allows.
 ``PIPELINE_GUARD_DISABLE=1`` is the plugin's deliberate bypass and is honoured
 for both halves.
 
-This is the logic that used to live in ``.claude/hooks/pipeline_guard.py``,
-moved into the package so the hook can start without ``uv run``. It is kept lean
+This is the logic that used to live in a repo-local ``pipeline_guard.py`` hook
+script (retired in #484; this repo now runs the installed guard), moved into the package so the hook can start without ``uv run``. It is kept lean
 on the common path: the plugin is loaded once per process, the work tree is
 found by walking up from the cwd (no ``git`` subprocess), and ``subprocess`` is
 imported only when a push is checked.
