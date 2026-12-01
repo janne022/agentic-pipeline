@@ -91,6 +91,26 @@ def test_unresolvable_source_returns_a_single_failure(repo):
 
 
 @pytest.mark.parametrize("command", [
+    f"{PUSH} origin nosuch:refs/heads/claude/$b",
+    f"{PUSH} origin nosuch:refs/heads/claude/${{b}}",
+    f"{PUSH} origin nosuch:refs/heads/claude/$(date)",
+    f"{PUSH} origin nosuch:refs/heads/claude/`date`",
+])
+def test_missing_source_with_a_variable_refspec_says_so(command, repo, monkeypatch, capsys):
+    code, err = _hook(command, repo, monkeypatch, capsys)
+    assert code == 2
+    assert "does not exist yet" in err
+    assert "shell variable or substitution" in err
+
+
+def test_missing_literal_source_has_no_variable_sentence(repo, monkeypatch, capsys):
+    code, err = _hook(f"{PUSH} origin nosuch:refs/heads/x", repo, monkeypatch, capsys)
+    assert code == 2
+    assert "does not exist yet" in err
+    assert "shell variable or substitution" not in err
+
+
+@pytest.mark.parametrize("command", [
     f"{PUSH} origin :refs/tags/old",
     f"{PUSH} --delete origin old",
     f"{PUSH} -d origin old",
@@ -145,7 +165,7 @@ def test_flags_that_send_refs_still_reach_the_gates(command, repo, monkeypatch, 
     assert guard_adapter.pushed_source(command) == "HEAD"
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",
-                        lambda cwd, source="HEAD": seen.append(source) or [])
+                        lambda cwd, source="HEAD", variable_refspec=False: seen.append(source) or [])
     _hook(command, repo, monkeypatch, capsys)
     assert seen == ["HEAD"]
 
@@ -241,7 +261,7 @@ def test_a_redirect_like_tag_on_a_tree_is_still_a_ref(repo):
 def test_hook_with_a_redirect_does_not_report_a_missing_ref(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",
-                        lambda cwd, source="HEAD": seen.append(source) or [])
+                        lambda cwd, source="HEAD", variable_refspec=False: seen.append(source) or [])
     code, err = _hook(f"{PUSH} -q origin HEAD:refs/heads/x 2>&1", repo, monkeypatch, capsys)
     assert "does not exist yet" not in err
     assert (code, seen) == (0, ["HEAD"])
@@ -250,7 +270,7 @@ def test_hook_with_a_redirect_does_not_report_a_missing_ref(repo, monkeypatch, c
 def test_mixed_push_runs_the_gates_on_head(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",
-                        lambda cwd, source="HEAD": seen.append(source) or [])
+                        lambda cwd, source="HEAD", variable_refspec=False: seen.append(source) or [])
     command = f"{PUSH} origin HEAD:refs/heads/f :refs/tags/old"
     assert _hook(command, repo, monkeypatch, capsys) == (0, "")
     assert seen == ["HEAD"]

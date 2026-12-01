@@ -451,7 +451,8 @@ def _load_gate_source(repo: Path) -> tuple[Any, str | None]:
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
+def push_gate_failures(cwd: str, source: str = "HEAD",
+                       variable_refspec: bool = False) -> list[str]:
     """Run the cheap diff gates as CI would; return one report per failing gate.
 
     Follows the pushed repository's `gate_source`, as its CI does:
@@ -469,13 +470,14 @@ def push_gate_failures(cwd: str, source: str = "HEAD") -> list[str]:
 
     private_wheels: list[Path] = []
     try:
-        return _push_gate_failures(cwd, source, private_wheels)
+        return _push_gate_failures(cwd, source, private_wheels, variable_refspec)
     finally:  # the private wheel copy never outlives the gate run
         for wheel_path in private_wheels:
             shutil.rmtree(wheel_path.parent, ignore_errors=True)
 
 
-def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path]) -> list[str]:
+def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path],
+                        variable_refspec: bool = False) -> list[str]:
     import subprocess  # only the push path spawns processes
 
     top =subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
@@ -508,8 +510,12 @@ def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path]) -> li
         ["git", "rev-parse", "--verify", "--quiet", f"{source}^{{commit}}"],
         cwd=cwd, capture_output=True, text=True, timeout=30)
     if resolved.returncode != 0:
-        return [f"[push-gates] the pushed ref '{source}' does not exist yet; create it in a "
-                "separate command first (the guard checks before the command runs), then push"]
+        message = (f"[push-gates] the pushed ref '{source}' does not exist yet; create it in a "
+                   "separate command first (the guard checks before the command runs), then push")
+        if variable_refspec:
+            message += (". The push's refspec uses a shell variable or substitution, which "
+                        "the guard cannot expand; write the refspec literally.")
+        return [message]
     base = _push_base(cwd)
     subprocess.run(
         ["git", "fetch", "--quiet", "--no-tags", "origin",
@@ -542,6 +548,18 @@ def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path]) -> li
     return failures
 
 
+_VARIABLE_TEXT_RE = re.compile(r"\$\(|\$\{|\$[A-Za-z_]|`")
+
+
+def _has_variable_refspec(command: str) -> bool:
+    """True when a push's words or the raw text after `push` use `$` or a backtick."""
+    for arguments in _load_plugin()._push_invocations(command):
+        if any("$" in word or "`" in word for word in arguments):
+            return True
+    _, found, tail = command.partition("push")
+    return bool(found and _VARIABLE_TEXT_RE.search(tail))
+
+
 def main() -> int:
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #146 env var name, not a credential
         return 0
@@ -559,7 +577,8 @@ def main() -> int:
         if isinstance(command, str) and is_push(command):
             directory = push_directory(command, cwd)
             source = pushed_source(command, _local_resolver(directory))
-            failures = ([] if source is None else push_gate_failures(directory, source))
+            failures = ([] if source is None else push_gate_failures(
+                directory, source, _has_variable_refspec(command)))
             if failures:
                 return _block(
                     "pipeline-guard: the diff gates CI runs would refuse this push. "

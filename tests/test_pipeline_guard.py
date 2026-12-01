@@ -533,6 +533,23 @@ class TestWorkspaceEscape:
         assert str(inside) in result["message"]
         assert str(outside) in result["message"]
 
+    def test_relative_cd_refusal_explains_the_resolution_base(self, guard, workspace_repos):
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": "cd ../elsewhere && git status"}
+        )
+        assert result["action"] == "block"
+        assert "git after cd" in result["message"]
+        assert "relative cd is resolved against the workspace root" in result["message"]
+
+    def test_absolute_cd_refusal_has_no_relative_cd_sentence(self, guard, workspace_repos):
+        _inside, outside = workspace_repos
+        result = guard._on_pre_tool_call(
+            tool_name="terminal", args={"command": f"cd {outside} && git status"}
+        )
+        assert result["action"] == "block"
+        assert "git after cd" in result["message"]
+        assert "relative cd is resolved" not in result["message"]
+
     @pytest.fixture
     def project_layout(self, guard, monkeypatch, tmp_path):
         """Main checkout with two worktrees; the session workspace is worktree ``a``."""
