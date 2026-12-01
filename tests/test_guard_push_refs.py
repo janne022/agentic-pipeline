@@ -166,6 +166,10 @@ def test_odd_option_shapes_stay_gated_not_none(command, source):
     assert guard_adapter.pushed_source(command) == source
 
 
+def _only(*names: str):
+    return lambda name: name in names
+
+
 @pytest.mark.parametrize("command, source", [
     (f"{PUSH} origin HEAD:refs/heads/x 2>&1", "HEAD"),
     (f"{PUSH} -q origin HEAD:refs/heads/x 2>&1 | grep -v hint | tail -3", "HEAD"),
@@ -174,19 +178,30 @@ def test_odd_option_shapes_stay_gated_not_none(command, source):
     (f"{PUSH} origin feat >log.txt", "feat"),
     (f"{PUSH} origin feat &>log", "feat"),
     (f"{PUSH} origin feat 2> err.txt", "feat"),
-    (f"{PUSH} origin --delete old 2>&1", "HEAD"),
+    (f"{PUSH} origin --delete old 2>&1", None),
     (f"{PUSH} origin --delete old 2>/dev/null", None),
 ])
-def test_redirections_are_not_the_pushed_ref(command, source):
-    assert guard_adapter.pushed_source(command) == source
+def test_unresolvable_redirections_are_not_the_pushed_ref(command, source):
+    assert guard_adapter.pushed_source(command, _only("feat", "HEAD")) == source
 
 
-@pytest.mark.parametrize("command", [
-    f"{PUSH} origin :old 1 >log",
-    f"{PUSH} origin :old 1 > log",
+def test_without_a_resolver_the_result_is_unchanged():
+    assert guard_adapter.pushed_source(f"{PUSH} origin 2>&1") == "2"
+
+
+@pytest.mark.parametrize("command, source", [
+    (f"{PUSH} origin :old '>' evil", ">"),
+    (f"{PUSH} origin :old '>evil'", ">evil"),
+    (f"{PUSH} origin -q '>' evil", ">"),
+    (f"{PUSH} origin 2 >log", "2"),
 ])
-def test_a_digit_branch_before_a_redirect_still_reaches_the_gates(command):
-    assert guard_adapter.pushed_source(command) is not None
+def test_a_resolving_redirect_like_name_is_still_a_ref(command, source):
+    assert guard_adapter.pushed_source(command, _only(">", ">evil", "evil", "2")) == source
+
+
+def test_a_skipped_redirect_word_does_not_make_the_push_a_deletion():
+    command = f"{PUSH} origin :old '>evil'"
+    assert guard_adapter.pushed_source(command, _only()) == "HEAD"
 
 
 @pytest.mark.parametrize("command", [
