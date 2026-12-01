@@ -54,7 +54,7 @@ The default build compares content digests and reparses only changed files.
 ### Build cost
 
 The first build of this repository's index takes about 9 minutes on Linux
-(`CLAUDE.md`, "Tests"); later builds reparse only changed files. No Windows
+(`AGENTS.md`, "Tests"); later builds reparse only changed files. No Windows
 figure has been measured. Expect a native Windows host to be no faster and run
 graph-heavy tests on the Linux/WSL runner, which is authoritative.
 
