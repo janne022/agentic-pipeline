@@ -197,6 +197,12 @@ are changed by the owner, or by `apipe install claude` / `apipe agent init` run
 outside the agent session; `PIPELINE_GUARD_DISABLE=1` is the owner's deliberate
 bypass. This applies to this repository's own agents too.
 
+An unquoted heredoc whose body has `$(...)` or backticks and mentions a protected
+path is refused, because the shell runs the substitution before the text is
+written. Quote the delimiter (`<<'EOF'`) so the body stays literal, or write the
+text to a file under `.apipe/scratch/` instead. Arithmetic such as `$((1+1))` is
+not a substitution and is allowed.
+
 Not protected (accepted gaps): user- and enterprise-level Claude Code settings
 (outside the repo); a script written first and run later; paths assembled at run
 time (variables, `os.path.join`, `$(...)`); `cd .claude && echo > settings.json`;
