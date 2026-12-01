@@ -214,6 +214,32 @@ def test_default_branch_rule_still_refuses_with_a_redirect(command, repo, monkey
     assert code == 2
 
 
+def test_local_resolver_against_a_real_repo(repo):
+    _git("branch", "feature", cwd=repo)
+    resolves = guard_adapter._local_resolver(str(repo))
+    assert resolves("HEAD") is True
+    assert resolves("feature") is True
+    assert resolves("2") is False
+    assert resolves(">log") is False
+
+
+def test_pushed_source_with_the_real_resolver(repo):
+    resolves = guard_adapter._local_resolver(str(repo))
+    assert guard_adapter.pushed_source(
+        f"{PUSH} -q origin HEAD:refs/heads/x 2>&1", resolves) == "HEAD"
+    _git("branch", "2", cwd=repo)
+    assert guard_adapter.pushed_source(f"{PUSH} origin :old 2 >log", resolves) == "2"
+
+
+def test_hook_with_a_redirect_does_not_report_a_missing_ref(repo, monkeypatch, capsys):
+    seen: list[str] = []
+    monkeypatch.setattr(guard_adapter, "push_gate_failures",
+                        lambda cwd, source="HEAD": seen.append(source) or [])
+    code, err = _hook(f"{PUSH} -q origin HEAD:refs/heads/x 2>&1", repo, monkeypatch, capsys)
+    assert "does not exist yet" not in err
+    assert (code, seen) == (0, ["HEAD"])
+
+
 def test_mixed_push_runs_the_gates_on_head(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",
