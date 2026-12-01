@@ -794,6 +794,46 @@ def test_legacy_guard_entry_without_force_is_a_conflict_and_writes_nothing(targe
     assert path.read_text() == before
 
 
+def _cmd_entry(command: str) -> dict:
+    return {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+
+
+NOT_GUARD_COMMANDS = [
+    "python tools/my_guard_hook_wrapper.py",
+    "node scripts/guard_adapter_check.js",
+    "echo guard_hook",
+]
+GUARD_COMMANDS = [
+    "python -m agentic_pipeline.guard_hook",
+    "python -m hermes_pipeline.guard_hook",
+    "uv run python -m foo.guard_adapter",
+    'python "C:\\x\\.claude\\hooks\\pipeline_guard.py"',
+    "python .claude/hooks/pipeline_guard.py",
+    "hpipe-guard",
+    LEGACY_COMMAND,
+]
+
+
+@pytest.mark.parametrize("command", NOT_GUARD_COMMANDS)
+def test_foreign_hook_naming_a_guard_word_is_not_guard_like(command):
+    assert not install_claude._is_guard_like(_cmd_entry(command))
+
+
+@pytest.mark.parametrize("command", GUARD_COMMANDS)
+def test_legacy_guard_forms_are_guard_like(command):
+    assert install_claude._is_guard_like(_cmd_entry(command))
+
+
+@pytest.mark.parametrize("command", NOT_GUARD_COMMANDS)
+def test_force_keeps_a_foreign_hook_naming_a_guard_word(target, command):
+    foreign = _cmd_entry(command)
+    _write_pre(target, [foreign, _legacy()])
+    assert install(target, "--force") == 0
+    pre = _settings(target)["hooks"]["PreToolUse"]
+    assert foreign in pre
+    assert _guard_entries(target) == [install_claude.hook_entry("checkout")]
+
+
 def test_force_dedupes_a_duplicated_guard_entry(target):
     ours = install_claude.hook_entry("checkout")
     _write_pre(target, [ours, UNRELATED, json.loads(json.dumps(ours))])
