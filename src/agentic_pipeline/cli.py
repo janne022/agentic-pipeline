@@ -450,6 +450,13 @@ def main(argv: list[str] | None = None) -> int:
         "guard", help="top guard refusals per rule (from the activity ledger)")
     p_guard.add_argument("--repo", default=".", type=Path)
     p_guard.add_argument("--session", default=None, help="session id (default: all sessions)")
+    p_tools = report_sub.add_parser(
+        "tools", help="shell-search and polling Bash calls per session (from the activity ledger)")
+    p_tools.add_argument("--repo", default=".", type=Path)
+    p_tools_pick = p_tools.add_mutually_exclusive_group()
+    p_tools_pick.add_argument("--session", default=None, help="session id (default: most recent)")
+    p_tools_pick.add_argument("--all", action="store_true", dest="all_sessions",
+                              help="one row per recorded session")
 
     sub.add_parser(
         "controller",
@@ -513,8 +520,10 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.command == "report":
-        from .activity_ledger import guard_report_main, report_main
+        from .activity_ledger import guard_report_main, report_main, tools_report_main
 
+        if args.report_operation == "tools":
+            return tools_report_main(args.repo.resolve(), args.session, args.all_sessions)
         if args.report_operation == "guard":
             return guard_report_main(args.repo.resolve(), args.session)
         return report_main(args.repo.resolve(), args.session, args.all_sessions)

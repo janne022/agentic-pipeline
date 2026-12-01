@@ -92,6 +92,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:refactor', 'default', 'Rename refactor with its own flag surface.', known_gap='#335'),
     _f('cli:report delegation', 'default', 'Which agent made how many tool calls and edits per session.', known_gap='#335'),
     _f('cli:report guard', 'default', 'Count guard refusals per rule from the activity ledger.', discoverable_in=('docs/activity-ledger.md',), used_by=('owner', 'maintainers')),
+    _f('cli:report tools', 'default', 'Count shell-search and polling Bash calls per session from the activity ledger.', discoverable_in=('docs/activity-ledger.md',), used_by=('owner', 'maintainers')),
     _f('cli:run', 'hermes-only', 'Drive one feature from intake to a merge decision (the belt).', used_by=('orchestrator',), reason='Drives the Hermes controller; targets run no controller.', known_gap='#335'),
     _f('cli:run-trace note', 'hermes-only', 'Append an intervention, defect or observation to the run trace.', used_by=('orchestrator',), reason='Station attribution for Hermes-run work; targets keep no run trace.'),
     _f('cli:run-trace report', 'hermes-only', 'Print the run trace and station attribution summary.', used_by=('orchestrator',), reason='Station attribution for Hermes-run work; targets keep no run trace.'),
