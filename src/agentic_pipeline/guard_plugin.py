@@ -2202,8 +2202,78 @@ def _find_targets(rest: list[str]) -> list[str]:
 
 _CONFIG_WRITER_NAMES = (
     _PLAIN_WRITERS | _LIST_WRITERS
-    | {"tee", "sed", "cp", "perl", "dd", "rsync", "find", "git", "sponge", "tar"}
+    | {"tee", "sed", "cp", "perl", "dd", "rsync", "find", "git", "sponge", "tar", "sort", "uniq"}
 )
+
+# GNU long options of uniq; getopt accepts any unambiguous prefix of them.
+_UNIQ_LONG_OPTIONS = (
+    "all-repeated", "count", "check-chars", "group", "ignore-case", "repeated",
+    "skip-chars", "skip-fields", "unique", "zero-terminated", "help", "version",
+)
+_UNIQ_LONG_WITH_VALUE = frozenset({"check-chars", "skip-chars", "skip-fields"})
+
+
+def _sort_output_targets(rest: list[str]) -> list[str]:
+    """`sort -o F`, `-oF`, `-uo F`, `--output=F`, `--output F` and `--o...` abbreviations."""
+    found: list[str] = []
+    index = 0
+    while index < len(rest):
+        token = rest[index]
+        index += 1
+        if token == "--":
+            break
+        if token.startswith("--"):
+            name, eq, value = token[2:].partition("=")
+            # `output` is the only long option of sort that starts with `o`.
+            if name and "output".startswith(name):
+                if eq:
+                    found.append(value)
+                elif index < len(rest):
+                    found.append(rest[index])
+                    index += 1
+            continue
+        if not token.startswith("-") or len(token) < 2:
+            continue
+        for pos in range(1, len(token)):
+            flag = token[pos]
+            if flag in "okStT":  # these take a value: the rest of the token, else the next one
+                value = token[pos + 1:]
+                if not value and index < len(rest):
+                    value = rest[index]
+                    index += 1
+                if flag == "o" and value:
+                    found.append(value)
+                break
+    return found
+
+
+def _uniq_output_targets(rest: list[str]) -> list[str]:
+    """`uniq [opts] in out`: every operand after the first is a possible output."""
+    operands: list[str] = []
+    index = 0
+    options_done = False
+    while index < len(rest):
+        token = rest[index]
+        index += 1
+        if options_done or token == "-" or not token.startswith("-"):
+            operands.append(token)
+        elif token == "--":
+            options_done = True
+        elif token.startswith("--"):
+            name, eq, _ = token[2:].partition("=")
+            matches = [opt for opt in _UNIQ_LONG_OPTIONS if opt.startswith(name)]
+            if name in matches:
+                matches = [name]
+            if not eq and len(matches) == 1 and matches[0] in _UNIQ_LONG_WITH_VALUE:
+                index += 1
+        else:
+            # A cluster ending in f/s/w takes the next token as its value.
+            for pos in range(1, len(token)):
+                if token[pos] in "fsw":
+                    if pos == len(token) - 1:
+                        index += 1
+                    break
+    return operands[1:]
 
 
 def _writer_targets(name: str, tokens: list[str], position: int) -> list[str]:
@@ -2222,6 +2292,10 @@ def _writer_targets(name: str, tokens: list[str], position: int) -> list[str]:
         return _cp_write_targets(tokens[position:])
     if name.startswith("perl"):
         return operands if any(re.match(r"^-[A-Za-z]*i", t) for t in rest) else []
+    if name == "sort":
+        return _sort_output_targets(rest)
+    if name == "uniq":
+        return _uniq_output_targets(rest)
     if name == "dd":
         return [token[3:] for token in rest if token.startswith("of=")]
     if name == "rsync":
