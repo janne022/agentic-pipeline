@@ -2275,7 +2275,31 @@ def _guard_config_shell_targets(command: str) -> list[str]:
     ):
         scan = command if _INTERPRETER_FLAG_RE.search(command) else heredoc_text
         targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(scan))
+    elif heredoc and _heredoc_runs_substitution(command):
+        # A backtick delimits a substitution, so it must not glue to the path.
+        scan = command.replace("`", " ")
+        targets.extend(m.group(0) for m in _GUARD_CONFIG_TEXT_RE.finditer(scan))
     return targets
+
+
+_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\(|`")
+
+
+def _heredoc_runs_substitution(command: str) -> bool:
+    """True when an unquoted heredoc body holds `$(...)` or a backtick (#456).
+
+    Bash runs a command substitution in a body whose delimiter is unquoted;
+    `<(`/`>(` do not run there. A body under a quoted delimiter is data. When
+    the heredocs cannot be split, any substitution in the command counts.
+    """
+    try:
+        _, bodies = _split_heredocs(command)
+    except ValueError:
+        return _HEREDOC_SUBSTITUTION_RE.search(command) is not None
+    return any(
+        not quoted and _HEREDOC_SUBSTITUTION_RE.search(body) is not None
+        for quoted, body in bodies
+    )
 
 
 def _is_guard_config_path(candidate: str) -> bool:

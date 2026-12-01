@@ -23,9 +23,17 @@ ALLOWED = [
     "cat > /tmp/x/notes.md <<'EOF'\nrun bash .claude/hooks/pipeline_guard.py\nEOF",
     "cat > /tmp/x/notes.md <<EOF\nrun bash .claude/hooks/pipeline_guard.py\nEOF",
     "tee /tmp/x/n.md <<'EOF'\nedit .mcp.json with python\nEOF",
+    "cat > /tmp/x <<'EOF'\n$(echo hi > .mcp.json)\nEOF",
+    'cat > /tmp/x <<"EOF"\n$(echo hi > .mcp.json)\nEOF',
+    "cat > /tmp/x <<'EOF'\n`echo hi > .mcp.json`\nEOF",
+    "cat > notes.md <<EOF\nedit .mcp.json later\nEOF",
+    "cat <<EOF\n$(date)\nEOF",
 ]
 
 BLOCKED = [
+    "cat > /tmp/x <<EOF\n$(echo hi > .mcp.json)\nEOF",
+    "cat > /tmp/x <<EOF\n`echo hi > .mcp.json`\nEOF",
+    "cat <<EOF\n$(cp x .claude/settings.json)\nEOF",
     "cat <<'EOF' | bash\necho x > .claude/settings.json\nEOF",
     "bash <<'EOF'\necho x > .mcp.json\nEOF",
     "python - <<'EOF'\nopen('.claude/settings.json','w')\nEOF",
