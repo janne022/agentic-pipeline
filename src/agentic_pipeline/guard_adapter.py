@@ -25,8 +25,8 @@ for both halves.
 This is the logic that used to live in a repo-local ``pipeline_guard.py`` hook
 script (retired in #484; this repo now runs the installed guard), moved into the package so the hook can start without ``uv run``. It is kept lean
 on the common path: the plugin is loaded once per process, the work tree is
-found by walking up from the cwd (no ``git`` subprocess), and ``subprocess`` is
-imported only when a push is checked.
+found by walking up from the cwd (no ``git`` subprocess); ``git`` runs only
+when a push is checked.
 
 Accepted gap: ``workspace_root`` finds the work tree by looking for ``.git`` (a
 directory, or a ``gitdir:`` file as in linked worktrees and submodules). It
@@ -41,7 +41,9 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -201,7 +203,34 @@ def _is_delete_flag(token: str) -> bool:
     return token in ("--delete", "-d")
 
 
-def pushed_source(command: str) -> str | None:
+_REDIRECT_OP = r"\d*(?:>>?|>&|>\||<|<&|<>|&>>?)"
+_REDIRECT_ONLY_RE = re.compile(rf"^{_REDIRECT_OP}$")
+_REDIRECT_GLUED_RE = re.compile(rf"^{_REDIRECT_OP}\S+$")
+
+
+def _redirect_like(arguments: list[str]) -> set[int]:
+    """Indexes of ``arguments`` that may be shell redirection syntax.
+
+    The plugin's tokenizers split ``2>&1`` into ``2``, ``>&``, ``1`` and leave
+    ``2>``/``>log`` as words, and quote removal makes a literal ``'>'`` look the
+    same. So this only *suggests* a redirection: the operator word, its target,
+    a glued form (``2>/dev/null``) and a digit directly before an operator.
+    """
+    found: set[int] = set()
+    for index, token in enumerate(arguments):
+        following = arguments[index + 1] if index + 1 < len(arguments) else None
+        if _REDIRECT_ONLY_RE.match(token):
+            found.add(index)
+            if following is not None:
+                found.add(index + 1)
+        elif _REDIRECT_GLUED_RE.match(token):
+            found.add(index)
+        elif token.isdigit() and following is not None and _REDIRECT_ONLY_RE.match(following):
+            found.add(index)
+    return found
+
+
+def pushed_source(command: str, resolves: Callable[[str], bool] | None = None) -> str | None:
     """The local ref a push sends: the first non-deletion refspec's source, else ``HEAD``.
 
     ``git push origin other:refs/heads/other`` sends ``other``, so that is what
@@ -210,6 +239,12 @@ def pushed_source(command: str) -> str | None:
     sends no commits: ``None`` when every refspec of every push in the command
     is one, and the caller then skips the diff gates (#430). A push with no
     refspec at all is not a deletion.
+
+    Shell redirections after the push (``2>&1``, ``> log``) are ignored when
+    ``resolves`` is given: a redirect-like word whose source does not resolve to
+    a local object cannot be a pushed ref (git aborts on it), so it is skipped as
+    a source candidate. It still counts as sending. Without ``resolves`` every
+    word is a ref, as before (#488).
     """
     plugin = _load_plugin()
     invocations = plugin._push_invocations(command)
@@ -218,6 +253,7 @@ def pushed_source(command: str) -> str | None:
     for arguments in invocations:
         positional, _all = plugin._push_positionals(arguments)
         refspecs = positional[1:]
+        like = {arguments[i] for i in _redirect_like(arguments)} if resolves else set()
         deleting = any(_is_delete_flag(token) for token in arguments)
         # Allowlist, not denylist: git accepts abbreviations (`--tag`, `--mir`),
         # so any option not known to be harmless means the push may send refs.
@@ -230,11 +266,31 @@ def pushed_source(command: str) -> str | None:
                 continue
             sends = True
             source = refspec.removeprefix("+").split(":", 1)[0]
+            if refspec in like and resolves is not None and not resolves(source):
+                continue
             if source and source != "HEAD" and source_found is None:
                 source_found = source
     if not sends:
         return None
     return source_found or "HEAD"
+
+
+def _local_resolver(directory: str) -> Callable[[str], bool]:
+    """True when a name resolves to an object in ``directory``; errors count as yes.
+
+    No ``^{commit}`` peel: a ref to a tree or blob still exists, so it stays a
+    ref and the push gate's own commit check refuses it.
+    """
+    def resolves(name: str) -> bool:
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", name],
+                cwd=directory, capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return True  # cannot tell: keep it a ref, as before
+        return proc.returncode == 0
+    return resolves
 
 
 def _push_base(cwd: str) -> str:
@@ -501,9 +557,9 @@ def main() -> int:
             return _block(message)
         command = tool_input.get("command") if tool_name in SHELL_TOOLS else None
         if isinstance(command, str) and is_push(command):
-            source = pushed_source(command)
-            failures = ([] if source is None
-                        else push_gate_failures(push_directory(command, cwd), source))
+            directory = push_directory(command, cwd)
+            source = pushed_source(command, _local_resolver(directory))
+            failures = ([] if source is None else push_gate_failures(directory, source))
             if failures:
                 return _block(
                     "pipeline-guard: the diff gates CI runs would refuse this push. "

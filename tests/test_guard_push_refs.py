@@ -166,6 +166,87 @@ def test_odd_option_shapes_stay_gated_not_none(command, source):
     assert guard_adapter.pushed_source(command) == source
 
 
+def _only(*names: str):
+    return lambda name: name in names
+
+
+@pytest.mark.parametrize("command, source", [
+    (f"{PUSH} origin HEAD:refs/heads/x 2>&1", "HEAD"),
+    (f"{PUSH} -q origin HEAD:refs/heads/x 2>&1 | grep -v hint | tail -3", "HEAD"),
+    (f"{PUSH} origin feat 2>/dev/null", "feat"),
+    (f"{PUSH} origin feat > log.txt", "feat"),
+    (f"{PUSH} origin feat >log.txt", "feat"),
+    (f"{PUSH} origin feat &>log", "feat"),
+    (f"{PUSH} origin feat 2> err.txt", "feat"),
+    (f"{PUSH} origin --delete old 2>&1", None),
+    (f"{PUSH} origin --delete old 2>/dev/null", None),
+])
+def test_unresolvable_redirections_are_not_the_pushed_ref(command, source):
+    assert guard_adapter.pushed_source(command, _only("feat", "HEAD")) == source
+
+
+def test_without_a_resolver_the_result_is_unchanged():
+    assert guard_adapter.pushed_source(f"{PUSH} origin 2>&1") == "2"
+
+
+@pytest.mark.parametrize("command, source", [
+    (f"{PUSH} origin :old '>' evil", ">"),
+    (f"{PUSH} origin :old '>evil'", ">evil"),
+    (f"{PUSH} origin -q '>' evil", ">"),
+    (f"{PUSH} origin 2 >log", "2"),
+])
+def test_a_resolving_redirect_like_name_is_still_a_ref(command, source):
+    assert guard_adapter.pushed_source(command, _only(">", ">evil", "evil", "2")) == source
+
+
+def test_a_skipped_redirect_word_does_not_make_the_push_a_deletion():
+    command = f"{PUSH} origin :old '>evil'"
+    assert guard_adapter.pushed_source(command, _only()) == "HEAD"
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin main 2>&1",
+    f"{PUSH} 2>&1",
+])
+def test_default_branch_rule_still_refuses_with_a_redirect(command, repo, monkeypatch, capsys):
+    _no_gates(monkeypatch)
+    code, _err = _hook(command, repo, monkeypatch, capsys)
+    assert code == 2
+
+
+def test_local_resolver_against_a_real_repo(repo):
+    _git("branch", "feature", cwd=repo)
+    resolves = guard_adapter._local_resolver(str(repo))
+    assert resolves("HEAD") is True
+    assert resolves("feature") is True
+    assert resolves("2") is False
+    assert resolves(">log") is False
+
+
+def test_pushed_source_with_the_real_resolver(repo):
+    resolves = guard_adapter._local_resolver(str(repo))
+    assert guard_adapter.pushed_source(
+        f"{PUSH} -q origin HEAD:refs/heads/x 2>&1", resolves) == "HEAD"
+    _git("branch", "2", cwd=repo)
+    assert guard_adapter.pushed_source(f"{PUSH} origin :old 2 >log", resolves) == "2"
+
+
+def test_a_redirect_like_tag_on_a_tree_is_still_a_ref(repo):
+    _git("tag", "2", "HEAD^{tree}", cwd=repo)
+    resolves = guard_adapter._local_resolver(str(repo))
+    assert resolves("2") is True
+    assert guard_adapter.pushed_source(f"{PUSH} origin :old 2 >log", resolves) == "2"
+
+
+def test_hook_with_a_redirect_does_not_report_a_missing_ref(repo, monkeypatch, capsys):
+    seen: list[str] = []
+    monkeypatch.setattr(guard_adapter, "push_gate_failures",
+                        lambda cwd, source="HEAD": seen.append(source) or [])
+    code, err = _hook(f"{PUSH} -q origin HEAD:refs/heads/x 2>&1", repo, monkeypatch, capsys)
+    assert "does not exist yet" not in err
+    assert (code, seen) == (0, ["HEAD"])
+
+
 def test_mixed_push_runs_the_gates_on_head(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",
