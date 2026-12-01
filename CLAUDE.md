@@ -22,7 +22,9 @@ traceable, move checks to where defects start, remove rules that never fire.
   - no push to `main`/`master`, and no push without an explicit refspec. Any
     `git ... push` anywhere in the command text counts, including inside a
     script passed to an interpreter or a commit/PR message. To mention such a
-    push in a message, write the message to a file and pass `-F <file>`;
+    push in a message, write the message to a file and pass `-F <file>`. Put
+    message files under `.apipe/scratch/` of your worktree (git-ignored) or in
+    the session scratchpad, never in the work tree root or `.worktrees/`;
   - no git command aimed outside the session's workspace;
   - no destructive database command against a name that is not test/CI-only;
   - no hand writes to an installed profile's skill copies;

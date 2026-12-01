@@ -369,7 +369,9 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - Without `uv` on `PATH` the hook errors and does not block. Fix `PATH`, and do
   not rely on the guard until you have seen it refuse something.
 - The guard counts any `git ... push` in the command text, even inside a commit
-  or PR message. Write such a message to a file and pass `-F <file>`.
+  or PR message. Write such a message to a file and pass `-F <file>`. Keep
+  the file under `.apipe/scratch/` (git-ignored) or in the session scratchpad,
+  not in the work tree root or `.worktrees/`.
 - `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass.
 - The `designer` agent has only Read, Grep, Glob, Write and Edit: no Bash and no
   WebFetch. It writes under `design/`, `PRODUCT.md` and `DESIGN.md` only.
