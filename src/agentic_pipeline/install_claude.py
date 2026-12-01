@@ -263,10 +263,26 @@ def _names_our_guard(command: str) -> bool:
     return HOOK_MODULE in command or RELEASE_EXE in command
 
 
-#: Substrings that mark an earlier guard form: the dev-hook script, the guard module or
-#: adapter under any package name (also the pre-rename `hermes_pipeline.guard_hook`) and the
-#: pre-rename `hpipe-guard` executable. Narrow on purpose: other tools' hooks do not match.
-LEGACY_GUARD_MARKERS = ("pipeline_guard.py", "guard_hook", "guard_adapter", "hpipe-guard")
+_LEGACY_MODULE = re.compile(r"^(?:[A-Za-z_]\w*\.)+guard_(?:hook|adapter)$")
+
+
+def _names_legacy_guard(command: str) -> bool:
+    """True when a token names an earlier guard form: a `-m <pkg>.guard_hook|guard_adapter`
+    module target (also the pre-rename `hermes_pipeline.guard_hook`), a script path ending in
+    `pipeline_guard.py`, or the pre-rename `hpipe-guard` executable. Whole tokens only, so
+    another tool's hook that merely contains one of those words does not match."""
+    try:
+        raw = shlex.split(command, posix=True)
+    except ValueError:
+        raw = command.split()
+    tokens = [t.strip("\"'").rstrip(";&|)").strip("\"'") for t in raw]
+    for i, tok in enumerate(tokens):
+        if i > 0 and tokens[i - 1] == "-m" and _LEGACY_MODULE.match(tok):
+            return True
+        base = re.split(r"[\\/]", tok)[-1]
+        if base.endswith("pipeline_guard.py") or base in ("hpipe-guard", "hpipe-guard.exe"):
+            return True
+    return False
 
 
 def _guard_commands(entry: Any) -> list[str]:
@@ -274,12 +290,11 @@ def _guard_commands(entry: Any) -> list[str]:
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         return []
     cmds = [str(h.get("command", "")) for h in entry["hooks"] if isinstance(h, dict)]
-    return [c for c in cmds
-            if _names_our_guard(c) or any(m in c for m in LEGACY_GUARD_MARKERS)]
+    return [c for c in cmds if _names_our_guard(c) or _names_legacy_guard(c)]
 
 
 def _is_guard_like(entry: Any) -> bool:
-    """Our guard entry or a legacy/foreign form of it (see LEGACY_GUARD_MARKERS)."""
+    """Our guard entry or a legacy/foreign form of it (see _names_legacy_guard)."""
     return bool(_guard_commands(entry))
 
 
