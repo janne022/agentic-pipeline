@@ -1616,11 +1616,18 @@ def _check_workspace_escape(command: str) -> dict[str, str] | None:
             resolved = _resolve_target(inside, target).resolve()
             within = resolved.is_relative_to(inside)
         if not within:
+            hint = ""
+            if (condition == "git after cd" and not os.path.isabs(target)
+                    and not target.startswith("~")
+                    and not re.match(r"^(?:[A-Za-z]:|/[A-Za-z](?:/|$))", target)):
+                hint = (" A relative cd is resolved against the workspace root, not against "
+                        "an earlier cd in the same command (that cd may fail); use an "
+                        "absolute path or `git -C <absolute-dir>`.")
             return _block(
                 _RULE_WORKSPACE_ESCAPE,
                 f"refused {condition} {target!r}: it resolves to {resolved}, outside the "
                 f"worker workspace {inside}. Run git against the workspace clone, or ask the "
-                "planner for a card whose workspace is that directory.",
+                "planner for a card whose workspace is that directory." + hint,
             )
     # ponytail: known ceilings, all fail-open, none of them observed in practice.
     #   - not parsed (#218, accepted): `powershell -EncodedCommand`, backticks and
