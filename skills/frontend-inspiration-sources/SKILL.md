@@ -1,7 +1,7 @@
 ---
 name: frontend-inspiration-sources
 description: "Use when picking frontend design/UI sources to borrow from."
-version: 0.1.0
+version: 0.1.1
 author: Janne (janne022), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -45,6 +45,7 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
 | `shapes.gallery` | 70+ hand-made SVG shapes, click-to-copy, bulk download | Original geometry instead of a generic blob/gradient. Zero deps. |
 | `radiant-shaders.com/gallery/all` | 88 production-ready WebGL/canvas shaders with live hover previews and per-shader parameter controls | Reading *what a good shader does* and its tunable parameters. Browsing, not installing. |
 | `ip-as-logo-skill` (MIT, 5.5k★) | A *prompting* skill for rounded neo-skeuomorphic IP mascots | Brand/mascot marks. See safety note — it gates on a top-tier image model. |
+| Supahero (`https://www.supahero.io`) | Curated gallery of website hero sections, now part of screensdesign.com (checked 2026-12-01). The site states "All rights reserved"; no code or licence was found (checked 2026-12-01). | Look only, no code. Reference for hero composition. |
 
 ### Tier 1 — install, but a real dependency
 
@@ -79,6 +80,24 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
   **404s**; install via the registry URL, not the advertised command.
 - **ui.aceternity.com/components** — copy-paste Tailwind/Framer components. Same
   ownership rule: you own the code you paste.
+- **21st.dev** (checked 2026-12-01) — community catalogue of React + Tailwind
+  components; its own claim is "12,000+". Agent-readable: `https://21st.dev/llms.txt`
+  exists; append `.md` to supported pages or send `Accept: text/markdown`
+  (`https://21st.dev/@<author>/components/<slug>.md`, `https://21st.dev/@<author>.md`).
+  - *Retrieval limits:* the free (Hobby) plan allows 2 component copies, retrievals
+    or installs per day across Web, MCP and CLI. MCP `search` is free;
+    `get_component` is paid retrieval. Builder is $6/mo billed yearly. Pricing:
+    `https://21st.dev/pricing.md`.
+  - *Licence rule:* search and install responses carry no licence field; a licence
+    exists only as a free-text `license` on publish metadata (OpenAPI). Copy code
+    only when the component page states an OSI licence (MIT, Apache-2.0, BSD, ISC).
+    If no licence is stated, do not copy.
+  - *Keys:* the API key goes in a header (`Authorization: Bearer` or `x-api-key`),
+    never in a URL. Never paste a key into a URL or a committed file.
+  - *Do not vendor the `21st-cli-use` skill.* It tells agents "Always search before
+    hand-writing a component" and to "search 21st before hand-writing UI", which
+    conflicts with the design-first workflow in `docs/design-workflow.md`, and it
+    does no licence check.
 
 ### Tier 3 — heavy 3D / GPU
 
@@ -134,6 +153,13 @@ files rather than trusting the READMEs. Results:
   unusable without the connector; do not port a rule that says "never inline" into
   a profile that cannot publish.
 
+- `Leonxlnx/taste-skill` (`https://github.com/Leonxlnx/taste-skill`; checked
+  2026-12-01) — MIT licence, v2.5.1, last push 2026-11-26. Scope: company and
+  marketing websites, static by default. Its `scripts/icons.mjs` fetches brand SVGs
+  over the network; brand logos are third-party trademarks whatever the repo licence
+  says, so do not reuse fetched brand icons in product UI. Verdict: reference for
+  copy tells and gate design; not for app UI.
+
 **Standing rule for porting any third-party skill:** read the raw file, check
 frontmatter shape (`name` + self-contained `description` trigger, no
 `allowed-tools` smuggling), grep for network/credential/exfil patterns, confirm any
@@ -142,12 +168,26 @@ doesn't duplicate a skill we already carry. `@backend-worker` is doing the
 enable/disable matrix across profiles; send candidates rather than editing shared
 state unilaterally.
 
+## Evaluated, not adopted (checked 2026-12-01)
+
+- Originkit (`https://www.originkit.dev`): free animated components; source needs a
+  free key; no component licence found (no `/terms` page).
+- MotionSites (`https://motionsites.ai`): paid prompts and templates; its terms
+  forbid redistributing or republishing the prompt text, source code or library.
+- Annnimate (`https://annnimate.com`): paid GSAP motion components (Solo from
+  €87/quarter); its terms forbid repackaging into other libraries, templates or
+  marketplaces and forbid sharing standalone snippets. See #402.
+
 ## Re-verification probes
 
 ```bash
 # registries (note the style-scoped shadcn path)
 curl -sS -o /dev/null -w '%{http_code}\n' https://ui.shadcn.com/r/styles/default/registry.json
 curl -sS -o /dev/null -w '%{http_code}\n' https://canvasui.dev/r/registry.json
+curl -sS -o /dev/null -w '%{http_code}\n' https://21st.dev/llms.txt   # expect 200
+
+# fonts API: expect JSON with count, has_more, fonts
+curl -sS https://api.fontshare.com/v2/fonts | head -c 200
 
 # npm reality: dist-tag vs newest actual publish
 curl -sS https://registry.npmjs.org/react-three-fiber \
