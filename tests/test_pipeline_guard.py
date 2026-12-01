@@ -387,9 +387,21 @@ class TestQuotedNewlines:
         body = "\n".join(f"line {i}" for i in range(20000))
         command = f'git commit -m "start\n{body}\nend" && git status'
         assert len(command) > 150_000
-        began = time.monotonic()
-        segments = guard._command_segments(command)
-        assert time.monotonic() - began < 2
+        small = f'git commit -m "start\n{chr(10).join(f"line {i}" for i in range(5000))}\nend" && git status'
+
+        def best_of_three(text):
+            best = float("inf")
+            for _ in range(3):
+                began = time.perf_counter()
+                result = guard._command_segments(text)
+                best = min(best, time.perf_counter() - began)
+            return best, result
+
+        small_time, _ = best_of_three(small)
+        large_time, segments = best_of_three(command)
+        # 4x the lines: linear is about 4x, quadratic about 16x.
+        assert large_time / max(small_time, 1e-4) < 8
+        assert large_time < 20
         assert segments[-1] == ["git", "status"]
 
 

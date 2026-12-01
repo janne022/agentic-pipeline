@@ -1167,6 +1167,78 @@ def _comment_free(text: str, escapes: bool) -> str:
     return "\n".join(lines)
 
 
+_SHLEX_SKIP_RE = re.compile(r"[ \t\r\n]*")
+_SHLEX_PUNCT_RUN_RE = re.compile(r"[();<>|&]+")
+# One run of word characters: everything that is not whitespace, punctuation,
+# a quote or (with escapes) a backslash.
+_SHLEX_WORD_RUN_RE = {
+    True: re.compile(r"""[^ \t\r\n();<>|&'"\\]+"""),
+    False: re.compile(r"""[^ \t\r\n();<>|&'"]+"""),
+}
+_SHLEX_DQ_STOP_RE = re.compile(r'["\\]')
+
+
+def _split_line(line: str, escapes: bool) -> list[str]:
+    """Tokens ``shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)``
+    yields with ``whitespace_split``, no commenters and, without ``escapes``,
+    ``escape = escapedquotes = ""``; ``ValueError`` where shlex raises it.
+
+    shlex grows a token by one-character string concatenation, so a long quoted
+    argument costs the square of its length. This scans quoted spans and word
+    runs in bulk and joins each token once, with the same token boundaries.
+    """
+    tokens: list[str] = []
+    index = 0
+    size = len(line)
+    word_run = _SHLEX_WORD_RUN_RE[escapes]
+    while True:
+        index = _SHLEX_SKIP_RE.match(line, index).end()  # type: ignore[union-attr]
+        if index >= size:
+            return tokens
+        if line[index] in _SHELL_PUNCTUATION:
+            run = _SHLEX_PUNCT_RUN_RE.match(line, index)
+            tokens.append(run.group())  # type: ignore[union-attr]
+            index = run.end()  # type: ignore[union-attr]
+            continue
+        parts: list[str] = []
+        while index < size:
+            char = line[index]
+            if char in " \t\r\n" or char in _SHELL_PUNCTUATION:
+                break
+            if char == "'" or (char == '"' and not escapes):
+                end = line.find(char, index + 1)
+                if end < 0:
+                    raise ValueError("No closing quotation")
+                parts.append(line[index + 1:end])
+                index = end + 1
+            elif char == '"':
+                index += 1
+                while True:
+                    stop = _SHLEX_DQ_STOP_RE.search(line, index)
+                    if stop is None:
+                        raise ValueError("No closing quotation")
+                    parts.append(line[index:stop.start()])
+                    index = stop.end()
+                    if stop.group() == '"':
+                        break
+                    if index >= size:
+                        raise ValueError("No escaped character")
+                    if line[index] not in '\\"':
+                        parts.append("\\")
+                    parts.append(line[index])
+                    index += 1
+            elif char == "\\" and escapes:
+                if index + 1 >= size:
+                    raise ValueError("No escaped character")
+                parts.append(line[index + 1])
+                index += 2
+            else:
+                run = word_run.match(line, index)
+                parts.append(run.group())  # type: ignore[union-attr]
+                index = run.end()  # type: ignore[union-attr]
+        tokens.append("".join(parts))
+
+
 def _command_segments(
     command: str, escapes: bool = True, strict: bool = False
 ) -> list[list[str]]:
@@ -1181,8 +1253,6 @@ def _command_segments(
     """
     command = _shorten_long_words(command)
     try:
-        import shlex
-
         tokens: list[str] = []
         # A newline is a command separator, but shlex eats it as whitespace:
         # tokenize line by line so `cd /out\n git status` is two commands.
@@ -1190,15 +1260,10 @@ def _command_segments(
         if lines is None:
             raise ValueError("No closing quotation")
         for line in lines:
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)
             # Split on whitespace and shell punctuation only: a word such as
-            # `C:/Windows` or `HEAD:main` must stay one token.
-            lexer.whitespace_split = True
-            lexer.commenters = ""  # already cut by _logical_lines
-            if not escapes:
-                lexer.escape = ""
-                lexer.escapedquotes = ""
-            line_tokens = list(lexer)
+            # `C:/Windows` or `HEAD:main` must stay one token. Comments are
+            # already cut by _logical_lines.
+            line_tokens = _split_line(line, escapes)
             if line_tokens:
                 tokens.extend(line_tokens)
                 tokens.append("\n")
