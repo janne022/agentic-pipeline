@@ -1315,6 +1315,9 @@ class TestDatabaseGuardJudgesWhatRuns:
         f"G-C fires on {_TRUNCATE} users and {_DROP_DB} prod\nEOF",
         f"cat <<EOF > notes.md\n{_TRUNCATE} users\nEOF",
         f"git commit -F - <<\"EOF\"\nexplain {_DROP_DB} prod handling\nEOF",
+        f"gh pr comment 1 --body-file - <<'EOF'\n{_DROP_DB} prod;\nEOF",
+        f"gh api repos/x/y/issues -F body=@- <<'EOF'\n{_DROP_DB} prod;\nEOF",
+        f"git -C some/dir commit -F - <<'EOF'\n{_DROP_DB} prod;\nEOF",
     ])
     def test_allows_sql_words_that_are_only_data(self, guard, command):
         assert guard._on_pre_tool_call(tool_name="terminal", args={"command": command}) is None
@@ -1348,6 +1351,15 @@ class TestDatabaseGuardJudgesWhatRuns:
         f"git -c alias.x='!psql' grep '{_DROP_DB} prod'",
         f"python - <<'EOF'\nrun('{_DROP_DB} prod')\nEOF",
         f"{_TRUNCATE} table users",
+        # git/gh are inert only for non-executing subcommands (#457).
+        f"git bisect run psql <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"git submodule foreach psql <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"git -cfoo=bar log <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"git myalias <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"gh extension exec x <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"gh myext <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"gh repo clone x/y <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
+        f"git config --edit <<'EOF'\n{_DROP_DB} prod_main;\nEOF",
         f"grep 'unbalanced; psql -c \"{_DROP_DB} prod\"",
     ])
     def test_still_blocks_sql_that_runs(self, guard, command):
