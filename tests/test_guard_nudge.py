@@ -14,7 +14,7 @@ from agentic_pipeline import activity_ledger, guard_adapter, guard_plugin
 @pytest.fixture(autouse=True)
 def _enabled(monkeypatch, tmp_path):
     monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #146 env var name, not a credential
-    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))  # g0:allow:secrets #424 env var name, not a credential
 
 
 def _decide(command: str):
@@ -57,7 +57,7 @@ def test_poll_block_shows_in_adapter_message(monkeypatch, tmp_path):
 
 
 def test_poll_rule_off_when_disabled(monkeypatch):
-    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
+    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")  # g0:allow:secrets #424 env var name, not a credential
     assert _decide("sleep 5") is None
 
 
@@ -99,7 +99,7 @@ def test_no_nudge(command, capsys, monkeypatch):
 
 
 def test_nudge_disabled(capsys, monkeypatch):
-    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
+    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")  # g0:allow:secrets #424 env var name, not a credential
     assert _hook_stdout("grep foo", capsys, monkeypatch) == (0, "")
 
 
