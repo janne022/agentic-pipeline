@@ -51,7 +51,7 @@ from .mcp_server import (
 )
 
 SERVER_NAME = "apipe-dev-mcp"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 DEFAULT_MAX_BYTES = 4096
 MIN_MAX_BYTES = 512
 WSL_DISTRO = "hermes-runner"

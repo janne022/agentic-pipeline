@@ -52,7 +52,7 @@ from .repo_graph.service import active_graph_store_path
 GraphQueryKind = Literal["definition", "references", "imports", "neighbors"]
 
 SERVER_NAME = "apipe-mcp"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 
 #: Tool-name -> documented maximum. `max_rows` counts returned rows (nodes or

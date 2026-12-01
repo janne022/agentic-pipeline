@@ -1,6 +1,6 @@
 [project]
 name = "agentic-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 description = "Generic agent pipeline toolkit: pipeline.yaml manifest, gate engine, apipe CLI"
 readme = "README.md"
 requires-python = ">=3.11"
