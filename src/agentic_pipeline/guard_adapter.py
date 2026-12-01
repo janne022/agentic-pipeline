@@ -206,13 +206,17 @@ _REDIRECT_ONLY_RE = re.compile(rf"^{_REDIRECT_OP}$")
 _REDIRECT_GLUED_RE = re.compile(rf"^{_REDIRECT_OP}\S+$")
 
 
-def _without_redirections(arguments: list[str]) -> list[str]:
+def _without_redirections(arguments: list[str]) -> tuple[list[str], bool]:
     """``arguments`` minus shell redirections (``2>&1``, ``> log``, ``&>log``).
 
     The plugin's tokenizers split ``2>&1`` into ``2``, ``>&``, ``1`` and leave
-    ``2>``/``>log`` as words; none of them is a refspec.
+    ``2>``/``>log`` as words; none of them is a refspec. The second item says a
+    bare digit was dropped as an fd number: ``2>x`` and ``2 >x`` tokenize alike,
+    and the latter pushes a branch ``2``, so the caller must not treat the push
+    as a pure deletion.
     """
     kept: list[str] = []
+    dropped_fd = False
     index = 0
     while index < len(arguments):
         token = arguments[index]
@@ -223,10 +227,11 @@ def _without_redirections(arguments: list[str]) -> list[str]:
             index += 1
         elif token.isdigit() and following is not None and _REDIRECT_ONLY_RE.match(following):
             index += 1  # the fd number shlex split off
+            dropped_fd = True
         else:
             kept.append(token)
             index += 1
-    return kept
+    return kept, dropped_fd
 
 
 def pushed_source(command: str) -> str | None:
@@ -246,7 +251,9 @@ def pushed_source(command: str) -> str | None:
     sends = not invocations
     source_found: str | None = None
     for raw_arguments in invocations:
-        arguments = _without_redirections(raw_arguments)
+        arguments, dropped_fd = _without_redirections(raw_arguments)
+        if dropped_fd:
+            sends = True
         positional, _all = plugin._push_positionals(arguments)
         refspecs = positional[1:]
         deleting = any(_is_delete_flag(token) for token in arguments)

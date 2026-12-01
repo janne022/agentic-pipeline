@@ -174,10 +174,19 @@ def test_odd_option_shapes_stay_gated_not_none(command, source):
     (f"{PUSH} origin feat >log.txt", "feat"),
     (f"{PUSH} origin feat &>log", "feat"),
     (f"{PUSH} origin feat 2> err.txt", "feat"),
-    (f"{PUSH} origin --delete old 2>&1", None),
+    (f"{PUSH} origin --delete old 2>&1", "HEAD"),
+    (f"{PUSH} origin --delete old 2>/dev/null", None),
 ])
 def test_redirections_are_not_the_pushed_ref(command, source):
     assert guard_adapter.pushed_source(command) == source
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin :old 1 >log",
+    f"{PUSH} origin :old 1 > log",
+])
+def test_a_digit_branch_before_a_redirect_still_reaches_the_gates(command):
+    assert guard_adapter.pushed_source(command) is not None
 
 
 @pytest.mark.parametrize("command", [
