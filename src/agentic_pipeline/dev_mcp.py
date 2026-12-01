@@ -378,10 +378,28 @@ _HEAD_LINE = re.compile(r"^\W*HEAD:\W*([0-9a-f]{7,40})\b", re.M)
 # "## qa-judge (Sonnet), round 1 (`2673bbd`): APPROVE",
 # "**qa-judge round 2: APPROVE** at head `<sha>`", "qa-judge verdict: **APPROVE** on head `<sha>`."
 _VERDICT_HEADING = re.compile(
-    r"^[ \t#*_>]*qa-judge\b(?P<rest>[^\n]*?)[ \t]*:[ \t*_`]*"
+    r"^(?P<pre>[ \t#*_]*)qa-judge\b(?P<rest>[^\n]*?)[ \t]*:[ \t*_`]*"
     r"(?P<verdict>APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)\b(?P<tail>[^\n]*)$", re.M)
 _ROUND = re.compile(r"\bround[ \t]+(\d+)", re.I)
-_SHORT_SHA = re.compile(r"\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b")
+# A SHA after head/at/on, or in backticks, needs no digit; a bare one does.
+_ANCHORED_SHA = re.compile(
+    r"(?:\b(?:head|at|on)[ \t]+`?|`)([0-9a-f]{7,40})\b`?(?![0-9a-zA-Z])", re.I)
+_BARE_SHA = re.compile(r"\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b")
+_ANCHOR_WORD = re.compile(r"\b(?:at|on)[ \t]+(?:head[ \t]+)?`?[0-9a-f]{7,40}\b", re.I)
+_VERDICT_WORD = re.compile(r"\bverdict\b", re.I)
+
+
+def _short_sha(text: str) -> str | None:
+    sha = _ANCHORED_SHA.search(text) or _BARE_SHA.search(text)
+    return sha.group(1) if sha else None
+
+
+def _is_verdict_line(match: re.Match[str]) -> bool:
+    """Headings count as is; other lines also need `verdict`, `round N` or `at|on [head] <sha>`."""
+    if "#" in match.group("pre"):
+        return True
+    text = match.group("rest") + " " + match.group("tail")
+    return bool(_VERDICT_WORD.search(text) or _ROUND.search(text) or _ANCHOR_WORD.search(text))
 
 
 def last_verdict(items: list[dict[str, Any]], head_sha: str) -> dict[str, Any] | None:
@@ -392,15 +410,14 @@ def last_verdict(items: list[dict[str, Any]], head_sha: str) -> dict[str, Any] |
         verdicts = _VERDICT.findall(body)
         head = _HEAD_LINE.search(body)
         judged = head.group(1) if head else None
-        matches = list(_VERDICT_HEADING.finditer(body))
+        matches = [m for m in _VERDICT_HEADING.finditer(body) if _is_verdict_line(m)]
         line_round = line_sha = None
         if matches:
             line = matches[-1]
             text = line.group("rest") + " " + line.group("tail")
             rnd = _ROUND.search(text)
             line_round = int(rnd.group(1)) if rnd else None
-            sha = _SHORT_SHA.search(text)
-            line_sha = sha.group(1) if sha else None
+            line_sha = _short_sha(text)
         if not verdicts:
             if not matches:
                 continue
