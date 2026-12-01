@@ -56,6 +56,16 @@ def commit_manifest(target: Path) -> None:
         proposed.read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def test_rules_body_documents_gate_command_with_dash_b():
+    assert "python -B .apipe/pipeline/run_gate.py <gate>" in install_claude.RULES_BODY
+    assert "python .apipe/pipeline/run_gate.py" not in install_claude.RULES_BODY
+
+
+def test_repo_claude_md_contains_installer_rules_block_verbatim():
+    text = (Path(__file__).resolve().parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    assert install_claude.rules_block() in text.replace("\r\n", "\n")
+
+
 def test_install_into_empty_repo_writes_everything(target, capsys):
     assert install(target) == 0
     out = capsys.readouterr().out
