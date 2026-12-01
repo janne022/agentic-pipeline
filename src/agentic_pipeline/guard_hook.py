@@ -13,7 +13,7 @@ The push gates still run the *pushed* repository's ``.apipe/pipeline/run_gate.py
 (written by ``apipe init``); a repository without one has no gates to run.
 
 The guard code ships in the wheel, so an installed package can guard; the hook
-fails closed (exit 2) if it cannot load it. ``missing_parts`` is empty.
+fails closed (exit 2) if it cannot load it.
 
 Main-thread fence (#311): before the adapter runs, ``main_thread_fence`` refuses
 (exit 2) a main-session ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` inside
@@ -90,15 +90,6 @@ def pipeline_root() -> Path:
     from agentic_pipeline import assets
 
     return assets.checkout_root() or Path(sys.prefix)
-
-
-def missing_parts(root: Path) -> list[str]:
-    """Files the guard needs under ``root`` that are not there.
-
-    The guard plugin is part of the package, so nothing is required from ``root``
-    any more; the list is kept so callers (``install doctor``) stay unchanged.
-    """
-    return []
 
 
 def _guard_disabled() -> bool:
@@ -236,12 +227,6 @@ def _record_refusal(raw: str, message: str) -> None:
 
 
 def main() -> int:
-    root = pipeline_root()
-    absent = missing_parts(root)
-    if absent:
-        print("pipeline-guard internal error (fail-closed): agentic-pipeline "
-              f"checkout {root} lacks {', '.join(absent)}", file=sys.stderr)
-        return 2
     try:
         raw = sys.stdin.read()
         message = None if _guard_disabled() else main_thread_fence(_parse_payload(raw))
