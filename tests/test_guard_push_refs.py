@@ -231,6 +231,13 @@ def test_pushed_source_with_the_real_resolver(repo):
     assert guard_adapter.pushed_source(f"{PUSH} origin :old 2 >log", resolves) == "2"
 
 
+def test_a_redirect_like_tag_on_a_tree_is_still_a_ref(repo):
+    _git("tag", "2", "HEAD^{tree}", cwd=repo)
+    resolves = guard_adapter._local_resolver(str(repo))
+    assert resolves("2") is True
+    assert guard_adapter.pushed_source(f"{PUSH} origin :old 2 >log", resolves) == "2"
+
+
 def test_hook_with_a_redirect_does_not_report_a_missing_ref(repo, monkeypatch, capsys):
     seen: list[str] = []
     monkeypatch.setattr(guard_adapter, "push_gate_failures",

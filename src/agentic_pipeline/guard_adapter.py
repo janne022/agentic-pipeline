@@ -242,7 +242,7 @@ def pushed_source(command: str, resolves: Callable[[str], bool] | None = None) -
 
     Shell redirections after the push (``2>&1``, ``> log``) are ignored when
     ``resolves`` is given: a redirect-like word whose source does not resolve to
-    a local commit cannot be a pushed ref (git aborts on it), so it is skipped as
+    a local object cannot be a pushed ref (git aborts on it), so it is skipped as
     a source candidate. It still counts as sending. Without ``resolves`` every
     word is a ref, as before (#488).
     """
@@ -276,11 +276,15 @@ def pushed_source(command: str, resolves: Callable[[str], bool] | None = None) -
 
 
 def _local_resolver(directory: str) -> Callable[[str], bool]:
-    """True when a name resolves to a commit in ``directory``; errors count as yes."""
+    """True when a name resolves to an object in ``directory``; errors count as yes.
+
+    No ``^{commit}`` peel: a ref to a tree or blob still exists, so it stays a
+    ref and the push gate's own commit check refuses it.
+    """
     def resolves(name: str) -> bool:
         try:
             proc = subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
+                ["git", "rev-parse", "--verify", "--quiet", name],
                 cwd=directory, capture_output=True, text=True, timeout=30,
             )
         except (OSError, subprocess.SubprocessError):
