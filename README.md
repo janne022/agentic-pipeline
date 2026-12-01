@@ -45,7 +45,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `decisions list` | List decision records. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions set` | Write a decision record beside its feature. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `deps scan` | Verify dependency decision records offline. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `docs agents` | Generate AGENTS.md (+ CLAUDE.md import) per service. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `docs agents` | Generate AGENTS.md per service. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ext` | Manage pipeline extensions. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `features readme` | Check or rewrite the generated feature list in README.md. | checkout-only |  |
 | `findings` | Pattern report over harvested qa-judge review findings. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
