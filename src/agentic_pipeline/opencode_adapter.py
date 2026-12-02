@@ -29,6 +29,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .model_routing import RoutingCeilingReached, RoutingError
+
 TESTED_VERSION = "1.18.10"
 SUPPORTED_VERSIONS = frozenset({TESTED_VERSION})
 
@@ -473,7 +475,9 @@ class OpenCodeAdapter:
         client: OpenCodeClient | None = None,
         model: str | None = None,
         clock: Callable[[], float] = time.monotonic,
+        router: Any = None,
     ) -> None:
+        self.router = router
         self.project_dir = Path(project_dir).resolve()
         self.executable = executable
         self._clock = clock
@@ -644,6 +648,22 @@ class OpenCodeAdapter:
                 return False
         return True
 
+    def _route(self, task: Mapping[str, Any], role: str) -> dict[str, Any] | None:
+        """Resolve the model before any native request; refuse, never fall back."""
+        if self.router is None:
+            return None
+        stage = "review" if role == ROLE_REVIEWER else "implement"
+        try:
+            return self.router.route(stage, task.get("agent_role"), task.get("routing_override"))
+        except RoutingCeilingReached as exc:
+            raise OpenCodeAdapterError(exc.code, str(exc), category="CHECKPOINT") from exc
+        except RoutingError as exc:
+            raise OpenCodeAdapterError(exc.code, str(exc), category="CONFIG_ERROR") from exc
+        except Exception as exc:
+            raise OpenCodeAdapterError(
+                "routing_failed", f"router raised {type(exc).__name__}", category="CONFIG_ERROR",
+            ) from exc
+
     def start(
         self,
         task: Mapping[str, Any],
@@ -679,8 +699,9 @@ class OpenCodeAdapter:
         if head_sha is not None and (not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha)):
             raise OpenCodeAdapterError("invalid_head_sha", "ownership.head_sha must be a full lowercase SHA", category="CONFIG_ERROR")
 
+        routing = self._route(task, role)
         client = self._require_client()
-        health = client.get("/global/health")
+        health =client.get("/global/health")
         if (not isinstance(health, dict) or health.get("healthy") is not True
                 or health.get("version") != version):
             raise OpenCodeAdapterError("unsupported_version", "server version is unavailable or differs from executable", category="CONFIG_ERROR")
@@ -731,7 +752,9 @@ class OpenCodeAdapter:
             "parts": [{"type": "text", "text": context}],
             "agent": role,
         }
-        if self.model:
+        if routing is not None:
+            prompt["model"] = {"providerID": routing["resolved_provider"], "modelID": routing["resolved_model"]}
+        elif self.model:
             provider_id, _, model_id = self.model.partition("/")
             if not provider_id or not model_id:
                 raise OpenCodeAdapterError(
@@ -765,6 +788,8 @@ class OpenCodeAdapter:
             "started_monotonic": self._clock(),
             "authenticated": False,
         }
+        if routing is not None:
+            record["routing"] = routing
         self._runs[run_id] = record
         return dict(record)
 
@@ -1026,6 +1051,7 @@ class OpenCodeAdapter:
             "tool_calls": list(observation.get("tool_calls") or []),
             "child_sessions": list(observation.get("child_sessions") or []),
             "evidence": [dict(item) for item in (evidence or ())],
+            **({"routing": dict(record["routing"])} if record.get("routing") else {}),
             "launcher_observed": True,
             "authenticated": False,
             "controller_validation_required": True,

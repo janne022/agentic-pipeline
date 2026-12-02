@@ -176,6 +176,19 @@ def test_router_model_used_and_recorded(tmp_path):
     assert receipt["routing"]["resolved_model"] == MODEL[1]
 
 
+def test_router_exception_becomes_routing_failed_without_message(tmp_path):
+    class Boom:
+        def route(self, *args):
+            raise RuntimeError("secret text")
+
+    fake, adapter = make(tmp_path, router=Boom())
+    with pytest.raises(ca.ClaudeAdapterError) as exc:
+        start(adapter)
+    assert (exc.value.code, exc.value.category) == ("routing_failed", "CONFIG_ERROR")
+    assert "secret text" not in str(exc.value) and isinstance(exc.value.__cause__, RuntimeError)
+    assert fake.launches == 0
+
+
 def test_unavailable_model_refused_without_fallback(tmp_path):
     fake, adapter = make(tmp_path, router=_router({}))
     with pytest.raises(ca.ClaudeAdapterError) as exc:

@@ -463,6 +463,10 @@ class CodexAdapter:
             raise CodexAdapterError(exc.code, str(exc), category="CHECKPOINT") from exc
         except RoutingError as exc:
             raise CodexAdapterError(exc.code, str(exc), category="CONFIG_ERROR") from exc
+        except Exception as exc:
+            raise CodexAdapterError(
+                "routing_failed", f"router raised {type(exc).__name__}", category="CONFIG_ERROR",
+            ) from exc
 
     @staticmethod
     def _public(record: Mapping[str, Any]) -> dict[str, Any]:

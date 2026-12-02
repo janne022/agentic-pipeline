@@ -278,6 +278,10 @@ class ClaudeAdapter:
             raise ClaudeAdapterError(exc.code, str(exc), category="CHECKPOINT") from exc
         except RoutingError as exc:
             raise ClaudeAdapterError(exc.code, str(exc), category="CONFIG_ERROR") from exc
+        except Exception as exc:
+            raise ClaudeAdapterError(
+                "routing_failed", f"router raised {type(exc).__name__}", category="CONFIG_ERROR",
+            ) from exc
 
     def command(self, definition: Mapping[str, Any], prompt: str, session_id: str, *, resume: bool,
                 model: str | None) -> list[str]:
