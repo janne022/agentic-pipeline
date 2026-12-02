@@ -35,6 +35,60 @@ _CONVENTIONS_ALLOWED: dict[str, tuple[str, ...]] = {
     "multi_project_orchestrator": MULTI_PROJECT_ORCHESTRATORS,  # g0:allow:secrets t_ef540eb0
 }
 
+# Per-repo settings kept in prose until now (#416). Declaring one changes no
+# behaviour yet: the consumers (agent-led init, BDD) read them later. Same
+# semantics as the three keys above: absent = undeclared default, `auto` =
+# detect, a stated value = declared fact.
+ON_OFF = ("on", "off")
+
+#: Languages the graph extractor really parses
+#: (`repo_graph.extract.PARSER_LANGUAGES`). This module may not import that
+#: package; `tests/test_conventions_settings.py` ties the two together.
+GRAPH_LANGUAGES = ("python", "typescript", "tsx")
+
+SETTINGS_DEFAULTS: dict[str, str | list[str]] = {
+    "repo_kind": "auto",
+    "ui_library": "auto",
+    "ui_styling": "auto",
+    "design_workflow": "off",
+    "bdd": "on",
+    "bdd_runner": "auto",
+    "e2e_runner": "auto",
+    "architecture": "vertical-slice",
+    "graph_at_init": "on",
+    "graph_languages": "auto",
+    "service_agent_files": "off",
+}
+
+_SETTINGS_ALLOWED: dict[str, tuple[str, ...]] = {
+    "repo_kind": (
+        "frontend", "backend", "fullstack", "library", "cli", "infra", "auto",
+    ),
+    "ui_library": ("shadcn", "heroui", "mui", "radix", "other", "none", "auto"),
+    "ui_styling": (
+        "tailwind", "css-modules", "vanilla-extract", "styled-components",
+        "css", "other", "none", "auto",
+    ),
+    "design_workflow": ON_OFF,
+    "bdd": ON_OFF,
+    "bdd_runner": ("cucumber-js", "pytest-bdd", "reqnroll", "other", "none", "auto"),
+    "e2e_runner": ("playwright", "cypress", "other", "none", "auto"),
+    "architecture": (
+        "vertical-slice", "layered", "clean", "modular-monolith", "other", "auto",
+    ),
+    "graph_at_init": ON_OFF,
+    "graph_languages": GRAPH_LANGUAGES + ("auto",),
+    "service_agent_files": ON_OFF,
+}
+
+#: Keys that accept YAML booleans (PyYAML reads unquoted on/off as bool).
+_ON_OFF_KEYS = frozenset(k for k, v in _SETTINGS_ALLOWED.items() if v == ON_OFF)
+
+_ALL_ALLOWED: dict[str, tuple[str, ...]] = {
+    **_CONVENTIONS_ALLOWED,
+    **_SETTINGS_ALLOWED,
+}
+
 
 @dataclass
 class Conventions:
@@ -58,6 +112,17 @@ class Conventions:
     # g0:allow:secrets t_ef540eb0 — the key name below is the manifest
     # vocabulary (D-V2), not a secret; the sweep fires on its length alone.
     multi_project_orchestrator: str = CONVENTIONS_DEFAULTS["multi_project_orchestrator"]  # g0:allow:secrets t_ef540eb0
+    repo_kind: str = "auto"
+    ui_library: str = "auto"
+    ui_styling: str = "auto"
+    design_workflow: str = "off"
+    bdd: str = "on"
+    bdd_runner: str = "auto"
+    e2e_runner: str = "auto"
+    architecture: str = "vertical-slice"
+    graph_at_init: str = "on"
+    graph_languages: str | list[str] = "auto"
+    service_agent_files: str = "off"
     declared: bool = field(default=False)
     declared_keys: frozenset[str] = field(default_factory=frozenset)
 
@@ -65,14 +130,18 @@ class Conventions:
         """This key is a fact the repo stated, not a D-V2 default."""
         return key in self.declared_keys  # g0:allow:secrets t_ef540eb0
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, str | list[str]]:
         # g0:allow:secrets t_ef540eb0 — manifest key names below (D-V2), not
         # secrets; the entropy sweep fires on the pipeline's own vocabulary.
-        return {
+        out: dict[str, str | list[str]] = {
             "js_package_manager": self.js_package_manager,  # g0:allow:secrets t_ef540eb0
             "python_env": self.python_env,
             "multi_project_orchestrator": self.multi_project_orchestrator,  # g0:allow:secrets t_ef540eb0
         }
+        for key in SETTINGS_DEFAULTS:
+            value = getattr(self, key)
+            out[key] = list(value) if isinstance(value, list) else value
+        return out
 
 
 def validate_conventions(  # g0:allow:secrets t_ef540eb0
@@ -91,23 +160,52 @@ def validate_conventions(  # g0:allow:secrets t_ef540eb0
         return Conventions(declared=False)
     stated = set()
     for key in conventions_raw:
-        if key not in _CONVENTIONS_ALLOWED:
+        if key not in _ALL_ALLOWED:
             errors.append(
                 f"conventions.{key}: unknown conventions key "
-                f"(allowed: {', '.join(_CONVENTIONS_ALLOWED)})"
+                f"(allowed: {', '.join(_ALL_ALLOWED)})"
             )
         else:
             stated.add(key)
     conv = Conventions(declared=True, declared_keys=frozenset(stated))
-    for key, allowed in _CONVENTIONS_ALLOWED.items():
+    for key, allowed in _ALL_ALLOWED.items():
         value = conventions_raw.get(key)
         if value is None:
             continue  # absent key -> that key's default (still UNDECLARED)
+        if key == "graph_languages":
+            checked = _check_graph_languages(value, allowed)
+            if checked is None:
+                errors.append(_unknown_value(key, value, allowed))
+            else:
+                conv.graph_languages = checked
+            continue
+        if key in _ON_OFF_KEYS and isinstance(value, bool):
+            value = "on" if value else "off"  # PyYAML reads unquoted on/off
         if not isinstance(value, str) or value not in allowed:
-            errors.append(
-                f"conventions.{key}: unknown value {value!r} "
-                f"(allowed: {', '.join(allowed)})"
-            )
+            errors.append(_unknown_value(key, value, allowed))
         else:
             setattr(conv, key, value)
     return conv
+
+
+def _unknown_value(key: str, value: object, allowed: tuple[str, ...]) -> str:
+    return (
+        f"conventions.{key}: unknown value {value!r} "
+        f"(allowed: {', '.join(allowed)})"
+    )
+
+
+def _check_graph_languages(
+    value: object, allowed: tuple[str, ...]
+) -> str | list[str] | None:
+    """`auto`, or a nonempty duplicate-free list of allowed languages."""
+    if value == "auto":
+        return "auto"
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(v, str) and v in allowed and v != "auto" for v in value)
+        or len(set(value)) != len(value)
+    ):
+        return None
+    return list(value)

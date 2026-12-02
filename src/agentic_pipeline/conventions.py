@@ -26,7 +26,10 @@ from .agentdocs import (  # noqa: F401  (re-export)
     SERVICE_MARKERS,
     service_dirs,
 )
-from .conventions_schema import CONVENTIONS_DEFAULTS  # noqa: F401  (re-export)
+from .conventions_schema import (  # noqa: F401  (CONVENTIONS_DEFAULTS re-export)
+    CONVENTIONS_DEFAULTS,
+    SETTINGS_DEFAULTS,
+)
 from .manifest import Manifest, load_validate
 
 # JS lockfiles -> the manager that owns them. The lockfile is what the tool
@@ -62,7 +65,7 @@ class Conflict:
 
 @dataclass
 class ConventionsReport:
-    conventions: dict[str, str]  # declared value or "undeclared" per key
+    conventions: dict[str, str | list[str]]  # declared value or "undeclared" per key
     js_artifacts: dict[str, str] = field(default_factory=dict)  # file -> manager
     python_artifacts: dict[str, str] = field(default_factory=dict)
     services: list[str] = field(default_factory=list)  # sibling service dirs (D-V5)
@@ -231,6 +234,18 @@ def format_report(report: ConventionsReport) -> list[str]:
         "multi_project_orchestrator",  # g0:allow:secrets t_ef540eb0
     ):  # g0:allow:secrets t_ef540eb0
         lines.append(f"{key}: {report.conventions.get(key, 'undeclared')}")
+    # Per-repo settings (#416). None of them has an artifact this module
+    # already reads, so a declared `auto` is "not detected" - no new detection.
+    for key in SETTINGS_DEFAULTS:
+        value = report.conventions.get(key, "undeclared")
+        if value == "undeclared":
+            lines.append(f"{key}: not declared")
+        elif value == "auto":
+            lines.append(f"{key}: auto (not detected)")
+        elif isinstance(value, list):
+            lines.append(f"{key}: {', '.join(value)}")
+        else:
+            lines.append(f"{key}: {value}")
     if report.js_artifacts:
         lines.append(
             "js artifacts: "
