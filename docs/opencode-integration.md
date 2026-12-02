@@ -254,9 +254,20 @@ get `sandbox_mode = "read-only"`). A differing existing file or entry is a
 conflict: the command lists it and exits 1 unless `--force` is given. No model
 names are rendered; the routing policy picks the model by tier.
 
-`apipe agent doctor --harness ... [--repo .]` prints `missing:`,
-`misconfigured:` and `unknown:` roles and exits 1 unless the config matches the
-manifest (0 when clean, 2 for an unreadable config). Neither command starts a
+`apipe agent doctor --harness ... [--repo .] [--allow-agent NAME ...]` prints
+`missing:`, `misconfigured:` and `unknown:` roles and exits 1 unless the config
+matches the manifest (0 when clean, 2 for an unreadable config). `--allow-agent`
+(repeatable) stops NAME being reported as `unknown`; a built-in role name is
+still checked for `missing` and `misconfigured`.
+
+For opencode, `init` keeps the key order of your `opencode.json` (new keys are
+appended; an up-to-date file stays byte-identical) and writes it atomically
+(temp file, then replace; a symlinked file stays a symlink). Read-only roles
+with Bash get a pattern table instead of `"allow"`: `"*": "deny"` first, then
+allowed read commands (git read commands, `gh pr view/diff/checks`, pytest, the
+gate runner), because OpenCode applies the last matching pattern. These
+patterns are a guard rail, not a sandbox. A read-only role that still has
+`bash: allow` is reported as `misconfigured`; re-run `init --force`. Neither command starts a
 harness. Whether the harness enforces the rendered permissions is unverified
 until the owner runs `scripts/probe_agent_permissions_live.py`. The adapters'
 run start does not call the doctor yet.
