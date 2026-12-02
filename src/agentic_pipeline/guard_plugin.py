@@ -587,15 +587,8 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
 def _shell_tokens(value: str, escapes: bool = True) -> list[str]:
     value = _shorten_long_words(value)
     try:
-        import shlex
-
-        lexer = shlex.shlex(_comment_free(value, escapes), posix=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""  # comments are cut by _logical_lines, as bash does
-        if not escapes:
-            lexer.escape = ""
-            lexer.escapedquotes = ""
-        return list(lexer)
+        # comments are cut by _logical_lines, as bash does
+        return _split_line(_comment_free(value, escapes), escapes, punctuation=False)
     except ValueError:
         return value.split()
 
@@ -1214,13 +1207,19 @@ _SHLEX_WORD_RUN_RE = {
     True: re.compile(r"""[^ \t\r\n();<>|&'"\\]+"""),
     False: re.compile(r"""[^ \t\r\n();<>|&'"]+"""),
 }
+_SHLEX_PLAIN_WORD_RUN_RE = {
+    True: re.compile(r"""[^ \t\r\n'"\\]+"""),
+    False: re.compile(r"""[^ \t\r\n'"]+"""),
+}
 _SHLEX_DQ_STOP_RE = re.compile(r'["\\]')
 
 
-def _split_line(line: str, escapes: bool) -> list[str]:
+def _split_line(line: str, escapes: bool, punctuation: bool = True) -> list[str]:
     """Tokens ``shlex.shlex(line, posix=True, punctuation_chars=_SHELL_PUNCTUATION)``
     yields with ``whitespace_split``, no commenters and, without ``escapes``,
     ``escape = escapedquotes = ""``; ``ValueError`` where shlex raises it.
+    With ``punctuation=False`` shlex has no ``punctuation_chars``: ``a;b`` is
+    one word.
 
     shlex grows a token by one-character string concatenation, so a long quoted
     argument costs the square of its length. This scans quoted spans and word
@@ -1229,12 +1228,13 @@ def _split_line(line: str, escapes: bool) -> list[str]:
     tokens: list[str] = []
     index = 0
     size = len(line)
-    word_run = _SHLEX_WORD_RUN_RE[escapes]
+    word_run = (_SHLEX_WORD_RUN_RE if punctuation else _SHLEX_PLAIN_WORD_RUN_RE)[escapes]
+    stops = _SHELL_PUNCTUATION if punctuation else ""
     while True:
         index = _SHLEX_SKIP_RE.match(line, index).end()  # type: ignore[union-attr]
         if index >= size:
             return tokens
-        if line[index] in _SHELL_PUNCTUATION:
+        if line[index] in stops:
             run = _SHLEX_PUNCT_RUN_RE.match(line, index)
             tokens.append(run.group())  # type: ignore[union-attr]
             index = run.end()  # type: ignore[union-attr]
@@ -1242,7 +1242,7 @@ def _split_line(line: str, escapes: bool) -> list[str]:
         parts: list[str] = []
         while index < size:
             char = line[index]
-            if char in " \t\r\n" or char in _SHELL_PUNCTUATION:
+            if char in " \t\r\n" or char in stops:
                 break
             if char == "'" or (char == '"' and not escapes):
                 end = line.find(char, index + 1)
@@ -1425,19 +1425,12 @@ def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
 
 def _quotes_balance(command: str, escapes: bool) -> bool:
     """True when the whole text (newlines as plain whitespace) tokenizes."""
-    import shlex
-
     try:
-        lexer = shlex.shlex(
+        _split_line(
             _comment_free(_strip_heredoc_bodies(_shorten_long_words(command)), escapes),
-            posix=True,
+            escapes,
+            punctuation=False,
         )
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        if not escapes:
-            lexer.escape = ""
-            lexer.escapedquotes = ""
-        list(lexer)
     except ValueError:
         return False
     return True
