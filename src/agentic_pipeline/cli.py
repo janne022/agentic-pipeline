@@ -457,6 +457,11 @@ def main(argv: list[str] | None = None) -> int:
     p_tools_pick.add_argument("--session", default=None, help="session id (default: most recent)")
     p_tools_pick.add_argument("--all", action="store_true", dest="all_sessions",
                               help="one row per recorded session")
+    p_usage = report_sub.add_parser(
+        "usage", help="calls per pipeline tool and role, and tools never called (activity ledger)")
+    p_usage.add_argument("--since", default=None, help="only calls on or after YYYY-MM-DD (UTC)")
+    p_usage.add_argument("--repo", default=".", type=Path)
+    p_usage.add_argument("--json", action="store_true", dest="as_json")
     p_tour_rep = report_sub.add_parser(
         "tournaments", help="how often a prototype tournament changed the decision")
     p_tour_rep.add_argument("--since", default=None, help="only runs on or after YYYY-MM-DD")
@@ -576,6 +581,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, sort_keys=True) if args.as_json
               else tournaments.format_summary(summary))
         return 0
+
+    if args.command == "report" and args.report_operation == "usage":
+        from .usage_report import usage_report_main
+
+        return usage_report_main(args.repo.resolve(), args.since, args.as_json)
 
     if args.command == "report":
         from .activity_ledger import guard_report_main, report_main, tools_report_main

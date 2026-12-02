@@ -6,7 +6,9 @@ status: current
 covers:
   - src/agentic_pipeline/activity_ledger.py
   - tests/test_activity_ledger.py
-fingerprint: sha256:9bab40d87fd5a81b6daa240ce969bf729e24c923977440df841e88c49b75add9
+  - src/agentic_pipeline/usage_report.py
+  - tests/test_report_usage.py
+fingerprint: sha256:2a6f2fb7cf5f25be316bf2c375587cb9a7cee2c7d2a0eec7dfd72a5643e433e4
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
@@ -60,6 +62,33 @@ uv run apipe report tools [--repo PATH] [--session ID | --all]
 Prints `session  bash-calls  shell-search  poll`, one row per session file
 (sorted by mtime; default: the most recent). An unknown session exits 2; with no
 Bash entries it prints `no tool-misuse data recorded`.
+
+## Pipeline tool calls (`apipe` field) and `apipe report usage`
+
+A `Bash`/`PowerShell` line may carry `"apipe": [...]`, a sorted list of the
+`apipe` command names run in the command, for example `["labels", "report
+guard"]`. It reads `apipe ...` and `uv run [options] apipe ...`, through the
+wrappers above. (`python -m agentic_pipeline.cli` is not a working entry point,
+so it is not read.) A name is always one from the static tuple
+`APIPE_COMMAND_NAMES` (the leaf ids of `feature_surfaces.cli_ids()`; a test
+fails until a new subcommand is added), or `?` for anything else: an argument is
+never stored, and nothing after a known leaf is read. The hook does not import
+`agentic_pipeline.cli`. MCP tools need no field: `tool` already holds
+`mcp__apipe__<tool>` and `mcp__apipe-dev__<tool>`.
+
+```bash
+uv run apipe report usage [--since YYYY-MM-DD] [--repo PATH] [--json]
+```
+
+Reads every ledger file under `.apipe/runs` and prints calls per pipeline tool
+(`cli:<name>`, `mcp:<tool>`, `mcp-dev:<tool>`) and role (`actor`), with a total,
+then every CLI command and MCP tool with zero calls in the window. Only
+`PostToolUse` lines are calls; `guard_refusal` lines and `PreToolUse` lines are
+not. `--since` compares UTC dates and includes that day; a malformed date exits
+2. It states the number of sessions, the first and last timestamp, and that calls
+recorded before the field existed carry no subcommand names. With no data it
+says so and prints no zero-call list; with only guard refusals it says the
+activity hook seems not to be registered.
 
 ## Guard refusals (`guard_refusal` lines)
 
