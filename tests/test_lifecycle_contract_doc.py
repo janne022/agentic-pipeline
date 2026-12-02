@@ -54,4 +54,12 @@ def test_transition_table_matches_controller():
 def test_error_class_table_has_rows_and_stale_line_is_fixed():
     assert len(table_rows(section("Error classes"))) >= 5
     assert "Recovery does not yet quarantine" not in DOC.read_text(encoding="utf-8")
-    assert "provisional" in DOC.read_text(encoding="utf-8").splitlines()[0]
+
+
+def test_contract_is_frozen_as_v1():
+    text = DOC.read_text(encoding="utf-8")
+    assert "(v1)" in text.splitlines()[0]
+    status = text.split("**Status:**", 1)[1].split("\n\n", 1)[0]
+    assert re.search(r"[0-9a-f]{40}", status)
+    assert re.search(r"\d{4}-\d{2}-\d{2}", status)
+    assert "## Changing the contract" in text
