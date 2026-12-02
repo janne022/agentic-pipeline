@@ -796,6 +796,8 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
             {"id": "M1", "depends_on": [], "requirements": ["REQ-PUB-1"], "case_ids": ["public-page;renders"], "surfaces": ["domain"], "risk": "low", "architecture": "served-web", "visible_behavior": False},
             {"id": "M2", "depends_on": ["M1"], "requirements": ["REQ-THEME-1"], "case_ids": ["themes;tenant-isolated"], "failure_case_ids": ["themes;tenant-isolated"], "surfaces": ["db", "auth"], "risk": "high", "architecture": "served-postgresql", "visible_behavior": False},
         ],
+        "asvs": {"version": "5.0.0", "in_scope": ["V8.2"],
+                 "mappings": [{"category": "V8.2", "requirement_ids": ["REQ-THEME-1"], "invariant_ids": [], "asvs_ids": ["V8.2.1"]}]},
     }
 
     scenarios: dict[str, dict[str, Any]] = {}
@@ -1113,6 +1115,8 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
             {"id": "M1", "depends_on": [], "requirements": ["REQ-C1"], "case_ids": ["c1;pass"], "failure_case_ids": ["c1;pass"], "surfaces": ["controller"], "risk": "high", "architecture": "controller-sqlite", "visible_behavior": False},
             {"id": "M2", "depends_on": ["M1"], "requirements": ["REQ-C2"], "case_ids": ["c2;pass"], "failure_case_ids": ["c2;pass"], "surfaces": ["db", "auth"], "risk": "high", "architecture": "served-postgresql", "visible_behavior": False},
         ],
+        "asvs": {"version": "5.0.0", "in_scope": ["V8.2"],
+                 "mappings": [{"category": "V8.2", "requirement_ids": ["REQ-C2"], "invariant_ids": [], "asvs_ids": ["V8.2.1"]}]},
     }
 
     outcomes = ("zero exit without protocol", "crash after commit", "runtime deadline")
