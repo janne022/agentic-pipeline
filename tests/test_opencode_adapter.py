@@ -406,6 +406,64 @@ def test_start_sends_model_as_provider_and_model_ids():
         start_run(invalid)
 
 
+def _oc_router(available):
+    from agentic_pipeline import model_routing as mr
+    root = Path(__file__).resolve().parents[1]
+    policy = json.loads((root / ".apipe/model-policy.json").read_text("utf-8"))
+    for tier in ("strong", "standard", "cheap"):
+        policy["tiers"][tier] = {"provider": "anthropic", "model": "oc-routed"}
+    policy["allowlist"].update(provider="anthropic", allowed_providers=["anthropic"], allowed_models=["oc-routed"])
+    policy["allowlist"]["tier_defaults"] = {k: "oc-routed" for k in policy["allowlist"]["tier_defaults"]}
+    return mr.DispatchRouter(mr.validate_model_policy(policy), mr.StaticAvailability(available), harness="opencode")
+
+
+def _prompts(client):
+    return [call[2] for call in client.calls if call[1].endswith("/prompt_async")]
+
+
+def test_routed_model_is_sent_and_recorded_in_receipt():
+    adapter, client = make_adapter(model="opencode/ignored")
+    adapter.router = _oc_router({"anthropic": ["oc-routed"]})
+    record = start_run(adapter)
+    assert _prompts(client)[0]["model"] == {"providerID": "anthropic", "modelID": "oc-routed"}
+    assert record["routing"]["resolved_model"] == "oc-routed"
+    receipt = adapter.build_receipt(record, outcome="blocked")
+    assert receipt["routing"]["resolved_model"] == "oc-routed"
+    assert adapter.submit_result(receipt)["accepted"] is True
+
+
+def test_unavailable_routed_model_is_refused_before_any_request():
+    adapter, client = make_adapter()
+    adapter.router = _oc_router({})
+    with pytest.raises(oc.OpenCodeAdapterError) as exc:
+        start_run(adapter)
+    assert exc.value.code == "model_unavailable"
+    assert client.calls == []
+
+
+def test_router_exception_becomes_routing_failed_without_message():
+    class Boom:
+        def route(self, *args):
+            raise RuntimeError("secret text")
+
+    adapter, client = make_adapter()
+    adapter.router = Boom()
+    with pytest.raises(oc.OpenCodeAdapterError) as exc:
+        start_run(adapter)
+    assert (exc.value.code, exc.value.category) == ("routing_failed", "CONFIG_ERROR")
+    assert "secret text" not in exc.value.diagnostic and "secret text" not in str(exc.value)
+    assert isinstance(exc.value.__cause__, RuntimeError)
+    assert client.calls == []
+
+
+def test_start_without_router_sends_no_model_and_no_routing():
+    adapter, client = make_adapter()
+    record = start_run(adapter)
+    assert "model" not in _prompts(client)[0]
+    assert "routing" not in record
+    assert "routing" not in adapter.build_receipt(record, outcome="blocked")
+
+
 def test_start_refuses_unowned_or_mismatched_injected_client():
     client = FakeClient()
     adapter = oc.OpenCodeAdapter(project_dir=Path.cwd(), version=oc.TESTED_VERSION, client=client)
