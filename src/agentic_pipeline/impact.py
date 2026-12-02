@@ -52,6 +52,7 @@ The payload is advisory input at review start, not a gate.
 from __future__ import annotations
 
 from collections import deque
+import os
 from pathlib import Path, PurePosixPath
 import re
 from typing import Any
@@ -327,6 +328,20 @@ def _crossings(joins: list[dict], reached: dict, incoming: dict, text_of) -> lis
     return out
 
 
+def _inside_repo(repo: Path, target: str) -> str | None:
+    """The repo-relative POSIX path `target` names, or None if it resolves
+    outside `repo` (`..`, an absolute path elsewhere, a symlink out). Decided
+    from the path alone, before any file-existence check, so an outside target
+    behaves the same whether or not the file exists. `repo` is resolved."""
+    try:
+        candidate = Path(target)
+        if not candidate.is_absolute():
+            candidate = repo / candidate
+        return candidate.resolve().relative_to(repo).as_posix()
+    except (ValueError, OSError, RuntimeError):
+        return None
+
+
 def _resolve_targets(repo: Path, targets: list[str], nodes: list[dict]) -> list[str]:
     files = {n["file"] for n in nodes if n.get("file")}
     by_name: dict[str, list[str]] = {}
@@ -336,9 +351,15 @@ def _resolve_targets(repo: Path, targets: list[str], nodes: list[dict]) -> list[
     seeds: list[str] = []
     for target in targets:
         rel = str(target).replace(str(repo) + "/", "").strip("/")
-        if rel in files or (repo / rel).is_file():
-            seeds.append(rel)
-            continue
+        inside = _inside_repo(repo, str(target))
+        if inside is not None:
+            # An absolute path is reported repo-relative; a relative one keeps
+            # the form the caller wrote, as it always has.
+            if os.path.isabs(str(target)):
+                rel = inside
+            if rel in files or (repo / rel).is_file():
+                seeds.append(rel)
+                continue
         node = next((n for n in nodes if n["id"] == target), None)
         if node is not None and node.get("file"):
             seeds.append(node["file"])
