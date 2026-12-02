@@ -216,7 +216,7 @@ def test_walk_skips_dependency_dirs_vendored_and_symlinks(tmp_path, capsys):
     put(tmp_path, "real/package.json", "{}")
     try:
         os.symlink(tmp_path / "real", tmp_path / "link", target_is_directory=True)
-    except (OSError, NotImplementedError):
+    except OSError:
         pytest.skip("symlinks unavailable")
     doc = run_json(tmp_path, capsys)
     assert doc["facts"]["services"] == [{"dir": "real", "stack": "node"}]
