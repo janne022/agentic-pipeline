@@ -70,8 +70,10 @@ apipe controller --repo . record-review ... --reviewer owner --idempotency-key K
 ```
 
 `allowed_signers` lines look like `owner namespaces="apipe-approval" ssh-ed25519 AAAA...`. For a test
-correction the payload is `payload_for(root, "test_correction", ...)` in `agentic_pipeline._controller_approvals`;
-`approve_test_correction` has no CLI subcommand yet, so it is called from Python.
+correction, the same flow works with `approve-test-correction --feature F --correction-id N --approver owner
+--diff-hash H --contract-hash C --print-payload > payload.json`, then sign it and pass `--signature-file`.
+`--print-payload` is read only and refuses (`correction_not_pending`, `stale_test_correction`) when the request
+is unknown, decided or stale. Both `--print-payload` commands write the exact bytes, with no trailing newline.
 
 ## Known limits of this change
 

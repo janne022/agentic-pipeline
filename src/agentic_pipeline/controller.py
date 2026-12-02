@@ -161,6 +161,31 @@ for _cls in (_CoreMixin, _FeaturesMixin, _DispatchMixin, _VerificationMixin, _CI
 del _cls, _name, _member
 
 
+def _write_stdout_bytes(data: bytes) -> None:
+    """Write exact bytes to stdout: no added newline, no CRLF translation (the owner signs these bytes)."""
+    import sys
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def _require_pending_correction(ctrl: "Controller", args: Any) -> None:
+    """Read-only precondition of ``approve-test-correction --print-payload``: the same refusals as
+    ``approve_test_correction`` (``correction_not_pending``, ``stale_test_correction``), with no write."""
+    feature = ctrl.get_feature(args.feature)
+    row = next((c for c in ctrl.list_test_corrections(args.feature) if c["correction_id"] == args.correction_id), None)
+    if row is None or row["status"] != "REQUESTED":
+        raise ControllerError("correction_not_pending", "$.correction_id", "pending correction request",
+                              row["status"] if row else None, category="RUN_PROTOCOL_ERROR", retryable=False)
+    current = Controller._correction_hash(feature, row["paths"])
+    contract = feature["contract_sha256"]
+    if (args.contract_hash != contract or row["contract_hash"] != contract
+            or args.diff_hash != current or row["diff_hash"] != current):
+        raise ControllerError("stale_test_correction", "$.diff_hash", [current, contract],
+                              [args.diff_hash, args.contract_hash], category="RUN_PROTOCOL_ERROR", retryable=False,
+                              required_action="review the current diff and contract and use their hashes")
+
+
 def controller_cli_main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `apipe controller <subcommand>`."""
     import argparse
@@ -225,6 +250,8 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_atc.add_argument("--diff-hash", required=True, help="hash of the diff you reviewed")
     p_atc.add_argument("--contract-hash", required=True, help="hash of the contract you reviewed")
     p_atc.add_argument("--signature-file", default=None, help="SSH signature, when approvals.require_signature lists test_correction")
+    p_atc.add_argument("--print-payload", action="store_true",
+                       help="print the canonical payload to sign (read only; refused when the request is stale) and exit")
 
     p_rjc = sub.add_parser("reject-test-correction", help="reject a pending correction request")
     p_rjc.add_argument("--feature", required=True)
@@ -491,6 +518,13 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             out = ctrl.request_test_correction(args.feature, requester=args.requester, reason=args.reason,
                                                paths=args.paths, case_ids=args.case_ids, diff_hash=diff_hash)
         elif args.subcommand == "approve-test-correction":
+            if args.print_payload:
+                from ._controller_approvals import payload_for
+                _require_pending_correction(ctrl, args)  # read only; never helps sign a stale request
+                _write_stdout_bytes(payload_for(ctrl.root, "test_correction", feature_id=args.feature,
+                                                correction_id=args.correction_id, diff_hash=args.diff_hash,
+                                                contract_hash=args.contract_hash, signer=args.approver.strip()))
+                return 0
             signature = Path(args.signature_file).read_text(encoding="utf-8") if args.signature_file else None
             out = ctrl.approve_test_correction(args.feature, args.correction_id, approver=args.approver,
                                                diff_hash=args.diff_hash, contract_hash=args.contract_hash,
@@ -636,9 +670,9 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             visual = json.loads(args.visual_json) if args.visual_json else None
             if args.print_payload:
                 from ._controller_approvals import payload_for
-                sys.stdout.write(payload_for(ctrl.root, "review_verdict", feature_id=args.feature, head_sha=args.head_sha,
-                                             verdict=args.verdict, findings=defects or [],
-                                             signer=args.reviewer.strip()).decode("utf-8"))
+                _write_stdout_bytes(payload_for(ctrl.root, "review_verdict", feature_id=args.feature,
+                                                head_sha=args.head_sha, verdict=args.verdict, findings=defects or [],
+                                                signer=args.reviewer.strip()))
                 return 0
             signature = Path(args.signature_file).read_text(encoding="utf-8") if args.signature_file else None
             out = ctrl.record_review_verdict(

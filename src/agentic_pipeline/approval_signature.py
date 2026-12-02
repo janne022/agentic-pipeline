@@ -18,6 +18,17 @@ Signing (owner, outside the agent's reach)::
     apipe controller record-review ... --print-payload > payload.json
     ssh-keygen -Y sign -f ~/.ssh/apipe_approver -n apipe-approval payload.json   # writes payload.json.sig
     apipe controller record-review ... --signature-file payload.json.sig
+
+A test correction is signed the same way; ``--print-payload`` is read only and refuses (typed error on
+stderr, exit 1) when the request is unknown, already decided or stale, so it never yields a payload for a
+request that could not be approved::
+
+    apipe controller approve-test-correction --feature F --correction-id N --approver owner \\
+        --diff-hash H --contract-hash C --print-payload > payload.json
+    ssh-keygen -Y sign -f ~/.ssh/apipe_approver -n apipe-approval payload.json
+    apipe controller approve-test-correction ... --signature-file payload.json.sig
+
+stdout carries the exact payload bytes, with no trailing newline.
 """
 from __future__ import annotations
 

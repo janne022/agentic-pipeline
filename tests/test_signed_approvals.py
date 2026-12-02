@@ -433,6 +433,63 @@ def test_cli_print_payload_matches_what_the_controller_verifies(tmp_path, keys, 
     assert Controller  # imported for the surface
 
 
+def _tc_argv(e, *extra, approver="owner", **override):
+    h = {**e.hashes, **override}
+    return ["--db", str(e.db), "--repo", str(e.root), "approve-test-correction", "--feature", "f",
+            "--correction-id", str(e.cid), "--approver", approver, "--diff-hash", h["diff_hash"],
+            "--contract-hash", h["contract_hash"], *extra]
+
+
+def _db_dump(db):
+    import sqlite3
+    with sqlite3.connect(db) as conn:
+        return list(conn.iterdump())
+
+
+def test_cli_correction_print_payload_signs_and_is_accepted(env, keys, capsysbinary):
+    e = _correction(env, keys)
+    before = _db_dump(e.db)
+    assert controller_cli_main(_tc_argv(e, "--print-payload")) == 0
+    printed = capsysbinary.readouterr().out
+    assert printed == _corr_payload(e) and not printed.endswith(b"\n")
+    assert _db_dump(e.db) == before and _status(e) == "REQUESTED"  # read only: no approval, no journal event
+    sigfile = e.db.parent / "payload.sig"
+    sigfile.write_text(keys.sign(printed, "owner-key"), encoding="utf-8")
+    assert controller_cli_main(_tc_argv(e, "--signature-file", str(sigfile))) == 0
+    assert json.loads(capsysbinary.readouterr().out)["signed_by"]["signer"] == "owner"
+    assert _status(e) == "APPROVED"
+
+
+def test_cli_correction_print_payload_refuses_unknown_decided_and_stale(env, keys, capsysbinary):
+    e = _correction(env, keys)
+    before = _db_dump(e.db)
+
+    def refused(code, argv):
+        assert controller_cli_main(argv) == 1
+        out = capsysbinary.readouterr()
+        assert out.out == b"" and code in out.err.decode()
+
+    refused("stale_test_correction", _tc_argv(e, "--print-payload", diff_hash="d" * 64))
+    refused("stale_test_correction", _tc_argv(e, "--print-payload", contract_hash="e" * 64))
+    unknown = _tc_argv(e, "--print-payload")
+    unknown[unknown.index("--correction-id") + 1] = str(e.cid + 99)
+    refused("correction_not_pending", unknown)
+    assert _db_dump(e.db) == before
+    _approve(e, keys.sign(_corr_payload(e), "owner-key"))
+    refused("correction_not_pending", _tc_argv(e, "--print-payload"))
+
+
+def test_cli_print_payload_bypasses_text_newline_translation(env, keys, monkeypatch):
+    import io
+    e = _correction(env, keys)
+    raw = io.BytesIO()
+    text = io.TextIOWrapper(raw, encoding="utf-8", newline="\r\n")  # what a Windows console stdout does
+    monkeypatch.setattr(sys, "stdout", text)
+    assert controller_cli_main(_tc_argv(e, "--print-payload")) == 0
+    text.flush()
+    assert raw.getvalue() == _corr_payload(e)
+
+
 def test_invalid_unrelated_section_neither_disables_nor_blocks_approvals(env, keys):
     e = _correction(env, keys)
     with (e.root / ".apipe" / "pipeline.yaml").open("a", encoding="utf-8") as fh:
