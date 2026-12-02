@@ -349,6 +349,13 @@ def invariant_layers(invariants, milestone: str) -> dict:
     return {layer: sorted(ids) for layer, ids in demanded.items()}
 
 
+def invariant_layer_argv(layer: str) -> list[str]:
+    """The one trusted command of an invariant-driven layer (a pytest marker run)."""
+    if layer not in INVARIANT_LAYERS:
+        raise ContractError('UNKNOWN_LAYER', '$.layer', 'an invariant layer', layer)
+    return ['uv', 'run', 'pytest', 'tests', '-q', '-m', layer]
+
+
 def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
                      architecture: str, visible_behavior: bool, invariants: list | None = None) -> tuple[dict, dict]:
     """Resolve required layers and load candidate skill text, not installed copies.
@@ -388,7 +395,7 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
         if layer == 'unit':
             return ['uv', 'run', 'pytest', 'tests/v2', '-q']
         if layer in INVARIANT_LAYERS:
-            return ['uv', 'run', 'pytest', 'tests', '-q', '-m', layer]
+            return invariant_layer_argv(layer)
         return ['uv', 'run', 'python', '-m', 'agentic_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else [])
 
     def _cases(layer):

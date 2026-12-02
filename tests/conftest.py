@@ -30,6 +30,10 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def pytest_configure(config):
+    from agentic_pipeline.testing_contracts import INVARIANT_LAYERS
+
+    for layer in INVARIANT_LAYERS:
+        config.addinivalue_line("markers", f"{layer}: invariant-driven test layer '{layer}' (testing_contracts.INVARIANT_LAYERS)")
     config.addinivalue_line("markers", "real_spec_verification: do not auto-record a spec-verification verdict")
 
 

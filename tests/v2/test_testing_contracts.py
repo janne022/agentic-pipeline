@@ -84,7 +84,7 @@ def test_staged_testing_skills_install_and_detect_drift(tmp_path):
     receipt = executor.verify_staged_skills(Path(__file__).resolve().parents[2], tmp_path / 'profiles')
     assert receipt['install_exit'] == 0 and receipt['check_exit'] == 0
     assert receipt['drift_exit'] == 1 and receipt['repair_check_exit'] == 0
-    assert len(receipt['testing_skills']) == 8
+    assert len(receipt['testing_skills']) == 13
 
 
 # --- planning outputs: schema_version, risk, invariants, failure paths (issue #147) ---
