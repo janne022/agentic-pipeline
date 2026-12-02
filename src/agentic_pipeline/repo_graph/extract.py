@@ -416,10 +416,13 @@ def _extract_gherkin(
     seen: dict[str, int] = {}
     for scenario in feature.scenarios:
         # A counter among equal names, in file order: the first keeps the plain
-        # id, so adding an unrelated scenario never renames another.
-        seen[scenario.name] = seen.get(scenario.name, 0) + 1
-        suffix = f"@{seen[scenario.name]}" if seen[scenario.name] > 1 else ""
-        scenario_id = f"{feature_id}/{scenario.name}{suffix}"
+        # id, so adding an unrelated scenario never renames another. ``@`` in
+        # a name is doubled, so the single ``@<n>`` suffix cannot collide with
+        # any name.
+        encoded = scenario.name.replace("@", "@@")
+        seen[encoded] = seen.get(encoded, 0) + 1
+        suffix = f"@{seen[encoded]}" if seen[encoded] > 1 else ""
+        scenario_id = f"{feature_id}/{encoded}{suffix}"
         span = [scenario.start, scenario.end]
         nodes.append(
             GraphNode(

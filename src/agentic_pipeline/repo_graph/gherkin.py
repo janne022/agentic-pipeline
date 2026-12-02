@@ -197,6 +197,8 @@ def parse_feature(text: str) -> Feature:
                 current.steps.append(parsed)
         touch(number)
 
+    if fence is not None:
+        raise GherkinError("unclosed doc string")
     if feature_name is None:
         raise GherkinError("no Feature: line")
     _finish(current, scenarios)

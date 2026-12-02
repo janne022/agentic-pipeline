@@ -282,6 +282,43 @@ class TestExtraction:
         assert second == first | {"gherkin:dups/a.feature#F/other"}
 
     @pytest.mark.parametrize(
+        "names",
+        [["X", "X", "X@2"], ["X@2", "X", "X"], ["X@2", "X@2", "X@2@2", "X"], ["a/b#c", "a/b#c"]],
+    )
+    def test_scenario_ids_are_unique_for_any_names(self, tmp_path: Path, names: list[str]) -> None:
+        repo = tmp_path / "uniq"
+        text = "Feature: F\n" + "".join(f"  Scenario: {n}\n    Given a\n" for n in names)
+        _write(repo / "a.feature", text)
+        scenarios = [n for n in _nodes(build_graph(repo, incremental=False)) if n["type"] == "scenario"]
+        ids = [n["id"] for n in scenarios]
+        assert len(ids) == len(names)
+        assert len(set(ids)) == len(ids)
+
+    def test_unique_name_keeps_plain_id_and_unrelated_scenario_renames_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "plain"
+        text = "Feature: F\n  Scenario: X\n    Given a\n  Scenario: X\n    Given b\n"
+        _write(repo / "a.feature", text)
+        first = {n["id"] for n in _nodes(build_graph(repo, incremental=False)) if n["type"] == "scenario"}
+        assert "gherkin:plain/a.feature#F/X" in first
+        _write(repo / "a.feature", text + "  Scenario: X@2\n    Given c\n")
+        second = {n["id"] for n in _nodes(build_graph(repo, incremental=False)) if n["type"] == "scenario"}
+        assert first <= second and len(second) == 3
+
+    def test_unclosed_doc_string_is_an_error(self) -> None:
+        with pytest.raises(GherkinError, match="doc string"):
+            parse_feature('Feature: F\n  Scenario: s\n    Given x\n      """\n      text\n')
+
+    def test_unclosed_doc_string_degrades_the_file(self, tmp_path: Path) -> None:
+        repo = tmp_path / "ds"
+        _write(repo / "a.feature", 'Feature: F\n  Scenario: s\n    Given x\n      """\n      text\n')
+        nodes = _nodes(build_graph(repo, incremental=False))
+        file_node = next(n for n in nodes if n["id"] == "file:ds/a.feature")
+        assert "doc string" in file_node["props"]["degraded"]
+        assert not [n for n in nodes if n["type"] in {"feature", "scenario"}]
+
+    @pytest.mark.parametrize(
         ("content", "reason"),
         [
             (b"# nothing here\n", "Feature"),

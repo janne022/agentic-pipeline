@@ -159,12 +159,13 @@ search.
 Node types are `repo`, `file`, `function`, `class`, `feature` and `scenario`.
 An English `.feature` file gives one `feature` node
 (`gherkin:<service>/<file>#<feature name>`) and one `scenario` node per scenario
-(`...#<feature name>/<scenario name>`, with `@2`, `@3` appended to repeated
-names in file order). Edges run file -> feature -> scenario (`CONTAINS`). A
-`.feature` file that is not UTF-8, has no `Feature:` line or declares another
-`# language:` keeps its file node with `props.degraded` and no feature node.
-`definition` finds features and scenarios by name or id; orphans, impact and the
-graph view treat them as non-code.
+(`...#<feature name>/<scenario name>`, with `@` in a name doubled and `@2`,
+`@3` appended to repeated names in file order). Edges run file -> feature ->
+scenario (`CONTAINS`). A `.feature` file that is not UTF-8, has no `Feature:`
+line, has an unclosed doc string or declares another `# language:` keeps its
+file node with `props.degraded` and no feature node. `definition` finds
+features and scenarios by name or id; impact and the graph view treat them as
+non-code, and `orphans` never lists `.feature` files.
 
 A `span` is a one-based inclusive `[start_line, end_line]` range. It is evidence
 from an indexed snapshot and may be stale until a designated refresh.
