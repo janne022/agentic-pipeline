@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import tomllib
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +74,40 @@ def _body(role: str) -> str:
     return text.replace("\r\n", "\n")
 
 
+# Bash for a read-only role: OpenCode applies the last matching pattern, so the
+# blanket deny comes first and the allowed commands after it. These patterns
+# are a guard rail, not a sandbox: a wildcard still lets an allowed command
+# take a harmful argument (`git diff --output=FILE`), and the role body, not
+# this table, tells the role what it may run. No writer is allowed here: no
+# push, commit, merge, rm or tee.
+READ_ONLY_BASH: dict[str, str] = {
+    "*": "deny",
+    "git status": "allow",
+    "git status *": "allow",
+    "git diff": "allow",
+    "git diff *": "allow",
+    "git log": "allow",
+    "git log *": "allow",
+    "git show *": "allow",
+    "git rev-parse *": "allow",
+    "git merge-base *": "allow",
+    "git ls-files": "allow",
+    "git ls-files *": "allow",
+    "gh pr view *": "allow",
+    "gh pr diff *": "allow",
+    "gh pr checks *": "allow",
+    "gh run view *": "allow",
+    "pytest": "allow",
+    "pytest *": "allow",
+    "python -m pytest *": "allow",
+    "uv run pytest *": "allow",
+    "uv run python -m pytest *": "allow",
+    "uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py *": "allow",
+    "APIPE_DIFF_SOURCE=* uv run --no-project --python 3.12 --with pyyaml==6.0.3 "
+    "python -B .apipe/pipeline/run_gate.py *": "allow",
+}
+
+
 def opencode_permission(role: dict[str, Any]) -> dict[str, Any]:
     """Map manifest tools to an OpenCode permission table (deny by default)."""
     allowed: set[str] = set()
@@ -80,6 +117,8 @@ def opencode_permission(role: dict[str, Any]) -> dict[str, Any]:
         allowed.add("edit")
     keys = ("read", "glob", "grep", "list", "edit", "bash", "webfetch", "websearch")
     perm: dict[str, Any] = {k: ("allow" if k in allowed else "deny") for k in keys}
+    if "bash" in allowed and role.get("access") == "read-only":
+        perm["bash"] = dict(READ_ONLY_BASH)
     perm["external_directory"] = "deny"
     perm["task"] = {"*": "deny"}
     return perm
@@ -176,6 +215,27 @@ def _load_toml(path: Path) -> dict[str, Any]:
         raise RenderError(f"{path} is not valid TOML: {exc}") from exc
 
 
+def _atomic_write(target: Path, text: str) -> None:
+    """Replace `target` through a temp file in its directory; a symlink stays one."""
+    real = Path(os.path.realpath(target))
+    real.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8"))
+        try:
+            os.chmod(tmp, os.stat(real).st_mode & 0o7777)
+        except FileNotFoundError:
+            pass
+        os.replace(tmp, real)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str], list[str]]:
     """Write the rendered config. Returns (written, conflicts).
 
@@ -228,8 +288,7 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
             del agents[n]
         data["agent"] = agents
         data.setdefault("$schema", "https://opencode.ai/config.json")
-        target.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-                          encoding="utf-8")
+        _atomic_write(target, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         return [f"{target}: agent.{n}" for n in changes_o + drops], []
     text = _read(target) or ""
     before, block, after = _codex_split(text)
@@ -257,8 +316,12 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
     return [str(target)], []
 
 
-def validate(harness: str, project: Path) -> dict[str, list[str]]:
+def validate(harness: str, project: Path, *,
+             allow: Collection[str] = ()) -> dict[str, list[str]]:
     """Report `missing`, `misconfigured`, `unknown` and `removed` roles for a harness.
+
+    Names in `allow` are not reported as `unknown`; built-in roles are still
+    checked for `missing` and `misconfigured`.
 
     `removed` lists built-ins the project's overlay removed that are still
     present; they are not misconfigured.
@@ -270,7 +333,7 @@ def validate(harness: str, project: Path) -> dict[str, list[str]]:
     bad: list[str] = []
     unknown: list[str] = []
     removed: list[str] = []
-    known = set(merged) | ADAPTER_ROLES | set(gone)
+    known = set(merged) | ADAPTER_ROLES | set(gone) | set(allow)
     if harness == "claude":
         for n, (role, body) in merged.items():
             have = agent_roles._normalized(target / f"{n}.md")
@@ -322,6 +385,9 @@ def agent_cli_main(argv: list[str]) -> int:
         p.add_argument("--repo", default=".", type=Path)
         if name == "init":
             p.add_argument("--force", action="store_true", help="overwrite differing entries")
+        else:
+            p.add_argument("--allow-agent", action="append", default=[], metavar="NAME",
+                           help="do not report NAME as unknown (repeatable)")
     args = parser.parse_args(argv)
     project = args.repo.resolve()
     try:
@@ -337,7 +403,7 @@ def agent_cli_main(argv: list[str]) -> int:
             if not written:
                 print("already up to date")
             return 0
-        report = validate(args.harness, project)
+        report = validate(args.harness, project, allow=args.allow_agent)
     except RenderError as exc:
         print(f"apipe agent: {exc}", file=sys.stderr)
         return 2
