@@ -118,12 +118,13 @@ def detect_markers(repo_root: Path) -> dict[str, str]:
     gates: dict[str, str] = {}
 
     pyproject = repo_root / "pyproject.toml"
-    if pyproject.exists() and "pytest" in pyproject.read_text(encoding="utf-8"):
+    if pyproject.exists() and "pytest" in _read_text(pyproject):
         gates["unit"] = "pytest -q"
     elif (repo_root / "package.json").exists():
         pkg = _read_json(repo_root / "package.json")
         pkg = pkg if isinstance(pkg, dict) else {}
-        scripts = pkg.get("scripts") or {}
+        scripts = pkg.get("scripts")
+        scripts = scripts if isinstance(scripts, dict) else {}
         if "test" in scripts:
             gates["unit"] = _js_unit_gate(repo_root)
         manager = _js_manager(repo_root, pkg)
@@ -175,7 +176,7 @@ def _is_test_project(csproj: Path) -> bool:
         return True
     try:
         text = csproj.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):  # ValueError: not UTF-8
         return False
     return ("Microsoft.NET.Test.Sdk" in text
             or re.search(r"<IsTestProject>\s*true\s*</IsTestProject>", text,
@@ -242,20 +243,28 @@ def _read_json(path: Path):
     import json
 
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
+
+
+def _read_text(path: Path) -> str:
+    """The file's text, or "" when it cannot be read (directory, not UTF-8)."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
 
 
 def _mypy_command(repo_root: Path) -> str | None:
     """mypy configured? Then `mypy <pkgs>` for discovered packages."""
     configured = False
     pyproject = repo_root / "pyproject.toml"
-    if pyproject.exists() and "[tool.mypy]" in pyproject.read_text(encoding="utf-8"):
+    if pyproject.exists() and "[tool.mypy]" in _read_text(pyproject):
         configured = True
     for name in ("mypy.ini", "setup.cfg"):
         p = repo_root / name
-        if p.exists() and "mypy" in p.read_text(encoding="utf-8"):
+        if p.exists() and "mypy" in _read_text(p):
             configured = True
     if not configured:
         return None

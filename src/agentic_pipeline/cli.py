@@ -142,10 +142,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
-    p_init.add_argument("--gate-source", choices=("vendored", "release"), default="vendored",
+    p_init.add_argument("--gate-source", choices=("vendored", "release"), default=None,
                         dest="gate_source",
                         help="vendored (default): copy the gate code into .apipe/pipeline/; "
                              "release: pin a released wheel (needs --version and --sha256)")
+    p_init.add_argument("--json", action="store_true", dest="as_json",
+                        help="print detected facts and open settings as JSON; writes nothing")
     p_init.add_argument("--version", default=None, help="release version to pin, e.g. 1.2.3")
     p_init.add_argument("--sha256", default=None, help="sha256 of the pinned wheel")
     p_init.add_argument("--url", default=None,
@@ -1192,6 +1194,15 @@ def _init(repo: Path, args) -> int:
 
     pin = {k: v for k, v in (("version", args.version), ("sha256", args.sha256),
                              ("url", args.url)) if v is not None}
+    if args.as_json:
+        if args.gate_source is not None or pin:
+            print("apipe init: --json only reads; it takes no --gate-source, --version, "
+                  "--sha256 or --url", file=sys.stderr)
+            return 2
+        from .init_facts import render_json
+
+        sys.stdout.write(render_json(repo))
+        return 0
     if args.gate_source != "release":
         if pin:
             print("apipe init: --version/--sha256/--url need --gate-source release",
