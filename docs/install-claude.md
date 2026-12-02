@@ -53,6 +53,14 @@ is enforced only after merge, pull and `uv sync` in the main checkout. An unset
 settings change. Push gates run the target's own `.apipe/pipeline/run_gate.py`.
 `PIPELINE_GUARD_DISABLE=1` bypasses it as before.
 
+On `git push` the hook also runs the `secrets`, `g0-laziness` and `db-guard`
+diff gates against `origin/<base>...HEAD`. The base is the PR base, else the
+manifest's `repo.default_branch`, else `origin/HEAD`, else `main`. Set
+`APIPE_PUSH_BASE` to override it. The hook itself needs no `uv`, but these gates
+run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
+push is blocked (the guard raises and exits 2, or reports a fail-closed finding
+in release mode).
+
 The hook command does not go through `uv run`: it runs the checkout's virtualenv
 interpreter directly, `"$APIPE_HOME/.venv/Scripts/python.exe"` if that exists,
 else `"$APIPE_HOME/.venv/bin/python"`, with `-P -m agentic_pipeline.guard_hook`.
@@ -240,6 +248,18 @@ cannot be proven read-only.
 `doctor` also warns when `.claude/settings.json` or `.claude/settings.local.json`
 sets `env.APIPE_HOME` (it can point the guard at another checkout) or when the
 hook command differs from the installed form.
+
+## Vendored code and the diff gates
+
+Third-party code that is vendored byte-for-byte is excluded from the `secrets`,
+`g0-laziness` and `db-guard` diff gates only by listing its directory under a
+top-level `vendored:` list in `.apipe/pipeline.yaml` (repo-relative POSIX
+directories; no globs, `..` or duplicates; matched by path component). Each
+listed directory must carry a `VENDORED.md` with `source: <https URL>` and
+`commit: <40-hex sha>` lines; a directory with changes and no valid
+`VENDORED.md` fails the gate. `VENDORED.md` itself is always scanned, and each
+gate prints a `note: <gate>: skipped <n> vendored file(s) under <dir>` line.
+Never edit vendored files to add allow markers.
 
 ## `--design`: the design workflow (opt-in)
 
