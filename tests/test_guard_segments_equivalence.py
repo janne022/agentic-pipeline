@@ -12,6 +12,7 @@ import ast
 import itertools
 import random
 import shlex
+import time
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,80 @@ def test_segments_match_shlex_reference(escapes, strict):
         got = _outcome(plugin._command_segments, command, escapes, strict)
         want = _outcome(_command_segments_reference, command, escapes, strict)
         assert got == want, (command, escapes, strict)
+
+
+def _shell_tokens_reference(value: str, escapes: bool = True) -> list[str]:
+    value = plugin._shorten_long_words(value)
+    try:
+        lexer = shlex.shlex(plugin._comment_free(value, escapes), posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        if not escapes:
+            lexer.escape = ""
+            lexer.escapedquotes = ""
+        return list(lexer)
+    except ValueError:
+        return value.split()
+
+
+def _quotes_balance_reference(command: str, escapes: bool) -> bool:
+    try:
+        lexer = shlex.shlex(
+            plugin._comment_free(
+                plugin._strip_heredoc_bodies(plugin._shorten_long_words(command)), escapes),
+            posix=True,
+        )
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        if not escapes:
+            lexer.escape = ""
+            lexer.escapedquotes = ""
+        list(lexer)
+    except ValueError:
+        return False
+    return True
+
+
+_RANDOM_ALPHABET = list("'\"\\ \t\n\r;|&()<>#$abc")
+
+
+def _random_corpus() -> list[str]:
+    rng = random.Random(491)
+    return ["".join(rng.choice(_RANDOM_ALPHABET) for _ in range(rng.randint(0, 14)))
+            for _ in range(6000)]
+
+
+@pytest.mark.parametrize("escapes", [True, False])
+def test_fallback_tokenizers_match_shlex_reference(escapes):
+    cases = _collected() + _generated() + _random_corpus()
+    for command in cases:
+        assert (plugin._shell_tokens(command, escapes)
+                == _shell_tokens_reference(command, escapes)), (command, escapes)
+        assert (plugin._quotes_balance(command, escapes)
+                == _quotes_balance_reference(command, escapes)), (command, escapes)
+
+
+def _best_of_3(func, text) -> float:
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        func(text)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+@pytest.mark.parametrize("escapes", [True, False])
+def test_fallback_tokenizers_scale_linearly(escapes):
+    def command(n):
+        return "echo '" + "a b " * n + "' && echo \"" + "c d " * n + '"'
+
+    small, large = 25_000, 100_000
+    for func in (
+        lambda text: plugin._quotes_balance(text, escapes),
+        lambda text: plugin._shell_tokens(text, escapes),
+    ):
+        ratio = _best_of_3(func, command(large)) / max(_best_of_3(func, command(small)), 1e-6)
+        assert ratio < 8, ratio
 
 
 @pytest.mark.parametrize("escapes", [True, False])
