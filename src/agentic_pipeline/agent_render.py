@@ -25,6 +25,7 @@ import os
 import sys
 import tempfile
 import tomllib
+import uuid
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,14 @@ def _body(role: str) -> str:
 # take a harmful argument (`git diff --output=FILE`), and the role body, not
 # this table, tells the role what it may run. No writer is allowed here: no
 # push, commit, merge, rm or tee.
+#
+# OpenCode 1.18.10 splits a command line into its `command` nodes (tree-sitter)
+# and matches each one, so `;`, `&&`, `||`, `|`, newline, `$(...)`, backticks
+# and process substitution are matched per command: `git status; rm x` is
+# denied by "*". A command that carries a redirection is matched with its
+# redirection included (`git status > f`), which "git status *" would allow, so
+# the last entry denies any pattern containing `>`. That also denies a `>`
+# inside a quoted argument and `2>&1`; accepted. See docs/opencode-integration.md.
 READ_ONLY_BASH: dict[str, str] = {
     "*": "deny",
     "git status": "allow",
@@ -105,6 +114,7 @@ READ_ONLY_BASH: dict[str, str] = {
     "uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py *": "allow",
     "APIPE_DIFF_SOURCE=* uv run --no-project --python 3.12 --with pyyaml==6.0.3 "
     "python -B .apipe/pipeline/run_gate.py *": "allow",
+    "*>*": "deny",
 }
 
 
@@ -215,6 +225,22 @@ def _load_toml(path: Path) -> dict[str, Any]:
         raise RenderError(f"{path} is not valid TOML: {exc}") from exc
 
 
+def _new_file_mode(directory: Path) -> int:
+    """The mode a plain `open(path, "w")` gives a new file here (0666 minus umask).
+
+    The umask cannot be read without setting it, and that is process-wide, so
+    other threads could see it. Instead create a probe file the way open()
+    does and read the mode the kernel gave it.
+    """
+    probe = directory / f".{uuid.uuid4().hex}.mode-probe"
+    fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        return os.fstat(fd).st_mode & 0o7777
+    finally:
+        os.close(fd)
+        os.unlink(probe)
+
+
 def _atomic_write(target: Path, text: str) -> None:
     """Replace `target` through a temp file in its directory; a symlink stays one."""
     real = Path(os.path.realpath(target))
@@ -224,9 +250,10 @@ def _atomic_write(target: Path, text: str) -> None:
         with os.fdopen(fd, "wb") as fh:
             fh.write(text.encode("utf-8"))
         try:
-            os.chmod(tmp, os.stat(real).st_mode & 0o7777)
+            mode = os.stat(real).st_mode & 0o7777
         except FileNotFoundError:
-            pass
+            mode = _new_file_mode(real.parent)
+        os.chmod(tmp, mode)
         os.replace(tmp, real)
     except BaseException:
         try:

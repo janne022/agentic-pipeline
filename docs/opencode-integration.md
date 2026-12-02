@@ -271,3 +271,34 @@ patterns are a guard rail, not a sandbox. A read-only role that still has
 harness. Whether the harness enforces the rendered permissions is unverified
 until the owner runs `scripts/probe_agent_permissions_live.py`. The adapters'
 run start does not call the doctor yet.
+
+### How OpenCode matches bash permission patterns
+
+Read from the source at OpenCode `1.18.10`, tag `v1.18.10`, commit
+`7902e04c3a67f7c69726bc955efb46e29214c797` (repository `anomalyco/opencode`).
+Do not rely on this for another version without reading it again.
+
+- The bash tool parses the command line with tree-sitter-bash and takes every
+  `command` node in the tree, nested ones included
+  ([`shell.ts` L123-125, L392-411](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L392-L411)).
+  Each node's source text is one pattern. If the node is the direct child of a
+  `redirected_statement`, the pattern is the text of that statement, redirection
+  included ([`shell.ts` L119-121](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L119-L121)).
+- All patterns go to one permission request; one `deny` rejects the whole call
+  ([`permission/index.ts` L72-81](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/permission/index.ts#L72-L81)).
+  A pattern is matched against the rules with `findLast`, so the last matching
+  rule wins ([L28-36](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/permission/index.ts#L28-L36)).
+  The config object's keys become rules in insertion order ([L186-199](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/permission/index.ts#L186-L199)).
+- `*` matches any text including newlines, and a trailing ` *` is optional
+  ([`wildcard.ts`](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/core/src/util/wildcard.ts#L3-L14)).
+
+| Form | Matched | Result for the read-only table |
+| --- | --- | --- |
+| `a ; b`, `a && b`, `a \|\| b`, `a \| b`, newline | per command | each command is checked; `git status; rm x` is denied by `*` |
+| `$(...)`, backticks, `<(...)` | the inner command is a nested `command` node and is matched too | `git log $(rm x)` is denied |
+| `a > f` | not split: the pattern is `a > f` | `git status *` would allow it; the last table entry `*>*` denies it |
+
+The `*>*` entry also denies a `>` inside a quoted argument and `2>&1`; that is
+accepted. Not covered: a redirection on a compound, such as `(git status) > f`
+or `{ git status; } > f`. The pattern is the inner command without the
+redirection, so no pattern can see it. This is a guard rail, not a sandbox.
