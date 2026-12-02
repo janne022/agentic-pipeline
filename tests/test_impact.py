@@ -535,7 +535,7 @@ class TestOutsideRepoTargets:
         secret.write_text("x", encoding="utf-8")
         try:
             (repo / "docs" / "link.txt").symlink_to(secret)
-        except (OSError, NotImplementedError):
+        except OSError:
             pytest.skip("symlinks cannot be created here")
         assert "no snapshot match" in _error_of(repo, "docs/link.txt")
 
