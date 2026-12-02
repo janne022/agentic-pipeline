@@ -7,10 +7,12 @@ runs the station checkout's virtualenv named by $APIPE_HOME, `release` runs
 the `apipe-guard` console script next to the running interpreter), `apipe`/`apipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
 proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
-block in `CLAUDE.md`.
+block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
 
 Nothing differing is overwritten without `--force`. JSON files are merged key
-by key; the CLAUDE.md block is replaced only between its markers. The manifest
+by key; the AGENTS.md block is replaced only between its markers. Other
+content in an existing `CLAUDE.md` moves into AGENTS.md only with `--force`
+(an old rules block alone migrates without it). The manifest
 is never written: `init` proposes `.apipe/pipeline.yaml.proposed` for review.
 """
 
@@ -42,6 +44,7 @@ MAIN_AGENT = "planner"
 MCP_SERVERS = {"apipe": "apipe-mcp", "apipe-dev": "apipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- apipe:claude-rules begin (managed by `apipe install claude`) -->"
 BLOCK_END = "<!-- apipe:claude-rules end -->"
+CLAUDE_MD = "@AGENTS.md\n"
 HOME_VAR = "APIPE_HOME"
 GUARD_SOURCE = "src/agentic_pipeline/guard_hook.py"
 GUARD_PLUGIN_SOURCE = "src/agentic_pipeline/guard_plugin.py"
@@ -548,10 +551,50 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force."""
     new, problems = apply_managed_block(text, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
     wording = {
-        PROBLEM_UNBALANCED: "CLAUDE.md: unbalanced apipe markers; fix by hand",
-        PROBLEM_DIFFERS: "CLAUDE.md: managed rules block differs",
+        PROBLEM_UNBALANCED: "AGENTS.md: unbalanced apipe markers; fix by hand",
+        PROBLEM_DIFFERS: "AGENTS.md: managed rules block differs",
     }
     return new, [wording[p] for p in problems]
+
+
+def _norm_md(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def _strip_block(text: str) -> str:
+    """`text` without a balanced managed rules block (unchanged when absent or unbalanced)."""
+    start = text.find(BLOCK_BEGIN)
+    stop = text.find(BLOCK_END, start + 1) if start != -1 else -1
+    if start == -1 or stop == -1:
+        return text
+    return text[:start] + text[stop + len(BLOCK_END):]
+
+
+def plan_docs(agents: str | None, claude: str | None, force: bool
+              ) -> tuple[str, str, list[str]]:
+    """(AGENTS.md text, CLAUDE.md text, conflicts): the rules block lives in AGENTS.md
+    and CLAUDE.md is exactly `@AGENTS.md`. Foreign CLAUDE.md content moves into
+    AGENTS.md (before the managed block) only with force."""
+    agents_new, conflicts = apply_block(agents, force)
+    if claude is None:
+        return agents_new, CLAUDE_MD, conflicts
+    if _norm_md(claude) == _norm_md(CLAUDE_MD):
+        return agents_new, claude, conflicts
+    lines = _strip_block(claude).replace("\r\n", "\n").split("\n")
+    residual = "\n".join(ln for ln in lines if ln.strip() != "@AGENTS.md").strip()
+    if not residual:
+        return agents_new, CLAUDE_MD, conflicts
+    if not force:
+        return agents_new, claude, conflicts + ["CLAUDE.md: holds content; --force moves it "
+                                                "into AGENTS.md"]
+    idx = agents_new.find(BLOCK_BEGIN)
+    if idx == -1:
+        before, rest = agents_new, ""
+    else:
+        before, rest = agents_new[:idx], agents_new[idx:]
+    head = before.rstrip("\n") + "\n\n" if before.strip() else ""
+    tail = "\n\n" + rest if rest else "\n"
+    return head + residual + tail, CLAUDE_MD, conflicts
 
 
 def _lf(data: bytes) -> bytes:
@@ -629,8 +672,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         settings_before, mcp_before = _read_json(settings_path), _read_json(mcp_path)
         settings, c1 = merge_settings(_read_json(settings_path), force, mode)
         mcp, c2 = merge_mcp(_read_json(mcp_path), force, mode)
+        agents_before = _read_text(target / "AGENTS.md")
         md_before = _read_text(target / "CLAUDE.md")
-        claude_md, c3 = apply_block(md_before, force)
+        agents_md, claude_md, c3 = plan_docs(agents_before, md_before, force)
         roles = agent_render.validate("claude", target)
         dfiles: dict[str, tuple[bytes, bool]] = {}
         dmissing: list[str] = []
@@ -695,12 +739,15 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         if not dry_run:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(_dump(data), encoding="utf-8")
-    if md_before == claude_md:
-        print("unchanged CLAUDE.md rules block")
-    else:
-        print(f"{verb} CLAUDE.md rules block")
-        if not dry_run:
-            (target / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
+    for before_md, new_md, label, name in (
+            (agents_before, agents_md, "AGENTS.md rules block", "AGENTS.md"),
+            (md_before, claude_md, "CLAUDE.md (@AGENTS.md)", "CLAUDE.md")):
+        if before_md == new_md:
+            print(f"unchanged {label}")
+        else:
+            print(f"{verb} {label}")
+            if not dry_run:
+                (target / name).write_bytes(new_md.encode("utf-8"))
     changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
@@ -867,6 +914,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         settings = _read_json(target / ".claude" / "settings.json")
         local_settings = _read_json(target / ".claude" / "settings.local.json")
         mcp = _read_json(target / ".mcp.json")
+        agents_md = _read_text(target / "AGENTS.md")
         claude_md = _read_text(target / "CLAUDE.md")
         roles = agent_render.validate("claude", target)
     except (InstallError, RenderError) as exc:
@@ -978,10 +1026,12 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"gate ladder file differs: .apipe/pipeline/{n}")
     if not (target / ".apipe" / "pipeline.yaml").is_file():
         findings.append(".apipe/pipeline.yaml missing (review .apipe/pipeline.yaml.proposed)")
-    if claude_md is None or BLOCK_BEGIN not in claude_md or BLOCK_END not in claude_md:
-        findings.append("CLAUDE.md rules block missing")
-    elif rules_block() not in claude_md:
-        findings.append("CLAUDE.md rules block differs from this version")
+    if agents_md is None or BLOCK_BEGIN not in agents_md or BLOCK_END not in agents_md:
+        findings.append("AGENTS.md rules block missing")
+    elif rules_block() not in agents_md:
+        findings.append("AGENTS.md rules block differs from this version")
+    if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
+        findings.append("CLAUDE.md is not exactly @AGENTS.md")
     findings += _design_findings(target, root, settings, mcp)
     from . import station_update as su
     sfind, snotes = su.doctor_lines(target, root)

@@ -61,8 +61,8 @@ def test_rules_body_documents_gate_command_with_dash_b():
     assert "python .apipe/pipeline/run_gate.py" not in install_claude.RULES_BODY
 
 
-def test_repo_claude_md_contains_installer_rules_block_verbatim():
-    text = (Path(__file__).resolve().parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+def test_repo_agents_md_contains_installer_rules_block_verbatim():
+    text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
     assert install_claude.rules_block() in text.replace("\r\n", "\n")
 
 
@@ -86,7 +86,9 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert (target / ".apipe" / "pipeline" / "run_gate.py").is_file()
     assert (target / ".apipe" / "pipeline.yaml.proposed").is_file()
     assert not (target / ".apipe" / "pipeline.yaml").exists()
-    md = (target / "CLAUDE.md").read_text()
+    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    md = (target / "AGENTS.md").read_text()
+    assert install_claude.rules_block() in md
     assert install_claude.BLOCK_BEGIN in md and install_claude.BLOCK_END in md
     for banned in ("WSL", "jev-decide", "Penpot", "hermes-d-wsl"):
         assert banned not in md
@@ -97,6 +99,7 @@ def test_dry_run_writes_nothing(target, capsys):
     assert "would write" in capsys.readouterr().out
     assert not (target / ".claude").exists()
     assert not (target / "CLAUDE.md").exists()
+    assert not (target / "AGENTS.md").exists()
     assert not (target / ".apipe").exists()
 
 
@@ -160,10 +163,10 @@ def test_merge_preserves_unrelated_keys(target):
     assert "apipe-dev" in mcp["mcpServers"]
 
 
-def test_claude_md_block_replaced_only_between_markers(target):
-    (target / "CLAUDE.md").write_text("# Mine\n\nkeep this\n")
+def test_agents_md_block_replaced_only_between_markers(target):
+    (target / "AGENTS.md").write_text("# Mine\n\nkeep this\n")
     assert install(target) == 0
-    path = target / "CLAUDE.md"
+    path = target / "AGENTS.md"
     text = path.read_text()
     assert text.startswith("# Mine\n\nkeep this\n")
     path.write_text(text.replace("One change, one branch", "EDITED") + "\ntrailer\n")
@@ -173,6 +176,50 @@ def test_claude_md_block_replaced_only_between_markers(target):
     assert "EDITED" not in new and "One change, one branch" in new
     assert new.startswith("# Mine\n\nkeep this\n") and new.endswith("\ntrailer\n")
     assert new.count(install_claude.BLOCK_BEGIN) == 1
+
+
+def test_clean_install_doctor_has_no_agents_or_claude_findings(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    capsys.readouterr()
+    assert doctor(target) == 0
+    out = capsys.readouterr().out
+    assert "AGENTS.md" not in out and "CLAUDE.md" not in out
+
+
+def test_claude_md_holding_only_old_block_migrates_without_force(target, capsys):
+    (target / "CLAUDE.md").write_text(install_claude.rules_block())
+    assert install(target) == 0
+    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert install_claude.rules_block() in (target / "AGENTS.md").read_text()
+    capsys.readouterr()
+    assert install(target) == 0
+    out = capsys.readouterr().out
+    assert "unchanged AGENTS.md" in out and "unchanged CLAUDE.md" in out
+
+
+def test_claude_md_with_user_text_conflicts_then_force_moves_it(target, capsys):
+    (target / "CLAUDE.md").write_text("# Mine\n\n@AGENTS.md\nkeep this\n\n"
+                                      + install_claude.rules_block())
+    (target / "AGENTS.md").write_text("existing\n")
+    assert install(target) == 1
+    assert "CLAUDE.md: holds content; --force moves it into AGENTS.md" in capsys.readouterr().err
+    assert not (target / ".claude").exists()
+    assert (target / "AGENTS.md").read_text() == "existing\n"
+    assert install(target, "--force") == 0
+    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    text = (target / "AGENTS.md").read_text()
+    assert text.startswith("existing\n\n# Mine\n\nkeep this\n\n" + install_claude.BLOCK_BEGIN)
+    assert text.count(install_claude.BLOCK_BEGIN) == 1
+    assert "@AGENTS.md" not in text
+
+
+def test_doctor_flags_claude_md_with_extra_text(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    (target / "CLAUDE.md").write_text("@AGENTS.md\nextra\n")
+    assert doctor(target) == 1
+    assert "CLAUDE.md is not exactly @AGENTS.md" in capsys.readouterr().out
 
 
 def test_unreadable_files_exit_2(target, capsys):
@@ -188,7 +235,7 @@ def test_doctor_reports_each_finding(target, capsys):
     assert doctor(target) == 0
     capsys.readouterr()
 
-    (target / "CLAUDE.md").unlink()
+    (target / "AGENTS.md").unlink()
     (target / ".claude" / "agents" / "qa-judge.md").unlink()
     (target / ".apipe" / "pipeline" / "run_gate.py").unlink()
     (target / ".apipe" / "pipeline.yaml").unlink()
@@ -200,7 +247,7 @@ def test_doctor_reports_each_finding(target, capsys):
     for expected in ("guard hook entry missing", "mcpServers.apipe differs",
                      "mcpServers.apipe-dev missing", "agent role missing: qa-judge",
                      "gate ladder file missing", "pipeline.yaml missing",
-                     "CLAUDE.md rules block missing"):
+                     "AGENTS.md rules block missing"):
         assert expected in out
 
 

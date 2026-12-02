@@ -67,7 +67,7 @@ ci:
 
 # Third-party trees vendored byte-for-byte (skills/ source + generated .claude/skills copy).
 # Excluded from the secrets, g0-laziness and db-guard diff gates; each directory
-# needs VENDORED.md with `source:` and `commit:` lines. See CLAUDE.md, Gates.
+# needs VENDORED.md with `source:` and `commit:` lines. See AGENTS.md, Gates.
 vendored:
   - skills/impeccable
   - .claude/skills/impeccable

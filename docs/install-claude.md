@@ -17,7 +17,8 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.apipe/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
-| `CLAUDE.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. |
+| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. |
+| `CLAUDE.md` | Exactly `@AGENTS.md`, so Claude Code, Codex and OpenCode read the same text. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
 
 ## APIPE_HOME
 

@@ -421,7 +421,7 @@ def test_docs_exist():
     doc = (root / "docs" / "tickets.md").read_text(encoding="utf-8")
     for cmd in ("apipe ticket new", "apipe ticket brief", "apipe ticket check-report", "apipe ticket list"):
         assert cmd in doc
-    assert "docs/tickets.md" in (root / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "docs/tickets.md" in (root / "AGENTS.md").read_text(encoding="utf-8")
     assert "tickets.md" in (root / "docs" / "handoff.md").read_text(encoding="utf-8")
 
 

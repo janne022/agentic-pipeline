@@ -379,7 +379,7 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - `.github/CODEOWNERS` makes the owner a required reviewer of changes to
   `.apipe/pipeline.yaml`, because its `vendored:` list decides which
   directories the diff gates skip.
-- [`CLAUDE.md`](CLAUDE.md) says how work moves here: one branch per change, PR
+- [`AGENTS.md`](AGENTS.md) (imported by `CLAUDE.md`) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
 
 ### Claude Code mode on another repo
@@ -388,7 +388,7 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 target repository: the guard hook in `.claude/settings.json` (run from this
 checkout, no copy), `.mcp.json` entries for `apipe` and `apipe-dev`, the agent
 roles, the gate ladder, a proposed manifest and a marked rules block in
-`CLAUDE.md`. It refuses to overwrite differing content without `--force`, and
+`AGENTS.md` (root `CLAUDE.md` becomes `@AGENTS.md`). It refuses to overwrite differing content without `--force`, and
 `--dry-run` prints the plan. `apipe install doctor --harness claude --repo
 <target>` checks it (exit 0 clean, 1 findings, 2 unreadable). See
 [docs/install-claude.md](docs/install-claude.md).
@@ -1207,7 +1207,7 @@ being scanned are all unchanged; a pragma only exempts one line from one gate.
 ## Status
 
 The repository is on GitHub at `janne022/agentic-pipeline`; work lands on `main`
-through reviewed PRs (see [`CLAUDE.md`](CLAUDE.md)). The gate ladder, decision
+through reviewed PRs (see [`AGENTS.md`](AGENTS.md)). The gate ladder, decision
 records, graph, MCP server and Claude Code setup are in daily use. The
 controller, the OpenCode adapter and the local board are experimental; the
 [harness summary](#harness-summary) says what each harness supports.
