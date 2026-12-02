@@ -87,6 +87,7 @@ import uuid
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
+RUN_MARK_ENV = "APIPE_VERIFIER_RUN_MARK"  # g0:allow:secrets #384 environment variable name, not a credential
 TOKEN_ENV = "HERMES_SUPERVISION_TOKEN"  # g0:allow:secrets #168 environment variable name, not a credential
 
 
@@ -237,17 +238,21 @@ def _snapshot() -> dict[int, ProcInfo]:
     return procs
 
 
-def _read_token(pid: int) -> str | None:
+def _read_env_value(pid: int, name: str) -> str | None:
     try:
         with open(f"/proc/{int(pid)}/environ", "rb") as fh:
             raw = fh.read()
     except OSError:
         return None
-    prefix = (TOKEN_ENV + "=").encode()
+    prefix = (name + "=").encode()
     for entry in raw.split(b"\0"):
         if entry.startswith(prefix):
             return entry[len(prefix):].decode("utf-8", "replace")
     return None
+
+
+def _read_token(pid: int) -> str | None:
+    return _read_env_value(pid, TOKEN_ENV)
 
 
 class ProcessSupervisor:
@@ -381,8 +386,22 @@ class ProcessSupervisor:
         sent SIGTERM, then SIGKILL, and zombies reparented to this subreaper are
         reaped. A timeout raises ``subprocess.TimeoutExpired`` once the group is
         gone; a group that survives SIGKILL raises ``RuntimeError``.
-        Returns ``(returncode, output, record)``; the record holds pgid, sid and
-        the sorted env key names, never values.
+
+        Escapees (#384): a descendant that left the group (``setsid``, double
+        fork) is killed too, through ``_signal_identity``. It is attributed to
+        this run by a per-run random marker, added to the child environment as
+        ``RUN_MARK_ENV`` and read back from ``/proc/<pid>/environ``, or by
+        descent from the root seen in a scan just before the group is killed.
+        Processes of other runs, leases or the controller carry neither and are
+        never signalled. The marker is an addition to ``env`` (the only one); it
+        is not listed in ``env_keys`` and its value is never recorded. The scan
+        repeats until nothing is left, so an escapee that forks again is caught.
+        Limit: a process that clears its environment AND double-forks before
+        any scan sees it is not attributable and may survive.
+
+        Returns ``(returncode, output, record)``; the record holds pgid, sid,
+        the sorted env key names (never values) and ``escapees_killed``, the
+        sorted pids of escapees that were killed.
         """
         import tempfile
 
@@ -391,26 +410,36 @@ class ProcessSupervisor:
         if not argv or not all(isinstance(a, str) for a in argv):
             raise ValueError("argv must be a nonempty list of strings")
         child_env = dict(env)
+        mark = secrets.token_hex(16)
+        spawn_env = dict(child_env)
+        spawn_env[RUN_MARK_ENV] = mark
         with tempfile.TemporaryFile() as out:
-            popen = subprocess.Popen(list(argv), cwd=cwd, env=child_env, stdin=subprocess.DEVNULL,
+            popen = subprocess.Popen(list(argv), cwd=cwd, env=spawn_env, stdin=subprocess.DEVNULL,
                                      stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             pgid = popen.pid  # session leader: pid == pgid == sid
             info = read_proc(pgid)
-            record = {"pgid": info.pgid if info else pgid, "sid": info.sid if info else pgid,
-                      "env_keys": sorted(child_env)}
+            record: dict[str, Any] = {"pgid": info.pgid if info else pgid, "sid": info.sid if info else pgid,
+                                      "env_keys": sorted(child_env), "escapees_killed": []}
             timed_out = False
+            seen: dict[tuple[int, int], None] = {}
             try:
-                popen.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+                try:
+                    popen.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                self._note_descent(popen.pid, seen)
             finally:
                 survivors = self._kill_group(pgid)
                 try:
                     popen.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
+                killed, escaped = self._kill_escapees(mark, seen)
+                record["escapees_killed"] = sorted(killed)
             if survivors:
                 raise RuntimeError(f"verifier process group {pgid} survived SIGKILL: {survivors}")
+            if escaped:
+                raise RuntimeError(f"verifier escapee processes survived SIGKILL: {sorted(escaped)}")
             if timed_out:
                 out.seek(0)
                 raise subprocess.TimeoutExpired(list(argv), timeout, out.read())
@@ -448,6 +477,64 @@ class ProcessSupervisor:
                     break
                 time.sleep(0.02)
         return [m.pid for m in self._group_members(pgid)]
+
+    def _note_descent(self, root_pid: int, seen: dict[tuple[int, int], None]) -> None:
+        """Record identities of the root's current descendants (attribution by descent)."""
+        for info in self.descendants(root_pid):
+            seen[info.identity] = None
+
+    def _escapee_candidates(self, mark: str, seen: dict[tuple[int, int], None]) -> list[ProcInfo]:
+        """Live processes of this run: marked, or recorded/descended from a recorded one."""
+        procs = _snapshot()
+        me = os.getpid()
+        marked = set(seen)
+        for info in procs.values():
+            if info.pid == me or info.defunct:
+                continue
+            if _read_env_value(info.pid, RUN_MARK_ENV) == mark:
+                marked.add(info.identity)
+        # Children of attributed processes belong to the run as well.
+        known = {ident[0] for ident in marked if procs.get(ident[0]) is not None
+                 and procs[ident[0]].start_time == ident[1]}
+        for desc in [d for pid in list(known) for d in self.descendants(pid, procs)]:
+            marked.add(desc.identity)
+        out = []
+        for ident in marked:
+            info = procs.get(ident[0])
+            if info is None or info.start_time != ident[1] or info.pid == me:
+                continue
+            if info.defunct:
+                if info.ppid == me:
+                    try:
+                        os.waitpid(info.pid, os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                continue
+            out.append(info)
+        for info in out:
+            seen[info.identity] = None
+        return out
+
+    def _kill_escapees(self, mark: str, seen: dict[tuple[int, int], None]) -> tuple[set[int], set[int]]:
+        """SIGTERM then SIGKILL every live process of this run; returns (killed, survivors)."""
+        signalled: set[int] = set()
+        survivors: list[ProcInfo] = []
+        for sig, wait_s in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 5.0)):
+            deadline = time.monotonic() + wait_s
+            sent: set[tuple[int, int]] = set()
+            while True:
+                survivors = self._escapee_candidates(mark, seen)
+                if not survivors:
+                    return signalled, set()
+                for info in survivors:
+                    if info.identity not in sent and self._signal_identity(info.identity, sig):
+                        sent.add(info.identity)
+                        signalled.add(info.pid)
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+        left = {i.pid for i in self._escapee_candidates(mark, seen)}
+        return signalled - left, left
 
     def discard(self, proc: SupervisedProcess) -> None:
         """Kill a just-spawned root whose controller record could not be written.
