@@ -46,5 +46,105 @@ receipt, and journaled by `Controller.record_dispatch_routing` as a
 `policy_layer` (layer that chose the tier), `binding_layer`, `rationale`, `ceilings`,
 `usage`, `actual_model_observed` (always `false` until an owner-run live check).
 
+## Default tiers
+
+The shipped (global) layer maps each stage to a tier. Which provider and model a tier
+means is set in `.apipe/model-policy.json`; until then it is unconfigured and routing
+refuses with `model_unconfigured`.
+
+| stage | tier |
+| --- | --- |
+| `plan` | `strong` |
+| `implement` | `standard` |
+| `review` | `strong` |
+| `research` | `cheap` |
+
+## Per-harness overrides
+
+A `harnesses.<name>` section may hold `routes` (stage or `stage:role` to tier) and
+`tiers` (tier to provider/model). It wins over the project layer for that harness only.
+Each example below is a complete policy and is validated by a test.
+
+Claude: review runs on the cheap tier.
+
+```json
+{
+  "schema_version": 1,
+  "tiers": {
+    "strong": {"provider": "anthropic", "model": "model-a"},
+    "standard": {"provider": "anthropic", "model": "model-b"},
+    "cheap": {"provider": "anthropic", "model": "model-c"}
+  },
+  "allowlist": {
+    "provider": "anthropic",
+    "allowed_providers": ["anthropic"],
+    "allowed_models": ["model-a", "model-b", "model-c"],
+    "tier_defaults": {"standard": "model-b"}
+  },
+  "harnesses": {"claude": {"routes": {"review": "cheap"}}}
+}
+```
+
+Codex: implementation moves to the strong tier.
+
+```json
+{
+  "schema_version": 1,
+  "tiers": {
+    "strong": {"provider": "openai-codex", "model": "model-a"},
+    "standard": {"provider": "openai-codex", "model": "model-b"},
+    "cheap": {"provider": "openai-codex", "model": "model-c"}
+  },
+  "allowlist": {
+    "provider": "openai-codex",
+    "allowed_providers": ["openai-codex"],
+    "allowed_models": ["model-a", "model-b", "model-c"],
+    "tier_defaults": {"standard": "model-b"}
+  },
+  "harnesses": {"codex": {"routes": {"implement": "strong"}}}
+}
+```
+
+OpenCode: the standard tier is bound to a different provider and model for this harness.
+
+```json
+{
+  "schema_version": 1,
+  "tiers": {
+    "strong": {"provider": "anthropic", "model": "model-a"},
+    "standard": {"provider": "anthropic", "model": "model-b"},
+    "cheap": {"provider": "anthropic", "model": "model-c"}
+  },
+  "allowlist": {
+    "provider": "anthropic",
+    "allowed_providers": ["anthropic", "openrouter"],
+    "allowed_models": ["model-a", "model-b", "model-c", "model-d"],
+    "tier_defaults": {"standard": "model-b"}
+  },
+  "harnesses": {
+    "opencode": {"tiers": {"standard": {"provider": "openrouter", "model": "model-d"}}}
+  }
+}
+```
+
+## Changing routing without code
+
+Edit `.apipe/model-policy.json` (reviewed like other config): set a tier's provider and
+model, add a `routes` entry, or add a `harnesses.<name>` section. The model must be in
+`allowlist.allowed_models`. Nothing in `src/` changes.
+
+## `apipe routing show`
+
+```
+apipe routing show [--repo .] [--harness H] [--stage S] [--role R] [--json]
+```
+
+Read-only and offline. It prints one row per stage plus one per `stage:role` route, each
+resolved by `resolve_route`: stage, role, tier, provider, model, `route_layer`,
+`binding_layer`. `--stage`, `--role` and `--harness` narrow it. Exit 0 when all rows
+resolve; 1 when a row has a typed routing error (shown as its code) or a filter names an
+unknown stage, role or harness; 2 when the policy root is untrusted or the policy is
+missing or invalid (the reason goes to stderr, there is no default policy).
+
 `STAGES` and `ROLES` in `model_routing.py` are tied to `agent_roles_data/manifest.json`
 by a test. Milestone-risk routing (`resolve_milestone_routing`) is unchanged.
