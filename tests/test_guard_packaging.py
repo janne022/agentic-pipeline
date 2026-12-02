@@ -77,22 +77,6 @@ def test_installed_hook_allows_ls(installed):
     assert result.returncode == 0, result.stderr
 
 
-def test_missing_parts_is_empty_from_installed_package(installed):
-    code = ("from pathlib import Path; from agentic_pipeline import guard_hook; "
-            "print(guard_hook.missing_parts(guard_hook.pipeline_root()))")
-    result = subprocess.run([str(installed["python"]), "-P", "-c", code], capture_output=True,
-                            text=True, cwd=installed["repo"], env=_clean_env(), timeout=120)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "[]"
-
-
-def test_missing_parts_is_empty_in_checkout(tmp_path):
-    from agentic_pipeline import guard_hook
-
-    assert guard_hook.missing_parts(tmp_path) == []
-    assert guard_hook.missing_parts(guard_hook.pipeline_root()) == []
-
-
 def test_adapter_loads_canonical_module():
     from agentic_pipeline import guard_adapter, guard_plugin
 

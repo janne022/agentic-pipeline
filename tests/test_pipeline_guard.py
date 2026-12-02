@@ -43,7 +43,7 @@ def _plugin_tree_without_process_helpers():
     import ast
 
     tree = ast.parse(PLUGIN_SRC.read_text(encoding="utf-8"))
-    tree.body =[node for node in tree.body
+    tree.body = [node for node in tree.body
                  if not (isinstance(node, ast.FunctionDef) and node.name in PROCESS_HELPERS)]
     return tree
 
@@ -97,6 +97,62 @@ def test_no_network_or_subprocess_primitives_are_used():
     forbidden_calls = {"os.system", "os.popen", "subprocess.run", "subprocess.Popen"}
     assert not imported & forbidden_modules
     assert not calls & forbidden_calls
+
+
+def _load_shim(monkeypatch, fake_import):
+    import importlib
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    spec = importlib.util.spec_from_file_location("_shim_under_test", PLUGIN_DIR / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestShimImportFallback:
+    def test_other_import_errors_propagate_without_the_src_fallback(self, monkeypatch):
+        calls = []
+
+        def fake_import(name, *args):
+            calls.append(name)
+            raise ImportError("boom")
+
+        paths = list(sys.path)
+        monkeypatch.setattr(sys, "path", paths)
+        with pytest.raises(ImportError, match="boom"):
+            _load_shim(monkeypatch, fake_import)
+        assert calls == ["agentic_pipeline.guard_plugin"]
+        assert sys.path == paths and len(calls) == 1
+
+    def test_module_not_found_for_another_module_propagates(self, monkeypatch):
+        def fake_import(name, *args):
+            raise ModuleNotFoundError("No module named 'other'", name="other")
+
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        before = list(sys.path)
+        with pytest.raises(ModuleNotFoundError):
+            _load_shim(monkeypatch, fake_import)
+        assert sys.path == before
+
+    def test_missing_package_appends_src_and_retries(self, monkeypatch):
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        paths = [p for p in sys.path if p != src]
+        monkeypatch.setattr(sys, "path", paths)
+        calls = []
+        sentinel = types.ModuleType("agentic_pipeline.guard_plugin")
+        sentinel.marker = "ok"
+
+        def fake_import(name, *args):
+            calls.append(name)
+            if len(calls) == 1:
+                raise ModuleNotFoundError("No module named 'agentic_pipeline'",
+                                          name="agentic_pipeline")
+            return sentinel
+
+        module = _load_shim(monkeypatch, fake_import)
+        assert len(calls) == 2
+        assert sys.path[-1] == src and sys.path.count(src) == 1
+        assert module.marker == "ok"
 
 
 class TestManifestAndRegistration:

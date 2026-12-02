@@ -33,6 +33,18 @@ def test_opencode_permissions_read_only_vs_writer():
     assert a["planner"]["permission"]["bash"] == "deny"
 
 
+def test_planner_prompt_has_prototype_tournament_step():
+    prompt = ar.render_opencode_agents()["planner"]["prompt"]
+    for needle in (
+        "Prototype tournament at a fork",
+        "prototype them first",
+        "spike/",
+        "--role prototype`",
+        "--role prototype-judge",
+    ):
+        assert needle in prompt, needle
+
+
 def test_opencode_permission_ignores_mcp_tools():
     role = dict(ROLES["frontend-worker"])
     base = ar.opencode_permission(role)

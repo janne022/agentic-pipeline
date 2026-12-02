@@ -34,6 +34,7 @@ _RULE_DATABASE = "G-C"
 _RULE_PROFILE_SKILL = "G-D"
 _RULE_WORKSPACE_ESCAPE = "G-B3"
 _RULE_EVIDENCE = "G-B4"
+_RULE_POLL = "G-P"
 # Every rule id this plugin can emit, sorted. tests/test_guard_rule_ids.py keeps
 # it equal to the ids assigned to the _RULE_* constants (#335).
 RULE_IDS: tuple[str, ...] = (
@@ -44,6 +45,7 @@ RULE_IDS: tuple[str, ...] = (
     "G-C",
     "G-D",
     "G-E",
+    "G-P",
     "G-Z",
 )
 _INTERNAL_ERROR = {
@@ -2400,7 +2402,7 @@ def _guard_config_shell_targets(command: str) -> list[str]:
     return targets
 
 
-_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\(|`")
+_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\((?!\([^()]*\)\))|`")
 
 
 def _heredoc_runs_substitution(command: str) -> bool:
@@ -2465,6 +2467,68 @@ def _config_text(path: Any) -> str:
     return text
 
 
+# Poll and search nudges (#424). A nudge, not a security boundary: `bash -c`,
+# scripts and aliases evade it. The block is limited to a command word that is
+# `sleep`, so `sleep` in a quoted argument, heredoc body, message or comment
+# (all removed or kept as one token by _command_segments) never triggers it.
+_POLL_COMMANDS = frozenset({"sleep", "start-sleep"})
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "while", "until", "if", "!", "{", "time"})
+_SEARCH_NUDGE_COMMANDS = frozenset({
+    "grep", "rg", "find", "cat", "head", "select-string", "get-content",
+})
+_SED_QUIET_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
+_NUDGE_TEXT = (
+    "use the Grep/Read tools instead of shell grep/find/cat/head/sed -n; "
+    "to find a symbol's callers use graph_references (apipe MCP)."
+)
+
+
+def _segment_command(segment: list[str]) -> tuple[str, list[str]]:
+    """Command word (lower case) and arguments of a segment, past keywords and wrappers."""
+    start = 0
+    while start < len(segment) and segment[start] in _SHELL_KEYWORDS:
+        start += 1
+    rest = segment[start:]
+    index = _command_index(rest)
+    if index >= len(rest):
+        return "", []
+    return _command_name(rest[index]), rest[index + 1:]
+
+
+def _check_poll(command: str) -> dict[str, str] | None:
+    for segment in _command_segments(command):
+        name, _ = _segment_command(segment)
+        if name in _POLL_COMMANDS:
+            return _block(
+                _RULE_POLL,
+                "don't poll; you are notified when a background command finishes. "
+                "Run the command in the background and end your turn, or use the "
+                "apipe-dev tools (wsl_pytest, pr_state) that wait for you.",
+            )
+    return None
+
+
+def nudge(tool_name: str = "", args: Any = None) -> str | None:
+    """A warning for a shell search/read command, else ``None``. Never a block."""
+    if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
+        return None
+    if tool_name != "terminal" or not isinstance(args, Mapping):
+        return None
+    command = args.get("command")
+    if not isinstance(command, str) or len(command) > _MAX_COMMAND_CHARS:
+        return None
+    for segment in _command_segments(command):
+        name, arguments = _segment_command(segment)
+        if name in _SEARCH_NUDGE_COMMANDS:
+            if name == "cat" and ("<<" in command or ">" in command):
+                continue  # `cat <<EOF > file` writes; it is not a read
+            return _NUDGE_TEXT
+        if name == "sed" and any(_SED_QUIET_RE.match(word) and "i" not in word
+                                 for word in arguments):
+            return _NUDGE_TEXT
+    return None
+
+
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
     """Return a hard block directive, or ``None`` to allow the tool call."""
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
@@ -2491,6 +2555,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_database(command)
                 or _check_profile_skill_write(command=command)
                 or _check_guard_config_write(command=command)
+                or _check_poll(command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
