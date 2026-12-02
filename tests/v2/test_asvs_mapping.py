@@ -200,7 +200,7 @@ def _mapped_trace(tmp_path):
 
 
 def _blocked(res):
-    return [r for r in res["reasons"] if r.startswith("TRACEABILITY_INCOMPLETE")]
+    return [r for r in res["reasons"] if r.startswith("TRACEABILITY_INCOMPLETE")]  # g0:allow:secrets #150 public refusal reason, not a credential
 
 
 def test_mapped_case_without_evidence_blocks_final_qa(tmp_path):
