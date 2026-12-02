@@ -475,12 +475,25 @@ def main(argv: list[str] | None = None) -> int:
     p_tour_log.add_argument("--note", default=None)
     p_tour_log.add_argument("--repo", default=".", type=Path)
 
+    p_routing = sub.add_parser("routing", help="read the effective model routing policy")
+    routing_sub = p_routing.add_subparsers(dest="routing_operation", required=True)
+    p_routing_show = routing_sub.add_parser("show", help="show stage/role -> model resolutions (read-only)")
+    p_routing_show.add_argument("--repo", default=".", type=Path)
+    p_routing_show.add_argument("--harness", default=None)
+    p_routing_show.add_argument("--stage", default=None)
+    p_routing_show.add_argument("--role", default=None)
+    p_routing_show.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
     )
 
     args = parser.parse_args(argv)
+
+    if args.command == "routing":
+        from .routing_cli import show_main
+        return show_main(args.repo, args.harness, args.stage, args.role, args.as_json)
 
     if args.command == "harnesses":
         from .harness_inventory import main as inventory_main

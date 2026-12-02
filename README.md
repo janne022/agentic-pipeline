@@ -72,6 +72,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
 | `report tools` | Count shell-search and polling Bash calls per session from the activity ledger. | default |  |
 | `report tournaments` | Count how often a prototype tournament changed the decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `routing show` | Show the effective model routing per stage and role (read-only, offline). | default |  |
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |

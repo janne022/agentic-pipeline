@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "tiers": {
+    "strong": {"provider": "openai-codex", "model": "gpt-6.1-sol"},
+    "standard": {"provider": "openai-codex", "model": "gpt-6-luna"},
+    "cheap": {"provider": "openai-codex", "model": "gpt-6-mini"}
+  },
+  "allowlist": {
+    "provider": "openai-codex",
+    "allowed_providers": ["openai-codex", "codex"],
+    "allowed_models": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6", "gpt-6-mini"],
+    "tier_defaults": {
+      "economy": "gpt-6-luna",
+      "standard": "gpt-6-luna",
+      "strong": "gpt-6.1-sol"
+    }
+  },
+  "routes": {
+    "review:qa-judge": "standard"
+  },
+  "harnesses": {
+    "codex": {
+      "routes": {"implement": "strong"}
+    }
+  }
+}
