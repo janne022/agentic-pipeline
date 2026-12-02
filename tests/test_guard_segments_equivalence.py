@@ -148,7 +148,8 @@ def _quotes_balance_reference(command: str, escapes: bool) -> bool:
     return True
 
 
-_RANDOM_ALPHABET = list("'\"\\ \t\n\r;|&()<>#$abc")
+_RANDOM_ALPHABET = list("'\"\\ \t\n\r;|&()<>#$abc") + [
+    "\x0b", "\x0c", "\x00", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\xa0"]
 
 
 def _random_corpus() -> list[str]:
@@ -188,6 +189,39 @@ def test_fallback_tokenizers_scale_linearly(escapes):
     ):
         ratio = _best_of_3(func, command(large)) / max(_best_of_3(func, command(small)), 1e-6)
         assert ratio < 8, ratio
+
+
+def scaling_ratios_unbalanced(mod, escapes: bool) -> dict[str, float]:
+    """N vs 4N ratios of the paths that take one huge unbalanced quoted token.
+
+    Direct: ``_quotes_balance`` and ``_shell_tokens`` (their ``ValueError``
+    path). Public: non-strict ``_command_segments``, which falls back to
+    ``_shell_tokens``, and ``_git_targets``, which also calls ``_quotes_balance``.
+    """
+    def command(n):
+        return "git -C \"/out " + "a b " * n  # the quote never closes
+
+    small, large = 25_000, 100_000
+    funcs = {
+        "_quotes_balance": lambda text: mod._quotes_balance(text, escapes),
+        "_shell_tokens": lambda text: mod._shell_tokens(text, escapes),
+        "_command_segments": lambda text: mod._command_segments(text, escapes),
+        "_git_targets": lambda text: mod._git_targets(text),
+    }
+    return {
+        name: _best_of_3(func, command(large)) / max(_best_of_3(func, command(small)), 1e-6)
+        for name, func in funcs.items()
+    }
+
+
+@pytest.mark.parametrize("escapes", [True, False])
+def test_unbalanced_huge_token_scales_linearly(escapes):
+    command = "git -C \"/out " + "a b " * 10
+    with pytest.raises(ValueError):
+        plugin._command_segments(command, escapes, strict=True)
+    assert plugin._quotes_balance(command, escapes) is False
+    for name, ratio in scaling_ratios_unbalanced(plugin, escapes).items():
+        assert ratio < 8, (name, ratio)
 
 
 @pytest.mark.parametrize("escapes", [True, False])
