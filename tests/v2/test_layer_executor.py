@@ -75,6 +75,75 @@ def test_timeout_is_refused(tmp_path):
     assert code == 'LAYER_TIMEOUT' and evidence['exit_code'] is None
 
 
+_FAKE = ('import sys\n'
+         'p = [a for a in sys.argv if a.startswith("--junitxml=")][0].split("=", 1)[1]\n'
+         'open(p, "w").write({xml!r})\n')
+
+
+def _fake_argv(tmp_path, xml, monkeypatch):
+    script = tmp_path / 'fake.py'
+    script.write_text(_FAKE.format(xml=xml))
+    argv = lambda layer: [sys.executable, str(script)]  # noqa: E731
+    monkeypatch.setattr(executor, 'invariant_layer_argv', argv)
+    return argv('concurrency')
+
+
+@pytest.mark.parametrize('attrs', ['tests="2" failures="1" errors="0" skipped="0"',
+                                   'tests="2" failures="0" errors="1" skipped="0"'])
+def test_exit_zero_with_failures_in_report_is_refused(tmp_path, monkeypatch, attrs):
+    root = project(tmp_path, 'def test_a():\n    assert True\n')
+    argv = _fake_argv(tmp_path, f'<testsuite {attrs}></testsuite>', monkeypatch)
+    code, evidence = refusal(root, tmp_path, argv=argv)
+    assert code == 'LAYER_REPORT_INVALID' and evidence['exit_code'] == 0  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+
+
+def test_exit_zero_with_no_passed_test_is_refused(tmp_path, monkeypatch):
+    root = project(tmp_path, 'def test_a():\n    assert True\n')
+    argv = _fake_argv(tmp_path, '<testsuite tests="1" failures="0" errors="0" skipped="1"></testsuite>', monkeypatch)
+    assert refusal(root, tmp_path, argv=argv)[0] == 'LAYER_ALL_SKIPPED'
+
+
+def test_pytest_addopts_and_plugins_do_not_narrow_the_run(tmp_path, monkeypatch):
+    root = project(tmp_path, '@pytest.mark.concurrency\ndef test_a():\n    assert True\n\n'
+                             '@pytest.mark.concurrency\ndef test_b():\n    assert True\n')
+    monkeypatch.setenv('PYTEST_ADDOPTS', '-k test_a')
+    monkeypatch.setenv('PYTEST_PLUGINS', 'no_such_plugin_module')
+    evidence = executor.execute_layer(root, 'concurrency', _argv('concurrency'), tmp_path / 'out', timeout=60)
+    assert evidence['counts']['collected'] == 2 and evidence['counts']['passed'] == 2
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='process groups are POSIX')
+def test_timeout_kills_a_grandchild_that_would_outlive_it(tmp_path, monkeypatch):
+    import time
+    marker = tmp_path / 'grandchild-ran'
+    script = tmp_path / 'spawn.py'
+    script.write_text('import subprocess, sys, time\n'
+                      f'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(4); open({str(marker)!r}, \'w\')"])\n'
+                      'time.sleep(60)\n')
+    monkeypatch.setattr(executor, 'invariant_layer_argv', lambda layer: [sys.executable, str(script)])
+    root = project(tmp_path, 'def test_a():\n    assert True\n')
+    started = time.monotonic()
+    code, evidence = refusal(root, tmp_path, argv=[sys.executable, str(script)], timeout=1)
+    assert code == 'LAYER_TIMEOUT' and evidence['exit_code'] is None
+    assert time.monotonic() - started < 3  # a pipe held by the grandchild did not delay the return
+    time.sleep(5)
+    assert not marker.exists()
+
+
+def test_dirty_flag_is_recorded(tmp_path):
+    root = project(tmp_path, '@pytest.mark.concurrency\ndef test_a():\n    assert True\n')
+    git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com']
+    subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+    subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
+    subprocess.run([*git, 'commit', '-q', '-m', 'x'], cwd=root, check=True)
+    clean = executor.execute_layer(root, 'concurrency', _argv('concurrency'), tmp_path / 'o1', timeout=60)
+    assert clean['dirty'] is False and clean['source_sha']
+    (root / 'extra.txt').write_text('x')
+    dirty = executor.execute_layer(root, 'concurrency', _argv('concurrency'), tmp_path / 'o2', timeout=60)
+    assert dirty['dirty'] is True
+    assert json.loads((tmp_path / 'o2' / 'layer-receipt.json').read_text())['dirty'] is True
+
+
 def test_missing_report_is_refused(tmp_path, monkeypatch):
     root = project(tmp_path, 'def test_a():\n    assert True\n')
     monkeypatch.setattr(executor, 'invariant_layer_argv', lambda layer: [sys.executable, '-c', 'pass'])

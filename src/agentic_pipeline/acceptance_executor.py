@@ -226,6 +226,19 @@ def _junit_counts(report: Path) -> dict:
             'skipped': total['skipped'], 'passed': total['tests'] - total['failures'] - total['errors'] - total['skipped']}
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill the child and everything it started: the process group on POSIX, the tree on Windows."""
+    if os.name == 'posix':
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+    else:
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True)
+        proc.kill()
+
+
 def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path, *, timeout: float) -> dict:
     """Run one invariant-driven layer and judge it from its JUnit report and exit code.
 
@@ -244,15 +257,24 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
         source_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.CalledProcessError):
         source_sha = None
-    refusal, exit_code, counts = None, None, None
+    # Same rule as `execute`: the flag is recorded, not refused here; the controller
+    # and traceability treat a dirty receipt as unverifiable. Unknown counts as dirty.
     try:
-        run = subprocess.run(argv, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
-        exit_code = run.returncode
-        (output / 'runner.log').write_text(run.stdout or '')
-    except subprocess.TimeoutExpired as exc:
-        refusal = 'LAYER_TIMEOUT'
-        out = exc.stdout.decode(errors='replace') if isinstance(exc.stdout, bytes) else (exc.stdout or '')
-        (output / 'runner.log').write_text(out)
+        dirty = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True, stderr=subprocess.DEVNULL).strip())
+    except (OSError, subprocess.CalledProcessError):
+        dirty = True
+    refusal, exit_code, counts = None, None, None
+    # Selection-narrowing pytest variables must not reach the child.
+    env = {k: v for k, v in os.environ.items() if k not in {'PYTEST_ADDOPTS', 'PYTEST_PLUGINS'}}
+    group = {'start_new_session': True} if os.name == 'posix' else {}
+    with (output / 'runner.log').open('wb') as log:  # a file, never a pipe: a grandchild holding it cannot block the return
+        proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **group)
+        try:
+            exit_code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            refusal = 'LAYER_TIMEOUT'
+            _kill_tree(proc)
+            proc.wait()
     if refusal is None:
         try:
             counts = _junit_counts(report)
@@ -264,11 +286,13 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
             refusal = 'LAYER_COLLECTED_NO_TESTS'
         elif exit_code:
             refusal = 'LAYER_FAILED'
-        elif counts['skipped'] == counts['collected']:
+        elif counts['failed'] or counts['errors']:
+            refusal = 'LAYER_REPORT_INVALID'  # exit 0 contradicts the report  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+        elif counts['passed'] <= 0:
             refusal = 'LAYER_ALL_SKIPPED'
     evidence = {'layer': layer, 'command_argv': argv, 'exit_code': exit_code, 'counts': counts,
                 'report_sha256': digest(report.read_bytes()) if report.is_file() else None,
-                'source_sha': source_sha, 'refusal': refusal, 'scope': 'local-executor-not-QA-or-CI'}  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
+                'source_sha': source_sha, 'dirty': dirty, 'refusal': refusal, 'scope': 'local-executor-not-QA-or-CI'}  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
     (output / 'layer-receipt.json').write_text(json.dumps(evidence, indent=2))
     if refusal:
         raise ValueError(refusal)
