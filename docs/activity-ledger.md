@@ -6,7 +6,10 @@ status: current
 covers:
   - src/agentic_pipeline/activity_ledger.py
   - tests/test_activity_ledger.py
-fingerprint: sha256:9bab40d87fd5a81b6daa240ce969bf729e24c923977440df841e88c49b75add9
+  - src/agentic_pipeline/usage_report.py
+  - tests/test_report_usage.py
+  - src/agentic_pipeline/feature_surfaces.py
+fingerprint: sha256:1c09379c9fc25fcda58c795da6666ad68ea8bdd0ed50d324bb90dd7581b0e6b1
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
@@ -60,6 +63,49 @@ uv run apipe report tools [--repo PATH] [--session ID | --all]
 Prints `session  bash-calls  shell-search  poll`, one row per session file
 (sorted by mtime; default: the most recent). An unknown session exits 2; with no
 Bash entries it prints `no tool-misuse data recorded`.
+
+## Pipeline tool calls (`apipe` field) and `apipe report usage`
+
+A `Bash`/`PowerShell` line may carry `"apipe": [...]`, a sorted list of the
+`apipe` command names run in the command, for example `["labels apply",
+"ticket brief"]`. It reads `apipe ...` and `uv run [options] apipe ...`, through
+the wrappers above. (`python -m agentic_pipeline.cli` is not a working entry
+point, so it is not read.) A name is always one from the static tuple
+`APIPE_COMMAND_NAMES` (`feature_surfaces.cli_call_ids()`: the CLI ids cut to two
+words, plus the subcommands of the hand-dispatched `ticket`, `labels`, `ext` and
+`flow`; a test fails until a new subcommand is added), or `?` for anything else:
+an argument is never stored, and nothing after a known name is read. A bare
+`apipe ticket`, or one with an unknown second word, records `ticket`, never the
+word. `controller` stays one name (its operations are one subsystem), and so
+does any dispatcher that is a single leaf. `apipe` has no top-level option except
+`-h`, so `apipe --repo x ticket brief` is an argparse error and records `?`. The
+hook does not import `agentic_pipeline.cli`. MCP tools need no field: `tool`
+already holds `mcp__apipe__<tool>` and `mcp__apipe-dev__<tool>`.
+
+MCP calls reach the ledger only if the ledger hook's `PostToolUse` matcher
+includes `mcp__*` tools (for example `mcp__apipe.*`, or no matcher). The
+installer registers no ledger hook yet (#464), so there is no matcher to check
+here; a matcher such as `Bash|PowerShell` would list every MCP tool as never
+called, and the report says so in its note.
+
+```bash
+uv run apipe report usage [--since YYYY-MM-DD] [--repo PATH] [--json]
+```
+
+Reads every ledger file under `.apipe/runs` and prints calls per pipeline tool
+(`cli:<name>`, `mcp:<tool>`, `mcp-dev:<tool>`) and role (`actor`), with a total,
+then every CLI command and MCP tool with zero calls in the window. A bare
+dispatcher (`cli:ticket`, `cli:labels`, `cli:flow`, `cli:ext`: any id that is the
+first word of a longer id in `feature_surfaces.cli_call_ids()`) is never listed
+as zero-call, because its subcommands are the real tools; a call recorded as the
+bare dispatcher still appears in the calls table. Only
+`PostToolUse` lines are calls; `guard_refusal` lines and `PreToolUse` lines are
+not, and failed calls (`PostToolUseFailure`) are not counted either, so a tool
+that only ever failed appears as never called. `--since` compares UTC dates and includes that day; a malformed date exits
+2. It states the number of sessions, the first and last timestamp, and that calls
+recorded before the field existed carry no subcommand names. With no data it
+says so and prints no zero-call list; with only guard refusals it says the
+activity hook seems not to be registered.
 
 ## Guard refusals (`guard_refusal` lines)
 

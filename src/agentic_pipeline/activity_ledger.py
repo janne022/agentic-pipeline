@@ -78,6 +78,9 @@ def build_entry(payload: dict) -> dict:
         misuse = misuse_categories(tool_input.get("command"), tool == "PowerShell")
         if misuse:
             entry["misuse"] = misuse
+        names = apipe_subcommands(tool_input.get("command"), tool == "PowerShell")
+        if names:
+            entry["apipe"] = names
     return entry
 
 
@@ -280,6 +283,80 @@ def misuse_categories(command: object, powershell: bool = False) -> list[str]:
             found.add("shell-search")
         elif word in _POLL_WORDS:
             found.add("poll")
+    return sorted(found)
+
+
+APIPE_COMMAND_NAMES = (
+    "advise", "agent doctor", "agent init", "board", "capabilities", "check", "ci-template",
+    "ci-verdict", "ci-wait begin", "ci-wait observe", "ci-wait tick", "controller",
+    "conventions", "decisions check", "decisions get", "decisions index", "decisions list",
+    "decisions set", "deps scan", "docs agents", "ext", "ext validate", "features readme",
+    "findings", "flow", "flow show", "gate", "graph build", "graph query", "graph view",
+    "handoff", "harnesses", "impact", "init", "install claude", "install doctor", "labels",
+    "labels apply", "labels check", "labels list", "labels propose", "labels suggest",
+    "labels sync", "labels work", "merge-decision", "merge-exec", "opencode capabilities",
+    "opencode config", "opencode version", "probe facts", "refactor", "report delegation",
+    "report guard", "report tools", "report tournaments", "report usage", "routing show", "run",
+    "run-trace note", "run-trace report", "spec lint", "ticket", "ticket brief",
+    "ticket check-report", "ticket list", "ticket new", "tournament log", "trace", "update",
+    "ux-report", "worktrees",
+)
+# `controller` stays one name: its operations are one subsystem. A bare dispatcher or one with
+# an unknown second word (`apipe ticket <secret>`) records the dispatcher name only.
+_APIPE_SINGLE = frozenset(n for n in APIPE_COMMAND_NAMES if " " not in n)
+_APIPE_DOUBLE = frozenset(n for n in APIPE_COMMAND_NAMES if " " in n)
+_UV_OPTS_WITH_VALUE = frozenset({
+    "--project", "--python", "-p", "--with", "--with-editable", "--with-requirements",
+    "--directory", "--package", "--extra", "--group", "--env-file", "--no-group", "--only-group",
+})
+
+
+def _apipe_name(rest: list[str]) -> str | None:
+    """A known `apipe` command name from the tokens after `apipe`, else "?"; never an argument."""
+    if not rest:
+        return None
+    if len(rest) > 1 and f"{rest[0]} {rest[1]}" in _APIPE_DOUBLE:
+        return f"{rest[0]} {rest[1]}"
+    # a bare dispatcher, or one with an unknown second word, records the dispatcher only
+    return rest[0] if rest[0] in _APIPE_SINGLE else "?"
+
+
+def _apipe_rest(tokens: list[str]) -> list[str] | None:
+    """Tokens after `apipe` for `apipe ...` or `uv run [options] apipe ...`, else None."""
+    if not tokens:
+        return None
+    word = _plain_word(tokens[0])
+    if word == "apipe":
+        return tokens[1:]
+    if word == "uv" and len(tokens) > 2 and tokens[1] == "run":
+        i = 2
+        while i < len(tokens) and tokens[i].startswith("-"):
+            i += 2 if tokens[i] in _UV_OPTS_WITH_VALUE else 1
+        if i < len(tokens) and _plain_word(tokens[i]) == "apipe":
+            return tokens[i + 1:]
+    return None
+
+
+def apipe_subcommands(command: object, powershell: bool = False) -> list[str]:
+    """Sorted `apipe` command names (a known name or "?") in a command; never raises."""
+    if not isinstance(command, str):
+        return []
+    try:
+        segments, _stopped = _segments(command, powershell)
+    except Exception:  # noqa: BLE001 - unparseable: record nothing, never break the ledger
+        return []
+    found: set[str] = set()
+    for tokens in segments:
+        try:
+            i = 0
+            while i < len(tokens) and (_ASSIGN_RE.match(tokens[i]) or tokens[i] in _LOOP_KEYWORDS):
+                i += 1
+            rest = _apipe_rest(command_from(tokens[i:]))
+            name = _apipe_name(rest) if rest is not None else None
+        except Exception:  # noqa: BLE001
+            continue
+        if name:
+            found.add(name)
     return sorted(found)
 
 
