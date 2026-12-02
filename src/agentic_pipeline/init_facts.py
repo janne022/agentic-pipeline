@@ -140,8 +140,8 @@ class _Scan:
         self.languages: set[str] = set()
 
     def read_json(self, path: Path, rel: str) -> dict | None:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+        try:  # utf-8-sig: a BOM is common on Windows-edited files and harmless
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
             self.unreadable[rel] = _reason(exc)
             return None
@@ -152,17 +152,30 @@ class _Scan:
 
     def read_toml(self, path: Path, rel: str) -> dict | None:
         try:
-            return tomllib.loads(path.read_text(encoding="utf-8"))
+            return tomllib.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
             self.unreadable[rel] = _reason(exc)
             return None
 
     def read_text(self, path: Path, rel: str) -> str | None:
         try:
-            return path.read_text(encoding="utf-8")
+            return path.read_text(encoding="utf-8-sig")
         except (OSError, ValueError) as exc:
             self.unreadable[rel] = _reason(exc)
             return None
+
+
+def _skipped(rel: Path, root: Path, vendored: set[str]) -> bool:
+    """Whether a repo-relative path lies under a directory the walk skips."""
+    parts = rel.parts
+    cur = root
+    for i, part in enumerate(parts[:-1]):
+        prefix = "/".join(parts[: i + 1])
+        cur = cur / part
+        if part in _SKIP_NAMES or prefix in vendored or prefix in _SKIP_PATHS \
+                or cur.is_symlink():
+            return True
+    return False
 
 
 def _scan_file(scan: _Scan, root: Path, rel_dir: str, name: str) -> None:
@@ -302,7 +315,8 @@ def collect_facts(repo_root: Path) -> dict:
         detail = "; ".join(exc.errors) if isinstance(exc, ManifestError) else _reason(exc)
         unreadable[".apipe/pipeline.yaml"] = "invalid manifest: " + detail
 
-    scan = _walk(root, {v.strip("/") for v in manifest.vendored})
+    vendored = {v.strip("/") for v in manifest.vendored}
+    scan = _walk(root, vendored)
     unreadable.update(scan.unreadable)
 
     services = sorted(scan.services)
@@ -328,7 +342,7 @@ def collect_facts(repo_root: Path) -> dict:
     }
     for category, key in _CATEGORY_SETTING.items():
         evidence[key] = _library_values(category, packages[category])
-    if _aspire_artifact(root) is not None:
+    if _aspire_artifact(root, lambda rel: not _skipped(rel, root, vendored)) is not None:
         evidence["multi_project_orchestrator"] = {"aspire"}
 
     try:

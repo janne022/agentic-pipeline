@@ -405,7 +405,14 @@ lists, repo-relative POSIX paths, no timestamps. The walk skips `.git`,
 
 A declared value (anything but `auto`) always wins. A value is `detected` only
 from a file, and only when the evidence agrees: two UI libraries, or two
-lockfile managers, leave the key undecided and `facts` lists both. `repo_kind`
+lockfile managers, leave the key undecided and `facts` lists both. For the
+Python manager a lockfile (`uv.lock`, `poetry.lock`) beats weaker evidence:
+`uv.lock` next to `requirements.txt` gives `uv`, and both files are still listed
+in `facts.package_managers`; `uv.lock` next to `poetry.lock` leaves
+`python_env` undecided. Evidence under `vendored:` directories, dependency
+directories and symlinked directories is ignored, Aspire detection included.
+Files read as UTF-8, with a leading BOM accepted; any other bytes are listed in
+`facts.unreadable`. `repo_kind`
 is derived only from a UI framework (`frontend`), a server framework
 (`backend`) or both (`fullstack`).
 

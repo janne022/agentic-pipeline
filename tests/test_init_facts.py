@@ -261,3 +261,86 @@ def test_plain_init_twice_is_byte_identical(tmp_path, capsys):
     capsys.readouterr()
     assert snapshot(tmp_path) == first
     assert ".apipe/pipeline.yaml.proposed" in first
+
+
+ASPIRE = '<Project><ItemGroup><PackageReference Include="Aspire.AppHost.Sdk" /></ItemGroup></Project>'
+
+
+def test_non_utf8_csproj_is_listed_once_and_rest_reported(tmp_path, capsys):
+    (tmp_path / "App.csproj").write_bytes(b"\xff\xfe<Project/>")
+    put(tmp_path, "web/package.json", pkg(dependencies={"express": "4"}))
+    doc = run_json(tmp_path, capsys)
+    bad = [u for u in doc["facts"]["unreadable"] if u["path"] == "App.csproj"]
+    assert bad == [{"path": "App.csproj", "reason": "not valid UTF-8"}]
+    assert {"dir": ".", "stack": "dotnet"} in doc["facts"]["services"]
+    assert doc["settings"]["repo_kind"]["value"] == "backend"
+
+
+def test_conventions_command_survives_non_utf8_csproj(tmp_path):
+    from agentic_pipeline.conventions import _aspire_artifact
+    (tmp_path / "App.csproj").write_bytes(b"\xff\xfe<Project/>")
+    assert _aspire_artifact(tmp_path) is None
+
+
+def test_bom_package_json_is_read_normally(tmp_path, capsys):
+    (tmp_path / "package.json").write_bytes(
+        b"\xef\xbb\xbf" + pkg(dependencies={"react": "1"}).encode())
+    doc = run_json(tmp_path, capsys)
+    assert doc["facts"]["unreadable"] == []
+    assert doc["facts"]["frameworks"]["ui"] == [{"name": "react", "file": "package.json"}]
+
+
+def test_directory_and_wrong_shape_inputs_do_not_crash(tmp_path, capsys):
+    (tmp_path / "package.json").mkdir()
+    put(tmp_path, "svc/package.json", '{"scripts": 5, "dependencies": []}')
+    put(tmp_path, "svc/pyproject.toml",
+        'tool = 5\nbuild-system = []\n[project]\ndependencies = "x"\n')
+    put(tmp_path, "App/App.csproj", "<Project/>")
+    (tmp_path / "App" / "Dir.csproj").mkdir()
+    doc = run_json(tmp_path, capsys)
+    paths = [u["path"] for u in doc["facts"]["unreadable"]]
+    assert "svc/package.json" not in paths  # wrong shape is valid JSON, just no deps
+    assert {"dir": "svc", "stack": "node"} in doc["facts"]["services"]
+
+
+def test_non_utf8_pyproject_at_root_does_not_lose_gates(tmp_path, capsys):
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff\xfe\x00")
+    put(tmp_path, "tsconfig.json", "{}")
+    doc = run_json(tmp_path, capsys)
+    assert doc["gates"] == {"typecheck": "tsc --noEmit"}
+    assert [u["path"] for u in doc["facts"]["unreadable"]] == ["pyproject.toml"]
+
+
+@pytest.mark.parametrize("where", ["third/host", "node_modules/x", ".worktrees/w"])
+def test_aspire_csproj_in_skipped_dir_is_no_evidence(tmp_path, capsys, where):
+    put(tmp_path, where + "/AppHost.csproj", ASPIRE)
+    put(tmp_path, ".apipe/pipeline.yaml", "version: 1\nvendored:\n  - third/host\n")
+    doc = run_json(tmp_path, capsys)
+    assert doc["settings"]["multi_project_orchestrator"]["source"] == "default"
+
+
+def test_aspire_csproj_outside_skipped_dirs_is_detected(tmp_path, capsys):
+    put(tmp_path, "host/Host.csproj", ASPIRE)
+    doc = run_json(tmp_path, capsys)
+    assert doc["settings"]["multi_project_orchestrator"] == {
+        "value": "aspire", "source": "detected"}
+
+
+def test_python_lockfile_beats_weaker_evidence(tmp_path, capsys):
+    put(tmp_path, "pyproject.toml", '[project]\nname = "x"\n')
+    put(tmp_path, "uv.lock")
+    put(tmp_path, "requirements.txt")
+    doc = run_json(tmp_path, capsys)
+    assert doc["settings"]["python_env"] == {"value": "uv", "source": "detected"}
+    managers = {(m["manager"], m["file"]) for m in doc["facts"]["package_managers"]}
+    assert {("uv", "uv.lock"), ("pip", "requirements.txt")} <= managers
+
+
+def test_two_python_lockfiles_leave_python_env_undecided(tmp_path, capsys):
+    put(tmp_path, "uv.lock")
+    put(tmp_path, "poetry.lock")
+    doc = run_json(tmp_path, capsys)
+    assert doc["settings"]["python_env"]["source"] == "default"
+    assert "python_env" in doc["undecided"]
+    managers = {m["manager"] for m in doc["facts"]["package_managers"]}
+    assert {"uv", "poetry"} <= managers

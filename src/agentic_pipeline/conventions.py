@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -111,15 +112,18 @@ def _scan_python(root: Path) -> dict[str, str]:
             data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
         except (ValueError, OSError):  # TOMLDecodeError and UnicodeDecodeError are ValueErrors
             data = {}
-        build_requires = (data.get("build-system") or {}).get("requires") or []
-        requires = [r for r in build_requires if isinstance(r, str)]
+        build_system = data.get("build-system")
+        build_requires = build_system.get("requires") if isinstance(build_system, dict) else None
+        requires = [r for r in build_requires if isinstance(r, str)] \
+            if isinstance(build_requires, list) else []
         if any("poetry" in r for r in requires):
             found["pyproject.toml[build-system]"] = "poetry"
         elif any("uv" in r for r in requires):
             found["pyproject.toml[build-system]"] = "uv"
         elif any("hatch" in r or "setuptools" in r for r in requires):
             found["pyproject.toml[build-system]"] = "pip"
-        if "poetry" in (data.get("tool") or {}):
+        tool = data.get("tool")
+        if isinstance(tool, dict) and "poetry" in tool:
             found["pyproject.toml[tool.poetry]"] = "poetry"
     if (root / "requirements.txt").exists():
         found["requirements.txt"] = "pip"
@@ -133,19 +137,29 @@ def _service_dirs(root: Path) -> list[str]:
     return service_dirs(root)
 
 
-def _aspire_artifact(root: Path) -> str | None:
+def _aspire_artifact(
+    root: Path, include: Callable[[Path], bool] | None = None
+) -> str | None:
     """Aspire detection in preference order (D-V4): AppHost project reference,
-    aspire.json / AppHost.csproj, then the `.aspire/` directory at root."""
-    for csproj in sorted(root.rglob("*.csproj")):
+    aspire.json / AppHost.csproj, then the `.aspire/` directory at root.
+
+    `include` takes a repo-relative path and says whether it may count as
+    evidence (default: every path does, as `apipe conventions` has always done).
+    """
+    def usable(path: Path) -> bool:
+        return include is None or include(path.relative_to(root))
+
+    for csproj in sorted(p for p in root.rglob("*.csproj") if usable(p)):
         try:
             text = csproj.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, ValueError):  # unreadable, or not UTF-8: no evidence
             continue
         if "Aspire.AppHost" in text:
             return str(csproj.relative_to(root))
     for name in ("aspire.json", "AppHost.csproj"):
         for path in sorted(root.rglob(name)):
-            return str(path.relative_to(root))
+            if usable(path):
+                return str(path.relative_to(root))
     if (root / ".aspire").is_dir():
         return ".aspire/"
     return None
