@@ -479,6 +479,31 @@ def test_cli_correction_print_payload_refuses_unknown_decided_and_stale(env, key
     refused("correction_not_pending", _tc_argv(e, "--print-payload"))
 
 
+def test_cli_correction_print_payload_unknown_feature_writes_nothing(env, keys, capsysbinary):
+    e = _correction(env, keys)
+    before = _db_dump(e.db)  # includes the refusals table
+    argv = _tc_argv(e, "--print-payload")
+    argv[argv.index("--feature") + 1] = "nope"
+    assert controller_cli_main(argv) == 1
+    out = capsysbinary.readouterr()
+    assert out.out == b"" and "feature_not_found" in out.err.decode()
+    assert _db_dump(e.db) == before
+
+
+def test_cli_correction_print_payload_refuses_another_features_correction(env, keys, capsysbinary):
+    from test_controller import TEST_REPO
+    e = _correction(env, keys)
+    e.ctrl.create_feature("g", repository=TEST_REPO, worktree_path=str(e.repo), branch="main", base_sha=e.base,
+                          idempotency_key="create-g")
+    before = _db_dump(e.db)
+    argv = _tc_argv(e, "--print-payload")
+    argv[argv.index("--feature") + 1] = "g"  # correction e.cid belongs to feature "f"
+    assert controller_cli_main(argv) == 1
+    out = capsysbinary.readouterr()
+    assert out.out == b"" and "correction_not_pending" in out.err.decode()
+    assert _db_dump(e.db) == before
+
+
 def test_cli_print_payload_bypasses_text_newline_translation(env, keys, monkeypatch):
     import io
     e = _correction(env, keys)

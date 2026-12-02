@@ -172,8 +172,12 @@ def _write_stdout_bytes(data: bytes) -> None:
 def _require_pending_correction(ctrl: "Controller", args: Any) -> None:
     """Read-only precondition of ``approve-test-correction --print-payload``: the same refusals as
     ``approve_test_correction`` (``correction_not_pending``, ``stale_test_correction``), with no write."""
-    feature = ctrl.get_feature(args.feature)
-    row = next((c for c in ctrl.list_test_corrections(args.feature) if c["correction_id"] == args.correction_id), None)
+    from . import test_correction
+    # Private reads on one connection: the public get_feature/list_test_corrections journal a refusal (a write).
+    with ctrl._connect() as conn:
+        feature = ctrl._require_feature_row(conn, args.feature)
+        corrections = test_correction.list_corrections(conn, args.feature)
+    row = next((c for c in corrections if c["correction_id"] == args.correction_id), None)
     if row is None or row["status"] != "REQUESTED":
         raise ControllerError("correction_not_pending", "$.correction_id", "pending correction request",
                               row["status"] if row else None, category="RUN_PROTOCOL_ERROR", retryable=False)
