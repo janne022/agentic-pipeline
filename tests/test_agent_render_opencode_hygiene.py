@@ -56,7 +56,7 @@ def test_symlink_target_stays_symlink(tmp_path):
     link = tmp_path / "opencode.json"
     try:
         os.symlink(real, link)
-    except (OSError, NotImplementedError):
+    except OSError:
         pytest.skip("symlinks unavailable")
     assert ar.init("opencode", tmp_path)[1] == []
     assert link.is_symlink()
