@@ -120,3 +120,71 @@ def test_old_bash_allow_on_read_only_role_is_misconfigured(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     assert ar.validate("opencode", tmp_path)["misconfigured"] == [
         "qa-judge: permission differs from the manifest"]
+
+
+def _opencode_match(text, pattern):
+    """OpenCode 1.18.10 Wildcard.match: `*` is `.*` (newlines too), `?` is one
+    character, a trailing " *" is optional (packages/core/src/util/wildcard.ts)."""
+    import re
+    esc = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0), pattern)
+    esc = esc.replace("*", ".*").replace("?", ".")
+    if esc.endswith(" .*"):
+        esc = esc[:-3] + "( .*)?"
+    return re.fullmatch(esc, text, re.S) is not None
+
+
+def _opencode_verdict(table, command):
+    """Last matching entry wins (permission/index.ts evaluate: findLast); no
+    match means "ask", which an unattended role cannot answer."""
+    verdict = "ask"
+    for pattern, action in table.items():
+        if _opencode_match(command, pattern):
+            verdict = action
+    return verdict
+
+
+# OpenCode matches each parsed `command` node, redirection included, so these
+# are the strings it would match for the redirected forms.
+REDIRECTED = ("git status > out", "git diff main > out", "git log >> out", "git show x 2> err",
+              "pytest &> out", "git diff>out", "gh pr view 5 > out",
+              "git status 2>&1")
+
+
+@pytest.mark.parametrize("role", READ_ONLY_BASH)
+def test_read_only_bash_denies_redirection_and_keeps_allowed_commands(role):
+    table = ar.render_opencode_agents()[role]["permission"]["bash"]
+    for cmd in REDIRECTED:
+        assert _opencode_verdict(table, cmd) == "deny", cmd
+    allowed = [k for k, v in table.items() if v == "allow"]
+    assert allowed
+    for key in allowed:
+        cmd = key.replace("*", "x") if key.endswith("*") else key
+        cmd = cmd.replace("APIPE_DIFF_SOURCE=x", "APIPE_DIFF_SOURCE=refs/remotes/origin/main...HEAD")
+        assert _opencode_verdict(table, cmd) == "allow", cmd
+        assert _opencode_verdict(table, key.removesuffix(" *")) == "allow", key
+    assert list(table)[-1] == "*>*" and table["*>*"] == "deny"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+@pytest.mark.parametrize("umask,expected", [(0o022, 0o644), (0o077, 0o600)])
+def test_new_opencode_json_gets_open_default_mode(tmp_path, umask, expected):
+    old = os.umask(umask)
+    try:
+        ar.init("opencode", tmp_path)
+    finally:
+        os.umask(old)
+    assert (tmp_path / "opencode.json").stat().st_mode & 0o7777 == expected
+    assert [p.name for p in tmp_path.iterdir()] == ["opencode.json"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_existing_file_keeps_its_mode(tmp_path):
+    path = tmp_path / "opencode.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o600)
+    old = os.umask(0o022)
+    try:
+        ar.init("opencode", tmp_path)
+    finally:
+        os.umask(old)
+    assert path.stat().st_mode & 0o7777 == 0o600
