@@ -16,6 +16,8 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agentic_pipeline.command_wrappers import command_from
+
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})
 _SESSION_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -237,7 +239,7 @@ def _command_word(token: str) -> str:
 
 _SEARCH_WORDS = frozenset({"grep", "rg", "find", "cat", "head", "tail", "select-string", "get-content"})
 _POLL_WORDS = frozenset({"sleep", "start-sleep"})
-_LOOP_KEYWORDS = frozenset({"do", "then", "else", "{", "(", "!", "time"})
+_LOOP_KEYWORDS = frozenset({"do", "then", "else", "{", "(", "!", "time", "while", "until"})
 _SED_QUIET_RE = re.compile(r"-[nEer]*n[nEer]*|--quiet|--silent")
 
 
@@ -267,8 +269,10 @@ def misuse_categories(command: object, powershell: bool = False) -> list[str]:
         i = 0
         while i < len(tokens) and (_ASSIGN_RE.match(tokens[i]) or tokens[i] in _LOOP_KEYWORDS):
             i += 1
-        if i >= len(tokens):
+        tokens = command_from(tokens[i:])
+        if not tokens:
             continue
+        i = 0
         word = _plain_word(tokens[i])
         if word in _SEARCH_WORDS:
             found.add("shell-search")
