@@ -18,7 +18,9 @@ CALL_EVENT = "PostToolUse"
 NOTE = ("calls recorded before the `apipe` field existed have no subcommand names, "
         "so they are not counted; one Bash call that runs two subcommands counts both; "
         "mcp__* tools appear only if the ledger hook's PostToolUse matcher includes them "
-        "(for example `mcp__apipe.*`), else they read as never called")
+        "(for example `mcp__apipe.*`), else they read as never called; failed calls "
+        "(PostToolUseFailure) are not counted, so a tool that only ever failed reads as "
+        "never called")
 _MCP_PREFIXES = (("mcp__apipe-dev__", "mcp-dev:"), ("mcp__apipe__", "mcp:"))
 
 
@@ -58,6 +60,17 @@ def _known_ids() -> set[str]:
     from . import feature_surfaces as surfaces
 
     return surfaces.cli_call_ids() | surfaces.mcp_ids() | surfaces.mcp_dev_ids()
+
+
+def _zero_calls(used: set[str]) -> list[str]:
+    """Known ids never called; a bare dispatcher with expanded subcommands is left out.
+
+    A dispatcher is an id that is the first word of a longer id: its subcommands
+    are the real tools, so the bare name is not a tool that was never called.
+    """
+    ids = _known_ids()
+    dispatchers = {i.rsplit(" ", 1)[0] for i in ids if i.startswith("cli:") and " " in i}
+    return sorted(ids - used - dispatchers)
 
 
 def build_report(repo: Path, since: str | None) -> dict:
@@ -111,7 +124,7 @@ def build_report(repo: Path, since: str | None) -> dict:
                        for k, v in sorted(tools.items())}
     report["roles"] = dict(sorted(roles.items()))
     report["total"] = sum(v["calls"] for v in tools.values())
-    report["zero_calls"] = sorted(_known_ids() - set(tools))
+    report["zero_calls"] = _zero_calls(set(tools))
     return report
 
 

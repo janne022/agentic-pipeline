@@ -9,7 +9,7 @@ covers:
   - src/agentic_pipeline/usage_report.py
   - tests/test_report_usage.py
   - src/agentic_pipeline/feature_surfaces.py
-fingerprint: sha256:ec6e262f85963934a3a22026ed79ba02d34f86512fb2dfd109767823d9e5162e
+fingerprint: sha256:1c09379c9fc25fcda58c795da6666ad68ea8bdd0ed50d324bb90dd7581b0e6b1
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
@@ -94,9 +94,14 @@ uv run apipe report usage [--since YYYY-MM-DD] [--repo PATH] [--json]
 
 Reads every ledger file under `.apipe/runs` and prints calls per pipeline tool
 (`cli:<name>`, `mcp:<tool>`, `mcp-dev:<tool>`) and role (`actor`), with a total,
-then every CLI command and MCP tool with zero calls in the window. Only
+then every CLI command and MCP tool with zero calls in the window. A bare
+dispatcher (`cli:ticket`, `cli:labels`, `cli:flow`, `cli:ext`: any id that is the
+first word of a longer id in `feature_surfaces.cli_call_ids()`) is never listed
+as zero-call, because its subcommands are the real tools; a call recorded as the
+bare dispatcher still appears in the calls table. Only
 `PostToolUse` lines are calls; `guard_refusal` lines and `PreToolUse` lines are
-not. `--since` compares UTC dates and includes that day; a malformed date exits
+not, and failed calls (`PostToolUseFailure`) are not counted either, so a tool
+that only ever failed appears as never called. `--since` compares UTC dates and includes that day; a malformed date exits
 2. It states the number of sessions, the first and last timestamp, and that calls
 recorded before the field existed carry no subcommand names. With no data it
 says so and prints no zero-call list; with only guard refusals it says the

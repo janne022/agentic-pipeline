@@ -198,7 +198,40 @@ def fixture_repo(tmp_path):
 
 def _expected_zero(used: set[str]) -> list[str]:
     ids = surfaces.cli_call_ids() | surfaces.mcp_ids() | surfaces.mcp_dev_ids()
-    return sorted(ids - used)
+    return sorted(ids - used - _dispatchers())
+
+
+def _dispatchers() -> set[str]:
+    cli = surfaces.cli_call_ids()
+    return {i for i in cli if any(o.startswith(i + " ") for o in cli)}
+
+
+def test_zero_list_leaves_out_dispatchers_with_subcommands(tmp_path):
+    _write(tmp_path, "a", [_line("2026-01-01T10:00:00+00:00", apipe=["labels apply"])])
+    zero = usage_report.build_report(tmp_path, None)["zero_calls"]
+    assert "cli:labels" not in zero and "cli:labels apply" not in zero
+    others = [i for i in surfaces.cli_call_ids()
+              if i.startswith("cli:labels ") and i != "cli:labels apply"]
+    assert others and all(i in zero for i in others)
+    assert "cli:check" in zero  # no subcommands: stays listed
+    assert not _dispatchers() & set(zero)
+
+
+def test_zero_list_has_subcommands_not_bare_dispatcher_when_none_called(tmp_path):
+    _write(tmp_path, "a", [_line("2026-01-01T10:00:00+00:00", apipe=["check"])])
+    zero = usage_report.build_report(tmp_path, None)["zero_calls"]
+    assert "cli:ticket" not in zero and "cli:ticket brief" in zero
+
+
+def test_bare_dispatcher_call_stays_in_the_calls_table(tmp_path):
+    _write(tmp_path, "a", [_line("2026-01-01T10:00:00+00:00", apipe=["ticket"])])
+    rep = usage_report.build_report(tmp_path, None)
+    assert rep["tools"]["cli:ticket"]["calls"] == 1
+    assert "cli:ticket" not in rep["zero_calls"]
+
+
+def test_note_says_failed_calls_are_not_counted():
+    assert "PostToolUseFailure" in usage_report.NOTE
 
 
 def test_json_report_is_exact(fixture_repo):
