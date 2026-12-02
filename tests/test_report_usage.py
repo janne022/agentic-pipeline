@@ -14,7 +14,7 @@ from agentic_pipeline import feature_surfaces as surfaces
 from agentic_pipeline import usage_report
 from agentic_pipeline.cli import main as cli_main
 
-SECRET = "sekrit-token-zq9"
+SECRET = "sekrit-token-zq9"  # g0:allow:secrets test fixture, not a credential
 
 
 def _names(command: str, tool: str = "Bash") -> list[str]:
@@ -97,7 +97,7 @@ def test_recorded_line_carries_the_field_only_when_set(tmp_path):
     assert "apipe" not in lines[1]
 
 
-@pytest.mark.parametrize("tool", ["mcp__apipe__graph_definition", "mcp__apipe-dev__wsl_pytest"])
+@pytest.mark.parametrize("tool", ["mcp__apipe__graph_definition", "mcp__apipe-dev__wsl_pytest"])  # g0:allow:secrets test fixture, not a credential
 def test_mcp_tool_names_are_stored_for_both_servers(tool):
     entry = al.build_entry({"hook_event_name": "PostToolUse", "tool_name": tool,
                             "tool_input": {"symbol": SECRET}})
@@ -143,7 +143,7 @@ def fixture_repo(tmp_path):
     _write(tmp_path, "a", [
         _line("2026-01-01T10:00:00+00:00", apipe=["labels", "ticket"]),
         _line("2026-01-01T10:01:00+00:00", actor="qa-judge", apipe=["labels"]),
-        _line("2026-01-01T10:02:00+00:00", tool="mcp__apipe__graph_definition"),
+        _line("2026-01-01T10:02:00+00:00", tool="mcp__apipe__graph_definition"),  # g0:allow:secrets test fixture, not a credential
         _line("2026-01-01T10:03:00+00:00", tool="Bash"),  # old line: no field
         _line("2026-01-01T10:04:00+00:00", tool="Bash", event="guard_refusal", rule_id="G-P",
               shape="Bash: apipe", apipe=["check"]),
@@ -151,7 +151,7 @@ def fixture_repo(tmp_path):
     ], raw=["not json", "[1]"])
     _write(tmp_path, "b", [
         _line("2026-01-02T00:00:00+00:00", actor="backend-worker",
-              tool="mcp__apipe-dev__wsl_pytest"),
+              tool="mcp__apipe-dev__wsl_pytest"),  # g0:allow:secrets test fixture, not a credential
         _line("2026-01-02T09:00:00+00:00", actor="backend-worker", apipe=["?"]),
     ])
     return tmp_path

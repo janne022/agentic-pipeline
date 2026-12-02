@@ -8,7 +8,7 @@ covers:
   - tests/test_activity_ledger.py
   - src/agentic_pipeline/usage_report.py
   - tests/test_report_usage.py
-fingerprint: sha256:2a6f2fb7cf5f25be316bf2c375587cb9a7cee2c7d2a0eec7dfd72a5643e433e4
+fingerprint: sha256:0953fa52b096f46cf0266999a710b2f6c0e081465e55f2d8a7565e89269460da
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
