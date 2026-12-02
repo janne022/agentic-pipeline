@@ -71,11 +71,13 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `report delegation` | Which agent made how many tool calls and edits per session. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
 | `report tools` | Count shell-search and polling Bash calls per session from the activity ledger. | default |  |
+| `report tournaments` | Count how often a prototype tournament changed the decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |
 | `spec lint` | Advisory findings for a planned contract. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ticket` | Durable task tickets: bounded subagent briefs and fixed-shape report checks. | default |  |
+| `tournament log` | Append one prototype tournament record to the tournament log. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `trace` | Requirement-to-evidence ledger for a controller feature. | hermes-only |  |
 | `update` | Update the installed station from its source. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ux-report` | Advisory flow-cost and clutter counts, not a gate. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |

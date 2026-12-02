@@ -457,6 +457,23 @@ def main(argv: list[str] | None = None) -> int:
     p_tools_pick.add_argument("--session", default=None, help="session id (default: most recent)")
     p_tools_pick.add_argument("--all", action="store_true", dest="all_sessions",
                               help="one row per recorded session")
+    p_tour_rep = report_sub.add_parser(
+        "tournaments", help="how often a prototype tournament changed the decision")
+    p_tour_rep.add_argument("--since", default=None, help="only runs on or after YYYY-MM-DD")
+    p_tour_rep.add_argument("--repo", default=".", type=Path)
+    p_tour_rep.add_argument("--json", action="store_true", dest="as_json")
+
+    p_tour = sub.add_parser("tournament", help="prototype tournament log")
+    tour_sub = p_tour.add_subparsers(dest="tournament_operation", required=True)
+    p_tour_log = tour_sub.add_parser("log", help="append one tournament record")
+    p_tour_log.add_argument("--ticket", required=True)
+    p_tour_log.add_argument("--issue", type=int, default=None)
+    p_tour_log.add_argument("--options", required=True, help="A,B[,C]")
+    p_tour_log.add_argument("--prior", required=True)
+    p_tour_log.add_argument("--judge", required=True, help="one of the options, or NONE")
+    p_tour_log.add_argument("--owner", required=True)
+    p_tour_log.add_argument("--note", default=None)
+    p_tour_log.add_argument("--repo", default=".", type=Path)
 
     sub.add_parser(
         "controller",
@@ -518,6 +535,34 @@ def main(argv: list[str] | None = None) -> int:
         code, text = lint_run(args.contract, args.as_json)
         print(text, file=sys.stderr if code else sys.stdout)
         return code
+
+    if args.command == "tournament":
+        from . import tournaments
+        import json
+        try:
+            rec = tournaments.log_tournament(
+                args.repo.resolve(), ticket=args.ticket, issue=args.issue,
+                options=args.options.split(","), prior=args.prior,
+                judge=args.judge, owner=args.owner, note=args.note)
+        except ValueError as exc:
+            print(f"apipe tournament: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(rec, sort_keys=True))
+        return 0
+
+    if args.command == "report" and args.report_operation == "tournaments":
+        from . import tournaments
+        import json
+        from datetime import date
+        try:
+            since = date.fromisoformat(args.since) if args.since else None
+        except ValueError:
+            print("apipe report tournaments: --since must be YYYY-MM-DD", file=sys.stderr)
+            return 2
+        summary = tournaments.summarise(args.repo.resolve(), since)
+        print(json.dumps(summary, sort_keys=True) if args.as_json
+              else tournaments.format_summary(summary))
+        return 0
 
     if args.command == "report":
         from .activity_ledger import guard_report_main, report_main, tools_report_main
