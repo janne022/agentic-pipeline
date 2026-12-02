@@ -48,7 +48,9 @@ category names found in the executed command segments (text in quotes,
 heredocs, comments and command substitutions does not count): `shell-search`
 (`grep`, `rg`, `find`, `cat`, `head`, `tail`, `sed -n`, `Select-String`,
 `Get-Content`) and `poll` (`sleep`, `Start-Sleep`, or a `while`/`until` loop
-that sleeps). Only the names are stored, never the command. Calls with no
+that sleeps). The command word is read through the wrappers `timeout`, `env`,
+`xargs`, `nohup`, `time` and `command`, as in guard rule G-P; `bash -c`, `$(...)`
+and scripts are not followed. Only the names are stored, never the command. Calls with no
 category carry no field; old ledger files are not back-filled.
 
 ```bash

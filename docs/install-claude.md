@@ -186,6 +186,11 @@ Rule G-P refuses a shell command whose executed command word is `sleep` or
 `Start-Sleep` (also in a `while`/`until`/`for` body): "don't poll; you are
 notified when a background command finishes." `sleep` inside a quoted argument,
 a commit or PR message, a heredoc body or a comment is data and is allowed.
+The command word is read through the wrappers `timeout`, `env`, `xargs`, `nohup`,
+`time` and `command` (their own options and operands are skipped, nested up to
+8 deep), so `timeout 5 sleep 1` is refused and `timeout 5 pytest -k sleep` is
+not. `env -S`, `command -v` and a wrapper with no command left resolve to
+nothing. Accepted gaps: `bash -c`, `$(...)` and scripts.
 
 A shell command whose command word is `grep`, `rg`, `find`, `cat`, `head`,
 `sed -n`, `Select-String` or `Get-Content` is allowed, with a hint to the model:
