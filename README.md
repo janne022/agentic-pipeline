@@ -70,6 +70,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `refactor` | Rename refactor with its own flag surface. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report delegation` | Which agent made how many tool calls and edits per session. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
+| `report tools` | Count shell-search and polling Bash calls per session from the activity ledger. | default |  |
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |

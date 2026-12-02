@@ -187,6 +187,48 @@ def test_cli_report_errors(repo, capsys):
     assert cli_main(["report", "delegation", "--repo", str(repo), "--session", "../x"]) == 2
 
 
+@pytest.mark.parametrize("command,expected", [
+    ("grep -rn foo src", ["shell-search"]),
+    ("sleep 30; cat out", ["poll", "shell-search"]),
+    ("while true; do sleep 5; done", ["poll"]),
+    ('git commit -m "sleep grep"', None),
+    ("sed -n 1,5p f", ["shell-search"]),
+    ("sed -i s/a/b/ f", None),
+    ("git commit -F - <<EOF\ngrep foo\nEOF", None),
+    ("echo 'unbalanced", None),
+    ("echo $(grep foo f)", None),
+])
+def test_misuse_field(command, expected):
+    entry = al.build_entry(payload(tool="Bash", tool_input={"command": command}))
+    if expected is None:
+        assert "misuse" not in entry
+    else:
+        assert entry["misuse"] == expected
+    assert command not in json.dumps(entry)
+
+
+def test_misuse_powershell_and_non_shell():
+    entry = al.build_entry(payload(tool="PowerShell", tool_input={"command": "Start-Sleep 5; Get-Content x"}))
+    assert entry["misuse"] == ["poll", "shell-search"]
+    assert "misuse" not in al.build_entry(payload(tool="Read", tool_input={"command": "grep x"}))
+
+
+def test_cli_report_tools(repo, capsys):
+    import os
+
+    a = _write_session(repo, "a", [
+        {"tool": "Bash", "misuse": ["shell-search"]}, {"tool": "Bash"}, {"tool": "Edit"}])
+    _write_session(repo, "b", [{"tool": "Bash", "misuse": ["poll", "shell-search"]}])
+    os.utime(a, (1, 1))
+    assert cli_main(["report", "tools", "--repo", str(repo), "--all"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == ["session  bash-calls  shell-search  poll", "a  2  1  0", "b  1  1  1"]
+    assert cli_main(["report", "tools", "--repo", str(repo), "--session", "nope"]) == 2
+    _write_session(repo, "c", [{"tool": "Edit"}])
+    assert cli_main(["report", "tools", "--repo", str(repo), "--session", "c"]) == 0
+    assert "no tool-misuse data recorded" in capsys.readouterr().out
+
+
 def test_read_tail_keeps_exactly_last_limit_lines(repo):
     rows = [{"event": "PostToolUse", "actor": "main", "tool": "Bash", "n": i} for i in range(7000)]
     rows[6000] = {"event": "Stop", "actor": "main"}

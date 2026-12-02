@@ -41,6 +41,24 @@ a `Stop` event the hook prints `{"systemMessage": "this turn: main 0 edits ·
 frontend-worker 14 edits · spawned: qa-judge×1"}`, counted since the previous
 Stop (streamed, keeping at most the last 5,000 lines in memory).
 
+## Shell search and polling (`misuse` field)
+
+A `Bash`/`PowerShell` ledger line may carry `"misuse": [...]`, a sorted list of
+category names found in the executed command segments (text in quotes,
+heredocs, comments and command substitutions does not count): `shell-search`
+(`grep`, `rg`, `find`, `cat`, `head`, `tail`, `sed -n`, `Select-String`,
+`Get-Content`) and `poll` (`sleep`, `Start-Sleep`, or a `while`/`until` loop
+that sleeps). Only the names are stored, never the command. Calls with no
+category carry no field; old ledger files are not back-filled.
+
+```bash
+uv run apipe report tools [--repo PATH] [--session ID | --all]
+```
+
+Prints `session  bash-calls  shell-search  poll`, one row per session file
+(sorted by mtime; default: the most recent). An unknown session exits 2; with no
+Bash entries it prints `no tool-misuse data recorded`.
+
 ## Guard refusals (`guard_refusal` lines)
 
 Every refusal returned by `python -m agentic_pipeline.guard_hook` appends
