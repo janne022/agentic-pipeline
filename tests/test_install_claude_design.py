@@ -279,6 +279,30 @@ def test_gitattributes_dry_run_crlf_and_plain_install(target, capsys):
     assert install(target) == 0 and attrs.read_bytes() == raw
 
 
+@pytest.mark.parametrize("old, eol", [
+    (b"a text\nb text\r\n", b"\r\n"),
+    (b"a text\r\nb text\n", b"\n"),
+    (b"a text\nb text", b"\n"),
+    (b"a text\r\nb text", b"\r\n"),
+    (b"a text", b"\n"),
+])
+def test_gitattributes_install_only_appends_in_the_files_style(target, old, eol):
+    attrs = target / ".gitattributes"
+    attrs.write_bytes(old)
+    assert install(target, "--design") == 0
+    new = attrs.read_bytes()
+    assert new.startswith(old) and len(new) > len(old)
+    tail = new[len(old):]
+    assert tail.count(b"\n") == tail.count(eol)
+    if eol == b"\n":
+        assert b"\r" not in tail
+    else:
+        assert tail.count(b"\n") == tail.count(b"\r\n")
+    assert new.endswith(eol + b"") and all(ln.encode() in new for ln in ATTR_LINES)
+    assert install(target, "--design") == 0
+    assert attrs.read_bytes() == new
+
+
 def test_doctor_reports_a_removed_gitattributes_line(target, capsys):
     with_manifest(target)
     assert install(target, "--design") == 0
