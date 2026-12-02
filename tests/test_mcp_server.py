@@ -25,6 +25,7 @@ import pytest
 
 from agentic_pipeline import cli, mcp_server
 from agentic_pipeline.repo_graph import build_graph
+from test_impact import _fixture_repo as _impact_fixture_repo  # a richer graph: contracts, unread lines
 
 FIXTURE_RECORDS = {
     "docs/decisions/fixture-record.md": (
@@ -211,6 +212,38 @@ def _controller_db(path):
         conn.commit()
 
 
+def _synthetic_impact(count: int) -> dict:
+    """An `impact_closure`-shaped result with `count` items per list."""
+    edge = {"src": "a", "dst": "b", "type": "CALLS", "resolved": "syntactic",
+            "confidence": 0.5, "pass_name": "calls", "verified": False}
+    return {
+        "seeds": ["seed.py"],
+        "closure_files": [f"pkg/file_{i}.py" for i in range(count)],
+        "frontend_owners": [],
+        "shared_kernel": [],
+        "contracts_crossed": [],
+        "contracts_in_scope": [],
+        "unread_client_lines": [
+            {"file": f"web/{i}.ts", "line": i, "reason": "path", "text": "x" * 160}
+            for i in range(count)
+        ],
+        "backend_slices": [],
+        "edges_used": [dict(edge, src=f"s{i}") for i in range(count)],
+        "isolated": False,
+        "advisory": "advisory",
+        "caveat": "caveat",
+    }
+
+
+def _synthetic_documentation(count: int) -> dict:
+    return {
+        "node": "n", "file": "f.py",
+        "documents": [{"path": f"docs/{i}.md", "decision": "d" * 100} for i in range(count)],
+        "decisions": [{"key": f"k{i}", "status": "accepted", "decision": "d" * 100} for i in range(count)],
+        "caveat": "caveat",
+    }
+
+
 class TestToolSurface:
     def test_listing_is_the_contract_minus_the_write_tools(self):
         names = [tool["name"] for tool in mcp_server.TOOLS]
@@ -223,6 +256,10 @@ class TestToolSurface:
             "decisions_list",
             "decisions_get",
             "test_corrections_list",
+            "graph_impact",
+            "graph_orphans",
+            "graph_cochange",
+            "graph_documentation",
         ]
         assert "decisions_set" not in names
         assert not any("rename" in name for name in names)
@@ -571,13 +608,18 @@ class TestBounds:
         budget = mcp_server.BOUNDS[tool]["max_bytes"]
         big = {"id": "n", "pad": "p" * 2000}
         monkeypatch.setattr(mcp_server, "query_graph", lambda *a, **k: [dict(big) for _ in range(150)])
+        monkeypatch.setattr(mcp_server, "impact_closure", lambda *a, **k: _synthetic_impact(150))
         monkeypatch.setitem(
             mcp_server._SPECS, "decisions_list",
             (lambda a, c: ([dict(big) for _ in range(150)], False, ["e" * 300] * 500),
              *mcp_server._SPECS["decisions_list"][1:]),
         )
         _controller_db(repo / "ctl.db")
-        args = {"repo": str(repo), "symbol": "greet", "key": "fixture-record", "feature": "f", "db": "ctl.db"}
+        args = {"repo": str(repo), "symbol": "greet", "key": "fixture-record", "feature": "f", "db": "ctl.db",
+                "targets": ["src/app.py"]}
+        if tool == "graph_documentation":
+            # The CLI returns a dict here; the patched store answers with one too.
+            monkeypatch.setattr(mcp_server, "query_graph", lambda *a, **k: _synthetic_documentation(150))
 
         envelope = mcp_server.call_tool(tool, args)
 
@@ -654,6 +696,10 @@ class TestNoWriteSurface:
             ("decisions_list", {"repo": str(repo)}),
             ("decisions_get", {"repo": str(repo), "key": "fixture-record"}),
             ("test_corrections_list", {"repo": str(repo), "feature": "f", "db": "ctl.db"}),
+            ("graph_impact", {"repo": str(repo), "targets": ["src/app.py"]}),
+            ("graph_orphans", {"repo": str(repo)}),
+            ("graph_cochange", {"repo": str(repo)}),
+            ("graph_documentation", {"repo": str(repo), "node": "src/app.py"}),
         ]
         for name, arguments in calls:
             assert mcp_server.call_tool(name, arguments)["rows_returned"] >= 0
@@ -692,6 +738,10 @@ class TestStdioTransport:
             "decisions_list": {"repo": str(repo)},
             "decisions_get": {"repo": str(repo), "key": "fixture-record"},
             "test_corrections_list": {"repo": str(repo), "feature": "f", "db": "ctl.db"},
+            "graph_impact": {"repo": str(repo), "targets": ["src/app.py"]},
+            "graph_orphans": {"repo": str(repo)},
+            "graph_cochange": {"repo": str(repo)},
+            "graph_documentation": {"repo": str(repo), "node": "src/app.py"},
         }
         _controller_db(repo / "ctl.db")
 
@@ -778,3 +828,235 @@ class TestPackaging:
             assert tool["name"] in readme
         assert "additive" in readme
         assert mcp_server.SERVER_NAME in readme
+
+
+_IMPACT_KEYS = {
+    "seed": "seeds", "contract_crossed": "contracts_crossed",
+    "unread_client_line": "unread_client_lines", "shared_kernel": "shared_kernel",
+    "backend_slice": "backend_slices", "frontend_owner": "frontend_owners",
+    "contract_in_scope": "contracts_in_scope", "closure_file": "closure_files",
+    "edge_used": "edges_used",
+}
+_SCREEN = "web/src/screens/ShoppingScreen.tsx"
+_QUERY_TOOLS = ["graph_impact", "graph_orphans", "graph_cochange", "graph_documentation"]
+_QUERY_ARGS = [
+    ("graph_impact", {"targets": ["src/app.py"]}),
+    ("graph_orphans", {}),
+    ("graph_cochange", {}),
+    ("graph_documentation", {"node": "src/app.py"}),
+]
+
+
+def _impact_from_rows(envelope: dict) -> dict:
+    """Rebuild the CLI's dict from the rows and the fields beside them."""
+    result: dict = {key: [] for key in _IMPACT_KEYS.values()}
+    for row in envelope["results"]:
+        result[_IMPACT_KEYS[row["kind"]]].append(row["value"])
+    result["isolated"] = envelope["isolated"]
+    result["advisory"] = envelope["advisory"]
+    result["caveat"] = envelope["caveat"]
+    return result
+
+
+def _documentation_from_rows(envelope: dict) -> dict:
+    rows = envelope["results"]
+
+    def strip(row: dict) -> dict:
+        return {k: v for k, v in row.items() if k != "kind"}
+
+    return {
+        "node": envelope["node"], "file": envelope["file"],
+        "documents": [strip(r) for r in rows if r["kind"] == "document"],
+        "decisions": [strip(r) for r in rows if r["kind"] == "decision"],
+        "caveat": envelope["caveat"],
+    }
+
+
+class TestGraphQueryTools:
+    """graph_impact, graph_orphans, graph_cochange, graph_documentation."""
+
+    # -- parity with the CLI ------------------------------------------------
+
+    def test_graph_impact_rows_rebuild_the_cli_result(self, tmp_path, capsys):
+        repo = _impact_fixture_repo(tmp_path)
+        assert cli.main(["impact", _SCREEN, "--repo", str(repo)]) == 0
+        cli_result = json.loads(capsys.readouterr().out)
+
+        envelope = mcp_server.call_tool(
+            "graph_impact", {"repo": str(repo), "targets": [_SCREEN], "max_bytes": mcp_server.MAX_BYTES}
+        )
+
+        assert envelope["truncated"] is False
+        assert _impact_from_rows(envelope) == cli_result
+        # the fixture really exercises the lists the rows carry
+        assert cli_result["contracts_crossed"] and cli_result["unread_client_lines"]
+        assert cli_result["edges_used"] and cli_result["backend_slices"]
+
+    def test_graph_impact_rows_carry_kind_and_provenance_and_the_depth_bound(self, tmp_path):
+        repo = _impact_fixture_repo(tmp_path)
+
+        envelope = mcp_server.call_tool(
+            "graph_impact", {"repo": str(repo), "targets": [_SCREEN], "max_bytes": mcp_server.MAX_BYTES}
+        )
+
+        assert envelope["bounds"]["max_depth"] == 1
+        assert envelope["bounds"]["max_rows"] == mcp_server.MAX_ROWS
+        assert "not proof of independence" in envelope["caveat"]
+        for row in envelope["results"]:
+            assert set(row) == {"kind", "provenance", "value"}
+            assert row["kind"] in _IMPACT_KEYS
+            assert "resolved" in row["provenance"] and "pass_name" in row["provenance"]
+        kinds = {row["kind"] for row in envelope["results"]}
+        assert {"contract_crossed", "unread_client_line", "closure_file", "edge_used"} <= kinds
+        syntactic = [r for r in envelope["results"] if r["kind"] == "edge_used"
+                     and r["provenance"]["resolved"] == "syntactic"]
+        assert syntactic and all(r["provenance"]["verified"] is False for r in syntactic)
+
+    @pytest.mark.parametrize("value", [None, "src/app.py"])
+    def test_graph_cochange_matches_the_cli(self, tmp_path, capsys, value):
+        repo = _snapshot(tmp_path)
+        argv = ["graph", "query", "cochange"] + ([value] if value else []) + ["--repo", str(repo)]
+        arguments = {"repo": str(repo)} | ({"path": value} if value else {})
+
+        envelope = mcp_server.call_tool("graph_cochange", arguments)
+
+        expected = _cli_json(capsys, argv)
+        assert envelope["results"] == expected
+        assert expected, "the fixture history must record at least one pair"
+        assert "not proof" in envelope["caveat"]
+
+    def test_graph_orphans_matches_the_cli_and_carries_the_caveat(self, tmp_path, capsys):
+        repo = _snapshot(tmp_path)
+
+        envelope = mcp_server.call_tool("graph_orphans", {"repo": str(repo)})
+
+        expected = _cli_json(capsys, ["graph", "query", "orphans", "--repo", str(repo)])
+        assert envelope["results"] == expected
+        assert "not proof of dead code" in envelope["caveat"]
+
+    def test_graph_documentation_rows_rebuild_the_cli_result(self, tmp_path, capsys):
+        repo = _snapshot(tmp_path)
+        node = "src/app.py"
+
+        envelope = mcp_server.call_tool("graph_documentation", {"repo": str(repo), "node": node})
+
+        expected = _cli_json(capsys, ["graph", "query", "documentation", node, "--repo", str(repo)])
+        assert _documentation_from_rows(envelope) == expected
+        assert expected["documents"] and expected["decisions"]
+        assert {row["kind"] for row in envelope["results"]} == {"document", "decision"}
+
+    def test_an_unknown_symbol_gives_the_cli_answer_not_a_traceback(self, tmp_path, capsys):
+        repo = _snapshot(tmp_path)
+
+        cochange = mcp_server.call_tool("graph_cochange", {"repo": str(repo), "path": "no/such.py"})
+        docs = mcp_server.call_tool("graph_documentation", {"repo": str(repo), "node": "no/such.py"})
+
+        assert cochange["results"] == _cli_json(
+            capsys, ["graph", "query", "cochange", "no/such.py", "--repo", str(repo)])
+        assert _documentation_from_rows(docs) == _cli_json(
+            capsys, ["graph", "query", "documentation", "no/such.py", "--repo", str(repo)])
+        assert docs["results"] == []
+
+    # -- truncation ---------------------------------------------------------
+
+    @pytest.mark.parametrize("tool", _QUERY_TOOLS)
+    def test_output_over_max_bytes_is_cut_on_whole_rows_and_marked(self, tool, tmp_path, monkeypatch):
+        repo = _snapshot(tmp_path)
+        if tool == "graph_impact":
+            monkeypatch.setattr(mcp_server, "impact_closure", lambda *a, **k: _synthetic_impact(60))
+            full = mcp_server.impact_rows(_synthetic_impact(60))
+        elif tool == "graph_documentation":
+            monkeypatch.setattr(mcp_server, "query_graph", lambda *a, **k: _synthetic_documentation(60))
+            full = mcp_server._documentation_rows(_synthetic_documentation(60))[0]
+        else:
+            full = [{"src": f"a{i}", "dst": f"b{i}", "count": i, "pad": "p" * 100} for i in range(120)]
+            monkeypatch.setattr(mcp_server, "query_graph", lambda *a, **k: list(full))
+        arguments = {"repo": str(repo), "targets": ["src/app.py"], "node": "n"}
+
+        envelope = mcp_server.call_tool(tool, arguments | {"max_bytes": mcp_server.MIN_BYTES})
+
+        assert len(mcp_server.render(envelope).encode("utf-8")) <= mcp_server.MIN_BYTES
+        assert envelope["bounds"]["max_bytes"] == mcp_server.MIN_BYTES
+        assert envelope["truncated"] is True
+        assert 0 < envelope["rows_returned"] < len(full)
+        assert envelope["omitted"]["rows"] == len(full) - envelope["rows_returned"]
+        assert envelope["omitted"]["bytes"] > 0
+        assert envelope["results"] == full[: envelope["rows_returned"]]  # whole rows, in order
+        if tool == "graph_impact":
+            assert envelope["isolated"] is False  # fields beside the rows survive a cut
+
+    def test_the_default_is_16_kib_and_max_bytes_is_clamped_to_64_kib(self, tmp_path):
+        repo = _snapshot(tmp_path)
+
+        for tool, args in _QUERY_ARGS:
+            default = mcp_server.call_tool(tool, {"repo": str(repo)} | args)
+            raised = mcp_server.call_tool(tool, {"repo": str(repo), "max_bytes": 10**9} | args)
+            assert default["bounds"]["max_bytes"] == 16 * 1024, tool
+            assert raised["bounds"]["max_bytes"] == 64 * 1024, tool
+
+    # -- refusals -----------------------------------------------------------
+
+    @pytest.mark.parametrize("tool,args", _QUERY_ARGS)
+    def test_no_snapshot_is_a_typed_refusal_and_builds_nothing(self, tool, args, tmp_path):
+        repo = _fixture_repo(tmp_path)
+
+        with pytest.raises(mcp_server.ToolError) as exc:
+            mcp_server.call_tool(tool, {"repo": str(repo)} | args)
+
+        assert f"apipe graph build --repo {repo}" in str(exc.value)
+        assert not (repo / ".apipe" / "graph").exists()
+
+    @pytest.mark.parametrize("tool,args", _QUERY_ARGS)
+    def test_a_corrupt_store_is_a_typed_refusal(self, tool, args, tmp_path):
+        from agentic_pipeline.repo_graph.service import active_graph_store_path
+
+        repo = _snapshot(tmp_path)
+        active_graph_store_path(repo).write_bytes(b"this is not a graph store" * 100)
+
+        with pytest.raises(mcp_server.ToolError):
+            mcp_server.call_tool(tool, {"repo": str(repo)} | args)
+
+    def test_an_unknown_impact_target_is_a_typed_refusal(self, tmp_path):
+        repo = _snapshot(tmp_path)
+
+        with pytest.raises(mcp_server.ToolError) as exc:
+            mcp_server.call_tool("graph_impact", {"repo": str(repo), "targets": ["no/such/file.py"]})
+
+        assert "no snapshot match" in str(exc.value)
+
+    @pytest.mark.parametrize("targets", [
+        None, [], "src/app.py", [""], ["  "], [1], ["src/app.py", None], {"a": "b"}, [["src/app.py"]],
+    ])
+    def test_impact_targets_must_be_a_non_empty_list_of_strings(self, targets, tmp_path):
+        repo = _snapshot(tmp_path)
+        arguments = {"repo": str(repo)} | ({} if targets is None else {"targets": targets})
+
+        with pytest.raises(mcp_server.ToolError) as exc:
+            mcp_server.call_tool("graph_impact", arguments)
+
+        assert "targets" in str(exc.value)
+
+    @pytest.mark.parametrize("tool,name", [("graph_cochange", "path"), ("graph_documentation", "node")])
+    def test_a_wrongly_typed_optional_argument_is_refused(self, tool, name, tmp_path):
+        repo = _snapshot(tmp_path)
+
+        with pytest.raises(mcp_server.ToolError) as exc:
+            mcp_server.call_tool(tool, {"repo": str(repo), name: 7})
+
+        assert name in str(exc.value)
+
+    @pytest.mark.parametrize("tool", _QUERY_TOOLS)
+    def test_every_query_tool_requires_the_scope_and_refuses_a_bad_max_bytes(self, tool, tmp_path):
+        repo = _snapshot(tmp_path)
+
+        with pytest.raises(mcp_server.ToolError):
+            mcp_server.call_tool(tool, {"targets": ["src/app.py"]})
+        with pytest.raises(mcp_server.ToolError):
+            mcp_server.call_tool(tool, {"repo": str(repo), "targets": ["src/app.py"], "max_bytes": 5})
+
+    def test_the_new_tools_are_registered_where_the_repo_tracks_surfaces(self):
+        from agentic_pipeline import feature_surfaces
+
+        ids = feature_surfaces.mcp_ids()
+
+        assert {f"mcp:{tool}" for tool in _QUERY_TOOLS} <= ids
