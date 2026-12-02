@@ -198,6 +198,94 @@ def test_t4_run_isolated_timeout_kills_group(tmp_path):
     assert not _alive(int(pidfile.read_text()))
 
 
+_SETSID_CODE = ("import os, subprocess, sys\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+                "open({pidfile!r}, 'w').write(str(p.pid))\n{tail}")
+_DAEMON_CODE = ("import os, sys, time\n"
+                "if os.fork() == 0:\n"
+                "    os.setsid()\n"
+                "    if os.fork() == 0:\n"
+                "        open({pidfile!r}, 'w').write(str(os.getpid()))\n"
+                "        time.sleep(60)\n"
+                "    os._exit(0)\n"
+                "os.wait()\n"
+                "while not os.path.exists({pidfile!r}) or not open({pidfile!r}).read(): time.sleep(0.01)\n"
+                "{tail}")
+
+
+def _wait_pid(pidfile):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if pidfile.exists() and pidfile.read_text():
+            return int(pidfile.read_text())
+        time.sleep(0.02)
+    raise AssertionError("pidfile never written")
+
+
+@linux_only
+@pytest.mark.parametrize("template", [_SETSID_CODE, _DAEMON_CODE])
+def test_run_isolated_kills_escapee(tmp_path, template):
+    pidfile = tmp_path / "escapee.pid"
+    code = template.format(pidfile=str(pidfile), tail="")
+    with ProcessSupervisor() as sup:
+        rc, _out, rec = sup.run_isolated([sys.executable, "-c", code], cwd=tmp_path,
+                                         env={"PATH": os.environ["PATH"]}, timeout=30)
+    pid = _wait_pid(pidfile)
+    assert rc == 0
+    assert not _alive(pid)
+    assert pid in rec["escapees_killed"] and rec["escapees_killed"] == sorted(rec["escapees_killed"])
+    assert rec["env_keys"] == ["PATH"]
+
+
+@linux_only
+@pytest.mark.parametrize("template", [_SETSID_CODE, _DAEMON_CODE])
+def test_run_isolated_timeout_kills_escapee(tmp_path, template):
+    pidfile = tmp_path / "escapee.pid"
+    code = template.format(pidfile=str(pidfile), tail="import time; time.sleep(60)\n")
+    with ProcessSupervisor() as sup:
+        with pytest.raises(subprocess.TimeoutExpired):
+            sup.run_isolated([sys.executable, "-c", code], cwd=tmp_path, env={"PATH": os.environ["PATH"]},
+                             timeout=2)
+    assert not _alive(_wait_pid(pidfile))
+
+
+@linux_only
+def test_run_isolated_escapees_empty_normally(tmp_path):
+    with ProcessSupervisor() as sup:
+        _rc, _out, rec = sup.run_isolated([sys.executable, "-c", "pass"], cwd=tmp_path, env={}, timeout=10)
+    assert rec["escapees_killed"] == []
+
+
+@linux_only
+def test_run_isolated_spares_other_leases_and_runs(tmp_path):
+    import threading
+
+    pidfile = tmp_path / "other.pid"
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    other_code = _SETSID_CODE.format(pidfile=str(pidfile), tail="import time; time.sleep(5)\n")
+    with ProcessSupervisor() as sup:
+        lease = sup.spawn("other-lease", sleeper, cwd=tmp_path, env={"PATH": os.environ["PATH"]})
+        result = {}
+
+        def other():
+            result["rec"] = sup.run_isolated([sys.executable, "-c", other_code], cwd=tmp_path,
+                                             env={"PATH": os.environ["PATH"]}, timeout=30)
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        other_escapee = _wait_pid(pidfile)
+        try:
+            _rc, _out, rec = sup.run_isolated([sys.executable, "-c", "import time; time.sleep(0.3)"],
+                                              cwd=tmp_path, env={}, timeout=10)
+            assert rec["escapees_killed"] == []
+            assert _alive(lease.pid) and _alive(other_escapee)
+        finally:
+            thread.join()
+            sup.terminate_lease("other-lease")
+    assert not _alive(other_escapee)  # killed by its own run, not the first one
+    assert result["rec"][2]["escapees_killed"] == [other_escapee]
+
+
 def test_t4_run_isolated_refuses_when_unavailable(tmp_path):
     sup = ProcessSupervisor()
     sup.close()

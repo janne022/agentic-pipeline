@@ -233,6 +233,76 @@ def test_doctor_is_silent_about_design_on_a_plain_install(target, capsys):
     assert "design" not in capsys.readouterr().out.lower()
 
 
+ATTR_LINES = (".claude/skills/impeccable/** -text", ".claude/skills/emil-design-eng/** -text")
+
+
+def test_add_gitattributes_appends_missing_lines_only():
+    dirs = [".claude/skills/a", ".claude/skills/b"]
+    out = install_claude.add_gitattributes("* text=auto eol=lf\n", dirs)
+    assert out.startswith("* text=auto eol=lf\n# Vendored byte for byte")
+    assert out.endswith(".claude/skills/a/** -text\n.claude/skills/b/** -text\n")
+    assert install_claude.add_gitattributes(out, dirs) == out
+    part = install_claude.add_gitattributes("  .claude/skills/a/** -text  ", dirs)
+    assert part.count(".claude/skills/a/**") == 1 and part.endswith("b/** -text\n")
+    assert install_claude.add_gitattributes(None, dirs).count("-text") == 2
+
+
+def test_design_writes_gitattributes_to_a_missing_and_an_existing_file(target):
+    attrs = target / ".gitattributes"
+    assert install(target, "--design") == 0
+    text = attrs.read_text(encoding="utf-8")
+    assert all(ln in text.split("\n") for ln in ATTR_LINES)
+    attrs.write_text("* text=auto eol=lf\n", encoding="utf-8")
+    assert install(target, "--design") == 0
+    lines = attrs.read_text(encoding="utf-8").split("\n")
+    assert lines[0] == "* text=auto eol=lf" and lines[-1] == "" and lines[-2].endswith("/** -text")
+    assert all(ln in lines for ln in ATTR_LINES)
+    first = snapshot(target)
+    assert install(target, "--design") == 0
+    assert snapshot(target) == first
+
+
+def test_gitattributes_dry_run_crlf_and_plain_install(target, capsys):
+    attrs = target / ".gitattributes"
+    assert install(target) == 0
+    assert not attrs.exists()
+    attrs.write_bytes(b"* text=auto eol=lf\r\n")
+    before = snapshot(target)
+    capsys.readouterr()
+    assert install(target, "--design", "--dry-run") == 0
+    assert "would write .gitattributes" in capsys.readouterr().out
+    assert snapshot(target) == before
+    assert install(target, "--design") == 0
+    raw = attrs.read_bytes()
+    assert raw.startswith(b"* text=auto eol=lf\r\n") and raw.endswith(b"-text\r\n")
+    assert raw.count(b"\n") == raw.count(b"\r\n")
+    assert install(target) == 0 and attrs.read_bytes() == raw
+
+
+def test_doctor_reports_a_removed_gitattributes_line(target, capsys):
+    with_manifest(target)
+    assert install(target, "--design") == 0
+    assert doctor(target) == 0
+    attrs = target / ".gitattributes"
+    attrs.write_text(attrs.read_text(encoding="utf-8").replace(ATTR_LINES[0], ""),
+                     encoding="utf-8")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert ".gitattributes: lacks .claude/skills/impeccable/** -text" in capsys.readouterr().out
+
+
+def test_git_keeps_the_cmd_launcher_crlf_under_eol_lf(target):
+    (target / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8")
+    assert install(target, "--design") == 0
+    rel = ".claude/skills/impeccable/scripts/impeccable.cmd"
+    src = install_claude.design_files(guard_hook.pipeline_root())[rel][0]
+    assert b"\r\n" in src
+    git(target, "add", "-A")
+    blob = subprocess.run(["git", "cat-file", "blob", f":{rel}"], cwd=target,
+                          check=True, capture_output=True).stdout
+    assert blob == src
+
+
 def test_designer_is_optional_and_matches_the_checked_in_agent():
     assert "designer" not in agent_roles.render_all()
     text = agent_roles.render_all(optional=True)["designer"]

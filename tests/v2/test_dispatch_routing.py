@@ -170,6 +170,19 @@ def test_adapter_ceiling_is_checkpoint_category_with_no_native_request():
     assert server.log == []
 
 
+def test_adapter_router_exception_becomes_routing_failed_without_message():
+    class Boom:
+        def route(self, *args):
+            raise RuntimeError("secret text")
+
+    server, adapter = _adapter(Boom())
+    with pytest.raises(cx.CodexAdapterError) as exc:
+        adapter.start(TASK, cx.ROLE_IMPLEMENTER, "go", OWNERSHIP)
+    assert (exc.value.code, exc.value.category) == ("routing_failed", "CONFIG_ERROR")
+    assert "secret text" not in str(exc.value) and isinstance(exc.value.__cause__, RuntimeError)
+    assert server.log == []
+
+
 def test_adapter_without_router_is_unchanged():
     server, adapter = _adapter(None)
     run = adapter.start(TASK, cx.ROLE_IMPLEMENTER, "go", OWNERSHIP)

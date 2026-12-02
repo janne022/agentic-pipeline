@@ -19,6 +19,13 @@ for the reviewer role and `implement` otherwise; `task["agent_role"]` selects a
 `stage:role` route and `task["routing_override"]` is the run layer. Without a router
 the adapter behaves as before.
 
+`ClaudeAdapter` and `OpenCodeAdapter` take the same `router=` argument. A routed OpenCode
+run sends `providerID`/`modelID` from `resolved_provider`/`resolved_model` and never falls
+back to the adapter's `model`. `resolve_route` refuses harness names that are neither
+known nor in the policy's `harnesses` (`unknown_harness`).
+`native_adapter.py` is the Kanban board adapter: it has no `start()` and dispatches no
+model, so it takes no router.
+
 `availability` is a callable `(provider, model) -> bool` supplied by the caller, for
 example `StaticAvailability({"openai-codex": ["gpt-6-luna"]})`. Anything other than
 `True`, including an exception, means unavailable.
@@ -33,6 +40,7 @@ example `StaticAvailability({"openai-codex": ["gpt-6-luna"]})`. Anything other t
 | `provider_not_allowed`, `unknown_model` | outside the (narrowed) allowlist |
 | `model_unavailable` | the availability check said no; there is no downgrade to another model |
 | `routing_ceiling_reached` | a ceiling is hit: a checkpoint (`CHECKPOINT` category in the adapter), not completion |
+| `routing_failed` | the router raised something else; category `CONFIG_ERROR`, the diagnostic names only the exception type, not its message |
 
 A configured ceiling with a missing usage counter is refused. A ceiling is hit when
 usage is greater than or equal to the limit.

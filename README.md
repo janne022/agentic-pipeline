@@ -71,12 +71,14 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `report delegation` | Which agent made how many tool calls and edits per session. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
 | `report tools` | Count shell-search and polling Bash calls per session from the activity ledger. | default |  |
+| `report tournaments` | Count how often a prototype tournament changed the decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `routing show` | Show the effective model routing per stage and role (read-only, offline). | default |  |
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |
 | `spec lint` | Advisory findings for a planned contract. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ticket` | Durable task tickets: bounded subagent briefs and fixed-shape report checks. | default |  |
+| `tournament log` | Append one prototype tournament record to the tournament log. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `trace` | Requirement-to-evidence ledger for a controller feature. | hermes-only |  |
 | `update` | Update the installed station from its source. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ux-report` | Advisory flow-cost and clutter counts, not a gate. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -532,7 +534,7 @@ flowchart TD
   DB --> BD["Local board (experimental)"]
 ```
 
-*Target architecture from the portable-harness work. Only the OpenCode adapter is implemented; the contract is provisional and Codex has probes, not an adapter. A worker receipt is a claim the controller re-checks.*
+*Target architecture from the portable-harness work. The OpenCode, Codex and Claude adapters are implemented, but only OpenCode has a passing live probe; the contract is frozen as v1. A worker receipt is a claim the controller re-checks.*
 
 ### Design toolchain
 
@@ -952,6 +954,32 @@ it.
   2+ sibling, non-nested service projects exist but no aspire integration is
   detected (an `Aspire.AppHost` project reference, `aspire.json` /
   `AppHost.csproj`, or a `.aspire/` directory). It is a report, never a gate.
+
+Per-repo settings (#416) sit in the same block. Absent = *not declared* (the
+default shown is a proposal), `auto` = detect, a stated value = declared fact.
+**Declaring one changes no behaviour yet**: agent-led init (#417) and BDD
+(#418) will read them. `apipe conventions` lists each, printing `not declared`
+for absent keys and `auto (not detected)` for a declared `auto`; it detects
+nothing for them.
+
+| Key | Values | Default |
+|---|---|---|
+| `repo_kind` | frontend, backend, fullstack, library, cli, infra, auto | auto |
+| `ui_library` | shadcn, heroui, mui, radix, other, none, auto | auto |
+| `ui_styling` | tailwind, css-modules, vanilla-extract, styled-components, css, other, none, auto | auto |
+| `design_workflow` | on, off | off |
+| `bdd` | on, off | on |
+| `bdd_runner` | cucumber-js, pytest-bdd, reqnroll, other, none, auto | auto |
+| `e2e_runner` | playwright, cypress, other, none, auto | auto |
+| `architecture` | vertical-slice, layered, clean, modular-monolith, other, auto | vertical-slice |
+| `graph_at_init` | on, off | on |
+| `graph_languages` | `auto`, or a nonempty list without duplicates of python, typescript, tsx (the languages the graph extractor parses) | auto |
+| `service_agent_files` | on, off | off |
+
+For the on/off keys, YAML's unquoted `on`/`off` (read as booleans) and
+`true`/`false` are accepted and stored as `on`/`off`; a boolean for any other
+key is a config error. An unknown value exits 2, naming the key and every
+allowed value.
 
 `apipe conventions` reports declared vs detected: conflicts (a declared
 manager whose lockfile disagrees) are printed with both facts and never

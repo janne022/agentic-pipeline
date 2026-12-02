@@ -88,12 +88,17 @@ def asvs_evidence(contract_json: str | None) -> dict[str, Any] | None:
     """
     from . import asvs
 
+    from .testing_contracts import asvs_mapped_case_ids
+
     try:
-        decl = json.loads(contract_json or "null").get("asvs")
+        contract = json.loads(contract_json or "null")
+        decl = contract.get("asvs")
     except (ValueError, AttributeError):
         return None
     if not isinstance(decl, dict) or not isinstance(decl.get("in_scope"), list):
         return None
     cats = [c for c in decl["in_scope"] if isinstance(c, str)]
-    note = f"ASVS {decl.get('version')} in-scope categories ({asvs.DISCLAIMER}): {', '.join(cats)}"
-    return {"version": decl.get("version"), "in_scope": cats, "note": note}
+    cases = asvs_mapped_case_ids(contract)
+    note = (f"ASVS {decl.get('version')} in-scope categories ({asvs.DISCLAIMER}): {', '.join(cats)}; "
+            f"mapped cases (no evidence can exist at spec verification): {', '.join(cases) or 'none'}")
+    return {"version": decl.get("version"), "in_scope": cats, "case_ids": cases, "note": note}

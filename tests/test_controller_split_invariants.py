@@ -5,6 +5,8 @@ is added or removed, update the list in the same change so the diff shows it.
 """
 from __future__ import annotations
 
+import ast
+import inspect
 import re
 from pathlib import Path
 
@@ -223,23 +225,88 @@ def test_emitted_event_types_are_frozen():
 def test_every_append_journal_call_uses_a_known_event_type_form():
     """The regex above sees `event_type="X"` literals and `event_type = "X"` assignments. Any other form
     passed to _append_journal (positional, f-string, other variable) would escape it, so refuse them."""
-    text = _controller_text()
-    calls = list(re.finditer(r"self\._append_journal\(", text))
+    calls = 0
+    problems: list[str] = []
+    for path in _controller_files():
+        found, bad = _scan_append_journal_calls(path.read_text(encoding="utf-8"), path.name)
+        calls += found
+        problems += bad
     assert calls, "expected _append_journal call sites"
-    for m in calls:
-        window = text[m.end():m.end() + 600]
-        kw = re.search(r"\bevent_type\s*=\s*([^,\n]+),", window)
-        assert kw, f"_append_journal call without keyword event_type near: {window[:120]!r}"
-        value = kw.group(1).strip()
-        assert re.fullmatch(r'"[A-Z][A-Z_]+"(\s*#.*)?|event_type', value), f"unrecognised event_type form: {value!r}"
+    assert not problems, "unrecognised _append_journal event_type forms: " + "; ".join(problems)
 
 
-_PATCH_STR = re.compile(r"""setattr\(\s*["']agentic_pipeline\.controller\.(\w+)["']""")
-_ALIAS_BINDS = [
-    re.compile(r"import\s+agentic_pipeline\.controller\s+as\s+(\w+)"),
-    re.compile(r"from\s+agentic_pipeline\s+import\s+(?:[\w\s,]*,\s*)?controller\s+as\s+(\w+)"),
-    re.compile(r"(\w+)\s*=\s*importlib\.import_module\(\s*[\"']agentic_pipeline\.controller[\"']\s*\)"),
-]
+_EVENT_TYPE_LITERAL = re.compile(r"[A-Z][A-Z_]+")
+
+
+def _scan_append_journal_calls(source: str, label: str = "<source>") -> tuple[int, list[str]]:
+    """Return (number of self._append_journal calls, problems). Each call must pass event_type as a
+    keyword whose value is an upper-case string literal or the name `event_type`."""
+    count = 0
+    problems: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_append_journal"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"):
+            continue
+        count += 1
+        where = f"{label}:{node.lineno}"
+        if any(k.arg is None for k in node.keywords):
+            problems.append(f"{where} passes **kwargs")
+            continue
+        kws = [k for k in node.keywords if k.arg == "event_type"]
+        if not kws:
+            problems.append(f"{where} has no keyword event_type")
+            continue
+        value = kws[0].value
+        ok = (isinstance(value, ast.Constant) and isinstance(value.value, str)
+              and _EVENT_TYPE_LITERAL.fullmatch(value.value)) or (isinstance(value, ast.Name) and value.id == "event_type")
+        if not ok:
+            problems.append(f"{where} event_type is {ast.unparse(value)}")
+    return count, problems
+
+
+_CONTROLLER_MODULE = "agentic_pipeline.controller"
+
+
+def _patched_globals_in_source(source: str) -> set[str]:
+    """Names of agentic_pipeline.controller globals that a test source patches (AST scan)."""
+    tree = ast.parse(source)
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases |= {a.asname for a in node.names if a.name == _CONTROLLER_MODULE and a.asname}
+        elif isinstance(node, ast.ImportFrom) and node.module == "agentic_pipeline" and node.level == 0:
+            aliases |= {a.asname or a.name for a in node.names if a.name == "controller"}
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            call = node.value
+            fn = call.func
+            if (isinstance(fn, ast.Attribute) and fn.attr == "import_module" or isinstance(fn, ast.Name) and fn.id == "import_module") \
+                    and call.args and isinstance(call.args[0], ast.Constant) and call.args[0].value == _CONTROLLER_MODULE:
+                aliases |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+
+    def string_target(arg: ast.expr) -> str | None:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            head, _, tail = arg.value.partition(_CONTROLLER_MODULE + ".")
+            if not head and tail and "." not in tail:
+                return tail
+        return None
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and node.args):
+            continue
+        fn = node.func
+        fname = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
+        first = node.args[0]
+        if fname in {"setattr", "delattr", "patch"}:
+            target = string_target(first)
+            if target:
+                found.add(target)
+        if fname in {"setattr", "delattr", "object"} and isinstance(first, ast.Name) and first.id in aliases \
+                and len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+            # `alias.Controller` / instances are not module globals: only a bare alias as target counts.
+            found.add(node.args[1].value)
+    return found
 
 
 def _derive_patched_globals() -> set[str]:
@@ -247,13 +314,90 @@ def _derive_patched_globals() -> set[str]:
     for path in sorted(TESTS.rglob("*.py")):
         if path.name in {"test_controller_import_surface.py", "test_controller_split_invariants.py"}:
             continue
-        text = path.read_text(encoding="utf-8")
-        found.update(_PATCH_STR.findall(text))
-        aliases = {a for rx in _ALIAS_BINDS for a in rx.findall(text)}
-        for alias in aliases:
-            # `alias.Controller` / instances are not module globals: only a bare alias as target counts.
-            found.update(re.findall(rf"""setattr\(\s*{re.escape(alias)}\s*,\s*["'](\w+)["']""", text))
+        try:
+            source = path.read_text(encoding="utf-8")
+            found |= _patched_globals_in_source(source)
+        except (SyntaxError, UnicodeDecodeError):
+            continue
     return found
+
+
+def test_patched_globals_scanner_finds_every_form():
+    source = '''
+import importlib
+import agentic_pipeline.controller as a
+from agentic_pipeline import controller
+from agentic_pipeline import controller as c
+from unittest import mock
+from unittest.mock import patch
+m = importlib.import_module("agentic_pipeline.controller")
+
+def t(monkeypatch):
+    monkeypatch.setattr("agentic_pipeline.controller.s1", 1)
+    monkeypatch.setattr(a, "s2", 1)
+    monkeypatch.setattr(controller, "s3", 1)
+    monkeypatch.setattr(c, "s4", 1)
+    monkeypatch.setattr(m, "s5", 1)
+    mock.patch("agentic_pipeline.controller.s6")
+    patch("agentic_pipeline.controller.s7", new=1)
+    patch.object(controller, "s8")
+    mock.patch.object(a, "s9", 1)
+    monkeypatch.setattr(a.Controller, "not_global", 1)
+    monkeypatch.setattr(other, "not_alias", 1)
+    patch("agentic_pipeline.controller.Controller.method")
+'''
+    assert _patched_globals_in_source(source) == {f"s{i}" for i in range(1, 10)}
+
+
+def test_append_journal_scanner_accepts_and_refuses_forms():
+    padding = "x=1, " * 200  # event_type sits more than 600 characters into the call
+    ok = f'self._append_journal(conn, {padding} event_type="FEATURE_CREATED")\nself._append_journal(c, event_type=event_type)'
+    assert _scan_append_journal_calls(ok) == (2, [])
+    far = ok.splitlines()[0]
+    assert far.index("event_type") > 600
+    for bad in (
+        'self._append_journal(conn, "FEATURE_CREATED")',
+        'self._append_journal(conn, event_type=f"X_{y}")',
+        'self._append_journal(conn, event_type=other)',
+        'self._append_journal(conn, event_type="lower")',
+        'self._append_journal(conn, **kwargs)',
+        'self._append_journal(conn, **{"event_type": "A_B"})',
+    ):
+        count, problems = _scan_append_journal_calls(bad)
+        assert count == 1 and len(problems) == 1, bad
+
+
+def _wrapper_tuple_names(source: str) -> list[str]:
+    for node in ast.walk(ast.parse(source)):
+        if (isinstance(node, ast.For) and isinstance(node.target, ast.Name) and node.target.id == "_cls"
+                and isinstance(node.iter, ast.Tuple)):
+            return [e.id for e in node.iter.elts if isinstance(e, ast.Name)]
+    raise AssertionError("no `for _cls in (...)` wrapper loop found")
+
+
+def _missing_from_wrapper_tuple(class_names: list[str], tuple_names: list[str]) -> list[str]:
+    return [n for n in class_names if n not in tuple_names]
+
+
+def test_wrapper_tuple_check_reports_a_missing_mixin_by_name():
+    source = "for _cls in (_AMixin, Controller):\n    pass\n"
+    names = _wrapper_tuple_names(source)
+    assert names == ["_AMixin", "Controller"]
+    assert _missing_from_wrapper_tuple(["_AMixin", "_BMixin", "Controller"], names) == ["_BMixin"]
+
+
+def test_every_controller_mixin_with_public_methods_is_in_the_refusal_wrapper_tuple():
+    from agentic_pipeline import controller as ctl
+
+    in_tuple = _wrapper_tuple_names((PKG / "controller.py").read_text(encoding="utf-8"))
+    defining = [c.__name__ for c in ctl.Controller.__mro__ if c is not object
+                and any(not n.startswith("_") and inspect.isfunction(v) for n, v in vars(c).items())]
+    assert defining, "no Controller class defines a public function"
+    missing = _missing_from_wrapper_tuple(defining, in_tuple)
+    assert not missing, (
+        f"class(es) {missing} define public methods but are not in the `for _cls in (...)` tuple in "
+        "src/agentic_pipeline/controller.py, so their methods skip the refusal journal. Add them to that tuple."
+    )
 
 
 def test_patched_controller_globals_are_listed_in_import_surface():

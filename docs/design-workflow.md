@@ -197,7 +197,56 @@ The `designer` role holds the Penpot MCP tools and read-only built-in browser to
 
 ## Planned pipeline gates (not implemented yet)
 
-- `ui-boundary`: presentational components may not import the data layer
-  (api/services/stores).
-- `design-lint`: `npx impeccable detect --json` on changed UI files.
-- A visual-diff check of rendered screens against `design/frames/`.
+None of the checks below exists yet: no code, manifest entry or hook
+implements them. This section only fixes what they will do, so they can be
+built without new design decisions.
+
+### Checks
+
+| id | checks | level | owner | threshold, skill |
+| --- | --- | --- | --- | --- |
+| `ui-boundary` | presentational components may not import the data layer (api/services/stores) | `FAIL` | CI | - |
+| `design-lint` | `npx impeccable detect --json` on changed UI files | `WARN` | frontend-worker | - |
+| `visual-diff` | rendered screens against `design/frames/` | `WARN` | qa-judge | reviewed baseline; `testing-visual-regression` |
+| `tap-size` | interactive targets are at least 44x44 CSS px | `FAIL` | frontend-worker | 44x44 px; `testing-accessibility` (geometry) |
+| `overflow-320` | no horizontal scroll at 320 px viewport width | `FAIL` | frontend-worker | `scrollWidth <= innerWidth` at 320 px; `testing-browser-e2e` (measures actual `innerWidth`) |
+| `collision` | no overlapping interactive elements or text | `FAIL` | qa-judge | no intersecting bounding boxes; `testing-visual-regression` (stable geometry) |
+| `reduced-motion` | with `prefers-reduced-motion: reduce`, nothing stays hidden | `FAIL` | frontend-worker | all content visible after load; `testing-browser-e2e` |
+| `focus-visible` | the first Tab shows a visible focus indicator | `FAIL` | qa-judge | indicator on the focused element; `testing-accessibility` (keyboard journeys) |
+| `heading-order` | exactly one `h1`, no skipped heading level | `WARN` | designer | `h1` count 1, levels step by 1; `testing-accessibility` (AX snapshot) |
+
+The three skills state no numeric threshold of their own, except that
+`testing-browser-e2e` measures widths at 1440 and 390. `overflow-320` adds a
+320 px run; the 1440 and 390 runs of that skill stay as they are. A check
+whose evidence is missing is `NOT_MEASURED` as the skills define it, and
+`NOT_MEASURED` is not a pass.
+
+### Waivers
+
+```yaml
+waivers:
+  - path: web/src/components/Toolbar.tsx
+    check: tap-size
+    target: ".toolbar-dense button"
+    reason: "Dense desktop-only toolbar; a 44 px row would hide half the actions."
+    approver: owner
+```
+
+A waiver covers one check on one target, never a whole gate. A waiver with
+an empty or missing `reason` is refused, and so is one whose `check` is not
+an id in the table.
+
+### Fix rounds and end states
+
+At most 3 fix rounds. The gate then ends in one of:
+
+- `PASS`: no open `FAIL`.
+- `OPEN`: the `FAIL`s still open after the cap, listed; goes to the owner.
+- `DONE`: the owner stopped, and the open list is kept.
+
+`WARN`s never block, but are listed in every end state.
+
+### Where it runs
+
+The gate runs as a pipeline gate or a `frontend-worker` step, not as a second
+Stop hook, because the impeccable hooks already run there.

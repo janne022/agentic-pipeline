@@ -1,14 +1,17 @@
-# Portable lifecycle and adapter contract (provisional)
+# Portable lifecycle and adapter contract (v1)
 
-**Status:** draft for issues #130 and #131. This is a target contract, not a
-description of a production-supported integration. A launcher-observed OpenCode
-`1.18.10` adapter now has deterministic coverage and a passing disposable live
-probe; it refuses authenticated reviewer provenance and does not authenticate
-GitHub CI. Codex and Claude delegation have not been verified end to end. In
-particular, a local Claude Code 2.1.315 binary started successfully but the
-available profile was not authenticated, so no real Claude delegation was
-tested. A documented API, a matching role name, or a mock is not evidence that
-an adapter meets this contract.
+**Status:** v1, frozen 2026-12-02 at commit `27d832f2afb6c1d2c7831be825f5e1371ec0c669`.
+The freeze covers the interface and the tables below, not a support claim: it
+describes a target contract, not a production-supported integration. Conformance
+(`tests/conformance`) passes on OpenCode, but runs on fakes. A launcher-observed
+OpenCode `1.18.10` adapter has deterministic coverage and a passing disposable
+live probe; it refuses authenticated reviewer provenance and does not authenticate
+GitHub CI. Codex (`codex_adapter.py`) and Claude (`claude_adapter.py`) adapters
+exist, but no live Codex or Claude delegation was verified end to end. A local
+Claude Code 2.1.315 binary started successfully but the available profile was not
+authenticated, so no real Claude delegation was tested. Reviewer provenance is
+not authenticated on any harness. A documented API, a matching role name, or a
+mock is not evidence that an adapter meets this contract.
 
 This contract preserves the existing exact-head CI, independent review, owner
 fencing, and delivery requirements. It does not authorize changing those
@@ -65,7 +68,7 @@ worktree for verification, or establish filesystem identity against path changes
 Until those boundaries are enforced, it cannot provide safe worker handoffs or
 substantiate portable harness support. See #168.
 
-The current draft additionally refuses a new lease when any overlapping worktree
+The controller additionally refuses a new lease when any overlapping worktree
 has recorded lease history, regardless of whether the lease was released, fenced,
 or expired. No trusted termination proof is available, so the hold cannot yet be
 cleared through the controller. Independent verification is disabled before any
@@ -78,7 +81,7 @@ Candidate databases with existing schema and no initialization marker are held
 because an older verifier may still be running without a recorded lease. A fresh
 candidate schema records its marker transactionally; it does not establish
 anything about other databases or processes. Running older controller versions
-alongside this draft is unsupported, since they do not honor the guard. Existing
+alongside this version is unsupported, since they do not honor the guard. Existing
 Hermes boards are not migrated by this candidate-store marker.
 Generic pending outbox actions cannot be dispatched until a supervised,
 durably reconciled execution boundary exists; no callback is invoked and pending
@@ -95,9 +98,14 @@ this controller instance spawned and verified terminated. It attests verifier
 isolation (#276) while it is available: `run_isolated` runs the verification
 command in a new session and process group with an allowlisted, credential-scrubbed
 environment (`APIPE_VERIFIER=1`), kills leftover group members, and the journal
-records pgid, sid and env names (never values). Accepted gaps: the verifier runs
-as the same uid, so it can read `/proc/<pid>/environ` of other processes of that
-user, and a child that calls `setsid` leaves the group and is not killed. Isolation
+records pgid, sid, env names (never values) and `escapees_killed`. Descendants
+that left the group (`setsid`, double fork) are killed too: they are attributed to
+the run by a per-run random marker the supervisor adds to the verifier environment
+(not listed in the env names) or by descent from the root seen in a scan, and
+processes of other runs or leases are never signalled (#384). Accepted gaps: the
+verifier runs as the same uid, so it can read `/proc/<pid>/environ` of other
+processes of that user, and a process that clears its environment AND double-forks
+before any scan sees it is not attributable and may survive. Isolation
 here means a separate process group and a scrubbed environment, not a uid, pid
 namespace or cgroup boundary. The CLI builds one on Linux only,
 so on Windows and macOS `verify-milestone` stays refused with
@@ -474,9 +482,8 @@ is in the `snapshot` field.
 
 ## State-transition, error and capability tables
 
-These tables describe the current candidate controller and adapters. They are
-provisional like the rest of this document; the owner decides when a version is
-frozen as v1.
+These tables describe the current candidate controller and adapters as frozen in
+v1. See "Changing the contract" for how they change.
 
 ### Feature state transitions
 
@@ -560,3 +567,9 @@ board and adapter boundaries, including restart and cancellation. Test release
 admission against a concurrent state change after evaluation. Verify that failed
 or administrative waits do not spend review/repair budget and that no external
 merge or live board mutation occurs in disposable tests.
+
+## Changing the contract
+
+A change to this contract bumps the version in the title, updates the freeze
+date and the commit in the status line, and lists the affected tests under
+`tests/conformance` and `tests/test_lifecycle_contract_doc.py` in the PR body.

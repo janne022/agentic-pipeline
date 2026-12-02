@@ -59,3 +59,7 @@ Other errors exit 2.
   a row), `REASONS`, `UNVERIFIED`. The judge must not be the planner.
 
 Text before the first key or after the last list is a violation.
+
+## Prototype tournaments (#509)
+
+`apipe tournament log --ticket ID [--issue N] --options A,B[,C] --prior A --judge B|NONE --owner A [--note TEXT]` appends one record (names and choices only) to `.apipe/tournaments.jsonl`, which is committed as evidence. `apipe report tournaments [--since YYYY-MM-DD] [--json]` summarises how often the judge differed from the prior, the owner took the judge, and the owner overrode the prior. Intent: if the tournament never changes a decision, remove the step.

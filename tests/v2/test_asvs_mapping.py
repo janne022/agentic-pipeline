@@ -1,23 +1,34 @@
 """Pinned ASVS 5.0.0 list and in-scope category mapping (#148 part 2). Coverage intent, not certification."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import importlib.util
+import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from agentic_pipeline import asvs
 from agentic_pipeline import controller as ctl
+from agentic_pipeline import spec_verification
 from agentic_pipeline.testing_contracts import ContractError, validate_planning_outputs
 
 pytestmark = pytest.mark.real_spec_verification
 
-_spec = importlib.util.spec_from_file_location("_asvs_helpers", Path(__file__).with_name("test_controller.py"))
-_helpers = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_helpers)
+
+def _load(name, file):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(file))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_helpers = _load("_asvs_helpers", "test_controller.py")
+_trace = _load("_asvs_trace", "test_traceability.py")
 
 SCOPE = {"version": "5.0.0", "in_scope": ["V8.2"],
          "mappings": [{"category": "V8.2", "requirement_ids": ["REQ-THEME-1"], "invariant_ids": [], "asvs_ids": ["V8.2.1"]}]}
@@ -65,8 +76,62 @@ def test_fully_mapped_scope_is_accepted():
     validate_planning_outputs(_contract())
 
 
+def _plain(**milestone_over):
+    """Sample contract without asvs and without any auth surface; M2 overrides applied."""
+    c = _helpers._sample_contract()
+    del c["asvs"]
+    c["milestones"][1]["surfaces"] = ["db", "api", "ui"]
+    c["milestones"][1].update(milestone_over)
+    return c
+
+
 def test_contract_without_asvs_is_unaffected():
-    validate_planning_outputs(_helpers._sample_contract())
+    validate_planning_outputs(_plain())
+
+
+def test_auth_surface_without_mapping_is_refused():
+    c = _plain(surfaces=["db", "auth", "ui"])
+    with pytest.raises(ContractError) as e:
+        validate_planning_outputs(c)
+    assert (e.value.code, e.value.field_path) == ("ASVS_MAPPING_REQUIRED", "$.asvs")  # g0:allow:secrets #364 public refusal code, not a credential
+    validate_planning_outputs(_helpers._sample_contract())  # the fixture carries a true mapping
+
+
+def test_security_invariant_without_mapping_is_refused():
+    c = _plain()
+    c["invariants"][0]["verification"] = "security"
+    assert _code(c) == "ASVS_MAPPING_REQUIRED"  # g0:allow:secrets #364 public refusal code, not a credential
+    c["asvs"] = copy.deepcopy(SCOPE)
+    validate_planning_outputs(c)
+
+
+def test_api_db_controller_and_default_surface_do_not_require_mapping():
+    for surfaces in (["api"], ["db"], ["controller"], ["db", "api", "controller"]):
+        validate_planning_outputs(_plain(surfaces=surfaces))
+    c = _plain()
+    del c["milestones"][1]["surfaces"]  # omitted: the effective default is controller
+    validate_planning_outputs(c)
+
+
+def test_mapping_to_requirement_without_case_is_refused_by_name():
+    c = _contract()
+    c["coverage"] = [row for row in c["coverage"] if row["requirement_id"] != "REQ-THEME-1"]
+    with pytest.raises(ContractError) as e:
+        validate_planning_outputs(c)
+    assert e.value.code == "ASVS_MAPPING_NO_CASE"  # g0:allow:secrets #364 public refusal code, not a credential
+    assert "REQ-THEME-1" in e.value.expected_schema
+
+
+def test_legacy_auth_contract_without_mapping_still_loads_and_runs(tmp_path):
+    # Approved before #364: the stored contract has an auth surface and no asvs. Nothing re-checks it.
+    legacy = _plain(surfaces=["db", "auth", "ui"])
+    db, work = _trace._seed(tmp_path, {"R1": "c1"})
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE features SET contract_json = ?", (json.dumps(legacy),))
+    ctrl, res = _trace._final_qa(db)
+    assert not [r for r in res["reasons"] if "ASVS" in r]
+    assert spec_verification.asvs_evidence(json.dumps(legacy)) is None
+    assert not [r for r in ctrl.evaluate_release(_trace.FEATURE, expected_head_sha=_trace.HEAD)["reasons"] if "ASVS" in r]
 
 
 def test_wrong_version_rejected():
@@ -113,4 +178,46 @@ def test_verification_evidence_lists_in_scope_categories(tmp_path):
     out = c.record_spec_verification("f1", verifier="v1", planner="p1", contract_hash=contract["contract_sha256"],
                                      verdict="ACCEPTED", findings=[])
     assert out["asvs"]["in_scope"] == ["V8.2"]
+    assert out["asvs"]["case_ids"] == ["themes;tenant-isolated", "themes;tenant-isolated;fails"]
     assert "coverage intent, not certification" in out["findings"][0]
+    assert "themes;tenant-isolated;fails" in out["findings"][0]
+
+
+# --- final QA: mapped cases need current-head evidence ---
+# No ASVS_EVIDENCE_MISSING refusal exists: every mapped requirement/invariant case is a coverage case
+# (CASE_GAP ties milestone cases to coverage cases, INVARIANT_UNCOVERED ties invariant cases to milestone
+# cases), so final QA's traceability ledger already refuses an unproven mapped case at the current head.
+
+def _mapped_trace(tmp_path):
+    db, work = _trace._seed(tmp_path, {"R1": "c1"})
+    contract = _trace._contract({"R1": "c1"})
+    contract["asvs"] = {**copy.deepcopy(SCOPE), "mappings": [
+        {"category": "V8.2", "requirement_ids": ["R1"], "invariant_ids": [], "asvs_ids": ["V8.2.1"]}]}
+    assert spec_verification.asvs_evidence(json.dumps(contract))["case_ids"] == ["c1"]
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE features SET contract_json = ?", (json.dumps(contract),))
+    return db, work
+
+
+def _blocked(res):
+    return [r for r in res["reasons"] if r.startswith("TRACEABILITY_INCOMPLETE")]  # g0:allow:secrets #150 public refusal reason, not a credential
+
+
+def test_mapped_case_without_evidence_blocks_final_qa(tmp_path):
+    db, _ = _mapped_trace(tmp_path)
+    _, res = _trace._final_qa(db)
+    assert res["admitted"] is False and _blocked(res) == ["TRACEABILITY_INCOMPLETE:R1:missing"]
+
+
+def test_mapped_case_with_older_head_evidence_blocks_final_qa(tmp_path):
+    db, work = _mapped_trace(tmp_path)
+    _trace._evidence(db, work, "ev-1", "c1", head="2" * 40)
+    _, res = _trace._final_qa(db)
+    assert _blocked(res) == ["TRACEABILITY_INCOMPLETE:R1:stale"]
+
+
+def test_mapped_case_with_current_evidence_passes_traceability(tmp_path):
+    db, work = _mapped_trace(tmp_path)
+    _trace._evidence(db, work, "ev-1", "c1")
+    _, res = _trace._final_qa(db)
+    assert _blocked(res) == []

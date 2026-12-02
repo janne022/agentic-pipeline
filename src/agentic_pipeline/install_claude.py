@@ -547,6 +547,25 @@ def add_vendored(text: str, dirs: list[str]) -> tuple[str, str | None]:
     return out, None
 
 
+GITATTRIBUTES_COMMENT = ("# Vendored byte for byte (apipe install claude --design): "
+                         "no line-ending conversion.")
+
+
+def add_gitattributes(text: str | None, dirs: list[str]) -> str:
+    """Append `<dir>/** -text` for each dir lacking that exact line, at the end.
+
+    Later `.gitattributes` lines win, so the new lines go last; existing lines are
+    untouched and the input is returned unchanged when nothing is missing.
+    """
+    text = text or ""
+    have = {ln.strip() for ln in text.split("\n")}
+    new = [f"{d}/** -text" for d in dirs if f"{d}/** -text" not in have]
+    if not new:
+        return text
+    body = text if text.endswith("\n") or not text else text + "\n"
+    return body + GITATTRIBUTES_COMMENT + "\n" + "".join(f"{ln}\n" for ln in new)
+
+
 def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force."""
     new, problems = apply_managed_block(text, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
@@ -785,6 +804,17 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 manifest_path.write_bytes(out.encode("utf-8"))
         else:
             print("unchanged .apipe/pipeline.yaml vendored list")
+        attrs_path = target / ".gitattributes"
+        attrs_before = _read_text(attrs_path)
+        attrs_new = add_gitattributes(attrs_before, design_vendored_dirs(dfiles))
+        if attrs_new != (attrs_before or ""):
+            print(f"{verb} .gitattributes (vendored design skills: -text)")
+            if not dry_run:
+                raw = attrs_path.read_bytes() if attrs_path.is_file() else b""
+                out = attrs_new.replace("\n", "\r\n") if b"\r\n" in raw else attrs_new
+                attrs_path.write_bytes(out.encode("utf-8"))
+        else:
+            print("unchanged .gitattributes")
     if pinned_gates:
         print("skipped gate ladder: gate_source is release (gate code comes from the "
               "pinned wheel)")
@@ -898,6 +928,9 @@ def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
         have = _manifest_vendored(manifest) or []
         out += [f".apipe/pipeline.yaml: vendored lacks {d}"
                 for d in design_vendored_dirs(files) if d not in have]
+    attrs = {ln.strip() for ln in (_read_text(target / ".gitattributes") or "").split("\n")}
+    out += [f".gitattributes: lacks {d}/** -text"
+            for d in design_vendored_dirs(files) if f"{d}/** -text" not in attrs]
     return out
 
 

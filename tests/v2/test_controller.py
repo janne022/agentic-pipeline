@@ -98,6 +98,10 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
                 "visible_behavior": True,
             },
         ],
+        # M2 has an auth surface, so the contract needs an ASVS mapping (#364).
+        "asvs": {"version": "5.0.0", "in_scope": ["V8.2"],
+                 "mappings": [{"category": "V8.2", "requirement_ids": ["REQ-THEME-1"], "invariant_ids": [],
+                               "asvs_ids": ["V8.2.1"]}]},
     }
 
 

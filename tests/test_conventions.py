@@ -35,6 +35,11 @@ from agentic_pipeline.manifest import (
 REPO = Path(__file__).resolve().parent.parent
 
 
+def _first_three(d: dict) -> dict:
+    """The original three toolchain keys; the #416 settings are tested apart."""
+    return {k: d[k] for k in ("js_package_manager", "python_env", "multi_project_orchestrator")}  # g0:allow:secrets t_ef540eb0
+
+
 def write_manifest(tmp_path: Path, text: str) -> Path:
     p = tmp_path / ".apipe" / "pipeline.yaml"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +56,7 @@ class TestConventionsValidation:
         m = load_validate(tmp_path / ".apipe" / "pipeline.yaml")
         # g0:allow:secrets t_ef540eb0 — fixture asserts the D-V2 default map;
         # the long key name is the pipeline's vocabulary, not a secret.
-        assert m.conventions.to_dict() == {
+        assert _first_three(m.conventions.to_dict()) == {
             "js_package_manager": "pnpm",
             "python_env": "uv",
             "multi_project_orchestrator": "aspire",  # g0:allow:secrets t_ef540eb0
@@ -62,7 +67,7 @@ class TestConventionsValidation:
         m = load_validate(p)
         # g0:allow:secrets t_ef540eb0 — like the sibling test above: the key
         # name is the pipeline's own vocabulary (D-V2), not a secret.
-        assert m.conventions.to_dict() == {
+        assert _first_three(m.conventions.to_dict()) == {
             "js_package_manager": "pnpm",
             "python_env": "uv",
             "multi_project_orchestrator": "aspire",  # g0:allow:secrets t_ef540eb0
@@ -79,7 +84,7 @@ class TestConventionsValidation:
         )
         m = load_validate(p)
         # g0:allow:secrets t_ef540eb0 — explicit map fixture (D-V2 vocabulary).
-        assert m.conventions.to_dict() == {
+        assert _first_three(m.conventions.to_dict()) == {
             "js_package_manager": "npm",
             "python_env": "poetry",
             "multi_project_orchestrator": "none",  # g0:allow:secrets t_ef540eb0
@@ -512,11 +517,13 @@ class TestPartialBlockPerKeyDeclaredness:
         data = json.loads(
             (tmp_path / ".apipe" / "artifacts" / "last-conventions.json").read_text()
         )
-        assert data["conventions"] == {
+        conv = data["conventions"]
+        assert _first_three(conv) == {
             "js_package_manager": "undeclared",
             "python_env": "undeclared",
             "multi_project_orchestrator": "none",  # g0:allow:secrets t_ef540eb0
         }
+        assert {v for k, v in conv.items() if k not in _first_three(conv)} == {"undeclared"}
 
     def test_stated_key_still_conflicts_in_partial_block(self, tmp_path):
         """A key the repo DID declare still conflicts with a foreign lockfile."""

@@ -277,6 +277,12 @@ needs in a target repo. The default install is unchanged without the flag.
   `secrets`, `g0-laziness` and `db-guard` gates skip them as vendored. Without a
   committed manifest the install says so; commit the proposed manifest and
   re-run `--design`;
+- the target's `.gitattributes` gains `<dir>/** -text` for each copied
+  directory (after a comment line, at the end of the file because later lines
+  win; existing lines and CRLF endings are kept), so a `* text=auto eol=lf`
+  rule cannot rewrite line endings such as the CRLF `impeccable.cmd`. It is
+  never a conflict; without `--design` the file is not touched, and doctor
+  reports `.gitattributes: lacks <dir>/** -text`;
 - the `penpot` entry in `.mcp.json`
   (`http://localhost:9001/mcp/stream?userToken=${PENPOT_MCP_KEY}`; the key is
   never written, only that reference) and the impeccable hooks
