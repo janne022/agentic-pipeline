@@ -1,8 +1,8 @@
 # Working in agentic-pipeline with Claude Code
 
-This repository is agentic-pipeline. Claude Code sessions here work under
-the same pipeline: the guard hook, the gates and the role split below are
-enforced or expected, not optional.
+Claude Code sessions in this repository work under the same pipeline: the
+guard hook, the gates and the role split are enforced or expected, not
+optional.
 
 Read [`NORTH-STAR.md`](NORTH-STAR.md) first. It says what the pipeline is for
 and which changes are worth making: close the loop, make station defects
@@ -10,137 +10,93 @@ traceable, move checks to where defects start, remove rules that never fire.
 
 ## What is wired in (`.claude/`, `.mcp.json`)
 
-- **Guard hook** (`PreToolUse` on shell and write tools in
+- **Guard hook** (`PreToolUse` on shell and write tools,
   `.claude/settings.json`) is the installed guard,
-  `python -m agentic_pipeline.guard_hook`, in checkout mode: `APIPE_HOME` is
-  the main checkout and the guard code is whatever that checkout's `.venv`
-  runs, so a guard change made in a worktree is enforced only after merge,
-  pull and `uv sync` in the main checkout. An unset `APIPE_HOME` blocks every
-  call; restart sessions after pulling a settings change. It runs the rules
-  from `plugins/pipeline-guard`, plus the main-thread fence: the main session
-  may not Write/Edit inside the work tree (subagents may), so it delegates. The rules:
+  `python -m agentic_pipeline.guard_hook`, in checkout mode (`APIPE_HOME` is the
+  main checkout): a guard change made in a worktree is enforced only after
+  merge, pull and `uv sync` there. An unset `APIPE_HOME` blocks every call;
+  restart sessions after pulling a settings change. Internals: "The guard" in
+  `docs/install-claude.md`. Rules: `plugins/pipeline-guard`, plus the main-thread
+  fence: the main session may not Write/Edit in the work tree
+  (subagents may), so it delegates. The rules:
   - no push to `main`/`master`, and no push without an explicit refspec. Any
-    `git ... push` anywhere in the command text counts, including inside a
-    script passed to an interpreter or a commit/PR message. To mention such a
-    push in a message, write the message to a file and pass `-F <file>`. Put
-    message files under `.apipe/scratch/` of your worktree (git-ignored) or in
-    the session scratchpad, never in the work tree root or `.worktrees/`;
+    `git ... push` in the command text counts, even in a script or a commit/PR
+    message. To mention one, write the message to a file and pass `-F <file>`:
+    under `.apipe/scratch/` (git-ignored) or in the session scratchpad, never
+    in the work tree root or `.worktrees/`;
   - no git command aimed outside the session's workspace;
-  - no destructive database command against a name that is not test/CI-only;
+  - no destructive database command on a name that is not test/CI-only;
   - no hand writes to an installed profile's skill copies;
   - no writes to the files that configure the guard (`.claude/settings.json`,
     `.claude/settings.local.json`, `.mcp.json`, `.claude/hooks/**`,
-    `.claude/agents/**`) that it can recognise in tool calls and command text.
-    It is a pattern guard, not a sandbox: see "The guard protects its own
-    configuration" in `docs/install-claude.md` for what it misses. The owner
-    changes these files, or `apipe install claude` run outside the session;
-    agents here cannot;
-  - no shell command over 256 KiB (it is refused rather than checked; write
-    large content with the Write tool or to a file first).
+    `.claude/agents/**`) that it can recognise (a pattern guard, not a
+    sandbox: "The guard protects its own configuration" in
+    `docs/install-claude.md`). Only the owner changes them, or `apipe install
+    claude` outside the session; agents cannot;
+  - no shell command over 256 KiB (refused; write large content with
+    the Write tool or to a file);
+  - no `sleep`/`Start-Sleep` polling (G-P): a background command notifies you.
+    Shell `grep`, `rg`, `find`, `cat`, `head`, `sed -n` is allowed but gets a
+    hint to use the Grep and Read tools.
 
-  On `git push` it also runs the `secrets`, `g0-laziness` and `db-guard` diff
-  gates against `origin/<base>...HEAD`, where the base is the PR base, else
-  the manifest's `repo.default_branch`, else `origin/HEAD`, else `main`
-  (override it with `APIPE_PUSH_BASE`). `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. The
-  hook needs `uv` on `PATH`; without it, or if the guard cannot start or
-  crashes, the hook command exits 2 and blocks (any status other than 0 or 2
-  is mapped to 2, because Claude Code only blocks on 2).
+  A push also runs the `secrets`, `g0-laziness` and `db-guard` diff gates. `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. A guard that
+  cannot start or crashes blocks (exit 2).
 - **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
-  `backend-worker`, `frontend-worker`, `qa-judge`. The canonical roles are
-  defined in #146.
+  `backend-worker`, `frontend-worker`, `qa-judge` (roles defined in #146).
 - **Skills** (`.claude/skills/`) are generated from `skills/` by
   `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
-  Kanban-driven skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`)
-  are not rendered.
-- **MCP**: `apipe` (`uv run --project ${APIPE_HOME} apipe-mcp`, approved on first use) provides read-only graph and decision
-  queries. `apipe-dev` (`uv run --project ${APIPE_HOME} apipe-dev-mcp`, dev-only) runs the routine
-  shell jobs (WSL pytest, PR state, CI failure, gates, diff summary) and
-  returns bounded summaries; see "Efficient tool use" below. It runs `git`,
-  `gh`, `uv` and `wsl`, but writes neither tracked files nor GitHub.
+  Kanban skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`) are not
+  rendered.
+- **MCP**: `apipe` (approved on first use) gives read-only graph and decision
+  queries. `apipe-dev` (dev-only) runs routine shell jobs and returns bounded
+  summaries; see "Efficient tool use" below. It runs `git`, `gh`, `uv` and
+  `wsl`, but writes neither tracked files nor GitHub.
 
 ## Design workflow
 
-UI work follows `docs/design-workflow.md`: design is decided and stored under
-`design/` (plus `PRODUCT.md`, `DESIGN.md`) before React is implemented, and
-presentational components stay separate from logic. The `designer` subagent
-runs phases 1-3; `frontend-worker` implements from the approved design. The
-`penpot` MCP server (`.mcp.json`, needs `PENPOT_MCP_KEY` and an open Penpot tab)
-connects to the local Penpot (`tools/penpot/up.sh`). impeccable (`skills/impeccable`,
-with `impeccable-*` subagents and edit hooks) and Emil Kowalski's skills are
-vendored; do not edit them.
+UI work follows `docs/design-workflow.md`: design is stored under `design/`
+(plus `PRODUCT.md`, `DESIGN.md`) before React is built, and presentational
+components stay separate from logic. `designer` runs phases 1-3;
+`frontend-worker` implements the approved design. impeccable and
+Emil Kowalski's skills are vendored; do not edit them.
 
 ## How work moves
 
-1. **One change, one branch.** Work in a worktree under `.worktrees/`. Push
-   with `git push origin HEAD:refs/heads/<branch>` and open a PR. Never commit
-   to `main` directly. After opening a PR, run
-   `uv run apipe labels apply --pr <n> --apply` (see `docs/labels.md`).
-   For subagent handover, write a ticket and dispatch with `apipe ticket brief`;
-   see `docs/tickets.md`.
-2. **PR body.** It needs `## Requirements` and `## Acceptance` (the
-   `pr-checklist` gate). It also needs `## Decisions`, citing each accepted
-   decision in `.apipe/decisions.json` whose scope the diff touches, or `none`
-   (the `decision-citation` gate).
-3. **Gates.** To run any gate locally:
+Core rules are in the "Pipeline rules" block below. Additions:
 
-   ```bash
-   APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py <gate>
-   ```
-
-   An intentional finding gets a reviewed inline marker, for example
-   `# g0:allow:secrets <ref>`. Do not weaken the gate.
-
-   Third-party code that is vendored byte-for-byte is excluded from the
-   `secrets`, `g0-laziness` and `db-guard` diff gates only by listing its
-   directory under a top-level `vendored:` list in `.apipe/pipeline.yaml`
-   (repo-relative POSIX directories; no globs, `..` or duplicates; matched by
-   path component). Each listed directory must carry a `VENDORED.md` with
-   `source: <https URL>` and `commit: <40-hex sha>` lines; a directory with
-   changes and no valid `VENDORED.md` fails the gate. `VENDORED.md` itself is
-   always scanned, and each gate prints a `note: <gate>: skipped <n> vendored
-   file(s) under <dir>` line. Never edit vendored files to add allow markers.
-4. **Generated CI.** Edit `.apipe/pipeline.yaml`, then run
-   `PYTHONUTF8=1 uv run apipe ci-template --repo .` to regenerate
-   `.github/workflows/pipeline.yml`. Never hand-edit the generated file.
-5. **Independent review.** The agent that wrote a change does not approve it.
-   Before merge, run the `qa-judge` subagent on the PR's exact head SHA.
-   `qa-judge` never writes to GitHub; the session that requested the review
-   posts the verdict on the PR. A PR whose acceptance asks for independent
-   review is not finished without one. `qa-judge` is instructed to stay read-only, but
-   it has Bash, so that is not enforced by a sandbox.
-   - **Merge bar.** A finding blocks only if it is a regression against the
-     PR's base branch, or it breaks a guarantee the PR itself states. Anything
-     else, including pre-existing gaps, nice-to-haves and hardening ideas,
-     becomes a follow-up issue, and the reviewer approves.
-   - **Round limit.** At most 3 review rounds per PR. If round 3 still
-     requests changes, stop and put the remaining findings to the owner.
+1. **Labels and tickets.** After opening a PR, run
+   `uv run apipe labels apply --pr <n> --apply` (`docs/labels.md`). To hand
+   over to a subagent, write a ticket and run `apipe ticket brief`
+   (`docs/tickets.md`).
+2. **PR body.** Gates `pr-checklist`, `decision-citation`; decisions:
+   `.apipe/decisions.json`.
+3. **Gates.** Vendored code is excluded from the diff gates only through the
+   `vendored:` list: "Vendored code and the diff gates" in
+   `docs/install-claude.md`. Never edit vendored files to add allow markers.
+4. **Generated CI.** Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`.
+5. **Independent review.** A PR whose acceptance asks for it is not finished
+   without one. `qa-judge` is told to stay read-only, but it has Bash; no
+   sandbox enforces it.
    - **Parallel reviews.** Review independent PRs concurrently. Workers and
-     `qa-judge` run on Sonnet. The orchestrating session writes plans concrete
-     enough to execute: files, functions, required behaviour, tests and
-     verification commands.
-6. **Scope.** One concern per PR. Keep refactors, especially rewrites of
-   security-sensitive parsing such as the guard, separate from features. Such
-   a rewrite states its threat model and the gaps it accepts.
-7. **Acceptance items must be checkable.** Each `## Acceptance` item is a
-   command, a test or an observable result. Open-ended investigation
-   ("compare with X", "assess Y") goes in a follow-up issue, not in the
-   checklist that gates the merge.
-8. **Shallow stacks.** Base a PR on `main` unless it truly needs another
-   unmerged PR. Do not let independent work wait behind an epic-sized base.
-9. **CI** runs on self-hosted runners (`hermes-d-wsl-*`, WSL on a
-   self-hosted Windows machine). Only `unit` is a required check on `main`, but every pipeline job
-   must pass. A green run counts only for the head SHA it ran on.
-10. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
-    may expand, review and comment on them when asked, but never plan or
-    implement them as work until the owner removes the label.
-    `uv run apipe labels work` lists the pickable issues.
+     `qa-judge` run on Sonnet. The orchestrating session writes executable
+     plans: files, functions, required behaviour, tests, verification commands.
+6. **Scope.** A rewrite of security-sensitive parsing such as the guard states
+   its threat model and accepted gaps.
+7. **Shallow stacks.** Independent work must not wait behind an epic-sized base.
+8. **CI** runs on self-hosted WSL runners (`hermes-d-wsl-*`). Only `unit` is
+   required on `main`, but every pipeline job must pass. A green run counts
+   only for the head SHA it ran on.
+9. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
+   may expand, review and comment on them when asked, but never plan or
+   implement them until the owner removes the label.
+   `uv run apipe labels work` lists pickable issues.
 
 ## Tests
 
-- Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux. The first
-  graph index build alone takes about 9 minutes.
-- Linux CI is authoritative. Some tests depend on bash/WSL and fail on a plain
-  Windows host.
+- Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux; the first
+  graph index build alone takes about 9.
+- Linux CI is authoritative. Some tests need bash/WSL and fail on plain
+  Windows.
 
 ## Efficient tool use
 
