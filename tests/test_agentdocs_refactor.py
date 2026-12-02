@@ -45,9 +45,9 @@ def test_apply_managed_block_matches_apply_block():
         assert new == old_new
         assert bool(problems) == bool(old_problems)
     assert install_claude.apply_block(f"{b}\n", False)[1] == [
-        "CLAUDE.md: unbalanced apipe markers; fix by hand"]
+        "AGENTS.md: unbalanced apipe markers; fix by hand"]
     assert install_claude.apply_block(stale, False)[1] == [
-        "CLAUDE.md: managed rules block differs"]
+        "AGENTS.md: managed rules block differs"]
     new, _ = install_claude.apply_block(stale, True)
     assert new == f"head\n{block}tail\n"
 
