@@ -533,7 +533,7 @@ flowchart TD
   DB --> BD["Local board (experimental)"]
 ```
 
-*Target architecture from the portable-harness work. Only the OpenCode adapter is implemented; the contract is provisional and Codex has probes, not an adapter. A worker receipt is a claim the controller re-checks.*
+*Target architecture from the portable-harness work. The OpenCode, Codex and Claude adapters are implemented, but only OpenCode has a passing live probe; the contract is frozen as v1. A worker receipt is a claim the controller re-checks.*
 
 ### Design toolchain
 
