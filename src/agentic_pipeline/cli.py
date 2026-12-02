@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     p_docs = sub.add_parser("docs", help="generated per-service agent docs")
     docs_sub = p_docs.add_subparsers(dest="docs_command", required=True)
     p_docs_agents = docs_sub.add_parser(
-        "agents", help="generate AGENTS.md (+ CLAUDE.md import) per service"
+        "agents", help="generate AGENTS.md per service"
     )
     p_docs_agents.add_argument("--repo", default=".", type=Path)
     docs_mode = p_docs_agents.add_mutually_exclusive_group()
@@ -450,6 +450,13 @@ def main(argv: list[str] | None = None) -> int:
         "guard", help="top guard refusals per rule (from the activity ledger)")
     p_guard.add_argument("--repo", default=".", type=Path)
     p_guard.add_argument("--session", default=None, help="session id (default: all sessions)")
+    p_tools = report_sub.add_parser(
+        "tools", help="shell-search and polling Bash calls per session (from the activity ledger)")
+    p_tools.add_argument("--repo", default=".", type=Path)
+    p_tools_pick = p_tools.add_mutually_exclusive_group()
+    p_tools_pick.add_argument("--session", default=None, help="session id (default: most recent)")
+    p_tools_pick.add_argument("--all", action="store_true", dest="all_sessions",
+                              help="one row per recorded session")
     p_tour_rep = report_sub.add_parser(
         "tournaments", help="how often a prototype tournament changed the decision")
     p_tour_rep.add_argument("--since", default=None, help="only runs on or after YYYY-MM-DD")
@@ -558,8 +565,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "report":
-        from .activity_ledger import guard_report_main, report_main
+        from .activity_ledger import guard_report_main, report_main, tools_report_main
 
+        if args.report_operation == "tools":
+            return tools_report_main(args.repo.resolve(), args.session, args.all_sessions)
         if args.report_operation == "guard":
             return guard_report_main(args.repo.resolve(), args.session)
         return report_main(args.repo.resolve(), args.session, args.all_sessions)

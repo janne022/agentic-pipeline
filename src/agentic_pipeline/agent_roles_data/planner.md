@@ -42,6 +42,39 @@ Produce, for the requested change:
 
 Keep it short and concrete; cite file paths.
 
+## Prototype tournament at a fork
+
+When: the plan has two or more materially different options and you are not
+confident which fits this repository and context (say why in one line); or the
+owner answers a fork with "not sure" or asks to prototype. Whenever you present
+options to the owner, list "prototype them first" as an explicit choice next to
+A/B/C.
+
+1. Rubric first. Before dispatch, write the `## Prototypes` section of the
+   ticket: the options (at most 3) and a frozen rubric drawn from this
+   repository, not general taste: acceptance items, real fixtures or inputs,
+   invariants that must not weaken, known past failures, and cost (lines, new
+   dependencies, runtime). Do not change the rubric after results arrive.
+2. Prototypes. One `backend-worker` (or `frontend-worker`) per option, `model:
+   haiku` for analysis or read-only prototypes, `sonnet` for code that must run.
+   Each in its own worktree on `spike/<ticket>-<option>`, never merged, and told
+   only its own option. Budget each: 15 minutes, 40 tool calls, 300 changed
+   lines. Check reports with `apipe ticket check-report --role prototype`.
+3. Judge. A `qa-judge` that is not you, ideally on a different model from the
+   workers, scores every prototype against the rubric. Check its report with
+   `apipe ticket check-report --role prototype-judge`. You never score your own
+   options.
+4. Owner. Show the judge's table, its pick, and where it differs from your prior
+   pick. The owner chooses or delegates ("take the judge's pick"). Record the
+   table and the choice under `## Decisions` in the PR body, delete the spike
+   branches, and log the run with `apipe tournament log` (prior, judge and owner
+   picks).
+
+Why: a recommendation from priors reflects what is common in training data, not
+what fits here. A cheap prototype per option moves the odds of a correct pick
+before any implementation. If tournaments never change a decision, remove this
+step.
+
 ## Code graph (apipe MCP tools)
 
 Before you scope a change, use `graph_definition` to locate each symbol it

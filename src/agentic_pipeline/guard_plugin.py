@@ -34,6 +34,7 @@ _RULE_DATABASE = "G-C"
 _RULE_PROFILE_SKILL = "G-D"
 _RULE_WORKSPACE_ESCAPE = "G-B3"
 _RULE_EVIDENCE = "G-B4"
+_RULE_POLL = "G-P"
 # Every rule id this plugin can emit, sorted. tests/test_guard_rule_ids.py keeps
 # it equal to the ids assigned to the _RULE_* constants (#335).
 RULE_IDS: tuple[str, ...] = (
@@ -44,6 +45,7 @@ RULE_IDS: tuple[str, ...] = (
     "G-C",
     "G-D",
     "G-E",
+    "G-P",
     "G-Z",
 )
 _INTERNAL_ERROR = {
@@ -2400,7 +2402,7 @@ def _guard_config_shell_targets(command: str) -> list[str]:
     return targets
 
 
-_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\(|`")
+_HEREDOC_SUBSTITUTION_RE = re.compile(r"\$\((?!\([^()]*\)\))|`")
 
 
 def _heredoc_runs_substitution(command: str) -> bool:
@@ -2465,6 +2467,180 @@ def _config_text(path: Any) -> str:
     return text
 
 
+# Poll and search nudges (#424). A nudge, not a security boundary: `bash -c`,
+# scripts and aliases evade it. The block is limited to a command word that is
+# `sleep`, so `sleep` in a quoted argument, heredoc body, message or comment
+# (all removed or kept as one token by _command_segments) never triggers it.
+_POLL_COMMANDS = frozenset({"sleep", "start-sleep"})
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "while", "until", "if", "!", "{", "time"})
+_SEARCH_NUDGE_COMMANDS = frozenset({
+    "grep", "rg", "find", "cat", "head", "select-string", "get-content",
+})
+_SED_QUIET_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
+_NUDGE_TEXT = (
+    "use the Grep/Read tools instead of shell grep/find/cat/head/sed -n; "
+    "to find a symbol's callers use graph_references (apipe MCP)."
+)
+
+
+# Wrapper reader (#518). A copy of agentic_pipeline/command_wrappers.py: this
+# module may import only the standard library (test_pipeline_guard), so it
+# cannot import the shared one; tests/test_command_wrappers.py pins the two
+# copies equal. Edit both.
+MAX_WRAPPER_DEPTH = 8
+
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = frozenset({"timeout", "env", "xargs", "nohup", "time", "command"})
+
+# short option letters that take a value, long options that take a value
+_TIMEOUT_SHORT, _TIMEOUT_LONG = "ks", ("--kill-after", "--signal")
+_ENV_SHORT, _ENV_LONG = "uC", ("--unset", "--chdir")
+_XARGS_SHORT = "InPLdasE"
+_XARGS_LONG = ("--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file",
+               "--max-chars", "--eof")
+
+
+def _word(token: str) -> str:
+    base = re.split(r"[/\\]", token)[-1].lower()
+    return base[:-4] if base.endswith(".exe") else base
+
+
+def _skip_option(tokens: list[str], i: int, short: str, long: tuple[str, ...]) -> int:
+    """Index after the option at ``tokens[i]`` (a token starting with ``-``)."""
+    token = tokens[i]
+    if token.startswith("--"):
+        if "=" in token:
+            return i + 1
+        return i + 2 if token in long else i + 1
+    for pos, ch in enumerate(token[1:], start=1):
+        if ch in short:
+            return i + 1 if pos < len(token) - 1 else i + 2
+    return i + 1
+
+
+def _skip_options(tokens: list[str], i: int, short: str, long: tuple[str, ...]) -> int:
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "--":
+            return i + 1
+        if not token.startswith("-") or token == "-":
+            break
+        i = _skip_option(tokens, i, short, long)
+    return i
+
+
+def _lookup_flag(token: str) -> bool:
+    return token.startswith("-") and not token.startswith("--") and (
+        "v" in token or "V" in token)
+
+
+def command_from(tokens: list[str]) -> list[str]:
+    """Tokens from the real command word on, past env assignments and wrappers.
+
+    ``[]`` means no command is left or it cannot be resolved (``env -S``,
+    ``command -v``, a missing ``timeout`` duration, nesting past the bound).
+    """
+    i = 0
+    for _ in range(MAX_WRAPPER_DEPTH + 1):
+        while i < len(tokens) and _ASSIGN.match(tokens[i]):
+            i += 1
+        if i >= len(tokens):
+            return []
+        word = _word(tokens[i])
+        if word not in _WRAPPERS:
+            return tokens[i:]
+        i += 1
+        if word in ("nohup", "time"):
+            i = _skip_options(tokens, i, "", ())
+        elif word == "command":
+            if _lookup_before_operand(tokens, i):
+                return []
+            i = _skip_options(tokens, i, "", ())
+        elif word == "xargs":
+            i = _skip_options(tokens, i, _XARGS_SHORT, _XARGS_LONG)
+        elif word == "timeout":
+            i = _skip_options(tokens, i, _TIMEOUT_SHORT, _TIMEOUT_LONG)
+            if i >= len(tokens):
+                return []
+            i += 1  # the DURATION operand
+        else:  # env
+            while i < len(tokens):
+                token = tokens[i]
+                if token == "--":
+                    i += 1
+                    break
+                if token == "-S" or token.startswith("-S") and not token.startswith("--") \
+                        or token.startswith("--split-string"):
+                    return []
+                if _ASSIGN.match(token):
+                    i += 1
+                elif token.startswith("-") and token != "-":
+                    i = _skip_option(tokens, i, _ENV_SHORT, _ENV_LONG)
+                else:
+                    break
+    return []
+
+
+def _lookup_before_operand(tokens: list[str], i: int) -> bool:
+    """True if a ``-v``/``-V`` option appears before the first non-option word."""
+    while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+        if _lookup_flag(tokens[i]):
+            return True
+        i += 1
+    return False
+
+
+def _segment_command(segment: list[str]) -> tuple[str, list[str]]:
+    """Command word (lower case) and arguments of a segment, past keywords and wrappers."""
+    start = 0
+    while start < len(segment) and segment[start] in _SHELL_KEYWORDS:
+        start += 1
+    rest = segment[start:]
+    for _ in range(8):  # alternate: `sudo timeout 5 sleep` needs both readers
+        rest = command_from(rest)
+        index = _command_index(rest)
+        if index == 0:
+            break
+        rest = rest[index:]
+    if not rest:
+        return "", []
+    return _command_name(rest[0]), rest[1:]
+
+
+def _check_poll(command: str) -> dict[str, str] | None:
+    for segment in _command_segments(command):
+        name, _ = _segment_command(segment)
+        if name in _POLL_COMMANDS:
+            return _block(
+                _RULE_POLL,
+                "don't poll; you are notified when a background command finishes. "
+                "Run the command in the background and end your turn, or use the "
+                "apipe-dev tools (wsl_pytest, pr_state) that wait for you.",
+            )
+    return None
+
+
+def nudge(tool_name: str = "", args: Any = None) -> str | None:
+    """A warning for a shell search/read command, else ``None``. Never a block."""
+    if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
+        return None
+    if tool_name != "terminal" or not isinstance(args, Mapping):
+        return None
+    command = args.get("command")
+    if not isinstance(command, str) or len(command) > _MAX_COMMAND_CHARS:
+        return None
+    for segment in _command_segments(command):
+        name, arguments = _segment_command(segment)
+        if name in _SEARCH_NUDGE_COMMANDS:
+            if name == "cat" and ("<<" in command or ">" in command):
+                continue  # `cat <<EOF > file` writes; it is not a read
+            return _NUDGE_TEXT
+        if name == "sed" and any(_SED_QUIET_RE.match(word) and "i" not in word
+                                 for word in arguments):
+            return _NUDGE_TEXT
+    return None
+
+
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
     """Return a hard block directive, or ``None`` to allow the tool call."""
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
@@ -2491,6 +2667,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_database(command)
                 or _check_profile_skill_write(command=command)
                 or _check_guard_config_write(command=command)
+                or _check_poll(command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)

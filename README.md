@@ -45,7 +45,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `decisions list` | List decision records. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions set` | Write a decision record beside its feature. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `deps scan` | Verify dependency decision records offline. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `docs agents` | Generate AGENTS.md (+ CLAUDE.md import) per service. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `docs agents` | Generate AGENTS.md per service. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ext` | Manage pipeline extensions. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `features readme` | Check or rewrite the generated feature list in README.md. | checkout-only |  |
 | `findings` | Pattern report over harvested qa-judge review findings. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -70,11 +70,14 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `refactor` | Rename refactor with its own flag surface. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report delegation` | Which agent made how many tool calls and edits per session. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
+| `report tools` | Count shell-search and polling Bash calls per session from the activity ledger. | default |  |
+| `report tournaments` | Count how often a prototype tournament changed the decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |
 | `spec lint` | Advisory findings for a planned contract. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ticket` | Durable task tickets: bounded subagent briefs and fixed-shape report checks. | default |  |
+| `tournament log` | Append one prototype tournament record to the tournament log. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `trace` | Requirement-to-evidence ledger for a controller feature. | hermes-only |  |
 | `update` | Update the installed station from its source. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ux-report` | Advisory flow-cost and clutter counts, not a gate. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -378,7 +381,7 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - `.github/CODEOWNERS` makes the owner a required reviewer of changes to
   `.apipe/pipeline.yaml`, because its `vendored:` list decides which
   directories the diff gates skip.
-- [`CLAUDE.md`](CLAUDE.md) says how work moves here: one branch per change, PR
+- [`AGENTS.md`](AGENTS.md) (imported by `CLAUDE.md`) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
 
 ### Claude Code mode on another repo
@@ -387,7 +390,7 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 target repository: the guard hook in `.claude/settings.json` (run from this
 checkout, no copy), `.mcp.json` entries for `apipe` and `apipe-dev`, the agent
 roles, the gate ladder, a proposed manifest and a marked rules block in
-`CLAUDE.md`. It refuses to overwrite differing content without `--force`, and
+`AGENTS.md` (root `CLAUDE.md` becomes `@AGENTS.md`). It refuses to overwrite differing content without `--force`, and
 `--dry-run` prints the plan. `apipe install doctor --harness claude --repo
 <target>` checks it (exit 0 clean, 1 findings, 2 unreadable). See
 [docs/install-claude.md](docs/install-claude.md).
@@ -1206,7 +1209,7 @@ being scanned are all unchanged; a pragma only exempts one line from one gate.
 ## Status
 
 The repository is on GitHub at `janne022/agentic-pipeline`; work lands on `main`
-through reviewed PRs (see [`CLAUDE.md`](CLAUDE.md)). The gate ladder, decision
+through reviewed PRs (see [`AGENTS.md`](AGENTS.md)). The gate ladder, decision
 records, graph, MCP server and Claude Code setup are in daily use. The
 controller, the OpenCode adapter and the local board are experimental; the
 [harness summary](#harness-summary) says what each harness supports.

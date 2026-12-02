@@ -24,16 +24,18 @@ ROLES = {
     "spec-verifier": "notes",
     "researcher": "notes",
     "planner": "notes",
+    "prototype": "prototype",
+    "prototype-judge": "judge",
 }
 
 REQUIRED_SECTIONS = ("Goal", "Requirements", "Acceptance")
-OPTIONAL_SECTIONS = ("Files", "Out of scope", "Decisions")
+OPTIONAL_SECTIONS = ("Prototypes", "Files", "Out of scope", "Decisions")
 _ALL_SECTIONS = REQUIRED_SECTIONS + OPTIONAL_SECTIONS
-_CANONICAL = ("Goal", "Requirements", "Acceptance", "Files", "Out of scope", "Decisions")
+_CANONICAL = ("Goal", "Requirements", "Acceptance", "Prototypes", "Files", "Out of scope", "Decisions")
 
 DEFAULT_BRIEF_BYTES = 6000
 MIN_BRIEF_BYTES = 500
-MAX_REPORT_BYTES = {"worker": 2000, "review": 3000, "notes": 2000}
+MAX_REPORT_BYTES = {"worker": 2000, "review": 3000, "notes": 2000, "prototype": 2500, "judge": 4000}
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -172,14 +174,38 @@ FINDINGS:
 - <finding> | none
 SOURCES:
 - <file, URL or command> | none""",
+    "prototype": """\
+OPTION: <option name>
+BRANCH: spike/<name>
+STATUS: done | blocked | failed
+COMMANDS:
+- <command> -> <result>
+RESULTS:
+- <criterion>: <evidence> | missing
+BUDGET:
+- time: <spent>
+- tool calls: <n>
+- lines changed: <n>
+UNVERIFIED:
+- <item> | none""",
+    "judge": """\
+PICK: <option name> | NONE
+TABLE:
+- <option> | <criterion> | <evidence or missing>
+REASONS:
+- <reason>
+UNVERIFIED:
+- <item> | none""",
 }
 
 _KEYS = {
     "worker": ("STATUS", "COMMIT", "FILES", "TESTS", "UNVERIFIED"),
     "review": ("VERDICT", "HEAD", "EVIDENCE", "FINDINGS", "FOLLOW-UPS"),
     "notes": ("SUMMARY", "FINDINGS", "SOURCES"),
+    "prototype": ("OPTION", "BRANCH", "STATUS", "COMMANDS", "RESULTS", "BUDGET", "UNVERIFIED"),
+    "judge": ("PICK", "TABLE", "REASONS", "UNVERIFIED"),
 }
-_SCALARS = {"STATUS", "COMMIT", "VERDICT", "HEAD"}
+_SCALARS = {"STATUS", "COMMIT", "VERDICT", "HEAD", "OPTION", "BRANCH", "PICK"}
 
 
 def _shape_for(role: str) -> str:
@@ -286,6 +312,30 @@ def check_report(role: str, text: str) -> str:
         if "FINDINGS" in first and not any("[blocking]" in b for b in _bullets(first["FINDINGS"][1])):
             problems.append("REQUEST_CHANGES needs at least one [blocking] line under FINDINGS")
 
+    if shape == "prototype":
+        if "STATUS" in first and first["STATUS"][0] == "done" and "COMMANDS" in first:
+            real = [b for b in _bullets(first["COMMANDS"][1]) if b.lower() != "none"]
+            if not real:
+                problems.append("COMMANDS must list at least one command when STATUS is done")
+        if "BUDGET" in first:
+            budget = [b.lower() for b in _bullets(first["BUDGET"][1])]
+            for prefix in ("time:", "tool calls:", "lines changed:"):
+                if not any(b.startswith(prefix) for b in budget):
+                    problems.append(f"BUDGET must include a line starting {prefix!r}")
+    if shape == "judge" and "TABLE" in first:
+        options: set[str] = set()
+        for row in _bullets(first["TABLE"][1]):
+            fields = row.split(" | ")
+            if len(fields) != 3 or not all(f.strip() for f in fields):
+                problems.append(
+                    f"TABLE row needs exactly 3 non-empty ' | '-separated fields "
+                    f"(option | criterion | evidence), got {row[:60]!r}")
+            else:
+                options.add(fields[0].strip())
+        pick = first["PICK"][0] if "PICK" in first else ""
+        if pick and pick != "NONE" and pick not in options:
+            problems.append(f"PICK {pick!r} is not the option of any TABLE row")
+
     if problems:
         raise ReportViolation("\n".join(problems))
     return t + ("\n\n" + json_block if json_block else "")
@@ -300,6 +350,10 @@ def _check_scalar(role: str, shape: str, key: str, value: str, problems: list[st
         problems.append(f"VERDICT must be APPROVE, REQUEST_CHANGES or CANNOT_JUDGE, got {value!r}")
     elif key == "HEAD" and not _HEX40.fullmatch(value):
         problems.append(f"HEAD must be a 40-hex sha, got {value!r}")
+    elif key in ("OPTION", "PICK") and not value:
+        problems.append(f"{key} must not be empty")
+    elif key == "BRANCH" and not (value.startswith("spike/") and len(value) > len("spike/")):
+        problems.append(f"BRANCH must start with 'spike/', got {value!r}")
 
 
 # --- briefs ------------------------------------------------------------------

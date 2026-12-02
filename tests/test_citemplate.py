@@ -388,6 +388,6 @@ class TestVendoredGateWritesNoBytecode:
         assert all(f"python -B {VENDORED_RUN} " in run for run in runs), runs
 
     def test_documented_gate_command_uses_dash_b(self):
-        text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         assert f"python -B {VENDORED_RUN} <gate>" in text
         assert f"python {VENDORED_RUN}" not in text

@@ -16,6 +16,8 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agentic_pipeline.command_wrappers import command_from
+
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})
 _SESSION_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -72,6 +74,10 @@ def build_entry(payload: dict) -> dict:
     if tool in SPAWN_TOOLS:
         entry["spawn"] = _clean(tool_input.get("subagent_type")) or "general-purpose"
         entry["model"] = _clean(tool_input.get("model"))
+    if tool in ("Bash", "PowerShell"):
+        misuse = misuse_categories(tool_input.get("command"), tool == "PowerShell")
+        if misuse:
+            entry["misuse"] = misuse
     return entry
 
 
@@ -229,6 +235,52 @@ def _command_word(token: str) -> str:
         if base.endswith(ext):
             base = base[: -len(ext)]
     return base if base in SHAPE_COMMANDS else "?"
+
+
+_SEARCH_WORDS = frozenset({"grep", "rg", "find", "cat", "head", "tail", "select-string", "get-content"})
+_POLL_WORDS = frozenset({"sleep", "start-sleep"})
+_LOOP_KEYWORDS = frozenset({"do", "then", "else", "{", "(", "!", "time", "while", "until"})
+_SED_QUIET_RE = re.compile(r"-[nEer]*n[nEer]*|--quiet|--silent")
+
+
+def _plain_word(token: str) -> str:
+    token = _DRIVE_RE.sub("", token, count=1) if _DRIVE_RE.match(token) else token
+    if token in _LOOP_KEYWORDS:
+        return token
+    if not _COMMAND_TOKEN_RE.fullmatch(token):
+        return "?"
+    base = re.split(r"[/\\]", token)[-1].lower()
+    for ext in (".exe", ".cmd"):
+        if base.endswith(ext):
+            base = base[: -len(ext)]
+    return base
+
+
+def misuse_categories(command: object, powershell: bool = False) -> list[str]:
+    """Sorted categories ("poll", "shell-search") of a command; never raises."""
+    if not isinstance(command, str):
+        return []
+    try:
+        segments, _stopped = _segments(command, powershell)
+    except Exception:  # noqa: BLE001 - unparseable: record nothing, never break the ledger
+        return []
+    found: set[str] = set()
+    for tokens in segments:
+        i = 0
+        while i < len(tokens) and (_ASSIGN_RE.match(tokens[i]) or tokens[i] in _LOOP_KEYWORDS):
+            i += 1
+        tokens = command_from(tokens[i:])
+        if not tokens:
+            continue
+        i = 0
+        word = _plain_word(tokens[i])
+        if word in _SEARCH_WORDS:
+            found.add("shell-search")
+        elif word == "sed" and any(_SED_QUIET_RE.fullmatch(t) for t in tokens[i + 1:]):
+            found.add("shell-search")
+        elif word in _POLL_WORDS:
+            found.add("poll")
+    return sorted(found)
 
 
 def _segment_shape(tokens: list[str]) -> str | None:
@@ -447,6 +499,45 @@ def report_main(repo: Path, session: str | None, show_all: bool) -> int:
     for f in files:
         entries.extend(parse_lines(f.read_text(encoding="utf-8", errors="replace").splitlines()))
     print(format_table(summarize(entries)))
+    return 0
+
+
+def tools_report_main(repo: Path, session: str | None, show_all: bool) -> int:
+    """`apipe report tools`: Bash calls, shell-search and poll counts per session."""
+    runs = Path(repo) / ".apipe" / "runs"
+    files = sorted(runs.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if runs.is_dir() else []
+    if session:
+        if not _SESSION_RE.fullmatch(session):
+            print(f"apipe report: invalid session id {session!r}", file=sys.stderr)
+            return 2
+        files = [runs / f"{session}.jsonl"]
+        if not files[0].is_file():
+            print(f"apipe report: no ledger for session {session}", file=sys.stderr)
+            return 2
+    elif not files:
+        print(f"apipe report: no ledger files under {runs}", file=sys.stderr)
+        return 2
+    elif not show_all:
+        files = files[-1:]
+    rows: list[tuple[str, int, int, int]] = []
+    for f in files:
+        calls = search = poll = 0
+        for entry in parse_lines(f.read_text(encoding="utf-8", errors="replace").splitlines()):
+            if entry.get("tool") not in ("Bash", "PowerShell") or entry.get("event") == "guard_refusal":
+                continue
+            calls += 1
+            misuse = entry.get("misuse")
+            if isinstance(misuse, list):
+                search += "shell-search" in misuse
+                poll += "poll" in misuse
+        if calls:
+            rows.append((f.stem, calls, search, poll))
+    if not rows:
+        print("no tool-misuse data recorded")
+        return 0
+    print("session  bash-calls  shell-search  poll")
+    for name, calls, search, poll in rows:
+        print(f"{name}  {calls}  {search}  {poll}")
     return 0
 
 

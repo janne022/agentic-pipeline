@@ -17,7 +17,8 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.apipe/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
-| `CLAUDE.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. |
+| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. |
+| `CLAUDE.md` | Exactly `@AGENTS.md`, so Claude Code, Codex and OpenCode read the same text. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
 
 ## APIPE_HOME
 
@@ -51,6 +52,14 @@ is enforced only after merge, pull and `uv sync` in the main checkout. An unset
 `APIPE_HOME` blocks every call, and sessions must be restarted after pulling a
 settings change. Push gates run the target's own `.apipe/pipeline/run_gate.py`.
 `PIPELINE_GUARD_DISABLE=1` bypasses it as before.
+
+On `git push` the hook also runs the `secrets`, `g0-laziness` and `db-guard`
+diff gates against `origin/<base>...HEAD`. The base is the PR base, else the
+manifest's `repo.default_branch`, else `origin/HEAD`, else `main`. Set
+`APIPE_PUSH_BASE` to override it. The hook itself needs no `uv`, but these gates
+run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
+push is blocked (the guard raises and exits 2, or reports a fail-closed finding
+in release mode).
 
 The hook command does not go through `uv run`: it runs the checkout's virtualenv
 interpreter directly, `"$APIPE_HOME/.venv/Scripts/python.exe"` if that exists,
@@ -171,6 +180,26 @@ own installs under `runner.temp`: `pnpm/action-setup` gets
 `COREPACK_HOME` to `${{ runner.temp }}/corepack`. Anything your own gate
 commands write under `~` is not covered.
 
+## Polling and search nudges (#424)
+
+Rule G-P refuses a shell command whose executed command word is `sleep` or
+`Start-Sleep` (also in a `while`/`until`/`for` body): "don't poll; you are
+notified when a background command finishes." `sleep` inside a quoted argument,
+a commit or PR message, a heredoc body or a comment is data and is allowed.
+The command word is read through the wrappers `timeout`, `env`, `xargs`, `nohup`,
+`time` and `command` (their own options and operands are skipped, nested up to
+8 deep), so `timeout 5 sleep 1` is refused and `timeout 5 pytest -k sleep` is
+not. `env -S`, `command -v` and a wrapper with no command left resolve to
+nothing. Accepted gaps: `bash -c`, `$(...)` and scripts.
+
+A shell command whose command word is `grep`, `rg`, `find`, `cat`, `head`,
+`sed -n`, `Select-String` or `Get-Content` is allowed, with a hint to the model:
+the hook prints `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
+"additionalContext": "..."}}` and exits 0. It sets no `permissionDecision`, so
+the normal permission flow is unchanged, and a failure of the nudge never
+blocks. `PIPELINE_GUARD_DISABLE=1` turns both off. It is a nudge, not a
+boundary: `bash -c` or a script evades it.
+
 ## The guard protects its own configuration
 
 Rule G-E refuses `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and shell
@@ -197,6 +226,13 @@ are changed by the owner, or by `apipe install claude` / `apipe agent init` run
 outside the agent session; `PIPELINE_GUARD_DISABLE=1` is the owner's deliberate
 bypass. This applies to this repository's own agents too.
 
+An unquoted heredoc whose body has `$(...)` or backticks and mentions a protected
+path is refused, because the shell runs the substitution before the text is
+written. Quote the delimiter (`<<'EOF'`) so the body stays literal, or write the
+text to a file under `.apipe/scratch/` instead. Only balanced arithmetic such
+as `$((1+1))` (no inner parentheses) is not treated as a substitution and is
+allowed.
+
 Not protected (accepted gaps): user- and enterprise-level Claude Code settings
 (outside the repo); a script written first and run later; paths assembled at run
 time (variables, `os.path.join`, `$(...)`); `cd .claude && echo > settings.json`;
@@ -212,6 +248,18 @@ cannot be proven read-only.
 `doctor` also warns when `.claude/settings.json` or `.claude/settings.local.json`
 sets `env.APIPE_HOME` (it can point the guard at another checkout) or when the
 hook command differs from the installed form.
+
+## Vendored code and the diff gates
+
+Third-party code that is vendored byte-for-byte is excluded from the `secrets`,
+`g0-laziness` and `db-guard` diff gates only by listing its directory under a
+top-level `vendored:` list in `.apipe/pipeline.yaml` (repo-relative POSIX
+directories; no globs, `..` or duplicates; matched by path component). Each
+listed directory must carry a `VENDORED.md` with `source: <https URL>` and
+`commit: <40-hex sha>` lines; a directory with changes and no valid
+`VENDORED.md` fails the gate. `VENDORED.md` itself is always scanned, and each
+gate prints a `note: <gate>: skipped <n> vendored file(s) under <dir>` line.
+Never edit vendored files to add allow markers.
 
 ## `--design`: the design workflow (opt-in)
 

@@ -77,7 +77,7 @@ def test_skill_follows_repository_authoring_conventions(
     assert frontmatter["description"] == description
     assert len(description) <= 60
     assert description.endswith(".")
-    assert frontmatter["version"] == "0.1.0"
+    assert re.fullmatch(r"0\.1\.\d+", str(frontmatter["version"]))
     assert frontmatter["author"] == "Janne (janne022), Hermes Agent"
     assert frontmatter["license"] == "MIT"
     assert frontmatter["platforms"] == ["linux", "macos", "windows"]
