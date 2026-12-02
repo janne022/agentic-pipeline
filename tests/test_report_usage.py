@@ -26,12 +26,17 @@ def _names(command: str, tool: str = "Bash") -> list[str]:
 # ---- recorded names --------------------------------------------------------
 
 @pytest.mark.parametrize("command,expected", [
-    ("apipe labels apply --pr 3 --apply", ["labels"]),
+    ("apipe labels apply --pr 3 --apply", ["labels apply"]),
     ("apipe report guard --repo .", ["report guard"]),
-    ("uv run apipe ticket brief x", ["ticket"]),
+    ("uv run apipe ticket brief x", ["ticket brief"]),
+    ("uv run apipe ticket", ["ticket"]),
+    ("apipe ticket nosuch", ["ticket"]),
+    ("apipe controller status --x", ["controller"]),
+    ("apipe flow show --json", ["flow show"]),
     ("uv run --project /x --python 3.12 apipe decisions list", ["decisions list"]),
     ("PYTHONUTF8=1 uv run apipe ci-template --repo .", ["ci-template"]),
     ("cd x && apipe labels --pr 1 ; apipe report usage --json", ["labels", "report usage"]),
+    ("apipe labels apply && apipe labels list", ["labels apply", "labels list"]),
     ("apipe labels && apipe labels", ["labels"]),
     ("timeout 5 apipe check", ["check"]),
     ("/home/u/.venv/bin/apipe.exe graph query definition x", ["graph query"]),
@@ -78,8 +83,33 @@ def test_unknown_subcommand_is_a_question_mark():
 
 
 def test_values_after_a_known_leaf_are_not_read():
-    assert _names("apipe labels apply") == ["labels"]
-    assert _names("apipe ticket brief") == ["ticket"]
+    assert _names("apipe labels apply") == ["labels apply"]
+    assert _names("apipe ticket brief") == ["ticket brief"]
+    assert _names(f"apipe ticket brief {SECRET} --role {SECRET}") == ["ticket brief"]
+
+
+@pytest.mark.parametrize("command", [
+    f"apipe ticket {SECRET}",
+    f"apipe labels '{SECRET}' --pr 1",
+    f"apipe ticket \"brief {SECRET}\"",
+    f"apipe --repo {SECRET} ticket brief",
+    f"apipe -h {SECRET}",
+    f"uv run --with {SECRET} apipe ticket {SECRET}",
+    f"uv run apipe \"ticket brief\" {SECRET}",
+    f"uv run apipe 'labels apply' {SECRET}",
+])
+def test_unknown_second_words_and_odd_input_store_no_token(command):
+    names = _names(command)
+    assert SECRET not in json.dumps(names)
+    assert set(names) <= set(al.APIPE_COMMAND_NAMES) | {"?"}
+
+
+def test_top_level_options_are_not_skipped():
+    # apipe has no top-level option besides -h, and hand-dispatch needs argv[0] to be the
+    # command, so `apipe --repo x ticket brief` is an argparse error, not a ticket call
+    assert _names("apipe --repo /x ticket brief") == ["?"]
+    assert _names("apipe -h") == ["?"]
+    assert _names("apipe 'ticket brief'") == ["?"]
 
 
 def test_hook_never_raises_on_odd_input():
@@ -109,9 +139,18 @@ def test_mcp_tool_names_are_stored_for_both_servers(tool):
 # ---- static names and the hook import path ----------------------------------
 
 def test_static_names_match_the_cli_surface():
-    assert {f"cli:{n}" for n in al.APIPE_COMMAND_NAMES} == surfaces.cli_ids(), (
+    assert {f"cli:{n}" for n in al.APIPE_COMMAND_NAMES} == surfaces.cli_call_ids(), (
         "a CLI command was added or removed: update APIPE_COMMAND_NAMES in activity_ledger.py")
     assert len(set(al.APIPE_COMMAND_NAMES)) == len(al.APIPE_COMMAND_NAMES)
+
+
+def test_call_ids_expand_hand_dispatched_commands_only():
+    call_ids = surfaces.cli_call_ids()
+    assert {"cli:ticket brief", "cli:labels apply", "cli:flow show"} <= call_ids
+    assert {"cli:ticket", "cli:labels", "cli:controller"} <= call_ids  # the bare name stays
+    assert not any(i.startswith("cli:controller ") for i in call_ids)
+    assert all(len(i[4:].split()) <= 2 for i in call_ids)
+    assert surfaces.cli_ids() <= call_ids  # no registry id is lost
 
 
 def test_hook_path_does_not_import_the_cli():
@@ -158,7 +197,7 @@ def fixture_repo(tmp_path):
 
 
 def _expected_zero(used: set[str]) -> list[str]:
-    ids = surfaces.cli_ids() | surfaces.mcp_ids() | surfaces.mcp_dev_ids()
+    ids = surfaces.cli_call_ids() | surfaces.mcp_ids() | surfaces.mcp_dev_ids()
     return sorted(ids - used)
 
 
@@ -180,6 +219,7 @@ def test_json_report_is_exact(fixture_repo):
     assert rep["zero_calls"] == _expected_zero(
         {"cli:labels", "cli:ticket", "mcp:graph_definition", "mcp-dev:wsl_pytest"})
     assert "cli:check" in rep["zero_calls"]  # a refusal is not a call
+    assert "cli:ticket brief" in rep["zero_calls"] and "cli:labels apply" in rep["zero_calls"]
     assert "before" in rep["note"]
 
 

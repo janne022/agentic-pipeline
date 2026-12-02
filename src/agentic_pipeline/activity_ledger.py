@@ -290,14 +290,19 @@ APIPE_COMMAND_NAMES = (
     "advise", "agent doctor", "agent init", "board", "capabilities", "check", "ci-template",
     "ci-verdict", "ci-wait begin", "ci-wait observe", "ci-wait tick", "controller",
     "conventions", "decisions check", "decisions get", "decisions index", "decisions list",
-    "decisions set", "deps scan", "docs agents", "ext", "features readme", "findings", "flow",
-    "gate", "graph build", "graph query", "graph view", "handoff", "harnesses", "impact",
-    "init", "install claude", "install doctor", "labels", "merge-decision", "merge-exec",
-    "opencode capabilities", "opencode config", "opencode version", "probe facts", "refactor",
-    "report delegation", "report guard", "report tools", "report tournaments", "report usage",
-    "routing show", "run", "run-trace note", "run-trace report", "spec lint", "ticket",
-    "tournament log", "trace", "update", "ux-report", "worktrees",
+    "decisions set", "deps scan", "docs agents", "ext", "ext validate", "features readme",
+    "findings", "flow", "flow show", "gate", "graph build", "graph query", "graph view",
+    "handoff", "harnesses", "impact", "init", "install claude", "install doctor", "labels",
+    "labels apply", "labels check", "labels list", "labels propose", "labels suggest",
+    "labels sync", "labels work", "merge-decision", "merge-exec", "opencode capabilities",
+    "opencode config", "opencode version", "probe facts", "refactor", "report delegation",
+    "report guard", "report tools", "report tournaments", "report usage", "routing show", "run",
+    "run-trace note", "run-trace report", "spec lint", "ticket", "ticket brief",
+    "ticket check-report", "ticket list", "ticket new", "tournament log", "trace", "update",
+    "ux-report", "worktrees",
 )
+# `controller` stays one name: its operations are one subsystem. A bare dispatcher or one with
+# an unknown second word (`apipe ticket <secret>`) records the dispatcher name only.
 _APIPE_SINGLE = frozenset(n for n in APIPE_COMMAND_NAMES if " " not in n)
 _APIPE_DOUBLE = frozenset(n for n in APIPE_COMMAND_NAMES if " " in n)
 _UV_OPTS_WITH_VALUE = frozenset({
@@ -312,6 +317,7 @@ def _apipe_name(rest: list[str]) -> str | None:
         return None
     if len(rest) > 1 and f"{rest[0]} {rest[1]}" in _APIPE_DOUBLE:
         return f"{rest[0]} {rest[1]}"
+    # a bare dispatcher, or one with an unknown second word, records the dispatcher only
     return rest[0] if rest[0] in _APIPE_SINGLE else "?"
 
 

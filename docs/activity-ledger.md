@@ -8,7 +8,8 @@ covers:
   - tests/test_activity_ledger.py
   - src/agentic_pipeline/usage_report.py
   - tests/test_report_usage.py
-fingerprint: sha256:0953fa52b096f46cf0266999a710b2f6c0e081465e55f2d8a7565e89269460da
+  - src/agentic_pipeline/feature_surfaces.py
+fingerprint: sha256:ec6e262f85963934a3a22026ed79ba02d34f86512fb2dfd109767823d9e5162e
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
@@ -66,15 +67,26 @@ Bash entries it prints `no tool-misuse data recorded`.
 ## Pipeline tool calls (`apipe` field) and `apipe report usage`
 
 A `Bash`/`PowerShell` line may carry `"apipe": [...]`, a sorted list of the
-`apipe` command names run in the command, for example `["labels", "report
-guard"]`. It reads `apipe ...` and `uv run [options] apipe ...`, through the
-wrappers above. (`python -m agentic_pipeline.cli` is not a working entry point,
-so it is not read.) A name is always one from the static tuple
-`APIPE_COMMAND_NAMES` (the leaf ids of `feature_surfaces.cli_ids()`; a test
-fails until a new subcommand is added), or `?` for anything else: an argument is
-never stored, and nothing after a known leaf is read. The hook does not import
-`agentic_pipeline.cli`. MCP tools need no field: `tool` already holds
-`mcp__apipe__<tool>` and `mcp__apipe-dev__<tool>`.
+`apipe` command names run in the command, for example `["labels apply",
+"ticket brief"]`. It reads `apipe ...` and `uv run [options] apipe ...`, through
+the wrappers above. (`python -m agentic_pipeline.cli` is not a working entry
+point, so it is not read.) A name is always one from the static tuple
+`APIPE_COMMAND_NAMES` (`feature_surfaces.cli_call_ids()`: the CLI ids cut to two
+words, plus the subcommands of the hand-dispatched `ticket`, `labels`, `ext` and
+`flow`; a test fails until a new subcommand is added), or `?` for anything else:
+an argument is never stored, and nothing after a known name is read. A bare
+`apipe ticket`, or one with an unknown second word, records `ticket`, never the
+word. `controller` stays one name (its operations are one subsystem), and so
+does any dispatcher that is a single leaf. `apipe` has no top-level option except
+`-h`, so `apipe --repo x ticket brief` is an argparse error and records `?`. The
+hook does not import `agentic_pipeline.cli`. MCP tools need no field: `tool`
+already holds `mcp__apipe__<tool>` and `mcp__apipe-dev__<tool>`.
+
+MCP calls reach the ledger only if the ledger hook's `PostToolUse` matcher
+includes `mcp__*` tools (for example `mcp__apipe.*`, or no matcher). The
+installer registers no ledger hook yet (#464), so there is no matcher to check
+here; a matcher such as `Bash|PowerShell` would list every MCP tool as never
+called, and the report says so in its note.
 
 ```bash
 uv run apipe report usage [--since YYYY-MM-DD] [--repo PATH] [--json]

@@ -16,7 +16,9 @@ from .activity_ledger import parse_lines
 
 CALL_EVENT = "PostToolUse"
 NOTE = ("calls recorded before the `apipe` field existed have no subcommand names, "
-        "so they are not counted; one Bash call that runs two subcommands counts both")
+        "so they are not counted; one Bash call that runs two subcommands counts both; "
+        "mcp__* tools appear only if the ledger hook's PostToolUse matcher includes them "
+        "(for example `mcp__apipe.*`), else they read as never called")
 _MCP_PREFIXES = (("mcp__apipe-dev__", "mcp-dev:"), ("mcp__apipe__", "mcp:"))
 
 
@@ -55,7 +57,7 @@ def parse_since(value: str | None) -> date | None:
 def _known_ids() -> set[str]:
     from . import feature_surfaces as surfaces
 
-    return surfaces.cli_ids() | surfaces.mcp_ids() | surfaces.mcp_dev_ids()
+    return surfaces.cli_call_ids() | surfaces.mcp_ids() | surfaces.mcp_dev_ids()
 
 
 def build_report(repo: Path, since: str | None) -> dict:
