@@ -109,7 +109,7 @@ def _scan_python(root: Path) -> dict[str, str]:
     if pyproject.exists():
         try:
             data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, OSError):
+        except (ValueError, OSError):  # TOMLDecodeError and UnicodeDecodeError are ValueErrors
             data = {}
         build_requires = (data.get("build-system") or {}).get("requires") or []
         requires = [r for r in build_requires if isinstance(r, str)]

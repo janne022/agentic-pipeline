@@ -379,6 +379,36 @@ detects a corrupt or truncated download, not a tampered release. After an update
 re-run `apipe install claude --force --repo <target>` outside the session
 (`--apply` is refused here). The `main` channel needs a checkout.
 
+## `apipe init --json`
+
+`apipe init --json [--repo <target>]` prints one JSON object to stdout, writes
+no file and exits 0, so a later skill can ask the owner only what is still
+open. It refuses `--gate-source`, `--version`, `--sha256` and `--url` (exit 2).
+Plain `apipe init` is unchanged. Output is deterministic: sorted keys and
+lists, repo-relative POSIX paths, no timestamps. The walk skips `.git`,
+`.worktrees`, `node_modules`, virtualenvs, build output and the manifest's
+`vendored:` directories, and does not follow symlinked directories.
+
+| Key | Content |
+| --- | --- |
+| `schema_version` | `1` |
+| `facts.stacks` | `node`, `python`, `dotnet`, for each marker found |
+| `facts.services` | `{dir, stack}` for each directory holding a `package.json`, `pyproject.toml` or `*.csproj` (`.` is the root) |
+| `facts.package_managers` | `{ecosystem, manager, file}` from lockfiles and `pyproject.toml` (the `apipe conventions` scans) |
+| `facts.packages` | `ui`, `styling`, `test`, `bdd`, `e2e`: `{name, file}` for the package and the file that declares it |
+| `facts.frameworks` | `ui` and `server` framework packages, `{name, file}` |
+| `facts.graph_languages` | graph-parsed languages found by file extension |
+| `facts.unreadable` | `{path, reason}` for a broken `package.json`, `pyproject.toml`, `*.csproj` or manifest; the rest is still reported |
+| `gates` | the output of `init.detect_markers` |
+| `settings` | every key of `Conventions.to_dict()` as `{value, source}`; `source` is `declared`, `detected` or `default` |
+| `undecided` | the keys whose source is `default`, each with `default` and `allowed` |
+
+A declared value (anything but `auto`) always wins. A value is `detected` only
+from a file, and only when the evidence agrees: two UI libraries, or two
+lockfile managers, leave the key undecided and `facts` lists both. `repo_kind`
+is derived only from a UI framework (`frontend`), a server framework
+(`backend`) or both (`fullstack`).
+
 ## Pinned gates
 
 By default `apipe init` copies the gate code into the target's
