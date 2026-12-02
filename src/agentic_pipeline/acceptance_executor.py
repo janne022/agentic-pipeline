@@ -17,7 +17,9 @@ import yaml
 
 from .extension_paths import EXTENSION_DIRS, LINE_SECTIONS
 from .acceptance_reports import cucumber_results, ReportError
-from .testing_contracts import HARNESS_CASE, DB_CASE, validate_contract
+from xml.etree import ElementTree
+
+from .testing_contracts import HARNESS_CASE, DB_CASE, INVARIANT_LAYERS, invariant_layer_argv, validate_contract
 
 
 def digest(value) -> str:
@@ -117,7 +119,9 @@ def verify_staged_skills(root: Path, staged_root: Path) -> dict:
     """Exercise sync-skills.sh against an owned disposable profile root only."""
     profiles = ('backend-worker', 'frontend-worker', 'planner', 'qa-judge')
     skills = ('testing-foundations', 'testing-unit', 'testing-integration', 'testing-browser-e2e',
-              'testing-bdd-acceptance', 'testing-accessibility', 'testing-visual-regression', 'testing-security')
+              'testing-bdd-acceptance', 'testing-accessibility', 'testing-visual-regression', 'testing-security',
+              'testing-property-based', 'testing-concurrency', 'testing-recovery', 'testing-model-checking',
+              'testing-infrastructure-experiment')
     for profile in profiles:
         (staged_root / profile / 'skills').mkdir(parents=True, exist_ok=True)
         (staged_root / profile / 'plugins').mkdir(parents=True, exist_ok=True)
@@ -208,12 +212,85 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
     return receipt
 
 
+def _junit_counts(report: Path) -> dict:
+    """Counts from a pytest JUnit report; any defect raises LAYER_REPORT_INVALID."""
+    try:
+        tree = ElementTree.parse(report)
+        suites = [tree.getroot()] if tree.getroot().tag == 'testsuite' else list(tree.getroot().iter('testsuite'))
+        if tree.getroot().tag not in {'testsuite', 'testsuites'} or not suites:
+            raise ValueError('no testsuite')
+        total = {k: sum(int(s.attrib.get(k, 0)) for s in suites) for k in ('tests', 'failures', 'errors', 'skipped')}
+    except (OSError, ValueError, ElementTree.ParseError) as exc:
+        raise ValueError('LAYER_REPORT_INVALID') from exc
+    return {'collected': total['tests'], 'failed': total['failures'], 'errors': total['errors'],
+            'skipped': total['skipped'], 'passed': total['tests'] - total['failures'] - total['errors'] - total['skipped']}
+
+
+def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path, *, timeout: float) -> dict:
+    """Run one invariant-driven layer and judge it from its JUnit report and exit code.
+
+    Only the trusted argv of `testing_contracts` runs, without a shell. Evidence is
+    written to `output/layer-receipt.json` before any refusal is raised; a layer that
+    ran no test, or only skipped ones, is a refusal, never a pass.
+    """
+    if layer not in INVARIANT_LAYERS:
+        raise ValueError('LAYER_UNKNOWN')
+    if list(command_argv) != invariant_layer_argv(layer):
+        raise ValueError('LAYER_COMMAND_UNTRUSTED')
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    report = output / 'junit.xml'
+    argv = [*invariant_layer_argv(layer), f'--junitxml={report}']
+    try:
+        source_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        source_sha = None
+    refusal, exit_code, counts = None, None, None
+    try:
+        run = subprocess.run(argv, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        exit_code = run.returncode
+        (output / 'runner.log').write_text(run.stdout or '')
+    except subprocess.TimeoutExpired as exc:
+        refusal = 'LAYER_TIMEOUT'
+        out = exc.stdout.decode(errors='replace') if isinstance(exc.stdout, bytes) else (exc.stdout or '')
+        (output / 'runner.log').write_text(out)
+    if refusal is None:
+        try:
+            counts = _junit_counts(report)
+        except ValueError:
+            counts = None
+        if counts is None:
+            refusal = 'LAYER_COLLECTED_NO_TESTS' if exit_code == 5 else 'LAYER_REPORT_INVALID'
+        elif exit_code == 5 or counts['collected'] == 0:
+            refusal = 'LAYER_COLLECTED_NO_TESTS'
+        elif exit_code:
+            refusal = 'LAYER_FAILED'
+        elif counts['skipped'] == counts['collected']:
+            refusal = 'LAYER_ALL_SKIPPED'
+    evidence = {'layer': layer, 'command_argv': argv, 'exit_code': exit_code, 'counts': counts,
+                'report_sha256': digest(report.read_bytes()) if report.is_file() else None,
+                'source_sha': source_sha, 'refusal': refusal, 'scope': 'local-executor-not-QA-or-CI'}
+    (output / 'layer-receipt.json').write_text(json.dumps(evidence, indent=2))
+    if refusal:
+        raise ValueError(refusal)
+    return evidence
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', action='store_true')
+    parser.add_argument('--layer', choices=INVARIANT_LAYERS, help='run one invariant-driven layer instead of cucumber')
+    parser.add_argument('--timeout', type=float, default=600)
     args = parser.parse_args()
     root = Path.cwd()
     output = root / '.apipe/artifacts/pipeline-v2' / str(uuid.uuid4())
+    if args.layer:
+        try:
+            evidence = execute_layer(root, args.layer, invariant_layer_argv(args.layer), output, timeout=args.timeout)
+            rejection = None
+        except ValueError as exc:
+            evidence, rejection = None, str(exc)
+        print(json.dumps({'receipt': str(output / 'layer-receipt.json'), 'exit_code': evidence and evidence['exit_code'], 'rejection': rejection}))
+        return 1 if rejection else 0
     receipt = execute(root, output, tags='@db' if args.db else '@p1',
                       name='^Real PostgreSQL authorization and persistence are exercised$' if args.db else None)
     print(json.dumps({'receipt': str(output / 'receipt.json'), 'exit_code': receipt['exit_code'], 'rejection': receipt['rejection']}))
