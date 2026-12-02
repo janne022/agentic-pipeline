@@ -144,6 +144,53 @@ def _id_list(value, path):
     return value
 
 
+def is_security_relevant(contract: dict) -> bool:
+    """True when the contract must carry an ``asvs`` mapping (#364).
+
+    Security-relevant means a milestone with surface ``auth``, or an invariant whose
+    ``verification`` is ``security`` (the method that demands the security layer in
+    METHOD_LAYERS). Surfaces ``api``, ``db`` and ``controller`` alone do not trigger
+    it, and neither does the omitted-surface default (``controller``).
+    """
+    for m in contract.get('milestones', []):
+        if type(m) is dict and 'auth' in (m.get('surfaces') or []):
+            return True
+    return any(type(i) is dict and i.get('verification') == 'security' for i in contract.get('invariants', []))
+
+
+def asvs_case_links(contract: dict) -> dict[str, set[str]]:
+    """Acceptance cases per mapped id, read from the contract's own links.
+
+    Requirement ids resolve through ``coverage[].case_ids``, invariant ids through
+    their own ``case_ids``. Keys are the requirement/invariant ids named in
+    ``asvs.mappings``; an id with no case maps to an empty set.
+    """
+    decl = contract.get('asvs')
+    rows = decl.get('mappings', []) if type(decl) is dict else []
+    req_cases: dict[str, set[str]] = {}
+    for cov in contract.get('coverage', []):
+        if type(cov) is dict and type(cov.get('requirement_id')) is str and type(cov.get('case_ids')) is list:
+            req_cases.setdefault(cov.get('requirement_id'), set()).update(c for c in cov['case_ids'] if type(c) is str)
+    inv_cases = {i['id']: {c for c in i.get('case_ids') or [] if type(c) is str}
+                 for i in contract.get('invariants', []) if type(i) is dict and type(i.get('id')) is str}
+    out: dict[str, set[str]] = {}
+    for row in rows if type(rows) is list else []:
+        if type(row) is not dict:
+            continue
+        for rid in row.get('requirement_ids') if type(row.get('requirement_ids')) is list else []:
+            if type(rid) is str:
+                out[rid] = req_cases.get(rid, set())
+        for iid in row.get('invariant_ids') if type(row.get('invariant_ids')) is list else []:
+            if type(iid) is str:
+                out[iid] = inv_cases.get(iid, set())
+    return out
+
+
+def asvs_mapped_case_ids(contract: dict) -> list[str]:
+    """Sorted case ids of every requirement and invariant that ``asvs.mappings`` names."""
+    return sorted(set().union(*asvs_case_links(contract).values()))
+
+
 def validate_asvs_scope(contract: dict) -> list[str] | None:
     """Check the optional ``asvs`` declaration against the pinned ASVS list.
 
@@ -177,6 +224,7 @@ def validate_asvs_scope(contract: dict) -> list[str] | None:
     req_ids = {r['id'] for r in contract.get('requirements', []) if type(r) is dict and 'id' in r}
     inv_ids = {i['id'] for i in contract.get('invariants', []) if type(i) is dict and 'id' in i}
     mapped = set()
+    links = asvs_case_links(contract)
     for index, row in enumerate(decl['mappings']):
         path = f'$.asvs.mappings[{index}]'
         if type(row) is not dict or set(row) != {'category', 'requirement_ids', 'invariant_ids', 'asvs_ids'}:
@@ -193,6 +241,9 @@ def validate_asvs_scope(contract: dict) -> list[str] | None:
         for iid in invs:
             if iid not in inv_ids:
                 raise ContractError('UNKNOWN_INVARIANT', f'{path}.invariant_ids', 'declared invariant ids', iid)
+        for mid in (*reqs, *invs):
+            if not links.get(mid):
+                raise ContractError('ASVS_MAPPING_NO_CASE', f'{path}', f'an acceptance case covering mapped id {mid}', mid)  # g0:allow:secrets #364 public refusal code, not a credential
         for aid in _id_list(row['asvs_ids'], f'{path}.asvs_ids'):
             if aid not in known_ids:
                 raise ContractError('ASVS_UNKNOWN_ID', f'{path}.asvs_ids', 'requirement id of pinned ASVS 5.0.0', aid)  # g0:allow:secrets #148 public refusal code, not a credential
@@ -257,6 +308,8 @@ def validate_planning_outputs(contract: dict) -> None:
                 raise ContractError('FAILURE_CASE_UNASSIGNED', f'{path}.failure_case_ids', 'subset of milestone case_ids', failure)  # g0:allow:secrets #147 public refusal code, not a credential
         if set(surfaces or []) & WRITE_SURFACES and not failure:
             raise ContractError('NO_FAILURE_PATH_CASE', f'{path}.failure_case_ids', 'failure-path case for mutation/write surface', failure)  # g0:allow:secrets #147 public refusal code, not a credential
+    if 'asvs' not in contract and is_security_relevant(contract):
+        raise ContractError('ASVS_MAPPING_REQUIRED', '$.asvs', 'asvs mapping for a contract with an auth surface or a security invariant', None)  # g0:allow:secrets #364 public refusal code, not a credential
     validate_asvs_scope(contract)
 
 
