@@ -87,6 +87,15 @@ uv run apipe flow show --repo . --json
 - **`manifest.py` stays standalone.** It is vendored into CI with only pyyaml,
   so it cannot import the loader; it only warns and points at `apipe ext validate`.
 
+## Adding a gate or refusal: evidence rule
+
+A new gate or refusal ships with a fixture from a real past escape that it
+rejects. The fixture names the PR or commit it came from, and a test asserts
+the rejection (see `tests/fixtures/past_escapes/` and
+`tests/test_past_escapes.py`). If no past escape exists, the PR says so and
+explains why the gate is still worth having (NORTH-STAR: no rule without
+evidence).
+
 ## Behaviour worth knowing
 
 Rules the validator enforces:
