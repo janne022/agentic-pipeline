@@ -13,9 +13,16 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from agentic_pipeline.cli import main
 from agentic_pipeline.impact import _route_joins, impact_closure
-from agentic_pipeline.repo_graph import build_graph
+from agentic_pipeline.repo_graph import (
+    GraphError,
+    active_graph_store_path,
+    build_graph,
+    graph_facts,
+)
 
 #: The fixture's crossing set: every (verb, path) the screen's calls reach.
 CROSSED = {
@@ -459,6 +466,86 @@ class TestIsolatedResult:
         assert result["contracts_in_scope"] == []
         assert result["closure_files"] == ["docs/lonely.md"]
         assert "not" in result["caveat"]  # isolated still says: not independence
+
+
+def _error_of(repo: Path, target: str) -> str:
+    try:
+        impact_closure(repo, [target])
+    except GraphError as exc:
+        return str(exc)
+    raise AssertionError(f"{target!r} was accepted as a seed")
+
+
+class TestValidTargetForms:
+    """What worked before the outside-repo refusal, and must keep working."""
+
+    def test_repo_relative_path(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        assert impact_closure(repo, ["docs/lonely.md"])["closure_files"] == ["docs/lonely.md"]
+
+    def test_dot_slash_path_keeps_its_reported_form(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        assert impact_closure(repo, ["./docs/lonely.md"])["closure_files"] == ["./docs/lonely.md"]
+
+    def test_absolute_path_inside_repo_is_reported_relative(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        result = impact_closure(repo, [str(repo.resolve() / "docs" / "lonely.md")])
+        assert result["closure_files"] == ["docs/lonely.md"]
+
+    def test_node_id_and_symbol_name(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        by_name = impact_closure(repo, ["ShoppingScreen"])
+        assert "web/src/screens/ShoppingScreen.tsx" in by_name["closure_files"]
+        node = next(
+            n for n in graph_facts(active_graph_store_path(repo.resolve()))["nodes"]
+            if n["name"] == "ShoppingScreen" and n.get("id")
+        )
+        by_id = impact_closure(repo, [node["id"]])
+        assert "web/src/screens/ShoppingScreen.tsx" in by_id["closure_files"]
+
+    def test_snapshot_file_deleted_from_disk(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        (repo / "docs" / "lonely.md").unlink()
+        assert impact_closure(repo, ["docs/lonely.md"])["closure_files"] == ["docs/lonely.md"]
+
+
+class TestOutsideRepoTargets:
+    def test_dotdot_existing_and_missing_give_the_same_error(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        (tmp_path / "exists.txt").write_text("x", encoding="utf-8")
+        present = _error_of(repo, "../exists.txt")
+        absent = _error_of(repo, "../nothing.txt")
+        assert present.replace("exists.txt", "N") == absent.replace("nothing.txt", "N")
+        assert "no snapshot match" in present
+
+    def test_absolute_path_outside(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("x", encoding="utf-8")
+        assert "no snapshot match" in _error_of(repo, str(outside))
+
+    def test_dotdot_that_climbs_out_after_descending(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        (tmp_path / "x").write_text("x", encoding="utf-8")
+        assert "no snapshot match" in _error_of(repo, "docs/../../x")
+
+    def test_symlink_inside_pointing_outside(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        secret = tmp_path / "secret.txt"
+        secret.write_text("x", encoding="utf-8")
+        try:
+            (repo / "docs" / "link.txt").symlink_to(secret)
+        except OSError:
+            pytest.skip("symlinks cannot be created here")
+        assert "no snapshot match" in _error_of(repo, "docs/link.txt")
+
+    def test_sibling_directory_sharing_the_repo_path_prefix(self, tmp_path: Path) -> None:
+        repo = _fixture_repo(tmp_path)
+        sibling = Path(str(repo.resolve()) + "2")
+        (sibling / "docs").mkdir(parents=True)
+        (sibling / "docs" / "lonely.md").write_text("x", encoding="utf-8")
+        assert "no snapshot match" in _error_of(repo, str(sibling / "docs" / "lonely.md"))
+        assert "no snapshot match" in _error_of(repo, "../closure-repo2/docs/lonely.md")
 
 
 class TestCli:
