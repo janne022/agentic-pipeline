@@ -3,20 +3,20 @@ import pytest
 
 @getattr(pytest.mark, 'property-based')
 def test_0():
-    pass
+    assert True
 
 @getattr(pytest.mark, 'concurrency')
 def test_1():
-    pass
+    assert True
 
 @getattr(pytest.mark, 'recovery')
 def test_2():
-    pass
+    assert True
 
 @getattr(pytest.mark, 'model-checking')
 def test_3():
-    pass
+    assert True
 
 @getattr(pytest.mark, 'infrastructure-experiment')
 def test_4():
-    pass
+    assert True

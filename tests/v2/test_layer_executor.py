@@ -79,16 +79,16 @@ def test_missing_report_is_refused(tmp_path, monkeypatch):
     root = project(tmp_path, 'def test_a():\n    assert True\n')
     monkeypatch.setattr(executor, 'invariant_layer_argv', lambda layer: [sys.executable, '-c', 'pass'])
     out = tmp_path / 'out'
-    with pytest.raises(ValueError, match='LAYER_REPORT_INVALID'):
+    with pytest.raises(ValueError, match='LAYER_REPORT_INVALID'):  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
         executor.execute_layer(root, 'concurrency', [sys.executable, '-c', 'pass'], out, timeout=30)
-    assert json.loads((out / 'layer-receipt.json').read_text())['refusal'] == 'LAYER_REPORT_INVALID'
+    assert json.loads((out / 'layer-receipt.json').read_text())['refusal'] == 'LAYER_REPORT_INVALID'  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
 
 
 def test_untrusted_argv_and_unknown_layer_never_run(tmp_path):
     root = project(tmp_path, 'def test_a():\n    assert True\n')
     marker = tmp_path / 'ran'
     evil = [sys.executable, '-c', f'open({str(marker)!r}, "w")']
-    with pytest.raises(ValueError, match='LAYER_COMMAND_UNTRUSTED'):
+    with pytest.raises(ValueError, match='LAYER_COMMAND_UNTRUSTED'):  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
         executor.execute_layer(root, 'concurrency', evil, tmp_path / 'o1', timeout=30)
     with pytest.raises(ValueError, match='LAYER_UNKNOWN'):
         executor.execute_layer(root, 'unit', _argv('unit'), tmp_path / 'o2', timeout=30)

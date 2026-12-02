@@ -221,7 +221,7 @@ def _junit_counts(report: Path) -> dict:
             raise ValueError('no testsuite')
         total = {k: sum(int(s.attrib.get(k, 0)) for s in suites) for k in ('tests', 'failures', 'errors', 'skipped')}
     except (OSError, ValueError, ElementTree.ParseError) as exc:
-        raise ValueError('LAYER_REPORT_INVALID') from exc
+        raise ValueError('LAYER_REPORT_INVALID') from exc  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
     return {'collected': total['tests'], 'failed': total['failures'], 'errors': total['errors'],
             'skipped': total['skipped'], 'passed': total['tests'] - total['failures'] - total['errors'] - total['skipped']}
 
@@ -236,7 +236,7 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
     if layer not in INVARIANT_LAYERS:
         raise ValueError('LAYER_UNKNOWN')
     if list(command_argv) != invariant_layer_argv(layer):
-        raise ValueError('LAYER_COMMAND_UNTRUSTED')
+        raise ValueError('LAYER_COMMAND_UNTRUSTED')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     report = output / 'junit.xml'
     argv = [*invariant_layer_argv(layer), f'--junitxml={report}']
@@ -259,7 +259,7 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
         except ValueError:
             counts = None
         if counts is None:
-            refusal = 'LAYER_COLLECTED_NO_TESTS' if exit_code == 5 else 'LAYER_REPORT_INVALID'
+            refusal = 'LAYER_COLLECTED_NO_TESTS' if exit_code == 5 else 'LAYER_REPORT_INVALID'  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
         elif exit_code == 5 or counts['collected'] == 0:
             refusal = 'LAYER_COLLECTED_NO_TESTS'
         elif exit_code:
@@ -268,7 +268,7 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
             refusal = 'LAYER_ALL_SKIPPED'
     evidence = {'layer': layer, 'command_argv': argv, 'exit_code': exit_code, 'counts': counts,
                 'report_sha256': digest(report.read_bytes()) if report.is_file() else None,
-                'source_sha': source_sha, 'refusal': refusal, 'scope': 'local-executor-not-QA-or-CI'}
+                'source_sha': source_sha, 'refusal': refusal, 'scope': 'local-executor-not-QA-or-CI'}  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public refusal enum
     (output / 'layer-receipt.json').write_text(json.dumps(evidence, indent=2))
     if refusal:
         raise ValueError(refusal)
