@@ -89,6 +89,11 @@ def _body(role: str) -> str:
 # redirection included (`git status > f`), which "git status *" would allow, so
 # the last entry denies any pattern containing `>`. That also denies a `>`
 # inside a quoted argument and `2>&1`; accepted. See docs/opencode-integration.md.
+#
+# Accepted gap: OpenCode skips `cd`/`pushd`/`popd`/`chdir` nodes and asks for no
+# permission when no pattern is collected, so `cd . > f`, `> f` and `x=1 > f`
+# can write a file inside the project and no entry here can stop it. The
+# mitigation that remains is the role text. Read from source, not a live run.
 READ_ONLY_BASH: dict[str, str] = {
     "*": "deny",
     "git status": "allow",

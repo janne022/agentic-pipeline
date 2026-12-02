@@ -302,3 +302,89 @@ The `*>*` entry also denies a `>` inside a quoted argument and `2>&1`; that is
 accepted. Not covered: a redirection on a compound, such as `(git status) > f`
 or `{ git status; } > f`. The pattern is the inner command without the
 redirection, so no pattern can see it. This is a guard rail, not a sandbox.
+
+### Skipped nodes, runtime approvals, heredocs and `&`
+
+This section comes from reading the source files at the pinned commit
+(fetched with `gh api`, read as text, never run). It is not from a live run of
+OpenCode. The tree-sitter-bash grammar is not part of those files, so where a
+claim below depends on the shape of the parse tree (marked "grammar"), it is an
+inference from how `shell.ts` reads the tree, not something the files state.
+
+Base: `https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/`
+
+- **Skipped nodes.** `CWD` is the set `cd`, `chdir`, `popd`, `pushd`,
+  `push-location`, `set-location`
+  ([`shell.ts` L28](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L28)).
+  A command node is added to the patterns only when its first token is not in
+  `CWD`
+  ([L407-410](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L407-L410)).
+  A skipped node contributes no pattern, so the permission table never sees it.
+  The same words are in `FILES`, so their path arguments are checked for
+  `external_directory` instead
+  ([L397-405](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L397-L405)).
+- **No pattern at all.** If no pattern was collected, `ask` returns before it
+  calls `ctx.ask` for the shell permission
+  ([L282](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L282)).
+  Nothing is evaluated, not even `"*": "deny"`, and the command runs.
+- **Runtime approvals.** The permission state holds an `approved` list
+  ([`permission/index.ts` L23-26](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/permission/index.ts#L23-L26)).
+  Each pattern is evaluated against `ruleset, approved`, so approved rules come
+  after the config and, with `findLast`, win over it, including over a `deny`
+  ([L72-74](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/permission/index.ts#L72-L74)).
+  A reply other than `once` pushes an `allow` rule for each `always` pattern
+  ([L143-151](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/permission/index.ts#L143-L151)).
+  The `always` pattern for a bash call is the command's arity prefix plus ` *`
+  ([`shell.ts` L409](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L409)).
+  The list lives in per-instance state, and `ask` receives only the calling
+  call's `ruleset`; nothing in this file keys `approved` by agent. A deny stops
+  the call before any approval is requested (L75-79), so a read-only role under
+  this table is not itself asked; but an approval given to another agent in the
+  same instance is not scoped away from it, as far as these files show.
+- **Heredocs.** The pattern is the text of the whole `redirected_statement`
+  ([`shell.ts` L119-121](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L119-L121)).
+  Grammar: a heredoc is a redirection of its command, so the pattern is the
+  command, `<<EOF`, the body and the terminator as one string with newlines.
+  `*` matches newlines (regex flag `s`,
+  [`wildcard.ts` L13](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/core/src/util/wildcard.ts#L13)).
+  Under the table, `git status <<EOF ...` matches `git status *`, and a `>`
+  anywhere in the body matches `*>*` and denies the call.
+- **`&`.** `shell.ts` takes `command` nodes only and uses their own text
+  ([L123-125](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L123-L125)),
+  so a command before or after `&` is matched on its own like one before `;`.
+  Grammar: the `&` token is not part of the command node's text. Nothing in
+  the fetched files confirms this; it is unverified.
+
+### Redirection on a skipped or missing command
+
+`parts` drops `redirection` items from a command's arguments
+([`shell.ts` L99](https://github.com/anomalyco/opencode/blob/7902e04c3a67f7c69726bc955efb46e29214c797/packages/opencode/src/tool/shell.ts#L99)),
+so a redirect target is not a path argument and is never checked for
+`external_directory`. The only path check is on the arguments of the
+`FILES` commands (L397-405) and on the working directory (L626). Under
+`READ_ONLY_BASH` (`*` deny, allowed commands, then `*>*` deny), by reading the
+source:
+
+| Command | Strings matched | Result |
+| --- | --- | --- |
+| `cd . > file` | none: the `cd` node is skipped (L407); its argument `.` is inside the project, so no `external_directory` either | allowed, no check; writes `file` (grammar: `cd .` is a `command` under a `redirected_statement`) |
+| `> file` | none (grammar: a `redirected_statement` with no command node) | allowed, no check; creates or empties `file` |
+| `cd . && > file` | none: `cd` skipped, the other side has no command node | allowed, no check; writes `file` |
+| `: > file` | `: > file` (the `:` command is not in `CWD`; the pattern includes the redirection) | denied: `*` then `*>*` |
+| `x=1 > file` | none (grammar: a lone assignment is not a `command` node) | allowed, no check; writes `file` |
+
+For the four allowed rows the permission is never asked, so no table entry can
+change them. The reason is in the `ask` early return (L282), not in a missing
+rule.
+
+**Accepted gap.** A redirection on a skipped (`cd`, `pushd`, ...) or missing
+command can create or overwrite a file inside the project under the read-only
+role, and this cannot be closed by the rendered permission config. The config
+is only consulted for patterns that were collected, and none is. The
+`edit` permission is not consulted by the bash tool, and `external_directory`
+is asked only for `FILES` arguments and a working directory outside the
+project. Removing the gap would mean removing `bash` from the role, which
+removes allowed commands. What remains is the role text (the manifest describes these roles as
+read-only, and the body text is what tells the role what it may run) and the
+review of the diff. The table is a guard
+rail, not a sandbox.

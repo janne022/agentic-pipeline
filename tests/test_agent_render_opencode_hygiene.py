@@ -165,6 +165,20 @@ def test_read_only_bash_denies_redirection_and_keeps_allowed_commands(role):
     assert list(table)[-1] == "*>*" and table["*>*"] == "deny"
 
 
+def test_redirection_on_a_skipped_command_is_a_named_accepted_gap():
+    # OpenCode collects no pattern for `cd . > f`, `> f` or `x=1 > f`, so it
+    # never consults the table; the gap cannot be closed from the config. It
+    # must stay named in the doc and next to the table (issue #542).
+    from pathlib import Path
+
+    doc = (Path(__file__).parent.parent / "docs" / "opencode-integration.md").read_text(
+        encoding="utf-8"
+    )
+    src = Path(ar.__file__).read_text(encoding="utf-8")
+    assert "**Accepted gap.**" in doc and "cd . > file" in doc
+    assert "Accepted gap:" in src and "cd . > f" in src
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
 @pytest.mark.parametrize("umask,expected", [(0o022, 0o644), (0o077, 0o600)])
 def test_new_opencode_json_gets_open_default_mode(tmp_path, umask, expected):
