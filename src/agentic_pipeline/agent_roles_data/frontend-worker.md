@@ -48,9 +48,10 @@ you could not verify, and the head SHA you pushed.
 ## Workflow
 
 In this order:
-1. Locate (UI: pass the design gate first): before changing a symbol, use `graph_definition`, then
-   `graph_references` / `graph_neighbors` for its callers and dependents and
-   `graph_imports` for module dependencies. With no snapshot, use Grep.
+1. Locate (UI: pass the design gate first): before changing a symbol, use
+   `graph_definition`, then `graph_references` / `graph_neighbors` for its
+   callers and dependents and `graph_imports` for module dependencies. With no
+   snapshot, use Grep.
 2. Read what you need with Read.
 3. Edit with Edit (Write for new files). Add or update tests, failure path included.
 4. Test: run the focused tests with `wsl_pytest`. Without it, run pytest in Bash.
