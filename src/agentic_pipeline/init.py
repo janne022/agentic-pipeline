@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
+from .init_skips import vendored_dirs, walk
 from .manifest import DEFAULT_GATE_WHEEL_URL, GateSource, ManifestError, load_validate
 
 # Frontend-ux PR checklist lines — VERBATIM from t_055d26be comment 3, section D.
@@ -156,7 +157,12 @@ def _dotnet_commands(repo_root: Path) -> dict[str, str]:
     solution and no csproj means no command: this function never invents one.
     """
     solutions = sorted(repo_root.glob("*.sln")) + sorted(repo_root.glob("*.slnx"))
-    projects = sorted(repo_root.rglob("*.csproj"))
+    projects = sorted(
+        here / name
+        for here, _rel, names in walk(repo_root, vendored_dirs(repo_root))
+        for name in names
+        if name.endswith(".csproj") and not (here / name).is_symlink()
+    )
     if solutions:
         subject = solutions[0].name
     elif projects:

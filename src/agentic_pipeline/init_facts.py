@@ -14,25 +14,17 @@ undecided and both stay visible under `facts.packages`.
 from __future__ import annotations
 
 import json
-import os
 import re
 import tomllib
 from pathlib import Path
 
-from .agentdocs import DEPENDENCY_DIR_NAMES
 from .conventions import _aspire_artifact, _scan_js, _scan_python
 from .conventions_schema import Conventions, schema_allowed, schema_default
 from .init import detect_markers
+from .init_skips import skipped, walk
 from .manifest import Manifest, ManifestError, load_validate
 
 SCHEMA_VERSION = 1
-
-#: Directory names never walked, on top of the dependency directories.
-_SKIP_NAMES = DEPENDENCY_DIR_NAMES | {
-    ".git", ".worktrees", ".tox", ".mypy_cache", ".pytest_cache", "__pycache__",
-    "obj", ".next", ".nuxt",
-}
-_SKIP_PATHS = frozenset({".apipe/artifacts"})
 
 _STACK_FILES = {"package.json": "node", "pyproject.toml": "python"}
 
@@ -165,19 +157,6 @@ class _Scan:
             return None
 
 
-def _skipped(rel: Path, root: Path, vendored: set[str]) -> bool:
-    """Whether a repo-relative path lies under a directory the walk skips."""
-    parts = rel.parts
-    cur = root
-    for i, part in enumerate(parts[:-1]):
-        prefix = "/".join(parts[: i + 1])
-        cur = cur / part
-        if part in _SKIP_NAMES or prefix in vendored or prefix in _SKIP_PATHS \
-                or cur.is_symlink():
-            return True
-    return False
-
-
 def _scan_file(scan: _Scan, root: Path, rel_dir: str, name: str) -> None:
     rel = name if rel_dir == "." else f"{rel_dir}/{name}"
     path = root / rel
@@ -214,15 +193,7 @@ def _walk(root: Path, vendored: set[str]) -> _Scan:
     from .repo_graph.extract import PARSER_LANGUAGES, language_for
 
     scan = _Scan()
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        here = Path(dirpath)
-        rel_dir = here.relative_to(root).as_posix()
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if d not in _SKIP_NAMES
-            and not (here / d).is_symlink()
-            and (d if rel_dir == "." else f"{rel_dir}/{d}") not in vendored | _SKIP_PATHS
-        )
+    for _here, rel_dir, filenames in walk(root, vendored):
         for name in sorted(filenames):
             _scan_file(scan, root, rel_dir, name)
             lang = language_for(name)
@@ -342,7 +313,7 @@ def collect_facts(repo_root: Path) -> dict:
     }
     for category, key in _CATEGORY_SETTING.items():
         evidence[key] = _library_values(category, packages[category])
-    if _aspire_artifact(root, lambda rel: not _skipped(rel, root, vendored)) is not None:
+    if _aspire_artifact(root, lambda rel: not skipped(rel, root, vendored)) is not None:
         evidence["multi_project_orchestrator"] = {"aspire"}
 
     try:
