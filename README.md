@@ -952,6 +952,32 @@ it.
   detected (an `Aspire.AppHost` project reference, `aspire.json` /
   `AppHost.csproj`, or a `.aspire/` directory). It is a report, never a gate.
 
+Per-repo settings (#416) sit in the same block. Absent = *not declared* (the
+default shown is a proposal), `auto` = detect, a stated value = declared fact.
+**Declaring one changes no behaviour yet**: agent-led init (#417) and BDD
+(#418) will read them. `apipe conventions` lists each, printing `not declared`
+for absent keys and `auto (not detected)` for a declared `auto`; it detects
+nothing for them.
+
+| Key | Values | Default |
+|---|---|---|
+| `repo_kind` | frontend, backend, fullstack, library, cli, infra, auto | auto |
+| `ui_library` | shadcn, heroui, mui, radix, other, none, auto | auto |
+| `ui_styling` | tailwind, css-modules, vanilla-extract, styled-components, css, other, none, auto | auto |
+| `design_workflow` | on, off | off |
+| `bdd` | on, off | on |
+| `bdd_runner` | cucumber-js, pytest-bdd, reqnroll, other, none, auto | auto |
+| `e2e_runner` | playwright, cypress, other, none, auto | auto |
+| `architecture` | vertical-slice, layered, clean, modular-monolith, other, auto | vertical-slice |
+| `graph_at_init` | on, off | on |
+| `graph_languages` | `auto`, or a nonempty list without duplicates of python, typescript, tsx (the languages the graph extractor parses) | auto |
+| `service_agent_files` | on, off | off |
+
+For the on/off keys, YAML's unquoted `on`/`off` (read as booleans) and
+`true`/`false` are accepted and stored as `on`/`off`; a boolean for any other
+key is a config error. An unknown value exits 2, naming the key and every
+allowed value.
+
 `apipe conventions` reports declared vs detected: conflicts (a declared
 manager whose lockfile disagrees) are printed with both facts and never
 auto-resolved; undeclared keys are printed as `undeclared` with the detected
