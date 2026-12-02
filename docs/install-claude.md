@@ -56,7 +56,10 @@ settings change. Push gates run the target's own `.apipe/pipeline/run_gate.py`.
 On `git push` the hook also runs the `secrets`, `g0-laziness` and `db-guard`
 diff gates against `origin/<base>...HEAD`. The base is the PR base, else the
 manifest's `repo.default_branch`, else `origin/HEAD`, else `main`. Set
-`APIPE_PUSH_BASE` to override it.
+`APIPE_PUSH_BASE` to override it. The hook itself needs no `uv`, but these gates
+run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
+push is blocked (the guard raises and exits 2, or reports a fail-closed finding
+in release mode).
 
 The hook command does not go through `uv run`: it runs the checkout's virtualenv
 interpreter directly, `"$APIPE_HOME/.venv/Scripts/python.exe"` if that exists,

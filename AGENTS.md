@@ -39,8 +39,10 @@ traceable, move checks to where defects start, remove rules that never fire.
     Shell `grep`, `rg`, `find`, `cat`, `head`, `sed -n` is allowed but gets a
     hint to use the Grep and Read tools.
 
-  A push also runs the `secrets`, `g0-laziness` and `db-guard` diff gates. `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. A guard that
-  cannot start or crashes blocks (exit 2).
+  A push also runs the `secrets`, `g0-laziness` and `db-guard` diff gates
+  through `uv run`; without `uv` on PATH the push is blocked.
+  `PIPELINE_GUARD_DISABLE=1` is the deliberate bypass. A guard that cannot
+  start or crashes blocks (exit 2).
 - **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
   `backend-worker`, `frontend-worker`, `qa-judge` (roles defined in #146).
 - **Skills** (`.claude/skills/`) are generated from `skills/` by
