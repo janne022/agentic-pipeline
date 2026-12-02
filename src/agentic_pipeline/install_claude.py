@@ -555,15 +555,19 @@ def add_gitattributes(text: str | None, dirs: list[str]) -> str:
     """Append `<dir>/** -text` for each dir lacking that exact line, at the end.
 
     Later `.gitattributes` lines win, so the new lines go last; existing lines are
-    untouched and the input is returned unchanged when nothing is missing.
+    untouched and the input is returned unchanged when nothing is missing. The
+    input keeps its own line endings (it is a prefix of the result); the appended
+    part uses CRLF if the last line ending of the input is CRLF, else LF.
     """
     text = text or ""
     have = {ln.strip() for ln in text.split("\n")}
     new = [f"{d}/** -text" for d in dirs if f"{d}/** -text" not in have]
     if not new:
         return text
-    body = text if text.endswith("\n") or not text else text + "\n"
-    return body + GITATTRIBUTES_COMMENT + "\n" + "".join(f"{ln}\n" for ln in new)
+    last = text.rfind("\n")
+    eol = "\r\n" if last > 0 and text[last - 1] == "\r" else "\n"
+    body = text if text.endswith("\n") or not text else text + eol
+    return body + GITATTRIBUTES_COMMENT + eol + "".join(f"{ln}{eol}" for ln in new)
 
 
 def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
@@ -805,14 +809,18 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         else:
             print("unchanged .apipe/pipeline.yaml vendored list")
         attrs_path = target / ".gitattributes"
-        attrs_before = _read_text(attrs_path)
+        try:
+            attrs_raw = attrs_path.read_bytes() if attrs_path.is_file() else b""
+            attrs_before = attrs_raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise InstallError(f"cannot read {attrs_path}: {exc}") from exc
         attrs_new = add_gitattributes(attrs_before, design_vendored_dirs(dfiles))
-        if attrs_new != (attrs_before or ""):
+        if attrs_new != attrs_before:
             print(f"{verb} .gitattributes (vendored design skills: -text)")
             if not dry_run:
-                raw = attrs_path.read_bytes() if attrs_path.is_file() else b""
-                out = attrs_new.replace("\n", "\r\n") if b"\r\n" in raw else attrs_new
-                attrs_path.write_bytes(out.encode("utf-8"))
+                # the original bytes stay an unchanged prefix; only the tail is encoded
+                tail = attrs_new[len(attrs_before):].encode("utf-8")
+                attrs_path.write_bytes(attrs_raw + tail)
         else:
             print("unchanged .gitattributes")
     if pinned_gates:
