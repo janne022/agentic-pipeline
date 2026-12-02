@@ -98,9 +98,14 @@ this controller instance spawned and verified terminated. It attests verifier
 isolation (#276) while it is available: `run_isolated` runs the verification
 command in a new session and process group with an allowlisted, credential-scrubbed
 environment (`APIPE_VERIFIER=1`), kills leftover group members, and the journal
-records pgid, sid and env names (never values). Accepted gaps: the verifier runs
-as the same uid, so it can read `/proc/<pid>/environ` of other processes of that
-user, and a child that calls `setsid` leaves the group and is not killed. Isolation
+records pgid, sid, env names (never values) and `escapees_killed`. Descendants
+that left the group (`setsid`, double fork) are killed too: they are attributed to
+the run by a per-run random marker the supervisor adds to the verifier environment
+(not listed in the env names) or by descent from the root seen in a scan, and
+processes of other runs or leases are never signalled (#384). Accepted gaps: the
+verifier runs as the same uid, so it can read `/proc/<pid>/environ` of other
+processes of that user, and a process that clears its environment AND double-forks
+before any scan sees it is not attributable and may survive. Isolation
 here means a separate process group and a scrubbed environment, not a uid, pid
 namespace or cgroup boundary. The CLI builds one on Linux only,
 so on Windows and macOS `verify-milestone` stays refused with
