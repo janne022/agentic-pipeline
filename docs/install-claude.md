@@ -172,6 +172,21 @@ own installs under `runner.temp`: `pnpm/action-setup` gets
 `COREPACK_HOME` to `${{ runner.temp }}/corepack`. Anything your own gate
 commands write under `~` is not covered.
 
+## Polling and search nudges (#424)
+
+Rule G-P refuses a shell command whose executed command word is `sleep` or
+`Start-Sleep` (also in a `while`/`until`/`for` body): "don't poll; you are
+notified when a background command finishes." `sleep` inside a quoted argument,
+a commit or PR message, a heredoc body or a comment is data and is allowed.
+
+A shell command whose command word is `grep`, `rg`, `find`, `cat`, `head`,
+`sed -n`, `Select-String` or `Get-Content` is allowed, with a hint to the model:
+the hook prints `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
+"additionalContext": "..."}}` and exits 0. It sets no `permissionDecision`, so
+the normal permission flow is unchanged, and a failure of the nudge never
+blocks. `PIPELINE_GUARD_DISABLE=1` turns both off. It is a nudge, not a
+boundary: `bash -c` or a script evades it.
+
 ## The guard protects its own configuration
 
 Rule G-E refuses `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and shell
@@ -197,6 +212,13 @@ and so do other `.claude/` files such as `skills/` and `commands/`. These files
 are changed by the owner, or by `apipe install claude` / `apipe agent init` run
 outside the agent session; `PIPELINE_GUARD_DISABLE=1` is the owner's deliberate
 bypass. This applies to this repository's own agents too.
+
+An unquoted heredoc whose body has `$(...)` or backticks and mentions a protected
+path is refused, because the shell runs the substitution before the text is
+written. Quote the delimiter (`<<'EOF'`) so the body stays literal, or write the
+text to a file under `.apipe/scratch/` instead. Only balanced arithmetic such
+as `$((1+1))` (no inner parentheses) is not treated as a substitution and is
+allowed.
 
 Not protected (accepted gaps): user- and enterprise-level Claude Code settings
 (outside the repo); a script written first and run later; paths assembled at run

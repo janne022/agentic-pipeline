@@ -337,6 +337,8 @@ def _build(root, rel, decisions, graph, with_graph, force):
     for fr in (agents_rel, claude_rel):
         if not _inside(root, root / fr):
             problems.append(f"{fr}: resolves outside the repository")
+    # A service directory gets AGENTS.md only: Claude Code loads it natively
+    # when the folder has no CLAUDE.md. Only the repo root keeps a CLAUDE.md.
     if problems:
         return files, problems
     old = _read(root / agents_rel)
@@ -349,7 +351,12 @@ def _build(root, rel, decisions, graph, with_graph, force):
     problems += [f"{agents_rel}: {p}" for p in probs]
     if not probs:
         files.append((agents_rel, text, old))
+    if rel != ".":
+        return files, problems
     old = _read(root / claude_rel)
+    if old is None:
+        files.append((claude_rel, IMPORT_LINE + "\n", None))
+        return files, problems
     if (old is not None and IMPORT_BEGIN not in old and IMPORT_END not in old
             and _has_import_outside_fences(old)):
         text, probs = old, []
@@ -384,6 +391,16 @@ def check(root: Path, services: list[str], decisions: list[dict],
     """Problems with the checked blocks; the graph block is not compared."""
     files, problems = _plan(Path(root), services, decisions, None, vendored, False, False)
     out = list(problems)
+    for rel in targets(services, vendored):
+        if rel == ".":
+            continue
+        claude = Path(root) / rel / "CLAUDE.md"
+        if not _inside(Path(root), claude):
+            continue
+        old = _read(claude)
+        if (old is not None and IMPORT_BEGIN not in old and IMPORT_END not in old
+                and not _has_import_outside_fences(old)):
+            out.append(f"{rel}/CLAUDE.md: hides AGENTS.md; delete it or import @AGENTS.md")
     for rel, text, old in files:
         if old is None:
             out.append(f"{rel}: missing")

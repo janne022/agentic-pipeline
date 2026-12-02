@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     p_docs = sub.add_parser("docs", help="generated per-service agent docs")
     docs_sub = p_docs.add_subparsers(dest="docs_command", required=True)
     p_docs_agents = docs_sub.add_parser(
-        "agents", help="generate AGENTS.md (+ CLAUDE.md import) per service"
+        "agents", help="generate AGENTS.md per service"
     )
     p_docs_agents.add_argument("--repo", default=".", type=Path)
     docs_mode = p_docs_agents.add_mutually_exclusive_group()

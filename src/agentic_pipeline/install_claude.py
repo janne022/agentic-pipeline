@@ -660,13 +660,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         return 2
     root = root or running_checkout()
     mode = "checkout" if root is not None else "release"
-    if root is not None:
-        gone = guard_hook.missing_parts(root)
-        if gone:
-            print(f"apipe install: {root} lacks {', '.join(gone)}; the guard cannot run "
-                  "from this package", file=sys.stderr)
-            return 2
-    else:
+    if root is None:
         for exe in (release_exe(RELEASE_EXE), *(release_exe(n) for n in MCP_SERVERS.values())):
             if not exe.is_file():
                 print(f"apipe install: {exe} is missing; reinstall agentic-pipeline "

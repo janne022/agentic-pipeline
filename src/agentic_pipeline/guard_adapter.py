@@ -560,6 +560,19 @@ def _has_variable_refspec(command: str) -> bool:
     return bool(found and _VARIABLE_TEXT_RE.search(tail))
 
 
+def _print_nudge(tool_name: str, tool_input: dict[str, Any]) -> None:
+    """Print the search nudge as hook JSON; never raises, never sets a permission decision."""
+    if tool_name not in SHELL_TOOLS:
+        return
+    try:
+        text = _load_plugin().nudge("terminal", {"command": tool_input.get("command")})
+        if text:
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": text}}))
+    except Exception:  # noqa: BLE001 - a nudge failure must neither block nor crash
+        return
+
+
 def main() -> int:
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #146 env var name, not a credential
         return 0
@@ -585,6 +598,7 @@ def main() -> int:
                     "Fix the findings (or add a reviewed allow marker), then push again.\n\n"
                     + "\n\n".join(failures)
                 )
+        _print_nudge(tool_name, tool_input)
         return 0
     except Exception as exc:  # fail closed, like the plugin
         return _block(f"pipeline-guard internal error (fail-closed): {exc!r}")

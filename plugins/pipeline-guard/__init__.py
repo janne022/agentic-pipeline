@@ -21,10 +21,14 @@ from pathlib import Path
 def _canonical():
     try:
         return importlib.import_module("agentic_pipeline.guard_plugin")
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        # Only "the package itself is not importable" falls back to the checkout's
+        # src; any other import failure (including inside guard_plugin) propagates.
+        if exc.name != "agentic_pipeline" and not (exc.name or "").startswith("agentic_pipeline."):
+            raise
         src = str(Path(__file__).resolve().parents[2] / "src")
         if src not in sys.path:
-            sys.path.insert(0, src)
+            sys.path.append(src)
         importlib.invalidate_caches()
         return importlib.import_module("agentic_pipeline.guard_plugin")
 
