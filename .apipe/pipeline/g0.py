@@ -188,7 +188,27 @@ NOT_IMPLEMENTED = {
     "rust": re.compile(r"\btodo!\(|\bunimplemented!\("),
     "node": re.compile(r"throw new Error\(\s*['\"]not implemented['\"]\s*\)", re.I),
 }
-PRAGMA_RE = re.compile(r"g0:allow:([\w-]+)\s*(.*)")
+# An allow marker is `<prefix>:allow:<rule> <reference>`. One rule for every gate
+# (#558): U+FFFD, the stand-in for an undecodable byte, is never part of a valid
+# marker. It is kept in the rule-name group, so a marker whose name touches one
+# (`secrets` + bad byte, `secr` + bad byte + `ets`) names no rule and counts for
+# none, as the byte decodes to a letter on main. For text without U+FFFD the
+# pattern matches exactly as `([\w-]+)\s*(.*)` did.
+_BAD_BYTE = chr(0xFFFD)
+
+
+def allow_marker_re(prefix: str) -> "re.Pattern[str]":
+    return re.compile(re.escape(prefix) + r":allow:([\w" + _BAD_BYTE + r"-]+)\s*(.*)")
+
+
+def marker_reference(raw: str) -> str:
+    """The reference text of a marker: `raw` stripped, but "" when nothing but
+    U+FFFD and whitespace is left, since a bad byte is no reference (#558)."""
+    ref = raw.strip()
+    return ref if ref.replace(_BAD_BYTE, "").strip() else ""
+
+
+PRAGMA_RE = allow_marker_re("g0")
 
 
 @dataclass
@@ -733,8 +753,8 @@ def _pragma_reference(text: str, rule: str) -> str | None:
     pm = PRAGMA_RE.search(text)
     if pm is None or pm.group(1) != rule:
         return None
-    reference = pm.group(2).strip()
-    if reference in ("*/", "*/}", "*/)", "*/};", "*/,"):
+    reference = marker_reference(pm.group(2))
+    if reference.replace(_BAD_BYTE, "").strip() in ("*/", "*/}", "*/)", "*/};", "*/,"):
         return ""
     return reference
 

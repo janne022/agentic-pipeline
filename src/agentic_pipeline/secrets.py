@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .g0 import DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file
+from .g0 import DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file, marker_reference
 
 
 @dataclass
@@ -195,7 +195,7 @@ def scan_secrets(diff_text: str) -> SecretsResult:
         for line_no, text in f.added:
             pm = PRAGMA_RE.search(text)
             if pm and pm.group(1) == "secrets":
-                reference = pm.group(2).strip()
+                reference = marker_reference(pm.group(2))
                 if reference:
                     result.notes.append(
                         f"secrets: allowed hit at {f.path}:{line_no} "
