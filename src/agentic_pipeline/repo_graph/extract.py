@@ -24,6 +24,7 @@ from .docs import (
     parse_record,
     record_edges,
 )
+from .gherkin import GherkinError, parse_feature_bytes
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
 
 IGNORED_PARTS = {
@@ -279,6 +280,8 @@ def extract_repository(
             for relative in current
             if relative not in prior
             or prior[relative].digest != _digest(repo / relative)
+            # Facts stored before .feature files were read are lang "text".
+            or (relative.endswith(".feature") and prior[relative].lang != "gherkin")
         }
         changed.update(prior_paths - current)
 
@@ -376,9 +379,79 @@ def extract_file(repo: Path, relative: str, service: str) -> FileFacts:
         else:
             props = {**props, "decision": decision_section(text)}
     digest = _digest(path)
+    if lang == "gherkin":
+        # Not tree-sitter: a stdlib reader, so the fallback mode gets the same nodes.
+        return _extract_gherkin(path, relative, service, props, digest)
     if lang not in PARSER_LANGUAGES or not tier_a_available():
         return _file_fallback(path, relative, lang, service, props, digest)
     return _parse_tier_a(path, relative, lang, service, props, digest)
+
+
+def _extract_gherkin(
+    path: Path,
+    relative: str,
+    service: str,
+    props: dict[str, Any],
+    digest: str,
+) -> FileFacts:
+    """One ``feature`` node and a ``scenario`` node per scenario.
+
+    Edges: file -> feature (added with the other file children) and
+    feature -> scenario. A file the reader cannot parse keeps only its file
+    node and a ``degraded`` prop; it never fails the build.
+    """
+    try:
+        feature = parse_feature_bytes(path.read_bytes())
+    except (GherkinError, OSError) as exc:
+        return _file_fallback(path, relative, "gherkin", service, {**props, "degraded": str(exc)}, digest)
+    file_id = _file_id("gherkin", service, relative)
+    feature_id = f"{file_id}#{feature.name}"
+    nodes = [
+        GraphNode(
+            feature_id, feature.name, service, "gherkin", "feature", relative,
+            {"tags": list(feature.tags)}, [feature.start, feature.end],
+        )
+    ]
+    edges: list[GraphEdge] = []
+    seen: dict[str, int] = {}
+    for scenario in feature.scenarios:
+        # A counter among equal names, in file order: the first keeps the plain
+        # id, so adding an unrelated scenario never renames another. ``@`` in
+        # a name is doubled, so the single ``@<n>`` suffix cannot collide with
+        # any name.
+        encoded = scenario.name.replace("@", "@@")
+        seen[encoded] = seen.get(encoded, 0) + 1
+        suffix = f"@{seen[encoded]}" if seen[encoded] > 1 else ""
+        scenario_id = f"{feature_id}/{encoded}{suffix}"
+        span = [scenario.start, scenario.end]
+        nodes.append(
+            GraphNode(
+                scenario_id, scenario.name, service, "gherkin", "scenario", relative,
+                {
+                    "keyword": scenario.keyword,
+                    "tags": list(scenario.tags),
+                    "rule": scenario.rule,
+                    "steps": [
+                        {"keyword": s.keyword, "text": s.text, "line": s.line}
+                        for s in scenario.steps
+                    ],
+                },
+                span,
+            )
+        )
+        edges.append(
+            GraphEdge(feature_id, scenario_id, "CONTAINS", "declared", 1.0, "gherkin", span)
+        )
+    return FileFacts("gherkin", file_id, tuple(nodes), tuple(edges), props, digest)
+
+
+def file_children(facts: FileFacts) -> tuple[GraphNode, ...]:
+    """The nodes the file node contains directly.
+
+    A scenario hangs off its feature, not off the file, so the structure is
+    file -> feature -> scenario. The store uses the same rule.
+    """
+    return tuple(node for node in facts.nodes if node.type != "scenario")
 
 
 def _file_fallback(
@@ -511,7 +584,7 @@ def _edges_for_files(files: dict[str, FileFacts], service: str) -> tuple[EdgeRec
             record = _edge_record(edge)
             key = (record.src, record.dst, record.type, record.resolved, record.pass_name)
             records[key] = record
-        for child in facts.nodes:
+        for child in file_children(facts):
             edge = GraphEdge(
                 graph_file_id,
                 child.id,
@@ -623,6 +696,7 @@ def language_for(relative: str) -> str:
         ".rs": "rust",
         ".java": "java",
         ".cs": "csharp",
+        ".feature": "gherkin",
     }.get(Path(relative).suffix.lower(), "text")
 
 
