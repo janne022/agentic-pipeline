@@ -1,6 +1,7 @@
 """init: apipe init — marker detection, PROPOSED manifest, vendoring, PR template."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,16 @@ from agentic_pipeline.init import (
     vendor_pipeline,
 )
 
-PR_BODY = "## Requirements\nx\n\n## Acceptance\ny\n"
+# The vendored runner is run with a minimal environment. A POSIX-only PATH
+# finds no `git` on native Windows (WinError 2): that is the cause of the
+# TestVendor failures there (#552), so on Windows the host PATH is kept.
+_RUNNER_ENV = (
+    {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+    if sys.platform == "win32"
+    else {"PATH": "/usr/bin:/bin:/usr/local/bin"}
+)
+
+PR_BODY ="## Requirements\nx\n\n## Acceptance\ny\n"
 
 
 def _pyproject(extra="[project]\nname = 'x'\n"):
@@ -168,7 +178,7 @@ class TestVendor:
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "-m", "work"],
                        cwd=checkout, check=True)
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                # The runner no longer guesses a base (t_2f933f3c): CI names the
                # diff. This is the shape the generated workflow uses, so the
                # vendored copy is exercised the way it will actually run.
@@ -215,7 +225,7 @@ class TestVendor:
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "--allow-empty", "-m", "noop"],
                        cwd=checkout, check=True)
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "APIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -288,7 +298,7 @@ class TestVendor:
                         "add", "-A"], cwd=checkout, check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "-m", "probe"], cwd=checkout, check=True)
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "APIPE_DIFF_SOURCE": "HEAD~1...HEAD"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -319,7 +329,7 @@ class TestVendor:
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "--allow-empty", "-m", "init"],
                        cwd=checkout, check=True)
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -372,7 +382,7 @@ class TestVendor:
             cwd=checkout, capture_output=True, text=True,
         ).stdout.strip() == "0"
 
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -449,7 +459,7 @@ class TestVendor:
         git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
             "-m", "c1 violation")
 
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -571,7 +581,7 @@ class TestVendor:
         assert git(checkout, "for-each-ref", "--format=%(refname:short)",
                    "refs/remotes").stdout.split() == ["origin/feature"]
 
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -625,7 +635,7 @@ class TestVendor:
         git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
             "-q", "-m", "c1 violation")
 
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         proc = subprocess.run(
             [sys.executable, str(checkout / ".apipe" / "pipeline" / "run_gate.py"),
@@ -668,7 +678,7 @@ class TestVendor:
         git(checkout, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
             "-q", "-m", "pushed")
 
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
+        env = {**_RUNNER_ENV, "HOME": str(tmp_path),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                "APIPE_DIFF_SOURCE": f"{before}..HEAD"}
         proc = subprocess.run(
@@ -692,7 +702,7 @@ class TestPRTemplate:
     def test_checklist_lines_verbatim(self, tmp_path):
         from agentic_pipeline.init import write_pr_template
         path = write_pr_template(tmp_path)
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         assert "## Requirements" in text and "## Acceptance" in text
         for line in FRONTEND_UX_CHECKLIST:
             assert line in text
@@ -846,13 +856,6 @@ class TestDotnetPathsAndYaml:
         got = _dotnet_arg(PureWindowsPath(r"src\My App\App.csproj"))
         assert got == '"src/My App/App.csproj"'
 
-    def test_embedded_double_quote_is_escaped(self):
-        from pathlib import PurePosixPath
-
-        from agentic_pipeline.init import _dotnet_arg
-
-        assert _dotnet_arg(PurePosixPath('a"b/App.csproj')) == '"a\\"b/App.csproj"'
-
     def test_plain_path_unchanged(self):
         from pathlib import PurePosixPath
 
@@ -862,14 +865,12 @@ class TestDotnetPathsAndYaml:
 
     def test_yaml_round_trip_for_awkward_paths(self, tmp_path):
         names = ["My App", "Äpp Ünï", "plain"]
-        if sys.platform != "win32":
-            names.append('Q"uote')
         for i, name in enumerate(names):
             root = tmp_path / f"r{i}"
             self._proj(root, f"{name}/App.csproj")
             got = detect_markers(root)
             assert got["build"].startswith("dotnet build ")
-            assert "\\" not in got["build"].replace('\\"', "")
+            assert "\\" not in got["build"]
             parsed = yaml.safe_load(propose_manifest_yaml(root))
             for gate, cmd in got.items():
                 assert parsed["gates"][gate]["cmd"] == cmd
@@ -878,7 +879,7 @@ class TestDotnetPathsAndYaml:
         import agentic_pipeline.init as init
 
         cmds = {"unit": 'run C:\\x\\y "q" \u00e9 \t end', "build": "a\\"}
-        monkeypatch.setattr(init, "detect_markers", lambda _root: cmds)
+        monkeypatch.setattr(init, "detect_gates", lambda _root: (cmds, {}))
         parsed = yaml.safe_load(init.propose_manifest_yaml(tmp_path))
         assert parsed["gates"]["unit"]["cmd"] == cmds["unit"]
         assert parsed["gates"]["build"]["cmd"] == cmds["build"]
@@ -908,3 +909,177 @@ class TestDotnetPathsAndYaml:
         m = detect_markers(tmp_path)
         assert m["build"] == "dotnet build App.sln"
         assert m["unit"] == "dotnet test App.sln"
+
+
+class TestDotnetUnsafePaths:
+    """#552: a path double quotes do not make safe gives no gate, and says why."""
+
+    @staticmethod
+    def _proj(root, rel):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("<Project />\n", encoding="utf-8")
+
+    # char -> the class the reason names
+    UNSAFE = {
+        "$": "`$`", "`": "backtick", '"': "double quote", "%": "`%`",
+        "!": "`!`", "\\": "backslash", "\n": "control character",
+        "\x01": "control character", "\x7f": "control character",
+        "\x85": "control character", " ": "control character",
+        "\udcff": "not valid UTF-8",
+    }
+
+    def test_helper_refuses_every_unsafe_class(self):
+        from pathlib import PurePosixPath
+
+        import pytest
+
+        from agentic_pipeline.init import UnsafePath, _dotnet_arg
+
+        for ch, label in self.UNSAFE.items():
+            with pytest.raises(UnsafePath) as err:
+                _dotnet_arg(PurePosixPath(f"src/a{ch}b/App.csproj"))
+            reason = str(err.value)
+            assert label in reason, (ch, reason)
+            # printable ASCII only: the reason cannot put a control character out
+            assert all(0x20 <= ord(c) <= 0x7E for c in reason), reason
+
+    def test_leading_dash_never_becomes_an_option(self):
+        from pathlib import PurePosixPath
+
+        from agentic_pipeline.init import _dotnet_arg
+
+        assert _dotnet_arg(PurePosixPath("-x/App.csproj")) == "./-x/App.csproj"
+        assert _dotnet_arg(PurePosixPath("-my app/App.csproj")) == '"./-my app/App.csproj"'
+
+    def test_other_awkward_paths_are_unchanged(self):
+        from pathlib import PurePosixPath
+
+        from agentic_pipeline.init import _dotnet_arg
+
+        assert _dotnet_arg(PurePosixPath("My App/App.csproj")) == '"My App/App.csproj"'
+        assert _dotnet_arg(PurePosixPath("a (1)/App.csproj")) == '"a (1)/App.csproj"'
+        assert _dotnet_arg(PurePosixPath("a&b/App.csproj")) == '"a&b/App.csproj"'
+        assert _dotnet_arg(PurePosixPath("it's/App.csproj")) == '"it\'s/App.csproj"'
+        assert _dotnet_arg(PurePosixPath("Äpp/App.csproj")) == "Äpp/App.csproj"
+
+    @staticmethod
+    def _fs_names():
+        """The unsafe characters this file system lets us create in a name."""
+        names = ["$", "`", "%", "!"]
+        if sys.platform != "win32":
+            names += ['"', "\\", "\n", "\x01"]
+        return names
+
+    def test_each_class_gives_no_gate_and_a_reason_everywhere(self, tmp_path, capsys):
+        for i, ch in enumerate(self._fs_names()):
+            root = tmp_path / f"r{i}"
+            self._proj(root, f"src/a{ch}b/App.csproj")
+            label = self.UNSAFE[ch]
+            # init: no gate line, a printed reason, no control character out
+            assert main(["init", "--repo", str(root)]) == 0
+            out = capsys.readouterr().out
+            assert "build:" not in out, (ch, out)
+            assert "dotnet build gate not proposed" in out and label in out, (ch, out)
+            assert not any(ord(c) < 0x20 and c != "\n" for c in out), (ch, out)
+            # the proposed manifest: valid YAML, no gate, the reason as one comment
+            text = (root / ".apipe" / "pipeline.yaml.proposed").read_text(encoding="utf-8")
+            assert yaml.safe_load(text)["gates"] == {}, (ch, text)
+            comment = [ln for ln in text.splitlines() if "gate not proposed" in ln]
+            assert len(comment) == 1 and comment[0].startswith("# "), (ch, text)
+            assert label in comment[0]
+            # init --json: valid JSON, no gate, the reason in gates_refused
+            assert main(["init", "--json", "--repo", str(root)]) == 0
+            doc = json.loads(capsys.readouterr().out)
+            assert "build" not in doc["gates"]
+            assert label in doc["gates_refused"]["build"]
+
+    def test_detect_gates_returns_gates_and_reasons(self, tmp_path):
+        import agentic_pipeline.init as init
+
+        root = tmp_path / "r"
+        self._proj(root, "src/a$b/App.csproj")
+        gates, refused = init.detect_gates(root)
+        assert gates == {} and set(refused) == {"build"}
+        assert init.detect_markers(root) == {}
+
+    def test_only_the_gate_whose_path_is_unsafe_is_withheld(self, tmp_path):
+        import agentic_pipeline.init as init
+
+        root = tmp_path / "r"
+        self._proj(root, "src/App/App.csproj")
+        self._proj(root, "tests/a$b.Tests/a$b.Tests.csproj")
+        gates, refused = init.detect_gates(root)
+        assert gates == {"build": "dotnet build src/App/App.csproj"}
+        assert set(refused) == {"unit"}
+
+        root2 = tmp_path / "r2"
+        self._proj(root2, "src/a$b/App.csproj")
+        self._proj(root2, "tests/App.Tests/App.Tests.csproj")
+        gates, refused = init.detect_gates(root2)
+        # the shallowest project is unsafe: `build` is not moved to another one
+        assert set(refused) == {"build"}
+        assert gates == {"unit": "dotnet test tests/App.Tests/App.Tests.csproj"}
+
+    def test_unsafe_choice_is_not_swapped_for_a_safe_equal(self, tmp_path):
+        import agentic_pipeline.init as init
+
+        root = tmp_path / "r"
+        root.mkdir()
+        (root / "A$.sln").write_text("x\n", encoding="utf-8")
+        (root / "B.sln").write_text("x\n", encoding="utf-8")
+        gates, refused = init.detect_gates(root)
+        assert gates == {} and set(refused) == {"build"}
+
+    def test_surrogate_name_is_shown_escaped(self):
+        from pathlib import PurePosixPath
+
+        import pytest
+
+        from agentic_pipeline.init import UnsafePath, _dotnet_arg
+
+        with pytest.raises(UnsafePath) as err:
+            _dotnet_arg(PurePosixPath("src/bad\udcffdir/App.csproj"))
+        assert "bad\\udcffdir" in str(err.value)
+
+    def test_non_utf8_directory_name_on_linux(self, tmp_path, capsys):
+        import pytest
+
+        if sys.platform == "win32":
+            pytest.skip("Windows file names are UTF-16: no invalid-UTF-8 name exists")
+        root = tmp_path / "r"
+        bad = os.fsencode(root) + b"/src/bad\xffdir"
+        try:
+            os.makedirs(bad)
+            with open(bad + b"/App.csproj", "wb") as fh:
+                fh.write(b"<Project />\n")
+        except OSError:
+            pytest.skip("this file system refuses non-UTF-8 names")
+        assert main(["init", "--repo", str(root)]) == 0
+        out = capsys.readouterr().out
+        assert "gate not proposed" in out and "not valid UTF-8" in out
+        text = (root / ".apipe" / "pipeline.yaml.proposed").read_text(encoding="utf-8")
+        assert yaml.safe_load(text)["gates"] == {}
+        assert main(["init", "--json", "--repo", str(root)]) == 0
+        raw = capsys.readouterr().out
+        raw.encode("ascii")
+        doc = json.loads(raw)
+        assert "build" not in doc["gates"] and "build" in doc["gates_refused"]
+
+    def test_safe_quoted_argument_survives_bash_unexpanded(self, tmp_path):
+        import shutil
+
+        import pytest
+
+        if sys.platform == "win32" or shutil.which("bash") is None:
+            pytest.skip("needs a POSIX bash")
+        for i, name in enumerate(["My App (1)&x", "it's", "a;touch pwned;b", "Äpp Ünï"]):
+            root = tmp_path / f"r{i}"
+            self._proj(root, f"{name}/App.csproj")
+            arg = detect_markers(root)["build"][len("dotnet build "):]
+            got = subprocess.run(
+                ["bash", "-c", "printf '%s' " + arg], cwd=root,
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            ).stdout
+            assert got == f"{name}/App.csproj"
+            assert not (root / "pwned").exists()
