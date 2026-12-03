@@ -21,9 +21,17 @@ from .docs import (
 )
 from ..manifest import normalise_feature_name
 from .extract import ExtractedGraph, file_children
-from .featuremap import CODE_NOT_LINKED, DEFAULT_MAX_BYTES, bound_result, match_features
+from .featuremap import (
+    CODE_NOT_LINKED,
+    DEFAULT_MAX_BYTES,
+    bound_listing,
+    bound_result,
+    match_features,
+)
 from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
+from .tested_by import CAVEAT as TESTED_BY_CAVEAT
+from .tested_by import TESTED_BY, is_test_file, top_level_ids
 
 _LOG = logging.getLogger(__name__)
 
@@ -98,6 +106,7 @@ class GraphStore:
             # empty change set advances metadata without touching graph rows.
             self._replace_doc_edges(extracted.doc_edges)
             self._replace_declared(extracted)
+            self._replace_tested_by(extracted.tested_by_edges)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
         self._upsert_file_rows(extracted)
@@ -105,6 +114,7 @@ class GraphStore:
         # file's own node ids, and a doc edge points at a markdown file node.
         self._replace_doc_edges(extracted.doc_edges)
         self._replace_declared(extracted)
+        self._replace_tested_by(extracted.tested_by_edges)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
 
@@ -174,6 +184,95 @@ class GraphStore:
                     edge.span_end,
                     _json(edge.props),
                 ],
+            )
+
+    def _replace_tested_by(self, edges) -> None:
+        """Bring the TESTED_BY rows to the derived set, writing only the change.
+
+        Like the doc edges the set is derived for the whole snapshot, so no file
+        owns a row. After `_upsert_file_rows` the rows left are those whose two
+        ends were untouched; what differs from the derived set is removed or
+        added. The result is the derived set exactly, as after a full rebuild,
+        but an unrelated change writes nothing, and the added rows go in as
+        batches (DuckDB inserts one row at a time at about 12 ms under load).
+        """
+        wanted: dict[tuple[Any, ...], list[Any]] = {}
+        for edge in edges:
+            row = [
+                edge.src, edge.dst, edge.type, edge.resolved, edge.confidence,
+                edge.pass_name, edge.span_start, edge.span_end, _json(edge.props),
+            ]
+            try:
+                for value in row:
+                    if isinstance(value, str):
+                        value.encode("utf-8")
+                        if "\x00" in value:
+                            raise ValueError("a value holds a NUL character")
+            except (UnicodeEncodeError, ValueError) as exc:
+                _LOG.warning("tested-by: edge not stored (%s)", getattr(exc, "reason", exc))
+                continue
+            wanted[tuple(row)] = row
+        have = {
+            tuple(row)
+            for row in self.connection.execute(
+                "SELECT src, dst, type, resolved, confidence, pass_name, span_start, "
+                "span_end, props_json FROM edges WHERE type = ?",
+                [TESTED_BY],
+            ).fetchall()
+        }
+        stale = have - set(wanted)
+        if len(stale) * 2 > len(have):
+            self.connection.execute("DELETE FROM edges WHERE type = ?", [TESTED_BY])
+            have = set()
+        else:
+            self._delete_edge_pairs(sorted({(r[0], r[1]) for r in stale}))
+            have -= stale
+        self._insert_edge_rows([wanted[key] for key in sorted(wanted, key=lambda k: (k[0], k[1])) if key not in have])
+
+    def _delete_edge_pairs(self, pairs: list[tuple[str, str]]) -> None:
+        """Delete the TESTED_BY rows between these (src, dst) pairs, as text on DuckDB."""
+        if self.backend == DUCK:
+            for start in range(0, len(pairs), 500):
+                values = ", ".join(
+                    f"({_sql_literal(src)}, {_sql_literal(dst)})"
+                    for src, dst in pairs[start:start + 500]
+                )
+                self.connection.execute(
+                    "DELETE FROM edges WHERE type = 'TESTED_BY' AND (src, dst) IN "
+                    f"(SELECT * FROM (VALUES {values}) AS gone(src, dst))"
+                )
+            return
+        for src, dst in pairs:
+            self.connection.execute(
+                "DELETE FROM edges WHERE type = ? AND src = ? AND dst = ?",
+                [TESTED_BY, src, dst],
+            )
+
+    def _insert_edge_rows(self, rows: list[list[Any]]) -> None:
+        """Insert edge rows many to a statement.
+
+        DuckDB binds a parameter per value at about 30 ms per row (measured:
+        1,491 rows took 47 s as one transaction, as 100-row batches or with
+        `executemany`), so its rows go in as SQL text, 500 to a statement
+        (0.2 s for the same rows). Every value is a number, NULL or a string with
+        its quotes doubled; a string with a NUL is refused by the caller. SQLite
+        binds fast, so it keeps parameters, 100 rows (900 values, under its
+        limit of 999) to a statement.
+        """
+        if self.backend == DUCK:
+            for start in range(0, len(rows), 500):
+                values = ", ".join(
+                    "(" + ", ".join(_sql_literal(value) for value in row) + ")"
+                    for row in rows[start:start + 500]
+                )
+                self.connection.execute("INSERT INTO edges VALUES " + values)
+            return
+        marks = "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        for start in range(0, len(rows), 100):
+            part = rows[start:start + 100]
+            self.connection.execute(
+                "INSERT INTO edges VALUES " + ", ".join(marks for _ in part),
+                [value for row in part for value in row],
             )
 
     def _write_snapshot(
@@ -401,9 +500,16 @@ class GraphStore:
         )
 
     def all_edges(self) -> list[dict[str, Any]]:
-        """Every edge row in the current snapshot, ordered for determinism."""
+        """Every edge row but TESTED_BY, ordered for determinism.
+
+        The whole-snapshot readers (the graph view) were written for the edges
+        that exist without the tests pass and must give the same answer with it.
+        `neighbors` and the `tests` and `untested` queries show TESTED_BY.
+        """
         return self._query_edges(
-            "SELECT * FROM edges ORDER BY src, dst, type, resolved, pass_name", []
+            "SELECT * FROM edges WHERE type <> ? "
+            "ORDER BY src, dst, type, resolved, pass_name",
+            [TESTED_BY],
         )
 
     def latest_snapshot(self) -> dict[str, Any]:
@@ -441,9 +547,12 @@ class GraphStore:
                 [value],
             )
         if kind == "neighbors":
+            # A TESTED_BY edge shows on the code node it starts at, not on the
+            # test node it points to: that node's neighbors are as they were.
             return self._query_edges(
-                "SELECT * FROM edges WHERE src = ? OR dst = ? ORDER BY src, dst, type",
-                [value, value],
+                "SELECT * FROM edges WHERE (src = ? OR dst = ?) "
+                "AND (type <> ? OR src = ?) ORDER BY src, dst, type",
+                [value, value, TESTED_BY, value],
             )
         if kind == "cochange":
             return self._cochange(value)
@@ -455,6 +564,10 @@ class GraphStore:
             return self._decision(value)
         if kind == "feature-map":
             return self._feature_map(value)
+        if kind == "tests":
+            return self._tests(value)
+        if kind == "untested":
+            return self._untested()
         raise ValueError(f"unsupported graph query kind: {kind}")
 
     def record_history(self, history: History) -> None:
@@ -517,17 +630,22 @@ class GraphStore:
         changes, pairs = self._history_rows()
         return adjudication_queue(
             nodes=self._query_nodes("SELECT * FROM nodes", []),
-            edges=self._query_edges("SELECT * FROM edges", []),
+            edges=self._query_edges("SELECT * FROM edges WHERE type <> ?", [TESTED_BY]),
             last_changed={path: (sha, date) for path, sha, date in changes},
             pairs=((src, dst) for src, dst, _ in pairs),
         )
 
     def all_facts(self) -> dict[str, list[dict[str, Any]]]:
-        """One decoded read of both tables, for whole-graph consumers."""
+        """One decoded read of both tables, for whole-graph consumers.
+
+        Without TESTED_BY, like `all_edges`: the closure was written for the
+        other edges and must not reach a test through a coverage link.
+        """
         return {
             "nodes": self._query_nodes("SELECT * FROM nodes ORDER BY id", []),
             "edges": self._query_edges(
-                "SELECT * FROM edges ORDER BY src, dst, type, pass_name", []
+                "SELECT * FROM edges WHERE type <> ? ORDER BY src, dst, type, pass_name",
+                [TESTED_BY],
             ),
         }
 
@@ -675,6 +793,114 @@ class GraphStore:
             DEFAULT_MAX_BYTES,
         )
 
+    def _linking_note(self) -> str | None:
+        """Why an empty answer may mean nothing was read, or None."""
+        if self.latest_snapshot().get("mode") == "tier-a":
+            return None
+        return (
+            "this snapshot was built without tree-sitter: no function or class is "
+            "extracted and no call or import binding is read, so no test link can "
+            "exist; an empty answer here does not mean the code is untested"
+        )
+
+    def _tests(self, value: str) -> dict[str, Any]:
+        """The tests linked to each function or class with this name or node id."""
+        # See `_feature_map`: an argument that is not valid text keeps its escape.
+        value = value.encode("utf-8", "backslashreplace").decode("utf-8")
+        symbols = self._query_nodes(
+            "SELECT * FROM nodes WHERE type IN ('function', 'class') "
+            "AND (name = ? OR id = ?) ORDER BY file, id",
+            [value, value],
+        )
+        edges: dict[str, list[dict[str, Any]]] = {}
+        wanted = {row["id"] for row in symbols}
+        for edge in self._query_edges(
+            "SELECT * FROM edges WHERE type = ? ORDER BY src, dst", [TESTED_BY]
+        ):
+            if edge["src"] in wanted:
+                edges.setdefault(edge["src"], []).append(edge)
+        targets = sorted({e["dst"] for rows in edges.values() for e in rows})
+        by_id: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(targets), 500):
+            part = targets[start:start + 500]
+            marks = ", ".join("?" for _ in part)
+            for row in self._query_nodes(f"SELECT * FROM nodes WHERE id IN ({marks})", part):
+                by_id[row["id"]] = row
+        entries = []
+        for row in symbols:
+            tests = []
+            for edge in edges.get(row["id"], []):
+                target = by_id.get(edge["dst"])
+                if target is None:
+                    continue
+                tests.append({
+                    "id": target["id"], "name": target["name"], "type": target["type"],
+                    "file": target["file"], "span": target["span"],
+                    "edge": {
+                        "type": edge["type"], "resolved": edge["resolved"],
+                        "confidence": edge["confidence"], "pass_name": edge["pass_name"],
+                        "span": edge["span"], "props": edge["props"],
+                    },
+                })
+            tests.sort(key=lambda t: (t["file"] or "", t["edge"]["span"] or [0, 0], t["id"]))
+            entries.append({
+                "id": row["id"], "name": row["name"], "type": row["type"],
+                "file": row["file"], "span": row["span"], "tests": tests,
+            })
+        result = {
+            "query": value,
+            "match": "exact" if entries else "none",
+            "symbols": entries,
+            "caveat": TESTED_BY_CAVEAT,
+        }
+        note = self._linking_note()
+        if note:
+            result["note"] = note
+        return bound_listing(result, "symbols", "tests", DEFAULT_MAX_BYTES)
+
+    def _untested(self) -> dict[str, Any]:
+        """Top-level functions and classes outside test files with no TESTED_BY edge."""
+        rows = self._query_nodes(
+            "SELECT * FROM nodes AS n WHERE n.type IN ('function', 'class') "
+            "AND n.file IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM edges AS e WHERE e.type = ? AND e.src = n.id) "
+            "ORDER BY n.file, COALESCE(n.span_start, 0), n.id",
+            [TESTED_BY],
+        )
+        # Methods and nested functions cannot be linked, so listing them would
+        # report every one as untested: only what a module exports is listed.
+        siblings: dict[str, list[tuple[str, list[int] | None]]] = {}
+        for row in self._query_nodes(
+            "SELECT * FROM nodes WHERE type IN ('function', 'class') AND file IS NOT NULL", []
+        ):
+            siblings.setdefault(row["file"], []).append((row["id"], row["span"]))
+        exported: set[str] = set()
+        for items in siblings.values():
+            exported |= top_level_ids(items)
+        entries = [
+            {
+                "id": r["id"], "name": r["name"], "type": r["type"],
+                "file": r["file"], "span": r["span"],
+            }
+            for r in rows
+            if r["id"] in exported and not is_test_file(r["file"])
+        ]
+        entries.sort(key=lambda e: (e["file"], (e["span"] or [0])[0], e["id"]))
+        result = {
+            "query": "",
+            "scope": (
+                "top-level functions and classes outside test files; methods and "
+                "nested functions are not linked and are not listed"
+            ),
+            "total": len(entries),
+            "symbols": entries,
+            "caveat": TESTED_BY_CAVEAT,
+        }
+        note = self._linking_note()
+        if note:
+            result["note"] = note
+        return bound_listing(result, "symbols", None, DEFAULT_MAX_BYTES)
+
     def _declared_paths(self) -> dict[str, list[str]]:
         try:
             rows = self.connection.execute(
@@ -769,9 +995,11 @@ def load_state(store_path: Path) -> tuple[dict[str, FileFacts], str | None, str 
             )
             for edge in raw.get("edges", [])
         )
+        stored = raw.get("bindings")
         facts[path] = FileFacts(
             raw["lang"], raw["file_id"], nodes, edges,
-            raw.get("props", {}), raw.get("digest", "")
+            raw.get("props", {}), raw.get("digest", ""),
+            None if stored is None else tuple(stored),
         )
     return facts, data.get("git_sha"), data.get("snapshot_id")
 
@@ -808,6 +1036,7 @@ def _facts_dict(facts: FileFacts) -> dict[str, Any]:
         ],
         "props": facts.props,
         "digest": facts.digest,
+        "bindings": None if facts.bindings is None else list(facts.bindings),
     }
 
 
@@ -869,6 +1098,14 @@ def _stable_symbol_name(value: str) -> str | None:
     # comparing against the parser's raw call target.
     symbol_path = symbol_path.split("@", 1)[0]
     return symbol_path.rsplit(".", 1)[-1] or None
+
+
+def _sql_literal(value: Any) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return repr(value)
 
 
 def _json(value: Any) -> str:

@@ -38,6 +38,11 @@ class FileFacts:
     edges: tuple[GraphEdge, ...]
     props: dict[str, Any] = field(default_factory=dict)
     digest: str = ""
+    # The names a parsed file's imports bind (module, imported name, local
+    # alias, line). None means "not read": a file stored before bindings existed,
+    # or one the parser did not read. The TESTED_BY pass needs them, so a stored
+    # parsed file with None is parsed again.
+    bindings: tuple[dict[str, Any], ...] | None = None
 
 
 @dataclass(frozen=True)

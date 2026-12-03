@@ -58,19 +58,16 @@ import re
 from typing import Any
 
 from .repo_graph import GraphError, active_graph_store_path, graph_facts
+# One definition of a test file and one caveat text, shared with the graph's
+# TESTED_BY pass (#421). The rule is the one `_is_test` always had.
+from .repo_graph.tested_by import CAVEAT  # A missing edge is navigation silence, not a fact.
+from .repo_graph.tested_by import is_test_file as _is_test
 
 #: Edge types that connect code. CONTAINS is hierarchy, not connectivity.
 CONNECTIVITY = frozenset({"CALLS", "DEPENDS_ON"})
 
 #: A directory one level above a closure file that names it shared kernel.
 SHARED_DIRS = frozenset({"lib", "shared", "common", "types", "kernel"})
-
-#: A missing edge is navigation silence, not a fact about the code.
-CAVEAT = (
-    "static trace: reflection, generated code, dynamic dispatch, plugins and "
-    "unsupported languages are invisible here; a missing edge is not proof "
-    "of independence"
-)
 
 ADVISORY = "advisory bound: criteria outside the closure are still fair game for the reviewer"
 
@@ -703,11 +700,6 @@ def _slices(nodes: list[dict], closure: list[str]) -> list[dict]:
 
 def _is_shared(rel: str) -> bool:
     return bool(SHARED_DIRS & set(PurePosixPath(rel).parts[:-1]))
-
-
-def _is_test(rel: str) -> bool:
-    parts = PurePosixPath(rel).parts
-    return "tests" in parts[:-1] or parts[-1].startswith("test_")
 
 
 def _edge_view(edge: Any) -> dict:

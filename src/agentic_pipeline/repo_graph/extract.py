@@ -26,6 +26,7 @@ from .docs import (
 )
 from .gherkin import GherkinError, parse_feature_bytes
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
+from .tested_by import derive_tested_by
 
 IGNORED_PARTS = {
     ".git", ".apipe", ".venv", "node_modules", "__pycache__", ".pytest_cache"
@@ -59,6 +60,10 @@ class ExtractedGraph:
     # they are derived on every build and the store replaces them wholesale.
     declared_features: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     declared_nodes: tuple[NodeRecord, ...] = ()
+    # TESTED_BY depends on a code file, a test file and any `__init__.py` between
+    # them, so it is derived for the whole snapshot on every build and the store
+    # brings its rows to this set (see `tested_by.derive_tested_by`).
+    tested_by_edges: tuple[EdgeRecord, ...] = ()
 
 
 def tier_a_available() -> bool:
@@ -281,6 +286,7 @@ def extract_repository(
     # working tree can keep the same SHA, so compare content digests too for
     # incremental updates. A forced full build always re-parses every file.
     if incremental:
+        parses = tier_a_available()
         changed = {
             relative
             for relative in current
@@ -288,6 +294,12 @@ def extract_repository(
             or prior[relative].digest != _digest(repo / relative)
             # Facts stored before .feature files were read are lang "text".
             or (relative.endswith(".feature") and prior[relative].lang != "gherkin")
+            # Facts stored before import bindings were kept.
+            or (
+                parses
+                and prior[relative].lang in PARSER_LANGUAGES
+                and prior[relative].bindings is None
+            )
         }
         changed.update(prior_paths - current)
 
@@ -314,6 +326,11 @@ def extract_repository(
         full_rebuild=not incremental,
         declared_features=declared,
         declared_nodes=declared_nodes,
+        tested_by_edges=derive_tested_by(
+            service,
+            all_paths,
+            {p: k for p in all_paths if (k := files.get(p) or prior.get(p)) is not None},
+        ),
     )
 
 
@@ -562,6 +579,7 @@ def _parse_tier_a(
     file_id = _file_id(lang, service, relative)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
+    bindings: list[dict[str, Any]] = []
 
     definitions: list[tuple[Any, str, str, list[int]]] = []
     for node in _walk(tree.root_node):
@@ -586,6 +604,7 @@ def _parse_tier_a(
             span = [node.start_point[0] + 1, node.end_point[0] + 1]
             definitions.append((node, symbol_type, symbol_path, span))
         elif node.type in {"import_statement", "import_from_statement"}:
+            bindings.extend(_import_bindings(node, source, lang))
             target = _import_name(node, source)
             if target:
                 line = node.start_point[0] + 1
@@ -622,7 +641,71 @@ def _parse_tier_a(
             )
         )
 
-    return FileFacts(lang, file_id, tuple(nodes), tuple(edges), props, digest)
+    return FileFacts(
+        lang, file_id, tuple(nodes), tuple(edges), props, digest, tuple(bindings)
+    )
+
+
+def _import_bindings(node: Any, source: bytes, lang: str) -> list[dict[str, Any]]:
+    """The names one import statement binds, for the TESTED_BY pass.
+
+    ``kind`` is ``from`` (a name taken from a module: ``module``, ``name``,
+    ``alias``) or ``import`` (the module itself, bound under ``alias``, or under
+    its own dotted name when ``alias`` is empty). Star imports and TypeScript
+    default imports bind no known name and are not recorded.
+    """
+    line = node.start_point[0] + 1
+    out: list[dict[str, Any]] = []
+
+    def add(kind: str, module: str, name: str, alias: str) -> None:
+        out.append(
+            {"kind": kind, "module": module, "name": name, "alias": alias, "line": line}
+        )
+
+    if lang == "python":
+        if node.type == "import_statement":
+            for child in node.named_children:
+                if child.type == "aliased_import":
+                    name = child.child_by_field_name("name")
+                    alias = child.child_by_field_name("alias")
+                    if name is not None and alias is not None:
+                        add("import", _text(name, source), "", _text(alias, source))
+                elif child.type == "dotted_name":
+                    add("import", _text(child, source), "", "")
+            return out
+        module = node.child_by_field_name("module_name")
+        if module is None:
+            return out
+        for child in node.children_by_field_name("name"):
+            if child.type == "aliased_import":
+                name = child.child_by_field_name("name")
+                alias = child.child_by_field_name("alias")
+                if name is not None and alias is not None:
+                    add("from", _text(module, source), _text(name, source), _text(alias, source))
+            elif child.type == "dotted_name":
+                text = _text(child, source)
+                add("from", _text(module, source), text, text)
+        return out
+    spec = node.child_by_field_name("source")
+    clause = next((c for c in node.named_children if c.type == "import_clause"), None)
+    if spec is None or clause is None:
+        return out
+    module = _text(spec, source)[1:-1]
+    for part in clause.named_children:
+        if part.type == "namespace_import":
+            local = next((c for c in part.named_children if c.type == "identifier"), None)
+            if local is not None:
+                add("import", module, "", _text(local, source))
+        elif part.type == "named_imports":
+            for item in part.named_children:
+                if item.type != "import_specifier":
+                    continue
+                name = item.child_by_field_name("name")
+                alias = item.child_by_field_name("alias")
+                if name is not None:
+                    text = _text(name, source)
+                    add("from", module, text, _text(alias, source) if alias is not None else text)
+    return out
 
 
 def _nodes_for_files(files: dict[str, FileFacts], service: str) -> tuple[NodeRecord, ...]:

@@ -225,7 +225,9 @@ def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
     try:
         store = storage.GraphStore.open(path, mode="read")
         all_edges = int(
-            store.connection.execute("SELECT COUNT(*) FROM edges").fetchone()[0] or 0
+            store.connection.execute(
+                "SELECT COUNT(*) FROM edges WHERE type <> 'TESTED_BY'"
+            ).fetchone()[0] or 0
         )
         placeholders = ", ".join("?" for _ in JS_TS_LANGS)
         total, low = store.connection.execute(
@@ -235,7 +237,7 @@ def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
                             THEN 1 ELSE 0 END)
             FROM edges AS e
             JOIN nodes AS n ON n.id = e.src
-            WHERE n.lang IN ({placeholders})
+            WHERE n.lang IN ({placeholders}) AND e.type <> 'TESTED_BY'
             """,
             [LOW_CONFIDENCE_CEILING, *JS_TS_LANGS],
         ).fetchone()
