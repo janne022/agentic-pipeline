@@ -417,6 +417,19 @@ Files read as UTF-8, with a leading BOM accepted; any other bytes are listed in
 is derived only from a UI framework (`frontend`), a server framework
 (`backend`) or both (`fullstack`).
 
+### The `pipeline-init` skill
+
+`skills/pipeline-init` turns that JSON into a PR for a target repo: it asks the
+owner every open setting in one message, writes the answers under
+`conventions:` in `.apipe/pipeline.yaml` and, if `service_agent_files` is `on`,
+one `AGENTS.md` per service. Detection stays in `apipe init --json`.
+`apipe install claude` does not install this skill: it installs only the
+vendored design skills. A target repo gets `pipeline-init` by copying
+`.claude/skills/pipeline-init/` from this repository into its own
+`.claude/skills/`, or by running the agent from a checkout of this repository
+against the target with `--repo <target>`. Runner and package install commands
+are kept in the skill's `references/` files only.
+
 ## Pinned gates
 
 By default `apipe init` copies the gate code into the target's
