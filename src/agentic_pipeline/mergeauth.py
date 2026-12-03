@@ -34,7 +34,7 @@ def _sleep(seconds: float) -> None:
 
 
 def _run_gh(args: list[str]) -> str:
-    proc = subprocess.run(args, capture_output=True, text=True, check=False)
+    proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False)
     if proc.returncode != 0:
         stderr = (proc.stderr or "").strip()
         if not stderr:

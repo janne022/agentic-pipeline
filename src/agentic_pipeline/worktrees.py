@@ -28,7 +28,7 @@ from pathlib import Path
 
 
 def _git(args: list[str], cwd: Path | str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8")
 
 
 def _norm(p: str | Path) -> str:
@@ -82,7 +82,7 @@ def _gh_pr_state(branch: str, cwd: Path) -> str | None:
     try:
         res = subprocess.run(
             ["gh", "pr", "view", branch, "--json", "state"],
-            cwd=str(cwd), capture_output=True, text=True, timeout=60,
+            cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
         if res.returncode != 0:
             return None

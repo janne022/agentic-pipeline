@@ -473,7 +473,7 @@ def _rows_unreadable(checks: list[tuple[str, str]]) -> bool:
 def _repo_slug(repo_path: Path) -> str:
     proc = subprocess.run(
         ["git", "remote", "get-url", "origin"], cwd=repo_path,
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, encoding="utf-8", check=False,
     )
     raw = proc.stdout.strip()
     m = re.match(r"^(?:https://github\.com/|git@github\.com:)"
@@ -486,7 +486,7 @@ def _repo_slug(repo_path: Path) -> str:
 def _check_pr_body(repo: str, number: int, head: str) -> Condition:
     """D-M1(e): the body carries ## Requirements + ## Acceptance (case-insens)."""
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", "body"]
-    proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
     if proc.returncode != 0:
         raise SourceError(
             f"gh {' '.join(argv)}: {(proc.stderr or '').strip()}"
@@ -631,7 +631,7 @@ def merge_exec(
     gh = subprocess.run(
         ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
          "--match-head-commit", before],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if gh.returncode != 0:
         out["refused"] = (
@@ -666,7 +666,7 @@ def merge_exec(
     for path in paths:
         proc = subprocess.run(
             ["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         if proc.returncode != 0:
             missing.append(path)

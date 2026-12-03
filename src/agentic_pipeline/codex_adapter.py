@@ -109,7 +109,7 @@ def probe_version(executable: str | None = None, *, timeout: float = 15.0) -> di
                 "diagnostic": "codex_not_found"}
     try:
         proc = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, errors="replace",
+                              stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
                               timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"available": False, "path": path, "version": None, "supported": False,

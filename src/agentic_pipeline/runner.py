@@ -305,7 +305,7 @@ def _run_gate(
     try:
         proc = subprocess.run(
             cmd, shell=True, cwd=workdir, env=env, capture_output=True,
-            text=True, timeout=timeout,
+            text=True, encoding="utf-8", timeout=timeout,
         )
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
@@ -346,7 +346,7 @@ def _run_contract_drift(
 
     try:
         gen = subprocess.run(gen_cmd, shell=True, cwd=workdir, env=env,
-                             capture_output=True, text=True, timeout=timeout,
+                             capture_output=True, text=True, encoding="utf-8", timeout=timeout,
                              check=False)
         if gen.returncode != 0:
             detail = (gen.stdout + gen.stderr).strip()[-2000:]
@@ -355,7 +355,7 @@ def _run_contract_drift(
                 msg += f" — {fail_hint}"
             return _gate_entry("contract-drift", "declared", "FAIL", [msg], [], [])
         proc = subprocess.run(check_cmd, shell=True, cwd=repo_root, env=env,
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         drift = proc.returncode != 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -402,7 +402,7 @@ def _run_e2e(
     def cleanup() -> str | None:
         try:
             result = subprocess.run([*compose, "down"], cwd=repo_root, env=command_env,
-                                    capture_output=True, text=True, timeout=60, check=False)
+                                    capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
         except (subprocess.SubprocessError, OSError) as exc:
             return f"compose cleanup failed: {exc}"
         if result.returncode != 0:
@@ -413,7 +413,7 @@ def _run_e2e(
         try:
             subprocess.run(
                 [*compose, "up", "-d", *services],
-                cwd=repo_root, env=command_env, capture_output=True, text=True,
+                cwd=repo_root, env=command_env, capture_output=True, text=True, encoding="utf-8",
                 timeout=timeout, check=True,
             )
         except (subprocess.SubprocessError, OSError) as e:
@@ -427,7 +427,7 @@ def _run_e2e(
     cleanup_error = None
     try:
         proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=command_env,
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
     except (subprocess.TimeoutExpired, OSError) as e:

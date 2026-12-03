@@ -32,7 +32,7 @@ def probe_native_environment() -> dict[str, Any]:
 
     # Discover version
     try:
-        ver_out = subprocess.check_output(cmd + ["--version"], text=True, timeout=15, stderr=subprocess.STDOUT)
+        ver_out = subprocess.check_output(cmd + ["--version"], text=True, encoding="utf-8", timeout=15, stderr=subprocess.STDOUT)
         ver_match = re.search(r"Hermes Agent (v[0-9\.\+a-zA-Z_\-]+)", ver_out)
         version = ver_match.group(1) if ver_match else "unknown"
     except Exception as exc:
@@ -69,7 +69,7 @@ print(json.dumps(caps))
     try:
         probe_res = subprocess.check_output(
             [cmd[0], "-I", "-c", probe_code],
-            text=True,
+            text=True, encoding="utf-8",
             timeout=15,
             stderr=subprocess.PIPE,
         ).strip()
@@ -134,7 +134,7 @@ from hermes_cli import kanban_db_scheduled_wait as ksw
             [self.python_cmd[0], "-I", "-c", runner_script],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=30,
         )
         if proc.returncode != 0:
@@ -775,7 +775,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     (repo_dir / "test_sim.py").write_text("def test_sim():\n    assert 1 == 1\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "init fault matrix repo"], cwd=repo_dir, check=True)
-    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True, encoding="utf-8").strip()
 
     ctrl = Controller(sim_dir / "matrix_controller.db", root=Path(__file__).resolve().parents[2],
                       supervisor=_SimulationOnlySupervisor(), ci_admission_authority=_SIM_CI_AUTHORITY)
@@ -852,7 +852,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     (repo_dir / "app_fixed.txt").write_text("fixed\n")
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "fix dm"], cwd=repo_dir, check=True)
-    repaired_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+    repaired_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True, encoding="utf-8").strip()
     ctrl.record_repair(
         fid,
         old_head_sha=base_sha,
@@ -994,7 +994,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     (vis_repo / "test_sim.py").write_text("def test_sim():\n    assert 1 == 1\n")
     subprocess.run(["git", "add", "."], cwd=vis_repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "visual simulation"], cwd=vis_repo, check=True)
-    vis_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=vis_repo, text=True).strip()
+    vis_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=vis_repo, text=True, encoding="utf-8").strip()
     st_v = ctrl.create_feature(
         fid_vis,
         repository="janne022/agentic-pipeline",  # g0:allow:secrets docs/pipeline-v2/program.md public repository identifier
@@ -1131,7 +1131,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
         (repo_dir / "test_c.py").write_text("def test_c():\n    assert True\n")
         subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "init chaos"], cwd=repo_dir, check=True)
-        head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+        head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True, encoding="utf-8").strip()
 
         ctrl = Controller(t_dir / "chaos.db", root=Path(__file__).resolve().parents[2],
                           supervisor=_SimulationOnlySupervisor(), ci_admission_authority=_SIM_CI_AUTHORITY)

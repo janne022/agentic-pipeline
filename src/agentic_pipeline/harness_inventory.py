@@ -25,7 +25,7 @@ def inventory() -> list[dict[str, str | None]]:
                 result = subprocess.run(
                     [path, "--version"], stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    text=True, errors="replace", timeout=5, check=False,
+                    text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
                 )
                 version = result.stdout.strip().splitlines()
                 if result.returncode == 0 and version and re.search(r"\b\d+\.\d+", version[0]):
