@@ -326,6 +326,41 @@ def test_aspire_csproj_outside_skipped_dirs_is_detected(tmp_path, capsys):
         "value": "aspire", "source": "detected"}
 
 
+@pytest.mark.parametrize("where", ["node_modules/x", "third/host", ".worktrees/w", "symlink"])
+def test_csproj_in_skipped_dir_proposes_no_dotnet_gate(tmp_path, capsys, where):
+    if where == "symlink":
+        put(tmp_path, ".apipe/pipeline.yaml", "version: 1\n")
+        outside = tmp_path.parent / (tmp_path.name + "-outside")
+        put(outside, "App.Tests.csproj", "<Project/>")
+        try:
+            os.symlink(outside, tmp_path / "link", target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    else:
+        put(tmp_path, ".apipe/pipeline.yaml", "version: 1\nvendored:\n  - third/host\n")
+        put(tmp_path, where + "/App.Tests.csproj", "<Project/>")
+    doc = run_json(tmp_path, capsys)
+    assert doc["gates"] == {}
+    from agentic_pipeline.init import propose_manifest_yaml
+    assert "dotnet" not in propose_manifest_yaml(tmp_path)
+
+
+def test_real_csproj_wins_over_vendored_one(tmp_path, capsys):
+    put(tmp_path, ".apipe/pipeline.yaml", "version: 1\nvendored:\n  - third/host\n")
+    put(tmp_path, "third/host/Vendored.Tests.csproj", "<Project/>")
+    put(tmp_path, "src/deep/er/App.csproj", "<Project/>")
+    doc = run_json(tmp_path, capsys)
+    # the vendored project is shallower and a test project: neither may count
+    assert doc["gates"] == {"build": "dotnet build src/deep/er/App.csproj"}
+
+
+def test_unreadable_manifest_gives_no_vendored_skips(tmp_path, capsys):
+    put(tmp_path, ".apipe/pipeline.yaml", "version: [unclosed\n")
+    put(tmp_path, "third/host/App.csproj", "<Project/>")
+    doc = run_json(tmp_path, capsys)
+    assert doc["gates"] == {"build": "dotnet build third/host/App.csproj"}
+
+
 def test_python_lockfile_beats_weaker_evidence(tmp_path, capsys):
     put(tmp_path, "pyproject.toml", '[project]\nname = "x"\n')
     put(tmp_path, "uv.lock")

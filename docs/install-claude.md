@@ -410,7 +410,8 @@ Python manager a lockfile (`uv.lock`, `poetry.lock`) beats weaker evidence:
 `uv.lock` next to `requirements.txt` gives `uv`, and both files are still listed
 in `facts.package_managers`; `uv.lock` next to `poetry.lock` leaves
 `python_env` undecided. Evidence under `vendored:` directories, dependency
-directories and symlinked directories is ignored, Aspire detection included.
+directories and symlinked directories is ignored, Aspire detection and the proposed `gates` (a `dotnet` gate from a
+`*.csproj`) included.
 Files read as UTF-8, with a leading BOM accepted; any other bytes are listed in
 `facts.unreadable`. `repo_kind`
 is derived only from a UI framework (`frontend`), a server framework
