@@ -204,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
             "documentation",
             "decision",
             "feature-map",
+            "tests",
+            "untested",
         ),
     )
     p_graph_query.add_argument("value", nargs="?", default="")

@@ -648,7 +648,7 @@ apipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 apipe conventions          # declared toolchain defaults vs detected artifacts (exit 0/2; advisory)
 apipe graph build [--full] # build or incrementally refresh .apipe/graph/repo.duckdb
 apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans,
-                           # documentation, decision, feature-map
+                           # documentation, decision, feature-map, tests, untested
 apipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
 apipe decisions list      # list decision records (--status / --scope / --json)
 apipe decisions get KEY   # print one record, ## Decision body included (exit 3 if unknown)
@@ -953,6 +953,53 @@ whole. A row whose id or path is too long to show is left out, never cut.
 `omitted` counts what was left out and how many strings were shortened (in
 rows that are kept). A NAME argument that is not valid text is shown with its
 escapes written out.
+
+### Tests linked to code: `tests` and `untested`
+
+Every `apipe graph build` links a function or class to the test files that
+import it and call it (`TESTED_BY`, from the code node to the test node; first
+part of #421).
+
+```bash
+apipe graph query tests SYMBOL    # a name or a node id: the tests of each matching symbol
+apipe graph query untested        # top-level functions and classes with no linked test
+```
+
+An edge exists only when a test file (a file under a `tests` directory or named
+`test_*`; the rule `impact` uses, one definition for both) imports the module
+that defines the symbol, or the symbol itself, and calls or instantiates the
+name. The same bare name in another module gives no edge, and neither does an
+import without a call or a call without an import. The target is the test
+function that holds the call (the innermost enclosing function named `test*`);
+a call outside one, such as at module level, targets the test file. The edge is
+`syntactic` (confidence 0.8, or 0.7 when the name is re-exported through an
+`__init__.py`), pass `tested-by-import-call`, with the span of the first call
+and the callee text in `props`.
+
+Handled in Python: `import a.b`, `import a.b as m`, `from a.b import f`,
+`from a.b import f as g`, `from . import mod`, relative imports, and names
+re-exported through `__init__.py`. Modules are found from the repository root,
+`src/` and the test file's own directory. In TypeScript: named (`{ f as g }`)
+and namespace (`* as m`) imports of a relative path.
+
+Not linked, so `untested` over-reports: methods and calls through an instance
+(methods are not listed); star imports and `__all__`; imports inside functions
+count wherever they stand; a test that shadows an imported name; other Python
+roots (a monorepo package directory); TypeScript default imports, path aliases,
+bare package names, `new C()` and re-exports; a TypeScript test callback is an
+arrow function, so its edge targets the test file; a TypeScript test named
+`x.test.ts` outside a `tests` directory is not a test file; JavaScript and every
+other language. Without tree-sitter no function, class, call or import binding
+is read, so there are no links and both queries say so in `note`.
+
+The edges depend on two files, so every build derives them again for the whole
+snapshot and writes only what differs (incremental equals full). `untested`
+lists in file, line order and, like `tests`, carries the caveat that a missing
+edge is not proof. Both stay within 16 KiB as printed: names are shortened with
+a mark, rows that do not fit or whose id or path is too long are left out whole,
+and `omitted` counts them. `orphans`, `impact`, `references`, the graph view and
+the neighbors of a test node are as they were; `neighbors` of a code node shows
+its `TESTED_BY` edges.
 
 ### Release
 

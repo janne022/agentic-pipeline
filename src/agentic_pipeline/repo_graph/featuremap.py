@@ -120,6 +120,92 @@ def _keys_fit(name: str, row: Any) -> bool:
     return True
 
 
+def bound_listing(
+    result: dict[str, Any], top: str, child: str | None, max_bytes: int
+) -> dict[str, Any]:
+    """The same bound for a result that is one list of rows, each with an optional list.
+
+    ``result[top]`` holds rows with ``id``, ``file`` and ``name``; with ``child``
+    each row has ``result[top][i][child]``, rows of the same shape. The whole
+    ``result`` as printed fits ``max_bytes``: ``query`` and names are shortened
+    with a mark, rows are kept in order while they fit (a row that does not fit
+    is skipped and smaller ones after it are still tried), and a row whose id or
+    file is longer than ``MAX_KEY_BYTES`` is left out, never cut. Everything cut
+    is counted in ``omitted`` (``by_list`` names the lists).
+    """
+    shorten = _Shortened()
+    cost: dict[int, tuple[int, int]] = {}
+
+    def short(row: dict[str, Any]) -> dict[str, Any]:
+        before = (shorten.strings, shorten.bytes)
+        out = {**row, "name": shorten(row["name"])}
+        cost[id(out)] = (shorten.strings - before[0], shorten.bytes - before[1])
+        return out
+
+    def keys_fit(row: dict[str, Any]) -> bool:
+        return all(_text_bytes(str(row.get(k) or "")) <= MAX_KEY_BYTES for k in ("id", "file"))
+
+    query = shorten(result["query"]) if "query" in result else None
+    query_cost = (shorten.strings, shorten.bytes)
+    rows = [short(r) for r in result[top]]
+    kids = {
+        id(r): [short(c) for c in r[child]] if child else [] for r in rows
+    }
+    skeleton = {**result, top: []}
+    if query is not None:
+        skeleton["query"] = query
+    wide = 10**9
+    skeleton["omitted"] = {
+        "rows": wide, "bytes": wide, "strings_shortened": wide,
+        "by_list": {n: wide for n in (top, child) if n},
+    }
+    remaining = max_bytes - _size(skeleton)
+    cut = {top: 0, **({child: 0} if child else {})}
+    cut_bytes = 0
+    kept_short = [query_cost[0], query_cost[1]]
+
+    def room(row: Any) -> bool:
+        nonlocal remaining
+        need = _size(row) + 2
+        if need > remaining:
+            return False
+        remaining -= need
+        return True
+
+    def keep_short(row: dict[str, Any]) -> None:
+        strings, size = cost.get(id(row), (0, 0))
+        kept_short[0] += strings
+        kept_short[1] += size
+
+    kept: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for row in rows:
+        header = {**row, **({child: []} if child else {})}
+        if keys_fit(row) and room(header):
+            kept.append((header, row))
+            keep_short(row)
+            continue
+        cut[top] += 1
+        cut_bytes += _size(header)
+        for c in kids[id(row)]:
+            cut[child] += 1
+            cut_bytes += _size(c)
+    for header, row in kept:
+        for c in kids[id(row)]:
+            if keys_fit(c) and room(c):
+                header[child].append(c)
+                keep_short(c)
+            else:
+                cut[child] += 1
+                cut_bytes += _size(c)
+    dropped = sum(cut.values())
+    omitted: dict[str, Any] = {"rows": dropped, "bytes": cut_bytes + kept_short[1]}
+    if dropped:
+        omitted["by_list"] = {n: c for n, c in cut.items() if c}
+    if kept_short[0]:
+        omitted["strings_shortened"] = kept_short[0]
+    return {**skeleton, top: [h for h, _ in kept], "omitted": omitted}
+
+
 def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
     """Make the whole ``result`` fit ``max_bytes`` (as the CLI prints it).
 
