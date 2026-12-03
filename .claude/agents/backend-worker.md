@@ -28,11 +28,22 @@ Rules:
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
 
+## Workflow
+
+In this order:
+1. Locate: before changing a symbol, use `graph_definition`, then
+   `graph_references` / `graph_neighbors` for its callers and dependents and
+   `graph_imports` for module dependencies. With no snapshot, use Grep.
+2. Read what you need with Read.
+3. Edit with Edit (Write for new files). Add or update tests, failure path included.
+4. Test: run the focused tests with `wsl_pytest`. Without it, run pytest in Bash.
+5. Gates: run `run_gates`. Without it, run the repository's gate command in Bash.
+6. Push your feature branch with an explicit refspec.
+7. Report as in the final message above.
+
 ## Code graph (apipe MCP tools)
 
-Before changing a symbol, use `graph_definition` to locate it and
-`graph_references` / `graph_neighbors` to find its callers and dependents; use
-`graph_imports` for module dependencies. Before writing the PR's `## Decisions`,
+Before writing the PR's `## Decisions`,
 run `decisions_list` (filter by `scope`) and `decisions_get` for each accepted
 decision whose scope the diff touches.
 Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
@@ -41,23 +52,20 @@ unless asked (`apipe graph build --repo <repo>`).
 
 ## Efficient tool use
 
-Output you read is context you pay for. A mining pass over 28 subagent
-transcripts (1,547 tool calls) found most of it spent on the habits below.
+Output you read is context you pay for.
 
-- **Search with the Grep tool, not shell `grep`/`find`.** It is ripgrep: use
+- **Search with the Grep tool, not shell `grep`/`find`.** Use
   `output_mode: "content"` with `-C` and `head_limit`, or `files_with_matches`.
-  Then Read the lines you need with `offset`/`limit`. No `grep -n -A40` dumps,
-  no `sed -n`/`cat`/`head` to read a file. (Seen: 216 shell grep/find calls
-  against 2 Grep-tool uses; 110 `grep -A40`-style dumps.)
-- **Edit files with the Edit tool**, not a python heredoc doing a string
-  replace. (Seen: 86 heredoc edits.)
+  Then Read the lines you need with `offset`/`limit`. No `grep -A40` dumps, no
+  `sed -n`/`cat`/`head` to read a file.
+- **Edit files with the Edit tool**, not a python heredoc string replace.
 - **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
-  background command notifies you when it finishes. (Seen: 70 polls.)
+  background command notifies you when it finishes.
 - **Use the `apipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
-  returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
-  - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
-    snapshot of the worktree; counts, failing ids, traceback tails. Not
-    `wsl ... pytest | tail`.
+  returns a bounded summary; raise `max_bytes` if you must. Where they are
+  absent, run the plain command and keep its output short.
+  - `wsl_pytest(worktree, args)`: pytest in the WSL runner on a snapshot of the
+    worktree; counts, failing ids, traceback tails. Not `wsl ... pytest | tail`.
   - `pr_state(worktree, pr)`: head/base, local HEAD match, mergeability,
     required and other checks, acceptance tick counts, last qa-judge verdict.
   - `ci_failure(worktree, pr_or_run)`: failed jobs with only the pytest
