@@ -8,9 +8,11 @@ Statuses: PASS / FAIL / SKIP / WARN.
 from __future__ import annotations
 
 import json
+import locale
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -76,6 +78,18 @@ def format_gate_report(gate: dict[str, Any]) -> list[str]:
     for line in gate.get("notes", []):
         lines.append(f"  note: {line}")
     return lines
+
+
+def print_report_line(line: str, file: Any = None) -> None:
+    """Print one report line; text the stream cannot encode (U+FFFD from an
+    undecodable diff byte, any non-ASCII on a cp1252 console) is shown as
+    backslash escapes instead of raising (#558)."""
+    stream = sys.stdout if file is None else file
+    try:
+        print(line, file=stream)
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        print(line.encode(enc, "backslashreplace").decode(enc), file=stream)
 
 
 def run_checks(
@@ -303,9 +317,8 @@ def _run_gate(
 
     started = time.time()
     try:
-        proc = subprocess.run(
-            cmd, shell=True, cwd=workdir, env=env, capture_output=True,
-            text=True, timeout=timeout,
+        proc = _run_program(
+            cmd, shell=True, cwd=workdir, env=env, timeout=timeout,
         )
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
@@ -315,6 +328,37 @@ def _run_gate(
     _ = started
     status = "PASS" if ok else "FAIL"
     return _gate_entry(name, kind, status, [] if ok else [f"{cmd}: {detail}"], [], [])
+
+
+CRLF, CR, LF = chr(13) + chr(10), chr(13), chr(10)
+
+
+def _decode_output(raw: bytes | None) -> str:
+    """Program output as text, and it never raises (#558). Valid UTF-8 is read
+    as UTF-8. Anything else is read with the code page text mode used before:
+    the locale code page on Windows, UTF-8 on Linux, undecodable bytes become
+    U+FFFD. CR LF and CR become LF, as text mode did."""
+    if not raw:
+        return ""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        codepage = locale.getpreferredencoding(False) if os.name == "nt" else "utf-8"
+        try:
+            text = raw.decode(codepage, errors="replace")
+        except LookupError:
+            text = raw.decode("utf-8", errors="replace")
+    return text.replace(CRLF, LF).replace(CR, LF)
+
+
+def _run_program(cmd, **kwargs) -> subprocess.CompletedProcess:
+    """`subprocess.run` for a target repo's own command: output captured as
+    bytes and decoded by `_decode_output`, so a gate that prints a byte that is
+    not UTF-8 gets a result from its exit code, as before."""
+    proc = subprocess.run(cmd, capture_output=True, **kwargs)
+    proc.stdout = _decode_output(proc.stdout)
+    proc.stderr = _decode_output(proc.stderr)
+    return proc
 
 
 def _skipped(notes: list[str]) -> bool:
@@ -345,17 +389,16 @@ def _run_contract_drift(
         )
 
     try:
-        gen = subprocess.run(gen_cmd, shell=True, cwd=workdir, env=env,
-                             capture_output=True, text=True, timeout=timeout,
-                             check=False)
+        gen = _run_program(gen_cmd, shell=True, cwd=workdir, env=env,
+                           timeout=timeout, check=False)
         if gen.returncode != 0:
             detail = (gen.stdout + gen.stderr).strip()[-2000:]
             msg = f"gen_cmd failed (exit {gen.returncode}): {gen_cmd}: {detail}"
             if fail_hint:
                 msg += f" — {fail_hint}"
             return _gate_entry("contract-drift", "declared", "FAIL", [msg], [], [])
-        proc = subprocess.run(check_cmd, shell=True, cwd=repo_root, env=env,
-                              capture_output=True, text=True, timeout=timeout)
+        proc = _run_program(check_cmd, shell=True, cwd=repo_root, env=env,
+                            timeout=timeout)
         drift = proc.returncode != 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -401,8 +444,8 @@ def _run_e2e(
 
     def cleanup() -> str | None:
         try:
-            result = subprocess.run([*compose, "down"], cwd=repo_root, env=command_env,
-                                    capture_output=True, text=True, timeout=60, check=False)
+            result = _run_program([*compose, "down"], cwd=repo_root, env=command_env,
+                                  timeout=60, check=False)
         except (subprocess.SubprocessError, OSError) as exc:
             return f"compose cleanup failed: {exc}"
         if result.returncode != 0:
@@ -411,9 +454,9 @@ def _run_e2e(
 
     if services:
         try:
-            subprocess.run(
+            _run_program(
                 [*compose, "up", "-d", *services],
-                cwd=repo_root, env=command_env, capture_output=True, text=True,
+                cwd=repo_root, env=command_env,
                 timeout=timeout, check=True,
             )
         except (subprocess.SubprocessError, OSError) as e:
@@ -426,8 +469,8 @@ def _run_e2e(
 
     cleanup_error = None
     try:
-        proc = subprocess.run(gate["cmd"], shell=True, cwd=workdir, env=command_env,
-                              capture_output=True, text=True, timeout=timeout)
+        proc = _run_program(gate["cmd"], shell=True, cwd=workdir, env=command_env,
+                            timeout=timeout)
         ok = proc.returncode == 0
         detail = (proc.stdout + proc.stderr).strip()[-2000:]
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -680,5 +723,5 @@ def _write_artifact(repo_root: Path, data: dict[str, Any]) -> None:
     artifacts = repo_root / ".apipe" / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
     (artifacts / "last-check.json").write_text(
-        json.dumps(data, indent=2, sort_keys=True)
+        json.dumps(data, indent=2, sort_keys=True), encoding="utf-8"
     )

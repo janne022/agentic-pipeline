@@ -188,7 +188,56 @@ NOT_IMPLEMENTED = {
     "rust": re.compile(r"\btodo!\(|\bunimplemented!\("),
     "node": re.compile(r"throw new Error\(\s*['\"]not implemented['\"]\s*\)", re.I),
 }
-PRAGMA_RE = re.compile(r"g0:allow:([\w-]+)\s*(.*)")
+# An allow marker is `<prefix>:allow:<rule> <reference>`. One rule for every gate
+# (#558): U+FFFD, the stand-in for an undecodable byte, is never part of a valid
+# marker. It is kept in the rule-name group, so a marker whose name touches one
+# (`secrets` + bad byte, `secr` + bad byte + `ets`) names no rule and counts for
+# none, as the byte decodes to a letter on main. For text without U+FFFD the
+# pattern matches exactly as `([\w-]+)\s*(.*)` did.
+_BAD_BYTE = chr(0xFFFD)
+
+
+def allow_marker_re(prefix: str) -> "re.Pattern[str]":
+    return re.compile(re.escape(prefix) + r":allow:([\w" + _BAD_BYTE + r"-]+)\s*(.*)")
+
+
+def marker_reference(raw: str) -> str:
+    """The reference text of a marker: `raw` stripped, but "" when nothing but
+    U+FFFD and whitespace is left, since a bad byte is no reference (#558)."""
+    ref = raw.strip()
+    return ref if ref.replace(_BAD_BYTE, "").strip() else ""
+
+
+_CLOSERS = ("*/", "*/}", "*/)", "*/};", "*/,")
+
+
+def allow_reference(pattern: "re.Pattern[str]", text: str, rule: str, closers: bool = True) -> str | None:
+    """Reference of the allow marker for `rule` on `text`, else None (#558).
+
+    None: no marker for this rule counts here; "": a marker for it has no
+    reference (`pragma-no-reference`). Like main, only the first marker is
+    consulted, and it swallows the rest of the line. The one rule for U+FFFD: a
+    first marker whose name contains it excuses nothing (the byte might have been
+    a letter), and no later marker excuses anything either, but a later marker
+    for `rule` without a reference is still reported (the byte might have been
+    a non-letter, which would have ended the garbled marker).
+    """
+    def reference(m: "re.Match[str]") -> str:
+        ref = marker_reference(m.group(2))
+        return "" if closers and ref.replace(_BAD_BYTE, "").strip() in _CLOSERS else ref
+
+    m = pattern.search(text)
+    if m is None:
+        return None
+    if _BAD_BYTE not in m.group(1):
+        return reference(m) if m.group(1) == rule else None
+    while m := pattern.search(text, m.start() + 1):
+        if m.group(1) == rule and not reference(m):
+            return ""
+    return None
+
+
+PRAGMA_RE = allow_marker_re("g0")
 
 
 @dataclass
@@ -730,13 +779,7 @@ def _pragma_reference(text: str, rule: str) -> str | None:
     `*/}` — is comment punctuation, not a reference, so `{/* g0:allow:rule */}`
     stays reference-less and cannot smuggle an allow past that rule.
     """
-    pm = PRAGMA_RE.search(text)
-    if pm is None or pm.group(1) != rule:
-        return None
-    reference = pm.group(2).strip()
-    if reference in ("*/", "*/}", "*/)", "*/};", "*/,"):
-        return ""
-    return reference
+    return allow_reference(PRAGMA_RE, text, rule)
 
 
 def _child_is_icon(line: str) -> bool:

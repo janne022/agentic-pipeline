@@ -1065,7 +1065,7 @@ def _check(repo: Path, args) -> int:
         DiffResolutionError,
         read_diff,
     )
-    from .runner import format_gate_report, run_checks
+    from .runner import format_gate_report, print_report_line, run_checks
 
     # Read the diff BEFORE any gate runs, and fail loudly if it cannot be
     # read. A gate ladder that scanned nothing must never look like one that
@@ -1090,7 +1090,7 @@ def _check(repo: Path, args) -> int:
         return 2
 
     for line in receipt.summary_lines():
-        print(line)
+        print_report_line(line)
 
     # EMPTY is a distinct state from PASS: the branch genuinely has no changes
     # against the base. That is a fact about the branch, not a clean scan, so
@@ -1106,7 +1106,7 @@ def _check(repo: Path, args) -> int:
         only=args.gates or None, diff_receipt=receipt,
     )
     artifact = json.loads(
-        (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
+        (repo / ".apipe" / "artifacts" / "last-check.json").read_text(encoding="utf-8")
     )
     # A manifest that cannot be validated records WHY in the artifact and no
     # gate runs; print it too, or exit 2 reaches the caller with no reason.
@@ -1117,7 +1117,7 @@ def _check(repo: Path, args) -> int:
         # `runner.format_gate_report`. Duplicating the format here is what let
         # the two surfaces disagree about what a run reported.
         for line in format_gate_report(gate):
-            print(line)
+            print_report_line(line)
     return code
 
 def _artifact_path(repo: Path):

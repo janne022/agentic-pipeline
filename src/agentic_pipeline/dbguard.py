@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .g0 import Violation, parse_diff
+from .g0 import Violation, allow_marker_re, allow_reference, parse_diff
 
 
 @dataclass
@@ -85,7 +85,7 @@ _NAME = re.compile(r"[`\"'\[]?([A-Za-z0-9_.\-]+)[`\"'\]]?")
 # vendoring this module into `.apipe/pipeline/` made any diff touching it fail
 # db-guard on this file's own docstring and op regex, with no way to record the
 # escape.
-DB_PRAGMA_RE = re.compile(r"db-guard:allow:([\w-]+)\s*(.*)")
+DB_PRAGMA_RE = allow_marker_re("db-guard")
 
 
 def _pragma_reference(text: str, rule: str) -> str | None:
@@ -95,13 +95,7 @@ def _pragma_reference(text: str, rule: str) -> str | None:
     with no reference (its own `pragma-no-reference` violation). Comment
     punctuation such as `*/`/`*/}` is not a reference either, exactly as in g0.
     """
-    pm = DB_PRAGMA_RE.search(text)
-    if pm is None or pm.group(1) != rule:
-        return None
-    reference = pm.group(2).strip()
-    if reference in ("*/", "*/}", "*/)", "*/};", "*/,"):
-        return ""
-    return reference
+    return allow_reference(DB_PRAGMA_RE, text, rule)
 
 
 def _maybe_allow(result: DbGuardResult, f, line_no: int, text: str, rule: str, emit) -> None:

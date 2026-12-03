@@ -23,7 +23,8 @@ import sys
 from pathlib import Path
 
 from .runner import (
-    format_gate_report, format_run_summary, run_checks, write_step_summary,
+    format_gate_report, format_run_summary, print_report_line, run_checks,
+    write_step_summary,
 )
 
 VENDORED_LABEL = "vendored runner"
@@ -87,7 +88,8 @@ def _read_diff(root: Path, label: str):
     command = f"git diff --unified=0 {spec}"
     proc = subprocess.run(
         ["git", "diff", "--unified=0", spec],
-        cwd=root, capture_output=True, text=True, check=False,
+        cwd=root, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
     )
     if proc.returncode != 0:
         print(f"{label}: `{command}` exited {proc.returncode}: "
@@ -240,7 +242,7 @@ def _write_empty_artifact(root: Path, receipt):
     out.write_text(json.dumps(
         {"exit_code": 0, "gates": [], "stopped_early": False, "diff": receipt},
         indent=2, sort_keys=True,
-    ))
+    ), encoding="utf-8")
 
 
 def main(root, gates, label: str = VENDORED_LABEL) -> int:
@@ -283,7 +285,7 @@ def main(root, gates, label: str = VENDORED_LABEL) -> int:
         print(f"config error: {error}", file=sys.stderr)
     for gate in gates_recorded:
         for line in format_gate_report(gate):
-            print(line)
+            print_report_line(line)
     # The workflow summary is where a reader of the run looks first, and it
     # is the only place a SKIP can be told apart from a gate that never
     # fired (card t_9e963c3f, D-CI.3). Written from the SAME artifact the
