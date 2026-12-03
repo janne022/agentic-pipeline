@@ -184,3 +184,19 @@ class TestRunChecks:
         data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["pr-checklist"]["status"] == "SKIP"
+
+
+def test_gate_command_printing_a_code_page_byte_gives_a_normal_result(tmp_path):
+    """A gate tool may print 0xE5 (a lone byte in cp1252, invalid UTF-8) (#558)."""
+    import subprocess
+    import sys
+
+    from agentic_pipeline.runner import _run_gate
+
+    script = tmp_path / "emit_e5.py"
+    script.write_text("import sys\nsys.stdout.buffer.write(b'\xe5')\nsys.exit(1)\n", encoding="utf-8")
+    gate = {"name": "unit", "kind": "declared",
+            "cmd": subprocess.list2cmdline([sys.executable, str(script)])}
+    entry = _run_gate(gate, tmp_path, None, "", None)
+    assert entry["status"] == "FAIL"
+    assert "emit_e5.py" in entry["violations"][0]

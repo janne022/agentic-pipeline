@@ -314,7 +314,7 @@ def _run_ladder_in_worktree(
         argv = [*argv, "--base", base]
         try:
             proc2 = subprocess.run(
-                argv, cwd=wt_path, capture_output=True, text=True, encoding="utf-8", check=False,
+                argv, cwd=wt_path, capture_output=True, text=True, check=False,
             )
         except OSError as exc:
             return 2, [("ladder", f"FAIL: cannot execute {argv[0]}: {exc}")]

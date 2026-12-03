@@ -172,7 +172,7 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
     env = {k: v for k, v in os.environ.items() if not k.startswith('P1_') and k != 'DATABASE_URL'}
     env['PLAYWRIGHT_BROWSERS_PATH'] = str(root / '.apipe/artifacts/pipeline-v2/browsers')  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public browser-cache environment key
     env.update(P1_MUTATION=mutation, P1_ORACLE=oracle, P1_ARTIFACTS=str(output))
-    run = subprocess.run(argv, cwd=root, env=env, text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    run = subprocess.run(argv, cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
     (output / 'runner.log').write_text(run.stdout)
     raw = json.loads(report.read_text())
     required = required_cases if required_cases is not None else {DB_CASE if name else HARNESS_CASE}

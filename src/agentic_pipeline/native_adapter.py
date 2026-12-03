@@ -32,7 +32,7 @@ def probe_native_environment() -> dict[str, Any]:
 
     # Discover version
     try:
-        ver_out = subprocess.check_output(cmd + ["--version"], text=True, encoding="utf-8", timeout=15, stderr=subprocess.STDOUT)
+        ver_out = subprocess.check_output(cmd + ["--version"], text=True, timeout=15, stderr=subprocess.STDOUT)
         ver_match = re.search(r"Hermes Agent (v[0-9\.\+a-zA-Z_\-]+)", ver_out)
         version = ver_match.group(1) if ver_match else "unknown"
     except Exception as exc:
@@ -69,7 +69,7 @@ print(json.dumps(caps))
     try:
         probe_res = subprocess.check_output(
             [cmd[0], "-I", "-c", probe_code],
-            text=True, encoding="utf-8",
+            text=True,
             timeout=15,
             stderr=subprocess.PIPE,
         ).strip()
@@ -134,7 +134,7 @@ from hermes_cli import kanban_db_scheduled_wait as ksw
             [self.python_cmd[0], "-I", "-c", runner_script],
             env=env,
             capture_output=True,
-            text=True, encoding="utf-8",
+            text=True,
             timeout=30,
         )
         if proc.returncode != 0:

@@ -72,7 +72,7 @@ def _run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> in
     elsewhere it falls back to killing the child (a Windows job object is not implemented).
     """
     posix = os.name == "posix"
-    with subprocess.Popen(argv, cwd=cwd, text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    with subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           start_new_session=posix) as proc:
         try:
             proc.communicate(timeout=timeout)
