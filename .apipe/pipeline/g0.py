@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 EXTENSION_LANG = {
@@ -49,17 +49,26 @@ class DiffFile:
 #
 # The rules then see the whole line. Python and JavaScript end a source line at some
 # of these characters, so text after one can be code even when the text before it
-# is a comment. The gates therefore look at a line that holds one of them in
-# three ways, and report what any of them finds: (1) each part between two of
-# them as a line of its own (a part has its own allow marker, comment and
-# indentation); (2) the whole line with each of them read as a space, with each of
-# them removed, and with its non-empty parts joined by a space, so a token a
-# character splits (`throw\x0bnew Error(`) or sits inside (`Error\x0b(`) is found
-# as it is on a normal line. An allow marker
-# counts only in (1), for the part it stands in: a marker excuses what it excuses on a
-# normal line, never the text on the other side of the character (the stricter
-# choice where git's line and the language's line differ). A finding of (2) or (3)
-# is dropped when (1) already handled the same rule on that line.
+# is a comment. A "special line" is an added line that holds one of the nine (the
+# one CR that ends a CRLF line is stripped by `parse_diff`, so it is not one).
+# The three gates scan the added lines of a file that has a special line once per
+# view (`file_views`): the whole line with each character read as a space; with
+# each removed; with its non-empty parts joined by a space; and with each part as
+# a line of its own. The findings are the union, once per rule and line
+# (`scan_file_views`). So a token a character splits (`throw\x0bnew Error(`) or
+# sits inside (`Error\x0b(`) is found as on a normal line, and an exemption that
+# holds in one view (a test path is per file, a placeholder value, `abstractmethod`,
+# a comment-only line, ...) never silences another.
+#
+# On a special line no allow marker excuses anything, in any gate: the text the
+# marker would cover is not the same for git, Python and JavaScript, and the
+# stricter choice is no excuse. A bare or garbled marker is reported as on a normal
+# line. A finding on a special line says so (`NO_MARKER_NOTE`).
+NO_MARKER_NOTE = (
+    "(allow markers do not count on a line that holds CR, VT, FF, FS, GS, RS, NEL, "
+    "U+2028 or U+2029: git, Python and JavaScript end a line at different ones, so "
+    "no text can be shown to be covered; remove the character or move the code)"
+)
 LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 _BREAK_RE = re.compile("[" + LINE_BREAKS + "]")
 _BREAK_AS_SPACE = str.maketrans({c: " " for c in LINE_BREAKS})
@@ -85,43 +94,92 @@ def line_parts(text: str) -> list[str]:
     return _BREAK_RE.split(text) if _BREAK_RE.search(text) else [text]
 
 
-def _whole_line_views(text: str) -> list[str]:
-    # Each as a space; each removed; the non-empty parts joined by one space (a
-    # character at the start or end of the line is then no indentation).
-    views = [
+def line_views(text: str) -> list[str]:
+    """The whole-line views of a special line: each character read as a space, each
+    removed, and the non-empty parts joined by one space (a character at the start
+    or end is then no indentation). A normal line has one view, itself."""
+    if not _BREAK_RE.search(text):
+        return [text]
+    return [
         text.translate(_BREAK_AS_SPACE), text.translate(_BREAK_REMOVED),
         " ".join(p for p in _BREAK_RE.split(text) if p),
     ]
-    return list(dict.fromkeys(views))
 
 
-def line_units(result, added: list[tuple[int, str]]):
-    """Yield (line number, text, index, blind) for the lines to scan.
+def is_special_line(text: str) -> bool:
+    """True when an added line holds one of the nine characters."""
+    return _BREAK_RE.search(text) is not None
 
-    A line without the characters is yielded once, as it is. Any other is yielded
-    as its parts (blind False; the index counts parts over the whole file), then
-    as its whole-line views (blind True; the index is that of the line in `added`). `result._seen` is the set of rules the parts
-    handled (a finding, an excuse or a bad marker) and `result._blind` tells the
-    consumer which kind it is looking at: see the note above.
+
+def special_lines(added: list[tuple[int, str]]) -> frozenset[int]:
+    return frozenset(n for n, t in added if _BREAK_RE.search(t))
+
+
+def file_views(added: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+    """The added lines as the views a gate scans, see the note above.
+
+    A file without a special line has one view, `added` itself. Else the views are
+    the three whole-line ones (every special line read the same way) and the parts
+    (every part a line of its own, with the number of its line); equal views once.
     """
-    idx = 0
-    for line_at, (line_no, text) in enumerate(added):
-        parts = line_parts(text)
-        if len(parts) == 1:
-            yield line_no, text, idx, False
-            idx += 1
-            continue
-        result._seen = set()
-        try:
-            for part in parts:
-                yield line_no, part, idx, False
-                idx += 1
-            result._blind = True
-            for view in _whole_line_views(text):
-                yield line_no, view, line_at, True
-        finally:
-            result._blind = False
-            result._seen = None
+    if not any(_BREAK_RE.search(t) for _n, t in added):
+        return [added]
+    views = [[(n, line_views(t)[k if is_special_line(t) else 0]) for n, t in added] for k in range(3)]
+    views.append([(n, p) for n, t in added for p in line_parts(t)])
+    unique: list[list[tuple[int, str]]] = []
+    for view in views:
+        if view not in unique:
+            unique.append(view)
+    return unique
+
+
+def _finding_key(name: str, item, special: frozenset[int]):
+    if isinstance(item, str):
+        return (name, item)
+    if item.line in special:
+        return (name, item.rule, item.path, item.line)  # once per rule and line
+    return (name, item.rule, item.path, item.line, item.evidence)
+
+
+def scan_file_views(result, f: "DiffFile", scan, added=None) -> None:
+    """Run `scan(view)` over each view of the file's added lines and merge.
+
+    `result._special` is the set of special line numbers while a scan runs: a gate
+    lets no allow marker excuse a line in it. A file without a special line is
+    scanned once, as it always was. Otherwise the first view's findings are kept
+    as they come, and a finding of a later view is added unless the same rule on
+    the same line (the same text, on a normal line) was found already. Findings
+    on a special line, but a bare or garbled marker, carry `NO_MARKER_NOTE`.
+    """
+    added = f.added if added is None else added
+    views = file_views(added)
+    if views == [added]:
+        result._special = frozenset()
+        scan(added)
+        return
+    special = special_lines(added)
+    names = [n for n in ("violations", "warnings", "notes") if hasattr(result, n)]
+    seen: set = set()
+    result._special = special
+    try:
+        for vi, view in enumerate(views):
+            before = {n: len(getattr(result, n)) for n in names}
+            scan(view)
+            for n in names:
+                lst = getattr(result, n)
+                new = lst[before[n]:]
+                del lst[before[n]:]
+                for item in new:
+                    key = _finding_key(n, item, special)
+                    on_special = not isinstance(item, str) and item.line in special
+                    if key in seen and (vi > 0 or on_special):
+                        continue
+                    seen.add(key)
+                    if on_special and item.rule != "pragma-no-reference":
+                        item = replace(item, evidence=f"{item.evidence} {NO_MARKER_NOTE}")
+                    lst.append(item)
+    finally:
+        result._special = frozenset()
 
 
 def _unprefix(value: str, prefix: str) -> str | None:
@@ -195,6 +253,11 @@ def _header_block(diff_lines: list[str], start: int) -> list[str]:
     return diff_lines[start:end]
 
 
+def _drop_cr(text: str) -> str:
+    """The line without the one CR that ends a CRLF line; any other CR stays."""
+    return text[:-1] if text.endswith(chr(13)) else text
+
+
 def parse_diff(diff_text: str) -> list[DiffFile]:
     """Parse a unified diff into DiffFile records with correct new-file line numbers."""
     files: list[DiffFile] = []
@@ -230,10 +293,10 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
                 old_line = int(old_m.group(1)) if old_m else 1
             continue
         if line.startswith("+"):
-            current.added.append((new_line, line[1:].rstrip("\r")))
+            current.added.append((new_line, _drop_cr(line[1:])))
             new_line += 1
         elif line.startswith("-"):
-            current.removed.append((old_line, line[1:].rstrip("\r")))
+            current.removed.append((old_line, _drop_cr(line[1:])))
             old_line += 1
         else:
             new_line += 1
@@ -535,8 +598,7 @@ class G0Result:
     _test_files: int = field(default=0, repr=False)
     _test_net_removed: int = field(default=0, repr=False)
     _test_paths: list[str] = field(default_factory=list, repr=False)
-    _seen: set[str] | None = field(default=None, repr=False)  # see line_units
-    _blind: bool = field(default=False, repr=False)
+    _special: frozenset[int] = field(default=frozenset(), repr=False)  # see scan_file_views
 
     def __iter__(self):
         return iter(self.violations)
@@ -1073,12 +1135,9 @@ def _scan_ui_rules(f: DiffFile, result: G0Result) -> None:
     _scan_ui_list_empty_state(f, result)
 
 
-def _empty_python_body(added: list[tuple[int, str]], idx: int, text: str | None = None) -> bool:
-    """def at added[idx]; True when the first body line is pass/... (regex fallback).
-
-    `text` stands for the def line when a whole-line view of it is scanned."""
-    line = added[idx][1] if text is None else text
-    def_indent = len(line) - len(line.lstrip())
+def _empty_python_body(added: list[tuple[int, str]], idx: int) -> bool:
+    """def at added[idx]; True when the first body line is pass/... (regex fallback)."""
+    def_indent = len(added[idx][1]) - len(added[idx][1].lstrip())
     for _, text in added[idx + 1 : idx + 4]:
         if not text.strip() or text.strip().startswith("#"):
             continue
@@ -1098,27 +1157,20 @@ def _maybe_allow(
 ) -> None:
     """Emit a violation unless an allow-pragma with a reference covers the line.
 
-    On a whole-line view of a line that holds a line-ending character no marker
-    counts, and a rule the parts of the line already handled is not reported twice
-    (see `line_units`)."""
-    if result._blind:
-        if rule not in result._seen:
-            result._seen.add(rule)
-            emit()
-        return
-    if result._seen is not None:
-        result._seen.add(rule)
+    On a special line (see `scan_file_views`) a marker with a reference excuses
+    nothing; a bare one is still reported."""
     reference = _pragma_reference(text, rule)
     if reference is not None:
-        if reference:
+        if not reference:
+            result.violations.append(
+                Violation("pragma-no-reference", f.path, line_no, text.strip())
+            )
+            return
+        if line_no not in result._special:
             result.notes.append(
                 f"g0: allowed {rule} at {f.path}:{line_no} (reference: {reference})"
             )
             return
-        result.violations.append(
-            Violation("pragma-no-reference", f.path, line_no, text.strip())
-        )
-        return
     emit()
 
 
@@ -1137,86 +1189,74 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
         else:
             eff_lang = f.language
         if eff_lang is None:
-            continue
+            continue  # per file
 
-        # The parts of a line that holds a line-ending character are lines of
-        # their own for every rule that looks at neighbours (`xf`).
-        xf = DiffFile(f.path, [(n, p) for n, t in f.added for p in line_parts(t)],
-                      [(n, p) for n, t in f.removed for p in line_parts(t)], f.deleted)
-        # What follows a line, as a whole-line view of it reads it.
-        spaced = [(n, t.translate(_BREAK_AS_SPACE)) for n, t in f.added]
-        # index in `spaced` of the line a part belongs to, for the last part of a line
-        last_part = {}
-        part_no = 0
-        for at, (_n, t) in enumerate(f.added):
-            part_no += len(line_parts(t))
-            last_part[part_no - 1] = at
-        in_protocol = False
-        prev_line = ""
-        for line_no, text, i, blind in line_units(result, f.added):
-            stripped = text.strip()
+        def line_rules(view, f=f, eff_lang=eff_lang):
+            view_f = DiffFile(f.path, view, f.removed, f.deleted)
+            _scan_lines(view_f, result, eff_lang)
+            _scan_skip_markers(view_f, result, eff_lang)
 
-            # python: class X(Protocol) opens an empty-body exemption scope
-            if eff_lang == "python" and not blind:
-                if re.match(r"class\s+\w+[^:]*Protocol", text):
-                    in_protocol = True
-                elif re.match(r"class\s+\w+", text):
-                    in_protocol = False
+        def ui_rules(view, f=f):
+            _scan_ui_rules(DiffFile(f.path, view, f.removed, f.deleted), result)
 
-            # TODO tokens (all languages, comments or strings alike)  # g0:allow:TODO apipe-vendor: comment names the rule, not a TODO
-            m = TODO_RE.search(text)
-            if m:
-                _maybe_allow(
-                    result,
-                    f,
-                    line_no,
-                    text,
-                    m.group(1),
-                    lambda: result.violations.append(
-                        Violation("todo-token", f.path, line_no, stripped)
-                    ),
-                )
+        scan_file_views(result, f, line_rules)
+        _scan_test_deletion(f, result, eff_lang)  # counts lines: once per file
+        _scan_comment_out(f, result, eff_lang)  # counts lines: once per file
+        scan_file_views(result, f, ui_rules)
+    summarize_test_deletion(files, result)
+    return result
 
-            # not-implemented tokens per language
-            ni = NOT_IMPLEMENTED.get(eff_lang)
-            if ni and ni.search(text):
-                _maybe_allow(
-                    result,
-                    f,
-                    line_no,
-                    text,
-                    "not-implemented",
-                    lambda: result.violations.append(
-                        Violation("not-implemented", f.path, line_no, stripped)
-                    ),
-                )
 
-            # empty-body (python): def with only pass/...
-            if eff_lang == "python" and re.match(r"def\s+\w+", text):
-                if (_empty_python_body(spaced, i, text) if blind
-                        else _empty_python_body(xf.added, i)
-                        or (i in last_part and _empty_python_body(spaced, last_part[i], text))
-                        ) and not in_protocol:
-                    exempt = prev_line.strip().startswith("@") and (
-                        "abstractmethod" in prev_line
-                    )
-                    if not exempt:
-                        _maybe_allow(
-                            result,
-                            f,
-                            line_no,
-                            text,
-                            "empty-body",
-                            lambda: result.violations.append(
-                                Violation("empty-body", f.path, line_no, stripped)
-                            ),
-                        )
-            # empty-body (node/ts): empty arrow-function body
-            empty_arrow_text = (
-                _MOCK_NOOP_RE.sub("", text) if is_js_test_file(f.path) else text
+def _scan_lines(f: DiffFile, result: G0Result, eff_lang: str) -> None:
+    """The per-line rules over `f.added`: the todo and not-implemented tokens, empty
+    bodies. `in_protocol` and `prev_line` are per scan, so they are per view."""
+    in_protocol = False
+    prev_line = ""
+    for i, (line_no, text) in enumerate(f.added):
+        stripped = text.strip()
+
+        # python: class X(Protocol) opens an empty-body exemption scope
+        if eff_lang == "python":
+            if re.match(r"class\s+\w+[^:]*Protocol", text):
+                in_protocol = True
+            elif re.match(r"class\s+\w+", text):
+                in_protocol = False
+
+        # TODO tokens (all languages, comments or strings alike)  # g0:allow:TODO apipe-vendor: comment names the rule, not a TODO
+        m = TODO_RE.search(text)
+        if m:
+            _maybe_allow(
+                result,
+                f,
+                line_no,
+                text,
+                m.group(1),
+                lambda: result.violations.append(
+                    Violation("todo-token", f.path, line_no, stripped)
+                ),
             )
-            if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", empty_arrow_text):
-                if not f.path.endswith(".d.ts") and "abstract" not in text:
+
+        # not-implemented tokens per language
+        ni = NOT_IMPLEMENTED.get(eff_lang)
+        if ni and ni.search(text):
+            _maybe_allow(
+                result,
+                f,
+                line_no,
+                text,
+                "not-implemented",
+                lambda: result.violations.append(
+                    Violation("not-implemented", f.path, line_no, stripped)
+                ),
+            )
+
+        # empty-body (python): def with only pass/...
+        if eff_lang == "python" and re.match(r"def\s+\w+", text):
+            if _empty_python_body(f.added, i) and not in_protocol:
+                exempt = prev_line.strip().startswith("@") and (
+                    "abstractmethod" in prev_line
+                )
+                if not exempt:
                     _maybe_allow(
                         result,
                         f,
@@ -1227,15 +1267,24 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                             Violation("empty-body", f.path, line_no, stripped)
                         ),
                     )
+        # empty-body (node/ts): empty arrow-function body
+        empty_arrow_text = (
+            _MOCK_NOOP_RE.sub("", text) if is_js_test_file(f.path) else text
+        )
+        if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", empty_arrow_text):
+            if not f.path.endswith(".d.ts") and "abstract" not in text:
+                _maybe_allow(
+                    result,
+                    f,
+                    line_no,
+                    text,
+                    "empty-body",
+                    lambda: result.violations.append(
+                        Violation("empty-body", f.path, line_no, stripped)
+                    ),
+                )
 
-            if not blind:
-                prev_line = text
-
-        _scan_test_deletion(f, result, eff_lang)
-        _scan_comment_out(xf, result, eff_lang)
-        _scan_ui_rules(xf, result)
-    summarize_test_deletion(files, result)
-    return result
+        prev_line = text
 
 
 def _normalize_code_line(text: str, comment_prefix: str) -> str:
@@ -1247,38 +1296,66 @@ def _normalize_code_line(text: str, comment_prefix: str) -> str:
 
 
 def _scan_comment_out(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    """Removed code that reappears commented. A line counts once, whatever
+    characters it holds; it pairs if one of its parts or views matches one of
+    the parts or views of an added comment. Whether a removed line is code is
+    judged in each of the three whole-line views in turn, and the strictest
+    outcome is reported (a violation over a warning)."""
     if f.path.lower().endswith(".sql"):
         prefix = "--"  # SQL line comments, whatever language the diff census picked
     else:
         prefix = "#" if (eff_lang or "python") == "python" else "//"
-    removed_code: list[str] = []
-    for _, text in f.removed:
-        s = text.strip()
-        if not s or s.startswith(prefix):
-            continue  # removed line was itself a comment -> never pairs
-        removed_code.append(_normalize_code_line(s, prefix))
+    special = any(is_special_line(t) for _, t in f.added + f.removed)
 
-    added_commented: list[str] = []
+    added_commented: list[list[str]] = []
     for _, text in f.added:
-        s = text.strip()
-        if s.startswith(prefix):
-            added_commented.append(_normalize_code_line(s, prefix))
+        views = line_views(text)
+        if len(views) > 1:
+            views = views + line_parts(text)
+        found = dict.fromkeys(
+            _normalize_code_line(v, prefix) for v in views if v.strip().startswith(prefix)
+        )
+        if found:
+            added_commented.append(list(found))
 
-    if not removed_code or not added_commented:
-        return
+    best: tuple[int, int, int] | None = None  # (violation?, pairs, removed lines)
+    for base in range(3 if special else 1):
+        removed_code: list[list[str]] = []
+        for _, text in f.removed:
+            views = line_views(text)
+            s = views[base if len(views) > 1 else 0].strip()
+            if not s or s.startswith(prefix):
+                continue  # removed line was itself a comment -> never pairs
+            cands = [_normalize_code_line(s, prefix)]
+            if len(views) > 1:
+                cands += [
+                    _normalize_code_line(v, prefix)
+                    for v in views + line_parts(text)
+                    if v.strip() and not v.strip().startswith(prefix)
+                ]
+            removed_code.append(list(dict.fromkeys(cands)))
 
-    pairs = 0
-    for removed in removed_code:
-        for commented in added_commented:
-            if difflib.SequenceMatcher(None, removed, commented).ratio() >= 0.9:
+        if not removed_code or not added_commented:
+            continue
+
+        pairs = 0
+        for removed in removed_code:
+            if any(
+                difflib.SequenceMatcher(None, r, c).ratio() >= 0.9
+                for r in removed for commented in added_commented for c in commented
+            ):
                 pairs += 1
-                break
+        if not pairs:
+            continue
+        rank = 2 if pairs >= 2 or pairs / len(removed_code) > 0.30 else 1
+        if best is None or rank > best[0]:
+            best = (rank, pairs, len(removed_code))
 
-    if not pairs:
+    if best is None:
         return
-
-    pct = pairs / len(removed_code) if removed_code else 0
-    if pairs >= 2 or pct > 0.30:
+    rank, pairs, total = best
+    pct = pairs / total
+    if rank == 2:
         result.violations.append(
             Violation(
                 "comment-out",
@@ -1351,25 +1428,14 @@ def is_test_path(path: str) -> bool:
     return False
 
 
-def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
-    added_n = len(f.added)
-    removed_n = len(f.removed)
-
-    # (b) added skip markers without an allow pragma — checked per line above
+def _scan_skip_markers(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    """(b) added skip markers without an allow pragma. On a special line a
+    marker with a reference excuses nothing (see `scan_file_views`)."""
     marker = SKIP_MARKERS.get(eff_lang or "") if eff_lang else None
-    for line_no, text, _i, blind in line_units(result, f.added):
+    for line_no, text in f.added:
         if marker and marker.search(text):
-            if blind:  # no marker counts here, and no rule is reported twice
-                if "skip-marker" not in result._seen:
-                    result._seen.add("skip-marker")
-                    result.violations.append(
-                        Violation("skip-marker", f.path, line_no, text.strip())
-                    )
-                continue
-            if result._seen is not None:
-                result._seen.add("skip-marker")
             reference = _pragma_reference(text, "skip-marker")
-            if reference:
+            if reference and line_no not in result._special:
                 result.notes.append(
                     f"g0: allowed skip-marker at {f.path}:{line_no} "
                     f"(reference: {reference})"
@@ -1378,6 +1444,11 @@ def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> 
                 result.violations.append(
                     Violation("skip-marker", f.path, line_no, text.strip())
                 )
+
+
+def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    added_n = len(f.added)  # a line counts once, whatever characters it holds
+    removed_n = len(f.removed)
 
     # (a) every changed file is a test file AND net removed > net added
     if not is_test_path(f.path):

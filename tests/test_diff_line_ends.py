@@ -13,6 +13,7 @@ are written as escapes, so the repo's own gates do not flag this file.
 from __future__ import annotations
 
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -280,54 +281,283 @@ def test_a_lone_cr_file_is_scanned_to_its_end(tmp_path, monkeypatch):
         assert _scan(gate, diff) == [("mac.py", 1)], gate
 
 
-# --- markers ----------------------------------------------------------------
+# --- markers: a special line is excused by none --------------------------------
+#
+# A special line holds one of the nine characters (the one CR that ends a CRLF line
+# is no such character). On it no allow marker excuses anything, in any gate: git,
+# Python and JavaScript end a line at different ones, so no text can be shown to be
+# covered. A bare or garbled marker is reported as on a normal line.
 
 
 MARK = "# g0:allow:" + "TO" + "DO #558"
+SEC_MARK = "# g0:allow:" + "secrets #558"
+DB_MARK = "# db-guard:allow:" + "db-name-guard #558"
+MARKER = {"secrets": SEC_MARK, "g0-laziness": MARK, "db-guard": DB_MARK}
+BARE = {
+    "secrets": "# g0:allow:" + "secrets",
+    "g0-laziness": "# g0:allow:" + "TO" + "DO",
+    "db-guard": "# db-guard:allow:" + "db-name-guard",
+}
+GARBLED = {
+    "secrets": "# g0:allow:" + "secr�ts #558",
+    "g0-laziness": "# g0:allow:" + "TO�DO #558",
+    "db-guard": "# db-guard:allow:" + "db-name-g�ard #558",
+}
+# a trigger that only the whole-line views find: the character splits the token (g0
+# and db-guard), or sits where a space is (secrets, the api-key shape)
+SPLIT = {
+    "secrets": lambda ch: "api" + "_key" + ch + "= 'Zx9fQ2mK8vL1pR7sT3'",
+    "g0-laziness": lambda ch: "# TO" + ch + "DO later",
+    "db-guard": lambda ch: "TRUN" + ch + "CATE TABLE users;",
+}
+NOTE_TEXT = "allow markers do not count"
 
 
-def _lazy(lines: list[str]):
-    res = g0_scan(_added("a.py", lines), stacks=["python"])
-    return sorted((v.rule, v.line) for v in res.violations), res.notes
+def _run(gate: str, diff: str):
+    if gate == "secrets":
+        return scan_secrets(diff)
+    if gate == "db-guard":
+        return scan_db_guard(diff)
+    return g0_scan(diff, stacks=["python"])
 
 
+def _diff(path: str, added: list[str], removed: list[str] = ()) -> str:
+    return (
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+        f"@@ -1,{len(removed)} +1,{len(added)} @@\n"
+        + "".join(f"-{r}\n" for r in removed)
+        + "".join(f"+{a}\n" for a in added)
+    )
+
+
+def _rules(gate: str, lines: list[str]):
+    res = _run(gate, _added("a.py", lines))
+    return sorted((v.rule, v.line) for v in res.violations), res
+
+
+@pytest.mark.parametrize("shape", ("same_part", "marker_first", "split_trigger"))
+@pytest.mark.parametrize("gate", GATES)
 @pytest.mark.parametrize("name", IDS)
-def test_a_marker_after_the_character_excuses_nothing_before_it(name):
+def test_a_valid_marker_excuses_nothing_on_a_special_line(name, gate, shape):
     ch = BREAKS[name]
-    found, _notes = _lazy([f"# TO" + f"DO x{ch}{MARK}"])
-    assert found == [("todo-token", 1)]
+    mark, trig = MARKER[gate], TRIGGER[gate]
+    line = {
+        "same_part": f"{trig}  {mark}{ch}ok",
+        "marker_first": f"x = 1  {mark}{ch} {trig}",
+        # the finding is in the whole-line view only: a marker in the other part
+        "split_trigger": f"x = 1  {mark}{ch} {SPLIT[gate](ch)}",
+    }[shape]
+    found, res = _rules(gate, [line])
+    assert found, (gate, shape)
+    assert {line_no for _r, line_no in found} == {1}
+    assert not [n for n in res.notes if "allowed" in n]
+    assert all(NOTE_TEXT in v.evidence for v in res.violations)
 
 
-@pytest.mark.parametrize("name", IDS)
-def test_a_marker_before_the_character_excuses_nothing_after_it(name):
-    ch = BREAKS[name]
-    found, _notes = _lazy([f"x = 1  {MARK}{ch}# TO" + "DO later"])
-    assert found == [("todo-token", 1)]
-
-
-@pytest.mark.parametrize("name", IDS)
-def test_a_marker_excuses_its_own_part_as_on_a_normal_line(name):
-    ch = BREAKS[name]
-    found, notes = _lazy([f"# TO" + f"DO x  {MARK}{ch}harmless"])
+@pytest.mark.parametrize("gate", GATES)
+def test_the_same_marker_still_excuses_a_normal_line(gate):
+    found, res = _rules(gate, [f"{TRIGGER[gate]}  {MARKER[gate]}"])
     assert found == []
-    assert len(notes) == 1 and "#558" in notes[0]
-    found, notes = _lazy([f"# TO" + f"DO x  {MARK}"])
-    assert found == [] and len(notes) == 1
+    assert len([n for n in res.notes if "allowed" in n]) == 1
+
+
+def test_a_marker_before_a_special_line_hides_nothing_on_it():
+    # F1: a part handled a rule with a marker, and the whole line still holds a finding
+    line = (
+        "const a = 1; // g0:allow:" + "secrets #558 api" + "_key = 'Zx9fQ2mK8vL1pR7sT3'"
+    )
+    res = scan_secrets(_added("a.py", [line]))
+    assert [(v.rule, v.line) for v in res.violations] == [("api-key", 1)]
+    assert NOTE_TEXT in res.violations[0].evidence
+    line = "x = 1  " + MARK + " # TO" + " DO later"
+    assert _rules("g0-laziness", [line])[0] == [("todo-token", 1)]
+    line = "x = 1  " + DB_MARK + "  TRUN" + " CATE TABLE users;"
+    assert _rules("db-guard", [line])[0] == [("db-name-guard", 1)]
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", IDS)
+def test_a_bare_marker_is_reported_on_a_special_line_as_on_a_normal_one(name, gate):
+    ch = BREAKS[name]
+    trig, bare = TRIGGER[gate], BARE[gate]
+    normal, _ = _rules(gate, [f"{trig}  {bare}"])
+    assert [r for r, _l in normal] == ["pragma-no-reference"]
+    special, res = _rules(gate, [f"{trig}  {bare}{ch}"])
+    assert [r for r, _l in special] == ["pragma-no-reference"]
+    assert NOTE_TEXT not in res.violations[0].evidence  # unchanged, as on a normal line
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", IDS)
+def test_a_garbled_marker_excuses_nothing_on_either_kind_of_line(name, gate):
+    ch = BREAKS[name]
+    trig, garbled = TRIGGER[gate], GARBLED[gate]
+    normal, _ = _rules(gate, [f"{trig}  {garbled}"])
+    special, _ = _rules(gate, [f"{trig}  {garbled}{ch}ok"])
+    assert normal == special and normal
+
+
+def test_a_marker_on_a_normal_line_of_a_file_with_a_special_line_counts_once():
+    lines = [f"x = 1\x0b{LAZY}", f"{LAZY}  {MARK}", "ok = 2"]
+    found, res = _rules("g0-laziness", lines)
+    assert found == [("todo-token", 1)]
+    assert len([n for n in res.notes if "allowed" in n]) == 1
+
+
+def test_a_clean_file_and_a_crlf_file_report_what_they_always_did():
+    lines = ["a = 1", f"{LAZY}  {MARK}", LAZY, "pass"]
+    for variant in (_added("a.py", lines), _added("a.py", [ln + "\r" for ln in lines])):
+        res = g0_scan(variant, stacks=["python"])
+        assert [(v.rule, v.line) for v in res.violations] == [("todo-token", 3)]
+        assert [n for n in res.notes if "allowed" in n] == [
+            "g0: allowed TO" + "DO at a.py:2 (reference: #558)"
+        ]
+        assert all(NOTE_TEXT not in v.evidence for v in res.violations)
+
+
+# --- an exemption of one part or view silences no other ----------------------
+#
+# Per file (one answer for every view): the language and stack, a deleted file, the
+# lockfile skip of db-guard, the test-path counts of `test-deletion`, `.d.ts`,
+# the JSX/UI file kind. Per view (each view of a file is scanned on its own): a
+# placeholder or exempt value, `abstractmethod`, the Protocol scope, a
+# comment-only line, a mock no-op, an allowed database name.
 
 
 @pytest.mark.parametrize("name", IDS)
-def test_secrets_and_db_guard_markers_stay_with_their_part(name):
+def test_a_placeholder_in_one_part_does_not_hide_a_secret_in_another(name):
     ch = BREAKS[name]
-    sec_mark = "  # g0:allow:" + "secrets #558"
-    res = scan_secrets(_added("a.py", [f"{SECRET}{sec_mark}{ch}ok"]))
-    assert not res.violations and len(res.notes) == 1
-    res = scan_secrets(_added("a.py", [f"{SECRET}{ch}{sec_mark}"]))
-    assert [v.line for v in res.violations] == [1]
-    db_mark = "  # db-guard:allow:" + "db-name-guard #558"
-    res = scan_db_guard(_added("a.py", [f"{DB}{ch}{db_mark}"]))
-    assert [v.line for v in res.violations] == [1]
-    res = scan_db_guard(_added("a.py", [f"{DB[:-1]}{db_mark}{ch}ok"]))
+    line = "api" + "_key = 'changeme'" + ch + "api" + "_key = 'Zx9fQ2mK8vL1pR7sT3'"
+    assert _rules("secrets", [line])[0] == [("api-key", 1)]
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_an_allowed_database_name_in_one_part_does_not_hide_another(name):
+    ch = BREAKS[name]
+    line = f"DROP DATABASE test_x;{ch}DROP DATABASE prod;"
+    found, res = _rules("db-guard", [line])
+    assert found == [("db-name-guard", 1)]
+    assert "prod" in res.violations[0].evidence
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_abstractmethod_on_a_part_does_not_exempt_a_def_that_a_part_follows(name):
+    ch = BREAKS[name]
+    plain = ["@abc.abstractmethod", "def f():", "    pass"]
+    assert _rules("g0-laziness", plain)[0] == []
+    lines = [f"@abc.abstractmethod{ch}y = 1", "def f():", "    pass"]
+    assert _rules("g0-laziness", lines)[0] == [("empty-body", 2)]
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_a_mock_noop_in_one_part_does_not_hide_an_empty_body_in_another(name):
+    ch = BREAKS[name]
+    diff = _added("a.test.js", ["vi.fn(() => {})", f"vi.fn(() => {{}}){ch}const h = () => {{}}"])
+    res = g0_scan(diff, stacks=["node"])
+    assert [(v.rule, v.line) for v in res.violations] == [("empty-body", 2)]
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_the_per_file_exemptions_stay_per_file(name):
+    ch = BREAKS[name]
+    # db-guard skips a lockfile, whatever it holds
+    res = scan_db_guard(_added("yarn.lock", [f"x{ch}{DB}"]))
+    assert not res.violations and any("lockfile" in n for n in res.notes)
+    # a .d.ts file has no empty-body rule
+    res = g0_scan(_added("a.d.ts", [f"x{ch}const h = () => {{}}"]), stacks=["node"])
     assert not res.violations
+    # a deleted file is not scanned for UI rules
+    diff = (
+        "diff --git a/a.tsx b/a.tsx\ndeleted file mode 100644\n--- a/a.tsx\n+++ /dev/null\n"
+        f"@@ -1,1 +0,0 @@\n-window.confirm('x'){ch}y\n"
+    )
+    assert not g0_scan(diff, stacks=["node"]).warnings
+
+
+# --- rules that count or pair lines: a line counts once ----------------------
+
+
+def _comment_out(removed: list[str], added: list[str]):
+    res = g0_scan(_diff("a.py", added, removed), stacks=["python"])
+    return (
+        [v for v in res.violations if v.rule == "comment-out"],
+        [w for w in res.warnings if w.rule == "comment-out"],
+    )
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_extra_parts_do_not_dilute_the_comment_out_percentage(name):
+    # F2: one of three removed lines is commented out (33 percent, over the 30)
+    ch = BREAKS[name]
+    removed = ["foo(1)", f"bar{ch}(2)", "baz(3)"]
+    violations, warnings = _comment_out(removed, ["# foo(1)"])
+    assert len(violations) == 1 and not warnings
+    plain = _comment_out(["foo(1)", "bar (2)", "baz(3)"], ["# foo(1)"])
+    assert (len(plain[0]), len(plain[1])) == (1, 0)
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_a_removed_line_counts_once_however_many_parts_match(name):
+    ch = BREAKS[name]
+    removed = [f"foo(1){ch}zzz", "aaa = 1", "bbb = 2", "ccc = 3"]
+    violations, warnings = _comment_out(removed, ["# foo(1)", "# zzz"])
+    assert not violations and len(warnings) == 1  # one pair in four lines
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_a_removed_line_pairs_through_one_of_its_parts(name):
+    ch = BREAKS[name]
+    removed = [f"x = compute(1){ch}junk", f"y = compute(2){ch}junk"]
+    violations, _w = _comment_out(removed, ["# x = compute(1)", "# y = compute(2)"])
+    assert len(violations) == 1 and violations[0].line == 1
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_commented_out_code_in_a_part_pairs_whatever_the_line_starts_with(name):
+    ch = BREAKS[name]
+    removed = ["x = compute(1)", "y = compute(2)"]
+    violations, _w = _comment_out(removed, [f"ok = 1{ch}# x = compute(1){ch}# y = compute(2)"])
+    assert len(violations) == 1
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_test_deletion_counts_a_line_once(name):
+    ch = BREAKS[name]
+    diff = _diff("tests/test_a.py", [ch * 5 + "x = 1"], ["a = 1", "b = 2", "c = 3"])
+    res = g0_scan(diff, stacks=["python"])
+    assert [(v.rule, v.evidence) for v in res.violations] == [
+        ("test-deletion", "only test files changed, net 2 lines removed")
+    ]
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_an_empty_body_is_found_through_a_split_body_line(name):
+    ch = BREAKS[name]
+    assert _rules("g0-laziness", ["def f():", f"    pa{ch}ss"])[0] == [("empty-body", 1)]
+    assert _rules("g0-laziness", [f"def f():{ch}", "    pass"])[0] == [("empty-body", 1)]
+    # a body line is one line: characters do not push it out of the three-line window
+    lines = ["def f():", f"    {ch * 4}", "    # c", "    pass"]
+    assert _rules("g0-laziness", lines)[0] == [("empty-body", 1)]
+    lines = ["def f():", "    x = 1", f"    pass{ch}"]
+    assert _rules("g0-laziness", lines)[0] == []
+
+
+# --- a line with thousands of the character ---------------------------------
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", ("CR", "VT", "NEL", "PS"))
+def test_a_long_line_gives_one_finding_per_rule_and_line(name, gate):
+    ch = BREAKS[name]
+    trig = TRIGGER[gate]
+    single, _ = _rules(gate, [f"x = 1{ch}{trig}"])
+    long_line = (trig + ch) * 1500 + ch * 3000
+    found, res = _rules(gate, ["ok", long_line, "ok"])
+    assert sorted(r for r, _l in found) == sorted(r for r, _l in single)
+    assert {line_no for _r, line_no in found} == {2}
+    assert len(found) == len(set(found))
+    cut = _rules(gate, [long_line.replace(ch, " ") + ch])[0]
+    assert sorted(r for r, _l in cut) == sorted(r for r, _l in single)
 
 
 # --- rules that look at more than one line ----------------------------------
@@ -476,6 +706,166 @@ def test_inserting_or_swapping_in_the_character_never_removes_a_finding():
             mutated[k] = _mutate(rng, mutated[k])
         after = _all(_added("a.py", mutated))
         assert before <= after, (lines, mutated, before - after)
+
+
+# The vocabulary of the random diffs: triggers, harmless code, comment-out shapes,
+# exemptions (placeholder, allowed name, abstractmethod, mock no-op), markers (valid,
+# bare, garbled) and tokens a character may split. Built from parts, so the repo's
+# own gates do not flag this file.
+TRIGGER_TOKENS = [
+    "api" + "_key = 'Zx9fQ2mK8vL1pR7sT3'",
+    SECRET,
+    LAZY,
+    "raise Not" + "ImplementedError",
+    DB,
+    "DROP " + "TABLE accounts;",
+    "mig" + "rate --down --database prod",
+    "@pytest.mark." + "skip",
+    "def f():",
+    "    pass",
+]
+HARMLESS_TOKENS = [
+    "x = compute(1)", "y = compute(2)", "ok = 1", "    ", "    return 1",
+    "# x = compute(1)", "# y = compute(2)", "# note",
+]
+EXEMPT_TOKENS = [
+    "api" + "_key = 'changeme'",
+    "DROP " + "DATABASE test_x;",
+    "@abc." + "abstractmethod",
+    "vi.fn(() => {})",
+    "class P(Pro" + "tocol):",
+]
+VALID_MARKERS = [
+    MARK, SEC_MARK, DB_MARK,
+    "# g0:allow:" + "skip-marker #1",
+    "# g0:allow:" + "empty-body #1",
+    "# g0:allow:" + "not-implemented #1",
+]
+BARE_MARKERS = [*BARE.values(), "# g0:allow:" + "empty-body"]
+GARBLED_MARKERS = list(GARBLED.values())
+MARKER_TOKENS = VALID_MARKERS + BARE_MARKERS + GARBLED_MARKERS
+SPLITTABLE = ["TO" + "DO", "TRUN" + "CATE", "pass", "api" + "_key", "AKIA" + "IOSFODNN7EXAMPLQ", "def f"]
+REMOVED_TOKENS = ["x = compute(1)", "y = compute(2)", "z = 3", "foo(1)", "bar(2)"]
+NINE = list(BREAKS.values())
+
+
+def random_line(rng: random.Random, with_chars: bool) -> str:
+    pool = TRIGGER_TOKENS + HARMLESS_TOKENS + EXEMPT_TOKENS + MARKER_TOKENS
+    parts = [rng.choice(pool) for _ in range(rng.randint(1, 3))]
+    line = rng.choice(["  ", " ", "", "  "]).join(parts)
+    if not with_chars:
+        return line + rng.choice(["", "", "\r"])
+    for _ in range(rng.choice([0, 1, 1, 2, 3])):
+        kind = rng.choice(["split", "join", "end", "start", "space"])
+        ch = rng.choice(NINE)
+        if kind == "split":
+            words = [w for w in SPLITTABLE if w in line]
+            if words:
+                word = rng.choice(words)
+                at = line.index(word) + rng.randint(1, len(word) - 1)
+                line = line[:at] + ch + line[at:]
+                continue
+        spaces = [i for i, c in enumerate(line) if c == " "]
+        if kind == "space" and spaces:
+            i = rng.choice(spaces)
+            line = line[:i] + ch + line[i + 1:]
+        elif kind == "join" and spaces:
+            i = rng.choice(spaces)
+            line = line[:i] + ch + line[i:]
+        elif kind == "start":
+            line = ch + line
+        else:
+            line = line + ch
+    return line
+
+
+def random_diff(rng: random.Random, with_chars: bool) -> tuple[str, list[str], list[str]]:
+    """(diff text, added lines, removed lines) of one file `a.py`."""
+    added = [random_line(rng, with_chars) for _ in range(rng.randint(1, 6))]
+    removed = [rng.choice(REMOVED_TOKENS) + rng.choice(["", "", rng.choice(NINE) if with_chars else ""])
+               + rng.choice(["", "", "x"]) for _ in range(rng.choice([0, 0, 1, 2, 4]))]
+    if rng.random() < 0.3:
+        added.insert(rng.randint(0, len(added)), "# " + rng.choice(REMOVED_TOKENS))
+    return _diff("a.py", added, removed), added, removed
+
+
+def _drop_cr(line: str) -> str:
+    return line[:-1] if line.endswith("\r") else line
+
+
+def _special(line: str) -> bool:
+    return any(c in _drop_cr(line) for c in NINE)
+
+
+def _disable_markers(line: str) -> str:
+    # Still a marker (the first one swallows the rest of its line), but for a rule
+    # no gate has, so it excuses nothing, as on a special line.
+    for marker in VALID_MARKERS:
+        line = line.replace(marker, marker.replace(":allow:", ":allow:q"))
+    return line
+
+
+def _findings(diff: str, back: list[int] | None = None) -> set[tuple[str, str, int]]:
+    """(rule, path, line) of the findings of the three gates, as the line of the
+    original diff (`back` maps the line number of a variant to it)."""
+    out: set[tuple[str, str, int]] = set()
+    g0 = g0_scan(diff, stacks=["python"])
+    for kind, res in (("g0", g0), ("secrets", scan_secrets(diff)), ("db", scan_db_guard(diff))):
+        for v in list(res.violations) + list(getattr(res, "warnings", [])):
+            line = v.line if back is None else back[v.line - 1]
+            out.add((f"{kind}:{v.rule}", v.path, line))
+    return out
+
+
+def variants(added: list[str], removed: list[str]):
+    """The same diff with every special character read another way: as a space,
+    removed, and each part a line of its own (mapped back to its line). Valid
+    markers on a line that was special are made to excuse nothing, as there."""
+    spec = [_special(a) for a in added]
+    clean = [_disable_markers(_drop_cr(a)) if s else _drop_cr(a) for a, s in zip(added, spec)]
+    rem = [_drop_cr(r) for r in removed]
+    identity = list(range(1, len(added) + 1))
+    as_space = [a.translate({ord(c): " " for c in NINE}) if s else a for a, s in zip(clean, spec)]
+    gone = [a.translate({ord(c): None for c in NINE}) if s else a for a, s in zip(clean, spec)]
+    yield "space", _diff("a.py", as_space, [r.translate({ord(c): " " for c in NINE}) for r in rem]), identity
+    yield "removed", _diff("a.py", gone, [r.translate({ord(c): None for c in NINE}) for r in rem]), identity
+    pieces: list[str] = []
+    back: list[int] = []
+    for n, (a, s) in enumerate(zip(clean, spec), start=1):
+        for p in (re.split("[" + "".join(NINE) + "]", a) if s else [a]):
+            pieces.append(p)
+            back.append(n)
+    yield "parts", _diff("a.py", pieces, [r.translate({ord(c): " " for c in NINE}) for r in rem]), back
+
+
+def test_findings_never_shrink_when_the_characters_are_read_any_other_way():
+    rng = random.Random(5581)
+    seen_findings = 0
+    for _round in range(400):
+        diff, added, removed = random_diff(rng, with_chars=True)
+        here = _findings(diff)
+        for name, variant, back in variants(added, removed):
+            there = _findings(variant, back)
+            assert there <= here, (name, added, removed, sorted(there - here))
+            seen_findings += len(there)
+    assert seen_findings > 400  # the property is not vacuous
+
+
+def test_a_diff_without_the_characters_is_unchanged_by_the_view_machinery():
+    # no special line: one view, the file scanned as it always was
+    rng = random.Random(5582)
+    for _round in range(100):
+        diff, added, removed = random_diff(rng, with_chars=False)
+        plain = _diff("a.py", [_drop_cr(a) for a in added], [_drop_cr(r) for r in removed])
+        crlf = _diff("a.py", [a + "\r" if not a.endswith("\r") else a for a in added], removed)
+        for gate in GATES:
+            a, b, c = _run(gate, diff), _run(gate, plain), _run(gate, crlf)
+            for res in (b, c):
+                assert [v.format() for v in res.violations] == [v.format() for v in a.violations]
+                assert res.notes == a.notes
+        assert [w.format() for w in g0_scan(plain, stacks=["python"]).warnings] == [
+            w.format() for w in g0_scan(crlf, stacks=["python"]).warnings
+        ]
 
 
 def test_protected_set_reads_a_real_diff_with_a_lone_cr(tmp_path):

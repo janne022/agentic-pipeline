@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 
 from .g0 import (
-    DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file, allow_reference, line_units,
+    DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file, allow_reference, scan_file_views,
 )
 
 
@@ -18,8 +18,7 @@ from .g0 import (
 class SecretsResult:
     violations: list[Violation] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    _seen: set[str] | None = field(default=None, repr=False)  # see g0.line_units
-    _blind: bool = field(default=False, repr=False)
+    _special: frozenset[int] = field(default=frozenset(), repr=False)  # see g0.scan_file_views
 
     def __iter__(self):
         return iter(self.violations)
@@ -196,32 +195,15 @@ def scan_secrets(diff_text: str) -> SecretsResult:
     result = SecretsResult()
     files = parse_diff(diff_text)
     for f in files:
-        for line_no, text, _i, blind in line_units(result, f.added):
-            if blind:
-                # A whole-line view of a line with a line-ending character: no
-                # marker counts, and a rule its parts handled is not reported twice.
-                rule, value = _match_line(text, [])
-                if rule is None or rule in result._seen or _is_placeholder(value or ""):
-                    continue
-                if rule == "api-key" and is_js_test_file(f.path) and re.fullmatch(r"[a-z-]{1,19}", value or ""):
-                    continue
-                if value in EXEMPT_LITERALS:
-                    continue
-                result._seen.add(rule)
-                result.violations.append(
-                    Violation(rule, f.path, line_no, _redact(text.strip()), gate="secrets")
-                )
-                continue
-            reference = allow_reference(PRAGMA_RE, text, "secrets", closers=False)
-            if result._seen is not None:
-                result._seen.add(_match_line(text, [])[0] or "")
-            if reference is not None:
-                if reference:
-                    result.notes.append(
-                        f"secrets: allowed hit at {f.path}:{line_no} "
-                        f"(reference: {reference})"
-                    )
-                    continue
+        scan_file_views(result, f, lambda added, f=f: _scan_lines(result, f, added))
+    return result
+
+
+def _scan_lines(result: SecretsResult, f: DiffFile, added: list[tuple[int, str]]) -> None:
+    for line_no, text in added:
+        reference = allow_reference(PRAGMA_RE, text, "secrets", closers=False)
+        if reference is not None:
+            if not reference:
                 result.violations.append(
                     Violation(
                         "pragma-no-reference", f.path, line_no, text.strip(),
@@ -229,36 +211,40 @@ def scan_secrets(diff_text: str) -> SecretsResult:
                     )
                 )
                 continue
-            property_notes: list[str] = []
-            rule, value = _match_line(text, property_notes)
-            result.notes.extend(
-                f"secrets: exempted high-entropy JSON property at {f.path}:{line_no}: {note}"
-                for note in property_notes
-            )
-            if rule is None:
-                continue
-            if result._seen is not None:
-                result._seen.add(rule)
-            if _is_placeholder(value or ""):
-                continue
-            # #303: short lowercase placeholder (`captcha-token`) in a JS test file
-            if (
-                rule == "api-key"
-                and is_js_test_file(f.path)
-                and re.fullmatch(r"[a-z-]{1,19}", value or "")
-            ):
-                continue
-            if value in EXEMPT_LITERALS:
+            if line_no not in result._special:
                 result.notes.append(
-                    f"secrets: exempted {rule} literal at {f.path}:{line_no}: "
-                    f"{value!r} (rule: {rule}; enumerated git ref, "
-                    f"card t_3b542ea9 D-ENT.2 — {EXEMPT_REASONS[value]})"
+                    f"secrets: allowed hit at {f.path}:{line_no} "
+                    f"(reference: {reference})"
                 )
                 continue
-            result.violations.append(
-                Violation(rule, f.path, line_no, _redact(text.strip()), gate="secrets")
+            # a special line: the marker excuses nothing (see g0.scan_file_views)
+        property_notes: list[str] = []
+        rule, value = _match_line(text, property_notes)
+        result.notes.extend(
+            f"secrets: exempted high-entropy JSON property at {f.path}:{line_no}: {note}"
+            for note in property_notes
+        )
+        if rule is None:
+            continue
+        if _is_placeholder(value or ""):
+            continue
+        # #303: short lowercase placeholder (`captcha-token`) in a JS test file
+        if (
+            rule == "api-key"
+            and is_js_test_file(f.path)
+            and re.fullmatch(r"[a-z-]{1,19}", value or "")
+        ):
+            continue
+        if value in EXEMPT_LITERALS:
+            result.notes.append(
+                f"secrets: exempted {rule} literal at {f.path}:{line_no}: "
+                f"{value!r} (rule: {rule}; enumerated git ref, "
+                f"card t_3b542ea9 D-ENT.2 — {EXEMPT_REASONS[value]})"
             )
-    return result
+            continue
+        result.violations.append(
+            Violation(rule, f.path, line_no, _redact(text.strip()), gate="secrets")
+        )
 
 
 def _match_line(text: str, property_notes: list[str] | None = None) -> tuple[str | None, str | None]:
