@@ -956,6 +956,47 @@ class TestDotnetUnsafePaths:
             assert code in doc["gates_refused"]["build"]
             assert "invisible format character" in doc["gates_refused"]["build"]
 
+    def test_json_reason_equals_printed_and_manifest_reason(self, tmp_path, capsys):
+        names = ["a$é", "a\x01b" if sys.platform != "win32" else "a$éb",
+                 "a‮b", "a$\\b"]
+        if sys.platform != "win32":
+            names.append("a\\b")
+        for i, name in enumerate(names):
+            root = tmp_path / f"r{i}"
+            try:
+                self._proj(root, f"src/{name}/App.csproj")
+            except OSError:
+                continue
+            self._check_reason_everywhere(root, capsys)
+
+    def test_json_reason_for_undecodable_name_on_linux(self, tmp_path, capsys):
+        import pytest
+
+        if sys.platform == "win32":
+            pytest.skip("Windows file names are UTF-16: no invalid-UTF-8 name exists")
+        root = tmp_path / "r"
+        bad = os.fsencode(root) + b"/src/bad\xffdir"
+        try:
+            os.makedirs(bad)
+            with open(bad + b"/App.csproj", "wb") as fh:
+                fh.write(b"<Project />\n")
+        except OSError:
+            pytest.skip("this file system refuses non-UTF-8 names")
+        self._check_reason_everywhere(root, capsys)
+
+    @staticmethod
+    def _check_reason_everywhere(root, capsys):
+        assert main(["init", "--repo", str(root)]) == 0
+        out = capsys.readouterr().out
+        text = (root / ".apipe" / "pipeline.yaml.proposed").read_text(encoding="utf-8")
+        comment = [ln for ln in text.splitlines() if "gate not proposed" in ln]
+        assert len(comment) == 1
+        assert main(["init", "--json", "--repo", str(root)]) == 0
+        doc = json.loads(capsys.readouterr().out)
+        reason = doc["gates_refused"]["build"]
+        assert reason in out, (reason, out)
+        assert reason in comment[0], (reason, comment[0])
+
     def test_helper_refuses_every_unsafe_class(self):
         from pathlib import PurePosixPath
 

@@ -346,6 +346,15 @@ def collect_facts(repo_root: Path) -> dict:
 _ESCAPE_LOOKALIKE = re.compile(r"\\x[0-9a-fA-F]{2}")
 
 
+def _escape_surrogates(text):
+    """`text` with each lone surrogate U+DC80..U+DCFF written `\\xNN`; no doubling."""
+    if not isinstance(text, str):
+        return text
+    return "".join(
+        f"\\x{ord(ch) - 0xDC00:02x}" if "\udc80" <= ch <= "\udcff" else ch for ch in text
+    )
+
+
 def _json_safe(value):
     """`value` with every string (and key) free of lone surrogate escapes (#556).
 
@@ -358,7 +367,18 @@ def _json_safe(value):
     field is covered without a change here.
     """
     if isinstance(value, dict):
-        return {_json_safe(k): _json_safe(v) for k, v in value.items()}
+        out_d = {}
+        for k, v in value.items():
+            if k == "gates_refused" and isinstance(v, dict):
+                # Exempt: these reasons come from `escape_path`, which already
+                # writes printable ASCII with `\xNN` and doubled backslashes, so
+                # they are injective and equal the printed text. Doubling again
+                # would change them. A stray surrogate is still escaped, never kept.
+                v = {_json_safe(g): _escape_surrogates(r) for g, r in v.items()}
+            else:
+                v = _json_safe(v)
+            out_d[_json_safe(k)] = v
+        return out_d
     if isinstance(value, (list, tuple)):
         return [_json_safe(v) for v in value]
     if not isinstance(value, str):
