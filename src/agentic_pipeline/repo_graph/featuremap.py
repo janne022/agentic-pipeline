@@ -130,13 +130,34 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
     after it are still tried. Everything cut is counted in ``omitted``.
     """
     shorten = _Shortened()
+    # What shortening took out of a row counts only if the row is kept: a row
+    # that is left out is counted whole in `omitted`.
+    cost: dict[int, tuple[int, int]] = {}
+
+    def short(row: dict[str, Any]) -> dict[str, Any]:
+        before = (shorten.strings, shorten.bytes)
+        out = {**row, "name": shorten(row["name"])}
+        cost[id(out)] = (shorten.strings - before[0], shorten.bytes - before[1])
+        return out
+
     entries = []
     for e in result["features"]:
-        feature = {**e["feature"], "name": shorten(e["feature"]["name"])}
-        scenarios = [{**s, "name": shorten(s["name"])} for s in e["scenarios"]]
+        feature = short(e["feature"])
+        scenarios = [short(s) for s in e["scenarios"]]
         entries.append({**e, "feature": feature, "scenarios": scenarios})
-    candidates = [{**c, "name": shorten(c["name"])} for c in result["candidates"]]
-    skeleton = {**result, "query": shorten(result["query"]), "features": [], "candidates": []}
+    candidates = [short(c) for c in result["candidates"]]
+    query = shorten(result["query"])
+    kept_short = [shorten.strings, shorten.bytes]
+    for out in (*(e["feature"] for e in entries), *(s for e in entries for s in e["scenarios"]),
+                *candidates):
+        kept_short[0] -= cost[id(out)][0]
+        kept_short[1] -= cost[id(out)][1]
+
+    def keep_short(row: dict[str, Any]) -> None:
+        strings, size = cost.get(id(row), (0, 0))
+        kept_short[0] += strings
+        kept_short[1] += size
+    skeleton = {**result, "query": query, "features": [], "candidates": []}
     wide = 10**9
     skeleton["omitted"] = {
         "rows": wide, "bytes": wide, "strings_shortened": wide,
@@ -165,6 +186,7 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         header = {**entry, **{n: [] for n in _CHILDREN}}
         if _keys_fit("features", entry) and room(header):
             kept.append((header, entry))
+            keep_short(entry["feature"])
             continue
         drop("features", header)
         for name in _CHILDREN:
@@ -176,6 +198,7 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
             for row in candidates:
                 if room(row):
                     kept_candidates.append(row)
+                    keep_short(row)
                 else:
                     drop(name, row)
             continue
@@ -183,13 +206,14 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
             for row in source[name]:
                 if _keys_fit(name, row) and room(row):
                     header[name].append(row)
+                    keep_short(row)
                 else:
                     drop(name, row)
     rows = sum(cut.values())
-    omitted: dict[str, Any] = {"rows": rows, "bytes": cut_bytes + shorten.bytes}
+    omitted: dict[str, Any] = {"rows": rows, "bytes": cut_bytes + kept_short[1]}
     if rows:
         omitted["by_list"] = {n: c for n, c in cut.items() if c}
-    if shorten.strings:
-        omitted["strings_shortened"] = shorten.strings
+    if kept_short[0]:
+        omitted["strings_shortened"] = kept_short[0]
     return {**skeleton, "features": [h for h, _ in kept], "candidates": kept_candidates,
             "omitted": omitted}

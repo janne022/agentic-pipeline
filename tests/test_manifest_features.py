@@ -110,3 +110,31 @@ def test_vendored_messages_are_unchanged(tmp_path):
 
 def test_normalise_collapses_case_and_whitespace():
     assert normalise_feature_name("  Add   TO\tCart ") == "add to cart"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'features: ["@uD800b"]\n',
+        'features: ["@uD83D@uDE00"]\n',
+        'features: [{name: Ok, paths: ["src/@uDE00"]}]\n',
+        'features: [{name: "@uD83D@uDE00", paths: [src]}]\n',
+    ],
+)
+def test_text_that_is_not_utf8_is_refused_with_a_printable_message(tmp_path, body):
+    with pytest.raises(ManifestError) as err:
+        _load(tmp_path, body.replace("@", chr(92)))
+    text = "\n".join(err.value.errors)
+    assert "UTF-8" in text
+    text.encode("utf-8")  # no raw surrogate in the message
+
+
+def test_a_real_emoji_and_other_odd_but_valid_text_is_accepted(tmp_path):
+    body = 'features: [{name: "@U0001f600 @u2028", paths: ["src/@uFFFD", "src/@u0085"]}]\n'
+    m = _load(tmp_path, body.replace("@", chr(92)))
+    assert m.features[0].paths == ("src/" + chr(0xFFFD), "src/" + chr(0x85))
+
+
+def test_vendored_does_not_get_the_features_text_check(tmp_path):
+    # `vendored:` keeps its rules and messages: the new check lives in features.
+    assert _load(tmp_path, "vendored: [third_party/x]\n").vendored == ["third_party/x"]

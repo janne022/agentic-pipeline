@@ -597,3 +597,114 @@ class TestDownstreamUnchanged:
 
         symbols = lambda v: sorted(n["id"] for n in v["nodes"] if n.get("kind") == "symbol")  # noqa: E731
         assert symbols(project_graph(declared)) == symbols(project_graph(plain))
+
+
+# --------------------------------------------------------------------------
+# Values that must not fail a build or a query (#420 review)
+# --------------------------------------------------------------------------
+
+
+class TestHostileValues:
+    @pytest.mark.parametrize("name", ["\ud800b", "\ud83d\ude00"])
+    def test_a_surrogate_in_the_declared_set_never_fails_the_build(
+        self, tmp_path: Path, name: str, caplog
+    ) -> None:
+        # Not reachable through the validator any more; the store must hold anyway.
+        from agentic_pipeline.repo_graph import extract as extract_mod
+
+        repo = _repo(tmp_path, "features:\n  - Checkout\n")
+        build_graph(repo, incremental=False)
+        real = extract_mod._declared_pass
+
+        def bad(*args, **kwargs):
+            declared, nodes = real(*args, **kwargs)
+            node = nodes[0]
+            return (
+                ((name.casefold(), name, ()),),
+                (type(node)(
+                    f"manifest:x#{name}", name, node.type, node.service, node.lang,
+                    node.file, None, None, node.props,
+                ),),
+            )
+
+        extract_mod._declared_pass = bad
+        try:
+            _write(repo / "src" / "new.py", "def n():\n    return 1\n")
+            report = build_graph(repo)
+        finally:
+            extract_mod._declared_pass = real
+
+        snap = _snapshot(report)
+        assert snap["declared"] == []
+        assert not [n for n in snap["nodes"] if n["props"].get("resolved") == "declared"]
+        assert any(n["file"] == "src/new.py" for n in snap["nodes"])  # the rest is stored
+        again = build_graph(repo)  # the next build derives them again
+        assert [n["name"] for n in _declared_nodes(again)] == ["Checkout"]
+
+    @pytest.mark.parametrize("body", [
+        'features: ["@uD800b"]\n',
+        'features: ["@uD83D@uDE00"]\n',
+        'features: [{name: Ok, paths: ["src/@uD800"]}]\n',
+    ])
+    def test_an_invalid_manifest_value_gives_no_declared_nodes(
+        self, tmp_path: Path, body: str
+    ) -> None:
+        repo = _repo(tmp_path, body.replace("@", chr(92)))
+        report = build_graph(repo, incremental=False)
+        assert _declared_nodes(report) == []
+        assert _features(report)  # the .feature file is still indexed
+
+    @pytest.mark.parametrize("body", [
+        'features: ["a@uFFFEb", "c@uFFFFd", "e@u2028f", "g@u0085h"]\n',
+        "features: [2024-01-01]\n",
+        "features: [true, 1.5, null]\n",
+        "features:\n  - &a Alpha\n  - *a\n",
+        "features:\n  - name: A\n    name: B\n",
+        'features:\n  - name: A\n    paths: ["src/a@0b"]\n',
+        "features:\n" + "".join(f"  - F{i}\n" for i in range(3000)),
+        'features:\n  - name: A\n    paths: ["' + "a/" * 2500 + 'b"]\n',
+    ])
+    def test_odd_manifests_build_and_query_to_valid_json(
+        self, tmp_path: Path, capsys, body: str
+    ) -> None:
+        repo = _repo(tmp_path, body.replace("@", chr(92)))
+        build_graph(repo, incremental=False)
+        _write(repo / "src" / "more.py", "def m():\n    return 2\n")
+        build_graph(repo)
+        result, _ = _cli(repo, capsys, "Cart")
+        assert result["features"]
+
+    @pytest.mark.parametrize("value", ["\ud800", "x\udc80y"])
+    def test_a_surrogate_in_the_name_argument_prints_valid_json(
+        self, tmp_path: Path, capsys, value: str
+    ) -> None:
+        repo = _repo(tmp_path, "features:\n  - Cart\n")
+        build_graph(repo, incremental=False)
+        capsys.readouterr()
+        code = main(["graph", "query", "--repo", str(repo), "feature-map", value])
+        out = capsys.readouterr().out
+        assert code == 0
+        out.encode("utf-8")
+        shown = json.loads(out)["query"]
+        assert shown == value.encode("utf-8", "backslashreplace").decode("utf-8")
+        assert chr(92) + "u" in shown
+
+    def test_shortened_strings_count_only_in_rows_that_are_kept(self) -> None:
+        from agentic_pipeline.repo_graph.featuremap import bound_result
+
+        def scenario(i: int) -> dict:
+            return {"id": f"s{i}", "name": "n" * 2000, "file": "f", "span": [1, 1], "tags": [],
+                    "edge": {}}
+
+        entry = {
+            "feature": {"id": "f1", "name": "Short", "props": {}},
+            "paths": [], "documents": [], "decisions": [],
+            "scenarios": [scenario(i) for i in range(40)],
+        }
+        result = {"query": "q", "match": "exact", "features": [entry], "candidates": [],
+                  "code": {}, "caveat": ""}
+        out = bound_result(result, 4096)
+        kept = out["features"][0]["scenarios"]
+        assert 0 < len(kept) < 40
+        assert out["omitted"]["by_list"]["scenarios"] == 40 - len(kept)
+        assert out["omitted"]["strings_shortened"] == len(kept)

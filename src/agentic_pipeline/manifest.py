@@ -587,6 +587,19 @@ _FEATURE_KEYS = ("name", "paths")
 MAX_FEATURE_NAME_CHARS = 200
 
 
+def _is_utf8_text(text: str) -> bool:
+    """Whether ``text`` can be encoded as UTF-8 (no lone surrogate).
+
+    YAML decodes an emoji written as a UTF-16 escape pair (in double quotes) to
+    two surrogates; neither the graph store nor a printed message can hold one.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
     """Validate the optional top-level `features:` list.
 
@@ -619,6 +632,10 @@ def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
         if not isinstance(name, str) or not name.strip():
             _err(errors, f"{where}: name must be a non-empty string")
             continue
+        if not _is_utf8_text(name):
+            _err(errors, f"{where}: name must be text that can be written as UTF-8 "
+                         f"(it has a lone surrogate: {ascii(name)[:80]})")
+            continue
         shown = " ".join(name.split())
         if len(shown) > MAX_FEATURE_NAME_CHARS:
             _err(errors, f"{where}: name is {len(shown)} characters; "
@@ -637,6 +654,11 @@ def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
                 pwhere = f"{where}.paths[{j}]"
                 if not isinstance(p, str) or not p.strip():
                     _err(errors, f"{pwhere}: must be a non-empty string")
+                    ok = False
+                    continue
+                if not _is_utf8_text(p):
+                    _err(errors, f"{pwhere}: must be text that can be written as UTF-8 "
+                                 f"(it has a lone surrogate: {ascii(p)[:80]})")
                     ok = False
                     continue
                 norm = _repo_relative_path(p, pwhere, errors)

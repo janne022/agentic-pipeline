@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -23,6 +24,8 @@ from .extract import ExtractedGraph, file_children
 from .featuremap import CODE_NOT_LINKED, DEFAULT_MAX_BYTES, bound_result, match_features
 from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
+
+_LOG = logging.getLogger(__name__)
 
 DUCK = "duckdb"
 SQLITE = "sqlite"
@@ -112,23 +115,38 @@ class GraphStore:
         file's facts, so no per-file ownership applies: the old set goes and
         the freshly derived set comes in on every build.
         """
+        node_rows = [
+            [
+                node.id, node.name, node.type, node.service, node.lang,
+                node.file, None, None, _json(node.props),
+            ]
+            for node in extracted.declared_nodes
+        ]
+        declared_rows = [
+            [key, name, json.dumps(list(paths))]
+            for key, name, paths in extracted.declared_features
+        ]
+        # All of it is checked before the first statement: the connection
+        # autocommits on DuckDB, so a statement that fails half-way would leave
+        # the earlier ones behind. A name or path the store cannot hold (a lone
+        # surrogate the manifest check missed) drops the declared features and
+        # the rest of the build is stored; the next build derives them again.
+        try:
+            for row in (*node_rows, *declared_rows):
+                for value in row:
+                    if isinstance(value, str):
+                        value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            _LOG.warning("features: not stored, a declared value is not valid UTF-8 (%s)", exc.reason)
+            node_rows, declared_rows = [], []
         self.connection.execute(
             "DELETE FROM nodes WHERE type = 'feature' AND lang = 'manifest'"
         )
         self.connection.execute("DELETE FROM declared_features")
-        for node in extracted.declared_nodes:
-            self.connection.execute(
-                "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    node.id, node.name, node.type, node.service, node.lang,
-                    node.file, None, None, _json(node.props),
-                ],
-            )
-        for key, name, paths in extracted.declared_features:
-            self.connection.execute(
-                "INSERT INTO declared_features VALUES (?, ?, ?)",
-                [key, name, json.dumps(list(paths))],
-            )
+        for row in node_rows:
+            self.connection.execute("INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+        for row in declared_rows:
+            self.connection.execute("INSERT INTO declared_features VALUES (?, ?, ?)", row)
 
     def _replace_doc_edges(self, doc_edges) -> None:
         """Install the markdown edge set as a unit.
@@ -582,6 +600,10 @@ class GraphStore:
         linked yet (#421): `code` says so, so an empty list is not read as
         "no code".
         """
+        # An argument that is not valid text (a command-line byte that does not
+        # decode leaves a lone surrogate) is shown with the escape written out:
+        # a surrogate cannot be printed as UTF-8 or read back as JSON text.
+        value = value.encode("utf-8", "backslashreplace").decode("utf-8")
         features = self._query_nodes(
             "SELECT * FROM nodes WHERE type = 'feature' ORDER BY id", []
         )

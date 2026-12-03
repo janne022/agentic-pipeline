@@ -928,7 +928,8 @@ features:                     # optional: features the graph should know even wi
 and `paths` (repo-relative POSIX files or directories, the same rules as
 `vendored:`: no globs, no `..`, not the root). Names must be unique after
 case and whitespace are normalised (at most 200 characters then, no control
-characters), and an unknown key is refused. A declared
+characters; names and paths must be valid UTF-8 text, so a lone surrogate such
+as the escape `"\uD83D"` is refused), and an unknown key is refused. A declared
 feature no `.feature` file defines becomes a `feature` node with
 `resolved: declared` in its props and the manifest as its file; one that does
 match adds no second node, but its `paths` still count for the query. The graph
@@ -948,7 +949,9 @@ empty list is not "no code". The whole result, as printed, stays within
 16 KiB: the query and long names are shortened with a mark, and rows (features,
 decisions, docs, scenarios, candidates, `paths`) that do not fit are left out
 whole. A row whose id or path is too long to show is left out, never cut.
-`omitted` counts what was left out and how many strings were shortened.
+`omitted` counts what was left out and how many strings were shortened (in
+rows that are kept). A NAME argument that is not valid text is shown with its
+escapes written out.
 
 ### Release
 
