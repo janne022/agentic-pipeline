@@ -360,7 +360,7 @@ Gh = Callable[..., str]
 def _default_gh(args: list[str], input: str | None = None) -> str:
     try:
         proc = subprocess.run(["gh", *args], input=input, capture_output=True,
-                              text=True, timeout=60)
+                              text=True, encoding="utf-8", timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GhError(f"gh failed: {exc}") from exc
     if proc.returncode != 0:
@@ -380,7 +380,7 @@ def parse_remote_slug(url: str) -> str:
 
 def _origin_slug(repo: str | Path) -> str:
     proc = subprocess.run(["git", "remote", "get-url", "origin"], cwd=str(repo),
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise GhError("no origin remote; pass --gh-repo owner/name")
     return parse_remote_slug(proc.stdout)

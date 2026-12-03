@@ -497,7 +497,7 @@ class _VerificationMixin:
                     "approval_signers_modified", "$.approvals.allowed_signers", "allowed_signers unchanged by the candidate",
                     signers_rel, category="SECURITY_INCIDENT", retryable=False,
                     required_action="revert the change; only the owner changes who may sign approvals")
-            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8").strip()
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
