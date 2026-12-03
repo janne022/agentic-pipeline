@@ -132,7 +132,7 @@ class DiffReceipt:
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """List-form git invocation — no shell, so a ref name can never be a command."""
     return subprocess.run(
-        ["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=False
+        ["git", *args], cwd=repo, capture_output=True, text=True, check=False
     )
 
 

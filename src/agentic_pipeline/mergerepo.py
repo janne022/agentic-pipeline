@@ -35,7 +35,7 @@ def _noop_sleep(seconds: float) -> None:
 
 
 def _run(*args, **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(*args, capture_output=True, text=True, encoding="utf-8", check=False)
+    return subprocess.run(*args, capture_output=True, text=True, check=False)
 
 
 def _git(repo: Path | str, *args: str) -> subprocess.CompletedProcess:

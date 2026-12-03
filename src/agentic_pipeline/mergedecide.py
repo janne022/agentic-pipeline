@@ -666,7 +666,7 @@ def merge_exec(
     for path in paths:
         proc = subprocess.run(
             ["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
-            capture_output=True, text=True, encoding="utf-8", check=False,
+            capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             missing.append(path)

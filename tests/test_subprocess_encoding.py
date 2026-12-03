@@ -10,15 +10,23 @@ would turn that output into a crash. The rule, read from the AST of every module
 under ``src/agentic_pipeline``:
 
 * a call is a *subprocess call* when it is ``subprocess.run|check_output|check_call|
-  call|Popen`` or a bare name of one of them;
+  call|Popen``, reached through ``import subprocess [as sp]`` or
+  ``from subprocess import run [as r]``;
 * it is a *text call* when it passes ``text=True`` or ``universal_newlines=True``
   or ``encoding=``/``errors=``;
 * if its first argument is a list/tuple literal whose first item is a string literal,
-  ``git``/``gh`` must pass ``encoding="utf-8"`` and anything else is ignored;
+  ``git``/``gh`` (also ``git.exe`` or a path ending in ``git``/``gh``) must pass
+  ``encoding="utf-8"`` and anything else is ignored;
+* a ``**kwargs`` argument at the call hides ``encoding``, so such a call counts as
+  a variable command;
+* a call named in ``NOT_UTF8`` is not checked (see there);
 * any other text call has a variable command. It must be named by file and function
   in ``GIT_GH_VARIABLE`` (runs only git/gh, must pass ``encoding="utf-8"``) or in
   ``OTHER_PROGRAMS`` (runs other programs; not checked, #558 leaves them as they were). A name that no longer
   matches a call fails the test, and an unnamed call fails until it is classified.
+
+Known gaps: a subprocess function stored in another variable or reached through
+``getattr``, and a program held in a variable inside a list literal, are not seen.
 """
 
 from __future__ import annotations
@@ -39,12 +47,23 @@ EXCEPTIONS = {
 
 # Variable command, and every caller passes git or gh: keeps encoding="utf-8".
 GIT_GH_VARIABLE = {
-    ("mergerepo.py", "_run"): "wrapper; both callers run git worktree",
     ("mergeauth.py", "_run_gh"): "wrapper; every caller passes a gh argv",
     ("mergedecide.py", "_check_pr_body"): "argv is a gh list built just above",
     ("mergereview.py", "pr_author"): "argv is a gh list built just above",
     ("model_routing.py", "policy_root"): "cmd is a git list built just above",
     ("handoff.py", "_default_runner"): "runs the gh argv handoff builds",
+}
+
+# Calls whose output can contain file contents or diff text. A file can hold bytes
+# that are not UTF-8 (a cp1252 source file), so strict UTF-8 would crash where
+# origin/main decodes with the locale code page. How to handle those bytes is
+# decided separately (#558); these calls stay as on origin/main. The whole
+# function is exempt, so other calls in it are not checked either.
+NOT_UTF8: dict[tuple[str, str], str] = {
+    ("gate_entry.py", "_read_diff"): "git diff text of the scanned change",
+    ("diffsource.py", "_git"): "wrapper; one caller reads git diff text",
+    ("mergedecide.py", "merge_exec"): "gh api contents of landed files",
+    ("mergerepo.py", "_run"): "wrapper; runs the ladder, whose output can hold file text",
 }
 
 # Variable command that runs other programs: left as it was, no encoding named.
@@ -56,8 +75,13 @@ OTHER_PROGRAMS: dict[tuple[str, str], str] = {
     ("runner.py", "_run_e2e"): "docker compose up and the target repo e2e command",
     ("runner.py", "cleanup"): "docker compose down",
     ("mergerepo.py", "_run_ladder_in_worktree"): "runs the apipe check ladder",
-    ("_controller_verification.py", "_run_group_with_timeout"): "runs a test group argv",  # g0:allow:secrets file and function names, not a secret
+    ("_controller_verification.py", "_run_group_with_timeout"): "runs a test group argv",  # g0:allow:secrets file and function names, not a secret #558
     ("acceptance_executor.py", "execute"): "runs the acceptance test command",
+    # ``**kwargs`` at the call; none of these decodes text, or it names its own encoding.
+    ("acceptance_executor.py", "execute_layer"): "binary Popen to a log file, **group",
+    ("claude_adapter.py", "launch"): "binary Popen of claude, **kwargs",
+    ("dev_mcp.py", "_run"): "binary Popen of a dev command, **popen_extra",
+    ("protected_set.py", "diff_findings"): "git diff with encoding utf-8 and errors=replace in **run",
     ("native_adapter.py", "probe_native_environment"): "version and capability probes of hermes",
     ("native_adapter.py", "_run_native_code"): "runs python against the hermes install",
     ("codex_adapter.py", "probe_version"): "codex --version",
@@ -71,11 +95,16 @@ OTHER_PROGRAMS: dict[tuple[str, str], str] = {
 _FUNCS = {"run", "check_output", "check_call", "call", "Popen"}
 
 
-def _is_subprocess_call(node: ast.Call) -> bool:
-    f = node.func
-    if isinstance(f, ast.Attribute):
-        return isinstance(f.value, ast.Name) and f.value.id == "subprocess" and f.attr in _FUNCS
-    return isinstance(f, ast.Name) and f.id in _FUNCS
+def _subprocess_names(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Names bound to the subprocess module, and names bound to its run-like functions."""
+    modules: set[str] = set()
+    funcs: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == "subprocess"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            funcs |= {a.asname or a.name for a in node.names if a.name in _FUNCS}
+    return modules, funcs
 
 
 def _kw(node: ast.Call, name: str) -> ast.keyword | None:
@@ -87,16 +116,23 @@ def _is_text_call(node: ast.Call) -> bool:
         k = _kw(node, name)
         if k is not None and not (isinstance(k.value, ast.Constant) and k.value.value is False):
             return True
-    return _kw(node, "encoding") is not None or _kw(node, "errors") is not None
+    return (_kw(node, "encoding") is not None or _kw(node, "errors") is not None
+            or _has_double_star(node))
+
+
+def _has_double_star(node: ast.Call) -> bool:
+    return any(k.arg is None for k in node.keywords)
 
 
 def _literal_program(node: ast.Call) -> str | None:
-    """First item of a list/tuple literal command when it is a string, else None."""
-    if not node.args or not isinstance(node.args[0], (ast.List, ast.Tuple)):
+    """Program of a list/tuple literal command (``git.exe`` and paths reduced to
+    ``git``), else None."""
+    if _has_double_star(node) or not node.args or not isinstance(node.args[0], (ast.List, ast.Tuple)):
         return None
     elts = node.args[0].elts
     if elts and isinstance(elts[0], ast.Constant) and isinstance(elts[0].value, str):
-        return elts[0].value
+        name = elts[0].value.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return name[:-4] if name.endswith(".exe") else name
     return None
 
 
@@ -107,25 +143,35 @@ def _has_utf8(node: ast.Call) -> bool:
 
 def _calls(source: str):
     """Yield (enclosing function name, call) for every subprocess call."""
+    tree = ast.parse(source)
+    modules, funcs = _subprocess_names(tree)
+
+    def is_subprocess_call(node: ast.Call) -> bool:
+        f = node.func
+        if isinstance(f, ast.Attribute):
+            return isinstance(f.value, ast.Name) and f.value.id in modules and f.attr in _FUNCS
+        return isinstance(f, ast.Name) and f.id in funcs
 
     def walk(node: ast.AST, func: str):
         for child in ast.iter_child_nodes(node):
             name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else func
-            if isinstance(child, ast.Call) and _is_subprocess_call(child):
+            if isinstance(child, ast.Call) and is_subprocess_call(child):
                 yield func, child
             yield from walk(child, name)
 
-    yield from walk(ast.parse(source), "<module>")
+    yield from walk(tree, "<module>")
 
 
 def find_problems(
     files: dict[str, str],
     git_gh_variable: dict | None = None,
     other_programs: dict | None = None,
+    not_utf8: dict | None = None,
 ) -> tuple[list[str], set[str], set[tuple[str, str]]]:
     """Return (problems, exception files with a gap, classification names that matched)."""
     gg = GIT_GH_VARIABLE if git_gh_variable is None else git_gh_variable
     other = OTHER_PROGRAMS if other_programs is None else other_programs
+    raw = NOT_UTF8 if not_utf8 is None else not_utf8
     problems: list[str] = []
     gaps: set[str] = set()
     matched: set[tuple[str, str]] = set()
@@ -136,20 +182,23 @@ def find_problems(
             where = f"{rel}:{node.lineno} ({func})"
             program = _literal_program(node)
             key = (rel, func)
+            if key in raw:
+                matched.add(key)
+                continue
             if program is not None:
                 if program not in {"git", "gh"} or _has_utf8(node):
                     continue
                 msg = f"{where}: {program} call without encoding='utf-8'"
             elif key in gg:
                 matched.add(key)
-                if _has_utf8(node):
+                if _has_utf8(node) and not _has_double_star(node):
                     continue
                 msg = f"{where}: git/gh call without encoding='utf-8'"
             elif key in other:
                 matched.add(key)
                 continue
             else:
-                msg = f"{where}: variable command, classify it in GIT_GH_VARIABLE or OTHER_PROGRAMS"
+                msg = f"{where}: variable command, classify it in GIT_GH_VARIABLE, OTHER_PROGRAMS or NOT_UTF8"
             if rel in EXCEPTIONS:
                 gaps.add(rel)
             else:
@@ -174,7 +223,7 @@ def test_exceptions_are_still_needed() -> None:
 
 def test_classified_names_are_still_needed() -> None:
     _, _, matched = find_problems(_sources())
-    stale = sorted((set(GIT_GH_VARIABLE) | set(OTHER_PROGRAMS)) - matched)
+    stale = sorted((set(GIT_GH_VARIABLE) | set(OTHER_PROGRAMS) | set(NOT_UTF8)) - matched)
     assert not stale, f"classification matches no text call, remove it: {stale}"
 
 
@@ -194,6 +243,27 @@ def test_rule_catches_a_removed_encoding() -> None:
     assert len(find_problems({"a.py": dynamic}, {("a.py", "f"): "x"}, {})[0]) == 1
     assert find_problems({"a.py": forced}, {("a.py", "f"): "x"}, {})[0] == []
     assert find_problems({"guard_adapter.py": bad}, {}, {})[1] == {"guard_adapter.py"}
+    # named as holding non-UTF-8 bytes: not checked
+    named = "import subprocess\ndef f():\n    subprocess.run(['git', 'x'], text=True)\n"
+    assert find_problems({"a.py": named}, {}, {}, {("a.py", "f"): "x"})[0] == []
+
+
+def test_rule_sees_aliases_program_names_and_double_star() -> None:
+    head = "import subprocess as sp\nfrom subprocess import run as r\n"
+    for body in (
+        'sp.run(["git", "x"], text=True)',
+        'r(["git", "x"], text=True)',
+        'r(["git.exe", "x"], text=True)',
+        'r(["C:\\\\Git\\\\bin\\\\git.exe", "x"], text=True)',
+        'r(["/usr/bin/gh", "x"], text=True)',
+        'r(["git", "x"], **kw)',
+        'r(["git", "x"], encoding="utf-8", **kw)',
+    ):
+        assert len(find_problems({"a.py": head + body + "\n"}, {}, {}, {})[0]) == 1, body
+    ok = head + 'r(["/usr/bin/git", "x"], text=True, encoding="utf-8")\nr(["uv", "x"], text=True)\n'
+    assert find_problems({"a.py": ok}, {}, {}, {})[0] == []
+    # a name that is not subprocess is not a subprocess call
+    assert find_problems({"a.py": 'import os\nos.run(["git"], text=True)\n'}, {}, {}, {})[0] == []
 
 
 def test_default_gh_decodes_utf8_with_a_byte_cp1252_lacks(tmp_path, monkeypatch) -> None:

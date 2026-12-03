@@ -87,7 +87,7 @@ def _read_diff(root: Path, label: str):
     command = f"git diff --unified=0 {spec}"
     proc = subprocess.run(
         ["git", "diff", "--unified=0", spec],
-        cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
+        cwd=root, capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
         print(f"{label}: `{command}` exited {proc.returncode}: "
