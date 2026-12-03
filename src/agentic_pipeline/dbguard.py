@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .g0 import Violation, allow_marker_re, marker_reference, parse_diff, _BAD_BYTE
+from .g0 import Violation, allow_marker_re, allow_reference, parse_diff
 
 
 @dataclass
@@ -95,13 +95,7 @@ def _pragma_reference(text: str, rule: str) -> str | None:
     with no reference (its own `pragma-no-reference` violation). Comment
     punctuation such as `*/`/`*/}` is not a reference either, exactly as in g0.
     """
-    pm = DB_PRAGMA_RE.search(text)
-    if pm is None or pm.group(1) != rule:
-        return None
-    reference = marker_reference(pm.group(2))
-    if reference.replace(_BAD_BYTE, "").strip() in ("*/", "*/}", "*/)", "*/};", "*/,"):
-        return ""
-    return reference
+    return allow_reference(DB_PRAGMA_RE, text, rule)
 
 
 def _maybe_allow(result: DbGuardResult, f, line_no: int, text: str, rule: str, emit) -> None:
