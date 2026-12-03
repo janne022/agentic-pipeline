@@ -927,7 +927,34 @@ class TestDotnetUnsafePaths:
         "\x01": "control character", "\x7f": "control character",
         "\x85": "control character", " ": "control character",
         "\udcff": "not valid UTF-8",
+        # #556: format characters (category Cf) are invisible in a command
+        "‮": "invisible format character", "⁦": "invisible format character",
+        "​": "invisible format character", "‍": "invisible format character",
+        "﻿": "invisible format character",
     }
+
+    def test_format_characters_are_refused_and_shown_escaped(self, tmp_path, capsys):
+        for i, ch in enumerate("‮⁦​‍﻿"):
+            root = tmp_path / f"r{i}"
+            try:
+                self._proj(root, f"src/a{ch}b/App.csproj")
+            except OSError:
+                continue
+            code = f"\\u{ord(ch):04x}"
+            assert main(["init", "--repo", str(root)]) == 0
+            out = capsys.readouterr().out
+            assert "build:" not in out and "invisible format character" in out, out
+            assert code in out and ch not in out, out
+            text = (root / ".apipe" / "pipeline.yaml.proposed").read_text(encoding="utf-8")
+            assert yaml.safe_load(text)["gates"] == {}
+            comment = [ln for ln in text.splitlines() if "gate not proposed" in ln]
+            assert len(comment) == 1 and code in comment[0] and ch not in comment[0]
+            assert main(["init", "--json", "--repo", str(root)]) == 0
+            raw = capsys.readouterr().out
+            doc = json.loads(raw)
+            assert "build" not in doc["gates"]
+            assert code in doc["gates_refused"]["build"]
+            assert "invisible format character" in doc["gates_refused"]["build"]
 
     def test_helper_refuses_every_unsafe_class(self):
         from pathlib import PurePosixPath

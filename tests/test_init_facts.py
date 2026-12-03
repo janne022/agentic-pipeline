@@ -276,6 +276,58 @@ def test_non_utf8_csproj_is_listed_once_and_rest_reported(tmp_path, capsys):
     assert doc["settings"]["repo_kind"]["value"] == "backend"
 
 
+def _mk_bytes_dir(root: Path, name: bytes, files: dict[bytes, bytes]) -> None:
+    base = os.fsencode(root) + b"/" + name
+    try:
+        os.makedirs(base)
+        for fname, data in files.items():
+            with open(base + b"/" + fname, "wb") as fh:
+                fh.write(data)
+    except OSError:
+        pytest.skip("this file system refuses non-UTF-8 names")
+
+
+_LONE = __import__("re").compile(
+    r"\\u[dD][89abAB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F][0-9a-fA-F]{2})"
+    r"|(?<!\\u[dD][89abAB][0-9a-fA-F]{2})\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows names are UTF-16: none is invalid UTF-8")
+def test_non_utf8_names_give_strict_json(tmp_path, capsys):
+    _mk_bytes_dir(tmp_path, b"bad\xffdir", {b"package.json": b"\xff\xfe"})
+    _mk_bytes_dir(tmp_path, b"ok", {b"package.json": b'{"dependencies": {}}'})
+    assert main(["init", "--json", "--repo", str(tmp_path)]) == 0
+    raw = capsys.readouterr().out
+    assert not _LONE.search(raw), raw
+    doc = json.loads(raw)
+    json.dumps(doc, ensure_ascii=False).encode("utf-8")
+    assert {"dir": "bad\\xffdir", "stack": "node"} in doc["facts"]["services"]
+    assert any(u["path"] == "bad\\xffdir/package.json" for u in doc["facts"]["unreadable"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a name with an undecodable byte")
+def test_escaped_name_differs_from_a_name_that_spells_the_escape(tmp_path, capsys):
+    _mk_bytes_dir(tmp_path, b"a\xff", {b"package.json": b"{}"})
+    _mk_bytes_dir(tmp_path, b"a\\xff", {b"package.json": b"{}"})
+    doc = run_json(tmp_path, capsys)
+    dirs = [s["dir"] for s in doc["facts"]["services"]]
+    assert len(dirs) == len(set(dirs)) == 2
+
+
+def test_json_keeps_astral_and_clean_names_unchanged(tmp_path, capsys):
+    from agentic_pipeline.init_facts import _json_safe
+
+    put(tmp_path, "\U0001F600/package.json", "{}")
+    doc = run_json(tmp_path, capsys)
+    assert {"dir": "\U0001F600", "stack": "node"} in doc["facts"]["services"]
+    for clean in ("src/a b", "a\\b", "äpp", "\U0001F600"):
+        assert _json_safe(clean) == clean
+    assert _json_safe({"k\udcff": ["x\udcff"]}) == {"k\\xff": ["x\\xff"]}
+    assert _json_safe("a\udcff") != _json_safe("a\\xff")
+    assert _json_safe("a\udcff\\") != _json_safe("a\\xff\\")
+
+
 def test_conventions_command_survives_non_utf8_csproj(tmp_path):
     from agentic_pipeline.conventions import _aspire_artifact
     (tmp_path / "App.csproj").write_bytes(b"\xff\xfe<Project/>")

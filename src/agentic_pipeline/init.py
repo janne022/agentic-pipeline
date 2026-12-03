@@ -254,6 +254,8 @@ def _unsafe_reason(text: str) -> str | None:
             return _UNSAFE_CHARS[ch]
         if unicodedata.category(ch) in ("Cc", "Zl", "Zp"):
             return "a control character"
+        if unicodedata.category(ch) == "Cf":
+            return "an invisible format character"  # U+202E, U+2066, U+200B, U+FEFF ...
     return None
 
 
