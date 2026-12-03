@@ -132,7 +132,17 @@ class DiffReceipt:
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """List-form git invocation — no shell, so a ref name can never be a command."""
     return subprocess.run(
-        ["git", *args], cwd=repo, capture_output=True, text=True, check=False
+        ["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=False
+    )
+
+
+def _git_file_text(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    """git output that holds FILE text (a diff): UTF-8, undecodable bytes become
+    U+FFFD (#558). Text mode keeps universal newlines, as before. Refs and paths
+    go through `_git`, which stays strict."""
+    return subprocess.run(
+        ["git", *args], cwd=repo, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
     )
 
 
@@ -560,7 +570,7 @@ def _run_diff(repo: Path, receipt: DiffReceipt, spec: str) -> None:
     scannable empty string for a command that failed."""
     args = ["diff", "--unified=0", spec]
     receipt.command = f"git {' '.join(args)}"
-    proc = _git(repo, *args)
+    proc = _git_file_text(repo, *args)
     receipt.returncode = proc.returncode
     receipt.stderr = (proc.stderr or "").strip() or None
     if proc.returncode != 0:
