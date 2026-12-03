@@ -206,8 +206,10 @@ class GraphStore:
                 for value in row:
                     if isinstance(value, str):
                         value.encode("utf-8")
-            except UnicodeEncodeError as exc:
-                _LOG.warning("tested-by: edge not stored, a value is not valid UTF-8 (%s)", exc.reason)
+                        if "\x00" in value:
+                            raise ValueError("a value holds a NUL character")
+            except (UnicodeEncodeError, ValueError) as exc:
+                _LOG.warning("tested-by: edge not stored (%s)", getattr(exc, "reason", exc))
                 continue
             wanted[tuple(row)] = row
         have = {
@@ -223,19 +225,51 @@ class GraphStore:
             self.connection.execute("DELETE FROM edges WHERE type = ?", [TESTED_BY])
             have = set()
         else:
-            for row in sorted(stale, key=lambda r: (r[0], r[1])):
-                self.connection.execute(
-                    "DELETE FROM edges WHERE type = ? AND src = ? AND dst = ?",
-                    [TESTED_BY, row[0], row[1]],
-                )
+            self._delete_edge_pairs(sorted({(r[0], r[1]) for r in stale}))
             have -= stale
         self._insert_edge_rows([wanted[key] for key in sorted(wanted, key=lambda k: (k[0], k[1])) if key not in have])
 
-    def _insert_edge_rows(self, rows: list[list[Any]], chunk: int = 100) -> None:
-        """Insert edge rows many to a statement (900 values, under SQLite's 999)."""
+    def _delete_edge_pairs(self, pairs: list[tuple[str, str]]) -> None:
+        """Delete the TESTED_BY rows between these (src, dst) pairs, as text on DuckDB."""
+        if self.backend == DUCK:
+            for start in range(0, len(pairs), 500):
+                values = ", ".join(
+                    f"({_sql_literal(src)}, {_sql_literal(dst)})"
+                    for src, dst in pairs[start:start + 500]
+                )
+                self.connection.execute(
+                    "DELETE FROM edges WHERE type = 'TESTED_BY' AND (src, dst) IN "
+                    f"(SELECT * FROM (VALUES {values}) AS gone(src, dst))"
+                )
+            return
+        for src, dst in pairs:
+            self.connection.execute(
+                "DELETE FROM edges WHERE type = ? AND src = ? AND dst = ?",
+                [TESTED_BY, src, dst],
+            )
+
+    def _insert_edge_rows(self, rows: list[list[Any]]) -> None:
+        """Insert edge rows many to a statement.
+
+        DuckDB binds a parameter per value at about 30 ms per row (measured:
+        1,491 rows took 47 s as one transaction, as 100-row batches or with
+        `executemany`), so its rows go in as SQL text, 500 to a statement
+        (0.2 s for the same rows). Every value is a number, NULL or a string with
+        its quotes doubled; a string with a NUL is refused by the caller. SQLite
+        binds fast, so it keeps parameters, 100 rows (900 values, under its
+        limit of 999) to a statement.
+        """
+        if self.backend == DUCK:
+            for start in range(0, len(rows), 500):
+                values = ", ".join(
+                    "(" + ", ".join(_sql_literal(value) for value in row) + ")"
+                    for row in rows[start:start + 500]
+                )
+                self.connection.execute("INSERT INTO edges VALUES " + values)
+            return
         marks = "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        for start in range(0, len(rows), chunk):
-            part = rows[start:start + chunk]
+        for start in range(0, len(rows), 100):
+            part = rows[start:start + 100]
             self.connection.execute(
                 "INSERT INTO edges VALUES " + ", ".join(marks for _ in part),
                 [value for row in part for value in row],
@@ -1064,6 +1098,14 @@ def _stable_symbol_name(value: str) -> str | None:
     # comparing against the parser's raw call target.
     symbol_path = symbol_path.split("@", 1)[0]
     return symbol_path.rsplit(".", 1)[-1] or None
+
+
+def _sql_literal(value: Any) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return repr(value)
 
 
 def _json(value: Any) -> str:

@@ -324,6 +324,63 @@ class TestEdges:
         assert _pairs(report) == set()
 
 
+class TestStoringTheRows:
+    ODD = "a'b \"c\" \\ ; -- ü 😀 %s ?"
+
+    def test_values_with_quotes_and_symbols_round_trip(self, tmp_path: Path, backend: str) -> None:
+        from agentic_pipeline.repo_graph.ir import EdgeRecord
+
+        path = tmp_path / ("x.sqlite3" if backend == "sqlite" else "x.duckdb")
+        store = GraphStore.open(path, mode="write")
+        try:
+            store._create_schema()
+            edges = [
+                EdgeRecord(f"{self.ODD}{i}", self.ODD, "TESTED_BY", "syntactic", 0.8,
+                           "tested-by-import-call", i, i, {"call": self.ODD})
+                for i in range(1200)
+            ]
+            store._replace_tested_by(edges)
+            store._replace_tested_by(edges[:1100])
+            rows = store.connection.execute(
+                "SELECT src, dst, confidence, span_start, props_json FROM edges "
+                "WHERE type = 'TESTED_BY' ORDER BY span_start"
+            ).fetchall()
+        finally:
+            store.close()
+
+        assert len(rows) == 1100
+        assert rows[5][0] == f"{self.ODD}5" and rows[5][1] == self.ODD
+        assert rows[5][2] == 0.8 and rows[5][3] == 5
+        assert json.loads(rows[5][4]) == {"call": self.ODD}
+
+    def test_a_path_with_a_quote_links(self, tmp_path: Path, backend: str) -> None:
+        repo = _repo(tmp_path)
+        _w(repo / "tests" / "test_it's.py", "from pkg.core import helper\n\nhelper()\n")
+
+        report = build_graph(repo, incremental=False)
+
+        assert ("src/pkg/core.py#helper", "tests/test_it's.py") in _pairs(report)
+
+    def test_a_value_with_a_nul_is_left_out_not_stored(self, tmp_path: Path, backend: str) -> None:
+        from agentic_pipeline.repo_graph.ir import EdgeRecord
+
+        path = tmp_path / ("x.sqlite3" if backend == "sqlite" else "x.duckdb")
+        store = GraphStore.open(path, mode="write")
+        try:
+            store._create_schema()
+            store._replace_tested_by([
+                EdgeRecord("a\x00b", "c", "TESTED_BY", "syntactic", 0.8, "p", 1, 1, {}),
+                EdgeRecord("ok", "c", "TESTED_BY", "syntactic", 0.8, "p", 1, 1, {}),
+            ])
+            rows = store.connection.execute(
+                "SELECT src FROM edges WHERE type = 'TESTED_BY'"
+            ).fetchall()
+        finally:
+            store.close()
+
+        assert rows == [("ok",)]
+
+
 class TestOneDefinitionOfATestFile:
     @pytest.mark.parametrize(
         "path, expected",
