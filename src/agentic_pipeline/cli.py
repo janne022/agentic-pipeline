@@ -203,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
             "orphans",
             "documentation",
             "decision",
+            "feature-map",
         ),
     )
     p_graph_query.add_argument("value", nargs="?", default="")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -14,11 +15,17 @@ from .docs import (
     decision_result,
     documentation_result,
     doc_chain,
+    doc_summary,
     markdown_node_id,
+    select_records,
 )
+from ..manifest import normalise_feature_name
 from .extract import ExtractedGraph, file_children
+from .featuremap import CODE_NOT_LINKED, DEFAULT_MAX_BYTES, bound_result, match_features
 from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
+
+_LOG = logging.getLogger(__name__)
 
 DUCK = "duckdb"
 SQLITE = "sqlite"
@@ -90,14 +97,56 @@ class GraphStore:
             # A deletion-only refresh still changes the partition. Only a truly
             # empty change set advances metadata without touching graph rows.
             self._replace_doc_edges(extracted.doc_edges)
+            self._replace_declared(extracted)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
         self._upsert_file_rows(extracted)
         # After the file rows: `_delete_file` clears every edge touching a
         # file's own node ids, and a doc edge points at a markdown file node.
         self._replace_doc_edges(extracted.doc_edges)
+        self._replace_declared(extracted)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
+
+    def _replace_declared(self, extracted: ExtractedGraph) -> None:
+        """Install the declared features as a unit, like the doc edges.
+
+        They depend on the manifest and on every `.feature` file, never on one
+        file's facts, so no per-file ownership applies: the old set goes and
+        the freshly derived set comes in on every build.
+        """
+        node_rows = [
+            [
+                node.id, node.name, node.type, node.service, node.lang,
+                node.file, None, None, _json(node.props),
+            ]
+            for node in extracted.declared_nodes
+        ]
+        declared_rows = [
+            [key, name, json.dumps(list(paths))]
+            for key, name, paths in extracted.declared_features
+        ]
+        # All of it is checked before the first statement: the connection
+        # autocommits on DuckDB, so a statement that fails half-way would leave
+        # the earlier ones behind. A name or path the store cannot hold (a lone
+        # surrogate the manifest check missed) drops the declared features and
+        # the rest of the build is stored; the next build derives them again.
+        try:
+            for row in (*node_rows, *declared_rows):
+                for value in row:
+                    if isinstance(value, str):
+                        value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            _LOG.warning("features: not stored, a declared value is not valid UTF-8 (%s)", exc.reason)
+            node_rows, declared_rows = [], []
+        self.connection.execute(
+            "DELETE FROM nodes WHERE type = 'feature' AND lang = 'manifest'"
+        )
+        self.connection.execute("DELETE FROM declared_features")
+        for row in node_rows:
+            self.connection.execute("INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+        for row in declared_rows:
+            self.connection.execute("INSERT INTO declared_features VALUES (?, ?, ?)", row)
 
     def _replace_doc_edges(self, doc_edges) -> None:
         """Install the markdown edge set as a unit.
@@ -196,6 +245,11 @@ class GraphStore:
                 span_start INTEGER,
                 span_end INTEGER,
                 props_json VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS declared_features (
+                norm VARCHAR PRIMARY KEY,
+                name VARCHAR,
+                paths_json VARCHAR
             );
             CREATE TABLE IF NOT EXISTS cochange (
                 src VARCHAR,
@@ -399,6 +453,8 @@ class GraphStore:
             return self._documentation(value)
         if kind == "decision":
             return self._decision(value)
+        if kind == "feature-map":
+            return self._feature_map(value)
         raise ValueError(f"unsupported graph query kind: {kind}")
 
     def record_history(self, history: History) -> None:
@@ -534,6 +590,99 @@ class GraphStore:
             {row["file"]: row["props"] for row in markdown},
             self._decision_records(),
         )
+
+    def _feature_map(self, value: str) -> dict[str, Any]:
+        """What belongs to a feature: scenarios, docs and governing decisions.
+
+        Docs and decisions come from the `documentation` logic applied to the
+        feature's own file and to the declared `paths` (a path may be a
+        directory, so it is used as written). Step definitions and code are not
+        linked yet (#421): `code` says so, so an empty list is not read as
+        "no code".
+        """
+        # An argument that is not valid text (a command-line byte that does not
+        # decode leaves a lone surrogate) is shown with the escape written out:
+        # a surrogate cannot be printed as UTF-8 or read back as JSON text.
+        value = value.encode("utf-8", "backslashreplace").decode("utf-8")
+        features = self._query_nodes(
+            "SELECT * FROM nodes WHERE type = 'feature' ORDER BY id", []
+        )
+        how, matched, candidates = match_features(value, features)
+        declared = self._declared_paths()
+        markdown = self._markdown_nodes()
+        indexed = {row["file"] for row in markdown}
+        doc_props = {row["file"]: row["props"] for row in markdown}
+        records = self._decision_records()
+        all_paths = [r[0] for r in self.connection.execute("SELECT path FROM files").fetchall()]
+        entries = []
+        for node in matched:
+            if node["lang"] == "manifest":
+                sources = []
+            else:
+                sources = [node["file"]]
+            for path in declared.get(normalise_feature_name(node["name"]), []):
+                if path not in sources:
+                    sources.append(path)
+            documents: dict[str, dict[str, Any]] = {}
+            decisions: dict[str, dict[str, Any]] = {}
+            for source in sources:
+                # A directory heads its own subtree: walk up from inside it.
+                inside = any(p.startswith(source + "/") for p in all_paths)
+                start = f"{source}/_" if inside else source
+                for path in doc_chain(start, indexed.__contains__):
+                    entry = documents.setdefault(
+                        path, {**doc_summary(path, doc_props.get(path, {})), "via": []}
+                    )
+                    entry["via"].append(source)
+                for record in select_records(source, records):
+                    entry = decisions.setdefault(record["node"], {**record, "via": []})
+                    entry["via"].append(source)
+            scenarios = []
+            for edge in self._query_edges(
+                "SELECT * FROM edges WHERE src = ? AND type = 'CONTAINS' ORDER BY dst",
+                [node["id"]],
+            ):
+                for row in self._query_nodes(
+                    "SELECT * FROM nodes WHERE id = ? AND type = 'scenario'", [edge["dst"]]
+                ):
+                    scenarios.append({
+                        "id": row["id"], "name": row["name"], "file": row["file"],
+                        "span": row["span"], "tags": row["props"].get("tags", []),
+                        "edge": {
+                            "type": edge["type"], "resolved": edge["resolved"],
+                            "confidence": edge["confidence"], "pass_name": edge["pass_name"],
+                        },
+                    })
+            scenarios.sort(key=lambda s: (s["span"] or [0, 0], s["id"]))
+            # The declared paths come once, as `paths`, a list that can be cut.
+            props = {k: v for k, v in node["props"].items() if k != "paths"}
+            entries.append({
+                "feature": {**node, "props": props},
+                "paths": declared.get(normalise_feature_name(node["name"]), []),
+                "scenarios": scenarios,
+                "documents": list(documents.values()),
+                "decisions": list(decisions.values()),
+            })
+        return bound_result(
+            {
+                "query": value,
+                "match": how,
+                "features": entries,
+                "candidates": candidates,
+                "code": CODE_NOT_LINKED,
+                "caveat": CAVEAT,
+            },
+            DEFAULT_MAX_BYTES,
+        )
+
+    def _declared_paths(self) -> dict[str, list[str]]:
+        try:
+            rows = self.connection.execute(
+                "SELECT norm, paths_json FROM declared_features"
+            ).fetchall()
+        except Exception:  # a snapshot built before `features:` existed
+            return {}
+        return {norm: json.loads(raw) for norm, raw in rows}
 
     def _decision(self, value: str) -> dict[str, Any]:
         return decision_result(value, self._decision_records())

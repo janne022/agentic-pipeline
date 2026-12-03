@@ -1,0 +1,219 @@
+"""Lookup and bounding for the ``feature-map`` graph query (part of #420).
+
+Pure functions over decoded rows; the store supplies the rows. Standard
+library only.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+from typing import Any
+
+from ..manifest import normalise_feature_name
+
+#: Approximate matches are suggestions, never the feature: few, scored, ordered.
+MAX_CANDIDATES = 5
+MIN_SCORE = 0.6
+#: Bytes of the whole serialised result, as the CLI prints it.
+DEFAULT_MAX_BYTES = 16 * 1024
+#: A display string (query, names) longer than this many serialised bytes is
+#: shortened with an explicit mark. Ids and paths are never shortened: a cut id
+#: or path looks like a valid one, so a row with one over `MAX_KEY_BYTES` is
+#: left out and counted instead.
+MAX_STRING_BYTES = 512
+MAX_KEY_BYTES = 1024
+
+CODE_NOT_LINKED = {
+    "linked": False,
+    "reason": (
+        "step definitions and code are not linked to features yet (#421); "
+        "an empty list here does not mean the feature has no code"
+    ),
+}
+
+
+def match_features(
+    value: str, features: list[dict[str, Any]]
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve ``value`` against feature node rows.
+
+    Order: exact name or node id, then normalised name, then approximate. The
+    first two return ``(how, matches, [])``; approximate names return
+    ``("none", [], candidates)`` because a guess is not the feature.
+    """
+    exact = [f for f in features if value in (f["name"], f["id"])]
+    if exact:
+        return "exact", exact, []
+    norm = normalise_feature_name(value)
+    same = [f for f in features if normalise_feature_name(f["name"]) == norm]
+    if same:
+        return "normalised", same, []
+    if not norm:
+        return "none", [], []
+    scored: dict[str, tuple[float, str]] = {}
+    for f in features:
+        key = normalise_feature_name(f["name"])
+        score = difflib.SequenceMatcher(None, norm, key).ratio()
+        if score >= MIN_SCORE and key not in scored:
+            scored[key] = (round(score, 4), f["name"])
+    ranked = sorted(scored.values(), key=lambda s: (-s[0], s[1]))[:MAX_CANDIDATES]
+    return "none", [], [{"name": name, "score": score} for score, name in ranked]
+
+
+def _size(value: Any) -> int:
+    """Bytes of ``value`` serialised the way the CLI prints a result."""
+    return len(json.dumps(value, sort_keys=True).encode("utf-8"))
+
+
+def _text_bytes(text: str) -> int:
+    return _size(text) - 2
+
+
+class _Shortened:
+    """Shortens display strings with a mark and counts what it took out."""
+
+    def __init__(self) -> None:
+        self.strings = 0
+        self.bytes = 0
+
+    def __call__(self, text: str, limit: int = MAX_STRING_BYTES) -> str:
+        if _text_bytes(text) <= limit:
+            return text
+
+        def build(keep: int) -> str:
+            return f"{text[:keep]}...[shortened, {len(text) - keep} more characters]"
+
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _text_bytes(build(mid)) <= limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        out = build(lo)
+        removed = _text_bytes(text) - _text_bytes(out)
+        self.strings += 1
+        self.bytes += max(removed, 0)
+        return out
+
+
+_LISTS = ("features", "decisions", "documents", "candidates", "scenarios", "paths")
+_CHILDREN = ("decisions", "documents", "scenarios", "paths")
+
+
+def _keys_fit(name: str, row: Any) -> bool:
+    """Whether every id or path of a row is short enough to be shown whole."""
+    if name == "features":
+        return _text_bytes(row["feature"]["id"]) <= MAX_KEY_BYTES
+    if name == "scenarios":
+        return _text_bytes(row["id"]) <= MAX_KEY_BYTES
+    if name == "decisions":
+        return all(
+            _text_bytes(str(v)) <= MAX_KEY_BYTES
+            for v in [row.get("node"), row.get("path"), *row.get("via", [])]
+        )
+    if name == "documents":
+        return all(_text_bytes(str(v)) <= MAX_KEY_BYTES for v in [row["path"], *row.get("via", [])])
+    if name == "paths":
+        return _text_bytes(row) <= MAX_KEY_BYTES
+    return True
+
+
+def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
+    """Make the whole ``result`` fit ``max_bytes`` (as the CLI prints it).
+
+    Display strings (the query, names) are shortened with a mark. Rows of the
+    lists (features, then their decisions, documents, candidates, scenarios and
+    paths) are kept in that order while they fit; a row that does not fit, or
+    whose id or path is too long to show whole, is skipped and the smaller rows
+    after it are still tried. Everything cut is counted in ``omitted``.
+    """
+    shorten = _Shortened()
+    # What shortening took out of a row counts only if the row is kept: a row
+    # that is left out is counted whole in `omitted`.
+    cost: dict[int, tuple[int, int]] = {}
+
+    def short(row: dict[str, Any]) -> dict[str, Any]:
+        before = (shorten.strings, shorten.bytes)
+        out = {**row, "name": shorten(row["name"])}
+        cost[id(out)] = (shorten.strings - before[0], shorten.bytes - before[1])
+        return out
+
+    entries = []
+    for e in result["features"]:
+        feature = short(e["feature"])
+        scenarios = [short(s) for s in e["scenarios"]]
+        entries.append({**e, "feature": feature, "scenarios": scenarios})
+    candidates = [short(c) for c in result["candidates"]]
+    query = shorten(result["query"])
+    kept_short = [shorten.strings, shorten.bytes]
+    for out in (*(e["feature"] for e in entries), *(s for e in entries for s in e["scenarios"]),
+                *candidates):
+        kept_short[0] -= cost[id(out)][0]
+        kept_short[1] -= cost[id(out)][1]
+
+    def keep_short(row: dict[str, Any]) -> None:
+        strings, size = cost.get(id(row), (0, 0))
+        kept_short[0] += strings
+        kept_short[1] += size
+    skeleton = {**result, "query": query, "features": [], "candidates": []}
+    wide = 10**9
+    skeleton["omitted"] = {
+        "rows": wide, "bytes": wide, "strings_shortened": wide,
+        "by_list": {n: wide for n in _LISTS},
+    }
+    remaining = max_bytes - _size(skeleton)
+    cut = {n: 0 for n in _LISTS}
+    cut_bytes = 0
+
+    def room(row: Any) -> bool:
+        # A list element costs its own size plus the ", " that precedes it.
+        nonlocal remaining
+        need = _size(row) + 2
+        if need > remaining:
+            return False
+        remaining -= need
+        return True
+
+    def drop(name: str, row: Any) -> None:
+        nonlocal cut_bytes
+        cut[name] += 1
+        cut_bytes += _size(row)
+
+    kept: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (header, source entry)
+    for entry in entries:
+        header = {**entry, **{n: [] for n in _CHILDREN}}
+        if _keys_fit("features", entry) and room(header):
+            kept.append((header, entry))
+            keep_short(entry["feature"])
+            continue
+        drop("features", header)
+        for name in _CHILDREN:
+            for row in entry[name]:
+                drop(name, row)
+    kept_candidates: list[dict[str, Any]] = []
+    for name in ("decisions", "documents", "candidates", "scenarios", "paths"):
+        if name == "candidates":
+            for row in candidates:
+                if room(row):
+                    kept_candidates.append(row)
+                    keep_short(row)
+                else:
+                    drop(name, row)
+            continue
+        for header, source in kept:
+            for row in source[name]:
+                if _keys_fit(name, row) and room(row):
+                    header[name].append(row)
+                    keep_short(row)
+                else:
+                    drop(name, row)
+    rows = sum(cut.values())
+    omitted: dict[str, Any] = {"rows": rows, "bytes": cut_bytes + kept_short[1]}
+    if rows:
+        omitted["by_list"] = {n: c for n, c in cut.items() if c}
+    if kept_short[0]:
+        omitted["strings_shortened"] = kept_short[0]
+    return {**skeleton, "features": [h for h, _ in kept], "candidates": kept_candidates,
+            "omitted": omitted}

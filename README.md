@@ -647,7 +647,8 @@ apipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 apipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 apipe conventions          # declared toolchain defaults vs detected artifacts (exit 0/2; advisory)
 apipe graph build [--full] # build or incrementally refresh .apipe/graph/repo.duckdb
-apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans
+apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans,
+                           # documentation, decision, feature-map
 apipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
 apipe decisions list      # list decision records (--status / --scope / --json)
 apipe decisions get KEY   # print one record, ## Decision body included (exit 3 if unknown)
@@ -917,7 +918,41 @@ deps:
   max_age_days: 90
 release: { enabled: false }   # off by default; true lets `controller submit-release` merge via merge-exec
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
+features:                     # optional: features the graph should know even without a .feature file
+  - Checkout                  # a name, or a mapping with name and optional paths
+  - { name: Payment, paths: ["src/payment", "docs/payment.md"] }
 ```
+
+### Declared features and `feature-map`
+
+`features:` is an optional list. An entry is a name or a mapping with `name`
+and `paths` (repo-relative POSIX files or directories, the same rules as
+`vendored:`: no globs, no `..`, not the root). Names must be unique after
+case and whitespace are normalised (at most 200 characters then, no control
+characters; names and paths must be valid UTF-8 text, so a lone surrogate such
+as the escape `"\uD83D"` is refused), and an unknown key is refused. A declared
+feature no `.feature` file defines becomes a `feature` node with
+`resolved: declared` in its props and the manifest as its file; one that does
+match adds no second node, but its `paths` still count for the query. The graph
+build ignores an invalid or missing manifest and then has no declared nodes.
+
+```bash
+apipe graph query feature-map "Payment"   # exact name or node id, then normalised name
+```
+
+`feature-map` returns the feature (every file that uses the name), its scenarios
+with spans, its docs and its governing decisions (the `documentation` logic,
+applied to the feature file and the declared `paths`; each entry says which
+source it came through in `via`). A name that matches nothing exactly gives
+`features: []`; close names come back as `candidates` with a score, never as the
+feature. `code` says step definitions and code are not linked yet (#421), so an
+empty list is not "no code". The whole result, as printed, stays within
+16 KiB: the query and long names are shortened with a mark, and rows (features,
+decisions, docs, scenarios, candidates, `paths`) that do not fit are left out
+whole. A row whose id or path is too long to show is left out, never cut.
+`omitted` counts what was left out and how many strings were shortened (in
+rows that are kept). A NAME argument that is not valid text is shown with its
+escapes written out.
 
 ### Release
 

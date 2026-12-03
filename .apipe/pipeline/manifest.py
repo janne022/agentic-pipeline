@@ -6,6 +6,7 @@ Exit code 2 = config error throughout: caller maps ManifestError -> 2.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,7 @@ class Manifest:
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
     vendored: list[str] = field(default_factory=list)
+    features: list[FeatureDecl] = field(default_factory=list)
     gate_source: GateSource = field(default_factory=GateSource)
     release_enabled: bool = False
     approvals_allowed_signers: str | None = None
@@ -361,6 +363,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
             doc_claims = _validate_doc_claims(block, errors)
 
     vendored = _validate_vendored(raw.get("vendored"), errors)
+    features = _validate_features(raw.get("features"), errors)
     gate_source = _validate_gate_source(raw.get("gate_source"), "gate_source" in raw, errors)
 
     # release: block (#277). Off unless the repo says `release: {enabled: true}`;
@@ -417,6 +420,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         axe=axe,
         doc_claims=doc_claims,
         vendored=vendored,
+        features=features,
         gate_source=gate_source,
         release_enabled=release_enabled,
         approvals_allowed_signers=approvals_signers,
@@ -528,28 +532,151 @@ def _validate_vendored(val: Any, errors: list[str]) -> list[str]:
         if not isinstance(entry, str) or not entry.strip():
             _err(errors, f"{where}: must be a non-empty string")
             continue
-        path = entry
-        if "\\" in path:
-            _err(errors, f"{where}: {path!r} must use '/' separators (POSIX path)")
-            continue
-        if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
-            _err(errors, f"{where}: {path!r} must be relative (no leading '/')")
-            continue
-        if any(c in _VENDORED_GLOB_CHARS for c in path):
-            _err(errors, f"{where}: {path!r} must not contain glob characters")
-            continue
-        parts = path.rstrip("/").split("/")
-        if ".." in parts:
-            _err(errors, f"{where}: {path!r} must not contain '..'")
-            continue
-        norm = "/".join(p for p in parts if p not in ("", "."))
-        if not norm:
-            _err(errors, f"{where}: {path!r} names the repository root")
+        norm = _repo_relative_path(entry, where, errors)
+        if norm is None:
             continue
         if norm in out:
-            _err(errors, f"{where}: {path!r} is a duplicate entry")
+            _err(errors, f"{where}: {entry!r} is a duplicate entry")
             continue
         out.append(norm)
+    return out
+
+
+def _repo_relative_path(path: str, where: str, errors: list[str]) -> str | None:
+    """Check one repo-relative POSIX path; return it normalised, or None.
+
+    The one path rule of `vendored:` and `features[].paths`: '/' separators,
+    relative, no glob characters, no '..', not the repository root.
+    """
+    if "\\" in path:
+        _err(errors, f"{where}: {path!r} must use '/' separators (POSIX path)")
+        return None
+    if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+        _err(errors, f"{where}: {path!r} must be relative (no leading '/')")
+        return None
+    if any(c in _VENDORED_GLOB_CHARS for c in path):
+        _err(errors, f"{where}: {path!r} must not contain glob characters")
+        return None
+    parts = path.rstrip("/").split("/")
+    if ".." in parts:
+        _err(errors, f"{where}: {path!r} must not contain '..'")
+        return None
+    norm = "/".join(p for p in parts if p not in ("", "."))
+    if not norm:
+        _err(errors, f"{where}: {path!r} names the repository root")
+        return None
+    return norm
+
+
+@dataclass(frozen=True)
+class FeatureDecl:
+    """One `features:` entry: a name and the repo paths that belong to it."""
+
+    name: str
+    paths: tuple[str, ...] = ()
+
+
+def normalise_feature_name(name: str) -> str:
+    """The comparison form of a feature name: whitespace collapsed, case folded."""
+    return " ".join(name.split()).casefold()
+
+
+_FEATURE_KEYS = ("name", "paths")
+#: The normalised name is a key of the graph store; an unbounded one crashes
+#: the build, and a manifest must never fail the build.
+MAX_FEATURE_NAME_CHARS = 200
+
+
+def _is_utf8_text(text: str) -> bool:
+    """Whether ``text`` can be encoded as UTF-8 (no lone surrogate).
+
+    YAML decodes an emoji written as a UTF-16 escape pair (in double quotes) to
+    two surrogates; neither the graph store nor a printed message can hold one.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
+    """Validate the optional top-level `features:` list.
+
+    An entry is a name, or a mapping with `name` and optional `paths`. Names are
+    unique after `normalise_feature_name`; paths follow the `vendored:` rules.
+    """
+    if val is None:
+        return []
+    if not isinstance(val, list):
+        _err(errors, "features: must be a list of names or {name, paths} mappings")
+        return []
+    out: list[FeatureDecl] = []
+    seen: dict[str, int] = {}
+    for i, entry in enumerate(val):
+        where = f"features[{i}]"
+        raw_paths: Any = None
+        if isinstance(entry, str):
+            name = entry
+        elif isinstance(entry, dict):
+            bad = [k for k in entry if k not in _FEATURE_KEYS]
+            for key in bad:
+                _err(errors, f"{where}.{key}: unknown key (allowed: name, paths)")
+            if bad:
+                continue
+            name = entry.get("name")
+            raw_paths = entry.get("paths")
+        else:
+            _err(errors, f"{where}: must be a name or a mapping with name and paths")
+            continue
+        if not isinstance(name, str) or not name.strip():
+            _err(errors, f"{where}: name must be a non-empty string")
+            continue
+        if not _is_utf8_text(name):
+            _err(errors, f"{where}: name must be text that can be written as UTF-8 "
+                         f"(it has a lone surrogate: {ascii(name)[:80]})")
+            continue
+        shown = " ".join(name.split())
+        if len(shown) > MAX_FEATURE_NAME_CHARS:
+            _err(errors, f"{where}: name is {len(shown)} characters; "
+                         f"at most {MAX_FEATURE_NAME_CHARS} are allowed")
+            continue
+        if any(unicodedata.category(c) == "Cc" for c in shown):
+            _err(errors, f"{where}: name must not contain control characters")
+            continue
+        paths: list[str] = []
+        ok = True
+        if raw_paths is not None:
+            if not isinstance(raw_paths, list):
+                _err(errors, f"{where}.paths: must be a list of repo-relative paths")
+                continue
+            for j, p in enumerate(raw_paths):
+                pwhere = f"{where}.paths[{j}]"
+                if not isinstance(p, str) or not p.strip():
+                    _err(errors, f"{pwhere}: must be a non-empty string")
+                    ok = False
+                    continue
+                if not _is_utf8_text(p):
+                    _err(errors, f"{pwhere}: must be text that can be written as UTF-8 "
+                                 f"(it has a lone surrogate: {ascii(p)[:80]})")
+                    ok = False
+                    continue
+                norm = _repo_relative_path(p, pwhere, errors)
+                if norm is None:
+                    ok = False
+                elif norm in paths:
+                    _err(errors, f"{pwhere}: {p!r} is a duplicate entry")
+                    ok = False
+                else:
+                    paths.append(norm)
+        key = normalise_feature_name(name)
+        if key in seen:
+            _err(errors, f"{where}: {name!r} duplicates features[{seen[key]}] "
+                         "(names are compared ignoring case and whitespace)")
+            continue
+        seen[key] = i
+        if ok:
+            out.append(FeatureDecl(" ".join(name.split()), tuple(paths)))
     return out
 
 
