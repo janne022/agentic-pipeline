@@ -56,7 +56,7 @@ OTHER_PROGRAMS: dict[tuple[str, str], str] = {
     ("runner.py", "_run_e2e"): "docker compose up and the target repo e2e command",
     ("runner.py", "cleanup"): "docker compose down",
     ("mergerepo.py", "_run_ladder_in_worktree"): "runs the apipe check ladder",
-    ("_controller_verification.py", "_run_group_with_timeout"): "runs a test group argv",
+    ("_controller_verification.py", "_run_group_with_timeout"): "runs a test group argv",  # g0:allow:secrets file and function names, not a secret
     ("acceptance_executor.py", "execute"): "runs the acceptance test command",
     ("native_adapter.py", "probe_native_environment"): "version and capability probes of hermes",
     ("native_adapter.py", "_run_native_code"): "runs python against the hermes install",
