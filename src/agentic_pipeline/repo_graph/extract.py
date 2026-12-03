@@ -53,6 +53,12 @@ class ExtractedGraph:
     # store replaces the set wholesale.
     doc_edges: tuple[EdgeRecord, ...] = ()
     full_rebuild: bool = False
+    # The manifest's `features:` entries (normalised name, name, paths) and the
+    # `feature` nodes of those no `.feature` file defines. Like the doc edges
+    # they depend on several files (the manifest and every `.feature` file), so
+    # they are derived on every build and the store replaces them wholesale.
+    declared_features: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    declared_nodes: tuple[NodeRecord, ...] = ()
 
 
 def tier_a_available() -> bool:
@@ -294,6 +300,7 @@ def extract_repository(
         # when a forced full build is empty.
         pass
 
+    declared, declared_nodes = _declared_pass(repo, service, all_paths, prior, files)
     return ExtractedGraph(
         repo=repo,
         service=service,
@@ -305,7 +312,68 @@ def extract_repository(
         edges=_edges_for_files(files, service),
         doc_edges=_doc_pass(service, all_paths, prior, files),
         full_rebuild=not incremental,
+        declared_features=declared,
+        declared_nodes=declared_nodes,
     )
+
+
+MANIFEST_REL = ".apipe/pipeline.yaml"
+
+
+def declared_node_id(service: str, normalised: str) -> str:
+    return f"manifest:{service}/{MANIFEST_REL}#feature/{normalised}"
+
+
+def _declared_pass(
+    repo: Path,
+    service: str,
+    all_paths: list[str],
+    prior: dict[str, FileFacts],
+    files: dict[str, FileFacts],
+) -> tuple[
+    tuple[tuple[str, str, tuple[str, ...]], ...], tuple[NodeRecord, ...]
+]:
+    """The manifest's declared features and the nodes of the unmatched ones.
+
+    A declared feature depends on the manifest and on every `.feature` file
+    (a matching file replaces the node), and the manifest is not an indexed
+    file, so this is derived on each build from the manifest as it is now and
+    the feature names of the facts as they are now (re-parsed or carried over).
+    An invalid or missing manifest never fails the build: no declared features.
+    """
+    try:
+        from ..manifest import load_validate, normalise_feature_name
+
+        manifest = load_validate(repo / MANIFEST_REL)
+        decls = list(manifest.features)
+    except Exception as exc:
+        _LOG.warning("features: ignored, cannot use %s (%s: %s)", MANIFEST_REL, type(exc).__name__, exc)
+        return (), ()
+    if not decls:
+        return (), ()
+    defined: set[str] = set()
+    for path in all_paths:
+        known = files.get(path) or prior.get(path)
+        if known is None or known.lang != "gherkin":
+            continue
+        defined.update(
+            normalise_feature_name(node.name) for node in known.nodes if node.type == "feature"
+        )
+    declared: list[tuple[str, str, tuple[str, ...]]] = []
+    nodes: list[NodeRecord] = []
+    for decl in decls:
+        key = normalise_feature_name(decl.name)
+        declared.append((key, decl.name, tuple(decl.paths)))
+        if key in defined:
+            continue
+        nodes.append(
+            NodeRecord(
+                declared_node_id(service, key), decl.name, "feature", service,
+                "manifest", MANIFEST_REL, None, None,
+                {"resolved": "declared", "paths": list(decl.paths)},
+            )
+        )
+    return tuple(sorted(declared)), tuple(sorted(nodes, key=lambda n: n.id))
 
 
 def _doc_pass(

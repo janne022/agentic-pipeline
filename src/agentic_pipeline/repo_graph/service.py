@@ -111,6 +111,7 @@ def query_graph(
         "orphans",
         "documentation",
         "decision",
+        "feature-map",
     ],
     value: str = "",
 ) -> Any:
