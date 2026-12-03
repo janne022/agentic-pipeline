@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import dev_slots
+from .g0 import split_diff_lines
 from .mcp_server import (
     DEFAULT_PROTOCOL_VERSION,
     _content,
@@ -470,7 +471,8 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
 def parse_hunk_headers(diff: str) -> list[dict[str, Any]]:
     """`git diff -U0` -> [{file, hunks: ["-a,b +c,d ctx", ...]}]."""
     files: list[dict[str, Any]] = []
-    for line in diff.splitlines():
+    for line in split_diff_lines(diff):
+        line = line.rstrip("\r")  # a diff line ends at LF only
         if line.startswith("diff --git "):
             match = re.match(r"^diff --git a/(.*?) b/(.*)$", line)
             files.append({"file": match.group(2) if match else line[11:], "hunks": []})

@@ -9,13 +9,17 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from g0 import DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file, allow_reference
+from g0 import (
+    DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file, allow_reference, line_units,
+)
 
 
 @dataclass
 class SecretsResult:
     violations: list[Violation] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    _seen: set[str] | None = field(default=None, repr=False)  # see g0.line_units
+    _blind: bool = field(default=False, repr=False)
 
     def __iter__(self):
         return iter(self.violations)
@@ -192,8 +196,25 @@ def scan_secrets(diff_text: str) -> SecretsResult:
     result = SecretsResult()
     files = parse_diff(diff_text)
     for f in files:
-        for line_no, text in f.added:
+        for line_no, text, _i, blind in line_units(result, f.added):
+            if blind:
+                # A whole-line view of a line with a line-ending character: no
+                # marker counts, and a rule its parts handled is not reported twice.
+                rule, value = _match_line(text, [])
+                if rule is None or rule in result._seen or _is_placeholder(value or ""):
+                    continue
+                if rule == "api-key" and is_js_test_file(f.path) and re.fullmatch(r"[a-z-]{1,19}", value or ""):
+                    continue
+                if value in EXEMPT_LITERALS:
+                    continue
+                result._seen.add(rule)
+                result.violations.append(
+                    Violation(rule, f.path, line_no, _redact(text.strip()), gate="secrets")
+                )
+                continue
             reference = allow_reference(PRAGMA_RE, text, "secrets", closers=False)
+            if result._seen is not None:
+                result._seen.add(_match_line(text, [])[0] or "")
             if reference is not None:
                 if reference:
                     result.notes.append(
@@ -216,6 +237,8 @@ def scan_secrets(diff_text: str) -> SecretsResult:
             )
             if rule is None:
                 continue
+            if result._seen is not None:
+                result._seen.add(rule)
             if _is_placeholder(value or ""):
                 continue
             # #303: short lowercase placeholder (`captcha-token`) in a JS test file

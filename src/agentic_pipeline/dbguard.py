@@ -13,13 +13,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .g0 import Violation, allow_marker_re, allow_reference, parse_diff
+from .g0 import Violation, allow_marker_re, allow_reference, line_units, parse_diff
 
 
 @dataclass
 class DbGuardResult:
     violations: list[Violation] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    _seen: set[str] | None = field(default=None, repr=False)  # see g0.line_units
+    _blind: bool = field(default=False, repr=False)
 
     def __iter__(self):
         return iter(self.violations)
@@ -99,7 +101,18 @@ def _pragma_reference(text: str, rule: str) -> str | None:
 
 
 def _maybe_allow(result: DbGuardResult, f, line_no: int, text: str, rule: str, emit) -> None:
-    """Emit a violation unless an allow-pragma with a reference covers the line."""
+    """Emit a violation unless an allow-pragma with a reference covers the line.
+
+    On a whole-line view of a line that holds a line-ending character no marker
+    counts, and a rule the parts of the line already handled is not reported twice
+    (see `g0.line_units`)."""
+    if result._blind:
+        if rule not in result._seen:
+            result._seen.add(rule)
+            emit()
+        return
+    if result._seen is not None:
+        result._seen.add(rule)
     reference = _pragma_reference(text, rule)
     if reference is not None:
         if reference:
@@ -152,6 +165,8 @@ def _check(result: DbGuardResult, f, line_no: int, name: str | None, op: str, pa
         )
 
     if name is not None and _allowed(name, pattern):
+        if result._blind:
+            return
         result.notes.append(f"db-guard: '{name}' matches pattern for {op}")
         return
     _maybe_allow(result, f, line_no, text, rule, emit)
@@ -166,7 +181,7 @@ def scan_db_guard(diff_text: str, pattern: str = _DEFAULT_PATTERN) -> DbGuardRes
             if f.added:
                 result.notes.append(f"db-guard: skipped package-manager lockfile {f.path}")
             continue
-        for line_no, text in f.added:
+        for line_no, text, _i, _blind in line_units(result, f.added):
             stripped = text.strip()
 
             m = SQL_OPS.search(stripped)

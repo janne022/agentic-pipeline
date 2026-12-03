@@ -15,6 +15,8 @@ import re
 import subprocess
 from typing import Iterable
 
+from .g0 import decode_diff, line_parts, split_diff_lines
+
 SKIP_MARKER = re.compile(
     r"pytest\.mark\.(?:skip|skipif|xfail)\b|pytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)"
     r"|\b(?:it|test|describe)\.(?:skip|todo|fixme)\b|\b(?:xit|xdescribe|xtest)\(|^\s*@(?:skip|wip|ignore)\b")
@@ -53,7 +55,8 @@ def is_protected(path: str, extra: Iterable[str] = ()) -> bool:
 def _parse(diff: str) -> dict[str, dict]:
     files: dict[str, dict] = {}
     cur = None
-    for line in diff.splitlines():
+    for line in split_diff_lines(diff):
+        line = line.rstrip("\r")  # a CRLF diff; a lone CR inside a line stays
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.*) b/(.*)$", line)
             cur = files.setdefault(m.group(2) if m else line, {"added": [], "removed": [], "deleted": False, "old": m.group(1) if m else ""})
@@ -64,9 +67,9 @@ def _parse(diff: str) -> dict[str, dict]:
         elif line.startswith("+++") or line.startswith("---"):
             continue
         elif line.startswith("+"):
-            cur["added"].append(line[1:])
+            cur["added"].extend(line_parts(line[1:]))  # a part is a line of its own
         elif line.startswith("-"):
-            cur["removed"].append(line[1:])
+            cur["removed"].extend(line_parts(line[1:]))
     return files
 
 
@@ -158,9 +161,11 @@ def diff_findings(worktree, base_sha: str, protected: Iterable[str] = ()) -> lis
     """Diff ``base_sha`` to the worktree HEAD and run :func:`detect_weakening`."""
     if not base_sha or base_sha.startswith("-"):
         raise ValueError("invalid base revision")
-    run = dict(cwd=worktree, text=True, encoding="utf-8", errors="replace")
     common = ["git", "diff", "--no-renames", "--no-ext-diff"]
-    text = subprocess.check_output([*common, "-U0", base_sha, "HEAD", "--"], **run)
-    status = subprocess.check_output([*common, "--name-status", "-z", base_sha, "HEAD", "--"], **run).split(chr(0))
+    # Bytes, decoded here: text mode would turn a lone CR in a line into a line end.
+    text = decode_diff(subprocess.check_output([*common, "-U0", base_sha, "HEAD", "--"], cwd=worktree))
+    status = decode_diff(
+        subprocess.check_output([*common, "--name-status", "-z", base_sha, "HEAD", "--"], cwd=worktree)
+    ).split(chr(0))
     added = [status[i + 1] for i in range(0, len(status) - 1, 2) if status[i] == "A"]
     return detect_weakening(text, protected, added)

@@ -37,6 +37,93 @@ class DiffFile:
         self.language = EXTENSION_LANG.get(suffix)
 
 
+# --- what a diff line is ------------------------------------------------------
+#
+# A diff line ends only at LF, as git writes it. `str.splitlines()` and Python's
+# universal newlines also end a line at CR, VT, FF, FS, GS, RS, NEL, U+2028 and
+# U+2029: text after one of them inside an added line then had no leading `+`, was
+# read as context and scanned by no gate, and a `diff --git`, `+++` or `@@` planted
+# after one was taken for a real header. Every parser of diff text splits with
+# `split_diff_lines`, and every reader decodes with `decode_diff`, which keeps
+# the characters.
+#
+# The rules then see the whole line. Python and JavaScript end a source line at some
+# of these characters, so text after one can be code even when the text before it
+# is a comment. The gates therefore look at a line that holds one of them in
+# three ways, and report what any of them finds: (1) each part between two of
+# them as a line of its own (a part has its own allow marker, comment and
+# indentation); (2) the whole line with each of them read as a space, with each of
+# them removed, and with its non-empty parts joined by a space, so a token a
+# character splits (`throw\x0bnew Error(`) or sits inside (`Error\x0b(`) is found
+# as it is on a normal line. An allow marker
+# counts only in (1), for the part it stands in: a marker excuses what it excuses on a
+# normal line, never the text on the other side of the character (the stricter
+# choice where git's line and the language's line differ). A finding of (2) or (3)
+# is dropped when (1) already handled the same rule on that line.
+LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+_BREAK_RE = re.compile("[" + LINE_BREAKS + "]")
+_BREAK_AS_SPACE = str.maketrans({c: " " for c in LINE_BREAKS})
+_BREAK_REMOVED = str.maketrans("", "", LINE_BREAKS)
+
+
+def split_diff_lines(text: str) -> list[str]:
+    """The lines of diff text, split at LF only (a final LF ends the last line)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def decode_diff(raw: bytes) -> str:
+    """Diff bytes as text: UTF-8, an undecodable byte as U+FFFD (#558), and no
+    newline translation, so a lone CR stays in its line."""
+    return raw.decode("utf-8", errors="replace")
+
+
+def line_parts(text: str) -> list[str]:
+    """The parts of a line between the characters that end a line in source code."""
+    return _BREAK_RE.split(text) if _BREAK_RE.search(text) else [text]
+
+
+def _whole_line_views(text: str) -> list[str]:
+    # Each as a space; each removed; the non-empty parts joined by one space (a
+    # character at the start or end of the line is then no indentation).
+    views = [
+        text.translate(_BREAK_AS_SPACE), text.translate(_BREAK_REMOVED),
+        " ".join(p for p in _BREAK_RE.split(text) if p),
+    ]
+    return list(dict.fromkeys(views))
+
+
+def line_units(result, added: list[tuple[int, str]]):
+    """Yield (line number, text, index, blind) for the lines to scan.
+
+    A line without the characters is yielded once, as it is. Any other is yielded
+    as its parts (blind False; the index counts parts over the whole file), then
+    as its whole-line views (blind True; the index is that of the line in `added`). `result._seen` is the set of rules the parts
+    handled (a finding, an excuse or a bad marker) and `result._blind` tells the
+    consumer which kind it is looking at: see the note above.
+    """
+    idx = 0
+    for line_at, (line_no, text) in enumerate(added):
+        parts = line_parts(text)
+        if len(parts) == 1:
+            yield line_no, text, idx, False
+            idx += 1
+            continue
+        result._seen = set()
+        try:
+            for part in parts:
+                yield line_no, part, idx, False
+                idx += 1
+            result._blind = True
+            for view in _whole_line_views(text):
+                yield line_no, view, line_at, True
+        finally:
+            result._blind = False
+            result._seen = None
+
+
 def _unprefix(value: str, prefix: str) -> str | None:
     """`a/X` -> `X`; None when the value is quoted or lacks the prefix."""
     value = value.split("\t", 1)[0].rstrip("\r")
@@ -115,7 +202,7 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
     new_line = 0
     old_line = 0
 
-    all_lines = diff_text.splitlines()
+    all_lines = split_diff_lines(diff_text)
     header_end = 0  # index one past the current file's header block
     for idx, line in enumerate(all_lines):
         if line.startswith("diff --git "):
@@ -314,7 +401,7 @@ def strip_vendored(
         if not chunk.startswith("diff --git "):
             kept.append(chunk)
             continue
-        found = diff_header_paths(_header_block(chunk.splitlines(), 0))
+        found = diff_header_paths(_header_block(split_diff_lines(chunk), 0))
         if found is None:
             kept.append(chunk)  # path undeterminable: fail safe, scan it
             continue
@@ -354,8 +441,10 @@ def _manifest_vendored_block(repo_root: Path | None) -> tuple[int, int] | None:
     if repo_root is None:
         return None
     try:
-        lines = (Path(repo_root) / MANIFEST_PATH).read_text(
-            encoding="utf-8", errors="replace").splitlines()
+        # Lines as git counts them (LF only), so a line number of the diff
+        # is a line number here.
+        lines = [ln.rstrip("\r") for ln in split_diff_lines(decode_diff(
+            (Path(repo_root) / MANIFEST_PATH).read_bytes()))]
     except OSError:
         return None
     start = next(
@@ -389,7 +478,7 @@ def vendored_list_changes(
     for chunk in re.split(r"(?m)^(?=diff --git )", diff_text):
         if not chunk.startswith("diff --git "):
             continue
-        lines = chunk.splitlines()
+        lines = split_diff_lines(chunk)
         header = _header_block(lines, 0)
         found = diff_header_paths(header)
         if found is None or MANIFEST_PATH not in (*found[0], found[1]):
@@ -446,6 +535,8 @@ class G0Result:
     _test_files: int = field(default=0, repr=False)
     _test_net_removed: int = field(default=0, repr=False)
     _test_paths: list[str] = field(default_factory=list, repr=False)
+    _seen: set[str] | None = field(default=None, repr=False)  # see line_units
+    _blind: bool = field(default=False, repr=False)
 
     def __iter__(self):
         return iter(self.violations)
@@ -982,9 +1073,12 @@ def _scan_ui_rules(f: DiffFile, result: G0Result) -> None:
     _scan_ui_list_empty_state(f, result)
 
 
-def _empty_python_body(added: list[tuple[int, str]], idx: int) -> bool:
-    """def at added[idx]; True when the first body line is pass/... (regex fallback)."""
-    def_indent = len(added[idx][1]) - len(added[idx][1].lstrip())
+def _empty_python_body(added: list[tuple[int, str]], idx: int, text: str | None = None) -> bool:
+    """def at added[idx]; True when the first body line is pass/... (regex fallback).
+
+    `text` stands for the def line when a whole-line view of it is scanned."""
+    line = added[idx][1] if text is None else text
+    def_indent = len(line) - len(line.lstrip())
     for _, text in added[idx + 1 : idx + 4]:
         if not text.strip() or text.strip().startswith("#"):
             continue
@@ -1002,7 +1096,18 @@ def _maybe_allow(
     rule: str,
     emit,
 ) -> None:
-    """Emit a violation unless an allow-pragma with a reference covers the line."""
+    """Emit a violation unless an allow-pragma with a reference covers the line.
+
+    On a whole-line view of a line that holds a line-ending character no marker
+    counts, and a rule the parts of the line already handled is not reported twice
+    (see `line_units`)."""
+    if result._blind:
+        if rule not in result._seen:
+            result._seen.add(rule)
+            emit()
+        return
+    if result._seen is not None:
+        result._seen.add(rule)
     reference = _pragma_reference(text, rule)
     if reference is not None:
         if reference:
@@ -1034,13 +1139,25 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
         if eff_lang is None:
             continue
 
+        # The parts of a line that holds a line-ending character are lines of
+        # their own for every rule that looks at neighbours (`xf`).
+        xf = DiffFile(f.path, [(n, p) for n, t in f.added for p in line_parts(t)],
+                      [(n, p) for n, t in f.removed for p in line_parts(t)], f.deleted)
+        # What follows a line, as a whole-line view of it reads it.
+        spaced = [(n, t.translate(_BREAK_AS_SPACE)) for n, t in f.added]
+        # index in `spaced` of the line a part belongs to, for the last part of a line
+        last_part = {}
+        part_no = 0
+        for at, (_n, t) in enumerate(f.added):
+            part_no += len(line_parts(t))
+            last_part[part_no - 1] = at
         in_protocol = False
         prev_line = ""
-        for i, (line_no, text) in enumerate(f.added):
+        for line_no, text, i, blind in line_units(result, f.added):
             stripped = text.strip()
 
             # python: class X(Protocol) opens an empty-body exemption scope
-            if eff_lang == "python":
+            if eff_lang == "python" and not blind:
                 if re.match(r"class\s+\w+[^:]*Protocol", text):
                     in_protocol = True
                 elif re.match(r"class\s+\w+", text):
@@ -1076,7 +1193,10 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
 
             # empty-body (python): def with only pass/...
             if eff_lang == "python" and re.match(r"def\s+\w+", text):
-                if _empty_python_body(f.added, i) and not in_protocol:
+                if (_empty_python_body(spaced, i, text) if blind
+                        else _empty_python_body(xf.added, i)
+                        or (i in last_part and _empty_python_body(spaced, last_part[i], text))
+                        ) and not in_protocol:
                     exempt = prev_line.strip().startswith("@") and (
                         "abstractmethod" in prev_line
                     )
@@ -1108,11 +1228,12 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                         ),
                     )
 
-            prev_line = text
+            if not blind:
+                prev_line = text
 
         _scan_test_deletion(f, result, eff_lang)
-        _scan_comment_out(f, result, eff_lang)
-        _scan_ui_rules(f, result)
+        _scan_comment_out(xf, result, eff_lang)
+        _scan_ui_rules(xf, result)
     summarize_test_deletion(files, result)
     return result
 
@@ -1236,8 +1357,17 @@ def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> 
 
     # (b) added skip markers without an allow pragma — checked per line above
     marker = SKIP_MARKERS.get(eff_lang or "") if eff_lang else None
-    for line_no, text in f.added:
+    for line_no, text, _i, blind in line_units(result, f.added):
         if marker and marker.search(text):
+            if blind:  # no marker counts here, and no rule is reported twice
+                if "skip-marker" not in result._seen:
+                    result._seen.add("skip-marker")
+                    result.violations.append(
+                        Violation("skip-marker", f.path, line_no, text.strip())
+                    )
+                continue
+            if result._seen is not None:
+                result._seen.add("skip-marker")
             reference = _pragma_reference(text, "skip-marker")
             if reference:
                 result.notes.append(

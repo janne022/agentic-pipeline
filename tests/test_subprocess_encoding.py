@@ -70,7 +70,6 @@ OTHER_PROGRAMS: dict[tuple[str, str], str] = {
     ("acceptance_executor.py", "execute_layer"): "binary Popen to a log file, **group",
     ("claude_adapter.py", "launch"): "binary Popen of claude, **kwargs",
     ("dev_mcp.py", "_run"): "binary Popen of a dev command, **popen_extra",
-    ("protected_set.py", "diff_findings"): "git diff with encoding utf-8 and errors=replace in **run",
     ("native_adapter.py", "probe_native_environment"): "version and capability probes of hermes",
     ("native_adapter.py", "_run_native_code"): "runs python against the hermes install",
     ("codex_adapter.py", "probe_version"): "codex --version",
