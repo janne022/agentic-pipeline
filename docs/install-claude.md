@@ -387,7 +387,11 @@ open. It refuses `--gate-source`, `--version`, `--sha256` and `--url` (exit 2).
 Plain `apipe init` is unchanged. Output is deterministic: sorted keys and
 lists, repo-relative POSIX paths, no timestamps. The walk skips `.git`,
 `.worktrees`, `node_modules`, virtualenvs, build output and the manifest's
-`vendored:` directories, and does not follow symlinked directories.
+`vendored:` directories, and does not follow symlinked directories. The text is
+strict JSON: an undecodable byte in a file name is written `\xNN`;
+a string that has one, or that already contains such text, has its backslashes
+doubled, so it differs from a name that spells `\xNN`. `gates_refused` reasons
+are the exception: they have the same text as the printed ones.
 
 | Key | Content |
 | --- | --- |

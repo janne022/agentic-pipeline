@@ -343,5 +343,59 @@ def collect_facts(repo_root: Path) -> dict:
     }
 
 
+_ESCAPE_LOOKALIKE = re.compile(r"\\x[0-9a-fA-F]{2}")
+
+
+def _escape_surrogates(text):
+    """`text` with each lone surrogate U+DC80..U+DCFF written `\\xNN`; no doubling."""
+    if not isinstance(text, str):
+        return text
+    return "".join(
+        f"\\x{ord(ch) - 0xDC00:02x}" if "\udc80" <= ch <= "\udcff" else ch for ch in text
+    )
+
+
+def _json_safe(value):
+    """`value` with every string (and key) free of lone surrogate escapes (#556).
+
+    A file name that is not valid UTF-8 reaches us with each undecodable byte
+    as a lone surrogate U+DC80..U+DCFF, which JSON cannot carry as UTF-8. Such
+    a byte is written `\\xNN`. To keep two different names different, a string
+    gets its backslashes doubled when it holds such a byte, or already holds
+    text that looks like the escape (a directory really named `a\\xff`); every
+    other string is unchanged. One function over the whole document, so a new
+    field is covered without a change here.
+    """
+    if isinstance(value, dict):
+        out_d = {}
+        for k, v in value.items():
+            if k == "gates_refused" and isinstance(v, dict):
+                # Exempt: these reasons come from `escape_path`, which already
+                # writes printable ASCII with `\xNN` and doubled backslashes, so
+                # they are injective and equal the printed text. Doubling again
+                # would change them. A stray surrogate is still escaped, never kept.
+                v = {_json_safe(g): _escape_surrogates(r) for g, r in v.items()}
+            else:
+                v = _json_safe(v)
+            out_d[_json_safe(k)] = v
+        return out_d
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    bytes_ = any("\udc80" <= ch <= "\udcff" for ch in value)
+    if not bytes_ and not _ESCAPE_LOOKALIKE.search(value):
+        return value
+    out = []
+    for ch in value:
+        if "\udc80" <= ch <= "\udcff":
+            out.append(f"\\x{ord(ch) - 0xDC00:02x}")
+        elif ch == "\\":
+            out.append("\\\\")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def render_json(repo_root: Path) -> str:
-    return json.dumps(collect_facts(repo_root), indent=2, sort_keys=True) + "\n"
+    return json.dumps(_json_safe(collect_facts(repo_root)), indent=2, sort_keys=True) + "\n"
