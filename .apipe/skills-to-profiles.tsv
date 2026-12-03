@@ -35,6 +35,7 @@
 doc-index	.	backend-worker	frontend-worker	planner	qa-judge
 frontend-ux	.	backend-worker	frontend-worker	planner	qa-judge
 gatekeeper	.	backend-worker	frontend-worker	planner	qa-judge
+pipeline-init	.	planner
 pipeline-intake	software-development	backend-worker	frontend-worker	planner	qa-judge
 pipeline-worker	software-development	backend-worker	frontend-worker	planner	qa-judge
 repo-graph	.	backend-worker	frontend-worker	planner	qa-judge
