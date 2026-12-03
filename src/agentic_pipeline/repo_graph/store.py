@@ -632,8 +632,10 @@ class GraphStore:
                         },
                     })
             scenarios.sort(key=lambda s: (s["span"] or [0, 0], s["id"]))
+            # The declared paths come once, as `paths`, a list that can be cut.
+            props = {k: v for k, v in node["props"].items() if k != "paths"}
             entries.append({
-                "feature": node,
+                "feature": {**node, "props": props},
                 "paths": declared.get(normalise_feature_name(node["name"]), []),
                 "scenarios": scenarios,
                 "documents": list(documents.values()),

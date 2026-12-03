@@ -388,6 +388,171 @@ class TestLookup:
 
 
 # --------------------------------------------------------------------------
+# The byte bound holds for the whole result
+# --------------------------------------------------------------------------
+
+BOUND = 16 * 1024
+
+
+def _cli(repo: Path, capsys, value: str) -> tuple[dict, int]:
+    """The result as the CLI prints it, and the size of that output in bytes."""
+    capsys.readouterr()
+    code = main(["graph", "query", "--repo", str(repo), "feature-map", value])
+    out = capsys.readouterr().out.strip()
+    assert code == 0
+    return json.loads(out.splitlines()[-1]), len(out.splitlines()[-1].encode("utf-8"))
+
+
+def _feature_file(name: str, scenarios: int = 1, scenario_name: str = "S") -> str:
+    body = "".join(
+        f"\n  Scenario: {scenario_name}{i}\n    Given x\n" for i in range(scenarios)
+    )
+    return f"Feature: {name}\n{body}"
+
+
+class TestWholeResultBound:
+    def test_many_long_paths_are_returned_once_and_cut(self, tmp_path: Path, capsys) -> None:
+        paths = [f"src/{'p' * 190}{i:03d}" for i in range(300)]
+        manifest = "features:\n  - name: Big\n    paths:\n" + "".join(
+            f"      - {p}\n" for p in paths
+        )
+        repo = _repo(tmp_path, manifest)
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, "Big")
+
+        assert size <= BOUND
+        (entry,) = result["features"]
+        assert "paths" not in entry["feature"]["props"]
+        assert 0 < len(entry["paths"]) < 300
+        assert entry["paths"] == paths[: len(entry["paths"])]
+        assert result["omitted"]["by_list"]["paths"] == 300 - len(entry["paths"])
+        assert result["omitted"]["rows"] >= 300 - len(entry["paths"])
+
+    def test_a_small_result_keeps_paths_once(self, tmp_path: Path, capsys) -> None:
+        repo = _repo(tmp_path, "features:\n  - name: Pay\n    paths: [src/cart]\n")
+        build_graph(repo, incremental=False)
+
+        result, _ = _cli(repo, capsys, "Pay")
+
+        (entry,) = result["features"]
+        assert entry["paths"] == ["src/cart"]
+        assert "paths" not in entry["feature"]["props"]
+        assert result["omitted"] == {"rows": 0, "bytes": 0}
+
+    @pytest.mark.parametrize("name", ["n" * 60_000, "å" * 20_000, "\U0001f600" * 5_000])
+    def test_a_long_unmatched_name_argument(self, tmp_path: Path, capsys, name: str) -> None:
+        repo = _repo(tmp_path, "features:\n  - Cart\n")
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, name)
+
+        assert size <= BOUND
+        assert result["features"] == []
+        assert result["query"] != name
+        assert "shortened" in result["query"]
+        assert result["omitted"]["strings_shortened"] >= 1
+        assert result["omitted"]["bytes"] > 0
+
+    def test_a_long_name_argument_that_matches_a_long_feature(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        repo = _repo(tmp_path)
+        name = "å" * 20_000
+        _write(repo / "features" / "long.feature", _feature_file(name, 3))
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, name)
+
+        assert size <= BOUND
+        # the id would have to be shortened to fit, so the row is left out
+        assert result["features"] == []
+        assert result["omitted"]["rows"] >= 1
+
+    def test_long_names_in_feature_files(self, tmp_path: Path, capsys) -> None:
+        repo = _repo(tmp_path)
+        _write(
+            repo / "features" / "long.feature",
+            _feature_file("Long", 4, scenario_name="w" * 30_000),
+        )
+        _write(repo / "features" / "ok.feature", _feature_file("Long", 2))
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, "Long")
+
+        assert size <= BOUND
+        files = {e["feature"]["file"]: e for e in result["features"]}
+        # scenarios with an over-long id are left out and counted, never cut
+        assert [s["name"] for s in files["features/ok.feature"]["scenarios"]] == ["S0", "S1"]
+        assert files["features/long.feature"]["scenarios"] == []
+        assert result["omitted"]["by_list"]["scenarios"] == 4
+        for entry in result["features"]:
+            for s in entry["scenarios"]:
+                assert len(s["id"]) < 1000
+
+    def test_a_long_feature_name_is_left_out_not_cut(self, tmp_path: Path, capsys) -> None:
+        repo = _repo(tmp_path)
+        _write(repo / "features" / "long.feature", _feature_file("L" * 30_000, 1))
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, "L" * 30_000)
+
+        assert size <= BOUND
+        assert result["features"] == []
+        assert result["omitted"]["rows"] >= 1
+
+    def test_many_files_sharing_one_name(self, tmp_path: Path, capsys) -> None:
+        repo = _repo(tmp_path)
+        for i in range(120):
+            _write(
+                repo / "features" / f"dir{i}" / f"{'f' * 60}{i}.feature",
+                _feature_file("Shared", 5, scenario_name="a scenario with some words "),
+            )
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, "Shared")
+
+        assert size <= BOUND
+        assert 0 < len(result["features"]) < 120
+        assert result["omitted"]["rows"] > 0
+        assert result["omitted"]["by_list"]["features"] == 120 - len(result["features"])
+
+    def test_one_oversize_decision_does_not_hide_the_smaller_ones(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        repo = _repo(tmp_path, "features:\n  - name: Cart\n    paths: [src/cart]\n")
+        big = DECISION.replace("cart-rules", "big-rule").replace(
+            "Carts hold at most 50 items.", "Words. " * 5000
+        )
+        _write(repo / "docs" / "decisions" / "a-big-rule.md", big)
+        build_graph(repo, incremental=False)
+
+        result, size = _cli(repo, capsys, "Cart")
+
+        assert size <= BOUND
+        (entry,) = result["features"]
+        assert [d["key"] for d in entry["decisions"]] == ["cart-rules"]
+        assert result["omitted"]["by_list"] == {"decisions": 1}
+
+    def test_a_declared_name_of_120kb_does_not_fail_the_build(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path, f"features:\n  - {'x' * 120_000}\n  - Fine\n")
+
+        report = build_graph(repo, incremental=False)
+
+        # the manifest is invalid, so it gives no declared nodes
+        assert _declared_nodes(report) == []
+
+    def test_a_declared_path_of_120kb_does_not_fail_the_build(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path, f"features:\n  - name: Fine\n    paths: ['{'y' * 120_000}']\n")
+
+        report = build_graph(repo, incremental=False)
+
+        assert [n["name"] for n in _declared_nodes(report)] == ["Fine"]
+        result = _fmap(report, "Fine")
+        assert len(json.dumps(result, sort_keys=True).encode("utf-8")) <= BOUND
+
+
+# --------------------------------------------------------------------------
 # Downstream
 # --------------------------------------------------------------------------
 

@@ -927,7 +927,8 @@ features:                     # optional: features the graph should know even wi
 `features:` is an optional list. An entry is a name or a mapping with `name`
 and `paths` (repo-relative POSIX files or directories, the same rules as
 `vendored:`: no globs, no `..`, not the root). Names must be unique after
-case and whitespace are normalised, and an unknown key is refused. A declared
+case and whitespace are normalised (at most 200 characters then, no control
+characters), and an unknown key is refused. A declared
 feature no `.feature` file defines becomes a `feature` node with
 `resolved: declared` in its props and the manifest as its file; one that does
 match adds no second node, but its `paths` still count for the query. The graph
@@ -943,8 +944,11 @@ applied to the feature file and the declared `paths`; each entry says which
 source it came through in `via`). A name that matches nothing exactly gives
 `features: []`; close names come back as `candidates` with a score, never as the
 feature. `code` says step definitions and code are not linked yet (#421), so an
-empty list is not "no code". The result is cut on whole rows to 16 KiB and
-`omitted` says what was left out.
+empty list is not "no code". The whole result, as printed, stays within
+16 KiB: the query and long names are shortened with a mark, and rows (features,
+decisions, docs, scenarios, candidates, `paths`) that do not fit are left out
+whole. A row whose id or path is too long to show is left out, never cut.
+`omitted` counts what was left out and how many strings were shortened.
 
 ### Release
 

@@ -15,8 +15,14 @@ from ..manifest import normalise_feature_name
 #: Approximate matches are suggestions, never the feature: few, scored, ordered.
 MAX_CANDIDATES = 5
 MIN_SCORE = 0.6
-#: UTF-8 bytes of the serialised result, like the other bounded graph results.
+#: Bytes of the whole serialised result, as the CLI prints it.
 DEFAULT_MAX_BYTES = 16 * 1024
+#: A display string (query, names) longer than this many serialised bytes is
+#: shortened with an explicit mark. Ids and paths are never shortened: a cut id
+#: or path looks like a valid one, so a row with one over `MAX_KEY_BYTES` is
+#: left out and counted instead.
+MAX_STRING_BYTES = 512
+MAX_KEY_BYTES = 1024
 
 CODE_NOT_LINKED = {
     "linked": False,
@@ -55,67 +61,135 @@ def match_features(
     return "none", [], [{"name": name, "score": score} for score, name in ranked]
 
 
-def _size(result: dict[str, Any]) -> int:
-    return len(json.dumps(result, sort_keys=True).encode("utf-8"))
+def _size(value: Any) -> int:
+    """Bytes of ``value`` serialised the way the CLI prints a result."""
+    return len(json.dumps(value, sort_keys=True).encode("utf-8"))
+
+
+def _text_bytes(text: str) -> int:
+    return _size(text) - 2
+
+
+class _Shortened:
+    """Shortens display strings with a mark and counts what it took out."""
+
+    def __init__(self) -> None:
+        self.strings = 0
+        self.bytes = 0
+
+    def __call__(self, text: str, limit: int = MAX_STRING_BYTES) -> str:
+        if _text_bytes(text) <= limit:
+            return text
+
+        def build(keep: int) -> str:
+            return f"{text[:keep]}...[shortened, {len(text) - keep} more characters]"
+
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _text_bytes(build(mid)) <= limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        out = build(lo)
+        removed = _text_bytes(text) - _text_bytes(out)
+        self.strings += 1
+        self.bytes += max(removed, 0)
+        return out
+
+
+_LISTS = ("features", "decisions", "documents", "candidates", "scenarios", "paths")
+_CHILDREN = ("decisions", "documents", "scenarios", "paths")
+
+
+def _keys_fit(name: str, row: Any) -> bool:
+    """Whether every id or path of a row is short enough to be shown whole."""
+    if name == "features":
+        return _text_bytes(row["feature"]["id"]) <= MAX_KEY_BYTES
+    if name == "scenarios":
+        return _text_bytes(row["id"]) <= MAX_KEY_BYTES
+    if name == "decisions":
+        return all(
+            _text_bytes(str(v)) <= MAX_KEY_BYTES
+            for v in [row.get("node"), row.get("path"), *row.get("via", [])]
+        )
+    if name == "documents":
+        return all(_text_bytes(str(v)) <= MAX_KEY_BYTES for v in [row["path"], *row.get("via", [])])
+    if name == "paths":
+        return _text_bytes(row) <= MAX_KEY_BYTES
+    return True
 
 
 def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
-    """Cut whole rows from the lists of ``result`` until it fits ``max_bytes``.
+    """Make the whole ``result`` fit ``max_bytes`` (as the CLI prints it).
 
-    The rows of all lists go through ``mcp_server.bound_rows`` in priority
-    order (decisions, documents, candidates, scenarios), so the tail is what is
-    cut. What was left out is reported in ``omitted`` (counts and bytes).
+    Display strings (the query, names) are shortened with a mark. Rows of the
+    lists (features, then their decisions, documents, candidates, scenarios and
+    paths) are kept in that order while they fit; a row that does not fit, or
+    whose id or path is too long to show whole, is skipped and the smaller rows
+    after it are still tried. Everything cut is counted in ``omitted``.
     """
-    from ..mcp_server import bound_rows
-
-    if _size(result) <= max_bytes:
-        result["omitted"] = {"rows": 0, "bytes": 0}
-        return result
-    order = ("decisions", "documents", "candidates", "scenarios")
-    flat: list[tuple[str, int | None, Any]] = []
-    for name in order:
-        if name == "candidates":
-            flat.extend((name, None, row) for row in result["candidates"])
-            continue
-        for index, entry in enumerate(result["features"]):
-            flat.extend((name, index, row) for row in entry[name])
-    skeleton = dict(result)
-    skeleton["candidates"] = []
-    skeleton["features"] = [{**e, "scenarios": [], "documents": [], "decisions": []}
-                            for e in result["features"]]
-    # Reserve room for `omitted` at its widest, so reporting the cut cannot
-    # push the result back over the bound.
+    shorten = _Shortened()
+    entries = []
+    for e in result["features"]:
+        feature = {**e["feature"], "name": shorten(e["feature"]["name"])}
+        scenarios = [{**s, "name": shorten(s["name"])} for s in e["scenarios"]]
+        entries.append({**e, "feature": feature, "scenarios": scenarios})
+    candidates = [{**c, "name": shorten(c["name"])} for c in result["candidates"]]
+    skeleton = {**result, "query": shorten(result["query"]), "features": [], "candidates": []}
+    wide = 10**9
     skeleton["omitted"] = {
-        "rows": len(flat), "bytes": _size(result), "by_list": {n: len(flat) for n in order},
+        "rows": wide, "bytes": wide, "strings_shortened": wide,
+        "by_list": {n: wide for n in _LISTS},
     }
-    budget = max(max_bytes - _size(skeleton), 0)
-    kept, _, _ = bound_rows(flat, max_rows=len(flat), max_bytes=budget)
+    remaining = max_bytes - _size(skeleton)
+    cut = {n: 0 for n in _LISTS}
+    cut_bytes = 0
 
-    def build(rows: list[tuple[str, int | None, Any]]) -> dict[str, Any]:
-        out = dict(skeleton)
-        out["candidates"] = [row for name, _, row in rows if name == "candidates"]
-        out["features"] = [
-            {
-                **e,
-                **{
-                    name: [row for n, i, row in rows if n == name and i == index]
-                    for name in ("scenarios", "documents", "decisions")
-                },
-            }
-            for index, e in enumerate(skeleton["features"])
-        ]
-        left = flat[len(rows):]
-        by_list = {n: sum(1 for x in left if x[0] == n) for n in order}
-        out["omitted"] = {
-            "rows": len(left),
-            "bytes": sum(len(json.dumps(x[2], sort_keys=True).encode("utf-8")) for x in left),
-            "by_list": {n: c for n, c in by_list.items() if c},
-        }
-        return out
+    def room(row: Any) -> bool:
+        # A list element costs its own size plus the ", " that precedes it.
+        nonlocal remaining
+        need = _size(row) + 2
+        if need > remaining:
+            return False
+        remaining -= need
+        return True
 
-    out = build(kept)
-    # bound_rows sizes rows alone; separators and escaping can still tip it over.
-    while kept and _size(out) > max_bytes:
-        kept = kept[:-1]
-        out = build(kept)
-    return out
+    def drop(name: str, row: Any) -> None:
+        nonlocal cut_bytes
+        cut[name] += 1
+        cut_bytes += _size(row)
+
+    kept: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (header, source entry)
+    for entry in entries:
+        header = {**entry, **{n: [] for n in _CHILDREN}}
+        if _keys_fit("features", entry) and room(header):
+            kept.append((header, entry))
+            continue
+        drop("features", header)
+        for name in _CHILDREN:
+            for row in entry[name]:
+                drop(name, row)
+    kept_candidates: list[dict[str, Any]] = []
+    for name in ("decisions", "documents", "candidates", "scenarios", "paths"):
+        if name == "candidates":
+            for row in candidates:
+                if room(row):
+                    kept_candidates.append(row)
+                else:
+                    drop(name, row)
+            continue
+        for header, source in kept:
+            for row in source[name]:
+                if _keys_fit(name, row) and room(row):
+                    header[name].append(row)
+                else:
+                    drop(name, row)
+    rows = sum(cut.values())
+    omitted: dict[str, Any] = {"rows": rows, "bytes": cut_bytes + shorten.bytes}
+    if rows:
+        omitted["by_list"] = {n: c for n, c in cut.items() if c}
+    if shorten.strings:
+        omitted["strings_shortened"] = shorten.strings
+    return {**skeleton, "features": [h for h, _ in kept], "candidates": kept_candidates,
+            "omitted": omitted}

@@ -6,6 +6,7 @@ Exit code 2 = config error throughout: caller maps ManifestError -> 2.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -581,6 +582,9 @@ def normalise_feature_name(name: str) -> str:
 
 
 _FEATURE_KEYS = ("name", "paths")
+#: The normalised name is a key of the graph store; an unbounded one crashes
+#: the build, and a manifest must never fail the build.
+MAX_FEATURE_NAME_CHARS = 200
 
 
 def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
@@ -614,6 +618,14 @@ def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
             continue
         if not isinstance(name, str) or not name.strip():
             _err(errors, f"{where}: name must be a non-empty string")
+            continue
+        shown = " ".join(name.split())
+        if len(shown) > MAX_FEATURE_NAME_CHARS:
+            _err(errors, f"{where}: name is {len(shown)} characters; "
+                         f"at most {MAX_FEATURE_NAME_CHARS} are allowed")
+            continue
+        if any(unicodedata.category(c) == "Cc" for c in shown):
+            _err(errors, f"{where}: name must not contain control characters")
             continue
         paths: list[str] = []
         ok = True

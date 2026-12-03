@@ -69,6 +69,33 @@ def test_each_refused_form(tmp_path, body, needle):
     assert needle in "\n".join(err.value.errors)
 
 
+def test_a_name_of_200_characters_is_accepted(tmp_path):
+    assert _load(tmp_path, f"features: ['{'a' * 200}']\n").features[0].name == "a" * 200
+
+
+@pytest.mark.parametrize(
+    "body, needle",
+    [
+        ("features: ['" + "a" * 201 + "']\n", "name is 201 characters; at most 200"),
+        ("features: ['" + "a" * 120_000 + "']\n", "at most 200 are allowed"),
+        ("features: [{name: '" + "a" * 300 + "', paths: [x]}]\n", "at most 200 are allowed"),
+        ('features: ["bad\\x00name"]\n', "name must not contain control characters"),
+        ('features: ["bell\\x07"]\n', "name must not contain control characters"),
+    ],
+)
+def test_long_or_control_names_are_refused_without_echoing_them(tmp_path, body, needle):
+    with pytest.raises(ManifestError) as err:
+        _load(tmp_path, body)
+    text = "\n".join(err.value.errors)
+    assert needle in text
+    assert len(text) < 200
+
+
+def test_whitespace_runs_do_not_count_toward_the_limit(tmp_path):
+    spaced = "a" + " " * 500 + "b"
+    assert _load(tmp_path, f"features: ['{spaced}']\n").features[0].name == "a b"
+
+
 def test_vendored_messages_are_unchanged(tmp_path):
     with pytest.raises(ManifestError) as err:
         _load(tmp_path, "vendored: ['/abs', 'a/*', 'x/../y', '.', 'ok', 'ok']\n")
