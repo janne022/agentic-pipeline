@@ -820,3 +820,91 @@ class TestVendoredBytecodeIsIgnored:
                  (tmp_path / ".gitignore").read_text(encoding="utf-8").splitlines()]
         assert lines.count(PYCACHE_ENTRY) == 1, lines
         assert lines.count(".apipe/artifacts/") == 1, lines
+
+
+class TestDotnetPathsAndYaml:
+    """#550: forward slashes, shell quoting, YAML round-trip, test target."""
+
+    @staticmethod
+    def _proj(root, rel):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("<Project />\n", encoding="utf-8")
+
+    def test_windows_path_form_uses_forward_slashes(self):
+        from pathlib import PureWindowsPath
+
+        from agentic_pipeline.init import _dotnet_arg
+
+        assert _dotnet_arg(PureWindowsPath(r"src\App\App.csproj")) == "src/App/App.csproj"
+
+    def test_windows_path_with_space_is_quoted(self):
+        from pathlib import PureWindowsPath
+
+        from agentic_pipeline.init import _dotnet_arg
+
+        got = _dotnet_arg(PureWindowsPath(r"src\My App\App.csproj"))
+        assert got == '"src/My App/App.csproj"'
+
+    def test_embedded_double_quote_is_escaped(self):
+        from pathlib import PurePosixPath
+
+        from agentic_pipeline.init import _dotnet_arg
+
+        assert _dotnet_arg(PurePosixPath('a"b/App.csproj')) == '"a\\"b/App.csproj"'
+
+    def test_plain_path_unchanged(self):
+        from pathlib import PurePosixPath
+
+        from agentic_pipeline.init import _dotnet_arg
+
+        assert _dotnet_arg(PurePosixPath("src/App/App.csproj")) == "src/App/App.csproj"
+
+    def test_yaml_round_trip_for_awkward_paths(self, tmp_path):
+        names = ["My App", "Äpp Ünï", "plain"]
+        if sys.platform != "win32":
+            names.append('Q"uote')
+        for i, name in enumerate(names):
+            root = tmp_path / f"r{i}"
+            self._proj(root, f"{name}/App.csproj")
+            got = detect_markers(root)
+            assert got["build"].startswith("dotnet build ")
+            assert "\\" not in got["build"].replace('\\"', "")
+            parsed = yaml.safe_load(propose_manifest_yaml(root))
+            for gate, cmd in got.items():
+                assert parsed["gates"][gate]["cmd"] == cmd
+
+    def test_yaml_round_trip_backslash_and_control_in_command(self, monkeypatch, tmp_path):
+        import agentic_pipeline.init as init
+
+        cmds = {"unit": 'run C:\\x\\y "q" \u00e9 \t end', "build": "a\\"}
+        monkeypatch.setattr(init, "detect_markers", lambda _root: cmds)
+        parsed = yaml.safe_load(init.propose_manifest_yaml(tmp_path))
+        assert parsed["gates"]["unit"]["cmd"] == cmds["unit"]
+        assert parsed["gates"]["build"]["cmd"] == cmds["build"]
+
+    def test_one_test_project_no_solution_targets_it(self, tmp_path):
+        self._proj(tmp_path, "src/App/App.csproj")
+        self._proj(tmp_path, "tests/App.Tests/App.Tests.csproj")
+        m = detect_markers(tmp_path)
+        assert m["build"] == "dotnet build src/App/App.csproj"
+        assert m["unit"] == "dotnet test tests/App.Tests/App.Tests.csproj"
+
+    def test_several_test_projects_keep_shallowest(self, tmp_path):
+        self._proj(tmp_path, "src/App/App.csproj")
+        self._proj(tmp_path, "tests/A.Tests/A.Tests.csproj")
+        self._proj(tmp_path, "tests/B.Tests/B.Tests.csproj")
+        m = detect_markers(tmp_path)
+        assert m["unit"] == "dotnet test src/App/App.csproj"
+
+    def test_no_test_project_no_unit(self, tmp_path):
+        self._proj(tmp_path, "src/App/App.csproj")
+        assert "unit" not in detect_markers(tmp_path)
+
+    def test_root_solution_wins_for_both(self, tmp_path):
+        (tmp_path / "App.sln").write_text("x\n", encoding="utf-8")
+        self._proj(tmp_path, "src/App/App.csproj")
+        self._proj(tmp_path, "tests/App.Tests/App.Tests.csproj")
+        m = detect_markers(tmp_path)
+        assert m["build"] == "dotnet build App.sln"
+        assert m["unit"] == "dotnet test App.sln"
