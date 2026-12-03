@@ -105,6 +105,17 @@ def test_every_schema_key_is_covered():
         assert f"`{key}`" in body, key
 
 
+def test_every_schema_key_is_in_the_table_or_the_no_reference_sentence():
+    body = text(SKILL)
+    table_keys: set[str] = set()
+    for line in re.findall(r"^\| ([^|]+) \| `references/[a-z]+\.md` \|$", body, re.M):
+        table_keys.update(re.findall(r"`([a-z0-9_]+)`", line))
+    sentence = re.search(r"^((?:`[a-z0-9_]+`(?:,| and) ?)+`[a-z0-9_]+` need no reference)", body, re.M)
+    assert sentence, "the sentence listing the keys without a reference is missing"
+    no_ref = set(re.findall(r"`([a-z0-9_]+)`", sentence.group(1)))
+    assert table_keys | no_ref == set(_ALL_ALLOWED), set(_ALL_ALLOWED) - (table_keys | no_ref)
+
+
 def test_each_key_is_in_the_reference_the_table_names():
     body = text(SKILL)
     table = dict(re.findall(r"^\| ([^|]+) \| `references/([a-z]+\.md)` \|$", body, re.M))

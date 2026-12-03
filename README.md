@@ -184,6 +184,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `learn-taste` | Vendored design skill learn-taste. | opt-in (`--design`) |  |
 | `mobile-native` | Vendored design skill mobile-native. | opt-in (`--design`) |  |
 | `pick-ui-library` | Vendored design skill pick-ui-library. | opt-in (`--design`) |  |
+| `pipeline-init` | First-party skill pipeline-init. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `pipeline-intake` | Kanban-driven skill pipeline-intake. | hermes-only |  |
 | `pipeline-worker` | Kanban-driven skill pipeline-worker. | hermes-only |  |
 | `remove-animations` | Vendored design skill remove-animations. | opt-in (`--design`) |  |
