@@ -90,6 +90,17 @@ _ALL_ALLOWED: dict[str, tuple[str, ...]] = {
 }
 
 
+def schema_default(key: str) -> str | list[str]:
+    """The schema default of a known key (what an undeclared key reports)."""
+    value = {**CONVENTIONS_DEFAULTS, **SETTINGS_DEFAULTS}[key]
+    return list(value) if isinstance(value, list) else value
+
+
+def schema_allowed(key: str) -> list[str]:
+    """The allowed values of a known key, in schema order."""
+    return list(_ALL_ALLOWED[key])
+
+
 @dataclass
 class Conventions:
     """The repo's declared toolchain defaults (D-V2). `auto` defers to artifacts.

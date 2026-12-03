@@ -104,6 +104,38 @@ def cli_ids() -> set[str]:
     return ids
 
 
+def _hand_entry_points() -> dict[str, Callable[[], object]]:
+    """Hand-dispatched commands that parse their own subcommands, by name.
+
+    `cli_ids()` counts them as leaves (one feature each); a call recorder needs
+    the second word. Every other hand-dispatched command is flat (no
+    subparsers) except `controller`, which stays one name.
+    """
+    def call(module: str, func: str) -> Callable[[], object]:
+        return lambda: getattr(__import__(f"agentic_pipeline.{module}", fromlist=["x"]), func)([])
+
+    return {
+        "ticket": call("tickets", "ticket_main"),
+        "labels": call("labels", "labels_main"),
+        "ext": call("extensions", "ext_cli_main"),
+        "flow": call("extensions", "flow_cli_main"),
+    }
+
+
+def cli_call_ids() -> set[str]:
+    """CLI ids as a call recorder sees them: at most two words (`cli:ticket brief`).
+
+    Everything in `cli_ids()`, cut to two words, plus the second word of the
+    hand-dispatched commands that have subcommands. The bare dispatcher name
+    stays, for a call with no or an unknown second word. `controller` is one name.
+    """
+    ids = {"cli:" + " ".join(i[4:].split()[:2]) for i in cli_ids()}
+    for name, entry in _hand_entry_points().items():
+        for child in _children(_capture_parser(entry)):
+            ids.add(f"cli:{name} {child}")
+    return ids
+
+
 def mcp_ids() -> set[str]:
     from . import mcp_server
 

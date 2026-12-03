@@ -72,6 +72,8 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
 | `report tools` | Count shell-search and polling Bash calls per session from the activity ledger. | default |  |
 | `report tournaments` | Count how often a prototype tournament changed the decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `report usage` | Count calls per pipeline tool and role from the activity ledger, and list tools never called. | default |  |
+| `routing show` | Show the effective model routing per stage and role (read-only, offline). | default |  |
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |
@@ -186,6 +188,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `learn-taste` | Vendored design skill learn-taste. | opt-in (`--design`) |  |
 | `mobile-native` | Vendored design skill mobile-native. | opt-in (`--design`) |  |
 | `pick-ui-library` | Vendored design skill pick-ui-library. | opt-in (`--design`) |  |
+| `pipeline-init` | First-party skill pipeline-init. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `pipeline-intake` | Kanban-driven skill pipeline-intake. | hermes-only |  |
 | `pipeline-worker` | Kanban-driven skill pipeline-worker. | hermes-only |  |
 | `remove-animations` | Vendored design skill remove-animations. | opt-in (`--design`) |  |

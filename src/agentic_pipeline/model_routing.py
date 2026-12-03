@@ -180,7 +180,7 @@ def policy_root(root: Path) -> Path | None:
         cmd = ["git", "-C", str(start), "rev-parse"]
         cmd += ["--path-format=absolute", "--git-common-dir"]  # g0:allow:secrets git flags, not a secret
         out = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=10, check=True, env=env
+            cmd, capture_output=True, text=True, encoding="utf-8", timeout=10, check=True, env=env
         ).stdout.strip()
         common = Path(out)
         if common.name == ".git":

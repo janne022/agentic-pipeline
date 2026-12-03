@@ -970,13 +970,13 @@ def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head
 
 def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked: set[str] | None = None) -> bool:
     try:
-        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8").strip()
         if head != expected_head or any(subprocess.run(["git", "diff", *options, "--quiet", "--"], cwd=worktree,
                                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0
                                         for options in ([], ["--cached"])):
             return False
         untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"],
-                                            cwd=worktree, text=True).split("\0")
+                                            cwd=worktree, text=True, encoding="utf-8").split("\0")
         return set(filter(None, untracked)).issubset(allowed_untracked or set())
     except (OSError, subprocess.SubprocessError):
         return False

@@ -86,7 +86,7 @@ def pr_author(repo: str, number: int) -> str:
     argv = [
         "gh", "pr", "view", str(number), "--repo", repo, "--json", "author",
     ]
-    proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
     if proc.returncode != 0:
         raise ReviewGhError(
             f"gh {' '.join(argv)}: {(proc.stderr or '').strip()}"
@@ -116,7 +116,7 @@ def issue_comments(
     for attempt in range(1, attempts + 1):
         proc = subprocess.run(
             ["gh", "api", endpoint, "--paginate", "--slurp"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", check=False,
         )
         if proc.returncode == 0:
             from . import mergeauth

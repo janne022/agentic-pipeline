@@ -77,7 +77,8 @@ class _RunScript:
         self.outputs = list(outputs)
         self.argvs: list[list[str]] = []
 
-    def __call__(self, argv, capture_output=True, text=True, check=False):
+    def __call__(self, argv, capture_output=True, text=True, encoding=None, check=False):
+        assert encoding == "utf-8", "gh output must be decoded as UTF-8 (#558)"
         self.argvs.append(list(argv))
         return self.outputs.pop(0)
 

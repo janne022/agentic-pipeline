@@ -110,7 +110,11 @@ def adjudication_queue(
             continue
         if node["type"] in SYMBOL_TYPES:
             symbols[path] += 1
-        if node["type"] == "file" and not node["id"].startswith("file:"):
+        if (
+            node["type"] == "file"
+            and node.get("lang") != "gherkin"
+            and not node["id"].startswith("file:")
+        ):
             # A parsed file has two file-level nodes; the language-prefixed id
             # is the stable one the rest of the graph refers to.
             file_nodes.setdefault(path, node)

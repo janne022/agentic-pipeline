@@ -16,7 +16,7 @@ from .docs import (
     doc_chain,
     markdown_node_id,
 )
-from .extract import ExtractedGraph
+from .extract import ExtractedGraph, file_children
 from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
 
@@ -324,7 +324,7 @@ class GraphStore:
                         "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         [src, dst, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
                     )
-                for node in facts.nodes:
+                for node in file_children(facts):
                     self.connection.execute(
                         "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         [file_id, node.id, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
@@ -364,8 +364,10 @@ class GraphStore:
     def query(self, kind: str, value: str) -> Any:
         if kind == "definition":
             return self._query_nodes(
-                "SELECT * FROM nodes WHERE name = ? AND type IN ('function', 'class') ORDER BY id",
-                [value],
+                "SELECT * FROM nodes WHERE (name = ? AND type IN "
+                "('function', 'class', 'feature', 'scenario')) "
+                "OR (id = ? AND type IN ('feature', 'scenario')) ORDER BY id",
+                [value, value],
             )
         if kind == "references":
             targets = {value}
@@ -676,7 +678,7 @@ def _relative_for(connection: Any, value: str) -> str | None:
             value = value[len(prefix) :]
             break
     else:
-        for lang in ("python", "typescript", "tsx", "javascript"):
+        for lang in ("python", "typescript", "tsx", "javascript", "gherkin"):
             head = f"{lang}:"
             if value.startswith(head):
                 value = value[len(head) :]

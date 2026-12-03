@@ -12,8 +12,8 @@ from agentic_pipeline import install_claude
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS_MD = ROOT / "AGENTS.md"
 
-# Final size at the time of the change was 9,728 bytes; this leaves room for small edits only.
-BUDGET_BYTES = 10_000
+# Final size after moving "Efficient tool use" into the role files was 8,207 bytes; room for small edits only.
+BUDGET_BYTES = 8_600
 
 
 def normalised(text: str) -> str:

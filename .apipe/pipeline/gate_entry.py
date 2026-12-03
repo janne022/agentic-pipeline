@@ -113,7 +113,7 @@ def _read_diff(root: Path, label: str):
 
 def _git(root: Path, *args):
     return subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True, check=False
+        ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", check=False
     )
 
 
@@ -298,7 +298,7 @@ def repo_root(start: Path) -> Path:
     """The work tree containing `start` (git's answer), else `start` itself."""
     proc = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"], cwd=start,
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, encoding="utf-8", check=False,
     )
     top = proc.stdout.strip()
     return Path(top) if proc.returncode == 0 and top else Path(start)

@@ -2,6 +2,10 @@
 
 import json
 import os
+import subprocess
+import sys
+
+import pytest
 
 from agentic_pipeline.runner import run_checks
 
@@ -184,3 +188,33 @@ class TestRunChecks:
         data = json.loads((repo / ".apipe/artifacts/last-check.json").read_text())
         by_name = {g["name"]: g for g in data["gates"]}
         assert by_name["pr-checklist"]["status"] == "SKIP"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="0xE5 is a valid cp1252 byte only where the locale code page is cp1252; "
+    "on Linux the runner decodes strictly as UTF-8 and raises UnicodeDecodeError",
+)
+def test_gate_command_printing_a_code_page_byte_gives_a_normal_result(tmp_path):
+    """A gate tool may print 0xE5 (a lone byte in cp1252, invalid UTF-8) (#558).
+
+    The runner must keep decoding with the locale code page: adding
+    ``encoding="utf-8"`` to ``_run_gate`` makes this fail.
+    """
+    from agentic_pipeline.runner import _run_gate
+
+    script = tmp_path / "emit_e5.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'before ' + bytes([0xE5]) + b' after\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.exit(3)\n",
+        encoding="ascii",
+    )
+    gate = {"name": "unit", "kind": "declared",
+            "cmd": subprocess.list2cmdline([sys.executable, str(script)])}
+    entry = _run_gate(gate, tmp_path, None, "", None)
+    assert entry["status"] == "FAIL"
+    detail = " ".join(str(v) for v in entry["violations"])
+    # the detail is the tool's own output, so the script ran and its text came through
+    assert "before" in detail and "after" in detail

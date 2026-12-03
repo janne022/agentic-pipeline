@@ -92,36 +92,45 @@ FOLLOW-UPS item. Use `[]` when there are none. Schema
 The block must be valid JSON. The controller and the harvest reject unknown
 classes, stations and dispositions.
 
+## Workflow
+
+In this order:
+1. Head: confirm the head SHA with `pr_state`. Without it, use `git rev-parse` /
+   `gh pr view` in Bash.
+2. Diff: read the base-to-head change with `diff_summary`, then Read the hunks.
+3. Blast radius: for each changed symbol, use `graph_references` /
+   `graph_neighbors` (callers and dependents the change may break, and whether
+   tests cover them) and `graph_imports` for module dependencies. With no
+   snapshot, use Grep.
+4. Decisions: check `decisions_list` (filter by `scope`) and `decisions_get` so
+   every accepted decision the diff touches is cited in `## Decisions`.
+5. Run: the relevant tests with `wsl_pytest` and the gates with `run_gates`;
+   without them, run the commands in Bash. Read CI with `pr_state` and
+   `ci_failure`.
+6. Report in the output format above. Never push, comment or merge.
+
 ## Code graph (apipe MCP tools)
 
-For each changed symbol, use `graph_references` / `graph_neighbors` to check the
-diff's blast radius (callers and dependents the change may break, and whether
-tests cover them); use `graph_imports` for module dependencies. Check
-`decisions_list` (filter by `scope`) and `decisions_get` so every accepted
-decision the diff touches is cited in `## Decisions`.
 Pass `repo` (the checkout's absolute path) to every call. If a tool reports no
 snapshot, say so in your report and fall back to Grep; do not build one yourself
 unless asked (`apipe graph build --repo <repo>`).
 
 ## Efficient tool use
 
-Output you read is context you pay for. A mining pass over 28 subagent
-transcripts (1,547 tool calls) found most of it spent on the habits below.
+Output you read is context you pay for.
 
-- **Search with the Grep tool, not shell `grep`/`find`.** It is ripgrep: use
+- **Search with the Grep tool, not shell `grep`/`find`.** Use
   `output_mode: "content"` with `-C` and `head_limit`, or `files_with_matches`.
-  Then Read the lines you need with `offset`/`limit`. No `grep -n -A40` dumps,
-  no `sed -n`/`cat`/`head` to read a file. (Seen: 216 shell grep/find calls
-  against 2 Grep-tool uses; 110 `grep -A40`-style dumps.)
-- **Edit files with the Edit tool**, not a python heredoc doing a string
-  replace. (Seen: 86 heredoc edits.)
+  Then Read the lines you need with `offset`/`limit`. No `grep -A40` dumps, no
+  `sed -n`/`cat`/`head` to read a file.
+- **Edit files with the Edit tool**, not a python heredoc string replace.
 - **Never poll.** No `sleep` loops, no `tail` of a task's `.output` file: a
-  background command notifies you when it finishes. (Seen: 70 polls.)
+  background command notifies you when it finishes.
 - **Use the `apipe-dev` MCP tools before raw `gh`/`wsl` commands.** Each
-  returns a bounded summary (about 4 KB; raise `max_bytes` if you must):
-  - `wsl_pytest(worktree, args)`: pytest in the `hermes-runner` distro on a
-    snapshot of the worktree; counts, failing ids, traceback tails. Not
-    `wsl ... pytest | tail`.
+  returns a bounded summary; raise `max_bytes` if you must. Where they are
+  absent, run the plain command and keep its output short.
+  - `wsl_pytest(worktree, args)`: pytest in the WSL runner on a snapshot of the
+    worktree; counts, failing ids, traceback tails. Not `wsl ... pytest | tail`.
   - `pr_state(worktree, pr)`: head/base, local HEAD match, mergeability,
     required and other checks, acceptance tick counts, last qa-judge verdict.
   - `ci_failure(worktree, pr_or_run)`: failed jobs with only the pytest

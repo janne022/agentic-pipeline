@@ -1,7 +1,7 @@
 ---
 name: frontend-inspiration-sources
 description: "Use when picking frontend design/UI sources to borrow from."
-version: 0.1.1
+version: 0.1.2
 author: Janne (janne022), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -178,7 +178,27 @@ state unilaterally.
   €87/quarter); its terms forbid repackaging into other libraries, templates or
   marketplaces and forbid sharing standalone snippets. See #402.
 
+## Font sources and licences
+
+ITF Free Font License (FFL) "Version 2.0 - 17 Aug 2026", checked 2026-12-02 at
+`https://www.fontshare.com/licenses/itf-ffl`. Section 02: "You may not host, serve,
+embed or otherwise make the Font Software available for use by third parties
+through any website ... or similar service."
+
+- **Never commit, subset or convert FFL font files** into this public repo.
+- Use an FFL family only through the Fontshare CSS API (privacy cost, no
+  availability guarantee) or a private deploy artifact outside git.
+- OFL families may be committed with their `OFL.txt`.
+- Record the licence next to the token in `design/tokens/*.json` and in `DESIGN.md`.
+- `impeccable font-match` takes Fontshare names but only scores similarity: check
+  the licence first. Do not edit `skills/impeccable`.
+
+Details and re-verification: [references/font-licences.md](references/font-licences.md).
+
 ## Re-verification probes
+
+Font licence re-check (browser, not curl): see
+[references/font-licences.md](references/font-licences.md).
 
 ```bash
 # registries (note the style-scoped shadcn path)

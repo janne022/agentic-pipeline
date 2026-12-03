@@ -142,10 +142,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_init = sub.add_parser("init", help="propose a manifest, vendor the gates")
     p_init.add_argument("--repo", default=".", type=Path)
-    p_init.add_argument("--gate-source", choices=("vendored", "release"), default="vendored",
+    p_init.add_argument("--gate-source", choices=("vendored", "release"), default=None,
                         dest="gate_source",
                         help="vendored (default): copy the gate code into .apipe/pipeline/; "
                              "release: pin a released wheel (needs --version and --sha256)")
+    p_init.add_argument("--json", action="store_true", dest="as_json",
+                        help="print detected facts and open settings as JSON; writes nothing")
     p_init.add_argument("--version", default=None, help="release version to pin, e.g. 1.2.3")
     p_init.add_argument("--sha256", default=None, help="sha256 of the pinned wheel")
     p_init.add_argument("--url", default=None,
@@ -457,6 +459,11 @@ def main(argv: list[str] | None = None) -> int:
     p_tools_pick.add_argument("--session", default=None, help="session id (default: most recent)")
     p_tools_pick.add_argument("--all", action="store_true", dest="all_sessions",
                               help="one row per recorded session")
+    p_usage = report_sub.add_parser(
+        "usage", help="calls per pipeline tool and role, and tools never called (activity ledger)")
+    p_usage.add_argument("--since", default=None, help="only calls on or after YYYY-MM-DD (UTC)")
+    p_usage.add_argument("--repo", default=".", type=Path)
+    p_usage.add_argument("--json", action="store_true", dest="as_json")
     p_tour_rep = report_sub.add_parser(
         "tournaments", help="how often a prototype tournament changed the decision")
     p_tour_rep.add_argument("--since", default=None, help="only runs on or after YYYY-MM-DD")
@@ -475,12 +482,25 @@ def main(argv: list[str] | None = None) -> int:
     p_tour_log.add_argument("--note", default=None)
     p_tour_log.add_argument("--repo", default=".", type=Path)
 
+    p_routing = sub.add_parser("routing", help="read the effective model routing policy")
+    routing_sub = p_routing.add_subparsers(dest="routing_operation", required=True)
+    p_routing_show = routing_sub.add_parser("show", help="show stage/role -> model resolutions (read-only)")
+    p_routing_show.add_argument("--repo", default=".", type=Path)
+    p_routing_show.add_argument("--harness", default=None)
+    p_routing_show.add_argument("--stage", default=None)
+    p_routing_show.add_argument("--role", default=None)
+    p_routing_show.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser(
         "controller",
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
     )
 
     args = parser.parse_args(argv)
+
+    if args.command == "routing":
+        from .routing_cli import show_main
+        return show_main(args.repo, args.harness, args.stage, args.role, args.as_json)
 
     if args.command == "harnesses":
         from .harness_inventory import main as inventory_main
@@ -563,6 +583,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, sort_keys=True) if args.as_json
               else tournaments.format_summary(summary))
         return 0
+
+    if args.command == "report" and args.report_operation == "usage":
+        from .usage_report import usage_report_main
+
+        return usage_report_main(args.repo.resolve(), args.since, args.as_json)
 
     if args.command == "report":
         from .activity_ledger import guard_report_main, report_main, tools_report_main
@@ -1169,6 +1194,15 @@ def _init(repo: Path, args) -> int:
 
     pin = {k: v for k, v in (("version", args.version), ("sha256", args.sha256),
                              ("url", args.url)) if v is not None}
+    if args.as_json:
+        if args.gate_source is not None or pin:
+            print("apipe init: --json only reads; it takes no --gate-source, --version, "
+                  "--sha256 or --url", file=sys.stderr)
+            return 2
+        from .init_facts import render_json
+
+        sys.stdout.write(render_json(repo))
+        return 0
     if args.gate_source != "release":
         if pin:
             print("apipe init: --version/--sha256/--url need --gate-source release",

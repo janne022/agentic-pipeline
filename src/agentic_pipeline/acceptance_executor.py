@@ -188,8 +188,8 @@ def execute(root: Path, output: Path, *, mutation='', oracle='', tags='@p1', nam
     verify_artifacts(output, rows)
     receipt = {'run_id': 'run-' + str(uuid.uuid4()), 'command_argv': argv, 'exit_code': run.returncode,
                'result': result, 'rejection': rejection, 'failures': failures, 'artifacts': rows,
-               'harness_sha256': digest(freeze(root)), 'head_sha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
-               'dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True).strip()),
+               'harness_sha256': digest(freeze(root)), 'head_sha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, encoding="utf-8").strip(),
+               'dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True, encoding="utf-8").strip()),
                'scope': 'local-executor-not-QA-or-CI', 'auth': 'synthetic-session',  # g0:allow:secrets docs/pipeline-v2/p1-testing.md public environment labels
                'visual_regression': 'NOT_MEASURED', 'accessibility': 'limited-label-and-geometry-only'}
     if result is not None:
@@ -254,13 +254,13 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
     report = output / 'junit.xml'
     argv = [*invariant_layer_argv(layer), f'--junitxml={report}']
     try:
-        source_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
+        source_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, encoding="utf-8", stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.CalledProcessError):
         source_sha = None
     # Same rule as `execute`: the flag is recorded, not refused here; the controller
     # and traceability treat a dirty receipt as unverifiable. Unknown counts as dirty.
     try:
-        dirty = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True, stderr=subprocess.DEVNULL).strip())
+        dirty = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root, text=True, encoding="utf-8", stderr=subprocess.DEVNULL).strip())
     except (OSError, subprocess.CalledProcessError):
         dirty = True
     refusal, exit_code, counts = None, None, None

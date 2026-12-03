@@ -442,10 +442,10 @@ class _DispatchMixin:
         if (worktree / ".git").exists():
             try:
                 current_head = subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+                    ["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8"
                 ).strip()
                 dirty = bool(
-                    subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True).strip()
+                    subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True, encoding="utf-8").strip()
                 )
             except Exception:
                 dirty = None
@@ -905,10 +905,10 @@ class _DispatchMixin:
                 if (worktree / ".git").exists():
                     try:
                         head_sha = subprocess.check_output(
-                            ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+                            ["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8"
                         ).strip()
                         porcelain = subprocess.check_output(
-                            ["git", "status", "--porcelain"], cwd=worktree, text=True
+                            ["git", "status", "--porcelain"], cwd=worktree, text=True, encoding="utf-8"
                         ).splitlines()
                         dirty_paths = [line[3:].strip() for line in porcelain if len(line) > 3]
                     except Exception:
