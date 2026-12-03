@@ -10,6 +10,7 @@ cross-repo imports.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path, PurePath
 
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
@@ -109,6 +110,16 @@ _JS_LOCK_FOR = {
 def detect_markers(repo_root: Path) -> dict[str, str]:
     """Detect tool markers -> gate commands. Never invents without a marker.
 
+    Gates withheld for an unsafe path are not here; `detect_gates` also returns
+    why (#552).
+    """
+    return detect_gates(repo_root)[0]
+
+
+def detect_gates(repo_root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """`(gates, refused)`: the proposed gate commands, and for every gate that
+    was withheld the reason, as one line with the path in escaped form (#552).
+
     The JS package manager is the DECLARED one when the manifest declares it
     (D-V3): a repo that declares pnpm must never be proposed an `npm test`
     gate, lockfile present or not — a proposed manifest is something a human
@@ -143,18 +154,23 @@ def detect_markers(repo_root: Path) -> dict[str, str]:
     if typecheck:
         gates["typecheck"] = typecheck
 
-    for name, cmd in _dotnet_commands(repo_root).items():
+    dotnet, dotnet_refused = _dotnet_commands(repo_root)
+    for name, cmd in dotnet.items():
         gates.setdefault(name, cmd)
+    refused = {n: why for n, why in dotnet_refused.items() if n not in gates}
 
-    return gates
+    return gates, refused
 
 
-def _dotnet_commands(repo_root: Path) -> dict[str, str]:
+def _dotnet_commands(repo_root: Path) -> tuple[dict[str, str], dict[str, str]]:
     """`dotnet build` / `dotnet test` for a .NET repo, from a real marker.
 
-    The subject is the root solution (`*.sln`/`*.slnx`) when there is one —
-    that is the MILTON layout — otherwise the shallowest `*.csproj`. No
-    solution and no csproj means no command: this function never invents one.
+    Returns `(commands, refused)`; `refused` maps a gate to why it has no
+    command. The subject is the root solution (`*.sln`/`*.slnx`) when there is
+    one, the MILTON layout, otherwise the shallowest `*.csproj`. No solution
+    and no csproj means no command: this function never invents one. The
+    subject is chosen first and only then checked for safety: an unsafe choice
+    gives no gate, never a silent switch to another candidate (#552).
     """
     solutions = sorted(repo_root.glob("*.sln")) + sorted(repo_root.glob("*.slnx"))
     projects = sorted(
@@ -165,38 +181,102 @@ def _dotnet_commands(repo_root: Path) -> dict[str, str]:
     )
     test_projects = [p for p in projects if _is_test_project(p)]
     if solutions:
-        subject = _dotnet_arg(PurePath(solutions[0].name))
-        test_subject = subject
+        subject_path = PurePath(solutions[0].name)
+        test_path = subject_path
     elif projects:
         shallowest = min(projects, key=lambda p: (len(p.parts), str(p)))
-        subject = _dotnet_arg(shallowest.relative_to(repo_root))
+        subject_path = shallowest.relative_to(repo_root)
         # `dotnet test <non-test project>` runs no tests. With exactly one
         # test project that is the target. With several there is no single
         # right one; keep the shallowest project, as `build` does.
         if len(test_projects) == 1:
-            test_subject = _dotnet_arg(test_projects[0].relative_to(repo_root))
+            test_path = test_projects[0].relative_to(repo_root)
         else:
-            test_subject = subject
+            test_path = subject_path
     else:
-        return {}
-    commands = {"build": f"dotnet build {subject}"}
-    if test_projects:
-        commands["unit"] = f"dotnet test {test_subject}"
-    return commands
+        return {}, {}
+    commands: dict[str, str] = {}
+    refused: dict[str, str] = {}
+    for gate, verb, path in (
+        ("build", "build", subject_path),
+        ("unit", "test", test_path),
+    ):
+        if gate == "unit" and not test_projects:
+            continue
+        try:
+            commands[gate] = f"dotnet {verb} {_dotnet_arg(path)}"
+        except UnsafePath as exc:
+            refused[gate] = f"dotnet {gate} gate not proposed: {exc}"
+    return commands, refused
 
 
+class UnsafePath(ValueError):
+    """A path that no quoting makes safe in both bash and cmd."""
+
+
+# The one rule for which paths may become a gate command. Inside double quotes
+# bash still expands `$`, a backtick, `\` and `!`; cmd still expands `%` (and
+# `"` cannot be escaped for both). A control character or text that is not
+# UTF-8 cannot be shown, stored in YAML or JSON, or passed on faithfully.
+_UNSAFE_CHARS = {
+    "$": "a `$`", "`": "a backtick", '"': "a double quote", "%": "a `%`",
+    "!": "a `!`", "\\": "a backslash in a name",
+}
 _NEEDS_QUOTES = re.compile(r"""[\s"'&|<>()^;$`*?!#~{}\[\]%=,]""")
+
+
+def escape_path(text: str) -> str:
+    """`text` as printable ASCII only (backslash escapes), for messages."""
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif 0x20 <= code <= 0x7E:
+            out.append(ch)
+        elif code <= 0xFF:
+            out.append(f"\\x{code:02x}")
+        elif code <= 0xFFFF:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(f"\\U{code:08x}")
+    return "".join(out)
+
+
+def _unsafe_reason(text: str) -> str | None:
+    """Why `text` cannot be one quoted argument in both shells, or None."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return "text that is not valid UTF-8"
+    for ch in text:
+        if ch in _UNSAFE_CHARS:
+            return _UNSAFE_CHARS[ch]
+        if unicodedata.category(ch) in ("Cc", "Zl", "Zp"):
+            return "a control character"
+    return None
 
 
 def _dotnet_arg(rel: PurePath) -> str:
     """A relative path as one command argument: `/` separators on every
     platform, double-quoted when a shell would split or interpret it (double
-    quotes work in both bash and cmd). An embedded `"` is backslash-escaped,
-    the best one string can do for both shells."""
+    quotes work in both bash and cmd). A leading `-` gets `./` so it is never
+    an option. Raises `UnsafePath` (its text is the reason, path escaped) for
+    what `_unsafe_reason` refuses."""
     text = rel.as_posix()
+    why = _unsafe_reason(text)
+    if why is not None:
+        raise UnsafePath(f'path "{escape_path(text)}" contains {why}')
+    if text.startswith("-"):
+        text = "./" + text
     if not _NEEDS_QUOTES.search(text):
         return text
-    return '"' + text.replace('"', '\\"') + '"'
+    return '"' + text + '"'
+
+
+def _flat_line(text: str) -> str:
+    """`text` (already escaped, so ASCII) on one line: a comment must not end early."""
+    return " ".join(text.split())
 
 
 def _yaml_dq(text: str) -> str:
@@ -337,12 +417,15 @@ def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = No
 
     A release `gate_source` adds the pin; vendored (the default) adds nothing.
     """
-    gates = detect_markers(repo_root)
+    gates, refused = detect_gates(repo_root)
     lines = [
         "version: 1",
         "",
         "# PROPOSED by apipe init — review, edit, then commit as .apipe/pipeline.yaml",
     ]
+    # One line each, ASCII only (the path is escaped), so a comment cannot
+    # break the YAML.
+    lines += [f"# {_flat_line(why)}" for _gate, why in sorted(refused.items())]
     if gate_source is not None and gate_source.mode == "release":
         lines += [
             "gate_source:",
@@ -364,11 +447,12 @@ def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = No
 
 def proposal_summary(repo_root: Path) -> str:
     """One line per detected gate, e.g. `unit: pytest -q` — the human-readable emit."""
-    gates = detect_markers(repo_root)
-    if not gates:
+    gates, refused = detect_gates(repo_root)
+    if not gates and not refused:
         return "no gate commands detected (no markers found)"
     order = ("lint", "typecheck", "unit", "build", "contract_drift", "e2e")
     lines = [f"{name}: {gates[name]}" for name in order if name in gates]
+    lines += [refused[name] for name in order if name in refused]
     note = _js_gate_note(repo_root)
     if note:
         lines.append(note)

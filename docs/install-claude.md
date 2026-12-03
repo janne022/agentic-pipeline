@@ -400,6 +400,7 @@ lists, repo-relative POSIX paths, no timestamps. The walk skips `.git`,
 | `facts.graph_languages` | graph-parsed languages found by file extension |
 | `facts.unreadable` | `{path, reason}` for a broken `package.json`, `pyproject.toml`, `*.csproj` or manifest; the rest is still reported |
 | `gates` | the output of `init.detect_markers` |
+| `gates_refused` | `{gate: reason}` for a `dotnet` gate withheld because its project or solution path holds `$`, a backtick, `"`, `%`, `!`, a backslash, a control character or text that is not UTF-8; the path in the reason is escaped to ASCII. Added without a `schema_version` bump; `{}` when none |
 | `settings` | every key of `Conventions.to_dict()` as `{value, source}`; `source` is `declared`, `detected` or `default` |
 | `undecided` | the keys whose source is `default`, each with `default` and `allowed` |
 

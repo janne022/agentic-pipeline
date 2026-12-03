@@ -1,7 +1,7 @@
 """init_facts - `apipe init --json`: what can be detected, and what is still open (#417).
 
 Read-only: walks the repo, writes no file, prints one JSON document. The
-detection itself is reused (`init.detect_markers`, the `conventions` report's
+detection itself is reused (`init.detect_gates`, the `conventions` report's
 lockfile and Aspire scans, `repo_graph.extract.language_for`); this module only
 walks the tree once, reads the package manifests and decides, per key of
 `Conventions.to_dict()`, whether a value is declared, detected or default.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .conventions import _aspire_artifact, _scan_js, _scan_python
 from .conventions_schema import Conventions, schema_allowed, schema_default
-from .init import detect_markers
+from .init import detect_gates
 from .init_skips import skipped, walk
 from .manifest import Manifest, ManifestError, load_validate
 
@@ -317,9 +317,9 @@ def collect_facts(repo_root: Path) -> dict:
         evidence["multi_project_orchestrator"] = {"aspire"}
 
     try:
-        gates = detect_markers(root)
+        gates, refused = detect_gates(root)
     except (OSError, ValueError) as exc:
-        gates = {}
+        gates, refused = {}, {}
         unreadable["."] = "gate detection failed: " + _reason(exc)
 
     settings, undecided = _settings(manifest.conventions, evidence)
@@ -337,6 +337,7 @@ def collect_facts(repo_root: Path) -> dict:
             "unreadable": [{"path": p, "reason": r} for p, r in sorted(unreadable.items())],
         },
         "gates": dict(sorted(gates.items())),
+        "gates_refused": dict(sorted(refused.items())),
         "settings": settings,
         "undecided": undecided,
     }
