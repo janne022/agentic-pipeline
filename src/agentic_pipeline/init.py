@@ -10,7 +10,7 @@ cross-repo imports.
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
 from .init_skips import vendored_dirs, walk
@@ -163,17 +163,59 @@ def _dotnet_commands(repo_root: Path) -> dict[str, str]:
         for name in names
         if name.endswith(".csproj") and not (here / name).is_symlink()
     )
+    test_projects = [p for p in projects if _is_test_project(p)]
     if solutions:
-        subject = solutions[0].name
+        subject = _dotnet_arg(PurePath(solutions[0].name))
+        test_subject = subject
     elif projects:
         shallowest = min(projects, key=lambda p: (len(p.parts), str(p)))
-        subject = str(shallowest.relative_to(repo_root))
+        subject = _dotnet_arg(shallowest.relative_to(repo_root))
+        # `dotnet test <non-test project>` runs no tests. With exactly one
+        # test project that is the target. With several there is no single
+        # right one; keep the shallowest project, as `build` does.
+        if len(test_projects) == 1:
+            test_subject = _dotnet_arg(test_projects[0].relative_to(repo_root))
+        else:
+            test_subject = subject
     else:
         return {}
     commands = {"build": f"dotnet build {subject}"}
-    if any(_is_test_project(p) for p in projects):
-        commands["unit"] = f"dotnet test {subject}"
+    if test_projects:
+        commands["unit"] = f"dotnet test {test_subject}"
     return commands
+
+
+_NEEDS_QUOTES = re.compile(r"""[\s"'&|<>()^;$`*?!#~{}\[\]%=,]""")
+
+
+def _dotnet_arg(rel: PurePath) -> str:
+    """A relative path as one command argument: `/` separators on every
+    platform, double-quoted when a shell would split or interpret it (double
+    quotes work in both bash and cmd). An embedded `"` is backslash-escaped,
+    the best one string can do for both shells."""
+    text = rel.as_posix()
+    if not _NEEDS_QUOTES.search(text):
+        return text
+    return '"' + text.replace('"', '\\"') + '"'
+
+
+def _yaml_dq(text: str) -> str:
+    """`text` as the body of a double-quoted YAML scalar (no outer quotes)."""
+    out = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) < 0xA0 or ch in "  ﻿":
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _is_test_project(csproj: Path) -> bool:
@@ -305,16 +347,16 @@ def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = No
         lines += [
             "gate_source:",
             "  mode: release",
-            f'  version: "{gate_source.version}"',
-            f'  sha256: "{gate_source.sha256}"',
+            f'  version: "{_yaml_dq(gate_source.version)}"',
+            f'  sha256: "{_yaml_dq(gate_source.sha256)}"',
         ]
         if gate_source.url != DEFAULT_GATE_WHEEL_URL.format(version=gate_source.version):
-            lines.append(f'  url: "{gate_source.url}"')
+            lines.append(f'  url: "{_yaml_dq(gate_source.url)}"')
     if gates:
         lines.append("gates:")
         for name in ("lint", "typecheck", "unit", "build", "contract_drift", "e2e"):
             if name in gates:
-                lines.append(f'  {name}: {{ cmd: "{gates[name]}" }}')
+                lines.append(f'  {name}: {{ cmd: "{_yaml_dq(gates[name])}" }}')
     else:
         lines.append("gates: {}")
     return "\n".join(lines) + "\n"
