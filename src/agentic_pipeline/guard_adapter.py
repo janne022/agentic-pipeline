@@ -308,45 +308,261 @@ class UnresolvedPushTarget(Exception):
 
     def __init__(self, target: str, reason: str) -> None:
         self.target = target
+        self.reason = reason
         super().__init__(
             f"[G-A] pipeline-guard: refused push: cannot tell which repository it runs in. "
             f"{reason} ({target!r}). The diff gates would check another repository than the "
             "one that is pushed. Write the directory literally, for example "
-            "`git -C /absolute/path push ...` or `cd /absolute/path && git push ...`."
+            "`git -C /absolute/path push ...` or `cd /absolute/path && git push ...` "
+            "(a cd in a branch, a loop, a function, after `||`, or behind a command that "
+            "can fail must be a literal `cd /path && git push` of its own)."
         )
 
 
 _UNREAD_RE = re.compile(r"\$|`|%[A-Za-z_][^%\s]*%")
 _VAR_RE = re.compile(r"\$\{(\w+)\}|\$env:(\w+)|\$(\w+)", re.IGNORECASE)
 _ASSIGN_RE = re.compile(r"^(?:\$(?:env:)?)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
+_APPEND_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+=")
+_GLOB_RE = re.compile(r"[*?\[]")
+_NAMEREF_FLAG_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
+_CD_TEXT_RE = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd|set-location|sl)(?![\w-])", re.IGNORECASE)
 _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 _CD_LOST = frozenset({"popd", "pop-location"})
 _DECLARERS = frozenset({"export", "declare", "local", "readonly", "typeset"})
 # Words that open or close a compound command; stripped from the front of a segment.
 _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", "while",
-                             "until", "do", "done", "for", "case", "esac", "function"})
-# The separators after which the next command runs in the directory the last one left.
-_SEQUENTIAL = frozenset({"&&", ";", "\n"})
+                             "until", "do", "done", "for", "case", "esac", "function",
+                             "foreach", "elseif", "switch", "try", "catch", "finally"})
+_BLOCK_WORDS = frozenset({"else", "elseif", "switch", "try", "catch", "finally"})
+_LITERAL_DOLLAR = "\x00"  # stands for an escaped `\$` while a token is expanded
 _UNKNOWN = object()  # a variable assigned something the guard cannot read
 
 
+class _Frame:
+    """A construct the walk is inside: a subshell, a brace group, an if/loop/case, a function."""
+
+    def __init__(self, kind: str, entry: tuple[Any, ...]) -> None:
+        self.kind = kind
+        self.entry = entry
+        self.arms: list[tuple[Any, ...]] = []  # the state at the end of each finished branch
+        self.opened = False  # `then` / `do` seen: a bash block, not a PowerShell `{ }` block
+        self.has_else = False
+        self.outer: tuple[Any, ...] = ()  # the chain and pipeline state around the construct
+        self.loop = False  # the body runs again: a push in it may see a later cd of the body
+        self.log_start = 0  # how many pushes were found before the construct
+        self.relative_start = 0  # how many relative cds ran before the construct
+
+
 class _Walk:
-    """The directory and variables of a command line, followed segment by segment."""
+    """The directory and variables of a command line, followed through its structure.
+
+    The directory is known unless a ``cd`` ran in a place where it may or may
+    not have run, or its effect cannot be read: after ``||``, after ``&&`` behind
+    a command that can fail, in a branch of an if/for/while/case/function, or to
+    a target the guard cannot read. A ``cd`` in ``( )``, a pipe element or a
+    background command ends with it. A push inherits the directory of the place
+    it stands in.
+    """
 
     def __init__(self, command: str, cwd: str) -> None:
         self.command = command
         self.cwd: str | None = cwd
-        self.lost = ""  # why cwd is unknown, once a cd went somewhere unreadable
+        self.lost = ""  # why cwd is unknown
         self.variables: dict[str, object] = {}
-        self.moved = False  # a cd-like command ran before this point
-        self.irregular = False  # a pipe, `||`, subshell or compound command came before
+        self.nameref = False  # `declare -n` made variables aliases of each other
+        self.frames: list[_Frame] = []
+        self.list_base = self.snapshot()  # state where the current list began (for `&`)
+        self.pipe_base: tuple[Any, ...] | None = None  # state where the current pipeline began
+        self.piped = False
+        self.chain_entry = self.snapshot()  # state where the current `&&`/`||` chain began
+        self.chain_pure = True  # every earlier command of the chain is a cd or an assignment
+        self.chain_maybe = False  # a cd after a command that can fail
+        self.or_seen = False
+        self.function_next = False
+        self.block_next = False
+        self.for_next = False
+        self.empty_paren = False
+        self.negated = False
+        self.ps_ready = False
+        self.relative_cds = 0  # cds to a path relative to the directory they run in
+        self.relative = False  # the last `step` started from the current directory
+        self.push_log: list[str] = []  # the directory of every push found so far
 
-    def fork(self) -> _Walk:
-        child = _Walk(self.command, self.cwd or "")
+    def fork(self, command: str) -> _Walk:
+        """A walk of the script text ``command`` (``bash -c "..."``) from the state here."""
+        child = _Walk(command, self.cwd or "")
         child.cwd, child.lost = self.cwd, self.lost
-        child.variables, child.moved = dict(self.variables), self.moved
-        child.irregular = self.irregular
+        child.variables, child.nameref = dict(self.variables), self.nameref
+        child.list_base = child.chain_entry = child.snapshot()
         return child
+
+    def snapshot(self) -> tuple[Any, ...]:
+        return (self.cwd, self.lost, dict(self.variables))
+
+    def restore(self, snap: tuple[Any, ...]) -> None:
+        self.cwd, self.lost, self.variables = snap[0], snap[1], dict(snap[2])
+
+    def lose(self, reason: str) -> None:
+        self.cwd, self.lost = None, reason
+        self.variables["OLDPWD"] = _UNKNOWN  # `cd -` would go to a directory nobody knows
+
+    def begin(self) -> None:
+        if self.pipe_base is None:
+            self.pipe_base = self.snapshot()
+        self.function_next = self.empty_paren = self.ps_ready = False
+
+    def end_chain(self) -> None:
+        if self.chain_maybe and self.cwd is not None and self.cwd != self.chain_entry[0]:
+            self.lose("a cd after `&&` that may not have run (behind a command that can fail)")
+        self.chain_entry = self.snapshot()
+        self.chain_pure, self.chain_maybe, self.or_seen = True, False, False
+
+    def merge(self, arms: list[tuple[Any, ...]], kind: str) -> None:
+        """The state after a construct whose branches ended in ``arms``."""
+        names = {name for arm in arms for name in arm[2]}
+        merged: dict[str, object] = {}
+        for name in names:
+            values = [arm[2].get(name, _UNKNOWN) for arm in arms]
+            merged[name] = values[0] if all(v is values[0] or v == values[0] for v in values) \
+                else _UNKNOWN
+        self.variables = merged
+        if len({arm[0] for arm in arms}) > 1:
+            self.lose(f"a cd inside {kind} (it may or may not have run)")
+        else:
+            self.cwd, self.lost = arms[0][0], arms[0][1]
+            if self.cwd is None:
+                self.variables["OLDPWD"] = _UNKNOWN
+
+    def close(self, frame: _Frame) -> None:
+        if frame.loop and self.cwd != frame.entry[0] and self.push_log[frame.log_start:] and (
+                self.relative_cds > frame.relative_start
+                or any(d != self.cwd for d in self.push_log[frame.log_start:])):
+            raise UnresolvedPushTarget(
+                "a cd inside a loop", "A push in a loop runs again after the cd that ends the "
+                "loop body, so it may run in another directory than the first round")
+        arms = [*frame.arms, self.snapshot()]
+        if not (frame.kind == "if" and frame.has_else):
+            arms.append(frame.entry)  # the branch that did not run
+        self.merge(arms, {"if": "an if", "loop": "a loop", "case": "a case",
+                          "function": "a function body", "block": "a block"}[frame.kind])
+
+    def pop(self, *kinds: str) -> _Frame | None:
+        if self.frames and self.frames[-1].kind in kinds:
+            return self.frames.pop()
+        return None
+
+    def end_list(self, word: str) -> None:
+        """The pipeline, the background command and the chain of this list end here."""
+        if self.piped and self.pipe_base is not None:
+            self.restore(self.pipe_base)
+        self.piped, self.pipe_base = False, None
+        if word == "&":
+            self.restore(self.list_base)
+        self.end_chain()
+
+    def start_list(self, pure: bool = True) -> None:
+        self.list_base = self.chain_entry = self.snapshot()
+        self.chain_pure, self.chain_maybe, self.or_seen = pure, False, False
+
+    def open(self, word: str, ready: bool) -> None:
+        """A construct starts: its commands form lists of their own."""
+        function_next, self.function_next = self.function_next, False
+        top = self.frames[-1] if self.frames else None
+        if self.pipe_base is None:
+            self.pipe_base = self.snapshot()  # the construct may be the first element of a pipe
+        outer = (self.chain_entry, self.chain_pure, self.chain_maybe, self.or_seen,
+                 self.piped, self.pipe_base, self.list_base)
+        kind ={"(": "subshell", "if": "if", "while": "loop", "until": "loop", "for": "loop",
+                "foreach": "loop", "case": "case"}.get(word, "brace")
+        if word == "{":
+            if function_next:
+                kind = "function"
+            elif self.block_next:
+                kind = "block"
+            elif ready and top is not None and top.kind in ("if", "loop") and not top.opened:
+                kind = "block"  # a PowerShell `if (..) {`: the block is the branch
+                self.frames.pop()
+                outer = top.outer
+            self.block_next = False
+        frame = _Frame(kind, self.snapshot())
+        frame.outer = outer
+        frame.loop = kind == "loop" or (kind == "block" and top is not None
+                                        and top.kind == "loop" and not top.opened)
+        frame.log_start = len(self.push_log)
+        frame.relative_start = self.relative_cds
+        self.frames.append(frame)
+        self.empty_paren = word == "("
+        self.for_next = self.for_next or word in ("for", "foreach")
+        self.piped, self.pipe_base = False, None
+        self.start_list()
+
+    def close_construct(self, word: str) -> None:
+        """``)``, ``}``, ``fi``, ``done``, ``esac``: the construct ends; the state merges."""
+        self.end_list(word)
+        frame = self.pop(*{")": ("subshell",), "}": ("brace", "function", "block"),
+                           "fi": ("if",), "done": ("loop",), "esac": ("case",)}[word])
+        if frame is None:  # a case pattern's `)`, or a stray closer
+            self.start_list()
+            return
+        if frame.kind == "subshell":
+            self.restore(frame.entry)
+            top = self.frames[-1] if self.frames else None
+            # PowerShell `if (..) {`: the `)` closes the condition, a `{` follows at once
+            self.ps_ready = top is not None and top.kind in ("if", "loop") and not top.opened
+            self.function_next = self.empty_paren  # `name ( )` opens a function body
+        elif frame.kind != "brace":
+            self.close(frame)
+        moved = self.cwd is not None and self.cwd != frame.entry[0]
+        (self.chain_entry, self.chain_pure, self.chain_maybe, self.or_seen,
+         self.piped, self.pipe_base, self.list_base) = frame.outer
+        if moved and self.or_seen:
+            self.lose("a cd after `||`, which may not have run")
+        elif moved and not self.chain_pure:
+            self.chain_maybe = True
+        self.chain_pure = False  # a compound command is not a bare cd or assignment
+
+    def op(self, token: str) -> None:
+        """A separator or compound word between commands."""
+        word = token.lower()
+        ready, self.ps_ready = self.ps_ready, False
+        if word == "!":
+            self.negated = True  # `! cmd` succeeds when cmd fails: what `&&` runs next flips
+            return
+        if word in ("&&", "||"):
+            if self.piped and self.pipe_base is not None:
+                self.restore(self.pipe_base)
+            self.piped, self.pipe_base = False, None
+            if word == "||":
+                if self.chain_maybe:
+                    self.end_chain()
+                self.chain_pure, self.or_seen = False, True
+            return
+        if word in ("|", "|&"):
+            if self.pipe_base is not None:
+                self.restore(self.pipe_base)
+            self.piped, self.chain_pure = True, False
+            return
+        if word in ("(", "{", "if", "while", "until", "for", "foreach", "case"):
+            self.open(word, ready)
+            return
+        if word in (")", "}", "fi", "done", "esac"):
+            self.close_construct(word)
+            return
+        self.end_list(word)
+        self.function_next = False
+        top = self.frames[-1] if self.frames else None
+        if word == "function":
+            self.function_next = True
+        elif word in ("then", "do"):
+            if top is not None:
+                top.opened = True
+        elif word in ("else", "elif", ";;", ";&") and top is not None                 and top.kind == ("case" if word[0] == ";" else "if"):
+            top.arms.append(self.snapshot())  # this branch ends; the next starts where the construct began
+            self.restore(top.entry)
+            top.has_else = top.has_else or word == "else"
+        elif word in _BLOCK_WORDS:
+            self.block_next = True  # PowerShell: the `{ }` that follows is a branch
+        self.start_list()
 
     def expand(self, token: str) -> str:
         """``token`` with ``$HOME``, ``~``, ``$PWD`` and assigned literals replaced."""
@@ -354,10 +570,15 @@ class _Walk:
             return token  # single-quoted in the command text: the shell does not expand it
 
         def replace(match: re.Match[str]) -> str:
+            if not re.search(r"(?<!\\)" + re.escape(match.group(0)), self.command):
+                return match.group(0).replace("$", _LITERAL_DOLLAR)  # only ever written `\$d`
+            if self.nameref:
+                raise UnresolvedPushTarget(
+                    token, "`declare -n` makes variables aliases of each other (declare -n)")
             name = next(group for group in match.groups() if group)
             if name == "HOME":
-                return os.path.expanduser("~")
-            if name == "PWD" and self.cwd is not None:
+                return self._home(token)
+            if name == "PWD" and "PWD" not in self.variables and self.cwd is not None:
                 return self.cwd
             value = self.variables.get(name, _UNKNOWN)
             if value is _UNKNOWN:
@@ -368,27 +589,52 @@ class _Walk:
         if _UNREAD_RE.search(expanded):
             raise UnresolvedPushTarget(
                 token, "The target holds a variable or command substitution the guard cannot read")
-        return expanded
+        return expanded.replace(_LITERAL_DOLLAR, "$")
+
+    def _home(self, token: str) -> str:
+        if "HOME" not in self.variables:
+            return os.path.expanduser("~")
+        value = self.variables["HOME"]
+        if value is _UNKNOWN:
+            raise UnresolvedPushTarget(token, "HOME was reassigned to something the guard cannot read")
+        return str(value)
 
     def step(self, token: str) -> str | None:
         """The directory ``token`` names from the current one; ``None`` if it is no directory."""
-        spelled = _load_plugin()._msys_drive_path(self.expand(token), os.name == "nt")
+        expanded = self.expand(token)
+        if expanded == "~" or expanded.startswith(("~/", "~\\")):
+            expanded = self._home(token) + expanded[1:]
+        spelled = _load_plugin()._msys_drive_path(expanded, os.name == "nt")
         target = Path(os.path.expanduser(spelled))
-        if not target.is_absolute():
+        self.relative = not target.is_absolute()
+        if self.relative:
             if self.cwd is None:
                 raise UnresolvedPushTarget(
                     token, f"The directory before it is unknown ({self.lost})")
             target = Path(self.cwd) / target
+        if _GLOB_RE.search(token) and not target.is_dir():
+            raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
         return str(target) if target.is_dir() else None
 
     def assign(self, name: str, value: str) -> None:
+        if self.or_seen or not self.chain_pure:  # behind a command that can fail: may not have run
+            self.variables[name] = _UNKNOWN
+            return
         try:
             self.variables[name] = self.expand(value)
         except UnresolvedPushTarget:
             self.variables[name] = _UNKNOWN
 
-    def change_directory(self, words: list[str]) -> None:
-        self.moved = True
+    def change_directory(self, words: list[str], cdpath: bool = False) -> None:
+        self._change_directory(words, cdpath)
+        if self.negated:  # `! cd a`: the status is the opposite of what the chain reads
+            self.lose("a cd behind `!`")
+        elif self.or_seen:  # `x || cd a`: it ran only if x failed
+            self.lose("a cd after `||`, which may not have run")
+        elif not self.chain_pure:  # `x && cd a`: settled when the chain ends
+            self.chain_maybe = True
+
+    def _change_directory(self, words: list[str], cdpath: bool) -> None:
         target: str | None = None
         index = 0
         while index < len(words):
@@ -404,15 +650,28 @@ class _Walk:
         if target is None:
             target = "~"
         if target == "-":
-            self.cwd, self.lost = None, "cd -"
+            before = self.variables.get("OLDPWD", _UNKNOWN)
+            if before is _UNKNOWN or not Path(str(before)).is_dir():
+                self.lose("cd -")
+                return
+            self._moved(str(before))
+            return
+        if (cdpath or "CDPATH" in self.variables) and not (target.startswith(("./", "../", "~")) or Path(target).is_absolute()):
+            self.lose(f"cd {target} with CDPATH set")
             return
         try:
             step = self.step(target)
-        except UnresolvedPushTarget:
-            self.cwd, self.lost = None, f"cd {target}"
+        except UnresolvedPushTarget as exc:
+            self.lose(f"cd {target} ({exc.reason})")
             return
         if step is not None:
-            self.cwd = step
+            self.relative_cds += self.relative
+            self._moved(step)
+
+    def _moved(self, directory: str) -> None:
+        self.variables["OLDPWD"] = self.cwd if self.cwd is not None else _UNKNOWN
+        self.variables.pop("PWD", None)
+        self.cwd = directory
 
 
 def _parser() -> Any:
@@ -422,12 +681,12 @@ def _parser() -> Any:
     return guard_plugin
 
 
-def _sequence(command: str) -> list[tuple[bool, list[str]]] | None:
-    """``(irregular, words)`` per command of a line, or ``None`` when it will not tokenize.
+def _sequence(command: str) -> list[str | list[str]] | None:
+    """The commands (word lists) and the separators between them, in order; ``None`` if it will not tokenize.
 
-    Uses the plugin's lexer (quotes, comments, continuations, heredocs). A
-    segment is irregular when something other than ``&&``, ``;`` or a newline
-    came before it: a pipe, ``||``, a subshell, a redirection.
+    Uses the plugin's lexer (quotes, comments, continuations, heredocs).
+    Redirections and their targets are dropped; the separators (``&&``, ``||``,
+    ``|``, ``;``, ``&``, ``(``, ``)``, newline) stay as strings.
     """
     parser = _parser()
     text = parser._strip_heredoc_bodies(parser._shorten_long_words(
@@ -441,29 +700,43 @@ def _sequence(command: str) -> list[tuple[bool, list[str]]] | None:
                       for token in (*parser._split_line(line, escapes), "\n")]
         except ValueError:
             continue
-        sequence: list[tuple[bool, list[str]]] = []
-        current: list[str] = []
-        irregular = False
-        substitution = 0  # parenthesis depth inside `$( ... )`, whose commands run in a subshell
+        flat: list[str] = []
         for raw in tokens:
             # The lexer glues a run of punctuation (`);`, `&&(`) into one token.
-            operators = _OPERATOR_RE.findall(raw) if _PUNCTUATION_ONLY_RE.match(raw) else [raw]
-            for token in operators:
-                if substitution:
-                    substitution += (token == "(") - (token == ")")
-                elif token == "(" and current and current[-1].endswith("$"):
-                    substitution = 1
-                elif token in parser._SHELL_SEPARATORS:
-                    if current:
-                        sequence.append((irregular, current))
-                        current = []
-                    irregular = irregular or token not in _SEQUENTIAL
-                else:
-                    current.append(token)
+            flat.extend(_OPERATOR_RE.findall(raw) if _PUNCTUATION_ONLY_RE.match(raw) else [raw])
+        sequence: list[str | list[str]] = []
+        current: list[str] = []
+        substitution = 0  # parenthesis depth inside `$( ... )`, whose commands run in a subshell
+        redirect = False  # the last operator was a redirection: its target is no command
+        for position, token in enumerate(flat):
+            following = flat[position + 1] if position + 1 < len(flat) else ""
+            if substitution:
+                substitution += (token == "(") - (token == ")")
+            elif token in _REDIRECTS or (token == "&" and following in (">", ">>")):
+                redirect = True  # `>`, `2>&1`, `&>`, `<<EOF`: part of a command, not a separator
+            elif redirect and token in ("&", "|"):
+                continue  # the second half of `>&` / `>|`
+            elif redirect and token == "(":
+                substitution, redirect = 1, False  # process substitution `<( ... )`
+            elif redirect and token not in parser._SHELL_SEPARATORS:
+                redirect = False  # the redirection target
+            elif token == "(" and current and current[-1].endswith("$"):
+                substitution = 1
+            elif token in parser._SHELL_SEPARATORS:
+                redirect = False
+                if current:
+                    sequence.append(current)
+                    current = []
+                sequence.append(token)
+            else:
+                current.append(token)
         if current:
-            sequence.append((irregular, current))
+            sequence.append(current)
         return sequence
     return None
+
+
+_REDIRECTS = frozenset({"<", ">", "<<", ">>", "<<<"})
 
 
 _PUNCTUATION_ONLY_RE = re.compile(r"^[();<>|&]+$")
@@ -521,73 +794,113 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
     if sequence is None:
         return []
     found: list[str] = []
-    for irregular, segment in sequence:
+    for item in sequence:
+        if isinstance(item, str):
+            state.op(item)
+            continue
+        segment = item
+        named_function = False
         while segment and segment[0].lower() in _COMPOUND_WORDS:
+            state.op(segment[0])
+            named_function = segment[0].lower() == "function"
             segment = segment[1:]
-            irregular = True
-        state.irregular = state.irregular or irregular
         if not segment:
             continue
-        powershell = _assignment(segment)
-        if powershell is not None:
-            name, value = powershell
-            if value is None:
-                state.variables[name] = _UNKNOWN
-            else:
-                state.assign(name, value)
-            continue
-        index = _parser()._command_index(segment)
-        if index >= len(segment):  # only assignments: `W=/path`
-            for token in segment:
-                match = _ASSIGN_RE.match(token)
-                if match:
-                    state.assign(match.group(1), match.group(2))
-            continue
-        for token in segment[:index]:  # `W=`pick x` cmd`: the old value is gone either way
-            match = _ASSIGN_RE.match(token)
-            if match and "`" in match.group(2):
-                state.variables[match.group(1)] = _UNKNOWN
-        word = segment[index].lower()
-        if word in _DECLARERS:
-            for token in segment[index + 1:]:
-                match = _ASSIGN_RE.match(token)
-                if match:
-                    state.assign(match.group(1), match.group(2))
-        elif word in _CD_WORDS:
-            state.change_directory(segment[index + 1:])
-        elif word in _CD_LOST:
-            state.moved = True
-            state.cwd, state.lost = None, word
-        pushed = _push_arguments_of(segment)
-        if pushed is not None:
-            found.append(_push_location(pushed[0], state))
-        if depth < 3:
-            for previous, token in zip(segment, segment[1:]):
-                if (previous in _parser()._SCRIPT_FLAGS and "git" in token
-                        and "push" in token):
-                    found.extend(_walk_pushes(token, state.fork(), depth + 1))
+        state.begin()
+        state.function_next = named_function  # `function f {`: the `{` after the name opens the body
+        if state.for_next:  # `for b in ...`: the loop variable changes every round
+            state.for_next = False
+            state.variables[segment[0].lstrip("$")] = _UNKNOWN
+        bare = _walk_command(segment, state, found, depth) and not state.negated
+        state.negated = False
+        if not bare:
+            state.chain_pure = False
     return found
+
+
+def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int) -> bool:
+    """Apply one command to the state; True when it is only a cd or an assignment."""
+    powershell = _assignment(segment)
+    if powershell is not None:
+        name, value = powershell
+        if value is None:
+            state.variables[name] = _UNKNOWN
+        else:
+            state.assign(name, value)
+        return True
+    while segment:  # `d+=x`: the old value is gone
+        appended = _APPEND_RE.match(segment[0])
+        if not appended:
+            break
+        state.variables[appended.group(1)] = _UNKNOWN
+        segment = segment[1:]
+    if not segment:
+        return True
+    index = _parser()._command_index(segment)
+    if index >= len(segment):  # only assignments: `W=/path`
+        for token in segment:
+            match = _ASSIGN_RE.match(token)
+            if match:
+                state.assign(match.group(1), match.group(2))
+        return True
+    cdpath = False
+    for token in segment[:index]:  # `W=`pick x` cmd`: the old value is gone either way
+        match = _ASSIGN_RE.match(token)
+        if match and "`" in match.group(2):
+            state.variables[match.group(1)] = _UNKNOWN
+        cdpath = cdpath or token.startswith("CDPATH=")
+    if index + 1 < len(segment) and segment[index].lower() == "builtin":
+        index += 1  # `builtin cd a` is `cd a`
+    word = segment[index].lower()
+    rest = segment[index + 1:]
+    bare = False
+    if word in _DECLARERS:
+        bare = True
+        for token in rest:
+            match = _ASSIGN_RE.match(token)
+            if match:
+                state.assign(match.group(1), match.group(2))
+        if any(_NAMEREF_FLAG_RE.match(token) for token in rest):
+            state.nameref = True
+    elif word in _CD_WORDS:
+        bare = True
+        state.change_directory(rest, cdpath)
+    elif word in _CD_LOST:
+        state.lose(word)
+    elif word == "unset":
+        for token in rest:
+            if not token.startswith("-"):
+                state.variables[token] = _UNKNOWN  # `cd $d` would go home, not where d was
+    elif word == "eval" and any(_CD_TEXT_RE.search(token) for token in rest):
+        state.lose("eval with a cd")
+    pushed = _push_arguments_of(segment)
+    if pushed is not None:
+        if any(token == "-C" or token.startswith("--chdir") for token in segment[:pushed[1]]):
+            raise UnresolvedPushTarget("env -C", "`env -C` runs the push in another directory")
+        found.append(_push_location(pushed[0], state))
+        state.push_log.append(found[-1])
+    if depth < 3:
+        for previous, token in zip(segment, segment[1:]):
+            if previous in _parser()._SCRIPT_FLAGS and "git" in token and "push" in token:
+                found.extend(_walk_pushes(token, state.fork(token), depth + 1))
+    return bare
 
 
 def _push_location(c_values: list[str], state: _Walk) -> str:
     """Where a push runs: the current directory, moved by each ``git -C`` in turn."""
-    here, absolute = state.cwd, False
+    here = state.cwd
     saved = state.cwd
     for value in c_values:
         if not value:
             continue
-        expanded = state.expand(value)
-        absolute = absolute or Path(os.path.expanduser(expanded)).is_absolute()
         step = state.step(value)
         if step is not None:
             here = state.cwd = step
     state.cwd = saved
     if here is None:
-        raise UnresolvedPushTarget(state.lost or "cd", "The directory before the push is unknown")
-    if state.moved and state.irregular and not absolute:
         raise UnresolvedPushTarget(
-            "cd", "A cd before the push sits in a pipe, `||` chain, subshell or compound "
-            "command, so the guard cannot tell the directory the push runs in")
+            state.lost or "cd",
+            f"The directory before the push is unknown: it was lost at {state.lost or 'a cd'}")
     return here
 
 
@@ -599,8 +912,11 @@ def push_directory(command: str, cwd: str) -> str:
     ``-C`` in order (the last directory counts), ``$HOME``, ``~``, ``$PWD`` and
     variables the same command assigns a literal. A target that holds anything
     else the guard cannot read (a variable, a substitution, ``%VAR%``, ``$env:``),
-    a cd inside a pipe, ``||`` chain or subshell, ``cd -``, ``popd``, or pushes
-    from two directories, raises ``UnresolvedPushTarget``: falling back to cwd
+    a cd whose effect on the directory is unknown (inside an if/for/while/case or
+    function body, after ``||``, behind a command that can fail; a cd in ``( )``,
+    a pipe element or a background command ends with it), ``cd -``, ``popd``,
+    ``eval`` with a cd, ``CDPATH``, a glob, ``env -C``, or pushes from two
+    directories, raises ``UnresolvedPushTarget``: falling back to cwd
     would run the gates on another repository (#326). Single-quoted text is a
     literal name. On Windows, Git Bash's ``/c/...`` drive spelling is converted
     as G-B3 does (#316). A literal target that is not an existing directory
