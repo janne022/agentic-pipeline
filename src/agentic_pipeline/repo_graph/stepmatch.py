@@ -64,6 +64,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import lru_cache
 import re
+import string
 from typing import Any, Mapping, Sequence
 
 CUCUMBER = "cucumber"
@@ -102,10 +103,10 @@ _JS_SPACE = frozenset(
     "\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
     + "".join(chr(c) for c in range(0x2000, 0x200B))
 )
-_JS_WORD = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_JS_WORD = frozenset(string.ascii_letters + string.digits + "_")
 _LINE_BREAKS = frozenset("\n\r\u2028\u2029")
-_HEX = frozenset("0123456789abcdefABCDEF")
-_ASCII_ALNUM = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+_HEX = frozenset(string.hexdigits)
+_ASCII_ALNUM = frozenset(string.ascii_letters + string.digits)
 
 
 class _Unsupported(Exception):
