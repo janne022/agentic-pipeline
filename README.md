@@ -322,6 +322,8 @@ about 9. On Windows some tests fail for host reasons, so run the suite in WSL
 before trusting a red result. To run one file, pass its path, for example
 `uv run pytest tests/test_decisions_cli.py -q`. A fixed focused list for the
 test-cost surfaces is in [`docs/test-suite-cost.md`](docs/test-suite-cost.md).
+Which rule of `AGENTS.md` is enforced by what is in
+[`docs/rule-enforcers.md`](docs/rule-enforcers.md); a test keeps it true.
 
 `uv sync` installs three entry points: `apipe` (the CLI), `apipe-mcp`
 (read-only graph and decision tools) and `apipe-dev-mcp` (dev-only job runner).
