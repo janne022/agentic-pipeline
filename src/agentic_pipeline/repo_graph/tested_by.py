@@ -20,7 +20,11 @@ root, ``src/`` and the importing file's own directory; TypeScript default
 imports, path aliases (``@/x``), bare package specifiers and re-exports
 (``export ... from``); a TypeScript test whose callback is an arrow function
 (the edge then targets the test file); and any language the extractor does not
-parse. Without tree-sitter the extractor records no symbols, bindings or
+parse. A step definition (``step`` node, any file) is a holder like a test
+function: a call inside its span links to the innermost step definition, also
+when its callback is an arrow function; a step file that is no test file gets
+no edge to the file node. Code reached only through a helper function gets no
+edge, as for tests. Without tree-sitter the extractor records no symbols, bindings or
 calls, so the pass yields nothing.
 """
 
@@ -35,6 +39,7 @@ from .ir import EdgeRecord, FileFacts, GraphNode
 TESTED_BY = "TESTED_BY"
 PASS_NAME = "tested-by-import-call"
 SYMBOL_TYPES = ("function", "class")
+STEP_TYPE = "step"
 CONFIDENCE_DIRECT = 0.8
 CONFIDENCE_REEXPORT = 0.7
 _REEXPORT_DEPTH = 5
@@ -199,7 +204,12 @@ def derive_tested_by(
     best: dict[tuple[str, str], tuple[tuple[Any, ...], EdgeRecord]] = {}
     for test_path in sorted(all_paths):
         known = facts.get(test_path)
-        if known is None or not is_test_file(test_path) or known.bindings is None:
+        if known is None or known.bindings is None:
+            continue
+        steps = [n for n in known.nodes if n.type == STEP_TYPE and n.span]
+        is_test = is_test_file(test_path)
+        # A step definition calls code like a test does, wherever its file is.
+        if not is_test and not steps:
             continue
         calls = [e for e in known.edges if e.type == "CALLS" and e.span]
         if not calls:
@@ -210,37 +220,47 @@ def derive_tested_by(
             continue
         functions = [
             n for n in known.nodes
-            if n.type == "function" and n.span and n.name.startswith("test")
+            if is_test and n.type == "function" and n.span and n.name.startswith("test")
         ]
+        holders = [*functions, *steps]
         file_node = f"file:{service}/{test_path}"
         for edge in calls:
             hits = _resolve_call(edge.dst, symbols, modules, code, index)
             if not hits:
                 continue
             line = edge.span[0]
-            target = _holder(functions, line) or file_node
+            targets = _holders(holders, line) or ([file_node] if is_test else [])
             for node, via in hits:
                 if is_test_file(node.file or ""):
                     continue
                 confidence = CONFIDENCE_REEXPORT if via == "reexport" else CONFIDENCE_DIRECT
-                record = EdgeRecord(
-                    node.id, target, TESTED_BY, "syntactic", confidence, PASS_NAME,
-                    edge.span[0], edge.span[1],
-                    {"call": edge.dst, "via": via},
-                )
-                rank = (line, -confidence, edge.dst, via)
-                key = (node.id, target)
-                if key not in best or rank < best[key][0]:
-                    best[key] = (rank, record)
+                for target in targets:
+                    record = EdgeRecord(
+                        node.id, target, TESTED_BY, "syntactic", confidence, PASS_NAME,
+                        edge.span[0], edge.span[1],
+                        {"call": edge.dst, "via": via},
+                    )
+                    rank = (line, -confidence, edge.dst, via)
+                    key = (node.id, target)
+                    if key not in best or rank < best[key][0]:
+                        best[key] = (rank, record)
     return tuple(best[key][1] for key in sorted(best))
 
 
-def _holder(functions: list[GraphNode], line: int) -> str | None:
-    """The innermost test function whose span holds ``line``."""
+def _holders(functions: list[GraphNode], line: int) -> list[str]:
+    """The innermost test function or step definition whose span holds ``line``.
+
+    Step definitions of equal span (stacked decorators of one function) all
+    hold it; for test functions a tie gives the lowest id, as it always did.
+    """
     inside = [n for n in functions if n.span[0] <= line <= n.span[1]]
     if not inside:
-        return None
-    return min(inside, key=lambda n: (n.span[1] - n.span[0], n.id)).id
+        return []
+    least = min(n.span[1] - n.span[0] for n in inside)
+    tied = sorted((n for n in inside if n.span[1] - n.span[0] == least), key=lambda n: n.id)
+    if all(n.type == STEP_TYPE for n in tied):
+        return [n.id for n in tied]
+    return [tied[0].id]
 
 
 def _local_names(
@@ -304,20 +324,23 @@ def _lookup(
     if not python or not is_package or depth >= _REEXPORT_DEPTH:
         return []
     known = code.facts.get(path)
-    out: list[tuple[GraphNode, str]] = []
-    for binding in _bindings_of(known):
-        if binding.get("kind") != "from":
-            continue
-        if (binding.get("alias") or binding.get("name")) != name:
-            continue
-        target = index.python(str(binding.get("module", "")), path)
-        if target is not None and target != path:
-            out.extend(
-                (n, "reexport")
-                for n, _ in _lookup(target, str(binding.get("name", "")), code, index,
-                                    python, depth + 1)
-            )
-    return out
+    # The last binding of the name wins, as in Python: a later `from .b import
+    # run` replaces an earlier `from .a import run` in the package namespace.
+    matching = [
+        binding for binding in _bindings_of(known)
+        if binding.get("kind") == "from"
+        and (binding.get("alias") or binding.get("name")) == name
+    ]
+    if not matching:
+        return []
+    binding = matching[-1]
+    target = index.python(str(binding.get("module", "")), path)
+    if target is None or target == path:
+        return []
+    return [
+        (n, "reexport")
+        for n, _ in _lookup(target, str(binding.get("name", "")), code, index, python, depth + 1)
+    ]
 
 
 def _resolve_call(
