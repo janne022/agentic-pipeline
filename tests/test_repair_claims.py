@@ -197,3 +197,180 @@ def test_protected_change_is_still_seen_by_the_later_weakening_check(tmp_path):
     assert out["affected_paths"] == ["test_x.py"]
     assert diff_findings(repo, old, ["test_x.py"])
     assert head(repo) == new
+
+
+# --- the check reads the real commits, whatever the environment or settings say (#571 review) -------------------
+
+def real_diff(repo, old, new):
+    """The hash the controller must record: the diff of the real commits, replace refs and grafts ignored."""
+    out = subprocess.run(["git", "--no-replace-objects", "diff", "--no-renames", "--no-ext-diff", "--no-textconv",
+                          "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--binary", "--full-index",
+                          old, new, "--"], cwd=repo, check=True, capture_output=True).stdout
+    return hashlib.sha256(out).hexdigest()
+
+
+def side_commit(repo, base, changes):
+    """A commit on top of ``base`` that no branch keeps; HEAD is left where it was."""
+    here = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "--detach", base)
+    sha = commit_change(repo, changes)
+    git(repo, "checkout", "-q", "--detach", here)
+    return sha
+
+
+def test_replaced_new_commit_is_judged_by_the_real_commit(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n", "b.txt": "b2\n"})
+    fake = side_commit(repo, old, {"a.txt": "a2\n"})
+    git(repo, "replace", new, fake)
+    refused(ctrl, old, new, ["a.txt"], "repair_paths_mismatch")
+    out = repair(ctrl, old, new, ["a.txt", "b.txt"], key="real")
+    assert out["affected_paths"] == ["a.txt", "b.txt"]
+    assert out["diff_sha256"] == real_diff(repo, old, new)
+
+
+def test_replaced_old_commit_is_judged_by_the_real_commit(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n"})
+    git(repo, "replace", old, side_commit(repo, old, {"a.txt": "a2\n"}))  # seen through the ref, old..new is empty
+    out = repair(ctrl, old, new, ["a.txt"])
+    assert out["affected_paths"] == ["a.txt"] and out["diff_sha256"] == real_diff(repo, old, new)
+
+
+def test_grafts_cannot_fake_ancestry(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    git(repo, "checkout", "-q", "--orphan", "unrelated")
+    git(repo, "rm", "-rf", "-q", ".")
+    unrelated = commit_change(repo, {"z.txt": "z\n"})
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "grafts").write_text(f"{unrelated} {old}\n", encoding="ascii")
+    refused(ctrl, old, unrelated, ["a.txt", "b.txt", "z.txt"], "repair_not_descendant")
+
+
+def test_inherited_git_dir_does_not_redirect_the_check(tmp_path, monkeypatch):
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n"})
+    elsewhere = tmp_path / "elsewhere"
+    init_repo(elsewhere, {"x": "x\n"})
+    for name, value in (("GIT_DIR", str(elsewhere / ".git")), ("GIT_WORK_TREE", str(elsewhere)),
+                        ("GIT_OBJECT_DIRECTORY", str(elsewhere / ".git" / "objects")),
+                        ("GIT_NAMESPACE", "other"), ("GIT_DIFF_OPTS", "--unified=0")):
+        monkeypatch.setenv(name, value)
+    out = repair(ctrl, old, new, ["a.txt"])
+    monkeypatch.undo()
+    assert out["diff_sha256"] == real_diff(repo, old, new)
+
+
+SETTINGS = {"diff.ignoreSubmodules": "all", "diff.noprefix": "true", "diff.mnemonicPrefix": "true",
+            "diff.algorithm": "patience", "diff.context": "0", "diff.relative": "true", "diff.renames": "copies",
+            "core.abbrev": "4", "color.ui": "always", "diff.colorMoved": "zebra", "diff.indentHeuristic": "false",
+            "diff.interHunkContext": "9", "core.quotePath": "true"}
+
+
+def settings_scenario(tmp_path, settings):
+    ctrl, repo, old = make(tmp_path, {"a.txt": "".join(f"line {i}\n" for i in range(30)), "b.txt": "b\n",
+                                      "old name.txt": "same\n" * 20})
+    order = repo / ".git" / "order"
+    order.write_text("b.txt\n", encoding="utf-8")
+    for key, value in {**settings, **({"diff.orderFile": order.as_posix()} if settings else {})}.items():
+        git(repo, "config", key, value)
+    commit_change(repo, {"a.txt": "".join(f"line {i}\n" for i in range(30)).replace("line 3\n", "x\n")
+                                        .replace("line 20\n", "y\n"),
+                               "b.txt": "b2\n", "old name.txt": None, "new name.txt": "same\n" * 20, "d\u00e4r.txt": "1\n"})
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},sub")
+    new = commit_index(repo)
+    return ctrl, repo, old, new
+
+
+def test_settings_cannot_hide_a_change_or_alter_the_hash(tmp_path):
+    plain = settings_scenario(tmp_path / "plain", {})
+    odd = settings_scenario(tmp_path / "odd", SETTINGS)
+    paths = ["a.txt", "b.txt", "d\u00e4r.txt", "new name.txt", "old name.txt", "sub"]
+    with_plain = repair(plain[0], plain[2], plain[3], paths)
+    with_odd = repair(odd[0], odd[2], odd[3], paths)
+    assert with_plain["affected_paths"] == with_odd["affected_paths"] == paths
+    assert with_plain["diff_sha256"] == with_odd["diff_sha256"]
+
+
+def test_replay_of_a_stored_sloppy_request_returns_the_cached_result(tmp_path):
+    from agentic_pipeline._controller_base import _payload_digest
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n"})
+    first = repair(ctrl, old, new, ["a.txt"], key="stored")
+    sloppy = ["./a.txt", "./a.txt"]  # what older code accepted
+    payload = {"op": "record_repair", "feature_id": "feature", "old_head_sha": old, "new_head_sha": new,
+               "repair_diff": "a description", "affected_paths": sloppy, "cited_defects": ["D1"]}
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE journal_events SET payload_sha256 = ? WHERE idempotency_key = 'stored'",
+                     (_payload_digest(payload),))
+    assert repair(ctrl, old, new, sloppy, key="stored") == first
+    ctrl2, repo2, old2 = make(tmp_path / "two")
+    new2 = commit_change(repo2, {"a.txt": "a2\n"})
+    before = snapshot(ctrl2)
+    with pytest.raises(ControllerError) as exc:  # the same sloppy claim under a new key is a new request
+        repair(ctrl2, old2, new2, sloppy, key="fresh")
+    assert exc.value.code == "invalid_affected_paths" and snapshot(ctrl2) == before
+
+
+def test_empty_claim_is_refused_as_on_main_even_before_other_checks(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n"})
+    with pytest.raises(ControllerError) as exc:
+        repair(ctrl, old, new, [])
+    assert exc.value.code == "invalid_affected_paths"
+
+
+def commit_index(repo, message="special"):
+    git(repo, "commit", "-q", "-m", message)
+    return head(repo)
+
+
+def test_symlink_change_is_a_change(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=repo, input=b"a.txt", check=True, capture_output=True,
+    ).stdout.decode().strip()
+    git(repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},link")
+    new = commit_index(repo)
+    assert repair(ctrl, old, new, ["link"])["affected_paths"] == ["link"]
+
+
+def test_submodule_change_is_listed_whatever_the_ignore_setting(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},sub")
+    new = commit_index(repo)
+    assert repair(ctrl, old, new, ["sub"])["affected_paths"] == ["sub"]
+
+
+def test_merge_commit_as_new_head(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(repo, "checkout", "-q", "-b", "side")
+    commit_change(repo, {"b.txt": "b2\n"})
+    git(repo, "checkout", "-q", branch)
+    commit_change(repo, {"a.txt": "a2\n"})
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    new = head(repo)
+    assert repair(ctrl, old, new, ["a.txt", "b.txt"])["affected_paths"] == ["a.txt", "b.txt"]
+
+
+def test_uncommitted_changes_do_not_count(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n"})
+    (repo / "b.txt").write_text("dirty\n", encoding="utf-8")
+    (repo / "untracked.txt").write_text("u\n", encoding="utf-8")
+    git(repo, "add", "b.txt")
+    (repo / "a.txt").write_text("dirty too\n", encoding="utf-8")
+    out = repair(ctrl, old, new, ["a.txt"])
+    assert out["affected_paths"] == ["a.txt"] and out["diff_sha256"] == real_diff(repo, old, new)
+
+
+def test_shallow_clone_without_the_old_commit_is_refused(tmp_path):
+    ctrl, repo, old = make(tmp_path)
+    new = commit_change(repo, {"a.txt": "a2\n"})
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", repo.as_uri(), str(shallow)], check=True, capture_output=True)
+    with ctrl._connect() as conn:
+        conn.execute("UPDATE features SET canonical_worktree = ? WHERE feature_id = 'feature'", (str(shallow),))
+    refused(ctrl, old, new, ["a.txt"], "repair_commits_unreadable")

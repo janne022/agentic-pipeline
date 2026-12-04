@@ -535,7 +535,8 @@ class _ReleaseMixin:
             raise ControllerError("invalid_head_sha", "$.new_head_sha", "40-char lowercase hex SHA", new_head_sha)
         if not isinstance(repair_diff, str) or not repair_diff.strip():
             raise ControllerError("invalid_repair_diff", "$.repair_diff", "nonempty string", repair_diff)
-        validate_claimed_repair_paths(affected_paths)
+        if not isinstance(affected_paths, list) or not affected_paths:
+            raise ControllerError("invalid_affected_paths", "$.affected_paths", "nonempty list", affected_paths)
         if not isinstance(cited_defects, list) or not cited_defects or any(
             not isinstance(item, str) or not item.strip() for item in cited_defects
         ):
@@ -600,6 +601,9 @@ class _ReleaseMixin:
                 if not set(item.strip() for item in cited_defects).issubset(references):
                     raise ControllerError("unknown_repair_defect", "$.cited_defects", "recorded defect references",
                                           cited_defects, category="ACCEPTANCE_GAP", retryable=False)
+                # The form of the claim is checked only for a new request: a replay of a request an older
+                # version accepted returned its cached result above.
+                validate_claimed_repair_paths(affected_paths)
                 # The controller reads the change itself; `repair_diff` is the worker's description and the
                 # journal records the sha256 of the real diff next to the real paths (#384).
                 real_paths, diff_sha256 = read_repair_change(
