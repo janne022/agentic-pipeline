@@ -38,15 +38,36 @@ CREATE TABLE IF NOT EXISTS test_corrections (
 """
 
 
+def _binary_files_in(text: bytes) -> bool:
+    return any(ln.startswith(b"Binary files ") and ln.rstrip(b"\r").endswith(b" differ")
+               for ln in text.split(b"\n"))
+
+
 def correction_diff_hash(worktree: Any, base_sha: str, paths: Iterable[str]) -> str:
-    """sha256 of the ``-U0`` diff ``base_sha``..HEAD restricted to ``paths``."""
+    """sha256 of the ``-U0`` diff ``base_sha``..HEAD restricted to ``paths``.
+
+    The diff is taken with ``--no-textconv``, so a textconv driver cannot show the
+    same text for two contents. For a diff that holds ``Binary files ... differ`` (a
+    file marked ``binary`` or ``-diff``, or with a NUL) that text carries only
+    abbreviated blob ids, which ``core.abbrev`` can cut to 4 hex digits, and two
+    contents can share them; the hash then covers ``git diff --binary --full-index``
+    instead (the whole content, full ids), with a prefix that no plain diff has.
+    A plain text diff without a textconv driver gives the hash it always gave, so a
+    request open before this change stays valid; a request whose diff had a binary
+    file or ran through a textconv driver is stale and is refused as such, to be
+    requested again.
+    """
     if not base_sha or base_sha.startswith("-"):
         raise ValueError("invalid base revision")
     ordered = sorted(set(paths))
     if not ordered or any(not p or p.startswith("-") for p in ordered):
         raise ValueError("invalid paths")
-    text = subprocess.check_output(
-        ["git", "diff", "--no-renames", "--no-ext-diff", "-U0", base_sha, "HEAD", "--", *ordered], cwd=worktree)
+    common = ["git", "diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
+    tail = [base_sha, "HEAD", "--", *ordered]
+    text = subprocess.check_output([*common, "-U0", *tail], cwd=worktree)
+    if _binary_files_in(text):
+        text = b"full-index-binary\0" + subprocess.check_output(
+            [*common, "--binary", "--full-index", "-U0", *tail], cwd=worktree)
     return hashlib.sha256(text).hexdigest()
 
 
