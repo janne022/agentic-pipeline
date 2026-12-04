@@ -850,14 +850,14 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
         idempotency_key="sim-rev-def",
     )
     (repo_dir / "app_fixed.txt").write_text("fixed\n")
-    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "add", "app_fixed.txt"], cwd=repo_dir, check=True)  # only the repair; record_repair checks the paths
     subprocess.run(["git", "commit", "-q", "-m", "fix dm"], cwd=repo_dir, check=True)
     repaired_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True, encoding="utf-8").strip()
     ctrl.record_repair(
         fid,
         old_head_sha=base_sha,
         new_head_sha=repaired_sha,
-        repair_diff="--- a/app_fixed.txt\n+++ b/app_fixed.txt\n",
+        repair_diff="add app_fixed.txt",
         affected_paths=["app_fixed.txt"],
         cited_defects=["stale DM button"],
         idempotency_key="sim-rep-1",

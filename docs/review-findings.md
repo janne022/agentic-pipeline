@@ -89,6 +89,9 @@ is rendered from it (`python -m agentic_pipeline.agent_roles`).
   dict entries that carry any schema key and refuse an unknown class, station,
   severity or disposition with `invalid_finding`. Strings and legacy dicts
   (`defect_id`, `description`) are accepted unchanged. Entries are stored as given in the journal.
+- A `REPAIR_RECORDED` event holds the paths the controller read from git and
+  `diff_sha256`, the sha256 of the real diff (#384). Events from before that change have
+  the claimed `affected_paths` and no `diff_sha256`; readers treat the field as optional.
 - `apipe findings report --from-controller --db <path>` aggregates the stored
   structured defects with the same report code (`pr` is the feature id there).
   `apipe run-trace report` lists them per feature with class, `escaped_from`
