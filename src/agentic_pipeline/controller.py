@@ -190,6 +190,37 @@ def _require_pending_correction(ctrl: "Controller", args: Any) -> None:
                               required_action="review the current diff and contract and use their hashes")
 
 
+def _read_review_report(args: Any) -> tuple[str, str, list]:
+    """Head, verdict and defects of ``record-review --report-file``; refuses before any database access."""
+    import sys
+    from .review_findings import FindingsError, report_to_review
+
+    def refuse(code: str, field: str, what: str) -> ControllerError:
+        return ControllerError(code, field, what, None, category="RUN_PROTOCOL_ERROR", retryable=False,
+                               required_action=what)
+
+    if args.verdict is not None or args.defects_json is not None:
+        raise refuse("report_conflicts_with_verdict", "$.report_file",
+                     "use --report-file alone: it gives the verdict and the defects (drop --verdict and --defects-json)")
+    limit = 1024 * 1024 + 1
+    try:
+        if args.report_file == "-":
+            data = sys.stdin.buffer.read(limit)
+        else:
+            with open(args.report_file, "rb") as fh:
+                data = fh.read(limit)
+    except OSError as exc:
+        raise refuse("report_unreadable", "$.report_file", f"cannot read report file: {exc}") from exc
+    try:
+        head, verdict, defects = report_to_review(data)
+    except FindingsError as exc:
+        raise refuse("invalid_review_report", "$.report_file", str(exc)) from exc
+    if args.head_sha is not None and args.head_sha != head:
+        raise refuse("report_head_mismatch", "$.head_sha",
+                     f"--head-sha {args.head_sha} differs from the report's HEAD {head}; drop --head-sha or fix it")
+    return head, verdict, defects
+
+
 def controller_cli_main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `apipe controller <subcommand>`."""
     import argparse
@@ -375,8 +406,11 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
 
     p_rrev = sub.add_parser("record-review", help="record review verdict")
     p_rrev.add_argument("--feature", required=True)
-    p_rrev.add_argument("--head-sha", required=True)
-    p_rrev.add_argument("--verdict", required=True)
+    p_rrev.add_argument("--head-sha", default=None, help="required without --report-file; must equal the report's HEAD with it")
+    p_rrev.add_argument("--verdict", default=None, help="required without --report-file")
+    p_rrev.add_argument("--report-file", default=None,
+                        help="final message of qa-judge (the `apipe ticket check-report --role qa-judge` format; "
+                             "- reads stdin): gives head, verdict and defects; excludes --verdict and --defects-json")
     p_rrev.add_argument("--reviewer", required=True)
     p_rrev.add_argument("--reviewer-role", default="independent_reviewer")
     p_rrev.add_argument("--author", default=None)
@@ -482,6 +516,18 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_ceil.add_argument("--ceilings-json", default=None)
 
     args = parser.parse_args(argv)
+    review_report: tuple[str, str, list] | None = None
+    if args.subcommand == "record-review":
+        if args.report_file is None:
+            for flag, value in (("--head-sha", args.head_sha), ("--verdict", args.verdict)):
+                if value is None:
+                    parser.error(f"the following arguments are required: {flag}")
+        else:
+            try:
+                review_report = _read_review_report(args)
+            except ControllerError as exc:
+                print(json.dumps({"ok": False, "error": exc.to_dict()}, sort_keys=True), file=sys.stderr)
+                return 1
     # Linux only: other platforms get no supervisor, so verify-milestone keeps
     # refusing with verification_supervision_unsupported (#276).
     from .process_supervisor import ProcessSupervisor
@@ -675,6 +721,8 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
         elif args.subcommand == "record-review":
             defects = json.loads(args.defects_json) if args.defects_json else None
             visual = json.loads(args.visual_json) if args.visual_json else None
+            if review_report is not None:
+                args.head_sha, args.verdict, defects = review_report
             if args.print_payload:
                 from ._controller_approvals import payload_for
                 _write_stdout_bytes(payload_for(ctrl.root, "review_verdict", feature_id=args.feature,
