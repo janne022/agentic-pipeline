@@ -309,6 +309,17 @@ def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
         (f"cd - && {PUSH}", "cd -"),
         (f"for b in x y; do cd $b; done; {PUSH}", "cd"),
         (f"for b in x y; do cd $b && {PUSH}; done", "$b"),
+        # #570 (a): the cd in an if condition ran before the condition failed
+        (f"if cd {a} && false; then true; else {PUSH}; fi", "an if condition"),
+        (f"if cd {a} && false; then true; elif x; then true; else {PUSH}; fi", "an if condition"),
+        # #570 (b): a relative cd after a cd to a directory that does not exist yet
+        (f"cd {a}/new && mkdir -p x && cd x && cd ..; {PUSH}", "may have made"),
+        (f"cd {a}/new && mkdir -p x && cd x && cd .. && {PUSH}", "may have made"),
+        (f"cd {a}/new && cd x && cd ..; {PUSH}", "does not exist"),
+        (f"mkdir -p x; cd x; {PUSH}", "may have made"),
+        # #570 (c): `cd -` without a previous directory fails, so the next cd of the chain did not run
+        (f"cd - && cd {a}; {PUSH}", "may not have run"),
+        (f"cd {a}/new && cd {a}; {PUSH}", "cd after `&&`"),
     ]
 
 
@@ -498,19 +509,22 @@ def _generate(rng: random.Random, dirs: list[str], depth: int = 0) -> str:
         return rng.choice([
             PUSH, PUSH, f"cd {target}", f"cd {target}", f"cd {target}", "cd ..", "cd -",
             "cd sub", f"D={target}", 'cd "$D"', 'cd "$D"', "echo hi", "true", "false",
-            "git status",
+            "git status", "mkdir -p x", "cd x", f"cd {dirs[-1]}", f"cd {dirs[-1]}/x",
         ])
 
     if depth >= 3 or rng.random() < 0.3:
         return atom()
     first, second = (_generate(rng, dirs, depth + 1) for _ in range(2))
-    shape = rng.randrange(12)
+    shape = rng.randrange(15)
     return [
         f"{first} && {second}", f"{first} || {second}", f"{first}; {second}",
         f"{first} | {second}", f"({first}); {second}", f"{{ {first}; }}; {second}",
         f"{first} & {second}", f"if {first}; then {second}; fi",
         f"for i in 1 2; do {first}; done; {second}", f"{first}\n{second}",
         f"if {first}; then {second}; else {first}; fi", f"! {first}; {second}",
+        f"if {first} && false; then {second}; else {first}; fi",
+        f"if {first}; then {second}; elif {second}; then {first}; else {second}; fi",
+        f"{first} && {second} || {first}",
     ][shape]
 
 
@@ -522,9 +536,12 @@ def _real_directories(command: str, cwd: Path, bin_dir: Path) -> set[str]:
             if line.startswith("pushed:")}
 
 
-@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
-def test_push_directory_never_names_another_directory_than_real_bash() -> None:
-    """Seeded random commands run in bash with a stub git: the guard gives that directory or refuses."""
+def compare_with_bash(seed: int, count: int) -> tuple[list[tuple[str, str, list[str]]], int, int]:
+    """Run ``count`` seeded random commands in bash with a stub git and ask the guard for each.
+
+    Returns the wrong answers (command, guard directory, real directories), the
+    number of refusals and the number of commands that were located.
+    """
     root = Path(tempfile.mkdtemp()).resolve()
     try:
         bin_dir = root / "bin"
@@ -534,13 +551,18 @@ def test_push_directory_never_names_another_directory_than_real_bash() -> None:
         for name in ("a/sub", "b", "c", "elsewhere"):
             (root / "w" / name).mkdir(parents=True, exist_ok=True)
         base = root / "w" / "elsewhere"
-        # the grammar's directory names are absolute for the shell and relative ones for `cd`
-        dirs = [str(root / "w" / n) for n in ("a", "b", "c", "a/sub")] + ["sub", ".."]
-        rng = random.Random(326)
-        wrong, refused, checked = [], 0, 0
-        for _ in range(400):
+        # the grammar's directory names are absolute for the shell and relative ones for `cd`;
+        # the last one never exists
+        dirs = [str(root / "w" / n) for n in ("a", "b", "c", "a/sub")] + ["sub", "..",
+                                                                          str(root / "w" / "new")]
+        rng = random.Random(seed)
+        wrong: list[tuple[str, str, list[str]]] = []
+        refused = checked = 0
+        for _ in range(count):
             command = _generate(rng, dirs)
             real = _real_directories(command, base, bin_dir)
+            for made in (root / "w").rglob("x"):  # `mkdir -p x` of the command just run
+                shutil.rmtree(made, ignore_errors=True)
             try:
                 got = guard_adapter.push_directory(command, str(base))
             except guard_adapter.UnresolvedPushTarget:
@@ -549,7 +571,17 @@ def test_push_directory_never_names_another_directory_than_real_bash() -> None:
             checked += 1
             if real and {os.path.realpath(got)} != real:
                 wrong.append((command, got, sorted(real)))
-        assert not wrong, "\n".join(repr(w).replace(str(root), "") for w in wrong[:6])
-        assert checked > 4 * refused, (checked, refused)  # most commands are located, not refused
+        wrong = [(c.replace(str(root), ""), g.replace(str(root), ""),
+                  [r.replace(str(root), "") for r in rs]) for c, g, rs in wrong]
+        return wrong, refused, checked
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("seed", [326, 570, 1, 2, 3])
+def test_push_directory_never_names_another_directory_than_real_bash(seed: int) -> None:
+    """Seeded random commands run in bash with a stub git: the guard gives that directory or refuses."""
+    wrong, refused, checked = compare_with_bash(seed, 300)
+    assert not wrong, "\n".join(repr(w) for w in wrong[:6])
+    assert checked > 3 * refused, (checked, refused)  # most commands are located, not refused

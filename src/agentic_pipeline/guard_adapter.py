@@ -328,7 +328,8 @@ _NAMEREF_FLAG_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
 _CD_TEXT_RE = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd|set-location|sl)(?![\w-])", re.IGNORECASE)
 _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 _CD_LOST = frozenset({"popd", "pop-location"})
-_DECLARERS = frozenset({"export", "declare", "local", "readonly", "typeset"})
+_MAKES_DIRECTORIES = frozenset({"mkdir", "md", "new-item", "ni"})
+_DECLARERS =frozenset({"export", "declare", "local", "readonly", "typeset"})
 # Words that open or close a compound command; stripped from the front of a segment.
 _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", "while",
                              "until", "do", "done", "for", "case", "esac", "function",
@@ -347,6 +348,7 @@ class _Frame:
         self.arms: list[tuple[Any, ...]] = []  # the state at the end of each finished branch
         self.opened = False  # `then` / `do` seen: a bash block, not a PowerShell `{ }` block
         self.has_else = False
+        self.cond_end: tuple[Any, ...] | None = None  # the state where the condition ended
         self.outer: tuple[Any, ...] = ()  # the chain and pipeline state around the construct
         self.loop = False  # the body runs again: a push in it may see a later cd of the body
         self.log_start = 0  # how many pushes were found before the construct
@@ -378,6 +380,8 @@ class _Walk:
         self.chain_pure = True  # every earlier command of the chain is a cd or an assignment
         self.chain_maybe = False  # a cd after a command that can fail
         self.or_seen = False
+        self.missed = False  # a cd of this chain went where the guard saw no directory
+        self.created = False  # a command that makes directories (mkdir) ran earlier
         self.function_next = False
         self.block_next = False
         self.for_next = False
@@ -416,6 +420,7 @@ class _Walk:
             self.lose("a cd after `&&` that may not have run (behind a command that can fail)")
         self.chain_entry = self.snapshot()
         self.chain_pure, self.chain_maybe, self.or_seen = True, False, False
+        self.missed = False
 
     def merge(self, arms: list[tuple[Any, ...]], kind: str) -> None:
         """The state after a construct whose branches ended in ``arms``."""
@@ -463,6 +468,7 @@ class _Walk:
     def start_list(self, pure: bool = True) -> None:
         self.list_base = self.chain_entry = self.snapshot()
         self.chain_pure, self.chain_maybe, self.or_seen = pure, False, False
+        self.missed = False
 
     def open(self, word: str, ready: bool) -> None:
         """A construct starts: its commands form lists of their own."""
@@ -556,10 +562,16 @@ class _Walk:
         elif word in ("then", "do"):
             if top is not None:
                 top.opened = True
-        elif word in ("else", "elif", ";;", ";&") and top is not None                 and top.kind == ("case" if word[0] == ";" else "if"):
+                top.cond_end = self.snapshot()  # where the condition ended, if it succeeded
+        elif word in ("else", "elif", ";;", ";&") and top is not None \
+                and top.kind == ("case" if word[0] == ";" else "if"):
             top.arms.append(self.snapshot())  # this branch ends; the next starts where the construct began
             self.restore(top.entry)
             top.has_else = top.has_else or word == "else"
+            if top.cond_end is not None and top.cond_end[0] != top.entry[0]:
+                # `if cd a; then ..; else ..`: the cd ran before the condition failed
+                self.lose("a cd in an if condition (the next branch may start in it)")
+            top.cond_end = None
         elif word in _BLOCK_WORDS:
             self.block_next = True  # PowerShell: the `{ }` that follows is a branch
         self.start_list()
@@ -626,15 +638,20 @@ class _Walk:
             self.variables[name] = _UNKNOWN
 
     def change_directory(self, words: list[str], cdpath: bool = False) -> None:
-        self._change_directory(words, cdpath)
+        certain = self._change_directory(words, cdpath)
+        if not certain:
+            self.missed = True  # a later cd of this chain may start from another place
         if self.negated:  # `! cd a`: the status is the opposite of what the chain reads
             self.lose("a cd behind `!`")
         elif self.or_seen:  # `x || cd a`: it ran only if x failed
             self.lose("a cd after `||`, which may not have run")
         elif not self.chain_pure:  # `x && cd a`: settled when the chain ends
             self.chain_maybe = True
+        if not certain:  # it may have failed: the `&&` commands after it did not run then
+            self.chain_pure = False
 
-    def _change_directory(self, words: list[str], cdpath: bool) -> None:
+    def _change_directory(self, words: list[str], cdpath: bool) -> bool:
+        """Apply a cd; False when it failed or may have failed, True when it surely ran."""
         target: str | None = None
         index = 0
         while index < len(words):
@@ -652,21 +669,29 @@ class _Walk:
         if target == "-":
             before = self.variables.get("OLDPWD", _UNKNOWN)
             if before is _UNKNOWN or not Path(str(before)).is_dir():
-                self.lose("cd -")
-                return
+                self.lose("cd -")  # without a previous directory it fails, else it goes to an unknown one
+                return False
             self._moved(str(before))
-            return
+            return True
         if (cdpath or "CDPATH" in self.variables) and not (target.startswith(("./", "../", "~")) or Path(target).is_absolute()):
             self.lose(f"cd {target} with CDPATH set")
-            return
+            return False
         try:
             step = self.step(target)
         except UnresolvedPushTarget as exc:
             self.lose(f"cd {target} ({exc.reason})")
-            return
-        if step is not None:
-            self.relative_cds += self.relative
-            self._moved(step)
+            return False
+        if step is None:
+            if self.relative and self.created:
+                self.lose(f"cd {target} to a directory that an earlier command may have made")
+            return False
+        if self.missed and self.relative:
+            # an earlier cd of this chain went to a directory that may exist when it runs
+            self.lose(f"cd {target} after a cd to a directory that does not exist")
+            return False
+        self.relative_cds += self.relative
+        self._moved(step)
+        return True
 
     def _moved(self, directory: str) -> None:
         self.variables["OLDPWD"] = self.cwd if self.cwd is not None else _UNKNOWN
@@ -867,6 +892,8 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         state.change_directory(rest, cdpath)
     elif word in _CD_LOST:
         state.lose(word)
+    elif word in _MAKES_DIRECTORIES:
+        state.created = True
     elif word == "unset":
         for token in rest:
             if not token.startswith("-"):
