@@ -298,16 +298,325 @@ def _push_base(cwd: str) -> str:
     return _load_plugin().push_base(cwd)
 
 
+class UnresolvedPushTarget(Exception):
+    """The directory a push runs in cannot be read from the command (#326).
+
+    The message is the refusal text (rule G-A): it names the target and says to
+    write the path literally. The gates must never fall back to the session cwd
+    here, since they would check another repository than the one pushed.
+    """
+
+    def __init__(self, target: str, reason: str) -> None:
+        self.target = target
+        super().__init__(
+            f"[G-A] pipeline-guard: refused push: cannot tell which repository it runs in. "
+            f"{reason} ({target!r}). The diff gates would check another repository than the "
+            "one that is pushed. Write the directory literally, for example "
+            "`git -C /absolute/path push ...` or `cd /absolute/path && git push ...`."
+        )
+
+
+_UNREAD_RE = re.compile(r"\$|`|%[A-Za-z_][^%\s]*%")
+_VAR_RE = re.compile(r"\$\{(\w+)\}|\$env:(\w+)|\$(\w+)", re.IGNORECASE)
+_ASSIGN_RE = re.compile(r"^(?:\$(?:env:)?)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
+_CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
+_CD_LOST = frozenset({"popd", "pop-location"})
+_DECLARERS = frozenset({"export", "declare", "local", "readonly", "typeset"})
+# Words that open or close a compound command; stripped from the front of a segment.
+_COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", "while",
+                             "until", "do", "done", "for", "case", "esac", "function"})
+# The separators after which the next command runs in the directory the last one left.
+_SEQUENTIAL = frozenset({"&&", ";", "\n"})
+_UNKNOWN = object()  # a variable assigned something the guard cannot read
+
+
+class _Walk:
+    """The directory and variables of a command line, followed segment by segment."""
+
+    def __init__(self, command: str, cwd: str) -> None:
+        self.command = command
+        self.cwd: str | None = cwd
+        self.lost = ""  # why cwd is unknown, once a cd went somewhere unreadable
+        self.variables: dict[str, object] = {}
+        self.moved = False  # a cd-like command ran before this point
+        self.irregular = False  # a pipe, `||`, subshell or compound command came before
+
+    def fork(self) -> _Walk:
+        child = _Walk(self.command, self.cwd or "")
+        child.cwd, child.lost = self.cwd, self.lost
+        child.variables, child.moved = dict(self.variables), self.moved
+        child.irregular = self.irregular
+        return child
+
+    def expand(self, token: str) -> str:
+        """``token`` with ``$HOME``, ``~``, ``$PWD`` and assigned literals replaced."""
+        if ("$" in token or "`" in token) and f"'{token}'" in self.command:
+            return token  # single-quoted in the command text: the shell does not expand it
+
+        def replace(match: re.Match[str]) -> str:
+            name = next(group for group in match.groups() if group)
+            if name == "HOME":
+                return os.path.expanduser("~")
+            if name == "PWD" and self.cwd is not None:
+                return self.cwd
+            value = self.variables.get(name, _UNKNOWN)
+            if value is _UNKNOWN:
+                raise UnresolvedPushTarget(token, "The target holds a variable the guard cannot read")
+            return str(value)
+
+        expanded = _VAR_RE.sub(replace, token)
+        if _UNREAD_RE.search(expanded):
+            raise UnresolvedPushTarget(
+                token, "The target holds a variable or command substitution the guard cannot read")
+        return expanded
+
+    def step(self, token: str) -> str | None:
+        """The directory ``token`` names from the current one; ``None`` if it is no directory."""
+        spelled = _load_plugin()._msys_drive_path(self.expand(token), os.name == "nt")
+        target = Path(os.path.expanduser(spelled))
+        if not target.is_absolute():
+            if self.cwd is None:
+                raise UnresolvedPushTarget(
+                    token, f"The directory before it is unknown ({self.lost})")
+            target = Path(self.cwd) / target
+        return str(target) if target.is_dir() else None
+
+    def assign(self, name: str, value: str) -> None:
+        try:
+            self.variables[name] = self.expand(value)
+        except UnresolvedPushTarget:
+            self.variables[name] = _UNKNOWN
+
+    def change_directory(self, words: list[str]) -> None:
+        self.moved = True
+        target: str | None = None
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word.lower() in ("-path", "-literalpath") and index + 1 < len(words):
+                target = words[index + 1]
+                break
+            if word.startswith("-") and word != "-":
+                index += 1
+                continue
+            target = word
+            break
+        if target is None:
+            target = "~"
+        if target == "-":
+            self.cwd, self.lost = None, "cd -"
+            return
+        try:
+            step = self.step(target)
+        except UnresolvedPushTarget:
+            self.cwd, self.lost = None, f"cd {target}"
+            return
+        if step is not None:
+            self.cwd = step
+
+
+def _parser() -> Any:
+    """The plugin module itself, for its parser; unaffected by a stubbed ``_load_plugin``."""
+    from agentic_pipeline import guard_plugin
+
+    return guard_plugin
+
+
+def _sequence(command: str) -> list[tuple[bool, list[str]]] | None:
+    """``(irregular, words)`` per command of a line, or ``None`` when it will not tokenize.
+
+    Uses the plugin's lexer (quotes, comments, continuations, heredocs). A
+    segment is irregular when something other than ``&&``, ``;`` or a newline
+    came before it: a pipe, ``||``, a subshell, a redirection.
+    """
+    parser = _parser()
+    text = parser._strip_heredoc_bodies(parser._shorten_long_words(
+        parser._join_continuations(command)))
+    for escapes in ((False, True) if os.name == "nt" else (True,)):
+        lines = parser._logical_lines(text, escapes)
+        if lines is None:
+            continue
+        try:
+            tokens = [token for line in lines
+                      for token in (*parser._split_line(line, escapes), "\n")]
+        except ValueError:
+            continue
+        sequence: list[tuple[bool, list[str]]] = []
+        current: list[str] = []
+        irregular = False
+        substitution = 0  # parenthesis depth inside `$( ... )`, whose commands run in a subshell
+        for raw in tokens:
+            # The lexer glues a run of punctuation (`);`, `&&(`) into one token.
+            operators = _OPERATOR_RE.findall(raw) if _PUNCTUATION_ONLY_RE.match(raw) else [raw]
+            for token in operators:
+                if substitution:
+                    substitution += (token == "(") - (token == ")")
+                elif token == "(" and current and current[-1].endswith("$"):
+                    substitution = 1
+                elif token in parser._SHELL_SEPARATORS:
+                    if current:
+                        sequence.append((irregular, current))
+                        current = []
+                    irregular = irregular or token not in _SEQUENTIAL
+                else:
+                    current.append(token)
+        if current:
+            sequence.append((irregular, current))
+        return sequence
+    return None
+
+
+_PUNCTUATION_ONLY_RE = re.compile(r"^[();<>|&]+$")
+_OPERATOR_RE = re.compile(r"&&|\|\||\|&|;;|;&|<<<|<<|>>|[();<>|&]")
+
+
+def _assignment(segment: list[str]) -> tuple[str, str | None] | None:
+    """A PowerShell ``$W = "x"`` / ``$env:W = "x"`` as ``(name, value)``; value ``None`` if unreadable."""
+    first = segment[0]
+    if not first.startswith("$"):
+        return None
+    if "=" in first:
+        name, _, value = first[1:].partition("=")
+        readable = len(segment) == 1
+    elif len(segment) >= 2 and segment[1] == "=":
+        name, value = first[1:], segment[2] if len(segment) >= 3 else ""
+        readable = len(segment) == 3
+    else:
+        return None
+    name = name.removeprefix("env:")
+    if not re.fullmatch(r"[A-Za-z_]\w*", name):
+        return None
+    return name, value if readable else None
+
+
+def _push_arguments_of(segment: list[str]) -> tuple[list[str], int] | None:
+    """The ``-C`` values of ``git ... push`` in a segment, and where ``git`` is."""
+    parser = _parser()
+    for start, word in enumerate(segment):
+        if not parser._is_git_command(word):
+            continue
+        values: list[str] = []
+        index = start + 1
+        while index < len(segment):
+            token = segment[index]
+            if token == "-C":
+                if index + 1 >= len(segment):
+                    break
+                values.append(segment[index + 1])
+                index += 2
+            elif token in parser._GIT_OPTIONS_WITH_VALUE:
+                index += 2
+            elif token.startswith("-"):
+                index += 1
+            else:
+                break
+        if index < len(segment) and segment[index] == "push":
+            return values, start
+    return None
+
+
+def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
+    """The directory of every ``git push`` in the command, followed through cd and variables."""
+    sequence = _sequence(command)
+    if sequence is None:
+        return []
+    found: list[str] = []
+    for irregular, segment in sequence:
+        while segment and segment[0].lower() in _COMPOUND_WORDS:
+            segment = segment[1:]
+            irregular = True
+        state.irregular = state.irregular or irregular
+        if not segment:
+            continue
+        powershell = _assignment(segment)
+        if powershell is not None:
+            name, value = powershell
+            if value is None:
+                state.variables[name] = _UNKNOWN
+            else:
+                state.assign(name, value)
+            continue
+        index = _parser()._command_index(segment)
+        if index >= len(segment):  # only assignments: `W=/path`
+            for token in segment:
+                match = _ASSIGN_RE.match(token)
+                if match:
+                    state.assign(match.group(1), match.group(2))
+            continue
+        for token in segment[:index]:  # `W=`pick x` cmd`: the old value is gone either way
+            match = _ASSIGN_RE.match(token)
+            if match and "`" in match.group(2):
+                state.variables[match.group(1)] = _UNKNOWN
+        word = segment[index].lower()
+        if word in _DECLARERS:
+            for token in segment[index + 1:]:
+                match = _ASSIGN_RE.match(token)
+                if match:
+                    state.assign(match.group(1), match.group(2))
+        elif word in _CD_WORDS:
+            state.change_directory(segment[index + 1:])
+        elif word in _CD_LOST:
+            state.moved = True
+            state.cwd, state.lost = None, word
+        pushed = _push_arguments_of(segment)
+        if pushed is not None:
+            found.append(_push_location(pushed[0], state))
+        if depth < 3:
+            for previous, token in zip(segment, segment[1:]):
+                if (previous in _parser()._SCRIPT_FLAGS and "git" in token
+                        and "push" in token):
+                    found.extend(_walk_pushes(token, state.fork(), depth + 1))
+    return found
+
+
+def _push_location(c_values: list[str], state: _Walk) -> str:
+    """Where a push runs: the current directory, moved by each ``git -C`` in turn."""
+    here, absolute = state.cwd, False
+    saved = state.cwd
+    for value in c_values:
+        if not value:
+            continue
+        expanded = state.expand(value)
+        absolute = absolute or Path(os.path.expanduser(expanded)).is_absolute()
+        step = state.step(value)
+        if step is not None:
+            here = state.cwd = step
+    state.cwd = saved
+    if here is None:
+        raise UnresolvedPushTarget(state.lost or "cd", "The directory before the push is unknown")
+    if state.moved and state.irregular and not absolute:
+        raise UnresolvedPushTarget(
+            "cd", "A cd before the push sits in a pipe, `||` chain, subshell or compound "
+            "command, so the guard cannot tell the directory the push runs in")
+    return here
+
+
 def push_directory(command: str, cwd: str) -> str:
-    """Where the push runs: ``git -C <dir> push``, a leading ``cd <dir> &&``, or cwd.
+    """Where the push runs: ``git -C <dir> push``, ``cd <dir> &&``, or cwd.
 
     The hook sees the session's cwd from before the command runs, so a push in
-    another worktree is located from the command itself. Anything less direct
-    (variables, subshells) falls back to cwd. On Windows, Git Bash's ``/c/...``
-    drive spelling is converted as G-B3 does (#316). A target that is not an
-    existing directory also falls back to cwd: the push cannot run there, and
-    crashing on it would be a false refusal.
+    another worktree is located from the command itself, following ``cd`` and
+    ``-C`` in order (the last directory counts), ``$HOME``, ``~``, ``$PWD`` and
+    variables the same command assigns a literal. A target that holds anything
+    else the guard cannot read (a variable, a substitution, ``%VAR%``, ``$env:``),
+    a cd inside a pipe, ``||`` chain or subshell, ``cd -``, ``popd``, or pushes
+    from two directories, raises ``UnresolvedPushTarget``: falling back to cwd
+    would run the gates on another repository (#326). Single-quoted text is a
+    literal name. On Windows, Git Bash's ``/c/...`` drive spelling is converted
+    as G-B3 does (#316). A literal target that is not an existing directory
+    falls back to cwd: the push cannot run there, and crashing on it would be a
+    false refusal.
+
+    A push the lexer does not see as a command (``eval``, a heredoc piped to a
+    shell) is located by the older text patterns below, literal targets only.
     """
+    directories = _walk_pushes(command, _Walk(command, cwd))
+    distinct = {os.path.normcase(os.path.normpath(d)) for d in directories}
+    if len(distinct) > 1:
+        raise UnresolvedPushTarget(
+            ", ".join(sorted(set(directories))), "The command pushes from different directories")
+    if directories:
+        return directories[0]
     for pattern in (_GIT_C_PUSH_RE, _LEADING_CD_RE):
         match = pattern.search(command)
         if match:
@@ -588,7 +897,10 @@ def main() -> int:
             return _block(message)
         command = tool_input.get("command") if tool_name in SHELL_TOOLS else None
         if isinstance(command, str) and is_push(command):
-            directory = push_directory(command, cwd)
+            try:
+                directory = push_directory(command, cwd)
+            except UnresolvedPushTarget as refusal:
+                return _block(str(refusal))
             source = pushed_source(command, _local_resolver(directory))
             failures = ([] if source is None else push_gate_failures(
                 directory, source, _has_variable_refspec(command)))

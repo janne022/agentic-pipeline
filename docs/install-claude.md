@@ -61,6 +61,29 @@ run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
 push is blocked (the guard raises and exits 2, or reports a fail-closed finding
 in release mode).
 
+The gates run in the repository that is pushed, which the hook reads from the
+command (`push_directory`): `cd` and `git -C` are followed in order, so the last
+directory counts (`cd a && cd b && git push`, `git -C a -C b push`, `cd a && git
+-C b push`). `$HOME`, `~`, `$PWD` and a variable the same command assigned a
+literal (`W=/path; git -C "$W" push`, `$W = "C:/path"` in PowerShell) are
+resolved; single-quoted text is a literal name; a literal target that is no
+directory behaves as before (the session cwd). Anything else is refused under
+G-A instead of falling back to the cwd, because the gates would then check
+another repository: a variable or command substitution the guard cannot read
+(`$D`, `$(...)`, a backtick, `%VAR%`, `$env:X` that the command did not assign),
+`cd -`, `popd`, a `cd` that sits in a pipe, an `||` chain, a subshell or a
+compound command before the push, and pushes from two different directories in
+one command. The refusal names the target and says to write the path literally.
+Accepted gaps: a push the lexer does not see as a command (`eval "..."`, a
+heredoc piped to a shell) is located by the older text patterns, literal targets
+only; `env -C`, `GIT_DIR` and `--git-dir` are not followed; a command that does
+not tokenize (an unclosed quote) is located by those text patterns as well.
+
+`CLAUDE_PROJECT_DIR` widens the workspace boundary of rule G-B3 (a worktree may
+reach its sibling worktrees and the main checkout) only to the nearest ancestor
+that holds `.git`. With no such ancestor, or when it is a filesystem root, the
+home directory or a directory above it, the workspace is left as it is.
+
 The hook command does not go through `uv run`: it runs the checkout's virtualenv
 interpreter directly, `"$APIPE_HOME/.venv/Scripts/python.exe"` if that exists,
 else `"$APIPE_HOME/.venv/bin/python"`, with `-P -m agentic_pipeline.guard_hook`.
