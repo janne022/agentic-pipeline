@@ -9,10 +9,23 @@ statement in them is found as in any other file.
 
 A binary-marked file is read as text when
   * its new version has no NUL byte in the first 8000 bytes (git's own test), or
-  * its name ends in an extension the gates have rules for or a text format where
-    secrets are usual (`TEXT_EXTENSIONS`), even with a NUL.
-Everything else (images, archives, fonts) stays "Binary files ... differ", and so
-does a deleted file, which needs no text.
+  * its extension is on `TEXT_EXTENSIONS` (the languages the gates have rules for
+    and text formats where secrets are usual), or its name is a known text name
+    (`Dockerfile`, `Makefile`, `Jenkinsfile`, ... and `Dockerfile.prod`), or
+  * it starts with `#!` (after a UTF-8 BOM and leading NULs): bash and others run
+    such a file whatever else it holds, or
+  * its extension is not on `BINARY_EXTENSIONS` and the first 64 KiB, with the
+    NULs removed, are valid UTF-8 without control characters other than tab, LF,
+    CR, FF and ESC, and fewer than 1 byte in 8 is a NUL. A file that is cut off
+    at 64 KiB in the middle of a character is read; what lies after 64 KiB is not
+    judged and the file is read.
+What stays "Binary files ... differ" (unread): a deleted file (it needs no text);
+a submodule entry (it holds a commit id, no text); a file with a NUL whose
+extension is on `BINARY_EXTENSIONS`; and a file with a NUL, no text name and no
+`#!` line, whose first 64 KiB are not UTF-8 text (images, archives, fonts, pdf,
+sqlite, UTF-16 and Latin-1 text, ...). Accepted gap: a script with a NUL whose
+extension is unknown, that starts without `#!`, and that holds bytes which are no
+UTF-8 or a control character in its first 64 KiB, is not read.
 
 User and repository configuration cannot change the text: external diff drivers,
 textconv, colour and path prefixes are fixed on the command line, and paths go to
@@ -24,6 +37,7 @@ Stdlib and `g0` only: this module is vendored with the gates.
 
 from __future__ import annotations
 
+import codecs
 import os
 import subprocess
 import threading
@@ -33,6 +47,7 @@ from pathlib import Path
 from .g0 import EXTENSION_LANG, decode_diff
 
 NUL_PROBE_BYTES = 8000
+CONTENT_PROBE_BYTES = 65536
 # Windows allows 32767 characters on a command line; stay well below it.
 MAX_ARGV_CHARS = 8000
 NOTE_MAX_FILES = 10
@@ -41,8 +56,19 @@ NOTE_MAX_FILES = 10
 # gates have rules for.
 TEXT_EXTENSIONS = frozenset(EXTENSION_LANG) | frozenset({
     ".sql", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
-    ".properties", ".xml", ".sh", ".ps1", ".md", ".txt",
+    ".properties", ".xml", ".sh", ".ps1", ".md", ".txt", ".dockerfile",
 })
+TEXT_NAMES = ("dockerfile", "containerfile", "makefile", "jenkinsfile", "procfile",
+              "gemfile", "rakefile", "vagrantfile", "justfile")
+# Known binary formats: with a NUL they are never read by the content test.
+BINARY_EXTENSIONS = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff",
+    ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".tar", ".jar", ".war",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".sqlite", ".sqlite3", ".db",
+    ".exe", ".dll", ".so", ".dylib", ".class", ".pyc", ".wasm", ".bin", ".o", ".a",
+    ".mp3", ".mp4", ".mov", ".avi", ".ogg", ".wav",
+})
+_ALLOWED_CONTROL = frozenset("\t\n\r\x0c\x1b")
 
 # Fixed so that configuration (diff.external, diff.noprefix, color.ui, ...) cannot
 # change the text the gates read.
@@ -139,27 +165,27 @@ def _numstat(root: Path, spec: str) -> list[tuple[bool, str | None, str]]:
     return out
 
 
-def _raw(root: Path, spec: str) -> dict[str, tuple[str, str]]:
-    """new path -> (status letter, new blob id)."""
+def _raw(root: Path, spec: str) -> dict[str, tuple[str, str, str]]:
+    """new path -> (status letter, new blob id, new mode)."""
     raw = _git(root, ["diff", "--raw", "-z", "--no-abbrev", *_DIFF_FLAGS, spec])
     tokens = raw.split(b"\0")
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, tuple[str, str, str]] = {}
     i = 0
     while i < len(tokens) and tokens[i].startswith(b":"):
         meta = tokens[i][1:].decode("ascii", "replace").split(" ")
-        status, new_oid = meta[4][:1], meta[3]
+        status, new_oid, mode = meta[4][:1], meta[3], meta[1]
         if status in ("R", "C"):
             path = os.fsdecode(tokens[i + 2])
             i += 3
         else:
             path = os.fsdecode(tokens[i + 1])
             i += 2
-        out[path] = (status, new_oid)
+        out[path] = (status, new_oid, mode)
     return out
 
 
 def _blob_heads(root: Path, oids: list[str]) -> dict[str, bytes]:
-    """The first `NUL_PROBE_BYTES` of each blob, streamed so that a large binary
+    """The first `CONTENT_PROBE_BYTES` of each blob, streamed so that a large binary
     is never held whole."""
     if not oids:
         return {}
@@ -190,7 +216,7 @@ def _blob_heads(root: Path, oids: list[str]) -> dict[str, bytes]:
                 ok = False
                 break
             size = int(header[2])
-            keep = min(size, NUL_PROBE_BYTES)
+            keep = min(size, CONTENT_PROBE_BYTES)
             head = proc.stdout.read(keep) if keep else b""
             left = size - keep + 1  # the blob rest and the LF that ends it
             while left > 0:
@@ -216,14 +242,37 @@ def _blob_heads(root: Path, oids: list[str]) -> dict[str, bytes]:
 
 def _worktree_head(root: Path, path: str) -> bytes:
     try:
+        if os.path.islink(root / path):  # git diffs the link target
+            return os.fsencode(os.readlink(root / path))[:CONTENT_PROBE_BYTES]
         with open(root / path, "rb") as fh:
-            return fh.read(NUL_PROBE_BYTES)
+            return fh.read(CONTENT_PROBE_BYTES)
     except OSError as exc:
         raise _Failed(f"read {path}", 1, str(exc)) from exc
 
 
 def _wants_text(path: str) -> bool:
-    return path.lower().endswith(tuple(TEXT_EXTENSIONS))
+    """A listed extension or a known text name: read whatever the content."""
+    base = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return (base.endswith(tuple(TEXT_EXTENSIONS))
+            or any(base == n or base.startswith(n + ".") for n in TEXT_NAMES))
+
+
+def _looks_like_text(path: str, head: bytes) -> bool:
+    """Decide for a binary-marked file with a NUL in its first 8000 bytes."""
+    body = head.lstrip(b"\0")
+    if body.startswith(b"\xef\xbb\xbf"):
+        body = body[3:]
+    if body.lstrip(b"\0").startswith(b"#!"):
+        return True
+    if path.lower().endswith(tuple(BINARY_EXTENSIONS)):
+        return False
+    if head.count(0) * 8 > len(head):  # UTF-16 and the like: mostly NULs
+        return False
+    try:
+        decoded = codecs.getincrementaldecoder("utf-8")().decode(head.replace(b"\0", b""))
+    except UnicodeDecodeError:
+        return False
+    return not any((c < " " or c == "\x7f") and c not in _ALLOWED_CONTROL for c in decoded)
 
 
 def _chunks(entries: list[tuple[str | None, str]]) -> list[list[str]]:
@@ -256,8 +305,8 @@ def _read_as_text(root: Path, spec: str, text: str) -> tuple[str, list[str]]:
     todo: list[tuple[int, str | None, str]] = []  # block index, old path, new path
     probe: list[tuple[int, str | None, str, str]] = []
     for idx, (_b, old, new) in zip(binary_idx, stats):
-        status, oid = raw.get(new, ("M", _ZERO_OID))
-        if status == "D":
+        status, oid, mode = raw.get(new, ("M", _ZERO_OID, "100644"))
+        if status == "D" or mode == "160000":
             continue
         if _wants_text(new):
             todo.append((idx, old, new))
@@ -266,7 +315,7 @@ def _read_as_text(root: Path, spec: str, text: str) -> tuple[str, list[str]]:
     heads = _blob_heads(root, sorted({o for *_x, o in probe if o != _ZERO_OID}))
     for idx, old, new, oid in probe:
         head = _worktree_head(root, new) if oid == _ZERO_OID else heads[oid]
-        if b"\0" not in head:
+        if b"\0" not in head[:NUL_PROBE_BYTES] or _looks_like_text(new, head):
             todo.append((idx, old, new))
     todo.sort()
     if not todo:

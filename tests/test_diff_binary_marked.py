@@ -181,10 +181,11 @@ def test_a_png_stays_unread(tmp_path, monkeypatch):
 
 
 def test_a_marked_file_without_a_nul_and_a_ext_unknown_to_the_gates(tmp_path, monkeypatch):
-    """`.dat` has no rule of its own: read when there is no NUL, not read with one."""
+    """`.dat` has no rule of its own: read when there is no NUL, and with one only
+    when its content is text (here: not, because of the bytes that are no UTF-8)."""
     repo = make_repo(
         tmp_path, {".gitattributes": b"*.dat binary\n"},
-        {"text.dat": _py(), "zero.dat": _py() + b"\x00", "list.sql": _py() + b"\x00"})
+        {"text.dat": _py(), "zero.dat": _py() + b"\x00\xff\xfe\x01", "list.sql": _py() + b"\x00"})
     texts = readers(repo, monkeypatch)
     text = texts["gate_entry"]
     assert text == texts["diffsource"]
@@ -341,6 +342,257 @@ def test_gitdiff_is_vendored_and_flat():
     src = Path(gitdiff.__file__).read_text(encoding="utf-8")
     flat = init._flat(src)
     assert "from .g0" not in flat and "from g0 import" in flat
+
+
+# --- a file with a NUL and no listed extension: text by name, `#!` or content ----
+
+
+def _script(first: str, nul_line: str = "# a\x00comment") -> bytes:
+    """Line 3 holds a secret; line 2 holds a NUL (git shows the file as binary)."""
+    return (f"{first}\n{nul_line}\nk='{SECRET}'\n").encode()
+
+
+READ_AS_TEXT = {
+    "run": _script("#!/bin/sh"),
+    "bom_run": b"\xef\xbb\xbf" + _script("#!/bin/sh"),
+    "nul_run": b"\x00\x00" + _script("#!/bin/sh"),
+    "Dockerfile": _script("FROM scratch"),
+    "dockerfile.prod": _script("FROM scratch"),
+    "MAKEFILE": _script("all:"),
+    "justfile": _script("default:"),
+    "Jenkinsfile": _script("pipeline {}"),
+    "tool": _script("x=1"),  # no name, no `#!`: UTF-8 once the NUL is removed
+    "sub/deploy": _script("#!/usr/bin/env bash", "echo \x00\x1b[0m\ttab"),
+}
+
+
+def test_a_file_with_a_nul_is_read_by_shebang_name_or_content(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {}, dict(READ_AS_TEXT))
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert got.returncode == 0 and "Binary files" not in got.text
+    assert plain_git_diff(repo).count("Binary files") == len(READ_AS_TEXT)
+    assert findings(got.text)["secrets"] == sorted((n, 3) for n in READ_AS_TEXT)
+    assert sorted(got.binary_as_text) == sorted(READ_AS_TEXT)
+    texts = readers(repo, monkeypatch)
+    assert texts["gate_entry"] == texts["diffsource"] == got.text
+
+
+def test_a_changed_file_is_judged_on_the_worktree_bytes_when_not_committed(tmp_path):
+    repo = make_repo(tmp_path, {"run": b"#!/bin/sh\n"}, {"other.txt": b"o\n"})
+    (repo / "run").write_bytes(_script("#!/bin/sh"))  # not added: the blob id is zero
+    got = gitdiff.read_range_diff(repo, "HEAD")
+    assert findings(got.text)["secrets"] == [("run", 3)]
+
+
+def _png() -> bytes:
+    return (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x10\x00\x00\x00\x10\x08\x06"
+            b"\x00\x00\x00\x1f\xf3\xff\x61\x00\x00\x00\x04gAMA\x00\x00\xb1\x8f\x0b\xfc\x61")
+
+
+BINARY_FORMATS = {  # kind -> (extension, the first bytes of a real file)
+    "png": ("png", _png()),
+    "jpg": ("jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb"),
+    "zip": ("zip", b"PK\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00!\x00\x00\x00\x00\x00\x00"),
+    "woff2": ("woff2", b"wOF2\x00\x01\x00\x00\x00\x00\x04\x2c\x00\x00\x00\x0c\x00\x00\x03\xe8"),
+    "pdf": ("pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<</Length 5>>\nstream\n\x00\x01\x02"),
+    "ico": ("ico", b"\x00\x00\x01\x00\x01\x00\x10\x10\x00\x00\x01\x00 \x00h\x04\x00\x00\x16\x00"),
+    "sqlite": ("sqlite", b"SQLite format 3\x00\x10\x00\x01\x01\x00@  \x00\x00\x00\x01\x00\x00"),
+    "utf16bom": ("dat", "﻿".encode("utf-16-le")),
+    "utf16le": ("dat", b""),
+    "utf16be": ("dat", b""),
+}
+
+
+def _payload(kind: str) -> bytes:
+    ext, head = BINARY_FORMATS[kind]
+    body = f"k = '{SECRET}'\n{DB}\n"
+    if kind == "utf16bom":
+        return head + body.encode("utf-16-le")
+    if kind == "utf16le":
+        return body.encode("utf-16-le")
+    if kind == "utf16be":
+        return body.encode("utf-16-be")
+    return head + b"\x00" * 24 + body.encode()
+
+
+def test_real_binary_formats_stay_unread_and_give_no_note(tmp_path, monkeypatch):
+    work = {}
+    for kind, (ext, _head) in BINARY_FORMATS.items():
+        work[f"noext_{kind}"] = _payload(kind)
+        work[f"file_{kind}.{ext}"] = _payload(kind)
+    work["latin1"] = b"caf\xe9 = 1\n\x00\n" + f"k = '{SECRET}'\n".encode()
+    work["ok.py"] = _py()
+    repo = make_repo(tmp_path, {}, work)
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert got.returncode == 0 and got.binary_as_text == [] and got.note() is None
+    assert got.text.count("Binary files") == len(work) - 1
+    assert [p for g in findings(got.text).values() for p, _ in g] == ["ok.py"] * 3
+    texts = readers(repo, monkeypatch)
+    assert texts["gate_entry"] == texts["diffsource"] == got.text
+
+
+def test_a_binary_extension_with_a_shebang_or_text_name_is_read(tmp_path):
+    """The `#!` test and the text names come first: they are what an interpreter runs."""
+    repo = make_repo(tmp_path, {}, {"x.png": _script("#!/bin/sh"), "Makefile.bin": _script("all:")})
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert sorted(got.binary_as_text) == ["Makefile.bin", "x.png"]
+
+
+def test_a_decision_past_the_probe_is_for_reading(tmp_path):
+    """Only the first 64 KiB are judged; a file that is text up to there is read."""
+    body = b"x = 1\n" * 12000  # 72000 bytes
+    data = b"# a\x00comment\n" + body[: gitdiff.CONTENT_PROBE_BYTES + 10] + b"\xff\xfe" + body
+    repo = make_repo(tmp_path, {}, {"late_bytes": data})
+    assert gitdiff.read_range_diff(repo, SPEC).binary_as_text == ["late_bytes"]
+
+
+# --- the points of git configuration and entry types ----------------------------
+
+
+def test_a_textconv_command_cannot_hide_the_text(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {".gitattributes": b"*.py diff=hide\n"}, {"a.py": _py()},
+                     {"diff.hide.textconv": "echo CLEAN"})
+    plain = plain_git_diff(repo)
+    assert SECRET not in plain and "CLEAN" in plain  # git alone is fooled
+    texts = readers(repo, monkeypatch)
+    assert "CLEAN" not in texts["gate_entry"]
+    assert findings(texts["gate_entry"])["secrets"] == [("a.py", 2)]
+
+
+def test_a_filter_attribute_does_not_change_what_is_read(tmp_path):
+    attrs = b"*.dat binary filter=f\n"
+    config = {"filter.f.clean": "cat", "filter.f.smudge": "echo SMUDGED"}
+    repo = make_repo(tmp_path, {".gitattributes": attrs}, {"a.dat": _py(), "b.dat": _js_with_nul()},
+                     config)
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert got.returncode == 0 and "Binary files" not in got.text and "SMUDGED" not in got.text
+    assert findings(got.text)["secrets"] == [("a.dat", 2), ("b.dat", 2)]
+    # a worktree diff runs the clean filter
+    (repo / "a.dat").write_bytes(_py() + f"k2 = '{SECRET}'\n".encode())
+    assert findings(gitdiff.read_range_diff(repo, "HEAD").text)["secrets"] == [("a.dat", 5)]
+
+
+def test_a_working_tree_encoding_gives_the_text_of_the_blob(tmp_path):
+    attrs = b"*.dat -diff working-tree-encoding=UTF-16LE\n"
+    repo = make_repo(tmp_path, {".gitattributes": attrs},
+                     {"w.dat": _py().decode().encode("utf-16-le")})
+    assert _git(repo, "cat-file", "-p", "HEAD:w.dat").stdout.startswith(b"ok = 1")  # blob: UTF-8
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert got.returncode == 0 and "Binary files" not in got.text
+    assert findings(got.text)["secrets"] == [("w.dat", 2)]
+
+
+def test_core_attributes_file_is_honoured_by_git_and_read_by_us(tmp_path, monkeypatch):
+    attrs = tmp_path / "global-attributes"
+    attrs.write_text("*.dat binary\n")
+    repo = make_repo(tmp_path, {}, {"a.dat": _py()}, {"core.attributesFile": str(attrs)})
+    assert "Binary files /dev/null and b/a.dat differ" in plain_git_diff(repo)
+    texts = readers(repo, monkeypatch)
+    assert "Binary files" not in texts["gate_entry"]
+    assert findings(texts["gate_entry"])["secrets"] == [("a.dat", 2)]
+
+
+def test_a_symlink_and_a_submodule_entry_lose_nothing(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {".gitattributes": b"*.dat binary\nsub -diff\nlink.dat -diff\n"},
+                     {"real.dat": _py(), "ok.py": _py()})
+    target = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=b"real.dat",
+                            capture_output=True, check=True).stdout.decode().strip()
+    head = _git(repo, "rev-parse", "HEAD").stdout.decode().strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{target},link.dat")
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+    _git(repo, "commit", "-q", "--amend", "--no-edit")
+    plain_heads = [ln for ln in plain_git_diff(repo).splitlines() if ln.startswith("diff --git ")]
+    assert any("a/sub " in ln for ln in plain_heads) and any("link.dat" in ln for ln in plain_heads)
+    texts = readers(repo, monkeypatch)
+    text = texts["gate_entry"]
+    assert text == texts["diffsource"]
+    assert [ln for ln in text.splitlines() if ln.startswith("diff --git ")] == plain_heads
+    assert findings(text)["secrets"] == [("ok.py", 2), ("real.dat", 2)]
+    assert "Subproject commit" in text or "Binary files /dev/null and b/sub differ" in text
+    assert "+real.dat" in text or "Binary files /dev/null and b/link.dat differ" in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="these file names cannot exist on Windows")
+def test_glob_colon_paren_and_newline_paths_are_literal(tmp_path):
+    odd = ["a*b.dat", "q?.dat", "[x].dat", ":(top)x.dat", ":(glob)**.dat", "nl\nname.dat"]
+    siblings = ["aab.dat", "qz.dat", "x.dat", "top.dat", "zz.dat"]
+    work = {n: _py() for n in odd + siblings}
+    repo = make_repo(tmp_path, {".gitattributes": b"*.dat binary\n"}, work)
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert got.returncode == 0 and "Binary files" not in got.text
+    assert sorted(got.binary_as_text) == sorted(odd + siblings)
+    assert len(findings(got.text)["secrets"]) == len(work)
+    assert got.text.count("\ndiff --git ") + 1 == len(work)
+
+
+@pytest.mark.parametrize("failing", ["--numstat", "--raw"])
+def test_a_failing_second_or_third_command_ends_like_a_failing_first(tmp_path, monkeypatch,
+                                                                     failing, capsys):
+    repo = make_repo(tmp_path, {".gitattributes": b"*.dat binary\n"}, {"a.dat": _py()})
+    monkeypatch.setenv("APIPE_DIFF_SOURCE", "no-such-ref...HEAD")
+    monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
+    with pytest.raises(SystemExit) as first:
+        gate_entry._read_diff(repo, "test")
+    first_err = capsys.readouterr().err.splitlines()
+
+    real_run = subprocess.run
+
+    def run(argv, *a, **kw):
+        if failing in argv:
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: boom")
+        return real_run(argv, *a, **kw)
+
+    monkeypatch.setattr(gitdiff.subprocess, "run", run)
+    monkeypatch.setenv("APIPE_DIFF_SOURCE", SPEC)
+    with pytest.raises(SystemExit) as later:
+        gate_entry._read_diff(repo, "test")
+    later_err = capsys.readouterr().err.splitlines()
+    assert first.value.code == later.value.code == 2
+    assert first_err[-1] == later_err[-1] == "no gate ran: the diff could not be obtained."
+    assert first_err[0].startswith("test: `git diff") and "` exited 128: " in first_err[0]
+    assert later_err[0].startswith("test: `git diff") and "` exited 128: fatal: boom" in later_err[0]
+    got = gitdiff.read_range_diff(repo, SPEC)
+    assert (got.returncode, got.text) == (128, "")  # nothing to scan
+
+
+def test_a_plain_range_is_gits_own_bytes_in_one_command(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {"a.py": b"x = 1\n"},
+                     {"a.py": b"x = 2\ny = 3\n", "b.txt": "hällo\r\nw\n".encode(), "c.py": _py()})
+    calls: list[list[str]] = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def spy_run(argv, *a, **kw):
+        calls.append(list(argv))
+        return real_run(argv, *a, **kw)
+
+    def spy_popen(argv, *a, **kw):  # `run` itself calls Popen: only count a direct one
+        if argv[:2] == ["git", "cat-file"]:
+            calls.append(list(argv))
+        return real_popen(argv, *a, **kw)
+
+    monkeypatch.setattr(gitdiff.subprocess, "run", spy_run)
+    monkeypatch.setattr(gitdiff.subprocess, "Popen", spy_popen)
+    got = gitdiff.read_range_diff(repo, SPEC)
+    monkeypatch.undo()
+    own = subprocess.run(["git", "diff", "--unified=0", SPEC], cwd=repo, capture_output=True,
+                         check=True).stdout
+    assert got.text.encode("utf-8") == own and own
+    assert len(calls) == 1 and calls[0][-1] == SPEC and "--text" not in calls[0]
+
+
+def test_content_that_looks_like_git_output_is_still_content(tmp_path, monkeypatch):
+    lines = ["Binary files a/x and b/x differ", "diff --git a/x b/x", "+++ b/other.py",
+             "@@ -0,0 +1 @@", "--- a/x", f"k = '{SECRET}'"]
+    work = {"x.dat": _text(*lines), "y.js": ("\n".join(lines) + "\n\x00\n").encode(),
+            "logo.png": _png() + b"\x00", "ok.py": _py()}
+    repo = make_repo(tmp_path, {".gitattributes": b"*.dat binary\n"}, work)
+    texts = readers(repo, monkeypatch)
+    text = texts["gate_entry"]
+    assert text == texts["diffsource"]
+    assert [ln for ln in text.splitlines() if ln.startswith("diff --git ")] == [
+        f"diff --git a/{n} b/{n}" for n in sorted(work)]
+    assert "Binary files /dev/null and b/logo.png differ" in text
+    assert findings(text)["secrets"] == [("ok.py", 2), ("x.dat", 6), ("y.js", 6)]
 
 
 # --- a NUL in the text hides nothing ------------------------------------------
