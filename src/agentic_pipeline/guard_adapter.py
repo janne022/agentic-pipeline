@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -323,7 +324,9 @@ _UNREAD_RE = re.compile(r"\$|`|%[A-Za-z_][^%\s]*%")
 _VAR_RE = re.compile(r"\$\{(\w+)\}|\$env:(\w+)|\$(\w+)", re.IGNORECASE)
 _ASSIGN_RE = re.compile(r"^(?:\$(?:env:)?)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _APPEND_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+=")
-_GLOB_RE = re.compile(r"[*?\[]")
+_DOLLAR_RUN_RE = re.compile(r"(?<!\\)\$[\w{}:]*")
+_DOLLAR_RUN_LIMIT = 256
+_GLOB_RE =re.compile(r"[*?\[]")
 _NAMEREF_FLAG_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
 _CD_TEXT_RE = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd|set-location|sl)(?![\w-])", re.IGNORECASE)
 _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
@@ -339,12 +342,77 @@ _LITERAL_DOLLAR = "\x00"  # stands for an escaped `\$` while a token is expanded
 _UNKNOWN = object()  # a variable assigned something the guard cannot read
 
 
+_GONE = object()  # a variable that is no longer set (in a layer over the variables below it)
+
+
+class _Vars:
+    """The variables of a place: immutable, so a place is kept without copying them.
+
+    A write makes a new value from the old one plus a small layer of changes;
+    the layer is folded into the base when it outgrows the square root of it,
+    so n writes cost O(n sqrt n) instead of a copy of everything per place.
+    """
+
+    __slots__ = ("base", "layer")
+
+    def __init__(self, base: dict[str, object] | None = None,
+                 layer: dict[str, object] | None = None) -> None:
+        self.base = base if base is not None else {}
+        self.layer = layer if layer is not None else {}
+
+    def get(self, name: str, default: object = None) -> object:
+        value = self.layer.get(name, self.base.get(name, default))
+        return default if value is _GONE else value
+
+    def __contains__(self, name: str) -> bool:
+        return self.get(name, _GONE) is not _GONE
+
+    def __getitem__(self, name: str) -> object:
+        return self.get(name)
+
+    def names(self) -> set[str]:
+        return {name for name in {*self.base, *self.layer} if name in self}
+
+    def with_layer(self, layer: dict[str, object]) -> _Vars:
+        """These variables over ``layer`` (a name set to ``_GONE`` is removed); folded when it is long."""
+        if len(layer) > max(16, math.isqrt(len(self.base))):
+            return _Vars({k: v for k, v in {**self.base, **layer}.items() if v is not _GONE})
+        return _Vars(self.base, layer)
+
+    def set(self, name: str, value: object) -> _Vars:
+        return self.with_layer({**self.layer, name: value})
+
+    @staticmethod
+    def merge(arms: list[_Vars]) -> _Vars:
+        """The variables after branches that ended in ``arms``: a value they disagree on is unknown."""
+        first = arms[0]
+        if all(arm is first for arm in arms):
+            return first
+        if all(arm.base is first.base for arm in arms):
+            names = {name for arm in arms for name in arm.layer}  # the base is the same for all
+            base = first.base
+        else:
+            names = {name for arm in arms for name in arm.names()}
+            base = {}
+        layer: dict[str, object] = {}
+        for name in names:
+            if not any(name in arm for arm in arms):
+                value = _GONE
+            else:
+                values = [arm.get(name, _UNKNOWN) for arm in arms]
+                value = values[0] if all(v is values[0] or v == values[0] for v in values)                     else _UNKNOWN
+            if (name in base and base[name] is value) or (value is _GONE and name not in base):
+                continue
+            layer[name] = value
+        return _Vars(base).with_layer(layer)
+
+
 class _Place(NamedTuple):
     """Where the command is: the directory (``None`` once lost, with the reason) and the variables."""
 
     cwd: str | None
     lost: str
-    variables: dict[str, object]
+    variables: _Vars
 
 
 class _Chain:
@@ -405,7 +473,7 @@ class _Walk:
         self.command = command
         self.cwd: str | None = cwd
         self.lost = ""  # why cwd is unknown
-        self.variables: dict[str, object] = {}
+        self.variables = _Vars()
         self.nameref = False  # `declare -n` made variables aliases of each other
         self.frames: list[_Frame] = []
         self.list_base = self.snapshot()  # place where the current list began (for `&`)
@@ -413,6 +481,8 @@ class _Walk:
         self.chain = _Chain(self.list_base)
         self.created = False  # a command that makes directories (mkdir) ran earlier
         self.brace = ""  # what the next `{` opens: "function" or a PowerShell "block"
+        self._between_quotes: set[str] | None = None  # the text between each two single quotes
+        self._dollar_prefixes: set[str] | None = None  # what an unescaped `$` is followed by
         self.for_next = False
         self.empty_paren = False
         self.negated = False
@@ -424,20 +494,23 @@ class _Walk:
         """A walk of the script text ``command`` (``bash -c "..."``) from the place here."""
         child = _Walk(command, self.cwd or "")
         child.cwd, child.lost = self.cwd, self.lost
-        child.variables, child.nameref = dict(self.variables), self.nameref
+        child.variables, child.nameref = self.variables, self.nameref
         child.list_base = child.snapshot()
         child.chain = _Chain(child.list_base)
         return child
 
     def snapshot(self) -> _Place:
-        return _Place(self.cwd, self.lost, dict(self.variables))
+        return _Place(self.cwd, self.lost, self.variables)
 
     def restore(self, place: _Place) -> None:
-        self.cwd, self.lost, self.variables = place.cwd, place.lost, dict(place.variables)
+        self.cwd, self.lost, self.variables = place.cwd, place.lost, place.variables
+
+    def setvar(self, name: str, value: object) -> None:
+        self.variables = self.variables.set(name, value)
 
     def lose(self, reason: str) -> None:
         self.cwd, self.lost = None, reason
-        self.variables["OLDPWD"] = _UNKNOWN  # `cd -` would go to a directory nobody knows
+        self.setvar("OLDPWD", _UNKNOWN)  # `cd -` would go to a directory nobody knows
 
     def begin(self) -> None:
         if self.pipe.base is None:
@@ -462,19 +535,13 @@ class _Walk:
 
     def merge(self, arms: list[_Place], kind: str) -> None:
         """The place after a construct whose branches ended in ``arms``."""
-        names = {name for arm in arms for name in arm.variables}
-        merged: dict[str, object] = {}
-        for name in names:
-            values = [arm.variables.get(name, _UNKNOWN) for arm in arms]
-            merged[name] = values[0] if all(v is values[0] or v == values[0] for v in values) \
-                else _UNKNOWN
-        self.variables = merged
+        self.variables = _Vars.merge([arm.variables for arm in arms])
         if len({arm.cwd for arm in arms}) > 1:
             self.lose(f"a cd inside {kind} (it may or may not have run)")
         else:
             self.cwd, self.lost = arms[0].cwd, arms[0].lost
             if self.cwd is None:
-                self.variables["OLDPWD"] = _UNKNOWN
+                self.setvar("OLDPWD", _UNKNOWN)
 
     def close(self, frame: _Frame) -> None:
         if frame.loop and self.cwd != frame.entry.cwd and self.push_log[frame.log_start:] and (
@@ -608,13 +675,34 @@ class _Walk:
             self.brace = "block"  # PowerShell: the `{ }` that follows is a branch
         self.start_list()
 
+    def _single_quoted(self, token: str) -> bool:
+        """Whether ``'token'`` is in the command text; one scan of the text, then a lookup."""
+        if "'" in token:
+            return f"'{token}'" in self.command
+        if self._between_quotes is None:
+            quotes = [i for i, char in enumerate(self.command) if char == "'"]
+            self._between_quotes = {self.command[a + 1:b] for a, b in zip(quotes, quotes[1:])}
+        return token in self._between_quotes
+
+    def _written_unescaped(self, text: str) -> bool:
+        """Whether ``text`` (``$name``, ``${name}``, ``$env:name``) is in the command text, not behind a backslash."""
+        if len(text) > _DOLLAR_RUN_LIMIT:
+            return re.search(r"(?<!\\)" + re.escape(text), self.command) is not None
+        if self._dollar_prefixes is None:
+            prefixes: set[str] = set()
+            for found in _DOLLAR_RUN_RE.finditer(self.command):
+                run = found.group(0)[:_DOLLAR_RUN_LIMIT]
+                prefixes.update(run[:end] for end in range(1, len(run) + 1))
+            self._dollar_prefixes = prefixes
+        return text in self._dollar_prefixes
+
     def expand(self, token: str) -> str:
         """``token`` with ``$HOME``, ``~``, ``$PWD`` and assigned literals replaced."""
-        if ("$" in token or "`" in token) and f"'{token}'" in self.command:
+        if ("$" in token or "`" in token) and self._single_quoted(token):
             return token  # single-quoted in the command text: the shell does not expand it
 
         def replace(match: re.Match[str]) -> str:
-            if not re.search(r"(?<!\\)" + re.escape(match.group(0)), self.command):
+            if not self._written_unescaped(match.group(0)):
                 return match.group(0).replace("$", _LITERAL_DOLLAR)  # only ever written `\$d`
             if self.nameref:
                 raise UnresolvedPushTarget(
@@ -663,12 +751,12 @@ class _Walk:
 
     def assign(self, name: str, value: str) -> None:
         if self.chain.or_seen or not self.chain.pure:  # behind a command that can fail: may not have run
-            self.variables[name] = _UNKNOWN
+            self.setvar(name, _UNKNOWN)
             return
         try:
-            self.variables[name] = self.expand(value)
+            self.setvar(name, self.expand(value))
         except UnresolvedPushTarget:
-            self.variables[name] = _UNKNOWN
+            self.setvar(name, _UNKNOWN)
 
     def change_directory(self, words: list[str], cdpath: bool = False) -> None:
         certain = self._change_directory(words, cdpath)
@@ -727,8 +815,8 @@ class _Walk:
         return True
 
     def _moved(self, directory: str) -> None:
-        self.variables["OLDPWD"] = self.cwd if self.cwd is not None else _UNKNOWN
-        self.variables.pop("PWD", None)
+        self.setvar("OLDPWD", self.cwd if self.cwd is not None else _UNKNOWN)
+        self.setvar("PWD", _GONE)
         self.cwd = directory
 
 
@@ -869,7 +957,7 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
             state.brace = "function"
         if state.for_next:  # `for b in ...`: the loop variable changes every round
             state.for_next = False
-            state.variables[segment[0].lstrip("$")] = _UNKNOWN
+            state.setvar(segment[0].lstrip("$"), _UNKNOWN)
         bare = _walk_command(segment, state, found, depth) and not state.negated
         state.negated = False
         if not bare:
@@ -883,7 +971,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     if powershell is not None:
         name, value = powershell
         if value is None:
-            state.variables[name] = _UNKNOWN
+            state.setvar(name, _UNKNOWN)
         else:
             state.assign(name, value)
         return True
@@ -891,7 +979,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         appended = _APPEND_RE.match(segment[0])
         if not appended:
             break
-        state.variables[appended.group(1)] = _UNKNOWN
+        state.setvar(appended.group(1), _UNKNOWN)
         segment = segment[1:]
     if not segment:
         return True
@@ -906,7 +994,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     for token in segment[:index]:  # `W=`pick x` cmd`: the old value is gone either way
         match = _ASSIGN_RE.match(token)
         if match and "`" in match.group(2):
-            state.variables[match.group(1)] = _UNKNOWN
+            state.setvar(match.group(1), _UNKNOWN)
         cdpath = cdpath or token.startswith("CDPATH=")
     if index + 1 < len(segment) and segment[index].lower() == "builtin":
         index += 1  # `builtin cd a` is `cd a`
@@ -931,7 +1019,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     elif word == "unset":
         for token in rest:
             if not token.startswith("-"):
-                state.variables[token] = _UNKNOWN  # `cd $d` would go home, not where d was
+                state.setvar(token, _UNKNOWN)  # `cd $d` would go home, not where d was
     elif word == "eval" and any(_CD_TEXT_RE.search(token) for token in rest):
         state.lose("eval with a cd")
     pushed = _push_arguments_of(segment)

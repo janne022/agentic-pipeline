@@ -134,6 +134,10 @@ def _forms(d: dict[str, Path]) -> list[tuple[str, Path]]:
         (f"D=sub; cd {a} && cd $D && {PUSH}", d["a"] / "sub"),
         (f"D=sub; D={a}; cd $D && {PUSH}", d["a"]),
         (f"cd {a} && echo \"cd x\" && {PUSH}", d["a"]),
+        # variables that agree after a branch are kept, also across many other variables
+        (f"D={a}; if x; then D={a}; fi; cd $D && {PUSH}", d["a"]),
+        ("".join(f"V{i}=1; " for i in range(60)) + f"D={a}; if x; then D={a}; V3=2; fi; cd $D && {PUSH}",
+         d["a"]),
     ]
 
 
@@ -309,6 +313,11 @@ def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
         (f"cd - && {PUSH}", "cd -"),
         (f"for b in x y; do cd $b; done; {PUSH}", "cd"),
         (f"for b in x y; do cd $b && {PUSH}; done", "$b"),
+        # variables that differ after a branch are unknown, also across many other variables
+        (f"D={a}; if x; then D=sub; fi; cd $D && {PUSH}", "$D"),
+        ("".join(f"V{i}=1; " for i in range(60)) + f"D={a}; if x; then D=sub; fi; cd $D && {PUSH}",
+         "$D"),
+        ("".join(f"V{i}=1; " for i in range(60)) + f"D={a}; unset D; cd $D && {PUSH}", "$D"),
         # #570 (a): the cd in an if condition ran before the condition failed
         (f"if cd {a} && false; then true; else {PUSH}; fi", "an if condition"),
         (f"if cd {a} && false; then true; elif x; then true; else {PUSH}; fi", "an if condition"),
@@ -585,3 +594,33 @@ def test_push_directory_never_names_another_directory_than_real_bash(seed: int) 
     wrong, refused, checked = compare_with_bash(seed, 300)
     assert not wrong, "\n".join(repr(w) for w in wrong[:6])
     assert checked > 3 * refused, (checked, refused)  # most commands are located, not refused
+
+
+# --- speed: a command near the 256 KiB limit -----------------------------------------
+
+_NEAR_LIMIT = 250 * 1024
+_SLOW_ENOUGH = 10.0  # seconds; generous, an idle machine takes well under one (#570)
+
+
+@pytest.mark.parametrize("unit", [
+    "echo hi; ",
+    "V{i}=x{i}; echo $V{i}; ",
+    "V{i}=y; if x; then V{i}=z; fi; ",
+    "D{i}={a}; cd $D{i}; ",
+    "(cd {a}; true); ",
+    "if x; then echo a; fi; ",
+], ids=["lists", "variables", "ifs-with-variables", "cd-variables", "subshells", "ifs"])
+def test_a_command_near_the_size_limit_is_walked_fast(
+        unit: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    monkeypatch.chdir(dirs["elsewhere"])
+    a = dirs["a"].as_posix()
+    count = _NEAR_LIMIT // len(unit.format(i=10000, a=a))
+    command = "".join(unit.format(i=i, a=a) for i in range(count)) + f"cd {a}; {PUSH}"
+    assert len(command) < 256 * 1024
+    start = time.perf_counter()
+    got = guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+    elapsed = time.perf_counter() - start
+    assert _same(got, dirs["a"])
+    assert elapsed < _SLOW_ENOUGH, f"{elapsed:.1f}s"
