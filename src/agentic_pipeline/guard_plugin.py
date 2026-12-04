@@ -1602,6 +1602,12 @@ def _widen_to_project(workspace: Path) -> Path:
     project toplevel becomes the boundary; it never grows beyond it. Unset, empty,
     missing or unrelated: the workspace is returned unchanged. No subprocess: the
     toplevel is the nearest ancestor of the resolved project dir holding ``.git``.
+
+    No ancestor with ``.git`` means no checkout to widen to (#326): the workspace is
+    returned unchanged, not the bare project dir. A ``.git`` found at a filesystem
+    root, at the home directory or above it is a stray repository (a dotfiles repo,
+    a drive-root ``.git``), not the project: it would make a whole home directory or
+    drive the workspace, so it does not widen either.
     """
     raw = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
     if not raw:
@@ -1610,13 +1616,24 @@ def _widen_to_project(workspace: Path) -> Path:
         project = Path(os.path.expanduser(_msys_drive_path(raw, _on_windows()))).resolve()
         if not project.is_dir():
             return workspace
-        for candidate in (project, *project.parents):
-            if (candidate / ".git").exists():
-                project = candidate
-                break
+        top = next((c for c in (project, *project.parents) if (c / ".git").exists()), None)
+        if top is None or _too_broad_to_widen(top):
+            return workspace
+        project = top
     except (OSError, RuntimeError, ValueError):
         return workspace
     return project if workspace.is_relative_to(project) else workspace
+
+
+def _too_broad_to_widen(top: Path) -> bool:
+    """A filesystem root, the home directory, or a directory above the home directory."""
+    if top == top.parent:
+        return True
+    try:
+        home = Path(os.path.expanduser("~")).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return top == home or top in home.parents
 
 
 def _check_workspace_escape(command: str) -> dict[str, str] | None:

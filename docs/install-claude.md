@@ -61,6 +61,46 @@ run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
 push is blocked (the guard raises and exits 2, or reports a fail-closed finding
 in release mode).
 
+The gates run in the repository that is pushed, which the hook reads from the
+command (`push_directory`): `cd` and `git -C` are followed in order, so the last
+directory counts (`cd a && cd b && git push`, `git -C a -C b push`, `cd a && git
+-C b push`). `$HOME`, `~`, `$PWD` and a variable the same command assigned a
+literal (`W=/path; git -C "$W" push`, `$W = "C:/path"` in PowerShell) are
+resolved; single-quoted text is a literal name; a literal target that is no
+directory behaves as before (the session cwd). Anything else is refused under
+G-A instead of falling back to the cwd, because the gates would then check
+another repository: a variable or command substitution the guard cannot read
+(`$D`, `$(...)`, a backtick, `%VAR%`, `$env:X` that the command did not assign),
+`cd -` with no known previous directory, `popd`, `eval` with a cd, `CDPATH`, a
+glob in a target, `env -C`, a `declare -n` variable, and pushes from two
+different directories in one command. The directory becomes unknown only
+through a `cd` in a place where it may or may not have run, or whose effect
+cannot be read: in an if/for/while/case or function body, after `||`, behind a
+command that can fail (`test -d x && cd x; git push`), or behind `!`. A pipe, a
+redirection or a compound command without such a `cd` changes nothing, and a
+push inherits the directory of the place it stands in (`( )`, `{ }`, a pipe
+element, `if`, `for`, `xargs`). A `cd` in `( )`, a pipe element or a background
+command ends with it; a `cd` in `{ }` counts as at the top level; a branch
+construct whose branches all end in the same directory leaves it known; a push
+right after the `cd` in the same branch knows its directory. A push in a loop
+whose body ends in another directory than the push ran in is refused. An escaped
+`\$d` is a literal name. The refusal names the construct that made the directory
+unknown and says to write the path literally (`cd /path && git push ...`).
+Accepted gaps: a push the lexer does not see as a command (`eval "..."`, a
+heredoc piped to a shell) is located by the older text patterns, literal targets
+only; `GIT_DIR`, `--git-dir`, `CDPATH` or `HOME` exported outside the command,
+`source`/`.` scripts, a function that is defined and called later (a push in
+its body is located where it is defined), aliases, and `{a,b}` brace expansion
+are not followed; a command that does not tokenize (an unclosed quote) is
+located by the text patterns as well. A user whose home directory is itself the
+repository (a dotfiles repository at `~`) loses the widening to home: the
+workspace stays the directory the session is in.
+
+`CLAUDE_PROJECT_DIR` widens the workspace boundary of rule G-B3 (a worktree may
+reach its sibling worktrees and the main checkout) only to the nearest ancestor
+that holds `.git`. With no such ancestor, or when it is a filesystem root, the
+home directory or a directory above it, the workspace is left as it is.
+
 The hook command does not go through `uv run`: it runs the checkout's virtualenv
 interpreter directly, `"$APIPE_HOME/.venv/Scripts/python.exe"` if that exists,
 else `"$APIPE_HOME/.venv/bin/python"`, with `-P -m agentic_pipeline.guard_hook`.

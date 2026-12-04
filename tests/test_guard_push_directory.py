@@ -1,0 +1,555 @@
+"""#326: the push gates check the repository that is pushed; the boundary stays a checkout.
+
+``push_directory`` locates the repository a push runs in from the command text.
+A target it cannot read (variable, substitution) or a cd it cannot follow is
+refused (rule G-A), never replaced by the session cwd. ``_widen_to_project``
+never grows the workspace to a directory that is no checkout.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from agentic_pipeline import guard_adapter, guard_plugin
+
+ROOT = Path(__file__).resolve().parents[1]
+PUSH = "git push origin HEAD:refs/heads/x"
+
+
+@pytest.fixture
+def dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """Two checkouts a and b, a directory ``$x`` and an elsewhere (the session cwd)."""
+    made = {}
+    for name in ("a", "b", "elsewhere", "home"):
+        path = tmp_path / name
+        path.mkdir()
+        made[name] = path
+    (made["a"] / "sub").mkdir()
+    made["$lit"] = made["elsewhere"] / "$lit"  # a directory whose name is a literal `$lit`
+    made["$lit"].mkdir()
+    monkeypatch.setenv("HOME", str(made["home"]))
+    monkeypatch.setenv("USERPROFILE", str(made["home"]))
+    monkeypatch.delenv("W", raising=False)
+    return made
+
+
+def _same(left: str, right: Path) -> bool:
+    return Path(left).resolve() == right.resolve()
+
+
+def _forms(d: dict[str, Path]) -> list[tuple[str, Path]]:
+    a, b = d["a"].as_posix(), d["b"].as_posix()
+    return [
+        # requirement 3: ordinary pushes are not refused
+        (PUSH, d["elsewhere"]),
+        (f"git -C {a} push origin x", d["a"]),
+        (f'git -C "{a}" push origin x', d["a"]),
+        (f"cd {a} && {PUSH}", d["a"]),
+        (f"cd {a}; {PUSH}", d["a"]),
+        (f"git push origin HEAD:refs/heads/$BRANCH", d["elsewhere"]),
+        (f'git commit -F "$MSG" && {PUSH}', d["elsewhere"]),
+        (f'echo "git -C $X push" && {PUSH}', d["elsewhere"]),
+        ('git commit -m "docs: git -C $X push, cd $Y && git push"', d["elsewhere"]),
+        # requirement 1c: the last directory counts
+        (f"cd {a} && cd {b} && {PUSH}", d["b"]),
+        (f"cd {a} && echo hi && {PUSH}", d["a"]),
+        (f"cd {a} && make && git status && {PUSH}", d["a"]),
+        (f"git -C {a} -C sub push origin x", d["a"] / "sub"),
+        (f"git -C sub -C {a} push origin x", d["a"]),
+        (f"cd {a} && git -C sub push origin x", d["a"] / "sub"),
+        (f"cd {a}\n{PUSH}", d["a"]),
+        (f"cd {a} && cd sub && {PUSH}", d["a"] / "sub"),
+        # requirement 1a: assigned literals, $HOME, ~, $PWD
+        (f'W={a}; git -C "$W" push origin x', d["a"]),
+        (f'W={a} && cd "$W" && {PUSH}', d["a"]),
+        (f'W={a}\ncd "${{W}}" && {PUSH}', d["a"]),
+        (f'export W={a}; cd $W && {PUSH}', d["a"]),
+        (f'W={a}; X="$W/sub"; git -C "$X" push origin x', d["a"] / "sub"),
+        ('cd "$HOME" && ' + PUSH, d["home"]),
+        ("cd ~ && " + PUSH, d["home"]),
+        ("git -C ~ push origin x", d["home"]),
+        ('git -C "$PWD" push origin x', d["elsewhere"]),
+        (f'cd {a} && git -C "$PWD/sub" push origin x', d["a"] / "sub"),
+        # requirement 1b / 1d: a literal that is no directory behaves as before
+        (f"git -C {a}/missing push origin x", d["elsewhere"]),
+        (f"cd {a}/missing && {PUSH}", d["elsewhere"]),
+        ("git -C '$lit' push origin x", d["$lit"]),
+        ("cd '$lit' && " + PUSH, d["$lit"]),
+        ("git -C '$nothing' push origin x", d["elsewhere"]),
+        # PowerShell assigned literal
+        (f'$W = "{a}"; git -C $W push origin x', d["a"]),
+        (f'$env:W = "{a}"; Set-Location $env:W; {PUSH}', d["a"]),
+        (f"Set-Location {a}; {PUSH}", d["a"]),
+        # review round 1: a pipe, a redirection or a compound command changes nothing
+        (f"cd {a} && git commit -m x 2>/dev/null; {PUSH}", d["a"]),
+        (f"cd {a} && git status | head && {PUSH}", d["a"]),
+        (f"cd {a} && echo hi | cat; {PUSH}", d["a"]),
+        (f"cd {a} && ({PUSH})", d["a"]),
+        (f"cd {a} && {{ git status; {PUSH}; }}", d["a"]),
+        (f"cd {a} && if git diff --quiet; then {PUSH}; fi", d["a"]),
+        (f"cd {a} && for b in x y; do git push origin HEAD:refs/heads/$b; done", d["a"]),
+        (f"(cd {a} && git status); {PUSH}", d["elsewhere"]),
+        (f"cd {a} && git status; cd - ; {PUSH}", d["elsewhere"]),
+        # a push inherits the directory of the place it stands in
+        (f"cd {a} && {{ {PUSH}; }} 2>&1 | tail -3", d["a"]),
+        (f"cd {a} && ! {PUSH}", d["a"]),
+        (f"cd {a} && echo x | xargs git push origin", d["a"]),
+        (f"echo x | xargs git push origin; cd {a}", d["elsewhere"]),
+        (f"cd {a} && git log | while read l; do {PUSH}; done", d["a"]),
+        (f"(cd {a} && {PUSH})", d["a"]),
+        (f"cd {a} | tee x && {PUSH}", d["elsewhere"]),
+        (f"cd {a} || {PUSH}", d["a"]),
+        # a cd in ( ), a pipe element or a background command ends with it
+        (f"cd {a} & {PUSH}", d["elsewhere"]),
+        (f"(cd {a}); {PUSH}", d["elsewhere"]),
+        (f"cd {a} | cat; {PUSH}", d["elsewhere"]),
+        (f"(cd {a}; cd {d['b'].as_posix()}); cd {a} && {PUSH}", d["a"]),
+        # a cd in { } at the top level counts as at the top level
+        (f"{{ cd {a}; }}; {PUSH}", d["a"]),
+        (f"{{ cd {a} && git status; }} && {PUSH}", d["a"]),
+        # a branch that ends where it began, a cd right before the push in its branch
+        (f"if x; then cd {a}; else cd {a}; fi; {PUSH}", d["a"]),
+        (f"if x; then cd {a}; {PUSH}; fi", d["a"]),
+        (f"for i in 1 2; do cd {a}; {PUSH}; done", d["a"]),
+        (f"x || {{ cd {a}; {PUSH}; }}", d["a"]),
+        (f"test -d {a} && cd {a} && {PUSH}", d["a"]),
+        # forms that are resolved, not refused
+        (f"builtin cd {a}; {PUSH}", d["a"]),
+        (f"HOME={a}; cd ~ && {PUSH}", d["a"]),
+        (f"HOME={a}; cd && {PUSH}", d["a"]),
+        (f"PWD={a}; git -C $PWD push origin x", d["a"]),
+        (f"cd {a}; cd sub; cd - && {PUSH}", d["a"]),
+        (f"cd {a}; cd $OLDPWD && {PUSH}", d["elsewhere"]),
+        (f"CDPATH=.; cd {a} && {PUSH}", d["a"]),
+        (f"D=sub; cd {a} && cd $D && {PUSH}", d["a"] / "sub"),
+        (f"D=sub; D={a}; cd $D && {PUSH}", d["a"]),
+        (f"cd {a} && echo \"cd x\" && {PUSH}", d["a"]),
+    ]
+
+
+def _ordinary(d: dict[str, Path]) -> list[tuple[str, Path]]:
+    """Commands an agent writes every day: none may be refused. ``(command, directory)``."""
+    a, e = d["a"].as_posix(), d["elsewhere"]
+    p = "git push origin HEAD:refs/heads/claude/x"
+    single: list[tuple[str, Path]] = [
+        (p, e),
+        (f"git commit -F .apipe/scratch/msg.txt && {p}", e),
+        ("git commit -F - <<'EOF'\nfix: a thing\n\nbody with `ticks` and $VARS\nEOF\n" + p, e),
+        (f"git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\" && {p}", e),
+        (f"git add -A && git commit -m 'fix: x' && {p}", e),
+        (f'BRANCH=claude/x; git push origin HEAD:refs/heads/$BRANCH', e),
+        (f'BRANCH=claude/x\ngit push origin "HEAD:refs/heads/${{BRANCH}}"', e),
+        (f'BODY=.apipe/scratch/pr.md; gh pr edit 5 --body-file "$BODY" && {p}', e),
+        (f"uv run pytest -q 2>&1 | tail -5 && {p}", e),
+        (f"uv run pytest -q 2>&1 | tail -5; {p}", e),
+        (f"uv run pytest -q tests/x.py > .apipe/scratch/out.txt 2>&1 && {p}", e),
+        (f"{p} || true", e),
+        (f"{p} 2>&1 | tail -3", e),
+        (f"{p} 2>&1 || echo failed", e),
+        (f"{p} && gh pr create --title t --body-file b.md", e),
+        (f"if git diff --quiet; then {p}; fi", e),
+        (f"if [ -n \"$(git status --short)\" ]; then echo dirty; else {p}; fi", e),
+        (f"for b in x y; do git push origin HEAD:refs/heads/$b; done", e),
+        (f"while ! {p}; do sleep 1; done", e),
+        (f"git fetch origin && git rebase origin/main && {p}", e),
+        (f"git status --short | head -5; {p}", e),
+        (f"git log --oneline | head -3 && {p}", e),
+        (f"git diff --stat origin/main...HEAD | tail -1 && {p}", e),
+        (f"echo 'pushing' && {p}", e),
+        (f"git push --force-with-lease origin HEAD:refs/heads/x", e),
+        (f"git push -u origin HEAD:refs/heads/x", e),
+        (f"git -c core.hooksPath=/dev/null push origin HEAD:refs/heads/x", e),
+        (f"git push origin HEAD:refs/heads/x 2>/dev/null", e),
+        (f"git push origin HEAD:refs/heads/x &> .apipe/scratch/log", e),
+        (f"git push origin HEAD:refs/heads/x > out.txt 2>&1; cat out.txt", e),
+        (f"test -f .apipe/scratch/msg.txt && {p}", e),
+        (f"[ -d .git ] && {p}", e),
+        (f"git diff --quiet || git commit -am wip; {p}", e),
+        (f"git stash; {p}; git stash pop", e),
+        (f"(git status && {p})", e),
+        (f"{{ git status; {p}; }}", e),
+        (f"! git diff --quiet && {p}", e),
+        (f"export GIT_TERMINAL_PROMPT=0; {p}", e),
+        (f"GIT_TERMINAL_PROMPT=0 {p}", e),
+        (f"timeout 60 {p}", e),
+        (f"cd {a} && git commit -F .apipe/scratch/msg.txt && {p}", d["a"]),
+        (f"cd {a} && git commit -F - <<'EOF'\nmsg\nEOF\n{p}", d["a"]),
+        (f"cd {a}\ngit commit -m x\n{p}", d["a"]),
+        (f"cd {a} && uv run pytest -q 2>&1 | tail -5 && {p}", d["a"]),
+        (f"cd {a}; uv run pytest -q 2>&1 | tail -5; {p}", d["a"]),
+        (f"cd {a}; a | b; {p} && gh pr create --title t --body-file b.md", d["a"]),
+        (f"cd {a} && {p} || true", d["a"]),
+        (f"cd {a} && if git diff --quiet; then {p}; fi", d["a"]),
+        (f"cd {a} && for b in x y; do git push origin HEAD:refs/heads/$b; done", d["a"]),
+        (f"(cd {a} && {p})", d["a"]),
+        (f"(cd {a} && git status) && {p}", e),
+        (f"cd {a} || exit 1; {p}", d["a"]),
+        (f"cd {a} || {{ echo no; exit 1; }}; {p}", d["a"]),
+        (f"cd {a} 2>/dev/null && {p}", d["a"]),
+        (f"cd \"{a}\" && git status >/dev/null && {p}", d["a"]),
+        (f"git -C {a} status | head -3 && git -C {a} push origin x", d["a"]),
+        (f"git -C {a} commit -F .apipe/scratch/msg.txt && git -C {a} push origin x", d["a"]),
+        (f"W={a}; git -C \"$W\" commit -m x && git -C \"$W\" push origin x", d["a"]),
+        (f"W={a}; cd \"$W\" && git status | head && {p}", d["a"]),
+        (f"W={a}\ncd $W\nuv run pytest -q 2>&1 | tail -5\n{p}", d["a"]),
+        (f"cd {a} && echo 'a || b' && {p}", d["a"]),
+        (f"cd {a} && echo \"x | y\" && {p}", d["a"]),
+        # PowerShell forms
+        (f"Set-Location {a}; {p}", d["a"]),
+        (f"Set-Location {a}; git status | Select-Object -First 3; {p}", d["a"]),
+        (f"cd {a}; git status 2>&1 | Out-String; {p}", d["a"]),
+        (f"$W = \"{a}\"; Set-Location $W; {p}", d["a"]),
+        (f"$env:W = \"{a}\"; git -C $env:W push origin x", d["a"]),
+        (f"if ($true) {{ git status }}; {p}", e),
+        (f"Set-Location {a}; if ($LASTEXITCODE -eq 0) {{ {p} }}", d["a"]),
+        (f"foreach ($b in 'x','y') {{ git push origin \"HEAD:refs/heads/$b\" }}", e),
+        (f"uv run pytest -q 2>&1 | Select-Object -Last 5; {p}", e),
+        (f"git status; if ($?) {{ {p} }} else {{ echo no }}", e),
+        (f"Set-Location {a}; try {{ {p} }} catch {{ echo failed }}", d["a"]),
+    ]
+    # a literal cd in front of several shapes of push command
+    heads = [f"cd {a} && ", f"cd {a}; ", f"cd {a}\n", f"git status && cd {a} && ",
+             f"(cd {a} && git fetch) ; cd {a} && "]
+    tails = [p, f"{p} 2>&1 | tail -3", f"{p} || true", f"if true; then {p}; fi",
+             f"for b in x; do {p}; done", f"{{ {p}; }}", f"({p})", f"! {p}"]
+    return single + [(head + tail, d["a"]) for head in heads for tail in tails]
+
+
+@pytest.mark.parametrize("which", range(3))
+def test_ordinary_agent_commands_are_not_refused(
+        which: int, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """At least 80 everyday commands: each is located, none refused."""
+    monkeypatch.chdir(dirs["elsewhere"])
+    commands = _ordinary(dirs)
+    assert len(commands) >= 80
+    wrong = []
+    for command, expected in commands[which::3]:
+        try:
+            got = guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+        except guard_adapter.UnresolvedPushTarget as exc:
+            wrong.append((command, f"refused: {exc.target}"))
+            continue
+        if not _same(got, expected):
+            wrong.append((command, got))
+    assert not wrong, wrong
+
+
+def test_push_directory_table(dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(dirs["elsewhere"])
+    failures = []
+    for command, expected in _forms(dirs):
+        try:
+            got = guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+        except guard_adapter.UnresolvedPushTarget as exc:
+            failures.append((command, f"refused: {exc}"))
+            continue
+        if not _same(got, expected):
+            failures.append((command, got))
+    assert not failures, failures
+
+
+def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
+    a = d["a"].as_posix()
+    return [
+        ('D=$(pick); cd "$D" && ' + PUSH, "$D"),
+        ('git -C "$D" push origin x', "$D"),
+        ('git -C "$(git rev-parse --show-toplevel)" push origin x', "$("),
+        ("cd `pwd` && " + PUSH, "`pwd`"),
+        ('cd "$(mktemp -d)" && ' + PUSH, "$("),
+        (f'cd {a} && cd "$D" && {PUSH}', "$D"),
+        (f'cd "$D" && cd {a} && git -C "$E" push origin x', "$E"),
+        ('git -C "$D" -C sub push origin x', "$D"),
+        (f'git -C {a} -C "$D" push origin x', "$D"),
+        ("cd %REPO% && " + PUSH, "%REPO%"),
+        ("cd $env:REPO; " + PUSH, "$env:REPO"),
+        ("Set-Location $env:REPO; " + PUSH, "$env:REPO"),
+        ('$D = Get-Item x; Set-Location $D; ' + PUSH, "$D"),
+        ("W=$(pick); git -C $W push origin x", "$W"),
+        ("W=`pick`; git -C $W push origin x", "$W"),
+        ('export W=$(pick); git -C "$W" push origin x', "$W"),
+        ('bash -c "cd $D && git push origin x"', "$D"),
+        # a cd the guard cannot follow
+        ("cd - && " + PUSH, "cd -"),
+        (f"cd {a} && popd && {PUSH}", "popd"),
+        (f"if true; then cd {a}; fi; {PUSH}", "cd inside an if"),
+        (f"for i in 1 2; do cd {a}; done; {PUSH}", "cd inside a loop"),
+        (f"case $x in y) cd {a};; esac; {PUSH}", "cd inside a case"),
+        (f"f() {{ cd {a}; }}; {PUSH}", "cd inside a function body"),
+        (f"false || cd {a}; {PUSH}", "cd after `||`"),
+        (f"test -d x && cd {a}; {PUSH}", "cd after `&&`"),
+        (f"if x; then cd {a}; else cd {d['b'].as_posix()}; fi; {PUSH}", "cd inside an if"),
+        # pushes from different directories
+        (f"git -C {a} push origin x && git push origin y", "different"),
+        # the forms that used to give a wrong directory without a word
+        (f"CDPATH={a}; cd sub && {PUSH}", "CDPATH"),
+        (f"CDPATH=/x cd sub && {PUSH}", "CDPATH"),
+        (f"eval 'cd {a}'; {PUSH}", "eval"),
+        (f"HOME=$(pick); cd && {PUSH}", "cd"),
+        (f"PWD=$(pick); git -C $PWD push origin x", "$PWD"),
+        (f"cd {a}/*; {PUSH}", "glob"),
+        (f"git -C {a}/s* push origin x", "glob"),
+        (f"D={a}; D+=/sub; cd $D && {PUSH}", "$D"),
+        (f"D={a}; unset D; cd $D && {PUSH}", "$D"),
+        (f"declare -n R=D; D={a}; cd $R && {PUSH}", "declare -n"),
+        (f"false && D={a}; cd $D && {PUSH}", "$D"),
+        (f"D={a} || D={a}; cd $D && {PUSH}", "$D"),
+        (f"env -C {a} {PUSH}", "env -C"),
+        (f"env --chdir={a} {PUSH}", "env -C"),
+        (f"cd {a}; cd $OLDPWD2 && {PUSH}", "$OLDPWD2"),
+        (f"cd - && {PUSH}", "cd -"),
+        (f"for b in x y; do cd $b; done; {PUSH}", "cd"),
+        (f"for b in x y; do cd $b && {PUSH}; done", "$b"),
+    ]
+
+
+def test_push_directory_refuses_what_it_cannot_resolve(
+        dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(dirs["elsewhere"])
+    wrong = []
+    for command, named in _refusals(dirs):
+        try:
+            got = guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+        except guard_adapter.UnresolvedPushTarget as exc:
+            if named not in str(exc):
+                wrong.append((command, f"message lacks {named!r}: {exc}"))
+        else:
+            wrong.append((command, f"not refused, checks {got}"))
+    assert not wrong, wrong
+
+
+def test_the_refusal_tells_the_agent_to_write_the_path_literally(
+        dirs: dict[str, Path]) -> None:
+    with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
+        guard_adapter.push_directory('git -C "$D" push origin x', str(dirs["elsewhere"]))
+    text = str(raised.value)
+    assert "$D" in text and "literally" in text and "git -C" in text
+
+
+def _hook(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str,
+          cwd: Path, tool: str = "Bash") -> tuple[int, str, list[str]]:
+    """Run ``guard_adapter.main`` on a Claude Code payload; return (exit, stderr, gate dirs)."""
+    ran: list[str] = []
+
+    def fake_gates(directory: str, source: str = "HEAD", *_: object, **__: object) -> list[str]:
+        ran.append(directory)
+        return []
+
+    monkeypatch.setattr(guard_adapter, "push_gate_failures", fake_gates)
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", "")  # g0:allow:secrets #146 env var name, not a credential
+    payload = {"agent_id": "t1", "tool_name": tool, "cwd": str(cwd),
+               "tool_input": {"command": command}}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    code = guard_adapter.main()
+    return code, capsys.readouterr().err, ran
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_the_hook_refuses_a_variable_cd_and_runs_no_gate(
+        tool: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    command = 'D=$(pick); cd "$D" && git push origin HEAD:refs/heads/x'
+    code, err, ran = _hook(monkeypatch, capsys, command, dirs["elsewhere"], tool)
+    assert code == 2, err
+    assert "[G-A]" in err and "$D" in err and "literally" in err
+    assert ran == [], "the gates must not run on the session cwd"
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_the_hook_entry_point_refuses_a_variable_cd(tool: str, tmp_path: Path) -> None:
+    """The same refusal through ``python -m agentic_pipeline.guard_hook``, as Claude Code runs it."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in {"PIPELINE_GUARD_DISABLE", "HERMES_KANBAN_WORKSPACE"}}  # g0:allow:secrets #146 env var name, not a credential
+    env["PYTHONPATH"] = str(ROOT / "src")
+    payload = {"agent_id": "t1", "tool_name": tool, "cwd": str(tmp_path),
+               "tool_input": {"command": 'D=$(pick); cd "$D" && git push origin HEAD:refs/heads/x'}}
+    proc = subprocess.run([sys.executable, "-m", "agentic_pipeline.guard_hook"],
+                          input=json.dumps(payload), capture_output=True, text=True,
+                          env=env, cwd=tmp_path, timeout=60)
+    assert proc.returncode == 2, proc.stderr
+    assert "[G-A]" in proc.stderr and "$D" in proc.stderr
+    assert "diff gates CI runs" not in proc.stderr
+
+
+@pytest.mark.parametrize("command", [
+    "git push origin HEAD:refs/heads/x",
+    "git push origin HEAD:refs/heads/$BRANCH",
+    'git commit -F "$MSG" && git push origin HEAD:refs/heads/x',
+    'echo "git -C $X push origin HEAD:refs/heads/x"',
+])
+def test_the_hook_does_not_refuse_ordinary_pushes(
+        command: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    code, err, ran = _hook(monkeypatch, capsys, command, dirs["elsewhere"])
+    assert code == 0, err
+    assert ran in ([str(dirs["elsewhere"])], [])
+
+
+def test_the_hook_runs_the_gates_in_the_directory_that_is_pushed(
+        dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    command = f"W={dirs['a'].as_posix()}; cd $W && cd sub && {PUSH}"
+    code, err, ran = _hook(monkeypatch, capsys, command, dirs["elsewhere"])
+    assert code == 0, err
+    assert [Path(r).resolve() for r in ran] == [(dirs["a"] / "sub").resolve()]
+
+
+def test_a_push_from_a_worktree_checks_that_worktree(
+        dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    code, err, ran = _hook(monkeypatch, capsys, PUSH, dirs["a"])
+    assert code == 0, err
+    assert [Path(r).resolve() for r in ran] == [dirs["a"].resolve()]
+
+
+# --- _widen_to_project -------------------------------------------------------------
+
+
+def _workspace(tmp_path: Path, name: str = "ws") -> Path:
+    ws = tmp_path / name
+    (ws / ".git").mkdir(parents=True)
+    return ws.resolve()
+
+
+def test_a_project_dir_without_git_does_not_widen_the_workspace(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = tmp_path / "plain"
+    ws = _workspace(project)  # the workspace has .git, its parent (the project dir) has none
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
+    assert guard_plugin._widen_to_project(ws) == ws
+
+
+def test_a_project_dir_with_git_still_widens_to_the_checkout(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    ws = project / ".worktrees" / "w"
+    ws.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
+    assert guard_plugin._widen_to_project(ws.resolve()) == project.resolve()
+
+
+def test_a_git_directory_at_the_home_directory_does_not_widen_the_boundary(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dotfiles repository at ~ must not make every directory under ~ the workspace."""
+    home = tmp_path / "home"
+    (home / ".git").mkdir(parents=True)
+    project = home / "work" / "proj"
+    project.mkdir(parents=True)
+    ws = project / ".worktrees" / "w"
+    ws.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert guard_plugin._widen_to_project(ws.resolve()) == ws.resolve()
+
+
+def test_a_git_directory_above_the_home_directory_does_not_widen_the_boundary(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+    home = tmp_path / "users" / "me"
+    project = home / "proj"
+    ws = project / "w"
+    ws.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert guard_plugin._widen_to_project(ws.resolve()) == ws.resolve()
+
+
+def test_a_git_directory_at_a_filesystem_root_does_not_widen_the_boundary(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path(tmp_path.resolve().anchor)
+    monkeypatch.setattr(Path, "exists", lambda self: self == root / ".git" or self.is_dir())
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
+    ws = tmp_path.resolve() / "ws"
+    assert guard_plugin._widen_to_project(ws) == ws
+
+
+# --- the guard against real bash ---------------------------------------------------
+
+_STUB_GIT = """#!/bin/sh
+for word in "$@"; do
+  if [ "$word" = push ]; then echo "pushed:$(pwd -P)"; exit 0; fi
+done
+exit 0
+"""
+
+
+def _generate(rng: random.Random, dirs: list[str], depth: int = 0) -> str:
+    """A random command from a small grammar of cd, assignments, pipes, groups, if/for and lists."""
+    def atom() -> str:
+        target = rng.choice(dirs)
+        return rng.choice([
+            PUSH, PUSH, f"cd {target}", f"cd {target}", f"cd {target}", "cd ..", "cd -",
+            "cd sub", f"D={target}", 'cd "$D"', 'cd "$D"', "echo hi", "true", "false",
+            "git status",
+        ])
+
+    if depth >= 3 or rng.random() < 0.3:
+        return atom()
+    first, second = (_generate(rng, dirs, depth + 1) for _ in range(2))
+    shape = rng.randrange(12)
+    return [
+        f"{first} && {second}", f"{first} || {second}", f"{first}; {second}",
+        f"{first} | {second}", f"({first}); {second}", f"{{ {first}; }}; {second}",
+        f"{first} & {second}", f"if {first}; then {second}; fi",
+        f"for i in 1 2; do {first}; done; {second}", f"{first}\n{second}",
+        f"if {first}; then {second}; else {first}; fi", f"! {first}; {second}",
+    ][shape]
+
+
+def _real_directories(command: str, cwd: Path, bin_dir: Path) -> set[str]:
+    env = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin", "HOME": str(cwd)}
+    proc = subprocess.run(["bash", "-c", command], cwd=cwd, env=env, capture_output=True,
+                          text=True, timeout=30)
+    return {line.removeprefix("pushed:") for line in proc.stdout.splitlines()
+            if line.startswith("pushed:")}
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
+def test_push_directory_never_names_another_directory_than_real_bash() -> None:
+    """Seeded random commands run in bash with a stub git: the guard gives that directory or refuses."""
+    root = Path(tempfile.mkdtemp()).resolve()
+    try:
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text(_STUB_GIT)
+        (bin_dir / "git").chmod(0o755)
+        for name in ("a/sub", "b", "c", "elsewhere"):
+            (root / "w" / name).mkdir(parents=True, exist_ok=True)
+        base = root / "w" / "elsewhere"
+        # the grammar's directory names are absolute for the shell and relative ones for `cd`
+        dirs = [str(root / "w" / n) for n in ("a", "b", "c", "a/sub")] + ["sub", ".."]
+        rng = random.Random(326)
+        wrong, refused, checked = [], 0, 0
+        for _ in range(400):
+            command = _generate(rng, dirs)
+            real = _real_directories(command, base, bin_dir)
+            try:
+                got = guard_adapter.push_directory(command, str(base))
+            except guard_adapter.UnresolvedPushTarget:
+                refused += 1
+                continue
+            checked += 1
+            if real and {os.path.realpath(got)} != real:
+                wrong.append((command, got, sorted(real)))
+        assert not wrong, "\n".join(repr(w).replace(str(root), "") for w in wrong[:6])
+        assert checked > 4 * refused, (checked, refused)  # most commands are located, not refused
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
