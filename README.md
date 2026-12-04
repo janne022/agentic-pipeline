@@ -1030,13 +1030,27 @@ and regular expressions (`/.../`, `parsers.re`, `re.compile`). Anything else
 (a computed pattern, an f-string, a custom parameter type, a regular expression
 flag other than `i` in Cucumber.js, syntax Python's `re` reads differently,
 `use_step_matcher` in a behave repository) stays on the node as
-`evaluated: false` with the `reason`. A regular expression is evaluated only if a
-small strict check passes (`stepmatch.regex_problem`): no nested repetition, no
-alternation or repetition inside a repeated group, no adjacent unbounded
-repetitions, at most three unbounded repetitions, no back reference or
-look-around, pattern at most 300 and step text at most 200 characters. A harmless
-pattern may be refused; a slow one is not accepted, so a pattern from the
-repository cannot hang the build.
+`evaluated: false` with the `reason`. A pattern from the repository cannot hang
+the build, because `re` is never run on it (nor on a regular expression built
+from it): `stepmatch` parses every pattern into a small tree of a supported
+subset (literals and escapes, `.`, character classes, `\d \w \s` and their
+opposites, groups, alternation, `? * + {m,n}`, `^`, `$`), compiles it to a
+Thompson NFA and simulates it with a set of states, so a match costs at most
+states times the length of the step text, however the pattern is written.
+Look-around, back references, `\b`, inline flags, possessive forms and `{,n}`
+are not evaluated. Limits: pattern 300 characters, 1000 states after `{m,n}`
+is expanded, groups nested 40 deep, step text 200 characters, a step text with
+a line break (or, for Cucumber.js, a character beyond the BMP) is not answered by a
+pattern, and 20 million state visits for all matching of one build; past that
+limit the remaining steps that need a pattern are `unknown` ("the matching
+limit of the build was reached"), in the fixed order of the build. Plain text
+patterns are looked up, not simulated. Where the tools differ the pattern's own
+tool decides: Cucumber.js searches, `\d \w` are ASCII, `\s` is JavaScript's set
+and `$` is the end of the text; `parse`, `cfparse` and `parsers.re` match the
+whole text with Python's Unicode classes, and `parse` ignores case. A Cucumber
+`{float}` followed by a digit or another parameter is not evaluated (Cucumber's
+float starts with a look-ahead that reads the rest of the text), and neither is a
+`parse` field name used twice (`parse` compares the values).
 
 Matching follows Cucumber. The keyword does not matter for Cucumber.js and for
 behave's `step`; it does for pytest-bdd and behave's `given`/`when`/`then`

@@ -16,13 +16,47 @@ What is understood, by the flavour of the step definition:
   care about the keyword, ``step`` does not.
 
 Everything else is *not evaluated*, with a reason: a computed pattern, a custom
-parameter type, a flag or syntax Python's ``re`` reads differently, a pattern
-that could be slow. A step is never guessed: a definition that was not
+parameter type, a flag or syntax the engine below does not read, a pattern
+that is too large. A step is never guessed: a definition that was not
 evaluated and could match makes an unmatched step "unknown".
 
-A pattern comes from the repository and must not be able to hang the build.
-Regular expressions are evaluated only if ``regex_problem`` finds none (see
-there); the length of pattern and step text is limited.
+Threat model: a pattern and a step text come from the repository and must not
+be able to hang the build. ``re`` is therefore never run on a pattern from the
+repository, nor on a regular expression built from one (a backtracking engine
+is exponential on shapes no list of refused patterns can enumerate). Every
+pattern is parsed here into a small tree of a supported subset, compiled to a
+Thompson NFA and simulated with a set of states, so one match costs at most
+states x text length. The limits are ``MAX_PATTERN_CHARS``, ``MAX_STATES``
+(after ``{m,n}`` is expanded), ``MAX_DEPTH``, ``MAX_TEXT_CHARS``, and per
+build ``MAX_WORK`` for all matching together; past that the remaining steps
+are "unknown" with the reason, in the fixed order of the build. A plain text
+pattern is looked up, not simulated.
+
+The supported subset of a regular expression: literals and escapes
+(``\\t \\n \\r \\f \\v \\0 \\xHH \\uHHHH`` and escaped punctuation), ``.``,
+character classes (ranges, ``\\d \\w \\s`` and their opposites), groups
+(capturing, ``(?:...)`` and named), alternation, ``? * +`` and ``{m,n}`` (greedy
+or lazy: the answer is the same, only whether the text matches is asked),
+anchors ``^`` and ``$``. Look-around, back references, ``\\b``, inline flags,
+possessive forms, ``{,n}`` and unescaped ``[`` or ``--``/``&&`` in a class
+(read differently by JavaScript and Python) are not evaluated.
+
+Semantics follow the tool a pattern comes from:
+
+* Cucumber.js (``js``): searched, not anchored (a Cucumber expression is
+  anchored); ``\\d``, ``\\w`` are ASCII, ``\\s`` is JavaScript's set; ``$`` is
+  the end of the text; flag ``i`` only.
+* ``parse``/``cfparse`` (and behave strings): the whole text, case-insensitive,
+  Python's unicode ``\\d \\w \\s``.
+* ``parsers.re`` and ``re.compile`` in pytest-bdd: ``fullmatch``, Python's
+  unicode classes.
+
+A step text with a line break (``\\n``, ``\\r``, ``\\u2028``, ``\\u2029``, where
+``.`` and ``$`` differ between the tools) is not evaluated by an engine
+pattern, and neither is one with a character beyond the BMP when the pattern
+is JavaScript (it counts UTF-16 units). Case-insensitive matching compares
+simple case mappings; non-ASCII letters whose mapping differs between the tools
+(for example the Kelvin sign) are compared as JavaScript does for ``js``.
 """
 
 from __future__ import annotations
@@ -38,208 +72,557 @@ BEHAVE = "behave"
 
 MAX_PATTERN_CHARS = 300
 MAX_TEXT_CHARS = 200
-#: Unbounded repetitions (``*``, ``+``, ``{n,}``) in one regular expression.
-#: With the text limit this bounds the worst case at a polynomial of low degree.
-MAX_UNBOUNDED = 3
 MAX_REPEAT = 100
-#: ``.*`` / ``.+?`` style parameters in one pattern.
-MAX_WILDCARDS = 3
-MAX_PARAMETERS = 12
+#: States of one compiled pattern after ``{m,n}`` is expanded.
+MAX_STATES = 1000
+#: Nesting of groups in a pattern.
+MAX_DEPTH = 40
+#: State visits of all matching in one build (about ten seconds of work).
+MAX_WORK = 20_000_000
 
+LIMIT_REASON = "the matching limit of the build was reached"
 EXACT_CONFIDENCE = 0.95
 PLACEHOLDER_CONFIDENCE = 0.8
 
-_STRING = (
-    r"(?:\"[^\"\\]*(?:\\.[^\"\\]*)*\"|'[^'\\]*(?:\\.[^'\\]*)*')"
-)
 _EXPRESSION_PARAMETERS = {
-    "int": (r"-?\d+", False),
-    "float": (r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", False),
-    "word": (r"[^\s]+", False),
-    "string": (_STRING, False),
-    "": (r".*", True),
+    "int": r"-?\d+",
+    "float": r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:E[+-]?\d+)?",
+    "word": r"[^\s]+",
+    "string": r"\"[^\"\\]*(?:\\.[^\"\\]*)*\"|'[^'\\]*(?:\\.[^'\\]*)*'",
+    "": r".*",
 }
 _PARSE_SPECS = {
-    "d": (r"[-+ ]?\d+", False),
-    "f": (r"[-+ ]?\d+\.\d+", False),
-    "w": (r"\w+", False),
-    "": (r".+?", True),
+    "d": r"[-+ ]?\d+",
+    "f": r"[-+ ]?\d+\.\d+",
+    "w": r"\w+",
+    "": r".+",
 }
 _FIELD_NAME = re.compile(r"^(?:[A-Za-z_][\w.\[\]-]*)?$")
-_BRACES = re.compile(r"\{(\d+)(?:(,)(\d*))?\}")
+_JS_SPACE = frozenset(
+    "\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+    + "".join(chr(c) for c in range(0x2000, 0x200B))
+)
+_JS_WORD = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_LINE_BREAKS = frozenset("\n\r\u2028\u2029")
+_HEX = frozenset("0123456789abcdefABCDEF")
+_ASCII_ALNUM = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
 
 class _Unsupported(Exception):
-    """The pattern is valid but outside what is evaluated; ``args[0]`` says why."""
+    """The pattern is outside what is evaluated; ``args[0]`` says why."""
+
+
+class _OverBudget(Exception):
+    """The build's matching budget is spent."""
 
 
 # --------------------------------------------------------------------------
-# The regular expression check
+# Characters
 # --------------------------------------------------------------------------
 
 
-class _Frame:
-    def __init__(self, carry: bool) -> None:
-        self.alt = False
-        self.repeat = False
-        self.saved_carry = carry  # the parent's state when the group opened
+def _class_escape(name: str, ch: str, js: bool) -> bool:
+    if name == "d":
+        return "0" <= ch <= "9" if js else ch.isdecimal()
+    if name == "w":
+        return ch in _JS_WORD if js else (ch.isalnum() or ch == "_")
+    if name == "s":
+        return ch in _JS_SPACE if js else ch.isspace()
+    return not _class_escape(name.lower(), ch, js)
 
 
-def regex_problem(pattern: str, *, js: bool) -> str | None:
-    """Why ``pattern`` is not evaluated, or None.
-
-    An explicit, simple and strict check, not a proof of speed. It refuses
-    what makes a backtracking engine exponential or hard to bound:
-
-    * nested repetition: a group that holds any repetition (``*``, ``+``, ``?``,
-      ``{n,m}``) and is itself repeated more than once, for example ``(a+)+`` or
-      ``(a?){50}``;
-    * an alternation inside a group that is repeated more than once, for
-      example ``(a|a)*``;
-    * two unbounded repetitions next to each other, for example ``\\d+\\d*``;
-    * back references, look-around, conditionals, inline flags and every group
-      other than ``(``, ``(?:`` and ``(?P<name>``;
-    * more than ``MAX_UNBOUNDED`` unbounded repetitions, or a count above
-      ``MAX_REPEAT``, and a pattern longer than ``MAX_PATTERN_CHARS``.
-
-    What is left is polynomial of degree at most ``MAX_UNBOUNDED`` in the
-    length of the step text, which the text limit keeps small. A harmless
-    pattern may be refused; a slow one is not accepted. With ``js`` it also
-    refuses escapes and syntax that JavaScript and Python's ``re`` read
-    differently (``\\p{..}``, named groups with ``(?<name>``, ``\\u{..}``).
-    """
-    if len(pattern) > MAX_PATTERN_CHARS:
-        return f"pattern longer than {MAX_PATTERN_CHARS} characters"
-    stack = [_Frame(False)]
-    unbounded = 0
-    # State of the current frame: the last atom (None: nothing to repeat), the
-    # facts a repeated group needs, and the "unbounded neighbour" flags.
-    last: tuple[bool, bool, bool] | None = None  # (is_group, inner_alt, inner_repeat)
-    quantified = False
-    last_unbounded = False
-    carry = False
-    size = len(pattern)
-    i = 0
-
-    def atom(group: tuple[bool, bool, bool] = (False, False, False)) -> None:
-        nonlocal last, quantified, carry, last_unbounded
-        carry = last_unbounded
-        last_unbounded = False
-        last = group
-        quantified = False
-
-    while i < size:
-        char = pattern[i]
-        if char == "\\":
-            if i + 1 >= size:
-                return "pattern ends with a backslash"
-            nxt = pattern[i + 1]
-            if nxt.isdigit() and nxt != "0":
-                return "back reference"
-            if nxt == "k":
-                return "back reference"
-            if js and nxt in "pPcAZzGhHRXLNQE":
-                return f"escape \\{nxt} is read differently in JavaScript and Python"
-            if js and nxt == "u" and pattern[i + 2:i + 3] == "{":
-                return "escape \\u{...} is read differently in JavaScript and Python"
-            if nxt in "bBAZ":
-                last = None
-                last_unbounded = False
-                carry = False
-            else:
-                atom()
-            i += 2
+def _case_variants(ch: str, js: bool) -> tuple[str, ...]:
+    """The other cases of ``ch`` that count as equal under ``i``."""
+    out = []
+    for other in (ch.lower(), ch.upper()):
+        if len(other) != 1 or other == ch or other in out:
             continue
-        if char == "[":
-            j = i + 1
-            if j < size and pattern[j] == "^":
-                j += 1
-            if j < size and pattern[j] == "]":
-                j += 1
-            while j < size and pattern[j] != "]":
-                j += 2 if pattern[j] == "\\" else 1
-            if j >= size:
-                return "unterminated character class"
-            atom()
-            i = j + 1
-            continue
-        if char == "(":
-            if pattern.startswith("(?", i):
-                if pattern.startswith("(?:", i):
-                    i += 3
-                elif not js and pattern.startswith("(?P<", i) and ">" in pattern[i:]:
-                    i = pattern.index(">", i) + 1
-                else:
-                    return "group syntax other than (...), (?:...) and (?P<name>...)"
-            else:
-                i += 1
-            stack.append(_Frame(last_unbounded))
-            last, quantified, last_unbounded, carry = None, False, False, False
-            continue
-        if char == ")":
-            if len(stack) == 1:
-                return "unbalanced parenthesis"
-            frame = stack.pop()
-            if frame.repeat:
-                stack[-1].repeat = True
-            carry = frame.saved_carry
-            last_unbounded = False
-            last = (True, frame.alt, frame.repeat)
-            quantified = False
-            i += 1
-            continue
-        if char == "|":
-            stack[-1].alt = True
-            last, quantified, last_unbounded, carry = None, False, False, False
-            i += 1
-            continue
-        if char in "^$":
-            last, last_unbounded, carry = None, False, False
-            i += 1
-            continue
-        low = high = None
-        width = 0
+        if js and ord(ch) >= 128 and ord(other) < 128:
+            continue  # JavaScript does not fold a non-ASCII letter into ASCII
+        out.append(other)
+    return tuple(out)
+
+
+class Char:
+    """One character test: a set of ranges and class escapes, maybe negated."""
+
+    __slots__ = ("items", "negated", "js", "icase")
+
+    def __init__(
+        self, items: Sequence[Any], negated: bool, js: bool, icase: bool
+    ) -> None:
+        if icase:
+            extra = []
+            for item in items:
+                if isinstance(item, tuple) and item[0] == item[1]:
+                    extra.extend((v, v) for v in _case_variants(item[0], js))
+            items = [*items, *extra]
+        self.items = tuple(items)
+        self.negated = negated
+        self.js = js
+        self.icase = icase
+
+    def _hit(self, ch: str) -> bool:
+        for item in self.items:
+            if isinstance(item, tuple):
+                if item[0] <= ch <= item[1]:
+                    return True
+            elif _class_escape(item, ch, self.js):
+                return True
+        return False
+
+    def test(self, ch: str) -> bool:
+        hit = self._hit(ch)
+        if not hit and self.icase:
+            for other in _case_variants(ch, self.js):
+                if self._hit(other):
+                    hit = True
+                    break
+        return hit != self.negated
+
+
+# --------------------------------------------------------------------------
+# The parser: a pattern to a tree
+# --------------------------------------------------------------------------
+#
+# Nodes: ("chr", Char), ("cat", [nodes]), ("alt", [nodes]),
+# ("rep", node, low, high or None), ("bol",), ("eol",), ("nop",).
+
+Node = tuple
+
+
+def _lit(text: str, js: bool, icase: bool) -> Node:
+    return ("cat", [("chr", Char([(c, c)], False, js, icase)) for c in text])
+
+
+class _Parser:
+    def __init__(self, pattern: str, js: bool, icase: bool) -> None:
+        self.p = pattern
+        self.n = len(pattern)
+        self.i = 0
+        self.js = js
+        self.icase = icase
+        self.names: set[str] = set()
+
+    def parse(self) -> Node:
+        if self.n > MAX_PATTERN_CHARS:
+            raise _Unsupported(f"pattern longer than {MAX_PATTERN_CHARS} characters")
+        node = self._alt(0)
+        if self.i < self.n:
+            raise _Unsupported("unbalanced parenthesis")
+        return node
+
+    def _char(self, ch: str) -> Node:
+        return ("chr", Char([(ch, ch)], False, self.js, self.icase))
+
+    def _alt(self, depth: int) -> Node:
+        branches = [self._seq(depth)]
+        while self.i < self.n and self.p[self.i] == "|":
+            self.i += 1
+            branches.append(self._seq(depth))
+        return branches[0] if len(branches) == 1 else ("alt", branches)
+
+    def _seq(self, depth: int) -> Node:
+        items: list[Node] = []
+        while self.i < self.n and self.p[self.i] not in "|)":
+            node, quantifiable = self._atom(depth)
+            quantified = self._quantifier(node, quantifiable)
+            items.append(quantified)
+        return ("cat", items)
+
+    def _brace(self) -> tuple[int, int | None, int] | None:
+        """``{n}``, ``{n,}``, ``{n,m}`` at the position: low, high, length."""
+        p, i = self.p, self.i
+        j = i + 1
+        digits = j
+        while j < self.n and p[j].isascii() and p[j].isdigit():
+            j += 1
+        if j == digits:
+            if p[j:j + 1] == "," :
+                k = j + 1
+                while k < self.n and p[k].isascii() and p[k].isdigit():
+                    k += 1
+                if p[k:k + 1] == "}":
+                    raise _Unsupported("{,n} is read differently in JavaScript and Python")
+            return None
+        low = int(p[digits:j])
+        if p[j:j + 1] == "}":
+            return low, low, j + 1 - i
+        if p[j:j + 1] != ",":
+            return None
+        k = j + 1
+        while k < self.n and p[k].isascii() and p[k].isdigit():
+            k += 1
+        if p[k:k + 1] != "}":
+            return None
+        high = int(p[j + 1:k]) if k > j + 1 else None
+        return low, high, k + 1 - i
+
+    def _quantifier(self, node: Node, quantifiable: bool) -> Node:
+        if self.i >= self.n:
+            return node
+        char = self.p[self.i]
         if char in "*+?":
-            low, high, width = {"*": (0, None), "+": (1, None), "?": (0, 1)}[char] + (1,)
+            low, high = {"*": (0, None), "+": (1, None), "?": (0, 1)}[char]
+            width = 1
         elif char == "{":
-            found = _BRACES.match(pattern, i)
-            if found and last is not None:
-                low = int(found.group(1))
-                high = (
-                    low if found.group(2) is None
-                    else (int(found.group(3)) if found.group(3) else None)
+            found = self._brace()
+            if found is None:
+                return node
+            low, high, width = found
+        else:
+            return node
+        if not quantifiable:
+            raise _Unsupported("repetition of an anchor")
+        if low > MAX_REPEAT or (high is not None and high > MAX_REPEAT):
+            raise _Unsupported(f"repeat count above {MAX_REPEAT}")
+        if high is not None and high < low:
+            raise _Unsupported("repeat count out of order")
+        self.i += width
+        if self.i < self.n and self.p[self.i] == "?":
+            self.i += 1  # lazy: the same answer
+        elif self.i < self.n and self.p[self.i] == "+":
+            raise _Unsupported("possessive repetition")
+        if self.i < self.n and (self.p[self.i] in "*+?" or (
+            self.p[self.i] == "{" and self._brace() is not None
+        )):
+            raise _Unsupported("repetition of a repetition")
+        return ("rep", node, low, high)
+
+    def _atom(self, depth: int) -> tuple[Node, bool]:
+        char = self.p[self.i]
+        if char == "\\":
+            return self._escape(), True
+        if char == "[":
+            return self._class(), True
+        if char == "(":
+            return self._group(depth), True
+        if char == ".":
+            self.i += 1
+            return ("chr", Char([], True, self.js, False)), True
+        if char == "^":
+            self.i += 1
+            return ("bol",), False
+        if char == "$":
+            self.i += 1
+            return ("eol",), False
+        if char in "*+?":
+            raise _Unsupported("repetition without something to repeat")
+        if char == "{" and self._brace() is not None:
+            raise _Unsupported("repetition without something to repeat")
+        self.i += 1
+        return self._char(char), True
+
+    def _hex(self, count: int) -> str:
+        digits = self.p[self.i + 2:self.i + 2 + count]
+        if len(digits) != count or any(c not in _HEX for c in digits):
+            raise _Unsupported(f"escape \\{self.p[self.i + 1]} without {count} hex digits")
+        code = int(digits, 16)
+        if 0xD800 <= code <= 0xDFFF:
+            raise _Unsupported("escape of a surrogate")
+        return chr(code)
+
+    def _simple_escape(self, in_class: bool) -> tuple[str, str] | None:
+        """``("c", character)`` or ``("e", d|D|w|W|s|S)`` for the escape at the position."""
+        if self.i + 1 >= self.n:
+            raise _Unsupported("pattern ends with a backslash")
+        nxt = self.p[self.i + 1]
+        if nxt in "dDwWsS":
+            self.i += 2
+            return "e", nxt
+        simple = {"t": "\t", "n": "\n", "r": "\r", "f": "\f", "v": "\v"}
+        if nxt in simple:
+            self.i += 2
+            return "c", simple[nxt]
+        if nxt == "0":
+            if self.p[self.i + 2:self.i + 3].isdigit():
+                raise _Unsupported("octal escape")
+            self.i += 2
+            return "c", "\0"
+        if nxt in "xu":
+            char = self._hex(2 if nxt == "x" else 4)
+            self.i += 2 + (2 if nxt == "x" else 4)
+            return "c", char
+        if nxt == "b" and in_class:
+            self.i += 2
+            return "c", "\b"
+        if nxt in _ASCII_ALNUM:
+            kind = "back reference" if nxt.isdigit() or nxt == "k" else f"escape \\{nxt}"
+            raise _Unsupported(f"{kind} is not evaluated")
+        self.i += 2
+        return "c", nxt
+
+    def _escape(self) -> Node:
+        kind, value = self._simple_escape(False)  # type: ignore[misc]
+        if kind == "e":
+            return ("chr", Char([value], False, self.js, False))
+        return self._char(value)
+
+    def _class(self) -> Node:
+        self.i += 1
+        negated = False
+        if self.p[self.i:self.i + 1] == "^":
+            negated = True
+            self.i += 1
+        items: list[Any] = []
+        first = True
+        while True:
+            if self.i >= self.n:
+                raise _Unsupported("unterminated character class")
+            char = self.p[self.i]
+            if char == "]":
+                if first:
+                    raise _Unsupported("empty character class is read differently")
+                self.i += 1
+                break
+            first = False
+            if char == "[":
+                raise _Unsupported("'[' inside a character class is read differently")
+            if char in "&|~-" and self.p[self.i + 1:self.i + 2] == char:
+                raise _Unsupported("doubled operator character in a class is read differently")
+            if char == "\\":
+                kind, value = self._simple_escape(True)  # type: ignore[misc]
+            else:
+                kind, value = "c", char
+                self.i += 1
+            if self.p[self.i:self.i + 1] == "-" and self.p[self.i + 1:self.i + 2] not in ("]", ""):
+                if kind == "e":
+                    raise _Unsupported("range from a class escape")
+                self.i += 1
+                if self.p[self.i] == "\\":
+                    hkind, high = self._simple_escape(True)  # type: ignore[misc]
+                    if hkind == "e":
+                        raise _Unsupported("range to a class escape")
+                elif self.p[self.i] == "[":
+                    raise _Unsupported("'[' inside a character class is read differently")
+                else:
+                    high = self.p[self.i]
+                    self.i += 1
+                if high < value:
+                    raise _Unsupported("range out of order")
+                items.append((value, high))
+            elif kind == "e":
+                items.append(value)
+            else:
+                items.append((value, value))
+        return ("chr", Char(items, negated, self.js, self.icase))
+
+    def _group(self, depth: int) -> Node:
+        if depth + 1 > MAX_DEPTH:
+            raise _Unsupported(f"groups nested deeper than {MAX_DEPTH}")
+        p = self.p
+        self.i += 1
+        if p[self.i:self.i + 1] == "?":
+            if p.startswith("?:", self.i):
+                self.i += 2
+            elif (self.js and p.startswith("?<", self.i) and p[self.i + 2:self.i + 3] not in ("=", "!")) or (
+                not self.js and p.startswith("?P<", self.i)
+            ):
+                start = self.i + (2 if self.js else 3)
+                end = p.find(">", start)
+                name = p[start:end] if end >= 0 else ""
+                valid = bool(name) and name.isascii() and (
+                    name.replace("_", "a").replace("$", "a" if self.js else "!").isalnum()
+                    and not name[0].isdigit()
                 )
-                width = found.end() - i
-        if width:
-            if last is None:
-                return "repetition without something to repeat"
-            if quantified:
-                return "repetition of a repetition"
-            if low > MAX_REPEAT or (high is not None and high > MAX_REPEAT):
-                return f"repeat count above {MAX_REPEAT}"
-            repeating = high is None or high > 1
-            if repeating and last[0] and (last[1] or last[2]):
-                return "nested repetition or alternation in a repeated group"
-            stack[-1].repeat = True
-            if high is None:
-                unbounded += 1
-                if unbounded > MAX_UNBOUNDED:
-                    return f"more than {MAX_UNBOUNDED} unbounded repetitions"
-                if carry:
-                    return "two unbounded repetitions next to each other"
-                last_unbounded = True
-            quantified = True
-            i += width
-            if i < size and pattern[i] == "?":
-                i += 1
-            elif i < size and pattern[i] == "+":
-                return "possessive repetition"
-            continue
-        atom()
-        i += 1
-    if len(stack) > 1:
-        return "unterminated group"
-    return None
+                if not valid or name in self.names:
+                    raise _Unsupported("group name is not valid or is repeated")
+                self.names.add(name)
+                self.i = end + 1
+            else:
+                raise _Unsupported("group syntax other than (...), (?:...) and a named group")
+        inner = self._alt(depth + 1)
+        if self.i >= self.n or self.p[self.i] != ")":
+            raise _Unsupported("unterminated group")
+        self.i += 1
+        return inner
+
+
+@lru_cache(maxsize=256)
+def _fixed(source: str, js: bool, icase: bool) -> Node:
+    """The tree of a pattern written in this module (never one from a repository)."""
+    return _Parser(source, js, icase).parse()
+
+
+# --------------------------------------------------------------------------
+# The NFA
+# --------------------------------------------------------------------------
+
+_CHAR, _SPLIT, _BOL, _EOL, _MATCH, _NOP = range(6)
+
+
+class Meter:
+    """The matching budget of one build, in state visits."""
+
+    __slots__ = ("work", "limit")
+
+    def __init__(self, limit: int = MAX_WORK) -> None:
+        self.work = 0
+        self.limit = limit
+
+    @property
+    def spent(self) -> bool:
+        return self.work >= self.limit
+
+
+class Program:
+    """A Thompson NFA: parallel arrays of operation, two successors and a test."""
+
+    __slots__ = ("ops", "xs", "ys", "tests", "start")
+
+    def __init__(self, node: Node) -> None:
+        self.ops: list[int] = []
+        self.xs: list[int] = []
+        self.ys: list[int] = []
+        self.tests: list[Any] = []
+        start, outs = self._frag(node)
+        match = self._emit(_MATCH)
+        self._patch(outs, match)
+        self.start = start
+
+    def _emit(self, op: int, test: Any = None, x: int = -1, y: int = -1) -> int:
+        if len(self.ops) >= MAX_STATES:
+            raise _Unsupported(
+                f"pattern needs more than {MAX_STATES} states once repetitions are expanded"
+            )
+        self.ops.append(op)
+        self.xs.append(x)
+        self.ys.append(y)
+        self.tests.append(test)
+        return len(self.ops) - 1
+
+    def _patch(self, outs: list[tuple[int, int]], target: int) -> None:
+        for state, slot in outs:
+            (self.xs if slot == 0 else self.ys)[state] = target
+
+    def _frag(self, node: Node) -> tuple[int, list[tuple[int, int]]]:
+        kind = node[0]
+        if kind == "chr":
+            s = self._emit(_CHAR, node[1].test)
+            return s, [(s, 0)]
+        if kind in ("bol", "eol", "nop"):
+            s = self._emit({"bol": _BOL, "eol": _EOL, "nop": _NOP}[kind])
+            return s, [(s, 0)]
+        if kind == "cat":
+            if not node[1]:
+                return self._frag(("nop",))
+            start = -1
+            outs: list[tuple[int, int]] = []
+            for child in node[1]:
+                s, o = self._frag(child)
+                if start < 0:
+                    start = s
+                else:
+                    self._patch(outs, s)
+                outs = o
+            return start, outs
+        if kind == "alt":
+            frags = [self._frag(child) for child in node[1]]
+            current = frags[-1][0]
+            for s, _ in reversed(frags[:-1]):
+                current = self._emit(_SPLIT, None, s, current)
+            return current, [out for _, o in frags for out in o]
+        if kind == "rep":
+            return self._repeat(node[1], node[2], node[3])
+        raise AssertionError(kind)
+
+    def _repeat(
+        self, child: Node, low: int, high: int | None
+    ) -> tuple[int, list[tuple[int, int]]]:
+        head = -1
+        tail: list[tuple[int, int]] = []
+
+        def link(s: int, outs: list[tuple[int, int]]) -> None:
+            nonlocal head, tail
+            if head < 0:
+                head = s
+            else:
+                self._patch(tail, s)
+            tail = outs
+
+        for _ in range(low):
+            link(*self._frag(child))
+        if high is None:
+            split = self._emit(_SPLIT)
+            s, outs = self._frag(child)
+            self.xs[split] = s
+            self._patch(outs, split)
+            link(split, [(split, 1)])
+        else:
+            skipped: list[tuple[int, int]] = []
+            for _ in range(high - low):
+                split = self._emit(_SPLIT)
+                s, outs = self._frag(child)
+                self.xs[split] = s
+                link(split, outs)
+                skipped.append((split, 1))
+            tail = tail + skipped
+        if head < 0:
+            return self._frag(("nop",))
+        return head, tail
+
+    def run(self, text: str, search: bool, meter: Meter | None = None) -> bool:
+        """Does the pattern match ``text`` (``search``: anywhere, else all of it)?
+
+        Time is at most states x length of the text; ``meter`` is charged and
+        ``_OverBudget`` raised once it is spent.
+        """
+        ops, xs, ys, tests = self.ops, self.xs, self.ys, self.tests
+        size = len(text)
+        mark = [-1] * len(ops)
+        generation = 0
+        work = 0
+
+        def add(start: int, pos: int, out: list[int]) -> int:
+            visited = 0
+            stack = [start]
+            while stack:
+                s = stack.pop()
+                if mark[s] == generation:
+                    continue
+                mark[s] = generation
+                visited += 1
+                op = ops[s]
+                if op == _SPLIT:
+                    stack.append(ys[s])
+                    stack.append(xs[s])
+                elif op == _NOP:
+                    stack.append(xs[s])
+                elif op == _BOL:
+                    if pos == 0:
+                        stack.append(xs[s])
+                elif op == _EOL:
+                    if pos == size:
+                        stack.append(xs[s])
+                else:
+                    out.append(s)
+            return visited
+
+        current: list[int] = []
+        work += add(self.start, 0, current)
+        pos = 0
+        try:
+            while True:
+                if any(ops[s] == _MATCH for s in current) and (search or pos == size):
+                    return True
+                if pos == size or (not current and not search):
+                    return False
+                ch = text[pos]
+                generation += 1
+                following: list[int] = []
+                for s in current:
+                    work += 1
+                    if ops[s] == _CHAR and tests[s](ch):
+                        work += add(xs[s], pos + 1, following)
+                if search:
+                    work += add(self.start, pos + 1, following)
+                current = following
+                pos += 1
+                if meter is not None and meter.work + work > meter.limit:
+                    raise _OverBudget
+        finally:
+            if meter is not None:
+                meter.work += work
 
 
 # --------------------------------------------------------------------------
@@ -251,9 +634,10 @@ def regex_problem(pattern: str, *, js: bool) -> str | None:
 class Compiled:
     """A pattern ready to match, or the reason it is not evaluated."""
 
-    regex: Any = None  # re.Pattern | None
+    program: Any = None  # Program | None
     exact: str | None = None
     search: bool = False
+    js: bool = False
     placeholders: bool = False
     reason: str | None = None
 
@@ -261,13 +645,24 @@ class Compiled:
     def evaluated(self) -> bool:
         return self.reason is None
 
-    def matches(self, text: str) -> bool:
+    def matches(self, text: str, meter: Meter | None = None) -> bool:
+        """The answer for ``text``; callers keep line breaks and (for ``js``) non-BMP
+        characters away with ``text_unsafe`` first."""
         if self.exact is not None:
             return text == self.exact
-        if self.regex is None:
+        if self.program is None:
             return False
-        found = self.regex.search(text) if self.search else self.regex.fullmatch(text)
-        return found is not None
+        return self.program.run(text, self.search, meter)
+
+    def text_unsafe(self, text: str) -> str | None:
+        """Why the engine does not answer for ``text`` (the tools differ there), or None."""
+        if self.exact is not None or self.program is None:
+            return None
+        if not _LINE_BREAKS.isdisjoint(text):
+            return "the step text has a line break"
+        if self.js and any(ord(c) > 0xFFFF for c in text):
+            return "the step text has a character beyond the BMP"
+        return None
 
 
 def _refuse(reason: str) -> Compiled:
@@ -278,7 +673,7 @@ def _refuse(reason: str) -> Compiled:
 def compile_pattern(
     flavor: str, kind: str, value: str | None, flags: str = "", reason: str | None = None
 ) -> Compiled:
-    """Compile one definition's pattern; never raises.
+    """Compile one definition's pattern; never raises, never runs ``re`` on ``value``.
 
     ``kind`` is ``expression`` (Cucumber expression), ``literal`` (exact text),
     ``parse`` or ``cfparse``, ``regex``, or ``unknown`` (the extractor could not
@@ -294,18 +689,15 @@ def compile_pattern(
         if kind == "expression":
             if flavor != CUCUMBER:
                 return _refuse("Cucumber expression outside Cucumber")
-            source, placeholders = _expression(value)
-            return Compiled(re.compile(source), placeholders=placeholders)
+            return _expression(value)
         if kind in ("parse", "cfparse"):
-            source, placeholders = _parse_format(value)
+            tree = _parse_format(value)
             # parse and cfparse match whole text and ignore case by default.
-            return Compiled(re.compile(source, re.IGNORECASE), placeholders=placeholders)
+            return Compiled(Program(tree), placeholders=True)
         if kind == "regex":
             return _regex(flavor, value, flags)
     except _Unsupported as exc:
         return _refuse(str(exc))
-    except re.error as exc:
-        return _refuse(f"not a pattern Python's re reads ({exc})")
     return _refuse(f"unknown pattern kind {kind}")
 
 
@@ -315,31 +707,49 @@ def _regex(flavor: str, value: str, flags: str) -> Compiled:
         return _refuse("behave regular expressions depend on use_step_matcher")
     if set(flags) - ({"i"} if js else set()):
         return _refuse(f"regular expression flag {flags!r} is read differently in Python")
-    problem = regex_problem(value, js=js)
-    if problem:
-        return _refuse(problem)
-    options = (re.ASCII if js else 0) | (re.IGNORECASE if "i" in flags else 0)
-    return Compiled(re.compile(value, options), search=js, placeholders=True)
+    if js and any(ord(c) > 0xFFFF for c in value):
+        return _refuse("pattern has a character beyond the BMP (JavaScript counts UTF-16 units)")
+    tree = _Parser(value, js, "i" in flags).parse()
+    return Compiled(Program(tree), search=js, js=js, placeholders=True)
 
 
-def _expression(text: str) -> tuple[str, bool]:
-    parts: list[str] = []
-    placeholders = False
-    wildcards = parameters = 0
+def _float_lookahead(text: str) -> None:
+    """Cucumber's ``{float}`` starts with a look-ahead for a digit anywhere in the
+    rest of the text (so it may be empty if a later parameter holds the digit).
+    That is evaluated only when nothing after it can hold a digit."""
+    start = 0
+    while True:
+        at = text.find("{float}", start)
+        if at < 0:
+            return
+        start = at + 7
+        if at > 0 and text[at - 1] == "\\":
+            continue
+        if any(c.isdigit() or c == "{" for c in text[start:]):
+            raise _Unsupported("{float} followed by a digit or a parameter (Cucumber's look-ahead)")
+
+
+def _expression(text: str) -> Compiled:
+    _float_lookahead(text)
+    parts: list[Node] = []
+    plain: list[str] = []
+    special = False
     for token in re.split(r"(\s+)", text):
         if not token:
             continue
         if token.isspace():
-            parts.append(re.escape(token))
+            parts.append(_lit(token, True, False))
+            plain.append(token)
             continue
-        regex, params, wild = _expression_word(token)
-        parts.append(regex)
-        parameters += params
-        wildcards += wild
-        placeholders = placeholders or params > 0 or "(?:" in regex
-    if parameters > MAX_PARAMETERS or wildcards > MAX_WILDCARDS:
-        raise _Unsupported("too many parameters")
-    return "^" + "".join(parts) + "$", placeholders
+        node, literal = _expression_word(token)
+        parts.append(node)
+        if literal is None:
+            special = True
+        else:
+            plain.append(literal)
+    if not special:
+        return Compiled(exact="".join(plain), js=True)
+    return Compiled(Program(("cat", parts)), js=True, placeholders=True)
 
 
 def _unescaped_slash(word: str) -> bool:
@@ -354,8 +764,8 @@ def _unescaped_slash(word: str) -> bool:
     return False
 
 
-def _expression_word(word: str) -> tuple[str, int, int]:
-    """Regex of one whitespace-free word; counts of parameters and wildcards."""
+def _expression_word(word: str) -> tuple[Node, str | None]:
+    """The tree of one whitespace-free word, and its text if it is plain."""
     if _unescaped_slash(word):
         if "{" in word or "(" in word:
             raise _Unsupported("alternation mixed with a parameter or optional text")
@@ -374,18 +784,18 @@ def _expression_word(word: str) -> tuple[str, int, int]:
             i += 1
         if any(not a for a in alternatives):
             raise _Unsupported("alternation with an empty alternative")
-        return "(?:" + "|".join(re.escape(a) for a in alternatives) + ")", 0, 0
-    out: list[str] = []
-    params = wild = 0
-    after_parameter = False
+        return ("alt", [_lit(a, True, False) for a in alternatives]), None
+    out: list[Node] = []
+    plain: list[str] | None = []
     i = 0
     while i < len(word):
         char = word[i]
         if char == "\\":
             if i + 1 >= len(word):
                 raise _Unsupported("expression ends with a backslash")
-            out.append(re.escape(word[i + 1]))
-            after_parameter = False
+            out.append(_lit(word[i + 1], True, False))
+            if plain is not None:
+                plain.append(word[i + 1])
             i += 2
             continue
         if char == "{":
@@ -395,13 +805,8 @@ def _expression_word(word: str) -> tuple[str, int, int]:
             name = word[i + 1:end]
             if name not in _EXPRESSION_PARAMETERS:
                 raise _Unsupported(f"custom parameter type {{{name}}}")
-            if after_parameter:
-                raise _Unsupported("two parameters next to each other")
-            regex, wildcard = _EXPRESSION_PARAMETERS[name]
-            out.append(f"({regex})")
-            params += 1
-            wild += 1 if wildcard else 0
-            after_parameter = True
+            out.append(_fixed(_EXPRESSION_PARAMETERS[name], True, False))
+            plain = None
             i = end + 1
             continue
         if char == "(":
@@ -409,30 +814,27 @@ def _expression_word(word: str) -> tuple[str, int, int]:
             inner = word[i + 1:end] if end >= 0 else ""
             if end < 0 or not inner or any(c in inner for c in "({}/\\"):
                 raise _Unsupported("optional text that is not plain")
-            out.append("(?:" + re.escape(inner) + ")?")
-            params += 1
-            after_parameter = False
+            out.append(("rep", _lit(inner, True, False), 0, 1))
+            plain = None
             i = end + 1
             continue
         if char in ")}":
             raise _Unsupported("unbalanced bracket in expression")
-        out.append(re.escape(char))
-        after_parameter = False
+        out.append(_lit(char, True, False))
+        if plain is not None:
+            plain.append(char)
         i += 1
-    return "".join(out), params, wild
+    return ("cat", out), None if plain is None else "".join(plain)
 
 
-def _parse_format(text: str) -> tuple[str, bool]:
-    out: list[str] = []
-    placeholders = False
-    wildcards = fields = 0
-    after_field = False
+def _parse_format(text: str) -> Node:
+    out: list[Node] = []
+    names: set[str] = set()
     i = 0
     while i < len(text):
         two = text[i:i + 2]
         if two in ("{{", "}}"):
-            out.append(re.escape(text[i]))
-            after_field = False
+            out.append(_lit(text[i], False, True))
             i += 2
             continue
         char = text[i]
@@ -445,24 +847,17 @@ def _parse_format(text: str) -> tuple[str, bool]:
                 raise _Unsupported(f"field name {name!r}")
             if spec not in _PARSE_SPECS:
                 raise _Unsupported(f"format {spec!r} of a parse field")
-            if after_field:
-                raise _Unsupported("two fields next to each other")
-            regex, wildcard = _PARSE_SPECS[spec]
-            out.append(f"({regex})")
-            fields += 1
-            wildcards += 1 if wildcard else 0
-            placeholders = True
-            after_field = True
+            if name and name in names:
+                raise _Unsupported("a field name used twice (parse compares the values)")
+            names.add(name)
+            out.append(_fixed(_PARSE_SPECS[spec], False, True))
             i = end + 1
             continue
         if char == "}":
             raise _Unsupported("unbalanced brace in parse pattern")
-        out.append(re.escape(char))
-        after_field = False
+        out.append(_lit(char, False, True))
         i += 1
-    if fields > MAX_PARAMETERS or wildcards > MAX_WILDCARDS:
-        raise _Unsupported("too many fields")
-    return "^" + "".join(out) + "$", placeholders
+    return ("cat", out)
 
 
 # --------------------------------------------------------------------------
@@ -502,11 +897,26 @@ class StepMatch:
 
 
 class Matcher:
-    """The definitions of a repository, compiled once, answering many steps."""
+    """The definitions of a repository, compiled once, answering many steps.
 
-    def __init__(self, definitions: Sequence[StepDef]) -> None:
+    Plain text patterns are found by lookup. The others are simulated, charged
+    to ``meter``; once it is spent a definition counts as not evaluated for
+    every later step (so such a step is "unknown" if nothing else matched).
+    """
+
+    def __init__(
+        self, definitions: Sequence[StepDef], meter: Meter | None = None
+    ) -> None:
         self.definitions = tuple(sorted(definitions, key=lambda d: d.id))
-        self._compiled = [(d, d.compiled()) for d in self.definitions]
+        self.meter = meter if meter is not None else Meter()
+        self._exact: dict[str, list[tuple[StepDef, Compiled]]] = {}
+        self._rest: list[tuple[StepDef, Compiled]] = []
+        for definition in self.definitions:
+            compiled = definition.compiled()
+            if compiled.evaluated and compiled.exact is not None:
+                self._exact.setdefault(compiled.exact, []).append((definition, compiled))
+            else:
+                self._rest.append((definition, compiled))
         self._cache: dict[tuple[str | None, str], StepMatch] = {}
 
     def match(self, keyword: str | None, text: str) -> StepMatch:
@@ -520,22 +930,48 @@ class Matcher:
     def _match(self, keyword: str | None, text: str) -> StepMatch:
         if len(text) > MAX_TEXT_CHARS:
             return StepMatch("unknown", reason=f"step text longer than {MAX_TEXT_CHARS} characters")
-        hits: list[StepDef] = []
-        unsure: list[StepDef] = []
+        found: list[tuple[StepDef, Compiled]] = []
         unread: list[StepDef] = []
-        placeholders = False
-        for definition, compiled in self._compiled:
-            keyed = definition.keyword is not None
-            if keyed and keyword is not None and definition.keyword != keyword:
+        why_unread: list[str] = []
+        for definition, compiled in self._exact.get(text, ()):
+            if definition.keyword is None or keyword is None or definition.keyword == keyword:
+                found.append((definition, compiled))
+        for definition, compiled in self._rest:
+            if (
+                definition.keyword is not None and keyword is not None
+                and definition.keyword != keyword
+            ):
                 continue
             if not compiled.evaluated:
                 unread.append(definition)
-            elif compiled.matches(text):
-                if keyed and keyword is None:
-                    unsure.append(definition)
-                else:
-                    hits.append(definition)
-                    placeholders = placeholders or compiled.placeholders
+                continue
+            unsafe = compiled.text_unsafe(text)
+            if unsafe is not None:
+                unread.append(definition)
+                why_unread.append(unsafe)
+                continue
+            if self.meter.spent:
+                unread.append(definition)
+                why_unread.append(LIMIT_REASON)
+                continue
+            try:
+                hit = compiled.matches(text, self.meter)
+            except _OverBudget:
+                unread.append(definition)
+                why_unread.append(LIMIT_REASON)
+                continue
+            if hit:
+                found.append((definition, compiled))
+        found.sort(key=lambda pair: pair[0].id)
+        hits: list[StepDef] = []
+        unsure: list[StepDef] = []
+        placeholders = False
+        for definition, compiled in found:
+            if definition.keyword is not None and keyword is None:
+                unsure.append(definition)
+            else:
+                hits.append(definition)
+                placeholders = placeholders or compiled.placeholders
         if unsure:
             return StepMatch(
                 "unknown", (*hits, *unsure),
@@ -546,10 +982,12 @@ class Matcher:
         if len(hits) > 1:
             return StepMatch("ambiguous", tuple(hits))
         if unread:
-            return StepMatch(
-                "unknown", tuple(unread),
-                "a step definition that was not evaluated could match",
+            reason = (
+                LIMIT_REASON if LIMIT_REASON in why_unread
+                else why_unread[0] if why_unread
+                else "a step definition that was not evaluated could match"
             )
+            return StepMatch("unknown", tuple(unread), reason)
         return StepMatch("unmatched")
 
 

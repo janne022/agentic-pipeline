@@ -535,7 +535,7 @@ class GraphStore:
                         node.file,
                         node.span[0] if node.span else None,
                         node.span[1] if node.span else None,
-                        _json(node.props),
+                        _json(_stored_props(node)),
                     ]
                 )
             for edge in facts.edges:
@@ -1247,6 +1247,20 @@ def load_state(store_path: Path) -> tuple[dict[str, FileFacts], str | None, str 
             int(raw.get("version", 0)),
         )
     return facts, data.get("git_sha"), data.get("snapshot_id")
+
+
+#: What the step matching reads from a scenario's facts. It stays in the facts
+#: of the file (``files`` table), not in the node row, so that every reader of
+#: the node rows (the graph view, ``neighbors``, ``definition``) shows a
+#: scenario as it did before step definitions were read.
+_MATCHING_INPUTS = ("background", "examples")
+
+
+def _stored_props(node: Any) -> dict[str, Any]:
+    props = node.props
+    if node.type == "scenario" and any(key in props for key in _MATCHING_INPUTS):
+        return {k: v for k, v in props.items() if k not in _MATCHING_INPUTS}
+    return props
 
 
 def _facts_dict(facts: FileFacts) -> dict[str, Any]:

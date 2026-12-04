@@ -29,8 +29,8 @@ from agentic_pipeline.repo_graph.stepmatch import (
     StepDef,
     compile_pattern,
     effective_keywords,
+    Meter,
     match_scenario,
-    regex_problem,
 )
 
 # --------------------------------------------------------------------------
@@ -87,7 +87,7 @@ class TestPatternForms:
         assert compile_pattern(PYTEST_BDD, "parse", "{{literal}} {a:w}").matches("{literal} abc")
 
     def test_parse_format_outside_the_simple_fields_is_not_evaluated(self) -> None:
-        for text in ("{n:Color}", "{n:3d}", "{n:Number+}", "{a}{b}"):
+        for text in ("{n:Color}", "{n:3d}", "{n:Number+}", "{a} and {a}"):
             assert not compile_pattern(PYTEST_BDD, "cfparse", text).evaluated, text
 
     def test_pytest_bdd_string_is_exact_and_case_sensitive(self) -> None:
@@ -108,7 +108,13 @@ class TestPatternForms:
     def test_flags_and_syntax_python_reads_differently_are_not_evaluated(self) -> None:
         assert not compile_pattern(CUCUMBER, "regex", "a", "g").evaluated
         assert not compile_pattern(CUCUMBER, "regex", "a", "u").evaluated
-        assert not compile_pattern(CUCUMBER, "regex", r"(?<n>a)").evaluated
+        assert compile_pattern(CUCUMBER, "regex", r"(?<n>a)").evaluated
+        assert not compile_pattern(PYTEST_BDD, "regex", r"(?<n>a)").evaluated
+        assert compile_pattern(PYTEST_BDD, "regex", r"(?P<n>a)").evaluated
+        assert not compile_pattern(CUCUMBER, "regex", r"(?P<n>a)").evaluated
+        for pattern in (r"(?=a)a", r"(?!a)b", r"(?<=a)b", r"\bword", r"(a)\1", r"(?i)a", r"a*+", r"a{,3}",
+                        r"[[a]]", r"[]a]", r"[a-\d]", r"a**", r"*a", r"(?P<n>a)(?P=n)", r"\Aa"):
+            assert not compile_pattern(PYTEST_BDD, "regex", pattern).evaluated, pattern
         assert not compile_pattern(CUCUMBER, "regex", r"\p{L}+").evaluated
         assert not compile_pattern(CUCUMBER, "regex", r"(").evaluated
         assert not compile_pattern(PYTEST_BDD, "regex", "a", "i").evaluated
@@ -120,6 +126,12 @@ class TestPatternForms:
 
 
 class TestSlowPatterns:
+    """No pattern from a repository can hang the build.
+
+    ``re`` is never run on them: they are parsed and simulated as a set of
+    states. The time limit is far above the normal cost (milliseconds).
+    """
+
     SLOW = [
         (r"^(a+)+$", "a" * 40 + "!"),
         (r"^(a|a)*$", "a" * 40 + "!"),
@@ -130,43 +142,232 @@ class TestSlowPatterns:
         (r"(x+x+)+y", "x" * 40),
         (r"^\d+\d+\d+\d+$", "1" * 60 + "x"),
         (r"(a?){50}a{50}", "a" * 50),
-        (r"(?=(a+)+b)a", "a" * 40),
-        (r"^(a+)\1$", "a" * 40 + "!"),
+        ("(a|a)?" * 26 + "b", "a" * 26),
+        ("a?" * 25 + "a" * 25, "a" * 25),
+        ("(.*)" * 20 + "x", "a" * 150),
+        (".*" * 30 + "x", "a" * 150),
+        ("(a|b|ab)*c" * 3, "ab" * 60),
+        ("(a{1,20}){1,10}b", "a" * 100),
+        (r"^(([a-z])+.)+[A-Z]([a-z])+$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"),
+        (r"(?:x*)*y", "x" * 150),
     ]
 
     @pytest.mark.parametrize("pattern,text", SLOW)
-    def test_known_slow_patterns_are_not_evaluated_and_cost_nothing(
-        self, pattern: str, text: str
-    ) -> None:
+    def test_known_slow_patterns_finish_at_once(self, pattern: str, text: str) -> None:
         started = time.perf_counter()
         for flavor in (CUCUMBER, PYTEST_BDD):
             compiled = compile_pattern(flavor, "regex", pattern)
-            assert not compiled.evaluated, (flavor, pattern)
-            result = Matcher(
-                [StepDef("d", flavor, None, "regex", pattern)]
-            ).match(None, text)
-            assert result.status == "unknown"
-        # Far above the cost of what is done here; a slow pattern would take hours.
+            assert compiled.evaluated, (flavor, pattern, compiled.reason)
+            assert compiled.matches(text) in (True, False)
+            result = Matcher([StepDef("d", flavor, None, "regex", pattern)]).match(None, text)
+            assert result.status in ("matched", "unmatched")
+        # A backtracking engine takes hours on several of these.
+        assert time.perf_counter() - started < 2.0
+
+    def test_the_answers_of_the_slow_patterns_are_right(self) -> None:
+        def js(pattern: str, text: str) -> bool:
+            return compile_pattern(CUCUMBER, "regex", pattern).matches(text)
+
+        def py(pattern: str, text: str) -> bool:
+            return compile_pattern(PYTEST_BDD, "regex", pattern).matches(text)
+
+        assert not js("(a|a)?" * 26 + "b", "a" * 26)
+        assert js("a?" * 25 + "a" * 25, "a" * 25) and py("a?" * 25 + "a" * 25, "a" * 25)
+        assert not py("a?" * 25 + "a" * 25, "a" * 24), "fullmatch needs 25"
+        assert not js(r"^(a+)+$", "a" * 40 + "!") and js(r"^(a+)+$", "a" * 40)
+        assert js("(.*)" * 20 + "x", "a" * 100 + "x") and not js("(.*)" * 20 + "x", "a" * 100)
+
+    def test_expressions_and_parse_patterns_with_many_wildcards_are_cheap(self) -> None:
+        started = time.perf_counter()
+        for text in ("{}" * 60 + "x", "{} " * 40 + "x", "{int}" * 40 + "x", "{string}{}" * 15 + "x"):
+            compiled = compile_pattern(CUCUMBER, "expression", text)
+            assert compiled.evaluated, (text, compiled.reason)
+            assert not compiled.matches("a" * 150), text
+        for kind in ("parse", "cfparse"):
+            for text in ("{}" * 60 + "x", "{:d}" * 5 + "{}" * 20 + "x"):
+                compiled = compile_pattern(PYTEST_BDD, kind, text)
+                assert compiled.evaluated, (text, compiled.reason)
+                assert not compiled.matches("a" * 150), text
         assert time.perf_counter() - started < 2.0
 
     def test_harmless_patterns_stay_evaluated(self) -> None:
         for pattern in (r"^I have (\d+) cukes$", r"^(?:a|b) and (\w+)$", r"(x+)y", r"^a{2,5}b?$"):
-            assert regex_problem(pattern, js=True) is None, pattern
+            assert compile_pattern(CUCUMBER, "regex", pattern).evaluated, pattern
+            assert compile_pattern(PYTEST_BDD, "regex", pattern).evaluated, pattern
 
-    def test_long_patterns_and_long_step_text_are_limited(self) -> None:
-        assert "longer" in regex_problem("a" * 400, js=False)
+    def test_limits_on_pattern_states_depth_and_text(self) -> None:
+        assert "longer" in compile_pattern(PYTEST_BDD, "regex", "a" * 400).reason
         assert not compile_pattern(CUCUMBER, "expression", "x" * 400).evaluated
-        matcher = Matcher([StepDef("d", CUCUMBER, None, "expression", "short")])
+        assert "states" in compile_pattern(PYTEST_BDD, "regex", "(a{100}){100}").reason
+        assert "states" in compile_pattern(PYTEST_BDD, "regex", "a{100}" * 11).reason
+        assert compile_pattern(PYTEST_BDD, "regex", "a{100}" * 9).evaluated
+        assert "above" in compile_pattern(PYTEST_BDD, "regex", "a{101}").reason
+        assert "nested" in compile_pattern(PYTEST_BDD, "regex", "(" * 60 + "a" + ")" * 60).reason
+        assert compile_pattern(PYTEST_BDD, "regex", "(" * 30 + "a" + ")" * 30).evaluated
+        matcher = Matcher([StepDef("d", CUCUMBER, None, "expression", "short {int}")])
         assert matcher.match(None, "y" * 500).status == "unknown"
 
-    def test_the_slow_text_would_in_fact_be_slow(self) -> None:
-        """Documents why the check exists: the same pattern is exponential in `re`."""
+    def test_a_text_with_a_line_break_or_astral_character_is_not_answered(self) -> None:
+        matcher = Matcher([StepDef("d", CUCUMBER, None, "regex", "a.c")])
+        assert matcher.match(None, "abc").status == "matched"
+        broken = matcher.match(None, "a\nc")
+        assert broken.status == "unknown" and "line break" in broken.reason
+        assert matcher.match(None, "a\U0001F600c").status == "unknown", "JavaScript counts UTF-16 units"
+        py = Matcher([StepDef("d", PYTEST_BDD, None, "regex", "a.c")])
+        assert py.match(None, "a\U0001F600c").status == "matched"
+
+    def test_the_total_budget_makes_the_remaining_steps_unknown_in_a_fixed_order(self) -> None:
+        definitions = [
+            StepDef("p", CUCUMBER, None, "expression", "count {int} things"),
+            StepDef("x", CUCUMBER, None, "expression", "plain text"),
+        ]
+
+        def run(limit: int) -> list[tuple[str, str | None]]:
+            matcher = Matcher(definitions, Meter(limit))
+            out = []
+            for n in range(40):
+                result = matcher.match(None, f"count {n} things")
+                out.append((result.status, result.reason))
+            out.append((matcher.match(None, "plain text").status, None))
+            return out
+
+        full = run(10**9)
+        assert {status for status, _ in full[:40]} == {"matched"}
+        cut = run(60)
+        assert cut == run(60), "the same input gives the same answer"
+        statuses = [status for status, _ in cut[:40]]
+        first = statuses.index("unknown")
+        assert 0 < first < 40
+        assert set(statuses[:first]) == {"matched"} and set(statuses[first:]) == {"unknown"}
+        assert "limit" in cut[first][1]
+        assert cut[40][0] == "matched", "a plain text pattern is looked up, not simulated"
+
+    def test_plain_text_is_looked_up_not_simulated(self) -> None:
+        meter = Meter()
+        matcher = Matcher([StepDef(f"d{i}", CUCUMBER, None, "expression", f"step {i}") for i in range(500)], meter)
+        for i in range(500):
+            assert matcher.match(None, f"step {i}").status == "matched"
+        assert meter.work == 0
+
+    def test_the_engine_reads_nothing_through_re(self) -> None:
+        """No call of ``re`` compiles a repository pattern: the module has no ``re.compile``."""
+        import inspect
+
+        from agentic_pipeline.repo_graph import stepmatch
+
+        source = inspect.getsource(stepmatch)
+        assert "re.compile(value" not in source and "re.fullmatch(" not in source
+        assert "re.search(" not in source and "re.match(" not in source
+
+
+# --------------------------------------------------------------------------
+# The engine against Python's re, on random small patterns
+# --------------------------------------------------------------------------
+
+_ATOMS = ["a", "b", "A", "1", " ", "_", "-", ".", r"\d", r"\w", r"\s", r"\D", r"\W", r"\S", r"\.", r"\-",
+          "[ab]", "[^a1]", "[a-c]", r"[\d_]", r"[^\s]", "[A-Cb]", r"[\w-]", "[.]", "[+-]", r"\x61"]
+_EXTRA = ["é", "É", "٣", " "]
+
+
+def _random_pattern(rng: random.Random, depth: int = 0) -> str:
+    branches = []
+    for _ in range(rng.choice([1, 1, 1, 2, 3])):
+        pieces = []
+        for _ in range(rng.choice([0, 1, 2, 2, 3, 4])):
+            roll = rng.random()
+            if roll < 0.07:
+                pieces.append(rng.choice(["^", "$"]))
+                continue
+            if roll < 0.28 and depth < 3:
+                inner = _random_pattern(rng, depth + 1)
+                atom = "(" + inner + ")" if rng.random() < 0.5 else "(?:" + inner + ")"
+            else:
+                atom = rng.choice(_ATOMS)
+            if rng.random() < 0.4:
+                atom += rng.choice(["*", "+", "?", "{2}", "{1,2}", "{0,3}", "{2,}", "{0}"])
+                if rng.random() < 0.3:
+                    atom += "?"
+            pieces.append(atom)
+        branches.append("".join(pieces))
+    return "|".join(branches)
+
+
+def _random_text(rng: random.Random, alphabet: str) -> str:
+    return "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 7)))
+
+
+class TestEngineAgainstRe:
+    ASCII = "abAB1 _-.+"
+
+    @staticmethod
+    def _reference(pattern: str, flags: int, fullmatch: bool, text: str) -> bool:
+        compiled = __import__("re").compile(pattern, flags)
+        return (compiled.fullmatch(text) if fullmatch else compiled.search(text)) is not None
+
+    def test_python_semantics_on_random_patterns(self) -> None:
+        rng = random.Random(421)
+        checked = 0
+        for _ in range(2500):
+            pattern = _random_pattern(rng)
+            if len(pattern) > 300:
+                continue
+            compiled = compile_pattern(PYTEST_BDD, "regex", pattern)
+            assert compiled.evaluated, (pattern, compiled.reason)
+            for _ in range(6):
+                text = _random_text(rng, self.ASCII + "".join(rng.sample(_EXTRA, 2)))
+                assert compiled.matches(text) == self._reference(pattern, 0, True, text), (pattern, text)
+                checked += 1
+        assert checked > 12000
+
+    def test_javascript_semantics_on_random_patterns(self) -> None:
         import re
 
-        started = time.perf_counter()
-        assert re.fullmatch(r"(a+)+$", "a" * 20 + "!") is None
-        # No assertion on the time: it is the reason, not the result.
-        assert time.perf_counter() - started >= 0
+        rng = random.Random(422)
+        for _ in range(2500):
+            pattern = _random_pattern(rng)
+            if len(pattern) > 300:
+                continue
+            for flags, js_flags in ((0, ""), (re.IGNORECASE, "i")):
+                compiled = compile_pattern(CUCUMBER, "regex", pattern, js_flags)
+                assert compiled.evaluated, (pattern, compiled.reason)
+                for _ in range(4):
+                    text = _random_text(rng, self.ASCII)
+                    assert compiled.matches(text) == self._reference(
+                        pattern, re.ASCII | flags, False, text
+                    ), (pattern, js_flags, text)
+
+    def test_parse_format_is_a_whole_case_insensitive_match(self) -> None:
+        import re
+
+        rng = random.Random(423)
+        pieces = [("{}", ".+"), ("{n:d}", r"[-+ ]?\d+"), ("{x:w}", r"\w+"), ("{f:f}", r"[-+ ]?\d+\.\d+"),
+                  ("a", "a"), ("B", "B"), (" ", " "), ("{{", r"\{"), (".", r"\.")]
+        for _ in range(1500):
+            chosen = [rng.choice(pieces) for _ in range(rng.randint(1, 5))]
+            names = [p for p, _ in chosen if p.startswith("{") and p != "{{" and p != "{}"]
+            if len(set(names)) != len(names):
+                continue
+            text = "".join(p for p, _ in chosen)
+            regex = "".join(r for _, r in chosen)
+            compiled = compile_pattern(PYTEST_BDD, "parse", text)
+            if not compiled.evaluated:
+                continue
+            reference = re.compile(regex, re.IGNORECASE | re.DOTALL)
+            for _ in range(5):
+                step = _random_text(rng, "aAbB1 .-+{f")
+                assert compiled.matches(step) == (reference.fullmatch(step) is not None), (text, step)
+
+    def test_javascript_differs_from_python_where_the_tools_differ(self) -> None:
+        for pattern, text in ((r"\d", "٣"), (r"\w", "é"), (r"a$", "a")):
+            js = compile_pattern(CUCUMBER, "regex", pattern).matches(text)
+            py = compile_pattern(PYTEST_BDD, "regex", pattern).matches(text)
+            assert js is (pattern == r"a$") and py is True
+        assert compile_pattern(CUCUMBER, "regex", r"^\s$").matches(" ")
+        assert compile_pattern(CUCUMBER, "regex", r"^\s$").matches("﻿")
+        assert not compile_pattern(CUCUMBER, "regex", r"^\s$").matches("\x1c")
+        assert compile_pattern(PYTEST_BDD, "regex", r"\s").matches("\x1c")
+        assert not compile_pattern(CUCUMBER, "regex", "^k$", "i").matches("K")
+        assert compile_pattern(CUCUMBER, "regex", "^É$", "i").matches("é")
 
 
 class TestMatching:
@@ -617,6 +818,61 @@ class TestCucumberRepository:
             store.close()
         assert count == 0
 
+    def test_a_re_exported_given_is_not_a_step_where_it_is_exported_or_imported_again(
+        self, tmp_path: Path, backend: str
+    ) -> None:
+        repo = _cucumber_repo(tmp_path)
+        _w(repo / "features" / "support" / "bdd.ts", (
+            "export { Given, When } from '@cucumber/cucumber';\n"
+            "import { Then } from '@cucumber/cucumber';\n"
+            "export { Then };\n"
+        ))
+        _w(repo / "features" / "support" / "again.ts", (
+            "import { Given, Then as T } from './bdd';\n"
+            "Given('again one', () => {});\nT('again two', () => {});\n"
+        ))
+
+        report = build_graph(repo, incremental=False)
+
+        store = GraphStore.open(report.store_path, mode="read")
+        try:
+            files = [r[0] for r in store.connection.execute(
+                "SELECT DISTINCT file FROM nodes WHERE type = 'step'"
+            ).fetchall()]
+        finally:
+            store.close()
+        assert files == ["features/support/steps.ts"], "the import decides, a re-export is not followed"
+
+    def test_default_and_namespace_imports_and_aliases_of_the_package_work(
+        self, tmp_path: Path, backend: str
+    ) -> None:
+        repo = tmp_path / "ns"
+        _w(repo / "features" / "support" / "a.ts", (
+            "import * as cuke from '@cucumber/cucumber';\n"
+            "import { Given as Gv, defineStep as Def } from '@cucumber/cucumber';\n"
+            "cuke.Then('ns then', () => {});\nGv('aliased given', () => {});\nDef('aliased define', () => {});\n"
+            "cuke.Before(() => {});\n"
+        ))
+        _w(repo / "features" / "support" / "b.py", (
+            "import pytest_bdd as bdd\nfrom pytest_bdd import parsers as p\n\n\n"
+            "@bdd.given(p.parse('py {n:d}'))\ndef one():\n    return 1\n\n\n"
+            "@bdd.scenario('x.feature', 'y')\ndef scen():\n    return 1\n"
+        ))
+        _w(repo / "f.feature", "Feature: F\n  Scenario: s\n    Given aliased given\n    Then ns then\n")
+
+        report = build_graph(repo, incremental=False)
+
+        store = GraphStore.open(report.store_path, mode="read")
+        try:
+            names = sorted(r[0] for r in store.connection.execute(
+                "SELECT name FROM nodes WHERE type = 'step'"
+            ).fetchall())
+        finally:
+            store.close()
+        assert names == [
+            "'aliased define'", "'aliased given'", "'ns then'", "p.parse('py {n:d}')",
+        ]
+
 
 PY_STEPS = """\
 import re
@@ -1028,3 +1284,43 @@ class TestBound:
         for scenario in result["features"][0]["scenarios"]:
             for row in scenario["unmatched"] + scenario["unknown"]:
                 assert row["name"].startswith("no match")
+
+    def test_many_scenarios_candidates_and_long_names_fit_the_bound(
+        self, tmp_path: Path, backend: str
+    ) -> None:
+        repo = _cucumber_repo(tmp_path)
+        shared = "\n".join(
+            f"Given('shared step', () => {{}});  // copy {i}" for i in range(40)
+        )
+        long_pattern = "x" * 3000
+        _w(repo / "features" / "support" / "many.ts", (
+            "import { Given, When } from '@cucumber/cucumber';\nimport { cook } from '../../src/lib';\n"
+            + shared + "\n"
+            + "".join(f"When('{long_pattern}{i}', () => {{ cook({i}); }});\n" for i in range(30))
+        ))
+        scenarios = "\n".join(
+            f"  Scenario: scenario {i} " + "n" * 700 + "\n"
+            f"    Given shared step\n    When {long_pattern}{i % 30}\n    Then " + "u" * 900 + f" {i}\n"
+            for i in range(150)
+        )
+        _w(repo / "features" / "big.feature", f"Feature: Big\n{scenarios}\n")
+        report = build_graph(repo, incremental=False)
+
+        for kind, value in (("feature-map", "Big"), ("tests", "cook")):
+            result = query_graph(report.store_path, kind, value)
+            raw = json.dumps(result, sort_keys=True).encode("utf-8")
+            assert len(raw) <= 16 * 1024, (kind, len(raw))
+            assert result["omitted"]["rows"] > 0, kind
+            # Every row kept is whole: rows are dropped, never cut in the middle.
+            json.loads(raw)
+
+    def test_a_lone_surrogate_in_the_query_is_shown_escaped_not_a_crash(
+        self, tmp_path: Path, backend: str
+    ) -> None:
+        report = build_graph(_cucumber_repo(tmp_path), incremental=False)
+
+        for kind in ("feature-map", "tests"):
+            result = query_graph(report.store_path, kind, "\ud800 Cukes")
+            raw = json.dumps(result, sort_keys=True).encode("utf-8")
+            assert len(raw) <= 16 * 1024
+            assert result["query"] == "\\ud800 Cukes"
