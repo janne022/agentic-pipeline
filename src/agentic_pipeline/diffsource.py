@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .g0 import parse_diff
+from .g0 import decode_diff, parse_diff
 
 DIFF_EXIT_ERROR = 2
 
@@ -138,12 +138,13 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _git_file_text(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """git output that holds FILE text (a diff): UTF-8, undecodable bytes become
-    U+FFFD (#558). Text mode keeps universal newlines, as before. Refs and paths
-    go through `_git`, which stays strict."""
-    return subprocess.run(
-        ["git", *args], cwd=repo, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", check=False,
-    )
+    U+FFFD (#558), and no universal newlines: a lone CR stays in its line (a diff
+    line ends at LF only). The streams are decoded here, so `stdout` and `stderr`
+    are text as before. Refs and paths go through `_git`, which stays strict."""
+    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, check=False)
+    proc.stdout = decode_diff(proc.stdout or b"")
+    proc.stderr = decode_diff(proc.stderr or b"")
+    return proc
 
 
 def _commit_exists(repo: Path, ref: str) -> bool:
@@ -496,7 +497,8 @@ def read_diff(
     # An explicit diff file is taken at its word — it IS the named evidence.
     if diff_path is not None:
         try:
-            text = Path(diff_path).read_text(encoding="utf-8")
+            # Bytes, decoded strictly as before: a diff file may hold a lone CR.
+            text = Path(diff_path).read_bytes().decode("utf-8")
         except OSError as exc:
             raise DiffCommandError(
                 f"could not read the diff file: {exc}",

@@ -30,6 +30,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from g0 import split_diff_lines
+
 
 def run(repo_root: Path, diff: str) -> tuple[list[str], list[str]]:
     """Run the gate. Returns ``(violations, notes)``.
@@ -77,9 +79,9 @@ def run(repo_root: Path, diff: str) -> tuple[list[str], list[str]]:
 def _touched_files(diff: str) -> set[str]:
     """Paths named by the diff, both sides, minus the /dev/null of additions."""
     touched: set[str] = set()
-    for line in diff.splitlines():
+    for line in split_diff_lines(diff):
         if line.startswith("diff --git "):
-            for part in line.split(" "):
+            for part in line.rstrip("\r").split(" "):
                 if part.startswith(("a/", "b/")) and part[2:] != "/dev/null":
                     touched.add(part[2:])
     return touched

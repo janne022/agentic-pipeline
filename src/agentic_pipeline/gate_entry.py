@@ -22,6 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .g0 import decode_diff
 from .runner import (
     format_gate_report, format_run_summary, print_report_line, run_checks,
     write_step_summary,
@@ -86,14 +87,16 @@ def _read_diff(root: Path, label: str):
         declared = None
 
     command = f"git diff --unified=0 {spec}"
+    # Bytes, decoded by `decode_diff`: text mode would turn a lone CR in an
+    # added line into a line end, and the gates would not see the rest of it.
     proc = subprocess.run(
         ["git", "diff", "--unified=0", spec],
-        cwd=root, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", check=False,
+        cwd=root, capture_output=True, check=False,
     )
+    diff_text = decode_diff(proc.stdout or b"")
     if proc.returncode != 0:
         print(f"{label}: `{command}` exited {proc.returncode}: "
-              f"{(proc.stderr or '').strip()}", file=sys.stderr)
+              f"{decode_diff(proc.stderr or b'').strip()}", file=sys.stderr)
         print("no gate ran: the diff could not be obtained.", file=sys.stderr)
         raise SystemExit(2)
 
@@ -103,14 +106,14 @@ def _read_diff(root: Path, label: str):
     }
     if declared is not None:
         receipt["declared"] = declared
-    if not proc.stdout.strip():
+    if not diff_text.strip():
         receipt["state"] = "EMPTY"
         receipt["state_reason"] = f"no changes against {base}"
         print(f"EMPTY (no changes against {base})", file=sys.stderr)
     else:
         print(f"base: {base}", file=sys.stderr)
         print(f"command: {command}", file=sys.stderr)
-    return proc.stdout, receipt
+    return diff_text, receipt
 
 
 def _git(root: Path, *args):

@@ -175,8 +175,9 @@ LINE_ENDS = {
 
 @pytest.mark.parametrize("kind", sorted(LINE_ENDS))
 def test_valid_utf8_diff_text_is_what_text_mode_gave(tmp_path, kind):
-    """For valid UTF-8 the diff text equals the strict UTF-8 text with universal
-    newlines, i.e. what ``text=True`` gave on Linux, so line splitting is unchanged."""
+    """For valid UTF-8 the diff text equals the strict UTF-8 text, character for
+    character. It used to equal it with universal newlines (``text=True``); a diff
+    line now ends at LF only, so a lone CR stays in its line (test_diff_line_ends)."""
     from agentic_pipeline.diffsource import read_diff
 
     body = b"a = 1" + LINE_ENDS[kind] + b"b = '\xc3\x8d'\n" + LAZY.encode() + b"\n"
@@ -184,9 +185,9 @@ def test_valid_utf8_diff_text_is_what_text_mode_gave(tmp_path, kind):
     receipt = read_diff(repo, diff_source="HEAD~1...HEAD")
     raw = subprocess.run(["git", "diff", "--unified=0", "HEAD~1...HEAD"], cwd=repo,
                          capture_output=True, check=True).stdout
-    expected = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    expected = raw.decode("utf-8")
     assert receipt.text == expected
-    assert receipt.text.splitlines() == expected.splitlines()
+    assert receipt.text.split("\n") == expected.split("\n")
 
 
 @pytest.mark.parametrize("kind", sorted(LINE_ENDS))
