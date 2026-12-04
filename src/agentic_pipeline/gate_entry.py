@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .g0 import decode_diff
+from .gitdiff import read_range_diff
 from .runner import (
     format_gate_report, format_run_summary, print_report_line, run_checks,
     write_step_summary,
@@ -89,14 +89,12 @@ def _read_diff(root: Path, label: str):
     command = f"git diff --unified=0 {spec}"
     # Bytes, decoded by `decode_diff`: text mode would turn a lone CR in an
     # added line into a line end, and the gates would not see the rest of it.
-    proc = subprocess.run(
-        ["git", "diff", "--unified=0", spec],
-        cwd=root, capture_output=True, check=False,
-    )
-    diff_text = decode_diff(proc.stdout or b"")
-    if proc.returncode != 0:
-        print(f"{label}: `{command}` exited {proc.returncode}: "
-              f"{decode_diff(proc.stderr or b'').strip()}", file=sys.stderr)
+    # Files git shows as binary but that are text are read again as text.
+    got = read_range_diff(root, spec)
+    diff_text = got.text
+    if got.returncode != 0:
+        print(f"{label}: `{got.command}` exited {got.returncode}: "
+              f"{got.stderr}", file=sys.stderr)
         print("no gate ran: the diff could not be obtained.", file=sys.stderr)
         raise SystemExit(2)
 
@@ -113,6 +111,9 @@ def _read_diff(root: Path, label: str):
     else:
         print(f"base: {base}", file=sys.stderr)
         print(f"command: {command}", file=sys.stderr)
+    note = got.note()
+    if note:
+        print(note, file=sys.stderr)
     return diff_text, receipt
 
 

@@ -42,6 +42,7 @@ VENDORED_MODULES = (
     "agentdocs.py",
     "contractorphans.py",
     "runner.py",
+    "gitdiff.py",
     "gate_entry.py",
 )
 
