@@ -22,7 +22,7 @@ from typing import Mapping
 
 GIT_PREFIX = ("--no-replace-objects",)
 GIT_ENV_ALLOWED = ("GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
-                   "GIT_TEST_ASSUME_DIFFERENT_OWNER")
+                   "GIT_TEST_ASSUME_DIFFERENT_OWNER")  # g0:allow:secrets git variable name, not a credential
 _CONFIG_PAIR = re.compile(r"GIT_CONFIG_(KEY|VALUE)_[0-9]+")
 
 

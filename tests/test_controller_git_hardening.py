@@ -39,10 +39,10 @@ def modes(findings):
 
 def test_env_drops_redirecting_variables_and_keeps_configuration(monkeypatch):
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE",  # g0:allow:secrets git variable names, not credentials
                  "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
-                 "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_CEILING_DIRECTORIES", "GIT_ATTR_SOURCE",
-                 "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE"):
+                 "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_CEILING_DIRECTORIES", "GIT_ATTR_SOURCE",  # g0:allow:secrets git variable names, not credentials
+                 "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE"):  # g0:allow:secrets git variable names, not credentials
         monkeypatch.setenv(name, "x")
     for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_GLOBAL",
                  "GIT_CONFIG_SYSTEM"):
@@ -138,7 +138,7 @@ def test_correction_hash_of_an_ordinary_change_is_the_recorded_value(tmp_path):
     assert correction_diff_hash(repo, base, [TEST_FILE]) == FIXED_CORRECTION_HASH
 
 
-FIXED_CORRECTION_HASH = "4984871a20561dc1ed79c7a170151986637296724e7f28c4b93a35f410c619e3"
+FIXED_CORRECTION_HASH = "4984871a20561dc1ed79c7a170151986637296724e7f28c4b93a35f410c619e3"  # g0:allow:secrets sha256 of a diff, not a credential
 
 
 def test_correction_hash_reads_the_real_commits(tmp_path, monkeypatch):
@@ -214,7 +214,7 @@ def test_worktree_in_a_sub_directory_of_a_repository_is_accepted(tmp_path):
 
 def test_safe_directory_from_the_environment_keeps_working(tmp_path, monkeypatch):
     repo, _sub, old, new = nested(tmp_path)
-    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")  # g0:allow:secrets git test variable, not a credential
     if run_git(repo, ["rev-parse", "HEAD"]).returncode == 0:
         pytest.skip("this git does not refuse a repository of another owner")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
