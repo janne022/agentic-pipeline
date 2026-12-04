@@ -142,6 +142,9 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
     unless its extension is on ``gitdiff.BINARY_EXTENSIONS`` (a screenshot baseline,
     an image or data fixture under ``tests/`` changes in ordinary work and is data,
     not a check; refusing each would make every baseline update a test correction).
+    A changed fixture of another binary extension (``.dat``, ``.mat``, ``.obj``) is
+    a finding: the user files a test correction naming its path (it covers this
+    mode by path), or renames the fixture to a listed extension.
     Gap: a text test file whose name carries such an extension and that is replaced
     by binary data is not seen. Added files give nothing, deleted ones
     ``deleted_protected_file`` as before.

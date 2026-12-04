@@ -29,6 +29,20 @@ sqlite, UTF-16 and Latin-1 text, ...). Accepted gap: a script with a NUL whose
 extension is unknown, that starts without `#!`, and that holds bytes which are no
 UTF-8 or a control character in its first 64 KiB, is not read.
 
+`BINARY_EXTENSIONS` only matters for a file with a NUL (or one that stays binary): a
+text file with such an extension and no NUL is read like any other. A binary fixture
+whose extension is not on the list (`.dat`, `.mat`, `.obj`, `.nc`, ...) and that a
+protected path holds is a `binary_protected_modified` finding when it changes
+(`protected_set`); the user then files a test correction naming the path (the
+approved correction covers the finding by path), or renames the fixture to a listed
+extension.
+
+A type change (a file replaced by a symlink or a submodule, and back) is printed by
+git as two blocks for one path: the old side deleted, then the new side added. Both
+stay, in git's order. The deleted side needs no text; if the new side is binary-marked
+it is read as text under the rules above, and the old side must be the block the first
+read printed, or the read fails.
+
 User and repository configuration cannot change the text: external diff drivers,
 textconv, colour and path prefixes are fixed on the command line, and paths go to
 git literally. When a later git command fails, the whole read fails with that
@@ -69,7 +83,18 @@ BINARY_EXTENSIONS = frozenset({
     ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".sqlite", ".sqlite3", ".db",
     ".exe", ".dll", ".so", ".dylib", ".class", ".pyc", ".wasm", ".bin", ".o", ".a",
     ".mp3", ".mp4", ".mov", ".avi", ".ogg", ".wav",
+    # Data and model files, media, packages and office formats kept as fixtures or assets.
+    ".npy", ".npz", ".parquet", ".feather", ".arrow", ".avro", ".orc", ".pkl",
+    ".pickle", ".joblib", ".h5", ".hdf5", ".onnx", ".pt", ".safetensors", ".duckdb",
+    ".mdb", ".heic", ".avif", ".icns", ".psd", ".webm", ".mkv", ".m4a", ".flac",
+    ".aac", ".zst", ".lz4", ".lzma", ".whl", ".egg", ".nupkg", ".apk", ".deb", ".rpm",
+    ".iso", ".dmg", ".msi", ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".odt",
+    ".ods", ".gmo",
 })
+# Left out although binary formats, because a text file of that name can hold code or a
+# secret: .obj (Wavefront models), .mat (Unity materials are YAML), .lib (Spice and
+# liberty libraries), .nc (G-code), .br, .pth (Python path files hold paths and
+# `import` lines), .mo (Modelica source), .pdb (Protein Data Bank text).
 _ALLOWED_CONTROL = frozenset("\t\n\r\x0c\x1b")
 
 # Fixed so that configuration (diff.external, diff.noprefix, color.ui, ...) cannot
@@ -138,6 +163,16 @@ def _blocks(text: str) -> list[list[str]]:
 def _is_binary_block(block: list[str]) -> bool:
     return any(ln.startswith("Binary files ") and ln.endswith(" differ")
                for ln in block[1:])
+
+
+def _is_deleted_block(block: list[str]) -> bool:
+    """The block of a file that is gone (the header lines come before any content)."""
+    for ln in block[1:]:
+        if ln.startswith("deleted file mode "):
+            return True
+        if ln.startswith(("--- ", "+++ ", "@@ ", "Binary files ")):
+            return False
+    return False
 
 
 def _join(blocks: list[list[str]]) -> str:
@@ -329,37 +364,51 @@ def _read_as_text(root: Path, spec: "str | tuple[str, ...]", text: str,
                       f"{len(binary_idx)} in the diff")
     raw = _raw(root, spec, flags)
 
-    todo: list[tuple[int, str | None, str]] = []  # block index, old path, new path
-    probe: list[tuple[int, str | None, str, str]] = []
+    # block index, old path, new path, blocks git prints for the path (2 for a type change)
+    todo: list[tuple[int, str | None, str, int]] = []
+    probe: list[tuple[int, str | None, str, str, int]] = []
     for idx, (_b, old, new) in zip(binary_idx, stats):
         status, oid, mode = raw.get(new, ("M", _ZERO_OID, "100644"))
-        if status == "D" or mode == "160000":
+        # A deleted side needs no text: a deleted file, or the old side of a type change
+        # (file to link or submodule), whose second block holds the new side.
+        if status == "D" or mode == "160000" or _is_deleted_block(blocks[idx]):
             continue
+        span = 2 if status == "T" else 1
         if _wants_text(new):
-            todo.append((idx, old, new))
+            todo.append((idx, old, new, span))
         else:
-            probe.append((idx, old, new, oid))
-    heads = _blob_heads(root, sorted({o for *_x, o in probe if o != _ZERO_OID}))
-    for idx, old, new, oid in probe:
+            probe.append((idx, old, new, oid, span))
+    heads = _blob_heads(root, sorted({o for _i, _o, _n, o, _s in probe if o != _ZERO_OID}))
+    for idx, old, new, oid, span in probe:
         head = _worktree_head(root, new) if oid == _ZERO_OID else heads[oid]
         if b"\0" not in head[:NUL_PROBE_BYTES] or _looks_like_text(new, head):
-            todo.append((idx, old, new))
+            todo.append((idx, old, new, span))
     todo.sort()
     if not todo:
         return text, []
 
     replaced: list[list[str]] = []
-    entries = [(old, new) for _i, old, new in todo]
+    entries = [(old, new) for _i, old, new, _s in todo]
     for paths in _chunks(entries):
         out = _git(root, ["diff", "--text", "--unified=0", *flags, *_revs(spec),
                           "--", *paths])
         replaced.extend(_blocks(decode_diff(out)))
-    if len(replaced) != len(todo) or any(_is_binary_block(b) for b in replaced):
+    expected = sum(span for *_x, span in todo)
+    if len(replaced) != expected or any(_is_binary_block(b) for b in replaced):
         raise _Failed("git diff --text --unified=0", 1,
                       f"read {len(replaced)} block(s) for {len(todo)} file(s)")
-    for (idx, _old, _new), block in zip(todo, replaced):
-        blocks[idx] = block
-    return _join(blocks), [new for _i, _old, new in todo]
+    at = 0
+    for idx, _old, _new, span in todo:
+        if span == 2:
+            # The old side comes first and is a text block already: it must be what the
+            # first read printed, so that nothing is doubled or lost.
+            if idx == 0 or blocks[idx - 1] != replaced[at]:
+                raise _Failed("git diff --text --unified=0", 1,
+                              f"the old side of {_new} changed between two reads")
+            at += 1
+        blocks[idx] = replaced[at]
+        at += 1
+    return _join(blocks), [new for _i, _old, new, _s in todo]
 
 
 def read_range_diff(root: Path, spec: "str | tuple[str, ...]", *,

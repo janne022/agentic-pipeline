@@ -1,6 +1,7 @@
 """Test-correction request and independent approval (#149 PR 2)."""
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import subprocess
 import sys
@@ -160,3 +161,34 @@ def test_approval_invalidates_evidence(env):
     with sqlite3.connect(env.db) as db:
         assert db.execute("SELECT valid FROM evidence_records").fetchone()[0] == 0
         assert db.execute("SELECT state, verified_evidence_id FROM milestones WHERE milestone_id = 'M1'").fetchone() == ("QUEUED", None)
+
+
+def test_a_request_open_before_the_binary_marked_hash_is_refused_and_can_be_requested_again(env):
+    """A request filed before #568 for a file git marks binary holds the old hash (the text of
+    `git diff`, with abbreviated ids only). It is refused as stale, with the hashes to
+    review, and a new request for the same paths carries the new hash and can be approved."""
+    paths = ["tests/test_a.py"]
+    (env.repo / ".gitattributes").write_text("tests/test_a.py binary\n")
+    _git(env.repo, "add", ".gitattributes")
+    _git(env.repo, "commit", "-qm", "mark binary")
+    legacy = hashlib.sha256(subprocess.check_output(
+        ["git", "diff", "--no-renames", "--no-ext-diff", "-U0", env.base, "HEAD", "--", *paths],
+        cwd=env.repo)).hexdigest()
+    new = tc.correction_diff_hash(env.repo, env.base, paths)
+    assert legacy != new
+    # the row as the old code wrote it
+    cid = env.request(paths)["correction_id"]
+    with sqlite3.connect(env.db) as db:
+        db.execute("UPDATE test_corrections SET diff_hash = ? WHERE correction_id = ?", (legacy, cid))
+    for presented in (new, legacy):
+        with pytest.raises(env.mod.ControllerError) as exc:
+            env.ctrl.approve_test_correction("f", cid, approver="reviewer", diff_hash=presented,
+                                             contract_hash=env.contract_hash)
+        assert exc.value.code == "stale_test_correction"
+        assert "review the current diff" in exc.value.required_action
+    with pytest.raises(env.mod.ControllerError) as exc:  # the old hash cannot file a new request
+        env.ctrl.request_test_correction("f", requester="w", reason="r", paths=paths, diff_hash=legacy)
+    assert exc.value.code == "stale_test_correction"
+    again = env.request(paths)
+    assert again["diff_hash"] == new and again["correction_id"] != cid
+    env.approve(again["correction_id"], paths)
