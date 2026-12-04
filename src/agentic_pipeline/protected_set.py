@@ -15,6 +15,7 @@ import re
 import subprocess
 from typing import Iterable
 
+from .gitdiff import BINARY_EXTENSIONS, read_range_diff
 from .g0 import _header_block, decode_diff, diff_header_paths, line_parts, split_diff_lines
 
 SKIP_MARKER = re.compile(
@@ -33,6 +34,9 @@ THRESHOLD_ASSIGN = re.compile(
 CASE_IDS = re.compile(r"case_ids\b")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 QUOTED = re.compile(r"""['"]([^'"]+)['"]""")
+
+
+BINARY_DETAIL = "protected file is binary after the change and cannot be read; its change cannot be judged"
 
 
 @dataclass(frozen=True)
@@ -65,11 +69,15 @@ def _parse(diff: str) -> dict[str, dict]:
             else:
                 m = re.match(r"diff --git a/(.*) b/(.*)$", line)
                 key, old = (m.group(2), m.group(1)) if m else (line, "")
-            cur = files.setdefault(key, {"added": [], "removed": [], "deleted": False, "old": old})
+            cur = files.setdefault(key, {"added": [], "removed": [], "deleted": False, "new": False, "binary": False, "old": old})
         elif cur is None:
             continue
         elif line.startswith("deleted file mode"):
             cur["deleted"] = True
+        elif line.startswith("new file mode"):
+            cur["new"] = True
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            cur["binary"] = True
         elif line.startswith("+++") or line.startswith("---"):
             continue
         elif line.startswith("+"):
@@ -125,6 +133,18 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
 
     ``new_files`` are paths added by the diff: a file that did not exist before
     cannot weaken an existing protected check, so it never yields findings.
+
+    A protected file that git still shows as ``Binary files ... differ`` (after the
+    reader of ``gitdiff`` has read the binary-marked text files as text) and that
+    was modified, not added or deleted, gives ``binary_protected_modified``: a test
+    file replaced by binary data, or one with a NUL and bytes that are no text, loses
+    its assertions unseen. The rule: a modified binary protected file is a finding
+    unless its extension is on ``gitdiff.BINARY_EXTENSIONS`` (a screenshot baseline,
+    an image or data fixture under ``tests/`` changes in ordinary work and is data,
+    not a check; refusing each would make every baseline update a test correction).
+    Gap: a text test file whose name carries such an extension and that is replaced
+    by binary data is not seen. Added files give nothing, deleted ones
+    ``deleted_protected_file`` as before.
     """
     extra = tuple(protected)
     added_paths = set(new_files)
@@ -134,6 +154,10 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
             continue
         if f["deleted"]:
             out.append(Finding("deleted_protected_file", path, "protected file deleted"))
+            continue
+        if f["binary"]:
+            if not f["new"] and not path.lower().endswith(tuple(BINARY_EXTENSIONS)):
+                out.append(Finding("binary_protected_modified", path, BINARY_DETAIL))
             continue
         for ln in f["added"]:
             if SKIP_MARKER.search(ln):
@@ -164,14 +188,21 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
 
 
 def diff_findings(worktree, base_sha: str, protected: Iterable[str] = ()) -> list[Finding]:
-    """Diff ``base_sha`` to the worktree HEAD and run :func:`detect_weakening`."""
+    """Diff ``base_sha`` to the worktree HEAD and run :func:`detect_weakening`.
+
+    The text comes from ``gitdiff.read_range_diff`` (no renames), so a protected file
+    that git marks binary but that holds text is read as text. A failing git command
+    raises ``subprocess.CalledProcessError``; it is never read as "no finding".
+    """
     if not base_sha or base_sha.startswith("-"):
         raise ValueError("invalid base revision")
-    common = ["git", "diff", "--no-renames", "--no-ext-diff"]
-    # Bytes, decoded here: text mode would turn a lone CR in a line into a line end.
-    text = decode_diff(subprocess.check_output([*common, "-U0", base_sha, "HEAD", "--"], cwd=worktree))
+    got = read_range_diff(worktree, (base_sha, "HEAD"), no_renames=True)
+    if got.returncode != 0:
+        raise subprocess.CalledProcessError(got.returncode, got.command, output=got.text, stderr=got.stderr)
     status = decode_diff(
-        subprocess.check_output([*common, "--name-status", "-z", base_sha, "HEAD", "--"], cwd=worktree)
+        subprocess.check_output(
+            ["git", "diff", "--no-renames", "--no-ext-diff", "--name-status", "-z", base_sha, "HEAD", "--"],
+            cwd=worktree)
     ).split(chr(0))
     added = [status[i + 1] for i in range(0, len(status) - 1, 2) if status[i] == "A"]
-    return detect_weakening(text, protected, added)
+    return detect_weakening(got.text, protected, added)

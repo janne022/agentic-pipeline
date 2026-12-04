@@ -16,7 +16,9 @@ A binary-marked file is read as text when
     such a file whatever else it holds, or
   * its extension is not on `BINARY_EXTENSIONS` and the first 64 KiB, with the
     NULs removed, are valid UTF-8 without control characters other than tab, LF,
-    CR, FF and ESC, and fewer than 1 byte in 8 is a NUL. A file that is cut off
+    CR, FF and ESC, and it is no UTF-16 (a byte order mark, or NULs on one parity of
+    the offsets filling 3/4 of that parity's slots) and no more than half of its
+    bytes are NULs. A small file with a few NULs is read. A file that is cut off
     at 64 KiB in the middle of a character is read; what lies after 64 KiB is not
     judged and the file is read.
 What stays "Binary files ... differ" (unread): a deleted file (it needs no text);
@@ -143,9 +145,19 @@ def _join(blocks: list[list[str]]) -> str:
     return out + "\n" if out else ""
 
 
-def _numstat(root: Path, spec: str) -> list[tuple[bool, str | None, str]]:
+def _revs(spec: "str | tuple[str, ...]") -> list[str]:
+    return list(spec) if isinstance(spec, tuple) else [spec]
+
+
+def _end(spec: "str | tuple[str, ...]") -> list[str]:
+    """`--` after revisions given as a tuple, so that a name is never a path."""
+    return ["--"] if isinstance(spec, tuple) else []
+
+
+def _numstat(root: Path, spec: "str | tuple[str, ...]",
+             flags: tuple[str, ...]) -> list[tuple[bool, str | None, str]]:
     """(binary, old path if renamed or copied, new path) per file, in diff order."""
-    raw = _git(root, ["diff", "--numstat", "-z", *_DIFF_FLAGS, spec])
+    raw = _git(root, ["diff", "--numstat", "-z", *flags, *_revs(spec), *_end(spec)])
     tokens = raw.split(b"\0")
     out = []
     i = 0
@@ -165,9 +177,11 @@ def _numstat(root: Path, spec: str) -> list[tuple[bool, str | None, str]]:
     return out
 
 
-def _raw(root: Path, spec: str) -> dict[str, tuple[str, str, str]]:
+def _raw(root: Path, spec: "str | tuple[str, ...]",
+         flags: tuple[str, ...]) -> dict[str, tuple[str, str, str]]:
     """new path -> (status letter, new blob id, new mode)."""
-    raw = _git(root, ["diff", "--raw", "-z", "--no-abbrev", *_DIFF_FLAGS, spec])
+    raw = _git(root, ["diff", "--raw", "-z", "--no-abbrev", *flags, *_revs(spec),
+                      *_end(spec)])
     tokens = raw.split(b"\0")
     out: dict[str, tuple[str, str, str]] = {}
     i = 0
@@ -257,6 +271,18 @@ def _wants_text(path: str) -> bool:
             or any(base == n or base.startswith(n + ".") for n in TEXT_NAMES))
 
 
+def _utf16_like(head: bytes) -> bool:
+    """A byte order mark, or NULs on one parity of the offsets filling at least 3/4 of
+    that parity's slots (ASCII in UTF-16 without a mark). A few NULs in a small file
+    are not that."""
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True
+    nuls = [i for i, b in enumerate(head) if b == 0]
+    if not nuls or len({i % 2 for i in nuls}) != 1:
+        return False
+    return len(nuls) * 4 >= 3 * (len(head) // 2)
+
+
 def _looks_like_text(path: str, head: bytes) -> bool:
     """Decide for a binary-marked file with a NUL in its first 8000 bytes."""
     body = head.lstrip(b"\0")
@@ -266,7 +292,7 @@ def _looks_like_text(path: str, head: bytes) -> bool:
         return True
     if path.lower().endswith(tuple(BINARY_EXTENSIONS)):
         return False
-    if head.count(0) * 8 > len(head):  # UTF-16 and the like: mostly NULs
+    if _utf16_like(head) or head.count(0) * 2 > len(head):  # UTF-16, zero-filled
         return False
     try:
         decoded = codecs.getincrementaldecoder("utf-8")().decode(head.replace(b"\0", b""))
@@ -290,17 +316,18 @@ def _chunks(entries: list[tuple[str | None, str]]) -> list[list[str]]:
     return chunks
 
 
-def _read_as_text(root: Path, spec: str, text: str) -> tuple[str, list[str]]:
+def _read_as_text(root: Path, spec: "str | tuple[str, ...]", text: str,
+                  flags: tuple[str, ...]) -> tuple[str, list[str]]:
     blocks = _blocks(text)
     binary_idx = [i for i, b in enumerate(blocks) if _is_binary_block(b)]
     if not binary_idx:
         return text, []
-    stats = [e for e in _numstat(root, spec) if e[0]]
+    stats = [e for e in _numstat(root, spec, flags) if e[0]]
     if len(stats) != len(binary_idx):
         raise _Failed("git diff --numstat -z", 1,
                       f"{len(stats)} binary file(s) in the numstat, "
                       f"{len(binary_idx)} in the diff")
-    raw = _raw(root, spec)
+    raw = _raw(root, spec, flags)
 
     todo: list[tuple[int, str | None, str]] = []  # block index, old path, new path
     probe: list[tuple[int, str | None, str, str]] = []
@@ -324,7 +351,7 @@ def _read_as_text(root: Path, spec: str, text: str) -> tuple[str, list[str]]:
     replaced: list[list[str]] = []
     entries = [(old, new) for _i, old, new in todo]
     for paths in _chunks(entries):
-        out = _git(root, ["diff", "--text", "--unified=0", *_DIFF_FLAGS, spec,
+        out = _git(root, ["diff", "--text", "--unified=0", *flags, *_revs(spec),
                           "--", *paths])
         replaced.extend(_blocks(decode_diff(out)))
     if len(replaced) != len(todo) or any(_is_binary_block(b) for b in replaced):
@@ -335,20 +362,29 @@ def _read_as_text(root: Path, spec: str, text: str) -> tuple[str, list[str]]:
     return _join(blocks), [new for _i, _old, new in todo]
 
 
-def read_range_diff(root: Path, spec: str) -> RangeDiff:
-    """`git diff --unified=0 <spec>`, with binary-marked text files read as text."""
+def read_range_diff(root: Path, spec: "str | tuple[str, ...]", *,
+                    no_renames: bool = False) -> RangeDiff:
+    """`git diff --unified=0 <spec>`, with binary-marked text files read as text.
+
+    `spec` is one revision argument (`A...B`, as the diff gates pass it) or a tuple
+    of revisions (`("<base>", "HEAD")`), which is followed by `--`. `no_renames`
+    adds `--no-renames` to every command, so a rename is a delete and an add. With
+    the defaults the commands, and so the text, are those of the diff gates.
+    """
     root = Path(root)
-    command = f"git diff --unified=0 {spec}"
+    flags = (*_DIFF_FLAGS, "--no-renames") if no_renames else _DIFF_FLAGS
+    command = "git diff --unified=0 " + " ".join(_revs(spec))
     try:
         first = subprocess.run(
-            ["git", "--literal-pathspecs", "diff", "--unified=0", *_DIFF_FLAGS, spec],
+            ["git", "--literal-pathspecs", "diff", "--unified=0", *flags, *_revs(spec),
+             *_end(spec)],
             cwd=root, capture_output=True, check=False,
         )
         text = decode_diff(first.stdout or b"")
         if first.returncode != 0:
             return RangeDiff(first.returncode, text,
                              decode_diff(first.stderr or b"").strip(), command)
-        text, names = _read_as_text(root, spec, text)
+        text, names = _read_as_text(root, spec, text, flags)
     except _Failed as failed:
         return RangeDiff(failed.returncode, "", failed.stderr, failed.command)
     return RangeDiff(0, text, decode_diff(first.stderr or b"").strip(), command, names)
