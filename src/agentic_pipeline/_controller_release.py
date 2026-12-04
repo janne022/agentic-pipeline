@@ -27,6 +27,8 @@ from ._controller_base import (
     _require_request_actor,
     _require_valid_findings,
     _traceability_reason,
+    read_repair_change,
+    validate_claimed_repair_paths,
     validate_native_review_metadata,
 )
 
@@ -522,7 +524,12 @@ class _ReleaseMixin:
     ) -> dict[str, Any]:
         """Record bounded legitimate source repair after cited defects.
 
-        `defects` optionally carries structured findings (e.g. disposition repaired-in-qa)."""
+        `defects` optionally carries structured findings (e.g. disposition repaired-in-qa).
+
+        The controller reads the change old_head_sha..new_head_sha in the feature's canonical worktree. The commits
+        must exist, new must descend from old, the change must be non-empty and `affected_paths` must be exactly
+        the changed paths. `repair_diff` is a description; the result and journal hold the real paths and the
+        sha256 of the real diff as `diff_sha256`."""
         _require_valid_findings(defects, "$.defects")
         if not re.fullmatch(SHA, new_head_sha):
             raise ControllerError("invalid_head_sha", "$.new_head_sha", "40-char lowercase hex SHA", new_head_sha)
@@ -594,6 +601,13 @@ class _ReleaseMixin:
                 if not set(item.strip() for item in cited_defects).issubset(references):
                     raise ControllerError("unknown_repair_defect", "$.cited_defects", "recorded defect references",
                                           cited_defects, category="ACCEPTANCE_GAP", retryable=False)
+                # The form of the claim is checked only for a new request: a replay of a request an older
+                # version accepted returned its cached result above.
+                validate_claimed_repair_paths(affected_paths)
+                # The controller reads the change itself; `repair_diff` is the worker's description and the
+                # journal records the sha256 of the real diff next to the real paths (#384).
+                real_paths, diff_sha256 = read_repair_change(
+                    Path(f_row["canonical_worktree"]), old_head_sha, new_head_sha, affected_paths)
 
                 new_rev = int(f_row["revision"]) + 1
                 conn.execute(
@@ -620,7 +634,8 @@ class _ReleaseMixin:
                     "feature_id": feature_id,
                     "old_head_sha": old_head_sha,
                     "new_head_sha": new_head_sha,
-                    "affected_paths": affected_paths,
+                    "affected_paths": real_paths,
+                    "diff_sha256": diff_sha256,
                     "cited_defects": cited_defects,
                     **({"defects": defects} if defects else {}),
                     "state": state,

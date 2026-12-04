@@ -11,9 +11,9 @@ from agentic_pipeline.ci_admission import CIAdmissionAuthority
 from agentic_pipeline.cli import main as cli_main
 from agentic_pipeline.controller import Controller, ControllerError
 
+from repair_repo import commit_change, head, init_repo
+
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "a" * 40
-NEW = "b" * 40
 
 BLOCKING = {"id": "F1", "severity": "blocking", "class": "fail-open", "escaped_from": "worker",
             "found_at": "qa-review", "disposition": "sent-back",
@@ -153,19 +153,25 @@ def test_report_main_labels_structured_findings(tmp_path, capsys):
 # ------------------------------------------------------------ controller
 
 def _ctrl(tmp_path):
+    """A feature whose worktree is a real repository: the feature head is the first commit and the
+    worktree HEAD is a second commit that changes ``file`` (what a repair would record, #384)."""
     auth = CIAdmissionAuthority()
     ctrl = Controller(tmp_path / "controller.db", ci_admission_authority=auth)
-    ctrl.create_feature("feature", repository="example/repo", worktree_path=str(tmp_path),
-                        branch="feature", base_sha=HEAD, idempotency_key="create")
+    repo = tmp_path / "wt"
+    old = init_repo(repo)
+    commit_change(repo, {"file": "two\n"})
+    ctrl.create_feature("feature", repository="example/repo", worktree_path=str(repo),
+                        branch="feature", base_sha=old, idempotency_key="create")
     with ctrl._connect() as conn:
-        conn.execute("UPDATE features SET pr_number = 1, head_sha = ? WHERE feature_id = 'feature'", (HEAD,))
+        conn.execute("UPDATE features SET pr_number = 1, head_sha = ? WHERE feature_id = 'feature'", (old,))
         conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'ELIGIBLE', "
                      "ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
     return ctrl
 
 
 def _review(ctrl, defects, key="review"):
-    return ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="DEFECTS_FOUND",
+    return ctrl.record_review_verdict("feature", head_sha=ctrl.get_feature("feature")["head_sha"],
+                                      verdict="DEFECTS_FOUND",
                                       reviewer="reviewer", defects=defects, idempotency_key=key)
 
 
@@ -199,7 +205,8 @@ def test_controller_accepts_legacy_string_and_legacy_dict_defects(tmp_path):
 def test_record_repair_validates_and_stores_findings(tmp_path):
     ctrl = _ctrl(tmp_path)
     _review(ctrl, [BLOCKING])
-    args = dict(old_head_sha=HEAD, new_head_sha=NEW, repair_diff="fix", affected_paths=["file"],
+    args = dict(old_head_sha=ctrl.get_feature("feature")["head_sha"], new_head_sha=head(tmp_path / "wt"),
+                repair_diff="fix", affected_paths=["file"],
                 cited_defects=["F1"], idempotency_key="repair")
     with pytest.raises(ControllerError) as exc:
         ctrl.record_repair("feature", defects=[dict(REPAIRED, disposition="bogus")], **args)
@@ -213,7 +220,8 @@ def test_record_repair_validates_and_stores_findings(tmp_path):
 def _seeded_db(tmp_path):
     ctrl = _ctrl(tmp_path)
     _review(ctrl, [BLOCKING, ADVISORY])
-    ctrl.record_repair("feature", old_head_sha=HEAD, new_head_sha=NEW, repair_diff="fix",
+    ctrl.record_repair("feature", old_head_sha=ctrl.get_feature("feature")["head_sha"],
+                       new_head_sha=head(tmp_path / "wt"), repair_diff="fix",
                        affected_paths=["file"], cited_defects=["F1"], defects=[REPAIRED],
                        idempotency_key="repair")
     return tmp_path / "controller.db"

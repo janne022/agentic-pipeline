@@ -395,8 +395,11 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rrep.add_argument("--feature", required=True)
     p_rrep.add_argument("--old-head-sha", required=True)
     p_rrep.add_argument("--new-head-sha", required=True)
-    p_rrep.add_argument("--repair-diff", required=True)
-    p_rrep.add_argument("--affected-path", action="append", dest="affected_paths", required=True)
+    p_rrep.add_argument("--repair-diff", required=True,
+                        help="description of the repair; the controller reads the real diff from git and records its sha256")
+    p_rrep.add_argument("--affected-path", action="append", dest="affected_paths", required=True,
+                        help="repo-relative POSIX path; repeat until the set equals the paths changed between "
+                             "--old-head-sha and --new-head-sha (checked in the feature worktree)")
     p_rrep.add_argument("--cited-defect", action="append", dest="cited_defects", required=True)
     p_rrep.add_argument("--defects-json", default=None, help="structured findings (list) for this repair")
     p_rrep.add_argument("--expected-revision", type=int, default=None)

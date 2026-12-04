@@ -982,6 +982,103 @@ def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked
         return False
 
 
+# ``git diff-tree`` is plumbing: it does not read diff.noprefix, diff.mnemonicPrefix, diff.orderFile, diff.algorithm,
+# diff.context or diff.relative, which only the porcelain ``git diff`` reads. The flags and ``-c`` below pin the
+# rest (diff.ignoreSubmodules, indent heuristic) so neither user nor repository settings change the paths or hash.
+_REPAIR_DIFF_FLAGS = ("-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
+                      "--ignore-submodules=none",  # g0:allow:secrets git flag, not a credential (false positive)
+                      "--indent-heuristic", "-U3",
+                      "--diff-algorithm=myers",  # g0:allow:secrets git flag, not a credential (false positive)
+                      "--src-prefix=a/", "--dst-prefix=b/")
+_REPAIR_GIT_PREFIX = ("--no-replace-objects", "-c", "diff.ignoreSubmodules=none", "-c", "core.quotePath=false")
+REPAIR_PATH_LIST_LIMIT = 10
+_REPAIR_GIT_TIMEOUT_S = 120
+
+
+def _repair_git_env(worktree: Path) -> dict[str, str]:
+    """The environment of a repair git call: no inherited ``GIT_*`` (GIT_DIR, GIT_OBJECT_DIRECTORY,
+    GIT_REPLACE_REF_BASE, GIT_DIFF_OPTS, GIT_CONFIG_* ...), no legacy grafts, no repository discovery above the
+    worktree's parent."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["GIT_GRAFT_FILE"] = os.devnull
+    env["GIT_CEILING_DIRECTORIES"] = str(worktree.parent)
+    return env
+
+
+def _repair_git(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run git in ``worktree`` on bytes, without a shell, ignoring replace objects and grafts; any failure to run
+    is ``repair_commits_unreadable``."""
+    try:
+        return subprocess.run(["git", *_REPAIR_GIT_PREFIX, *args], cwd=worktree, capture_output=True, check=False,
+                              timeout=_REPAIR_GIT_TIMEOUT_S, env=_repair_git_env(worktree))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ControllerError("repair_commits_unreadable", "$.old_head_sha", "readable commits in the feature worktree",
+                              str(exc), category="ACCEPTANCE_GAP", retryable=False) from exc
+
+
+def validate_claimed_repair_paths(paths: Any) -> list[str]:
+    """The claimed ``affected_paths`` if each is a plain repo-relative POSIX path, else ``invalid_affected_paths``.
+
+    Nothing is normalised: duplicates, ``./``, ``..``, empty segments, backslashes and absolute paths are refused."""
+    if not isinstance(paths, list) or not paths:
+        raise ControllerError("invalid_affected_paths", "$.affected_paths", "nonempty list", paths)
+    for index, path in enumerate(paths):
+        bad = (not isinstance(path, str) or not path or "\\" in path or "\0" in path or path.startswith("/")
+               or re.match(r"[A-Za-z]:", path) is not None
+               or any(part in ("", ".", "..") for part in path.split("/")))
+        if bad:
+            raise ControllerError("invalid_affected_paths", f"$.affected_paths[{index}]",
+                                  "repo-relative POSIX path without ./, .., empty segments, backslashes or a drive",
+                                  path)
+    if len(set(paths)) != len(paths):
+        raise ControllerError("invalid_affected_paths", "$.affected_paths", "no duplicate paths", paths)
+    return list(paths)
+
+
+def read_repair_change(worktree: Path, old_head: str, new_head: str, claimed: list[str]) -> tuple[list[str], str]:
+    """What the repair really changed, read from git in the feature's worktree: ``(sorted paths, sha256 of the diff)``.
+
+    Refuses (``ACCEPTANCE_GAP``, not retryable): ``repair_commits_unreadable`` (a commit is missing or git fails),
+    ``repair_not_descendant``, ``repair_change_empty`` and ``repair_paths_mismatch`` (claim differs from the change)."""
+    policy: dict[str, Any] = {"category": "ACCEPTANCE_GAP", "retryable": False}
+    for sha in (old_head, new_head):
+        got = _repair_git(worktree, ["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"])
+        if got.returncode != 0:
+            raise ControllerError("repair_commits_unreadable", "$.new_head_sha",
+                                  f"commit {sha} in the feature worktree", sha, **policy)
+    ancestry = _repair_git(worktree, ["merge-base", "--is-ancestor", old_head, new_head])
+    if ancestry.returncode == 1:
+        raise ControllerError("repair_not_descendant", "$.new_head_sha",
+                              "new_head_sha is a descendant of old_head_sha", new_head, **policy)
+    if ancestry.returncode != 0:
+        raise ControllerError("repair_commits_unreadable", "$.new_head_sha", "readable commit history",
+                              ancestry.returncode, **policy)
+    names = _repair_git(worktree, ["diff-tree", *_REPAIR_DIFF_FLAGS, "--name-only", "-z", old_head, new_head, "--"])
+    if names.returncode != 0:
+        raise ControllerError("repair_commits_unreadable", "$.new_head_sha", "git diff of the repair succeeds",
+                              names.returncode, **policy)
+    changed = sorted({os.fsdecode(item) for item in names.stdout.split(b"\0") if item})
+    if not changed:
+        raise ControllerError("repair_change_empty", "$.new_head_sha", "a repair that changes at least one path",
+                              old_head, **policy)
+    claimed_set = set(claimed)
+    undeclared = sorted(set(changed) - claimed_set)
+    unchanged = sorted(claimed_set - set(changed))
+    if undeclared or unchanged:
+        def shown(items: list[str]) -> str:
+            more = len(items) - REPAIR_PATH_LIST_LIMIT
+            return json.dumps(items[:REPAIR_PATH_LIST_LIMIT], ensure_ascii=False) + (f" and {more} more" if more > 0 else "")
+        raise ControllerError(
+            "repair_paths_mismatch", "$.affected_paths",
+            f"affected_paths equal to the changed paths; changed but not declared: {shown(undeclared)}; "
+            f"declared but not changed: {shown(unchanged)}", claimed, **policy)
+    full = _repair_git(worktree, ["diff-tree", *_REPAIR_DIFF_FLAGS, "-p", "--binary", "--full-index", old_head, new_head, "--"])
+    if full.returncode != 0:
+        raise ControllerError("repair_commits_unreadable", "$.new_head_sha", "git diff of the repair succeeds",
+                              full.returncode, **policy)
+    return changed, hashlib.sha256(full.stdout).hexdigest()
+
+
 def _generated_receipt_paths(milestone_id: str, artifact_rows: list[dict[str, str]],
                              supplied_artifacts: list[dict[str, str]] | None) -> set[str]:
     if supplied_artifacts or len(artifact_rows) != 1:

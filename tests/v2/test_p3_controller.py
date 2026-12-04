@@ -340,7 +340,8 @@ def test_substantive_defect_accounting_bounded_repair_and_targeted_approval(tmp_
 
     # Worker fixes cited defect on new head
     (repo_dir / "app.txt").write_text("fixed dm controls\n")
-    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    # Commit only the repair: verification receipts under .apipe/ are untracked and are not part of it.
+    subprocess.run(["git", "add", "app.txt"], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "fix dm controls"], cwd=repo_dir, check=True)
     head_sha2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
 

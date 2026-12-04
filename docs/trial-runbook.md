@@ -220,7 +220,10 @@ apipe controller verify-targeted --help
 ```
 
 (use their `--help` for the exact arguments, and see the operator runbook for the
-budget: one substantive review and one source repair round). A push after the
+budget: one substantive review and one source repair round). `record-repair` needs
+the real commits: the controller reads old head..new head in the feature worktree and
+refuses unless `--affected-path` is exactly the set of changed paths (repo-relative
+POSIX, no `./`, no duplicates); `--repair-diff` is a description. A push after the
 verdict changes the head: every earlier verdict and CI result is stale, so
 re-run CI, admission and review on the new head.
 
