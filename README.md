@@ -1041,7 +1041,7 @@ Look-around, back references, `\b`, inline flags, possessive forms and `{,n}`
 are not evaluated. Limits: pattern 300 characters, 1000 states after `{m,n}`
 is expanded, groups nested 40 deep, step text 200 characters, a step text with
 a line break (or, for Cucumber.js, a character beyond the BMP) is not answered by a
-pattern, and 20 million state visits for all matching of one build; past that
+pattern, and 10 million state visits and definition tries for all matching of one build; past that
 limit the remaining steps that need a pattern are `unknown` ("the matching
 limit of the build was reached"), in the fixed order of the build. Plain text
 patterns are looked up, not simulated. Where the tools differ the pattern's own

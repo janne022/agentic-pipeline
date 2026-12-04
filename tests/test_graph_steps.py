@@ -242,6 +242,27 @@ class TestSlowPatterns:
         assert "limit" in cut[first][1]
         assert cut[40][0] == "matched", "a plain text pattern is looked up, not simulated"
 
+    def test_many_steps_times_many_heavy_definitions_stay_within_the_time(self) -> None:
+        started = time.perf_counter()
+        definitions = [
+            StepDef(f"d{i:04d}", CUCUMBER, None, "regex", "(?:[ab]|[ac]){1,100}(?:a?|b?){1,30}z" + str(i))
+            for i in range(1000)
+        ]
+        meter = Meter()
+        matcher = Matcher(definitions, meter)
+        statuses = {matcher.match(None, "a" * 150 + str(n)).status for n in range(10000)}
+        assert "unknown" in statuses and statuses <= {"unmatched", "unknown"}
+        assert meter.work < 11_000_000
+        assert time.perf_counter() - started < 20.0
+
+    def test_a_class_with_many_items_costs_no_more_than_a_small_one(self) -> None:
+        pattern = "[" + "".join(chr(0x4E00 + i) for i in range(120)) + "]{100}x"
+        started = time.perf_counter()
+        compiled = compile_pattern(PYTEST_BDD, "regex", pattern)
+        assert compiled.evaluated
+        assert not compiled.matches("丁" * 150)
+        assert time.perf_counter() - started < 1.0
+
     def test_plain_text_is_looked_up_not_simulated(self) -> None:
         meter = Meter()
         matcher = Matcher([StepDef(f"d{i}", CUCUMBER, None, "expression", f"step {i}") for i in range(500)], meter)

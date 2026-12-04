@@ -78,8 +78,9 @@ MAX_REPEAT = 100
 MAX_STATES = 1000
 #: Nesting of groups in a pattern.
 MAX_DEPTH = 40
-#: State visits of all matching in one build (about ten seconds of work).
-MAX_WORK = 20_000_000
+#: State visits and definition tries of all matching in one build (measured
+#: at about 1 to 3 microseconds each: a few seconds at the limit).
+MAX_WORK = 10_000_000
 
 LIMIT_REASON = "the matching limit of the build was reached"
 EXACT_CONFIDENCE = 0.95
@@ -147,7 +148,7 @@ def _case_variants(ch: str, js: bool) -> tuple[str, ...]:
 class Char:
     """One character test: a set of ranges and class escapes, maybe negated."""
 
-    __slots__ = ("items", "negated", "js", "icase")
+    __slots__ = ("items", "negated", "js", "icase", "_memo")
 
     def __init__(
         self, items: Sequence[Any], negated: bool, js: bool, icase: bool
@@ -162,6 +163,7 @@ class Char:
         self.negated = negated
         self.js = js
         self.icase = icase
+        self._memo: dict[str, bool] = {}
 
     def _hit(self, ch: str) -> bool:
         for item in self.items:
@@ -173,6 +175,15 @@ class Char:
         return False
 
     def test(self, ch: str) -> bool:
+        """Does ``ch`` pass? Memoised (a class holds up to a few hundred items)."""
+        known = self._memo.get(ch)
+        if known is None:
+            if len(self._memo) >= 512:
+                self._memo.clear()
+            known = self._memo[ch] = self._test(ch)
+        return known
+
+    def _test(self, ch: str) -> bool:
         hit = self._hit(ch)
         if not hit and self.icase:
             for other in _case_variants(ch, self.js):
@@ -919,6 +930,7 @@ class Matcher:
             else:
                 self._rest.append((definition, compiled))
         self._cache: dict[tuple[str | None, str], StepMatch] = {}
+        self._spent: dict[str | None, tuple[list[StepDef], bool]] = {}
 
     def match(self, keyword: str | None, text: str) -> StepMatch:
         """Match step ``text`` whose effective keyword is ``keyword`` (lower case, or None)."""
@@ -927,6 +939,19 @@ class Matcher:
         if found is None:
             found = self._cache[key] = self._match(keyword, text)
         return found
+
+    def _spent_unread(self, keyword: str | None) -> tuple[list[StepDef], bool]:
+        """The simulated definitions that fit ``keyword`` and whether one was evaluated."""
+        known = self._spent.get(keyword)
+        if known is None:
+            fitting = [
+                (d, c) for d, c in self._rest
+                if d.keyword is None or keyword is None or d.keyword == keyword
+            ]
+            known = self._spent[keyword] = (
+                [d for d, _ in fitting], any(c.evaluated for _, c in fitting)
+            )
+        return known
 
     def _match(self, keyword: str | None, text: str) -> StepMatch:
         if len(text) > MAX_TEXT_CHARS:
@@ -937,7 +962,15 @@ class Matcher:
         for definition, compiled in self._exact.get(text, ()):
             if definition.keyword is None or keyword is None or definition.keyword == keyword:
                 found.append((definition, compiled))
-        for definition, compiled in self._rest:
+        rest = self._rest
+        if self.meter.spent:
+            # Nothing more is simulated: one pass per keyword, not per step.
+            rest = ()
+            spent_unread, any_evaluated = self._spent_unread(keyword)
+            unread.extend(spent_unread)
+            if any_evaluated:
+                why_unread.append(LIMIT_REASON)
+        for definition, compiled in rest:
             if (
                 definition.keyword is not None and keyword is not None
                 and definition.keyword != keyword
@@ -951,6 +984,7 @@ class Matcher:
                 unread.append(definition)
                 why_unread.append(unsafe)
                 continue
+            self.meter.work += 1
             if self.meter.spent:
                 unread.append(definition)
                 why_unread.append(LIMIT_REASON)
