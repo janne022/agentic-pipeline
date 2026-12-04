@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import math
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -38,6 +39,12 @@ _LOG = logging.getLogger(__name__)
 DUCK = "duckdb"
 SQLITE = "sqlite"
 ACTIVE_MARKER = "active.json"
+
+# Batch limits of `GraphStore._insert_rows`: rows and characters of SQL text
+# to a DuckDB statement, values to a SQLite statement.
+_BATCH_ROWS = 500
+_BATCH_CHARS = 1_000_000
+_SQLITE_PARAMS = 900
 
 # The three edge types the markdown pass owns as one set (card t_52d5b97c D2.1).
 DOC_EDGE_TYPES = ("DOCUMENTED_BY", "RATIONALE_FOR", "SUPERSEDES")
@@ -99,8 +106,7 @@ class GraphStore:
             self.connection.execute("DELETE FROM edges")
             self.connection.execute("DELETE FROM files")
             prior = {}
-        for path in extracted.removed_files:
-            self._delete_file(path, extracted.service)
+        self._upsert_file_rows(extracted, prior)
         if not extracted.files:
             # A deletion-only refresh still changes the partition. Only a truly
             # empty change set advances metadata without touching graph rows.
@@ -109,7 +115,6 @@ class GraphStore:
             self._replace_tested_by(extracted.tested_by_edges)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
-        self._upsert_file_rows(extracted)
         # After the file rows: `_delete_file` clears every edge touching a
         # file's own node ids, and a doc edge points at a markdown file node.
         self._replace_doc_edges(extracted.doc_edges)
@@ -153,10 +158,8 @@ class GraphStore:
             "DELETE FROM nodes WHERE type = 'feature' AND lang = 'manifest'"
         )
         self.connection.execute("DELETE FROM declared_features")
-        for row in node_rows:
-            self.connection.execute("INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
-        for row in declared_rows:
-            self.connection.execute("INSERT INTO declared_features VALUES (?, ?, ?)", row)
+        self._insert_rows("nodes", node_rows)
+        self._insert_rows("declared_features", declared_rows)
 
     def _replace_doc_edges(self, doc_edges) -> None:
         """Install the markdown edge set as a unit.
@@ -170,9 +173,9 @@ class GraphStore:
         self.connection.execute(
             f"DELETE FROM edges WHERE type IN ({placeholders})", list(DOC_EDGE_TYPES)
         )
-        for edge in doc_edges:
-            self.connection.execute(
-                "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        self._insert_rows(
+            "edges",
+            [
                 [
                     edge.src,
                     edge.dst,
@@ -183,8 +186,10 @@ class GraphStore:
                     edge.span_start,
                     edge.span_end,
                     _json(edge.props),
-                ],
-            )
+                ]
+                for edge in doc_edges
+            ],
+        )
 
     def _replace_tested_by(self, edges) -> None:
         """Bring the TESTED_BY rows to the derived set, writing only the change.
@@ -227,7 +232,7 @@ class GraphStore:
         else:
             self._delete_edge_pairs(sorted({(r[0], r[1]) for r in stale}))
             have -= stale
-        self._insert_edge_rows([wanted[key] for key in sorted(wanted, key=lambda k: (k[0], k[1])) if key not in have])
+        self._insert_rows("edges", [wanted[key] for key in sorted(wanted, key=lambda k: (k[0], k[1])) if key not in have])
 
     def _delete_edge_pairs(self, pairs: list[tuple[str, str]]) -> None:
         """Delete the TESTED_BY rows between these (src, dst) pairs, as text on DuckDB."""
@@ -248,31 +253,86 @@ class GraphStore:
                 [TESTED_BY, src, dst],
             )
 
-    def _insert_edge_rows(self, rows: list[list[Any]]) -> None:
-        """Insert edge rows many to a statement.
+    def _insert_rows(self, table: str, rows: list[list[Any]]) -> None:
+        """Insert rows into any table, many to a statement.
 
-        DuckDB binds a parameter per value at about 30 ms per row (measured:
-        1,491 rows took 47 s as one transaction, as 100-row batches or with
-        `executemany`), so its rows go in as SQL text, 500 to a statement
-        (0.2 s for the same rows). Every value is a number, NULL or a string with
-        its quotes doubled; a string with a NUL is refused by the caller. SQLite
-        binds fast, so it keeps parameters, 100 rows (900 values, under its
-        limit of 999) to a statement.
+        DuckDB binds a parameter per value at about 30 ms per row (measured in
+        #561: 1,491 edge rows took 69 s as one statement per row, 0.2 s as text
+        batches), so its rows go in as SQL text, at most `_BATCH_ROWS` rows and
+        `_BATCH_CHARS` characters to a statement (`facts_json` can be large).
+        Every value of a text row passes `_sql_literal`. A row `_text_safe`
+        refuses (a NUL, a lone surrogate, a float that is not finite, an integer
+        beyond 64 bits, any type but str, int, float, bool or None) is bound as
+        parameters on its own, after the batch before it, so what could be stored
+        before still can be and what failed before fails with the same error.
+        SQLite binds fast and keeps parameters, up to `_SQLITE_PARAMS` values to
+        a statement (under its limit of 999).
         """
-        if self.backend == DUCK:
-            for start in range(0, len(rows), 500):
-                values = ", ".join(
-                    "(" + ", ".join(_sql_literal(value) for value in row) + ")"
-                    for row in rows[start:start + 500]
+        if self.backend != DUCK:
+            start = 0
+            while start < len(rows):
+                width = max(len(rows[start]), 1)
+                part = rows[start:start + max(_SQLITE_PARAMS // width, 1)]
+                marks = "(" + ", ".join("?" for _ in range(width)) + ")"
+                self.connection.execute(
+                    f"INSERT INTO {table} VALUES " + ", ".join(marks for _ in part),
+                    [value for row in part for value in row],
                 )
-                self.connection.execute("INSERT INTO edges VALUES " + values)
+                start += len(part)
             return
-        marks = "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        for start in range(0, len(rows), 100):
-            part = rows[start:start + 100]
+        batch: list[str] = []
+        size = 0
+
+        def flush() -> None:
+            nonlocal size
+            if batch:
+                self.connection.execute(f"INSERT INTO {table} VALUES " + ", ".join(batch))
+                batch.clear()
+                size = 0
+
+        for row in rows:
+            if all(_text_safe(value) for value in row):
+                text = "(" + ", ".join(_sql_literal(value) for value in row) + ")"
+                if batch and (len(batch) >= _BATCH_ROWS or size + len(text) > _BATCH_CHARS):
+                    flush()
+                batch.append(text)
+                size += len(text)
+            else:
+                flush()
+                marks = ", ".join("?" for _ in row)
+                self.connection.execute(f"INSERT INTO {table} VALUES ({marks})", list(row))
+        flush()
+
+    def _in_lists(self, values: list[str]) -> list[tuple[str, list[str]]]:
+        """Split values into `(fragment, params)` pieces for `col IN fragment`.
+
+        DuckDB gets SQL text, `_BATCH_ROWS` values to a piece; a value that is
+        not `_text_safe` gets a piece of its own with a bound parameter. SQLite
+        gets placeholders, `_SQLITE_PARAMS // 2` values to a piece (a caller may
+        use the piece twice).
+        """
+        pieces: list[tuple[str, list[str]]] = []
+        if self.backend == DUCK:
+            safe = [value for value in values if _text_safe(value)]
+            for value in values:
+                if not _text_safe(value):
+                    pieces.append(("(?)", [value]))
+            for start in range(0, len(safe), _BATCH_ROWS):
+                literals = ", ".join(_sql_literal(v) for v in safe[start:start + _BATCH_ROWS])
+                pieces.append((f"({literals})", []))
+            return pieces
+        step = _SQLITE_PARAMS // 2
+        for start in range(0, len(values), step):
+            part = values[start:start + step]
+            pieces.append(("(" + ", ".join("?" for _ in part) + ")", part))
+        return pieces
+
+    def _delete_where_in(self, table: str, columns: tuple[str, ...], values: list[str]) -> None:
+        """`DELETE FROM table WHERE col IN (values) [OR col2 IN (values)]`, in batches."""
+        for fragment, params in self._in_lists(values):
+            condition = " OR ".join(f"{column} IN {fragment}" for column in columns)
             self.connection.execute(
-                "INSERT INTO edges VALUES " + ", ".join(marks for _ in part),
-                [value for row in part for value in row],
+                f"DELETE FROM {table} WHERE {condition}", params * len(columns)
             )
 
     def _write_snapshot(
@@ -377,47 +437,66 @@ class GraphStore:
             for row in self.connection.execute("SELECT path, facts_json FROM files").fetchall()
         }
 
-    def _delete_file(self, relative: str, service: str) -> None:
-        """Remove the complete old partition for one repository file.
+    def _upsert_file_rows(self, extracted: ExtractedGraph, prior: dict[str, str]) -> None:
+        """Replace the partition of every removed and every changed file.
 
-        File facts are the ownership boundary for an incremental update.  The
-        old symbols, both generated file nodes, and every edge touching that
-        partition must be removed before the new facts are inserted; deleting
-        only the new IDs leaves stale nodes after rename/replacement edits.
+        Each file's old partition goes before its new rows come in, and that
+        order shapes the result: the delete of file B also removes the edges to
+        B's node ids that file A inserted earlier in the same build, and a node
+        another file inserted with the same id or `file`. The rows are therefore
+        planned in memory in that order (`_PendingRows` drops what a later
+        delete removes) and written afterwards in batches. The old rows come
+        out of the store by the union of the ids the per-file deletes would
+        have used, as batched `IN` deletes; a full rebuild has just emptied the
+        tables and looks nothing up.
+
+        File facts are the ownership boundary of an incremental update. The old
+        symbols, both generated file nodes and every edge touching the
+        partition go before the new facts come in; deleting only the new ids
+        would leave stale nodes after a rename or replacement edit.
         """
-        rows = self.connection.execute(
-            "SELECT facts_json FROM files WHERE path = ?", [relative]
-        ).fetchall()
-        node_ids: set[str] = set()
-        for (raw,) in rows:
-            facts = json.loads(raw)
-            node_ids.update(node["id"] for node in facts.get("nodes", []))
-            if facts.get("file_id"):
-                node_ids.add(facts["file_id"])
-        node_ids.update(
-            row[0]
-            for row in self.connection.execute(
-                "SELECT id FROM nodes WHERE file = ?", [relative]
-            ).fetchall()
-        )
-        node_ids.add(f"file:{service}/{relative}")
-        for node_id in sorted(node_ids):
-            self.connection.execute(
-                "DELETE FROM edges WHERE src = ? OR dst = ?", [node_id, node_id]
-            )
-        for node_id in sorted(node_ids):
-            self.connection.execute("DELETE FROM nodes WHERE id = ?", [node_id])
-        self.connection.execute("DELETE FROM files WHERE path = ?", [relative])
+        service = extracted.service
+        order = [*extracted.removed_files, *sorted(extracted.files)]
+        if not order:
+            return
+        full = extracted.full_rebuild
+        stored_nodes: dict[str, list[str]] = {}
+        if not full:
+            for fragment, params in self._in_lists(sorted(set(order))):
+                for node_id, file in self.connection.execute(
+                    f"SELECT id, file FROM nodes WHERE file IN {fragment}", params
+                ).fetchall():
+                    stored_nodes.setdefault(file, []).append(node_id)
+        pending = _PendingRows()
+        gone: set[str] = set()  # node ids taken out of the stored nodes so far
+        edge_ids: set[str] = set()  # ids whose stored edges are deleted
+        file_rows: list[list[Any]] = []
 
-    def _upsert_file_rows(self, extracted: ExtractedGraph) -> None:
-        changed = set(extracted.files)
-        for relative in sorted(changed):
+        def drop_partition(relative: str) -> None:
+            ids: set[str] = set()
+            raw = prior.get(relative)
+            if raw is not None:
+                facts = json.loads(raw)
+                ids.update(node["id"] for node in facts.get("nodes", []))
+                if facts.get("file_id"):
+                    ids.add(facts["file_id"])
+            ids.update(i for i in stored_nodes.get(relative, ()) if i not in gone)
+            ids.update(pending.node_ids_of_file(relative))
+            ids.add(f"file:{service}/{relative}")
+            gone.update(ids)
+            edge_ids.update(ids)
+            for node_id in ids:
+                pending.drop_edges(node_id)
+                pending.drop_node(node_id)
+
+        for relative in extracted.removed_files:
+            drop_partition(relative)
+        for relative in sorted(extracted.files):
             # Replace, rather than merge, the whole file-owned partition.
-            self._delete_file(relative, extracted.service)
+            drop_partition(relative)
             facts = extracted.files[relative]
             for node in facts.nodes:
-                self.connection.execute(
-                    "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                pending.add_node(
                     [
                         node.id,
                         node.name,
@@ -428,11 +507,10 @@ class GraphStore:
                         node.span[0] if node.span else None,
                         node.span[1] if node.span else None,
                         _json(node.props),
-                    ],
+                    ]
                 )
             for edge in facts.edges:
-                self.connection.execute(
-                    "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                pending.add_edge(
                     [
                         edge.src,
                         edge.dst,
@@ -443,49 +521,47 @@ class GraphStore:
                         edge.span[0] if edge.span else None,
                         edge.span[1] if edge.span else None,
                         _json(edge.props),
-                    ],
+                    ]
                 )
-            file_id = f"file:{extracted.service}/{relative}"
+            file_id = f"file:{service}/{relative}"
             if facts.lang != "text":
                 for node_id, node_type in (
                     (file_id, "file"),
                     (facts.file_id, "file"),
                 ):
-                    self.connection.execute(
-                        "DELETE FROM nodes WHERE id = ?", [node_id]
-                    )
-                    self.connection.execute(
-                        "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    gone.add(node_id)
+                    pending.drop_node(node_id)
+                    pending.add_node(
                         [
                             node_id,
-                            relative if node_type == "file" else extracted.service,
+                            relative if node_type == "file" else service,
                             node_type,
-                            extracted.service,
+                            service,
                             facts.lang,
                             relative,
                             None,
                             None,
                             _json(facts.props),
-                        ],
+                        ]
                     )
                 for src, dst in (
-                    (f"{facts.lang}:{extracted.service}", facts.file_id),
-                    (f"{facts.lang}:{extracted.service}", file_id),
+                    (f"{facts.lang}:{service}", facts.file_id),
+                    (f"{facts.lang}:{service}", file_id),
                     (file_id, facts.file_id),
                 ):
-                    self.connection.execute(
-                        "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        [src, dst, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
-                    )
+                    pending.add_edge([src, dst, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"])
                 for node in file_children(facts):
-                    self.connection.execute(
-                        "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        [file_id, node.id, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"],
+                    pending.add_edge(
+                        [file_id, node.id, "CONTAINS", "declared", 1.0, "structure", None, None, "{}"]
                     )
-            self.connection.execute(
-                "INSERT INTO files VALUES (?, ?, ?)",
-                [relative, facts.lang, _json(_facts_dict(facts))],
-            )
+            file_rows.append([relative, facts.lang, _json(_facts_dict(facts))])
+        if not full:
+            self._delete_where_in("edges", ("src", "dst"), sorted(edge_ids))
+            self._delete_where_in("nodes", ("id",), sorted(gone))
+            self._delete_where_in("files", ("path",), sorted(set(order)))
+        self._insert_rows("nodes", pending.node_rows())
+        self._insert_rows("edges", pending.edge_rows())
+        self._insert_rows("files", file_rows)
 
     def all_nodes(self) -> list[dict[str, Any]]:
         """Every node row in the current snapshot, ordered by id.
@@ -581,12 +657,14 @@ class GraphStore:
         self._create_schema()
         self.connection.execute("DELETE FROM cochange")
         self.connection.execute("DELETE FROM file_history")
-        for (src, dst), count in sorted(history.pairs.items()):
-            self.connection.execute("INSERT INTO cochange VALUES (?, ?, ?)", [src, dst, count])
-        for path, (sha, date) in sorted(history.last_changed.items()):
-            self.connection.execute(
-                "INSERT INTO file_history VALUES (?, ?, ?)", [path, sha, date]
-            )
+        self._insert_rows(
+            "cochange",
+            [[src, dst, count] for (src, dst), count in sorted(history.pairs.items())],
+        )
+        self._insert_rows(
+            "file_history",
+            [[path, sha, date] for path, (sha, date) in sorted(history.last_changed.items())],
+        )
         self.connection.commit()
 
     def _history_rows(self) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, int]]]:
@@ -1098,6 +1176,78 @@ def _stable_symbol_name(value: str) -> str | None:
     # comparing against the parser's raw call target.
     symbol_path = symbol_path.split("@", 1)[0]
     return symbol_path.rsplit(".", 1)[-1] or None
+
+
+class _PendingRows:
+    """Node and edge rows of one build, before they are written.
+
+    `drop_node` and `drop_edges` do in memory what the per-file `DELETE` of a
+    later file did to rows an earlier file had just inserted.
+    """
+
+    def __init__(self) -> None:
+        self._nodes: list[list[Any] | None] = []
+        self._edges: list[list[Any] | None] = []
+        self._node_at: dict[str, list[int]] = {}
+        self._edge_at: dict[str, list[int]] = {}
+        self._by_file: dict[str, list[int]] = {}
+
+    def add_node(self, row: list[Any]) -> None:
+        self._node_at.setdefault(row[0], []).append(len(self._nodes))
+        self._by_file.setdefault(row[5], []).append(len(self._nodes))
+        self._nodes.append(row)
+
+    def add_edge(self, row: list[Any]) -> None:
+        self._edge_at.setdefault(row[0], []).append(len(self._edges))
+        if row[1] != row[0]:
+            self._edge_at.setdefault(row[1], []).append(len(self._edges))
+        self._edges.append(row)
+
+    def drop_node(self, node_id: str) -> None:
+        for index in self._node_at.pop(node_id, ()):
+            self._nodes[index] = None
+
+    def drop_edges(self, node_id: str) -> None:
+        for index in self._edge_at.pop(node_id, ()):
+            self._edges[index] = None
+
+    def node_ids_of_file(self, relative: str) -> list[str]:
+        return [
+            row[0]
+            for index in self._by_file.get(relative, ())
+            if (row := self._nodes[index]) is not None
+        ]
+
+    def node_rows(self) -> list[list[Any]]:
+        return [row for row in self._nodes if row is not None]
+
+    def edge_rows(self) -> list[list[Any]]:
+        return [row for row in self._edges if row is not None]
+
+
+def _text_safe(value: Any) -> bool:
+    """True when `_sql_literal` writes the value as SQL text the way a bound
+    parameter would store it. Exact types only: a subclass or any other type
+    (bytes, Decimal, numpy) is bound."""
+    kind = type(value)
+    if value is None or kind is bool:
+        return True
+    if kind is str:
+        if "\x00" in value:
+            return False
+        if value.isascii():
+            return True
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+    if kind is int:
+        return -(2**63) <= value < 2**63
+    if kind is float:
+        # `-0.0` as text parses to `0.0` on DuckDB; bound it keeps its sign.
+        return math.isfinite(value) and (value != 0.0 or math.copysign(1.0, value) > 0)
+    return False
 
 
 def _sql_literal(value: Any) -> str:
