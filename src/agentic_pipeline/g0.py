@@ -182,12 +182,128 @@ def scan_file_views(result, f: "DiffFile", scan, added=None) -> None:
         result._special = frozenset()
 
 
+_QUOTE_ESCAPES = {
+    "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92,
+}
+_OCTAL = "01234567"
+
+
+def _quoted_end(text: str) -> int | None:
+    """Index of the closing quote of the quoted string that starts `text`."""
+    i = 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i
+        else:
+            i += 1
+    return None
+
+
+def decode_quoted_path(text: str) -> str | None:
+    """A path as git writes it in quotes -> the path; None when malformed.
+
+    `text` includes both quotes. Git's C-style quoting: `\\a \\b \\t \\n \\v \\f \\r
+    \\" \\\\` and three-digit octal bytes (`\\303\\251`); every other byte is
+    itself. The bytes are decoded as UTF-8 the way `decode_diff` decodes a diff
+    (an undecodable byte becomes U+FFFD). Never raises. Malformed: no quotes at
+    both ends, an unescaped quote inside, a truncated or unknown escape, an octal
+    escape that is not three digits or exceeds \\377.
+    """
+    if len(text) < 2 or text[0] != '"' or text[-1] != '"':
+        return None
+    body = text[1:-1]
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == '"':
+            return None
+        if ch != "\\":
+            out += ch.encode("utf-8", "surrogatepass")
+            i += 1
+            continue
+        i += 1
+        if i >= len(body):
+            return None  # a lone backslash at the end
+        esc = body[i]
+        if esc in _QUOTE_ESCAPES:
+            out.append(_QUOTE_ESCAPES[esc])
+            i += 1
+        elif esc in "0123" and len(body) >= i + 3 and all(c in _OCTAL for c in body[i:i + 3]):
+            out.append(int(body[i:i + 3], 8))
+            i += 3
+        else:
+            return None
+    return decode_diff(bytes(out))
+
+
+def display_path(path: str) -> str:
+    """`path` for a report line: a control or other non-printable character
+    (newline, ESC, U+2028, ...) as a backslash escape, so a file name cannot move
+    the cursor or forge a line. Printable text, non-ASCII included, is unchanged."""
+    if path.isprintable():
+        return path
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in path)
+
+
 def _unprefix(value: str, prefix: str) -> str | None:
-    """`a/X` -> `X`; None when the value is quoted or lacks the prefix."""
+    """`a/X` -> `X`, also from a quoted `"a/X"`; None when the prefix is missing
+    or a quoted value is malformed."""
     value = value.split("\t", 1)[0].rstrip("\r")
-    if value.startswith('"') or not value.startswith(prefix) or len(value) == len(prefix):
+    if value.startswith('"'):
+        decoded = decode_quoted_path(value)
+        if decoded is None:
+            return None
+        value = decoded
+    if not value.startswith(prefix) or len(value) == len(prefix):
         return None
     return value[len(prefix):]
+
+
+def _plain_or_quoted(value: str) -> str | None:
+    """A `rename|copy from|to` value: quoted or not; None when malformed."""
+    value = value.rstrip("\r")
+    if value.startswith('"'):
+        return decode_quoted_path(value)
+    return value
+
+
+def _git_line_path(rest: str) -> str | None:
+    """The one path of `a/X b/X` (each side quoted or not), else None.
+
+    Used for files with no ---/+++ lines (binary, mode-only), where both sides are
+    the same path. A quote in a path forces git to quote the whole side, so an
+    unquoted side holds none and the split is exact: after the closing quote of a
+    quoted first side, or at the first ` "` before a quoted second side. With
+    both sides unquoted the remainder must split exactly in half.
+    """
+    rest = rest.rstrip("\r")
+    if rest.startswith('"'):
+        end = _quoted_end(rest)
+        if end is None or rest[end + 1:end + 2] != " ":
+            return None
+        left, right = rest[:end + 1], rest[end + 2:]
+    elif ' "' in rest:
+        i = rest.index(' "')
+        left, right = rest[:i], rest[i + 1:]
+    else:
+        if not rest.startswith("a/"):
+            return None
+        body = rest[2:]
+        half = (len(body) - 3) // 2
+        if half < 1 or len(body) != 2 * half + 3 or body[half:half + 3] != " b/" \
+                or body[:half] != body[half + 3:]:
+            return None
+        return body[:half]
+    a = _plain_or_quoted(left)
+    b = _plain_or_quoted(right)
+    if a is None or b is None or not a.startswith("a/") or not b.startswith("b/"):
+        return None
+    if len(a) == 2 or a[2:] != b[2:]:
+        return None
+    return a[2:]
 
 
 def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
@@ -199,21 +315,22 @@ def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
     " b/" (a directory named `q b` forges that split). Binary or mode-only
     files have no ---/+++ lines; for them the `diff --git a/X b/X` line is used
     only when it is unambiguous (both sides identical, remainder split exactly
-    in half). Returns None when the path cannot be determined (quoted paths,
-    ambiguous header): callers must then scan the file.
+    in half). Returns None when the path cannot be determined (an
+    ambiguous or malformed header): callers must then scan the file. A path git
+    writes in quotes is decoded (`decode_quoted_path`).
     """
     old: str | None = None
     new: str | None = None
     have_old = have_new = False
     for line in header[1:]:
         if line.startswith(("rename from ", "copy from ")):
-            v = line.split(" from ", 1)[1].rstrip("\r")
-            if v.startswith('"'):
+            v = _plain_or_quoted(line.split(" from ", 1)[1])
+            if v is None:
                 return None
             old, have_old = v, True
         elif line.startswith(("rename to ", "copy to ")):
-            v = line.split(" to ", 1)[1].rstrip("\r")
-            if v.startswith('"'):
+            v = _plain_or_quoted(line.split(" to ", 1)[1])
+            if v is None:
                 return None
             new, have_new = v, True
         elif line.startswith("--- ") and not have_old:
@@ -233,15 +350,9 @@ def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
                     return None
                 new, have_new = v, True
     if not (have_old or have_new):
-        rest = header[0][len("diff --git "):].rstrip("\r")
-        if not rest.startswith("a/"):
+        old = new = _git_line_path(header[0][len("diff --git "):])
+        if old is None:
             return None
-        rest = rest[2:]
-        half = (len(rest) - 3) // 2
-        if half < 1 or len(rest) != 2 * half + 3 or rest[half:half + 3] != " b/" \
-                or rest[:half] != rest[half + 3:]:
-            return None
-        old = new = rest[:half]
     paths = [x for x in dict.fromkeys([old, new]) if x]
     return (paths, new or old) if paths else None
 
@@ -251,6 +362,16 @@ def _header_block(diff_lines: list[str], start: int) -> list[str]:
     while end < len(diff_lines) and not diff_lines[end].startswith(("@@", "diff --git ")):
         end += 1
     return diff_lines[start:end]
+
+
+def _fallback_label(line: str) -> str:
+    """The label of a file whose header paths are undeterminable: what follows the
+    last ` b/`, without the closing quote of a quoted second side (it would end
+    the label in `"` and hide the suffix)."""
+    label = line.split(' "b/', 1)[-1] if ' "b/' in line else line.split(" b/", 1)[-1]
+    if label.endswith('"'):
+        return label[:-1]
+    return label[:-2] if label.endswith('"\r') else label
 
 
 def _drop_cr(text: str) -> str:
@@ -274,7 +395,7 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
             block = _header_block(all_lines, idx)
             header_end = idx + len(block)
             found = diff_header_paths(block)
-            label = found[1] if found else line.split(" b/", 1)[-1]
+            label = found[1] if found else _fallback_label(line)
             current = DiffFile(path=label, added=[], removed=[])
             continue
         if current is None:
@@ -399,7 +520,7 @@ class Violation:
     gate: str = "g0"
 
     def format(self) -> str:
-        return f"GATE:{self.gate}:{self.rule}:{self.path}:{self.line}: {self.evidence}"
+        return f"GATE:{self.gate}:{self.rule}:{display_path(self.path)}:{self.line}: {self.evidence}"
 
 
 VENDORED_FILE = "VENDORED.md"
@@ -1168,7 +1289,7 @@ def _maybe_allow(
             return
         if line_no not in result._special:
             result.notes.append(
-                f"g0: allowed {rule} at {f.path}:{line_no} (reference: {reference})"
+                f"g0: allowed {rule} at {display_path(f.path)}:{line_no} (reference: {reference})"
             )
             return
     emit()
@@ -1437,7 +1558,7 @@ def _scan_skip_markers(f: DiffFile, result: G0Result, eff_lang: str | None) -> N
             reference = _pragma_reference(text, "skip-marker")
             if reference and line_no not in result._special:
                 result.notes.append(
-                    f"g0: allowed skip-marker at {f.path}:{line_no} "
+                    f"g0: allowed skip-marker at {display_path(f.path)}:{line_no} "
                     f"(reference: {reference})"
                 )
             else:

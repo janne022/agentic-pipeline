@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from .g0 import (
     DiffFile, Violation, parse_diff, PRAGMA_RE, is_js_test_file, allow_reference, scan_file_views,
+    display_path,
 )
 
 
@@ -213,7 +214,7 @@ def _scan_lines(result: SecretsResult, f: DiffFile, added: list[tuple[int, str]]
                 continue
             if line_no not in result._special:
                 result.notes.append(
-                    f"secrets: allowed hit at {f.path}:{line_no} "
+                    f"secrets: allowed hit at {display_path(f.path)}:{line_no} "
                     f"(reference: {reference})"
                 )
                 continue
@@ -221,7 +222,7 @@ def _scan_lines(result: SecretsResult, f: DiffFile, added: list[tuple[int, str]]
         property_notes: list[str] = []
         rule, value = _match_line(text, property_notes)
         result.notes.extend(
-            f"secrets: exempted high-entropy JSON property at {f.path}:{line_no}: {note}"
+            f"secrets: exempted high-entropy JSON property at {display_path(f.path)}:{line_no}: {note}"
             for note in property_notes
         )
         if rule is None:
@@ -237,7 +238,7 @@ def _scan_lines(result: SecretsResult, f: DiffFile, added: list[tuple[int, str]]
             continue
         if value in EXEMPT_LITERALS:
             result.notes.append(
-                f"secrets: exempted {rule} literal at {f.path}:{line_no}: "
+                f"secrets: exempted {rule} literal at {display_path(f.path)}:{line_no}: "
                 f"{value!r} (rule: {rule}; enumerated git ref, "
                 f"card t_3b542ea9 D-ENT.2 — {EXEMPT_REASONS[value]})"
             )
