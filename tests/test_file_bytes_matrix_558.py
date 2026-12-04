@@ -258,12 +258,23 @@ def test_an_allow_marker_with_a_bad_byte_gives_the_result_of_its_twin(
 
 @pytest.mark.parametrize("case", sorted(binary_cases()))
 def test_a_file_git_treats_as_binary_gives_no_finding_and_no_crash(tmp_path, case):
-    """UTF-16 and NUL: git prints "Binary files differ", so there is no added line.
-    That is the result on main too; the test pins it."""
+    """UTF-16 and NUL: git prints "Binary files differ". The gates read a file with
+    an extension they have rules for as text anyway (diff-binary-marked), so the
+    NUL-after-trigger file now gives its finding; UTF-16 is not decoded."""
     files = {name: binary_cases()[case](trigger)
              for _g, (name, trigger, _m, _m0) in GATES.items()}
     texts = read_texts(make_repo(tmp_path, files))
     for reader, text in texts.items():
-        assert "Binary files" in text, (reader, text)
+        if case == "nul-after-trigger":
+            assert "Binary files" not in text, (reader, text)
+            for gate, (name, *_rest) in GATES.items():
+                assert [(p, ln) for p, ln, _ in findings(text)[gate]["violations"]] == \
+                    [(name, 2)], (reader, gate)
+            continue
+        # UTF-16 is not decoded, but a line with NULs is read with them removed
+        # (a NUL is a special character, see g0.LINE_BREAKS), so the trigger may be
+        # found: then on its own file and line, never elsewhere.
         for gate, result in findings(text).items():
-            assert result["violations"] == [], (reader, gate, result)
+            name = GATES[gate][0]
+            assert [(p, ln) for p, ln, _ in result["violations"]] in ([], [(name, 1)]), (
+                reader, gate, result)

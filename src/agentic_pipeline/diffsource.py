@@ -27,7 +27,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .g0 import decode_diff, parse_diff
+from .g0 import parse_diff
+from .gitdiff import read_range_diff
 
 DIFF_EXIT_ERROR = 2
 
@@ -134,17 +135,6 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=False
     )
-
-
-def _git_file_text(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    """git output that holds FILE text (a diff): UTF-8, undecodable bytes become
-    U+FFFD (#558), and no universal newlines: a lone CR stays in its line (a diff
-    line ends at LF only). The streams are decoded here, so `stdout` and `stderr`
-    are text as before. Refs and paths go through `_git`, which stays strict."""
-    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, check=False)
-    proc.stdout = decode_diff(proc.stdout or b"")
-    proc.stderr = decode_diff(proc.stderr or b"")
-    return proc
 
 
 def _commit_exists(repo: Path, ref: str) -> bool:
@@ -572,20 +562,24 @@ def _run_diff(repo: Path, receipt: DiffReceipt, spec: str) -> None:
     scannable empty string for a command that failed."""
     args = ["diff", "--unified=0", spec]
     receipt.command = f"git {' '.join(args)}"
-    proc = _git_file_text(repo, *args)
-    receipt.returncode = proc.returncode
-    receipt.stderr = (proc.stderr or "").strip() or None
-    if proc.returncode != 0:
+    # Files git shows as binary but that are text are read again as text.
+    got = read_range_diff(repo, spec)
+    receipt.returncode = got.returncode
+    receipt.stderr = (got.stderr or "").strip() or None
+    if got.returncode != 0:
         detail = receipt.stderr or "(no stderr)"
         receipt.state = STATE_ERROR
         receipt.state_reason = (
-            f"`{receipt.command}` exited {proc.returncode}: {detail}"
+            f"`{got.command}` exited {got.returncode}: {detail}"
         )
         raise DiffCommandError(
             receipt.state_reason,
-            returncode=proc.returncode,
-            command=receipt.command,
+            returncode=got.returncode,
+            command=got.command,
             stderr=detail,
             receipt=receipt,
         )
-    _receipt_from_text(proc.stdout, receipt)
+    _receipt_from_text(got.text, receipt)
+    note = got.note()
+    if note:
+        receipt.trail.append(note)

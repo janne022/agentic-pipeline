@@ -66,10 +66,13 @@ class DiffFile:
 # line. A finding on a special line says so (`NO_MARKER_NOTE`).
 NO_MARKER_NOTE = (
     "(allow markers do not count on a line that holds CR, VT, FF, FS, GS, RS, NEL, "
-    "U+2028 or U+2029: git, Python and JavaScript end a line at different ones, so "
+    "U+2028, U+2029 or NUL: git, Python and JavaScript end a line at different ones, "
+    "and a NUL ends nothing the same way twice, so "
     "no text can be shown to be covered; remove the character or move the code)"
 )
-LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+# NUL (a file git marks as binary, read as text, see `gitdiff`) is read like a line
+# end: the rules see each part of the line, and no marker excuses it.
+LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00"
 _BREAK_RE = re.compile("[" + LINE_BREAKS + "]")
 _BREAK_AS_SPACE = str.maketrans({c: " " for c in LINE_BREAKS})
 _BREAK_REMOVED = str.maketrans("", "", LINE_BREAKS)
