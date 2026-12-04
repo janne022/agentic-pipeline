@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 from typing import Any, Iterable
 
+from ._controller_git import run_git
 from .protected_set import Finding
 
 SCHEMA = """
@@ -62,12 +62,12 @@ def correction_diff_hash(worktree: Any, base_sha: str, paths: Iterable[str]) -> 
     ordered = sorted(set(paths))
     if not ordered or any(not p or p.startswith("-") for p in ordered):
         raise ValueError("invalid paths")
-    common = ["git", "diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
+    common = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
     tail = [base_sha, "HEAD", "--", *ordered]
-    text = subprocess.check_output([*common, "-U0", *tail], cwd=worktree)
+    text = run_git(worktree, [*common, "-U0", *tail], check=True).stdout
     if _binary_files_in(text):
-        text = b"full-index-binary\0" + subprocess.check_output(
-            [*common, "--binary", "--full-index", "-U0", *tail], cwd=worktree)
+        text = b"full-index-binary\0" + run_git(
+            worktree, [*common, "--binary", "--full-index", "-U0", *tail], check=True).stdout
     return hashlib.sha256(text).hexdigest()
 
 

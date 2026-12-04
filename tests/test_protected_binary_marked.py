@@ -426,8 +426,8 @@ def test_a_type_change_in_the_findings_does_not_fail(tmp_path):
 def _patched_text_read(monkeypatch, edit):
     real = gitdiff._git
 
-    def run(root, args):
-        out = real(root, args)
+    def run(root, args, *how):
+        out = real(root, args, *how)
         return edit(out) if "--text" in args else out
 
     monkeypatch.setattr(gitdiff, "_git", run)

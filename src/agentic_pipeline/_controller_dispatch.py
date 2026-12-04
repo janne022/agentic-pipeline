@@ -11,11 +11,11 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import subprocess
 import time
 from typing import Any
 import uuid
 
+from ._controller_git import git_text
 from .acceptance_executor import digest
 from .model_routing import narrow_allowlist, trusted_allowlist
 from .testing_contracts import SHA, resolve_strategy
@@ -441,12 +441,8 @@ class _DispatchMixin:
         dirty = None
         if (worktree / ".git").exists():
             try:
-                current_head = subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8"
-                ).strip()
-                dirty = bool(
-                    subprocess.check_output(["git", "status", "--porcelain"], cwd=worktree, text=True, encoding="utf-8").strip()
-                )
+                current_head = git_text(worktree, ["rev-parse", "HEAD"]).strip()
+                dirty = bool(git_text(worktree, ["status", "--porcelain"]).strip())
             except Exception:
                 dirty = None
         return {
@@ -904,12 +900,8 @@ class _DispatchMixin:
                 dirty_paths: list[str] | None = None
                 if (worktree / ".git").exists():
                     try:
-                        head_sha = subprocess.check_output(
-                            ["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8"
-                        ).strip()
-                        porcelain = subprocess.check_output(
-                            ["git", "status", "--porcelain"], cwd=worktree, text=True, encoding="utf-8"
-                        ).splitlines()
+                        head_sha = git_text(worktree, ["rev-parse", "HEAD"]).strip()
+                        porcelain = git_text(worktree, ["status", "--porcelain"]).splitlines()
                         dirty_paths = [line[3:].strip() for line in porcelain if len(line) > 3]
                     except Exception:
                         dirty_paths = None

@@ -18,6 +18,7 @@ from typing import Any
 import uuid
 
 from . import test_correction
+from ._controller_git import git_text
 from .acceptance_executor import digest, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
 from .protected_set import diff_findings
@@ -497,7 +498,7 @@ class _VerificationMixin:
                     "approval_signers_modified", "$.approvals.allowed_signers", "allowed_signers unchanged by the candidate",
                     signers_rel, category="SECURITY_INCIDENT", retryable=False,
                     required_action="revert the change; only the owner changes who may sign approvals")
-            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8").strip()
+            head_sha = git_text(worktree, ["rev-parse", "HEAD"]).strip()
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)

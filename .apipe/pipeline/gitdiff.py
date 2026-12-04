@@ -59,6 +59,7 @@ import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Mapping
 
 from g0 import EXTENSION_LANG, decode_diff
 
@@ -133,11 +134,17 @@ class _Failed(Exception):
         self.stderr = stderr
 
 
-def _git(root: Path, args: list[str]) -> bytes:
+# How a caller runs git: (words placed after `git`, environment or None for the
+# inherited one). The diff gates pass nothing, so their commands do not change; the
+# controller's checks pass `--no-replace-objects` and a cleaned environment (#572).
+_PLAIN: "tuple[tuple[str, ...], Mapping[str, str] | None]" = ((), None)
+
+
+def _git(root: Path, args: list[str], run=_PLAIN) -> bytes:
     """Run git on bytes, with literal pathspecs. Raises `_Failed`."""
     proc = subprocess.run(
-        ["git", "--literal-pathspecs", *args],
-        cwd=root, capture_output=True, check=False,
+        ["git", *run[0], "--literal-pathspecs", *args],
+        cwd=root, capture_output=True, check=False, env=run[1],
     )
     if proc.returncode != 0:
         raise _Failed("git " + " ".join(args[:6]), proc.returncode,
@@ -190,9 +197,9 @@ def _end(spec: "str | tuple[str, ...]") -> list[str]:
 
 
 def _numstat(root: Path, spec: "str | tuple[str, ...]",
-             flags: tuple[str, ...]) -> list[tuple[bool, str | None, str]]:
+             flags: tuple[str, ...], run=_PLAIN) -> list[tuple[bool, str | None, str]]:
     """(binary, old path if renamed or copied, new path) per file, in diff order."""
-    raw = _git(root, ["diff", "--numstat", "-z", *flags, *_revs(spec), *_end(spec)])
+    raw = _git(root, ["diff", "--numstat", "-z", *flags, *_revs(spec), *_end(spec)], run)
     tokens = raw.split(b"\0")
     out = []
     i = 0
@@ -213,10 +220,10 @@ def _numstat(root: Path, spec: "str | tuple[str, ...]",
 
 
 def _raw(root: Path, spec: "str | tuple[str, ...]",
-         flags: tuple[str, ...]) -> dict[str, tuple[str, str, str]]:
+         flags: tuple[str, ...], run=_PLAIN) -> dict[str, tuple[str, str, str]]:
     """new path -> (status letter, new blob id, new mode)."""
     raw = _git(root, ["diff", "--raw", "-z", "--no-abbrev", *flags, *_revs(spec),
-                      *_end(spec)])
+                      *_end(spec)], run)
     tokens = raw.split(b"\0")
     out: dict[str, tuple[str, str, str]] = {}
     i = 0
@@ -233,13 +240,13 @@ def _raw(root: Path, spec: "str | tuple[str, ...]",
     return out
 
 
-def _blob_heads(root: Path, oids: list[str]) -> dict[str, bytes]:
+def _blob_heads(root: Path, oids: list[str], run=_PLAIN) -> dict[str, bytes]:
     """The first `CONTENT_PROBE_BYTES` of each blob, streamed so that a large binary
     is never held whole."""
     if not oids:
         return {}
     proc = subprocess.Popen(
-        ["git", "cat-file", "--batch"], cwd=root,
+        ["git", *run[0], "cat-file", "--batch"], cwd=root, env=run[1],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
 
@@ -352,17 +359,17 @@ def _chunks(entries: list[tuple[str | None, str]]) -> list[list[str]]:
 
 
 def _read_as_text(root: Path, spec: "str | tuple[str, ...]", text: str,
-                  flags: tuple[str, ...]) -> tuple[str, list[str]]:
+                  flags: tuple[str, ...], run=_PLAIN) -> tuple[str, list[str]]:
     blocks = _blocks(text)
     binary_idx = [i for i, b in enumerate(blocks) if _is_binary_block(b)]
     if not binary_idx:
         return text, []
-    stats = [e for e in _numstat(root, spec, flags) if e[0]]
+    stats = [e for e in _numstat(root, spec, flags, run) if e[0]]
     if len(stats) != len(binary_idx):
         raise _Failed("git diff --numstat -z", 1,
                       f"{len(stats)} binary file(s) in the numstat, "
                       f"{len(binary_idx)} in the diff")
-    raw = _raw(root, spec, flags)
+    raw = _raw(root, spec, flags, run)
 
     # block index, old path, new path, blocks git prints for the path (2 for a type change)
     todo: list[tuple[int, str | None, str, int]] = []
@@ -378,7 +385,7 @@ def _read_as_text(root: Path, spec: "str | tuple[str, ...]", text: str,
             todo.append((idx, old, new, span))
         else:
             probe.append((idx, old, new, oid, span))
-    heads = _blob_heads(root, sorted({o for _i, _o, _n, o, _s in probe if o != _ZERO_OID}))
+    heads = _blob_heads(root, sorted({o for _i, _o, _n, o, _s in probe if o != _ZERO_OID}), run)
     for idx, old, new, oid, span in probe:
         head = _worktree_head(root, new) if oid == _ZERO_OID else heads[oid]
         if b"\0" not in head[:NUL_PROBE_BYTES] or _looks_like_text(new, head):
@@ -391,7 +398,7 @@ def _read_as_text(root: Path, spec: "str | tuple[str, ...]", text: str,
     entries = [(old, new) for _i, old, new, _s in todo]
     for paths in _chunks(entries):
         out = _git(root, ["diff", "--text", "--unified=0", *flags, *_revs(spec),
-                          "--", *paths])
+                          "--", *paths], run)
         replaced.extend(_blocks(decode_diff(out)))
     expected = sum(span for *_x, span in todo)
     if len(replaced) != expected or any(_is_binary_block(b) for b in replaced):
@@ -412,28 +419,32 @@ def _read_as_text(root: Path, spec: "str | tuple[str, ...]", text: str,
 
 
 def read_range_diff(root: Path, spec: "str | tuple[str, ...]", *,
-                    no_renames: bool = False) -> RangeDiff:
+                    no_renames: bool = False, git_args: tuple[str, ...] = (),
+                    env: "Mapping[str, str] | None" = None) -> RangeDiff:
     """`git diff --unified=0 <spec>`, with binary-marked text files read as text.
 
     `spec` is one revision argument (`A...B`, as the diff gates pass it) or a tuple
     of revisions (`("<base>", "HEAD")`), which is followed by `--`. `no_renames`
     adds `--no-renames` to every command, so a rename is a delete and an add. With
     the defaults the commands, and so the text, are those of the diff gates.
+    `git_args` (words placed after `git`, e.g. `--no-replace-objects`) and `env`
+    (the environment of every git process) are for callers that need a hardened git.
     """
     root = Path(root)
+    run = (tuple(git_args), env)
     flags = (*_DIFF_FLAGS, "--no-renames") if no_renames else _DIFF_FLAGS
     command = "git diff --unified=0 " + " ".join(_revs(spec))
     try:
         first = subprocess.run(
-            ["git", "--literal-pathspecs", "diff", "--unified=0", *flags, *_revs(spec),
-             *_end(spec)],
-            cwd=root, capture_output=True, check=False,
+            ["git", *run[0], "--literal-pathspecs", "diff", "--unified=0", *flags,
+             *_revs(spec), *_end(spec)],
+            cwd=root, capture_output=True, check=False, env=env,
         )
         text = decode_diff(first.stdout or b"")
         if first.returncode != 0:
             return RangeDiff(first.returncode, text,
                              decode_diff(first.stderr or b"").strip(), command)
-        text, names = _read_as_text(root, spec, text, flags)
+        text, names = _read_as_text(root, spec, text, flags, run)
     except _Failed as failed:
         return RangeDiff(failed.returncode, "", failed.stderr, failed.command)
     return RangeDiff(0, text, decode_diff(first.stderr or b"").strip(), command, names)
