@@ -986,9 +986,9 @@ def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked
 # diff.context or diff.relative, which only the porcelain ``git diff`` reads. The flags and ``-c`` below pin the
 # rest (diff.ignoreSubmodules, indent heuristic) so neither user nor repository settings change the paths or hash.
 _REPAIR_DIFF_FLAGS = ("-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
-                      "--ignore-submodules=none",
+                      "--ignore-submodules=none",  # g0:allow:secrets git flag, not a credential (false positive)
                       "--indent-heuristic", "-U3",
-                      "--diff-algorithm=myers",
+                      "--diff-algorithm=myers",  # g0:allow:secrets git flag, not a credential (false positive)
                       "--src-prefix=a/", "--dst-prefix=b/")
 _REPAIR_GIT_PREFIX = ("--no-replace-objects", "-c", "diff.ignoreSubmodules=none", "-c", "core.quotePath=false")
 REPAIR_PATH_LIST_LIMIT = 10
