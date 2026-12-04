@@ -15,7 +15,7 @@ import re
 import subprocess
 from typing import Iterable
 
-from .g0 import decode_diff, line_parts, split_diff_lines
+from .g0 import _header_block, decode_diff, diff_header_paths, line_parts, split_diff_lines
 
 SKIP_MARKER = re.compile(
     r"pytest\.mark\.(?:skip|skipif|xfail)\b|pytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)"
@@ -55,11 +55,17 @@ def is_protected(path: str, extra: Iterable[str] = ()) -> bool:
 def _parse(diff: str) -> dict[str, dict]:
     files: dict[str, dict] = {}
     cur = None
-    for line in split_diff_lines(diff):
+    all_lines = split_diff_lines(diff)
+    for idx, line in enumerate(all_lines):
         line = line.rstrip("\r")  # a CRLF diff; a lone CR inside a line stays
         if line.startswith("diff --git "):
-            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
-            cur = files.setdefault(m.group(2) if m else line, {"added": [], "removed": [], "deleted": False, "old": m.group(1) if m else ""})
+            found = diff_header_paths(_header_block(all_lines, idx))
+            if found:  # the header parser: quoted paths, a space or ` b/` inside a name
+                key, old = found[1], found[0][0]
+            else:
+                m = re.match(r"diff --git a/(.*) b/(.*)$", line)
+                key, old = (m.group(2), m.group(1)) if m else (line, "")
+            cur = files.setdefault(key, {"added": [], "removed": [], "deleted": False, "old": old})
         elif cur is None:
             continue
         elif line.startswith("deleted file mode"):

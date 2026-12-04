@@ -30,7 +30,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from g0 import split_diff_lines
+from g0 import _header_block, diff_header_paths, display_path, split_diff_lines
 
 
 def run(repo_root: Path, diff: str) -> tuple[list[str], list[str]]:
@@ -58,7 +58,7 @@ def run(repo_root: Path, diff: str) -> tuple[list[str], list[str]]:
     )
     if touched:
         notes.append(
-            "contract-orphans: diff files: " + ", ".join(sorted(touched))
+            "contract-orphans: diff files: " + ", ".join(sorted(display_path(t) for t in touched))
         )
     if not rows:
         notes.append("contract-orphans: no actionable unmatched contract exists")
@@ -79,11 +79,17 @@ def run(repo_root: Path, diff: str) -> tuple[list[str], list[str]]:
 def _touched_files(diff: str) -> set[str]:
     """Paths named by the diff, both sides, minus the /dev/null of additions."""
     touched: set[str] = set()
-    for line in split_diff_lines(diff):
-        if line.startswith("diff --git "):
-            for part in line.rstrip("\r").split(" "):
-                if part.startswith(("a/", "b/")) and part[2:] != "/dev/null":
-                    touched.add(part[2:])
+    lines = split_diff_lines(diff)
+    for idx, line in enumerate(lines):
+        if not line.startswith("diff --git "):
+            continue
+        found = diff_header_paths(_header_block(lines, idx))
+        if found:  # the shared header parser: quoted paths, a space in a name
+            touched.update(found[0])
+            continue
+        for part in line.rstrip("\r").split(" "):  # undeterminable header: as before
+            if part.startswith(("a/", "b/")) and part[2:] != "/dev/null":
+                touched.add(part[2:])
     return touched
 
 

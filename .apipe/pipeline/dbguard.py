@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from g0 import Violation, allow_marker_re, allow_reference, parse_diff, scan_file_views
+from g0 import Violation, allow_marker_re, allow_reference, display_path, parse_diff, scan_file_views
 
 
 @dataclass
@@ -113,7 +113,7 @@ def _maybe_allow(result: DbGuardResult, f, line_no: int, text: str, rule: str, e
             return
         if line_no not in result._special:
             result.notes.append(
-                f"db-guard: allowed {rule} at {f.path}:{line_no} (reference: {reference})"
+                f"db-guard: allowed {rule} at {display_path(f.path)}:{line_no} (reference: {reference})"
             )
             return
     emit()
@@ -169,7 +169,7 @@ def scan_db_guard(diff_text: str, pattern: str = _DEFAULT_PATTERN) -> DbGuardRes
     for f in files:
         if _is_lockfile(f.path):
             if f.added:
-                result.notes.append(f"db-guard: skipped package-manager lockfile {f.path}")
+                result.notes.append(f"db-guard: skipped package-manager lockfile {display_path(f.path)}")
             continue
         scan_file_views(result, f, lambda added, f=f: _scan_lines(result, f, added, pattern))
     return result

@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import dev_slots
-from .g0 import split_diff_lines
+from .g0 import _header_block, diff_header_paths, split_diff_lines
 from .mcp_server import (
     DEFAULT_PROTOCOL_VERSION,
     _content,
@@ -471,11 +471,17 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
 def parse_hunk_headers(diff: str) -> list[dict[str, Any]]:
     """`git diff -U0` -> [{file, hunks: ["-a,b +c,d ctx", ...]}]."""
     files: list[dict[str, Any]] = []
-    for line in split_diff_lines(diff):
+    all_lines = split_diff_lines(diff)
+    for idx, line in enumerate(all_lines):
         line = line.rstrip("\r")  # a diff line ends at LF only
         if line.startswith("diff --git "):
-            match = re.match(r"^diff --git a/(.*?) b/(.*)$", line)
-            files.append({"file": match.group(2) if match else line[11:], "hunks": []})
+            found = diff_header_paths(_header_block(all_lines, idx))
+            if found:  # the shared header parser: quoted paths, a space in a name
+                name = found[1]
+            else:
+                match = re.match(r"^diff --git a/(.*?) b/(.*)$", line)
+                name = match.group(2) if match else line[11:]
+            files.append({"file": name, "hunks": []})
         elif line.startswith("@@") and files:
             match = _HUNK.match(line)
             if match:
