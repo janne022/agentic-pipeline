@@ -15,6 +15,7 @@ import re
 import subprocess
 from typing import Iterable
 
+from ._controller_git import GIT_PREFIX, git_env, run_git
 from .gitdiff import BINARY_EXTENSIONS, read_range_diff
 from .g0 import _header_block, decode_diff, diff_header_paths, line_parts, split_diff_lines
 
@@ -199,13 +200,12 @@ def diff_findings(worktree, base_sha: str, protected: Iterable[str] = ()) -> lis
     """
     if not base_sha or base_sha.startswith("-"):
         raise ValueError("invalid base revision")
-    got = read_range_diff(worktree, (base_sha, "HEAD"), no_renames=True)
+    got = read_range_diff(worktree, (base_sha, "HEAD"), no_renames=True, git_args=GIT_PREFIX, env=git_env())
     if got.returncode != 0:
         raise subprocess.CalledProcessError(got.returncode, got.command, output=got.text, stderr=got.stderr)
     status = decode_diff(
-        subprocess.check_output(
-            ["git", "diff", "--no-renames", "--no-ext-diff", "--name-status", "-z", base_sha, "HEAD", "--"],
-            cwd=worktree)
+        run_git(worktree, ["diff", "--no-renames", "--no-ext-diff", "--name-status", "-z", base_sha, "HEAD", "--"],
+                check=True).stdout
     ).split(chr(0))
     added = [status[i + 1] for i in range(0, len(status) - 1, 2) if status[i] == "A"]
     return detect_weakening(got.text, protected, added)

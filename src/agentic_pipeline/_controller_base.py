@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 from typing import Any, Protocol
 
+from ._controller_git import git_text, run_git
 from .process_supervisor import ProcessSupervisor
 from . import failure_policy, spec_verification, test_correction
 from .acceptance_executor import verify_artifacts
@@ -970,13 +971,11 @@ def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head
 
 def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked: set[str] | None = None) -> bool:
     try:
-        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8").strip()
-        if head != expected_head or any(subprocess.run(["git", "diff", *options, "--quiet", "--"], cwd=worktree,
-                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0
+        head = git_text(worktree, ["rev-parse", "HEAD"]).strip()
+        if head != expected_head or any(run_git(worktree, ["diff", *options, "--quiet", "--"]).returncode != 0
                                         for options in ([], ["--cached"])):
             return False
-        untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"],
-                                            cwd=worktree, text=True, encoding="utf-8").split("\0")
+        untracked = git_text(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
         return set(filter(None, untracked)).issubset(allowed_untracked or set())
     except (OSError, subprocess.SubprocessError):
         return False
@@ -989,28 +988,29 @@ _REPAIR_DIFF_FLAGS = ("-r", "--no-renames", "--no-ext-diff", "--no-textconv", "-
                       "--ignore-submodules=none",  # g0:allow:secrets git flag, not a credential (false positive)
                       "--indent-heuristic", "-U3",
                       "--diff-algorithm=myers",  # g0:allow:secrets git flag, not a credential (false positive)
-                      "--src-prefix=a/", "--dst-prefix=b/")
-_REPAIR_GIT_PREFIX = ("--no-replace-objects", "-c", "diff.ignoreSubmodules=none", "-c", "core.quotePath=false")
+                      "--src-prefix=a/", "--dst-prefix=b/",
+                      "--text")  # every file as text whatever its attributes (-diff, binary, diff=driver)
+# ``core.attributesFile`` is pinned to nothing; ``info/attributes`` and ``.gitattributes`` cannot be turned off, so the
+# hash does not read what they select: ``--text`` above, and the function name of a hunk header (a ``diff=`` driver
+# picks it) is cut by ``_without_hunk_functions``.
+_REPAIR_GIT_CONFIG = ("-c", "diff.ignoreSubmodules=none", "-c", "core.quotePath=false",
+                      "-c", f"core.attributesFile={os.devnull}")
 REPAIR_PATH_LIST_LIMIT = 10
 _REPAIR_GIT_TIMEOUT_S = 120
+_HUNK_HEADER = re.compile(rb"^(@@ [^\n]*? @@)[^\n]*", re.MULTILINE)
 
 
-def _repair_git_env(worktree: Path) -> dict[str, str]:
-    """The environment of a repair git call: no inherited ``GIT_*`` (GIT_DIR, GIT_OBJECT_DIRECTORY,
-    GIT_REPLACE_REF_BASE, GIT_DIFF_OPTS, GIT_CONFIG_* ...), no legacy grafts, no repository discovery above the
-    worktree's parent."""
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-    env["GIT_GRAFT_FILE"] = os.devnull
-    env["GIT_CEILING_DIRECTORIES"] = str(worktree.parent)
-    return env
+def _without_hunk_functions(patch: bytes) -> bytes:
+    """``patch`` with the text after the closing ``@@`` of each hunk header removed. Content lines begin with
+    ``+``, ``-``, a space or a backslash, so only a header begins with ``@@ ``."""
+    return _HUNK_HEADER.sub(rb"\1", patch)
 
 
 def _repair_git(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
-    """Run git in ``worktree`` on bytes, without a shell, ignoring replace objects and grafts; any failure to run
+    """Run git in ``worktree`` through the shared hardened helper (``_controller_git``); any failure to run
     is ``repair_commits_unreadable``."""
     try:
-        return subprocess.run(["git", *_REPAIR_GIT_PREFIX, *args], cwd=worktree, capture_output=True, check=False,
-                              timeout=_REPAIR_GIT_TIMEOUT_S, env=_repair_git_env(worktree))
+        return run_git(worktree, args, config=_REPAIR_GIT_CONFIG, timeout=_REPAIR_GIT_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ControllerError("repair_commits_unreadable", "$.old_head_sha", "readable commits in the feature worktree",
                               str(exc), category="ACCEPTANCE_GAP", retryable=False) from exc
@@ -1076,7 +1076,7 @@ def read_repair_change(worktree: Path, old_head: str, new_head: str, claimed: li
     if full.returncode != 0:
         raise ControllerError("repair_commits_unreadable", "$.new_head_sha", "git diff of the repair succeeds",
                               full.returncode, **policy)
-    return changed, hashlib.sha256(full.stdout).hexdigest()
+    return changed, hashlib.sha256(_without_hunk_functions(full.stdout)).hexdigest()
 
 
 def _generated_receipt_paths(milestone_id: str, artifact_rows: list[dict[str, str]],
