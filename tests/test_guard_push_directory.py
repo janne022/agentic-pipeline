@@ -452,6 +452,7 @@ def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
         (f"echo `cd {a}; {PUSH}`; git commit -m 'fix `y`'", "single quotes"),
         (f"echo $(cd {a}; {PUSH})\ncat <<EOF\nx\nEOF; cd {a}", "terminator"),
         (f"cd {a}\ncat <<EOF\n$(cd sub)\nEOF\n{PUSH}", "heredoc"),
+        (f"git -C {a} {PUSH[4:]}\ncat <<-EOF\n\t$({PUSH})\n\tEOF", "heredoc"),
         (f"echo $(echo '('); cd {a}; {PUSH}", "quoted parenthesis"),
         (f"echo $(echo ')'); cd {a}; {PUSH}", "quoted parenthesis"),
         (f'echo $(echo "("); cd {a}; {PUSH}', "quoted parenthesis"),
@@ -798,13 +799,16 @@ def test_push_directory_never_names_another_directory_than_real_bash(seed: int) 
     wrong, refused, checked = compare_with_bash(seed, 400)
     assert not wrong, "\n".join(repr(w) for w in wrong[:6])
     # Most commands are located, not refused: a guard that refuses everything is never wrong.
-    # The bound is 2, not 4 (#576). The rule "a cd or -C to a missing directory after a command
-    # that may make one is refused" and the shapes of `$( )` that are refused make about 28 of
-    # 100 grammar commands refusals. Over 25 seeds of 400 commands checked/refused is 2.17 to 3.21
-    # (mean 2.55; 7186 and 2814 in all); with these five seeds 2.17 (326, 2), 2.51 (1), 2.60 (570)
-    # and 2.64 (3). Without the second-round atoms (rare=0) it is 2.48 to 3.65 over the same 25
-    # seeds. The seeds are fixed, so the test cannot flake; 326 and 570 are the seeds of #326 and #570.
-    assert checked > 2 * refused, (checked, refused)
+    # The bound is 1.5, not 4 (#576): the rule "a cd or -C to a missing directory after a command
+    # that may make one is refused" and the refused shapes of `$( )` make about 31 of 100 grammar
+    # commands refusals. Measured over seeds 1 to 25 of 400 commands: checked/refused 1.86 to 2.74,
+    # 6900 and 3100 in all (2.23); the lowest is seed 25 (260, 140) and the next seed 12 (1.96).
+    # These five seeds: 2.01 (326: 267, 133), 2.31 (570: 279, 121), 2.20 (1: 275, 125), 1.99
+    # (2: 266, 134), 2.36 (3: 281, 119); so 1.5 leaves 0.49 under the lowest of them and 0.36
+    # under the lowest of all 25 seeds. A guard that refuses everything is never wrong, so the
+    # bound stays; the seeds are fixed, so it cannot flake. 326 and 570 are the seeds of #326
+    # and #570.
+    assert checked * 2 > 3 * refused, (checked, refused)
 
 
 # --- speed: a command near the 256 KiB limit -----------------------------------------

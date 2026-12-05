@@ -1002,7 +1002,8 @@ def _join_backticks(words: list[str]) -> list[str]:
 
 
 _SIMPLE_PART_RE = re.compile(r"\s*(?:;|&&|\|\||\||&)\s*")
-_NOT_SIMPLE_RE = re.compile(r"[`()<>{}\\\n]")
+_INNERMOST_SUBSTITUTION_RE = re.compile(r"\$\(([^()`]*)\)")
+_NOT_SIMPLE_RE =re.compile(r"[`()<>{}\\\n]")
 
 
 def _inert(script: str) -> bool:
@@ -1011,7 +1012,13 @@ def _inert(script: str) -> bool:
     Walking it would find nothing and change nothing outside its subshell, so a command with
     thousands of ``$(date)`` is not lexed thousands of times.
     """
-    if "push" in script or _NOT_SIMPLE_RE.search(script):
+    if "push" in script:
+        return False
+    while (inner := _INNERMOST_SUBSTITUTION_RE.search(script)) is not None:
+        if not _inert(inner.group(1)):
+            return False
+        script = script[:inner.start()] + "x" + script[inner.end():]
+    if _NOT_SIMPLE_RE.search(script):
         return False
     for part in _SIMPLE_PART_RE.split(script):
         words = part.split()
@@ -1246,7 +1253,9 @@ def _push_location(c_values: list[str], state: _Walk) -> str:
 
 _SHAPE_CHARS_RE = re.compile(r"""[\\'"`()$]""")  # the only characters the scan below looks at
 _SHAPE_HINT_RE = re.compile(r"""\$\(|`|[<>]\s*["']?\(""")
-_BODY_EFFECT_RE = re.compile(r"(?<![\w-])(?:push|mkdir|md|cd|chdir|pushd)(?![\w-])")
+_BODY_PUSH_RE = re.compile(r"(?<![\w-])push(?![\w-])")
+_PUSH_IN_HEREDOC = "a push in a substitution in the body of a heredoc whose delimiter is not quoted"
+_BODY_EFFECT_RE =re.compile(r"(?<![\w-])(?:push|mkdir|md|cd|chdir|pushd)(?![\w-])")
 # a substitution or a process substitution right after a redirection operator (`> "$(..)"`, `<<< $(..)`, `<(..)`)
 _REDIRECT_SUBSTITUTION_RE = re.compile(r"""(?:<<<|[<>]&?)\s*["']?(?:\$\(|`|\()""")
 _TICK_AT_LINE_END_RE = re.compile(r"`\r?\n")
@@ -1297,8 +1306,11 @@ def _shape_the_walk_cannot_read(command: str) -> str:
         if not closed:
             return "a heredoc without a terminator line"
         for quoted, body in bodies:
-            if not quoted and ("$(" in body or "`" in body) and _BODY_EFFECT_RE.search(body):
-                return "a command substitution in the body of a heredoc whose delimiter is not quoted"
+            if not quoted and ("$(" in body or "`" in body):
+                if _BODY_PUSH_RE.search(body):  # the walk loses this push: refused with or without a cd
+                    return _PUSH_IN_HEREDOC
+                if _BODY_EFFECT_RE.search(body):
+                    return "a command substitution in the body of a heredoc whose delimiter is not quoted"
     if _TICK_AT_LINE_END_RE.search(text):
         return "a backquote at the end of a line (the lexer reads it as a PowerShell continuation)"
     if _REDIRECT_SUBSTITUTION_RE.search(text):
@@ -1395,10 +1407,10 @@ def push_directory(command: str, cwd: str) -> str:
     shell) is located by the older text patterns below, literal targets only.
     """
     shape = _shape_the_walk_cannot_read(command)
-    if shape and _CD_TEXT_RE.search(command):
+    if shape and (shape == _PUSH_IN_HEREDOC or _CD_TEXT_RE.search(command)):
         raise UnresolvedPushTarget(
-            shape, f"The guard does not read {shape}, and the command has a cd. Put the push in "
-                   "a command of its own, without a substitution around it")
+            shape, f"The guard does not read {shape}, and the command has a cd or such a push. "
+                   "Put the push in a command of its own, without a substitution around it")
     directories = _walk_pushes(command, _Walk(command, cwd))
     distinct = {os.path.normcase(os.path.normpath(d)) for d in directories}
     if len(distinct) > 1:

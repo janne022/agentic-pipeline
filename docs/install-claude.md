@@ -123,14 +123,17 @@ normal refusal that names the path.
 
 The lexer reads these shapes of `$( )` wrongly. When the text also holds a
 `cd` and a push they are refused (the message names the shape and says to push
-in a command of its own, without a substitution around it): a substitution with a
-`push` or `mkdir` in the body of a heredoc whose delimiter is not quoted; a
+in a command of its own, without a substitution around it): a heredoc whose
+delimiter is not quoted and whose body has a `$( )` or backquote and one of the
+words `push`, `mkdir`, `cd`; a heredoc without a terminator line; a
 substitution or a process substitution `<( )` / `>( )` as the target of a
 redirection (`> "$(...)"`, `<<< "$(...)"`); a `case` inside `$( )`; a quote
 inside a `$( )` that is itself inside double quotes (`"a $(echo "$(...)")"`,
 `"$(echo '"'; ...)"`); a quoted or escaped `(` or `)` inside `$( )`; a backquote
-written both with and without a backslash in one text (`` `echo \`...\`` ``); and
-a backquote at the end of a line. These stay data and are not refused: the body of
+written both with and without a backslash in one text (`` `echo \`...\`` ``); a
+backquote substitution in a text that also has a backquote inside single quotes
+(the lexer then reads no backquote as a substitution); and a backquote at the end
+of a line. These stay data and are not refused: the body of
 a heredoc with a quoted delimiter (also in `"$(cat <<'EOF' ... EOF)"`, the form of
 a commit message), a text with only escaped backquotes, and anything in single
 quotes.
