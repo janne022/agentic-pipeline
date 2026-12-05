@@ -12,7 +12,6 @@ readable from the graph the tool already builds.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -96,7 +95,7 @@ def detect_js_without_ts(repo: Path, sources: list[str], now: datetime) -> Detec
     if ts or tsconfig:
         reason = (
             f"TypeScript is already present: {len(ts)} .ts/.tsx source(s)"
-            + (f" and tsconfig.json" if tsconfig else " but no tsconfig.json")
+            + (" and tsconfig.json" if tsconfig else " but no tsconfig.json")
         )
         return Detected(
             detector="js-without-ts", status="not-detected", text=reason,

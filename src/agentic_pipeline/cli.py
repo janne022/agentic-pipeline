@@ -6,7 +6,6 @@ Exit codes 0 pass / 1 violation / 2 config error (check); 0 otherwise.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
