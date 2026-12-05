@@ -39,13 +39,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 RUN_GATE = Path(".apipe") / "pipeline" / "run_gate.py"  # relative to the pushed repo
 PUSH_GATES = ("secrets", "g0-laziness", "db-guard")
@@ -323,12 +324,15 @@ _UNREAD_RE = re.compile(r"\$|`|%[A-Za-z_][^%\s]*%")
 _VAR_RE = re.compile(r"\$\{(\w+)\}|\$env:(\w+)|\$(\w+)", re.IGNORECASE)
 _ASSIGN_RE = re.compile(r"^(?:\$(?:env:)?)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _APPEND_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+=")
-_GLOB_RE = re.compile(r"[*?\[]")
+_DOLLAR_RUN_RE = re.compile(r"(?<!\\)\$[\w{}:]*")
+_DOLLAR_RUN_LIMIT = 256
+_GLOB_RE =re.compile(r"[*?\[]")
 _NAMEREF_FLAG_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
 _CD_TEXT_RE = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd|set-location|sl)(?![\w-])", re.IGNORECASE)
 _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 _CD_LOST = frozenset({"popd", "pop-location"})
-_DECLARERS = frozenset({"export", "declare", "local", "readonly", "typeset"})
+_MAKES_DIRECTORIES = frozenset({"mkdir", "md", "new-item", "ni"})
+_DECLARERS =frozenset({"export", "declare", "local", "readonly", "typeset"})
 # Words that open or close a compound command; stripped from the front of a segment.
 _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", "while",
                              "until", "do", "done", "for", "case", "esac", "function",
@@ -338,19 +342,120 @@ _LITERAL_DOLLAR = "\x00"  # stands for an escaped `\$` while a token is expanded
 _UNKNOWN = object()  # a variable assigned something the guard cannot read
 
 
+_GONE = object()  # a variable that is no longer set (in a layer over the variables below it)
+
+
+class _Vars:
+    """The variables of a place: immutable, so a place is kept without copying them.
+
+    A write makes a new value from the old one plus a small layer of changes;
+    the layer is folded into the base when it outgrows the square root of it,
+    so n writes cost O(n sqrt n) instead of a copy of everything per place.
+    """
+
+    __slots__ = ("base", "layer")
+
+    def __init__(self, base: dict[str, object] | None = None,
+                 layer: dict[str, object] | None = None) -> None:
+        self.base = base if base is not None else {}
+        self.layer = layer if layer is not None else {}
+
+    def get(self, name: str, default: object = None) -> object:
+        value = self.layer.get(name, self.base.get(name, default))
+        return default if value is _GONE else value
+
+    def __contains__(self, name: str) -> bool:
+        return self.get(name, _GONE) is not _GONE
+
+    def __getitem__(self, name: str) -> object:
+        return self.get(name)
+
+    def names(self) -> set[str]:
+        return {name for name in {*self.base, *self.layer} if name in self}
+
+    def with_layer(self, layer: dict[str, object]) -> _Vars:
+        """These variables over ``layer`` (a name set to ``_GONE`` is removed); folded when it is long."""
+        if len(layer) > max(16, math.isqrt(len(self.base))):
+            return _Vars({k: v for k, v in {**self.base, **layer}.items() if v is not _GONE})
+        return _Vars(self.base, layer)
+
+    def set(self, name: str, value: object) -> _Vars:
+        return self.with_layer({**self.layer, name: value})
+
+    @staticmethod
+    def merge(arms: list[_Vars]) -> _Vars:
+        """The variables after branches that ended in ``arms``: a value they disagree on is unknown."""
+        first = arms[0]
+        if all(arm is first for arm in arms):
+            return first
+        if all(arm.base is first.base for arm in arms):
+            names = {name for arm in arms for name in arm.layer}  # the base is the same for all
+            base = first.base
+        else:
+            names = {name for arm in arms for name in arm.names()}
+            base = {}
+        layer: dict[str, object] = {}
+        for name in names:
+            if not any(name in arm for arm in arms):
+                value = _GONE
+            else:
+                values = [arm.get(name, _UNKNOWN) for arm in arms]
+                value = values[0] if all(v is values[0] or v == values[0] for v in values)                     else _UNKNOWN
+            if (name in base and base[name] is value) or (value is _GONE and name not in base):
+                continue
+            layer[name] = value
+        return _Vars(base).with_layer(layer)
+
+
+class _Place(NamedTuple):
+    """Where the command is: the directory (``None`` once lost, with the reason) and the variables."""
+
+    cwd: str | None
+    lost: str
+    variables: _Vars
+
+
+class _Chain:
+    """The ``&&`` / ``||`` chain the walk is in."""
+
+    def __init__(self, entry: _Place, pure: bool = True) -> None:
+        self.entry = entry  # the place where the chain began
+        self.pure = pure  # every earlier command of the chain is a cd or an assignment
+        self.maybe = False  # a cd after a command that can fail
+        self.or_seen = False
+        self.missed = False  # a cd of the chain went where the guard saw no directory
+
+
+class _Pipe:
+    """The pipeline the walk is in: where it began, and whether a ``|`` was seen."""
+
+    def __init__(self) -> None:
+        self.base: _Place | None = None
+        self.piped = False
+
+
 class _Frame:
     """A construct the walk is inside: a subshell, a brace group, an if/loop/case, a function."""
 
-    def __init__(self, kind: str, entry: tuple[Any, ...]) -> None:
+    def __init__(self, kind: str, entry: _Place, outer: tuple[_Chain, _Pipe, _Place]) -> None:
         self.kind = kind
         self.entry = entry
-        self.arms: list[tuple[Any, ...]] = []  # the state at the end of each finished branch
+        self.outer = outer  # the chain, pipeline and list start around the construct
+        self.arms: list[_Place] = []  # the place at the end of each finished branch
         self.opened = False  # `then` / `do` seen: a bash block, not a PowerShell `{ }` block
         self.has_else = False
-        self.outer: tuple[Any, ...] = ()  # the chain and pipeline state around the construct
+        self.cond_end: _Place | None = None  # the place where the condition ended
         self.loop = False  # the body runs again: a push in it may see a later cd of the body
         self.log_start = 0  # how many pushes were found before the construct
         self.relative_start = 0  # how many relative cds ran before the construct
+
+
+_CLOSERS = {")": ("subshell",), "}": ("brace", "function", "block"), "fi": ("if",),
+            "done": ("loop",), "esac": ("case",)}
+_OPENED_KINDS = {"(": "subshell", "if": "if", "while": "loop", "until": "loop", "for": "loop",
+                 "foreach": "loop", "case": "case"}
+_KIND_NAMES = {"if": "an if", "loop": "a loop", "case": "a case",
+               "function": "a function body", "block": "a block"}
 
 
 class _Walk:
@@ -368,73 +473,78 @@ class _Walk:
         self.command = command
         self.cwd: str | None = cwd
         self.lost = ""  # why cwd is unknown
-        self.variables: dict[str, object] = {}
+        self.variables = _Vars()
         self.nameref = False  # `declare -n` made variables aliases of each other
         self.frames: list[_Frame] = []
-        self.list_base = self.snapshot()  # state where the current list began (for `&`)
-        self.pipe_base: tuple[Any, ...] | None = None  # state where the current pipeline began
-        self.piped = False
-        self.chain_entry = self.snapshot()  # state where the current `&&`/`||` chain began
-        self.chain_pure = True  # every earlier command of the chain is a cd or an assignment
-        self.chain_maybe = False  # a cd after a command that can fail
-        self.or_seen = False
-        self.function_next = False
-        self.block_next = False
+        self.list_base = self.snapshot()  # place where the current list began (for `&`)
+        self.pipe = _Pipe()
+        self.chain = _Chain(self.list_base)
+        self.created = False  # a command that makes directories (mkdir) ran earlier
+        self.brace = ""  # what the next `{` opens: "function" or a PowerShell "block"
+        self._between_quotes: set[str] | None = None  # the text between each two single quotes
+        self._dollar_prefixes: set[str] | None = None  # what an unescaped `$` is followed by
         self.for_next = False
         self.empty_paren = False
         self.negated = False
         self.ps_ready = False
         self.relative_cds = 0  # cds to a path relative to the directory they run in
-        self.relative = False  # the last `step` started from the current directory
         self.push_log: list[str] = []  # the directory of every push found so far
 
     def fork(self, command: str) -> _Walk:
-        """A walk of the script text ``command`` (``bash -c "..."``) from the state here."""
+        """A walk of the script text ``command`` (``bash -c "..."``) from the place here."""
         child = _Walk(command, self.cwd or "")
         child.cwd, child.lost = self.cwd, self.lost
-        child.variables, child.nameref = dict(self.variables), self.nameref
-        child.list_base = child.chain_entry = child.snapshot()
+        child.variables, child.nameref = self.variables, self.nameref
+        child.list_base = child.snapshot()
+        child.chain = _Chain(child.list_base)
         return child
 
-    def snapshot(self) -> tuple[Any, ...]:
-        return (self.cwd, self.lost, dict(self.variables))
+    def snapshot(self) -> _Place:
+        return _Place(self.cwd, self.lost, self.variables)
 
-    def restore(self, snap: tuple[Any, ...]) -> None:
-        self.cwd, self.lost, self.variables = snap[0], snap[1], dict(snap[2])
+    def restore(self, place: _Place) -> None:
+        self.cwd, self.lost, self.variables = place.cwd, place.lost, place.variables
+
+    def setvar(self, name: str, value: object) -> None:
+        self.variables = self.variables.set(name, value)
 
     def lose(self, reason: str) -> None:
         self.cwd, self.lost = None, reason
-        self.variables["OLDPWD"] = _UNKNOWN  # `cd -` would go to a directory nobody knows
+        self.setvar("OLDPWD", _UNKNOWN)  # `cd -` would go to a directory nobody knows
 
     def begin(self) -> None:
-        if self.pipe_base is None:
-            self.pipe_base = self.snapshot()
-        self.function_next = self.empty_paren = self.ps_ready = False
+        if self.pipe.base is None:
+            self.pipe.base = self.snapshot()
+        self.empty_paren = self.ps_ready = False
+        self._clear_function()
+
+    def _clear_function(self) -> None:
+        if self.brace == "function":
+            self.brace = ""
+
+    def leave_pipe(self, *, only_piped: bool = True) -> None:
+        """The pipeline ends: its elements ran in subshells, so their cds are gone."""
+        if self.pipe.base is not None and (self.pipe.piped or not only_piped):
+            self.restore(self.pipe.base)
 
     def end_chain(self) -> None:
-        if self.chain_maybe and self.cwd is not None and self.cwd != self.chain_entry[0]:
+        chain = self.chain
+        if chain.maybe and self.cwd is not None and self.cwd != chain.entry.cwd:
             self.lose("a cd after `&&` that may not have run (behind a command that can fail)")
-        self.chain_entry = self.snapshot()
-        self.chain_pure, self.chain_maybe, self.or_seen = True, False, False
+        self.chain = _Chain(self.snapshot())
 
-    def merge(self, arms: list[tuple[Any, ...]], kind: str) -> None:
-        """The state after a construct whose branches ended in ``arms``."""
-        names = {name for arm in arms for name in arm[2]}
-        merged: dict[str, object] = {}
-        for name in names:
-            values = [arm[2].get(name, _UNKNOWN) for arm in arms]
-            merged[name] = values[0] if all(v is values[0] or v == values[0] for v in values) \
-                else _UNKNOWN
-        self.variables = merged
-        if len({arm[0] for arm in arms}) > 1:
+    def merge(self, arms: list[_Place], kind: str) -> None:
+        """The place after a construct whose branches ended in ``arms``."""
+        self.variables = _Vars.merge([arm.variables for arm in arms])
+        if len({arm.cwd for arm in arms}) > 1:
             self.lose(f"a cd inside {kind} (it may or may not have run)")
         else:
-            self.cwd, self.lost = arms[0][0], arms[0][1]
+            self.cwd, self.lost = arms[0].cwd, arms[0].lost
             if self.cwd is None:
-                self.variables["OLDPWD"] = _UNKNOWN
+                self.setvar("OLDPWD", _UNKNOWN)
 
     def close(self, frame: _Frame) -> None:
-        if frame.loop and self.cwd != frame.entry[0] and self.push_log[frame.log_start:] and (
+        if frame.loop and self.cwd != frame.entry.cwd and self.push_log[frame.log_start:] and (
                 self.relative_cds > frame.relative_start
                 or any(d != self.cwd for d in self.push_log[frame.log_start:])):
             raise UnresolvedPushTarget(
@@ -443,8 +553,7 @@ class _Walk:
         arms = [*frame.arms, self.snapshot()]
         if not (frame.kind == "if" and frame.has_else):
             arms.append(frame.entry)  # the branch that did not run
-        self.merge(arms, {"if": "an if", "loop": "a loop", "case": "a case",
-                          "function": "a function body", "block": "a block"}[frame.kind])
+        self.merge(arms, _KIND_NAMES[frame.kind])
 
     def pop(self, *kinds: str) -> _Frame | None:
         if self.frames and self.frames[-1].kind in kinds:
@@ -453,39 +562,36 @@ class _Walk:
 
     def end_list(self, word: str) -> None:
         """The pipeline, the background command and the chain of this list end here."""
-        if self.piped and self.pipe_base is not None:
-            self.restore(self.pipe_base)
-        self.piped, self.pipe_base = False, None
+        self.leave_pipe()
+        self.pipe = _Pipe()
         if word == "&":
             self.restore(self.list_base)
         self.end_chain()
 
     def start_list(self, pure: bool = True) -> None:
-        self.list_base = self.chain_entry = self.snapshot()
-        self.chain_pure, self.chain_maybe, self.or_seen = pure, False, False
+        self.list_base = self.snapshot()
+        self.chain = _Chain(self.list_base, pure)
 
     def open(self, word: str, ready: bool) -> None:
         """A construct starts: its commands form lists of their own."""
-        function_next, self.function_next = self.function_next, False
+        function_next = self.brace == "function"
+        self._clear_function()
         top = self.frames[-1] if self.frames else None
-        if self.pipe_base is None:
-            self.pipe_base = self.snapshot()  # the construct may be the first element of a pipe
-        outer = (self.chain_entry, self.chain_pure, self.chain_maybe, self.or_seen,
-                 self.piped, self.pipe_base, self.list_base)
-        kind ={"(": "subshell", "if": "if", "while": "loop", "until": "loop", "for": "loop",
-                "foreach": "loop", "case": "case"}.get(word, "brace")
+        if self.pipe.base is None:
+            self.pipe.base = self.snapshot()  # the construct may be the first element of a pipe
+        outer = (self.chain, self.pipe, self.list_base)
+        kind = _OPENED_KINDS.get(word, "brace")
         if word == "{":
             if function_next:
                 kind = "function"
-            elif self.block_next:
+            elif self.brace == "block":
                 kind = "block"
             elif ready and top is not None and top.kind in ("if", "loop") and not top.opened:
                 kind = "block"  # a PowerShell `if (..) {`: the block is the branch
                 self.frames.pop()
                 outer = top.outer
-            self.block_next = False
-        frame = _Frame(kind, self.snapshot())
-        frame.outer = outer
+            self.brace = ""
+        frame = _Frame(kind, self.snapshot(), outer)
         frame.loop = kind == "loop" or (kind == "block" and top is not None
                                         and top.kind == "loop" and not top.opened)
         frame.log_start = len(self.push_log)
@@ -493,14 +599,13 @@ class _Walk:
         self.frames.append(frame)
         self.empty_paren = word == "("
         self.for_next = self.for_next or word in ("for", "foreach")
-        self.piped, self.pipe_base = False, None
+        self.pipe = _Pipe()
         self.start_list()
 
     def close_construct(self, word: str) -> None:
-        """``)``, ``}``, ``fi``, ``done``, ``esac``: the construct ends; the state merges."""
+        """``)``, ``}``, ``fi``, ``done``, ``esac``: the construct ends; the place merges."""
         self.end_list(word)
-        frame = self.pop(*{")": ("subshell",), "}": ("brace", "function", "block"),
-                           "fi": ("if",), "done": ("loop",), "esac": ("case",)}[word])
+        frame = self.pop(*_CLOSERS[word])
         if frame is None:  # a case pattern's `)`, or a stray closer
             self.start_list()
             return
@@ -509,17 +614,19 @@ class _Walk:
             top = self.frames[-1] if self.frames else None
             # PowerShell `if (..) {`: the `)` closes the condition, a `{` follows at once
             self.ps_ready = top is not None and top.kind in ("if", "loop") and not top.opened
-            self.function_next = self.empty_paren  # `name ( )` opens a function body
+            if self.empty_paren:  # `name ( )` opens a function body
+                self.brace = "function"
+            else:
+                self._clear_function()
         elif frame.kind != "brace":
             self.close(frame)
-        moved = self.cwd is not None and self.cwd != frame.entry[0]
-        (self.chain_entry, self.chain_pure, self.chain_maybe, self.or_seen,
-         self.piped, self.pipe_base, self.list_base) = frame.outer
-        if moved and self.or_seen:
+        moved = self.cwd is not None and self.cwd != frame.entry.cwd
+        self.chain, self.pipe, self.list_base = frame.outer
+        if moved and self.chain.or_seen:
             self.lose("a cd after `||`, which may not have run")
-        elif moved and not self.chain_pure:
-            self.chain_maybe = True
-        self.chain_pure = False  # a compound command is not a bare cd or assignment
+        elif moved and not self.chain.pure:
+            self.chain.maybe = True
+        self.chain.pure = False  # a compound command is not a bare cd or assignment
 
     def op(self, token: str) -> None:
         """A separator or compound word between commands."""
@@ -529,18 +636,16 @@ class _Walk:
             self.negated = True  # `! cmd` succeeds when cmd fails: what `&&` runs next flips
             return
         if word in ("&&", "||"):
-            if self.piped and self.pipe_base is not None:
-                self.restore(self.pipe_base)
-            self.piped, self.pipe_base = False, None
+            self.leave_pipe()
+            self.pipe = _Pipe()
             if word == "||":
-                if self.chain_maybe:
+                if self.chain.maybe:
                     self.end_chain()
-                self.chain_pure, self.or_seen = False, True
+                self.chain.pure, self.chain.or_seen = False, True
             return
         if word in ("|", "|&"):
-            if self.pipe_base is not None:
-                self.restore(self.pipe_base)
-            self.piped, self.chain_pure = True, False
+            self.leave_pipe(only_piped=False)
+            self.pipe.piped, self.chain.pure = True, False
             return
         if word in ("(", "{", "if", "while", "until", "for", "foreach", "case"):
             self.open(word, ready)
@@ -549,28 +654,55 @@ class _Walk:
             self.close_construct(word)
             return
         self.end_list(word)
-        self.function_next = False
+        self._clear_function()
         top = self.frames[-1] if self.frames else None
         if word == "function":
-            self.function_next = True
+            self.brace = "function"
         elif word in ("then", "do"):
             if top is not None:
                 top.opened = True
-        elif word in ("else", "elif", ";;", ";&") and top is not None                 and top.kind == ("case" if word[0] == ";" else "if"):
+                top.cond_end = self.snapshot()  # where the condition ended, if it succeeded
+        elif word in ("else", "elif", ";;", ";&") and top is not None \
+                and top.kind == ("case" if word[0] == ";" else "if"):
             top.arms.append(self.snapshot())  # this branch ends; the next starts where the construct began
             self.restore(top.entry)
             top.has_else = top.has_else or word == "else"
+            if top.cond_end is not None and top.cond_end.cwd != top.entry.cwd:
+                # `if cd a; then ..; else ..`: the cd ran before the condition failed
+                self.lose("a cd in an if condition (the next branch may start in it)")
+            top.cond_end = None
         elif word in _BLOCK_WORDS:
-            self.block_next = True  # PowerShell: the `{ }` that follows is a branch
+            self.brace = "block"  # PowerShell: the `{ }` that follows is a branch
         self.start_list()
+
+    def _single_quoted(self, token: str) -> bool:
+        """Whether ``'token'`` is in the command text; one scan of the text, then a lookup."""
+        if "'" in token:
+            return f"'{token}'" in self.command
+        if self._between_quotes is None:
+            quotes = [i for i, char in enumerate(self.command) if char == "'"]
+            self._between_quotes = {self.command[a + 1:b] for a, b in zip(quotes, quotes[1:])}
+        return token in self._between_quotes
+
+    def _written_unescaped(self, text: str) -> bool:
+        """Whether ``text`` (``$name``, ``${name}``, ``$env:name``) is in the command text, not behind a backslash."""
+        if len(text) > _DOLLAR_RUN_LIMIT:
+            return re.search(r"(?<!\\)" + re.escape(text), self.command) is not None
+        if self._dollar_prefixes is None:
+            prefixes: set[str] = set()
+            for found in _DOLLAR_RUN_RE.finditer(self.command):
+                run = found.group(0)[:_DOLLAR_RUN_LIMIT]
+                prefixes.update(run[:end] for end in range(1, len(run) + 1))
+            self._dollar_prefixes = prefixes
+        return text in self._dollar_prefixes
 
     def expand(self, token: str) -> str:
         """``token`` with ``$HOME``, ``~``, ``$PWD`` and assigned literals replaced."""
-        if ("$" in token or "`" in token) and f"'{token}'" in self.command:
+        if ("$" in token or "`" in token) and self._single_quoted(token):
             return token  # single-quoted in the command text: the shell does not expand it
 
         def replace(match: re.Match[str]) -> str:
-            if not re.search(r"(?<!\\)" + re.escape(match.group(0)), self.command):
+            if not self._written_unescaped(match.group(0)):
                 return match.group(0).replace("$", _LITERAL_DOLLAR)  # only ever written `\$d`
             if self.nameref:
                 raise UnresolvedPushTarget(
@@ -599,42 +731,48 @@ class _Walk:
             raise UnresolvedPushTarget(token, "HOME was reassigned to something the guard cannot read")
         return str(value)
 
-    def step(self, token: str) -> str | None:
-        """The directory ``token`` names from the current one; ``None`` if it is no directory."""
+    def step(self, token: str) -> tuple[str | None, bool]:
+        """The directory ``token`` names from the current one (``None`` if it is no directory),
+        and whether the target was relative to the current directory."""
         expanded = self.expand(token)
         if expanded == "~" or expanded.startswith(("~/", "~\\")):
             expanded = self._home(token) + expanded[1:]
         spelled = _load_plugin()._msys_drive_path(expanded, os.name == "nt")
         target = Path(os.path.expanduser(spelled))
-        self.relative = not target.is_absolute()
-        if self.relative:
+        relative = not target.is_absolute()
+        if relative:
             if self.cwd is None:
                 raise UnresolvedPushTarget(
                     token, f"The directory before it is unknown ({self.lost})")
             target = Path(self.cwd) / target
         if _GLOB_RE.search(token) and not target.is_dir():
             raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
-        return str(target) if target.is_dir() else None
+        return (str(target) if target.is_dir() else None), relative
 
     def assign(self, name: str, value: str) -> None:
-        if self.or_seen or not self.chain_pure:  # behind a command that can fail: may not have run
-            self.variables[name] = _UNKNOWN
+        if self.chain.or_seen or not self.chain.pure:  # behind a command that can fail: may not have run
+            self.setvar(name, _UNKNOWN)
             return
         try:
-            self.variables[name] = self.expand(value)
+            self.setvar(name, self.expand(value))
         except UnresolvedPushTarget:
-            self.variables[name] = _UNKNOWN
+            self.setvar(name, _UNKNOWN)
 
     def change_directory(self, words: list[str], cdpath: bool = False) -> None:
-        self._change_directory(words, cdpath)
+        certain = self._change_directory(words, cdpath)
+        if not certain:
+            self.chain.missed = True  # a later cd of this chain may start from another place
         if self.negated:  # `! cd a`: the status is the opposite of what the chain reads
             self.lose("a cd behind `!`")
-        elif self.or_seen:  # `x || cd a`: it ran only if x failed
+        elif self.chain.or_seen:  # `x || cd a`: it ran only if x failed
             self.lose("a cd after `||`, which may not have run")
-        elif not self.chain_pure:  # `x && cd a`: settled when the chain ends
-            self.chain_maybe = True
+        elif not self.chain.pure:  # `x && cd a`: settled when the chain ends
+            self.chain.maybe = True
+        if not certain:  # it may have failed: the `&&` commands after it did not run then
+            self.chain.pure = False
 
-    def _change_directory(self, words: list[str], cdpath: bool) -> None:
+    def _change_directory(self, words: list[str], cdpath: bool) -> bool:
+        """Apply a cd; False when it failed or may have failed, True when it surely ran."""
         target: str | None = None
         index = 0
         while index < len(words):
@@ -652,25 +790,33 @@ class _Walk:
         if target == "-":
             before = self.variables.get("OLDPWD", _UNKNOWN)
             if before is _UNKNOWN or not Path(str(before)).is_dir():
-                self.lose("cd -")
-                return
+                self.lose("cd -")  # without a previous directory it fails, else it goes to an unknown one
+                return False
             self._moved(str(before))
-            return
+            return True
         if (cdpath or "CDPATH" in self.variables) and not (target.startswith(("./", "../", "~")) or Path(target).is_absolute()):
             self.lose(f"cd {target} with CDPATH set")
-            return
+            return False
         try:
-            step = self.step(target)
+            step, relative = self.step(target)
         except UnresolvedPushTarget as exc:
             self.lose(f"cd {target} ({exc.reason})")
-            return
-        if step is not None:
-            self.relative_cds += self.relative
-            self._moved(step)
+            return False
+        if step is None:
+            if relative and self.created:
+                self.lose(f"cd {target} to a directory that an earlier command may have made")
+            return False
+        if self.chain.missed and relative:
+            # an earlier cd of this chain went to a directory that may exist when it runs
+            self.lose(f"cd {target} after a cd to a directory that does not exist")
+            return False
+        self.relative_cds += relative
+        self._moved(step)
+        return True
 
     def _moved(self, directory: str) -> None:
-        self.variables["OLDPWD"] = self.cwd if self.cwd is not None else _UNKNOWN
-        self.variables.pop("PWD", None)
+        self.setvar("OLDPWD", self.cwd if self.cwd is not None else _UNKNOWN)
+        self.setvar("PWD", _GONE)
         self.cwd = directory
 
 
@@ -807,14 +953,15 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
         if not segment:
             continue
         state.begin()
-        state.function_next = named_function  # `function f {`: the `{` after the name opens the body
+        if named_function:  # `function f {`: the `{` after the name opens the body
+            state.brace = "function"
         if state.for_next:  # `for b in ...`: the loop variable changes every round
             state.for_next = False
-            state.variables[segment[0].lstrip("$")] = _UNKNOWN
+            state.setvar(segment[0].lstrip("$"), _UNKNOWN)
         bare = _walk_command(segment, state, found, depth) and not state.negated
         state.negated = False
         if not bare:
-            state.chain_pure = False
+            state.chain.pure = False
     return found
 
 
@@ -824,7 +971,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     if powershell is not None:
         name, value = powershell
         if value is None:
-            state.variables[name] = _UNKNOWN
+            state.setvar(name, _UNKNOWN)
         else:
             state.assign(name, value)
         return True
@@ -832,7 +979,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         appended = _APPEND_RE.match(segment[0])
         if not appended:
             break
-        state.variables[appended.group(1)] = _UNKNOWN
+        state.setvar(appended.group(1), _UNKNOWN)
         segment = segment[1:]
     if not segment:
         return True
@@ -847,7 +994,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     for token in segment[:index]:  # `W=`pick x` cmd`: the old value is gone either way
         match = _ASSIGN_RE.match(token)
         if match and "`" in match.group(2):
-            state.variables[match.group(1)] = _UNKNOWN
+            state.setvar(match.group(1), _UNKNOWN)
         cdpath = cdpath or token.startswith("CDPATH=")
     if index + 1 < len(segment) and segment[index].lower() == "builtin":
         index += 1  # `builtin cd a` is `cd a`
@@ -867,10 +1014,12 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         state.change_directory(rest, cdpath)
     elif word in _CD_LOST:
         state.lose(word)
+    elif word in _MAKES_DIRECTORIES:
+        state.created = True
     elif word == "unset":
         for token in rest:
             if not token.startswith("-"):
-                state.variables[token] = _UNKNOWN  # `cd $d` would go home, not where d was
+                state.setvar(token, _UNKNOWN)  # `cd $d` would go home, not where d was
     elif word == "eval" and any(_CD_TEXT_RE.search(token) for token in rest):
         state.lose("eval with a cd")
     pushed = _push_arguments_of(segment)
@@ -893,7 +1042,7 @@ def _push_location(c_values: list[str], state: _Walk) -> str:
     for value in c_values:
         if not value:
             continue
-        step = state.step(value)
+        step, _ = state.step(value)
         if step is not None:
             here = state.cwd = step
     state.cwd = saved
