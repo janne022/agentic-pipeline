@@ -287,9 +287,10 @@ def _local_resolver(directory: str) -> Callable[[str], bool]:
             proc = subprocess.run(
                 ["git", "rev-parse", "--verify", "--quiet", name],
                 cwd=directory, capture_output=True, text=True, timeout=30,
+                encoding="utf-8", errors="surrogateescape",  # only the exit code is used
             )
-        except (OSError, subprocess.SubprocessError):
-            return True  # cannot tell: keep it a ref, as before
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return True  # cannot tell (or name not encodable): keep it a ref, as before
         return proc.returncode == 0
     return resolves
 
@@ -1764,8 +1765,10 @@ def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path],
                         variable_refspec: bool = False) -> list[str]:
     import subprocess  # only the push path spawns processes
 
-    top =subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
-                         capture_output=True, text=True, timeout=30)
+    # surrogateescape keeps non-UTF-8 path bytes distinct instead of raising or garbling
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+                         capture_output=True, text=True, timeout=30,
+                         encoding="utf-8", errors="surrogateescape")
     if top.returncode != 0:
         return []
     repo = Path(top.stdout.strip())
@@ -1790,10 +1793,15 @@ def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path],
     elif not runner.is_file():
         return []
     cwd = str(repo)
-    resolved = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{source}^{{commit}}"],
-        cwd=cwd, capture_output=True, text=True, timeout=30)
-    if resolved.returncode != 0:
+    try:
+        resolved = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{source}^{{commit}}"],
+            cwd=cwd, capture_output=True, text=True, timeout=30,
+            encoding="utf-8", errors="surrogateescape")
+        resolved_ok = resolved.returncode == 0
+    except ValueError:  # a ref name that cannot be encoded for the command line: refuse
+        resolved_ok = False
+    if not resolved_ok:
         message = (f"[push-gates] the pushed ref '{source}' does not exist yet; create it in a "
                    "separate command first (the guard checks before the command runs), then push")
         if variable_refspec:
@@ -1818,6 +1826,7 @@ def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path],
         try:
             proc = subprocess.run(
                 command, cwd=cwd, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",  # report text only; the exit code decides
                 timeout=GATE_TIMEOUT_S,
             )
         except FileNotFoundError:
