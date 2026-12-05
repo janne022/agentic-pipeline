@@ -471,7 +471,7 @@ _SAFE_OPTIONS = {
 _OPTION_VARIABLES = frozenset({
     "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DEBUG_TEMPROOT", "RUFF_CACHE_DIR",
     "MYPY_CACHE_DIR", "BLACK_CACHE_DIR", "PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME",
-    "HYPOTHESIS_STORAGE_DIRECTORY",
+    "HYPOTHESIS_STORAGE_DIRECTORY",  # g0:allow:secrets #592 env variable name, not a secret
 })
 _OPTION_VARIABLE_RE = re.compile(r"^(?:\$env:)?([A-Za-z_][A-Za-z0-9_]*)\+?=")
 
