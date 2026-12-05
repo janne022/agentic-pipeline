@@ -124,6 +124,7 @@ reason = "a fault or slow import in the controller, board, graph or MCP code mus
 [[tool.apipe.architecture.contracts.exceptions]]
 importer = "guard_hook"
 imported = "agent_roles"
+target = "mcp_server"  # only this breach behind the edge is allowed; a new target fails
 issue = "#606"
 why = "guard_hook -> agent_roles -> mcp_server"
 
@@ -182,8 +183,8 @@ why = "process-group kill of the verification command (#370), not git"
 name = "no-os-system"
 kind = "banned-call"
 modules = ["*"]
-calls = ["os.system"]
-reason = "os.system goes through a shell with no argument list; use subprocess with an argv"
+calls = ["os.system", "os.popen", "os.spawn*"]
+reason = "os.system, os.popen and os.spawn* go through a shell or take no checked argument list; use subprocess with an argv. Import aliases and getattr with a literal name are resolved; dynamic imports and shell=True through **kwargs are not seen (#611)"
 
 [[tool.apipe.architecture.contracts]]
 name = "no-shell-true"

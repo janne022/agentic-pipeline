@@ -135,33 +135,44 @@ def check_stdlib_only(contract: dict, graph: dict[str, set[str]]) -> tuple[list[
 
 
 def check_forbidden(contract: dict, graph: dict[str, set[str]]) -> tuple[list[str], set]:
-    allowed = _excepted_edges(contract)
+    # An exception names the edge and the one forbidden ``target`` it lets through. The
+    # search goes through the edge; a breach is suppressed only if its path crossed an
+    # excepted edge whose ``target`` is the module reached, so a new target fails.
+    excepted = {(e["importer"], e["imported"]): e.get("target") for e in contract.get("exceptions", [])}
     used: set = set()
     problems: list[str] = []
     targets = contract["targets"]
     for src in sorted(graph):
         if not matches(src, contract["sources"]):
             continue
-        parent: dict[str, str | None] = {src: None}
-        queue = deque([src])
+        # state: (module, excepted edges crossed so far); path kept for the report
+        start = (src, frozenset())
+        parent: dict[tuple, tuple | None] = {start: None}
+        queue = deque([start])
         while queue:
-            cur = queue.popleft()
+            state = queue.popleft()
+            cur, crossed = state
             for nxt in sorted(graph.get(cur, ())):
-                if (cur, nxt) in allowed:
-                    used.add((cur, nxt))
+                if nxt not in graph:
                     continue
-                if nxt in parent or nxt not in graph:
+                now = crossed | {(cur, nxt)} if (cur, nxt) in excepted else crossed
+                nstate = (nxt, now)
+                if nstate in parent:
                     continue
-                parent[nxt] = cur
+                parent[nstate] = state
                 if matches(nxt, targets) and not matches(nxt, contract["sources"]):
-                    chain, at = [], nxt
+                    cover = [e for e in now if excepted[e] == nxt]
+                    if cover:
+                        used.update(cover)
+                        continue
+                    chain, at = [], nstate
                     while at is not None:
-                        chain.append(at)
+                        chain.append(at[0])
                         at = parent[at]
                     problems.append("import chain " + " -> ".join(reversed(chain)))
                     continue
-                queue.append(nxt)
-    return problems, used
+                queue.append(nstate)
+    return sorted(set(problems)), used
 
 
 def check_not_imported(contract: dict, graph: dict[str, set[str]]) -> tuple[list[str], set]:
@@ -189,15 +200,50 @@ def _dotted(node: ast.AST) -> str | None:
     return None
 
 
+def _aliases(tree: ast.AST) -> dict[str, str]:
+    """Local name -> the dotted name it stands for, from absolute imports of one module."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname:
+                    names[a.asname] = a.name
+                else:  # ``import os.path`` binds ``os``
+                    top = a.name.split(".")[0]
+                    names[top] = top
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for a in node.names:
+                names[a.asname or a.name] = f"{node.module}.{a.name}"
+    return names
+
+
+def _resolve(dotted: str, names: dict[str, str]) -> str:
+    head, _, rest = dotted.partition(".")
+    if head in names:
+        return names[head] + ("." + rest if rest else "")
+    return dotted
+
+
 def calls_of(path: Path) -> set[str]:
-    """Dotted call names of a module, plus ``kw:name=True`` for a keyword set to True."""
+    """Call names of a module with import aliases resolved, plus ``kw:name=True``.
+
+    Also ``getattr(<module>, "<literal>")``, reported as ``<module>.<literal>``.
+    Limits (a follow-up, #611): ``shell=True`` through ``**kwargs`` or a variable, and
+    dynamic imports (``importlib.import_module``, ``__import__``) are not seen.
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names = _aliases(tree)
     found: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             callee = _dotted(node.func)
             if callee:
-                found.add(callee)
+                found.add(_resolve(callee, names))
+                if callee == "getattr" and len(node.args) >= 2:
+                    base = _dotted(node.args[0])
+                    attr = node.args[1]
+                    if base and isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                        found.add(_resolve(base, names) + "." + attr.value)
             for kw in node.keywords:
                 if kw.arg and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                     found.add(f"kw:{kw.arg}=True")
@@ -211,7 +257,7 @@ def check_banned_call(contract: dict, mods: dict[str, Path]) -> tuple[list[str],
     for name in sorted(mods):
         if not matches(name, contract["modules"]) or matches(name, contract.get("except_modules", [])):
             continue
-        for call in sorted(calls_of(mods[name]) & set(contract["calls"])):
+        for call in sorted(c for c in calls_of(mods[name]) if matches(c, contract["calls"])):
             if (name, call) in allowed:
                 used.add((name, call))
             else:
@@ -327,6 +373,57 @@ def test_import_of_an_entry_point_fails(fake):
 def test_banned_calls_fail(fake):
     assert _run(fake, BAN, {"helper.py": "import os\nos.system('x')\n"})
     assert _run(fake, BAN, {"helper.py": "import subprocess\nsubprocess.run('x', shell=True)\n"})
+
+
+BAN2 = {**BAN, "calls": ["os.system", "os.popen", "os.spawn*", "subprocess.run", "subprocess.Popen", "kw:shell=True"]}
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess as sp\nsp.run(['x'])\n",
+    "from subprocess import Popen as P\nP(['x'])\n",
+    "from subprocess import run\nrun(['x'])\n",
+    "from os import system\nsystem('x')\n",
+    "import os as o\no.system('x')\n",
+    "import os\nos.popen('x')\n",
+    "import os\nos.spawnv(0, 'x', [])\n",
+    "import os\ngetattr(os, 'system')('x')\n",
+    "import subprocess as sp\ngetattr(sp, 'run')(['x'])\n",
+])
+def test_banned_call_forms_are_resolved(fake, src):
+    assert _run(fake, BAN2, {"helper.py": src})
+
+
+@pytest.mark.parametrize("src", [
+    "import os.path as p\np.join('a', 'b')\n",
+    "import os.path\nos.path.join('a')\n",
+    "from os import path\npath.join('a')\n",
+    "def run(x):\n    return x\nrun(1)\n",
+    "import os\ngetattr(os, 'getcwd')()\n",
+])
+def test_unrelated_calls_are_not_banned(fake, src):
+    assert _run(fake, BAN2, {"helper.py": src}) == []
+
+
+CHAIN_EXC = {"importer": "guard_a", "imported": "helper", "target": "controller", "issue": "#1", "why": "w"}
+
+
+def test_exception_lets_only_its_named_target_through(fake):
+    forb = {**FORB, "targets": ["controller", "cli"], "exceptions": [CHAIN_EXC]}
+    known = {"guard_a.py": "from . import helper\n"}
+    assert _run(fake, forb, known) == []  # helper -> controller is the known breach
+    out = _run(fake, forb, {**known, "helper.py": "from . import controller, cli\n"})
+    assert len(out) == 1 and "guard_a -> helper -> cli" in out[0]  # the new target behind the edge fails
+
+
+def test_exception_does_not_hide_a_direct_path(fake):
+    forb = {**FORB, "exceptions": [CHAIN_EXC]}
+    out = _run(fake, forb, {"guard_a.py": "from . import helper, controller\n"})
+    assert out == ["import chain guard_a -> controller"]
+
+
+def test_exception_goes_stale_when_unused(fake):
+    forb = {**FORB, "exceptions": [CHAIN_EXC]}
+    assert any("stale" in p for p in _run(fake, forb))
 
 
 def test_exception_needs_an_issue_and_goes_stale(fake):
