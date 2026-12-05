@@ -129,13 +129,11 @@ def _run(
     wall-clock `timeout` was the reason; output up to the kill is returned.
     Progress is reported to the client (if it asked) while the command runs.
     """
-    popen_extra: dict[str, Any] = {}
-    if sys.platform != "win32":
-        popen_extra["start_new_session"] = True
+    new_session = sys.platform != "win32"
     try:
         proc = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdin=stdin if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_extra,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=new_session,
         )
     except OSError as exc:
         raise ToolError(f"cannot start {cmd[0]}: {exc}") from exc

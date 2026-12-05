@@ -214,3 +214,7 @@ planner states it as a contract, not only as prose:
    the section exists).
 4. A rule the gate cannot see (a dynamic import, a call, a runtime check) is not
    a contract: name the test or hook that enforces it instead, or `none:#<issue>`.
+
+## See also
+
+- [Repository architecture checks](repo-architecture-checks.md): the checker for this repository's own `[tool.apipe.architecture]` section.

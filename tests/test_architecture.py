@@ -224,26 +224,90 @@ def _resolve(dotted: str, names: dict[str, str]) -> str:
     return dotted
 
 
-def calls_of(path: Path) -> set[str]:
-    """Call names of a module with import aliases resolved, plus ``kw:name=True``.
+def _assignment_aliases(tree: ast.AST, names: dict[str, str]) -> None:
+    """Add ``sp = subprocess`` / ``run = subprocess.run`` (any scope) to ``names``, in place.
 
-    Also ``getattr(<module>, "<literal>")``, reported as ``<module>.<literal>``.
-    Limits (a follow-up, #611): ``shell=True`` through ``**kwargs`` or a variable, and
-    dynamic imports (``importlib.import_module``, ``__import__``) are not seen.
+    Only a plain name or dotted name on the right whose head already resolves to an
+    import counts; repeated until nothing new is found so ``a = sp; b = a.run`` works.
+    """
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                targets, value = [node.targets[0].id], node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+                targets, value = [node.target.id], node.value
+            else:
+                continue
+            dotted = _dotted(value)
+            if dotted and dotted.partition(".")[0] in names:
+                resolved = _resolve(dotted, names)
+                if names.get(targets[0]) != resolved:
+                    names[targets[0]] = resolved
+                    changed = True
+
+
+# Functions of process_supervisor that start a process, and the position of their argv.
+RUNNER_ARGV = {"run_group_with_timeout": 0, "run_isolated": 0, "spawn": 1}
+
+
+def _starts_with_git(node: ast.AST) -> bool:
+    if isinstance(node, ast.BinOp):
+        return _starts_with_git(node.left)
+    if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+        first = node.elts[0]
+        return isinstance(first, ast.Constant) and first.value == "git"
+    return False
+
+
+def calls_of(path: Path) -> set[str]:
+    """Call names of a module with import aliases resolved, plus pseudo-calls.
+
+    Names resolve through imports and through ``sp = subprocess`` style assignments.
+    Also ``getattr(<module>, "<literal>")`` (as ``<module>.<literal>``);
+    ``kw:name=True``; ``kw:shell=<dynamic>`` for a ``subprocess`` call with ``**x`` or a
+    ``shell=`` that is not the literal ``False``; ``argv-git:<fn>`` for a process_supervisor
+    runner called with a literal ``["git", ...]`` argv; ``star:<module>`` for
+    ``from <module> import *``.
+    Checked limits (the checker is syntactic): a name rebound conditionally or through a
+    function call, container or attribute of another object (``d["x"] = subprocess``);
+    ``getattr`` with a non-literal name; a runner argv or ``shell`` value built in a
+    variable (``argv = ["git"]; run_isolated(argv)`` is seen only for a literal list or
+    ``["git"] + x``; a variable ``shell`` is flagged, never resolved); runners matched by
+    function name, not by object type; strings passed to ``eval``/``exec``; code outside
+    ``src/agentic_pipeline``.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names = _aliases(tree)
+    _assignment_aliases(tree, names)
     found: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            if any(a.name == "*" for a in node.names):
+                found.add(f"star:{node.module}")
         if isinstance(node, ast.Call):
             callee = _dotted(node.func)
             if callee:
-                found.add(_resolve(callee, names))
+                resolved = _resolve(callee, names)
+                found.add(resolved)
                 if callee == "getattr" and len(node.args) >= 2:
                     base = _dotted(node.args[0])
                     attr = node.args[1]
                     if base and isinstance(attr, ast.Constant) and isinstance(attr.value, str):
                         found.add(_resolve(base, names) + "." + attr.value)
+                if resolved.startswith("subprocess."):
+                    for kw in node.keywords:
+                        if kw.arg is None or (kw.arg == "shell" and not (
+                                isinstance(kw.value, ast.Constant) and kw.value.value in (True, False))):
+                            found.add("kw:shell=<dynamic>")
+            last = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            if last in RUNNER_ARGV:
+                pos = RUNNER_ARGV[last]
+                argv = node.args[pos] if len(node.args) > pos else next(
+                    (k.value for k in node.keywords if k.arg == "argv"), None)
+                if argv is not None and _starts_with_git(argv):
+                    found.add(f"argv-git:{last}")
             for kw in node.keywords:
                 if kw.arg and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                     found.add(f"kw:{kw.arg}=True")
@@ -257,7 +321,11 @@ def check_banned_call(contract: dict, mods: dict[str, Path]) -> tuple[list[str],
     for name in sorted(mods):
         if not matches(name, contract["modules"]) or matches(name, contract.get("except_modules", [])):
             continue
-        for call in sorted(c for c in calls_of(mods[name]) if matches(c, contract["calls"])):
+        found = calls_of(mods[name])
+        for star in sorted(c[5:] for c in found if c.startswith("star:")):
+            if any(p.startswith(star + ".") for p in contract["calls"]):
+                problems.append(f"{name} star-imports {star}, which hides banned calls")
+        for call in sorted(c for c in found if matches(c, contract["calls"])):
             if (name, call) in allowed:
                 used.add((name, call))
             else:
@@ -447,3 +515,103 @@ def test_exception_needs_an_issue_and_goes_stale(fake):
     assert _run(fake, {**STD, "exceptions": [exc]}, edits) == []
     assert _run(fake, {**STD, "exceptions": [{**exc, "issue": ""}]}, edits)
     assert any("stale" in p for p in _run(fake, {**STD, "exceptions": [exc]}, {"guard_a.py": "import json\n"}))
+
+
+# --- #611, #627: aliases, star imports, dynamic imports, dynamic shell, runner git -----
+
+@pytest.mark.parametrize("src", [
+    "import subprocess\nsp = subprocess\nsp.run(['x'])\n",
+    "import subprocess\nrun = subprocess.run\nrun(['x'])\n",
+    "import subprocess\na = subprocess\nb = a.Popen\nb(['x'])\n",
+])
+def test_assignment_aliases_are_resolved(fake, src):
+    assert _run(fake, BAN2, {"helper.py": src})
+
+
+def test_unrelated_assignment_is_not_an_alias(fake):
+    assert _run(fake, BAN2, {"helper.py": "import os\nrun = os.getcwd\nrun()\nx = y = 3\n"}) == []
+
+
+def test_star_import_of_a_banned_module_fails(fake):
+    out = _run(fake, BAN2, {"helper.py": "from subprocess import *\n"})
+    assert out and "star-imports subprocess" in out[0]
+    assert _run(fake, BAN2, {"helper.py": "from os.path import *\n"}) == []
+
+
+DYN = {"name": "n", "kind": "banned-call", "modules": ["*"], "reason": "r",
+       "calls": ["importlib.import_module", "importlib.__import__", "__import__"]}
+
+
+@pytest.mark.parametrize("src", [
+    "import importlib\nimportlib.import_module('x')\n",
+    "from importlib import import_module as m\nm('x')\n",
+    "__import__('x')\n",
+    "import importlib\nf = importlib.import_module\nf('x')\n",
+])
+def test_dynamic_import_fails(fake, src):
+    assert _run(fake, DYN, {"helper.py": src})
+
+
+def test_dynamic_import_is_allowed_only_where_named(fake):
+    exc = {"module": "helper", "call": "__import__", "issue": "#1", "why": "w"}
+    src = {"helper.py": "__import__('x')\n"}
+    assert _run(fake, {**DYN, "exceptions": [exc]}, src) == []
+    assert _run(fake, {**DYN, "exceptions": [exc]}, {**src, "guard_a.py": "__import__('y')\n"})
+
+
+SHELL = {"name": "n", "kind": "banned-call", "modules": ["*"], "reason": "r",
+         "calls": ["kw:shell=True", "kw:shell=<dynamic>"]}
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess\nsubprocess.run(['x'], **kw)\n",
+    "import subprocess\nsubprocess.Popen(['x'], shell=flag)\n",
+    "import subprocess as sp\nsp.run('x', shell=True)\n",
+    "import subprocess\nsubprocess.run('x', shell=not safe)\n",
+])
+def test_shell_through_kwargs_or_variable_fails(fake, src):
+    assert _run(fake, SHELL, {"helper.py": src})
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess\nsubprocess.run(['x'], shell=False)\n",
+    "import subprocess\nsubprocess.run(['x'], check=True)\n",
+    "def f(**kw):\n    return dict(**kw)\nf(shell=flag)\n",
+])
+def test_provably_no_shell_passes(fake, src):
+    assert _run(fake, SHELL, {"helper.py": src}) == []
+
+
+CTRL_RUNNER = {**CTRL_GIT, "calls": [*CTRL_GIT["calls"], "argv-git:*"]}
+
+
+@pytest.mark.parametrize("call", [
+    "process_supervisor.run_group_with_timeout(['git', 'status'], cwd=r, timeout=1)",
+    "sup.run_isolated(['git', 'status'], cwd=r, env={}, timeout=1)",
+    "sup.run_isolated(argv=['git'] + rest, cwd=r, env={}, timeout=1)",
+    "sup.spawn('lease', ('git', 'log'), cwd=r)",
+])
+def test_controller_git_through_the_shared_runner_fails(fake, call):
+    src = f"from agentic_pipeline import process_supervisor\n{call}\n"
+    assert _run(fake, CTRL_RUNNER, {"_controller_verification.py": src})
+    assert _run(fake, CTRL_RUNNER, {"_controller_verification.py": "", "_controller_git.py": src}) == []
+
+
+def test_controller_runner_with_another_program_passes(fake):
+    src = "sup.run_isolated(['pytest'], cwd=r, env={}, timeout=1)\n"
+    assert _run(fake, CTRL_RUNNER, {"_controller_verification.py": src}) == []
+
+
+def test_live_controller_git_contract_is_strict():
+    live = next(c for c in CONTRACTS if c["name"] == "controller-git-through-one-module")
+    assert live["kind"] == "banned-call"
+    assert {"subprocess.run", "subprocess.Popen", "argv-git:*"} <= set(live["calls"])
+    assert "controller" in live["modules"] and "_controller_*" in live["modules"]
+    assert live["except_modules"] == ["_controller_git"]
+    assert not any(e["module"] == "_controller_verification" for e in live.get("exceptions", []))
+
+
+def test_live_dynamic_import_contract_exists():
+    live = next(c for c in CONTRACTS if c["name"] == "no-dynamic-imports")
+    assert {"__import__", "importlib.import_module"} <= set(live["calls"])
+    assert all(e.get("why") for e in live.get("exceptions", []))
