@@ -331,8 +331,9 @@ _NAMEREF_FLAG_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
 _CD_TEXT_RE = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd|set-location|sl)(?![\w-])", re.IGNORECASE)
 _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 _CD_LOST = frozenset({"popd", "pop-location"})
-_MAKES_DIRECTORIES = frozenset({"mkdir", "md", "new-item", "ni"})
 _DECLARERS =frozenset({"export", "declare", "local", "readonly", "typeset"})
+_READERS = frozenset({"read", "mapfile", "readarray", "getopts"})  # builtins that set the variables they name
+_LET_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=")
 # Words that open or close a compound command; stripped from the front of a segment.
 _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", "while",
                              "until", "do", "done", "for", "case", "esac", "function",
@@ -340,6 +341,15 @@ _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", 
 _BLOCK_WORDS = frozenset({"else", "elseif", "switch", "try", "catch", "finally"})
 _LITERAL_DOLLAR = "\x00"  # stands for an escaped `\$` while a token is expanded
 _UNKNOWN = object()  # a variable assigned something the guard cannot read
+
+
+def _is_dir(path: Path, spelled: str) -> bool:
+    """Whether ``path`` is a directory; a path the file system rejects (too long, a NUL) is a refusal."""
+    try:
+        return path.is_dir()
+    except (OSError, ValueError) as exc:
+        raise UnresolvedPushTarget(
+            spelled[:200], f"The file system rejects the path ({type(exc).__name__}: {exc})") from exc
 
 
 _GONE = object()  # a variable that is no longer set (in a layer over the variables below it)
@@ -407,6 +417,54 @@ class _Vars:
         return _Vars(base).with_layer(layer)
 
 
+class _Files:
+    """Whether a command that may make directories ran earlier in the text (shared by substitutions)."""
+
+    def __init__(self) -> None:
+        self.may_make = False
+
+
+_NO_DIRECTORIES = frozenset({
+    "cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location", "pop-location", "echo",
+    "printf", "true", "false", ":", "test", "[", "[[", "export", "declare", "local", "readonly",
+    "typeset", "unset", "read", "mapfile", "readarray", "getopts", "let", "set", "shopt", "pwd",
+    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "tr",
+    "basename", "dirname", "realpath", "readlink", "date", "whoami", "hostname", "uname", "exit",
+    "return", "break", "continue", "wait", "write-host", "write-output", "get-location",
+    # checkers, filters and file tools that make files or caches but not a directory a cd names
+    # (`make`, `uv`, `npm` and unknown scripts can make directories: they stay off this list)
+    "pytest", "ruff", "mypy", "flake8", "black", "diff", "sed", "tee", "rm", "touch", "sleep",
+    "stat", "which", "type", "jq"})
+_GIT_NO_DIRECTORIES = frozenset({
+    "add", "commit", "status", "diff", "log", "show", "branch", "fetch", "push", "rev-parse",
+    "config", "remote", "tag", "ls-files", "describe", "rev-list", "symbolic-ref", "var"})
+
+
+def _may_make_directories(segment: list[str], index: int) -> bool:
+    """Whether the command at ``index`` of the segment is one that may make a directory.
+
+    Every command is, but the few on the lists above and the read-only ``git`` and ``gh``
+    commands: the guard cannot know what ``git worktree add``, ``cp -r`` or a script does.
+    """
+    word = segment[index].lower()
+    if word in _NO_DIRECTORIES:
+        return False
+    parser = _parser()
+    if parser._is_git_command(segment[index]):
+        at = index + 1
+        while at < len(segment) and segment[at].startswith("-"):
+            at += 2 if segment[at] == "-C" or segment[at] in parser._GIT_OPTIONS_WITH_VALUE else 1
+        sub = segment[at] if at < len(segment) else ""
+        return not (sub in _GIT_NO_DIRECTORIES or (
+            sub == "worktree" and segment[at + 1:at + 2] == ["list"]))
+    if word == "gh":
+        args = segment[index + 1:index + 3] + ["", ""]
+        return not (args[0] in ("issue", "api", "label") or (
+            args[0] == "pr" and args[1] != "checkout") or (
+            args[0] == "run" and args[1] in ("list", "view", "watch")))
+    return True
+
+
 class _Place(NamedTuple):
     """Where the command is: the directory (``None`` once lost, with the reason) and the variables."""
 
@@ -447,6 +505,7 @@ class _Frame:
         self.cond_end: _Place | None = None  # the place where the condition ended
         self.loop = False  # the body runs again: a push in it may see a later cd of the body
         self.log_start = 0  # how many pushes were found before the construct
+        self.name = ""  # the name of a function
         self.relative_start = 0  # how many relative cds ran before the construct
 
 
@@ -471,6 +530,7 @@ class _Walk:
 
     def __init__(self, command: str, cwd: str) -> None:
         self.command = command
+        self.ticks = _UNESCAPED_TICK_RE.search(command) is not None  # a backquote that is no `\``
         self.cwd: str | None = cwd
         self.lost = ""  # why cwd is unknown
         self.variables = _Vars()
@@ -479,7 +539,7 @@ class _Walk:
         self.list_base = self.snapshot()  # place where the current list began (for `&`)
         self.pipe = _Pipe()
         self.chain = _Chain(self.list_base)
-        self.created = False  # a command that makes directories (mkdir) ran earlier
+        self.files = _Files()  # what earlier commands may have done to the file system
         self.brace = ""  # what the next `{` opens: "function" or a PowerShell "block"
         self._between_quotes: set[str] | None = None  # the text between each two single quotes
         self._dollar_prefixes: set[str] | None = None  # what an unescaped `$` is followed by
@@ -489,12 +549,16 @@ class _Walk:
         self.ps_ready = False
         self.relative_cds = 0  # cds to a path relative to the directory they run in
         self.push_log: list[str] = []  # the directory of every push found so far
+        self.last_word = ""  # the first word of the last command: the name of a function that follows
+        self.pushing: dict[str, str | None] = {}  # functions with a push in the body: where they were defined
 
     def fork(self, command: str) -> _Walk:
         """A walk of the script text ``command`` (``bash -c "..."``) from the place here."""
         child = _Walk(command, self.cwd or "")
         child.cwd, child.lost = self.cwd, self.lost
         child.variables, child.nameref = self.variables, self.nameref
+        child.pushing = dict(self.pushing)
+        child.files = self.files  # the file system is shared
         child.list_base = child.snapshot()
         child.chain = _Chain(child.list_base)
         return child
@@ -595,6 +659,7 @@ class _Walk:
         frame.loop = kind == "loop" or (kind == "block" and top is not None
                                         and top.kind == "loop" and not top.opened)
         frame.log_start = len(self.push_log)
+        frame.name = self.last_word
         frame.relative_start = self.relative_cds
         self.frames.append(frame)
         self.empty_paren = word == "("
@@ -619,6 +684,8 @@ class _Walk:
             else:
                 self._clear_function()
         elif frame.kind != "brace":
+            if frame.kind == "function" and len(self.push_log) > frame.log_start:
+                self.pushing[frame.name] = frame.entry.cwd  # its push runs where it is called
             self.close(frame)
         moved = self.cwd is not None and self.cwd != frame.entry.cwd
         self.chain, self.pipe, self.list_base = frame.outer
@@ -675,7 +742,7 @@ class _Walk:
             self.brace = "block"  # PowerShell: the `{ }` that follows is a branch
         self.start_list()
 
-    def _single_quoted(self, token: str) -> bool:
+    def single_quoted(self, token: str) -> bool:
         """Whether ``'token'`` is in the command text; one scan of the text, then a lookup."""
         if "'" in token:
             return f"'{token}'" in self.command
@@ -698,7 +765,7 @@ class _Walk:
 
     def expand(self, token: str) -> str:
         """``token`` with ``$HOME``, ``~``, ``$PWD`` and assigned literals replaced."""
-        if ("$" in token or "`" in token) and self._single_quoted(token):
+        if ("$" in token or "`" in token) and self.single_quoted(token):
             return token  # single-quoted in the command text: the shell does not expand it
 
         def replace(match: re.Match[str]) -> str:
@@ -734,6 +801,19 @@ class _Walk:
     def step(self, token: str) -> tuple[str | None, bool]:
         """The directory ``token`` names from the current one (``None`` if it is no directory),
         and whether the target was relative to the current directory."""
+        target, relative = self.locate(token)
+        exists = _is_dir(target, token)
+        if _GLOB_RE.search(token) and not exists:
+            raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
+        if not exists and self.files.may_make:
+            raise UnresolvedPushTarget(
+                token, "The directory does not exist now, and an earlier command may have made it "
+                       "(mkdir, git worktree add, git clone, cp, tar, ...). The guard cannot know "
+                       "which: run that command first, then push in a separate command")
+        return (str(target) if exists else None), relative
+
+    def locate(self, token: str) -> tuple[Path, bool]:
+        """The path ``token`` names from the current directory, and whether it was relative."""
         expanded = self.expand(token)
         if expanded == "~" or expanded.startswith(("~/", "~\\")):
             expanded = self._home(token) + expanded[1:]
@@ -745,9 +825,7 @@ class _Walk:
                 raise UnresolvedPushTarget(
                     token, f"The directory before it is unknown ({self.lost})")
             target = Path(self.cwd) / target
-        if _GLOB_RE.search(token) and not target.is_dir():
-            raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
-        return (str(target) if target.is_dir() else None), relative
+        return target, relative
 
     def assign(self, name: str, value: str) -> None:
         if self.chain.or_seen or not self.chain.pure:  # behind a command that can fail: may not have run
@@ -789,7 +867,7 @@ class _Walk:
             target = "~"
         if target == "-":
             before = self.variables.get("OLDPWD", _UNKNOWN)
-            if before is _UNKNOWN or not Path(str(before)).is_dir():
+            if before is _UNKNOWN or not _is_dir(Path(str(before)), target):
                 self.lose("cd -")  # without a previous directory it fails, else it goes to an unknown one
                 return False
             self._moved(str(before))
@@ -803,8 +881,6 @@ class _Walk:
             self.lose(f"cd {target} ({exc.reason})")
             return False
         if step is None:
-            if relative and self.created:
-                self.lose(f"cd {target} to a directory that an earlier command may have made")
             return False
         if self.chain.missed and relative:
             # an earlier cd of this chain went to a directory that may exist when it runs
@@ -835,8 +911,10 @@ def _sequence(command: str) -> list[str | list[str]] | None:
     ``|``, ``;``, ``&``, ``(``, ``)``, newline) stay as strings.
     """
     parser = _parser()
-    text = parser._strip_heredoc_bodies(parser._shorten_long_words(
-        parser._join_continuations(command)))
+    # The bodies go first: a body line that ends in a backquote or a backslash would otherwise be
+    # joined with its terminator, and the rest of the text would be read as part of the body.
+    text = parser._shorten_long_words(parser._join_continuations(
+        parser._strip_heredoc_bodies(command)))
     for escapes in ((False, True) if os.name == "nt" else (True,)):
         lines = parser._logical_lines(text, escapes)
         if lines is None:
@@ -850,14 +928,22 @@ def _sequence(command: str) -> list[str | list[str]] | None:
         for raw in tokens:
             # The lexer glues a run of punctuation (`);`, `&&(`) into one token.
             flat.extend(_OPERATOR_RE.findall(raw) if _PUNCTUATION_ONLY_RE.match(raw) else [raw])
+        if _UNESCAPED_TICK_RE.search(text) and not _TICK_IN_QUOTES_RE.search(text):
+            flat = _join_backticks(flat)
         sequence: list[str | list[str]] = []
         current: list[str] = []
         substitution = 0  # parenthesis depth inside `$( ... )`, whose commands run in a subshell
+        inner: list[str] | None = None  # the words of that `$( ... )`, kept to be walked on their own
         redirect = False  # the last operator was a redirection: its target is no command
         for position, token in enumerate(flat):
             following = flat[position + 1] if position + 1 < len(flat) else ""
             if substitution:
                 substitution += (token == "(") - (token == ")")
+                if inner is not None and substitution:
+                    inner.append(token)
+                elif inner is not None:
+                    current[-1] += "(" + _joined(inner) + ")"
+                    inner = None
             elif token in _REDIRECTS or (token == "&" and following in (">", ">>")):
                 redirect = True  # `>`, `2>&1`, `&>`, `<<EOF`: part of a command, not a separator
             elif redirect and token in ("&", "|"):
@@ -867,7 +953,7 @@ def _sequence(command: str) -> list[str | list[str]] | None:
             elif redirect and token not in parser._SHELL_SEPARATORS:
                 redirect = False  # the redirection target
             elif token == "(" and current and current[-1].endswith("$"):
-                substitution = 1
+                substitution, inner = 1, []
             elif token in parser._SHELL_SEPARATORS:
                 redirect = False
                 if current:
@@ -883,6 +969,88 @@ def _sequence(command: str) -> list[str | list[str]] | None:
 
 
 _REDIRECTS = frozenset({"<", ">", "<<", ">>", "<<<"})
+_NEEDS_QUOTES_RE = re.compile(r"""[\s;&|()<>'"\\]""")
+_UNESCAPED_TICK_RE = re.compile(r"(?<!\\)`")
+_TICK_IN_QUOTES_RE =re.compile(r"'[^'`]*`[^']*'")  # a backquote inside single quotes is no substitution
+
+
+def _joined(words: list[str]) -> str:
+    """The text of the words of a substitution, as the lexer split them, to be lexed again."""
+    parts: list[str] = []
+    for word in words:
+        if word != "\n" and not _OPERATOR_RE.fullmatch(word) and _NEEDS_QUOTES_RE.search(word):
+            word = '"' + word.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        if word == "(" and parts and parts[-1].endswith("$"):
+            parts[-1] += word  # `$(` of a substitution inside it
+        else:
+            parts.append(word)
+    return " ".join(parts)
+
+
+def _join_backticks(words: list[str]) -> list[str]:
+    """The words with each pair of backquotes (and what is between them) made one word."""
+    joined: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        closing = None
+        if word.count("`") % 2:
+            closing = next((k for k in range(index + 1, len(words)) if words[k].count("`") % 2), None)
+        if closing is None:
+            joined.append(word)
+            index += 1
+        else:
+            joined.append(_joined(words[index:closing + 1]))
+            index = closing + 1
+    return joined
+
+
+_SIMPLE_PART_RE = re.compile(r"\s*(?:;|&&|\|\||\||&)\s*")
+_INNERMOST_SUBSTITUTION_RE = re.compile(r"\$\(([^()`]*)\)")
+_NOT_SIMPLE_RE =re.compile(r"[`()<>{}\\\n]")
+
+
+def _inert(script: str) -> bool:
+    """Whether a substitution can neither push nor make a directory: simple commands off the lists.
+
+    Walking it would find nothing and change nothing outside its subshell, so a command with
+    thousands of ``$(date)`` is not lexed thousands of times.
+    """
+    if "push" in script:
+        return False
+    while (inner := _INNERMOST_SUBSTITUTION_RE.search(script)) is not None:
+        if not _inert(inner.group(1)):
+            return False
+        script = script[:inner.start()] + "x" + script[inner.end():]
+    if _NOT_SIMPLE_RE.search(script):
+        return False
+    for part in _SIMPLE_PART_RE.split(script):
+        words = part.split()
+        if words and ("=" in words[0] or _may_make_directories(words, 0)):
+            return False
+    return True
+
+
+def _substitutions(token: str) -> list[str]:
+    """The text inside each ``$( ... )`` and each pair of backquotes of ``token``."""
+    found: list[str] = []
+    index = 0
+    while index < len(token):
+        if token.startswith("$(", index):
+            depth, end = 1, index + 2
+            while end < len(token) and depth:
+                depth += (token[end] == "(") - (token[end] == ")")
+                end += 1
+            if depth:
+                break
+            found.append(token[index + 2:end - 1])
+            index = end
+        elif token[index] == "`" and (end := token.find("`", index + 1)) >= 0:
+            found.append(token[index + 1:end])
+            index = end + 1
+        else:
+            index += 1
+    return found
 
 
 _PUNCTUATION_ONLY_RE = re.compile(r"^[();<>|&]+$")
@@ -952,9 +1120,15 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
             segment = segment[1:]
         if not segment:
             continue
+        state.last_word = segment[0]
         state.begin()
         if named_function:  # `function f {`: the `{` after the name opens the body
             state.brace = "function"
+            if segment[1:2] == ["{"]:
+                state.op("{")
+                segment = segment[2:]
+                if not segment:
+                    continue
         if state.for_next:  # `for b in ...`: the loop variable changes every round
             state.for_next = False
             state.setvar(segment[0].lstrip("$"), _UNKNOWN)
@@ -967,6 +1141,15 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
 
 def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int) -> bool:
     """Apply one command to the state; True when it is only a cd or an assignment."""
+    if depth < 3:  # a substitution runs first, in a subshell that starts where the command is
+        for token in segment:
+            if ("$(" in token or (state.ticks and "`" in token)) and not state.single_quoted(token):
+                for script in _substitutions(token):
+                    if _inert(script):
+                        continue
+                    pushes = _walk_pushes(script, state.fork(script), depth + 1)
+                    found.extend(pushes)
+                    state.push_log.extend(pushes)
     powershell = _assignment(segment)
     if powershell is not None:
         name, value = powershell
@@ -1001,21 +1184,38 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     word = segment[index].lower()
     rest = segment[index + 1:]
     bare = False
+    if word in state.pushing and state.cwd != state.pushing[word]:
+        raise UnresolvedPushTarget(
+            word, "A function with a push in its body is called in another directory than "
+                  "the one it was defined in")
     if word in _DECLARERS:
         bare = True
+        # `local` fails outside a function, and `local D` empties D: neither leaves a value to read
+        local_here = word == "local" and any(frame.kind == "function" for frame in state.frames)
         for token in rest:
             match = _ASSIGN_RE.match(token)
-            if match:
+            if match and (word != "local" or local_here):
                 state.assign(match.group(1), match.group(2))
+            elif word == "local" and not token.startswith("-"):
+                state.setvar(token.partition("=")[0], _UNKNOWN)
         if any(_NAMEREF_FLAG_RE.match(token) for token in rest):
             state.nameref = True
+    elif word in _READERS:  # `read D`, `mapfile D`, `getopts spec D`: D is whatever came in
+        names = [token for token in rest if not token.startswith("-")]
+        for name in names or ["REPLY"]:
+            state.setvar(name, _UNKNOWN)
+    elif word == "printf" and "-v" in rest[:-1]:  # `printf -v D ...`
+        state.setvar(rest[rest.index("-v") + 1], _UNKNOWN)
+    elif word == "let":  # `let D=1`, `let "D+=1"`
+        for token in rest:
+            match = _LET_RE.match(token)
+            if match:
+                state.setvar(match.group(1), _UNKNOWN)
     elif word in _CD_WORDS:
         bare = True
         state.change_directory(rest, cdpath)
     elif word in _CD_LOST:
         state.lose(word)
-    elif word in _MAKES_DIRECTORIES:
-        state.created = True
     elif word == "unset":
         for token in rest:
             if not token.startswith("-"):
@@ -1028,6 +1228,8 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
             raise UnresolvedPushTarget("env -C", "`env -C` runs the push in another directory")
         found.append(_push_location(pushed[0], state))
         state.push_log.append(found[-1])
+    if _may_make_directories(segment, index):
+        state.files.may_make = True
     if depth < 3:
         for previous, token in zip(segment, segment[1:]):
             if previous in _parser()._SCRIPT_FLAGS and "git" in token and "push" in token:
@@ -1053,6 +1255,213 @@ def _push_location(c_values: list[str], state: _Walk) -> str:
     return here
 
 
+_SHAPE_CHARS_RE = re.compile(r"""[\\'"`()$]""")  # the only characters the scan below looks at
+_SHAPE_HINT_RE = re.compile(r"""\$\(|`|[<>]\s*["']?\(""")
+_BODY_PUSH_RE = re.compile(r"(?<![\w-])push(?![\w-])")
+_PUSH_IN_HEREDOC = "a push in a substitution in the body of a heredoc whose delimiter is not quoted"
+_BODY_EFFECT_RE =re.compile(r"(?<![\w-])(?:push|mkdir|md|cd|chdir|pushd)(?![\w-])")
+# a substitution or a process substitution right after a redirection operator (`> "$(..)"`, `<<< $(..)`, `<(..)`)
+_REDIRECT_SUBSTITUTION_RE = re.compile(r"""(?:<<<|[<>]&?)\s*["']?(?:\$\(|`|\()""")
+_TICK_AT_LINE_END_RE = re.compile(r"`\r?\n")
+_CASE_IN_SUBSTITUTION_RE = re.compile(r"\$\([^)]*(?<![\w-])case(?![\w-])")
+
+
+_HEREDOC_MARKER_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_]\w*)['"]?""")
+
+
+def _heredoc_bodies(command: str) -> tuple[list[tuple[bool, str]], bool]:
+    """``(delimiter quoted, body)`` of each heredoc, found as ``_strip_heredoc_bodies`` finds them.
+
+    The second value is False when the last heredoc has no terminator line (the rest is its body).
+    """
+    bodies: list[tuple[bool, str]] = []
+    terminator, quoted, body = "", False, []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                bodies.append((quoted, "\n".join(body)))
+                terminator, body = "", []
+            else:
+                body.append(line)
+            continue
+        marker = _HEREDOC_MARKER_RE.search(line)
+        if marker:
+            quoted, terminator = bool(marker.group(1)), marker.group(2)
+    if terminator:
+        bodies.append((quoted, "\n".join(body)))
+    return bodies, not terminator
+
+
+_DIRECTORY_COMMANDS = frozenset({
+    "cd", "chdir", "pushd", "popd", "push", "mkdir", "md", "set-location", "sl", "push-location",
+    "pop-location", "new-item", "ni"})
+_COMMAND_PREFIXES = frozenset({
+    "{", "!", "then", "do", "else", "elif", "if", "while", "until", "time", "command", "builtin",
+    "exec", "sudo", "env", "nohup"})
+_COMMAND_BOUNDARY_RE =re.compile(r"[;&|\n()`]+|\$\(")
+
+
+def _substitution_region(text: str, start: int) -> str:
+    """The text of the substitution opened at ``start`` (``$(`` or a backquote), read generously.
+
+    The end is the closing parenthesis counted without regard to quotes; when counting the
+    parentheses outside quotes gives another end (a quoted parenthesis the lexer may have read
+    as a real one), the region runs to the end of the text.
+    """
+    if text[start] == "`":
+        end = text.find("`", start + 1)
+        return text[start:] if end < 0 else text[start:end]
+    depth = quoted_depth = 0
+    plain_end = quote_end = -1
+    quote = ""
+    for at in range(start + 1, len(text)):
+        char = text[at]
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            plain_end = at
+            break
+    for at in range(start + 1, len(text)):
+        char = text[at]
+        if quote:
+            quote = "" if char == quote else quote
+            continue
+        if char in "'\"":
+            quote = char
+        elif char in "()":
+            quoted_depth += 1 if char == "(" else -1
+            if quoted_depth == 0:
+                quote_end = at
+                break
+    if plain_end < 0 or plain_end != quote_end:
+        return text[start:]
+    return text[start:plain_end]
+
+
+def _can_change_directory(region: str) -> bool:
+    """Whether a command word of the text is a push, a cd, a mkdir or such (quoted words are data)."""
+    for part in _COMMAND_BOUNDARY_RE.split(region):
+        words = part.split()
+        while words and (words[0] in _COMMAND_PREFIXES or (
+                "=" in words[0] and not words[0].startswith("="))):
+            words = words[1:]  # a keyword, `{`, `!` or a variable assignment in front of the command
+        if words and words[0].strip("\"'\\").lower() in _DIRECTORY_COMMANDS:
+            return True
+        if any(word.lower() == "push" for word in words):  # `git push`, `git -C d push`
+            return True
+    return False
+
+
+def _shape_the_walk_cannot_read(command: str) -> str:
+    """Why the substitutions of the text are not read (or ``""``): shapes the lexer gets wrong.
+
+    A substitution in the body of a heredoc whose delimiter is not quoted, one as the target of a
+    redirection or as a process substitution, a ``case`` in ``$( )``, a quote inside ``$( )``
+    inside double quotes (the lexer ends the double quotes there), a quoted or escaped ``(`` or
+    ``)`` inside ``$( )``, and a backquote written both with and without a backslash. One scan of
+    the text, only when it holds one of the openers.
+    """
+    if _SHAPE_HINT_RE.search(command) is None:
+        return ""
+    text = command
+    if "<<" in command:
+        text = _parser()._strip_heredoc_bodies(command)  # what the walk reads
+        bodies, closed = _heredoc_bodies(command)
+        if not closed:
+            return "a heredoc without a terminator line"
+        for quoted, body in bodies:
+            if not quoted and ("$(" in body or "`" in body):
+                if _BODY_PUSH_RE.search(body):  # the walk loses this push: refused with or without a cd
+                    return _PUSH_IN_HEREDOC
+                if _BODY_EFFECT_RE.search(body):
+                    return "a command substitution in the body of a heredoc whose delimiter is not quoted"
+    if _TICK_AT_LINE_END_RE.search(text):
+        return "a backquote at the end of a line (the lexer reads it as a PowerShell continuation)"
+    if _REDIRECT_SUBSTITUTION_RE.search(text):
+        return "a command or process substitution as the target of a redirection"
+    if _CASE_IN_SUBSTITUTION_RE.search(text):
+        return "a case in a command substitution"
+    stack: list[list[Any]] = []  # frames [kind, parentheses seen]: "dq", "sub", "paren", "tick"
+    plain_tick = escaped_tick = quoted_tick = False
+    index = 0
+
+    verdicts: dict[int, bool] = {}
+
+    def in_double_quotes_of_a_substitution() -> bool:
+        """Whether a quote here is one inside ``$( )`` inside double quotes that can matter.
+
+        The lexer ends the double quotes at such a quote, so the walk may misread the text
+        around it; that matters only when the substitution (read generously, see
+        ``_substitution_region``) holds a cd, push, mkdir or such as a command word.
+        """
+        kinds = [frame[0] for frame in stack]
+        if "dq" not in kinds:
+            return False
+        for frame in stack[kinds.index("dq"):]:
+            if frame[0] in ("sub", "tick"):
+                if frame[2] not in verdicts:
+                    verdicts[frame[2]] = _can_change_directory(_substitution_region(text, frame[2]))
+                return verdicts[frame[2]]
+        return False
+
+    while (found := _SHAPE_CHARS_RE.search(text, index)) is not None:
+        index = found.start()
+        char = text[index]
+        top = stack[-1][0] if stack else ""
+        inside = any(frame[0] in ("sub", "tick") for frame in stack)
+        if char == "\\":
+            following = text[index + 1:index + 2]
+            if following == "`":
+                escaped_tick = True
+            elif inside and following in ("(", ")"):
+                return "a quoted parenthesis inside a command substitution"
+            elif following == '"' and in_double_quotes_of_a_substitution():
+                return "a quote inside a command substitution inside double quotes"
+            index += 2
+            continue
+        if char == "'" and top != "dq":
+            end = text.find("'", index + 1)
+            if end < 0:
+                break
+            if inside and text.count("(", index, end) != text.count(")", index, end):
+                return "a quoted parenthesis inside a command substitution"
+            if '"' in text[index:end] and in_double_quotes_of_a_substitution():
+                return "a quote inside a command substitution inside double quotes"
+            quoted_tick = quoted_tick or "`" in text[index:end]
+            index = end + 1
+            continue
+        if char == '"':
+            if in_double_quotes_of_a_substitution():
+                return "a quote inside a command substitution inside double quotes"
+            if top == "dq":
+                if stack.pop()[1]:
+                    return "a quoted parenthesis inside a command substitution"
+            else:
+                stack.append(["dq", 0, index])
+        elif text.startswith("$(", index):
+            stack.append(["sub", 0, index])
+            index += 1
+        elif char == "`":
+            plain_tick = True
+            if top == "tick":
+                stack.pop()
+            else:
+                stack.append(["tick", 0, index])
+        elif char == "(" and top in ("sub", "paren"):
+            stack.append(["paren", 0, index])
+        elif char == "(" and top == "dq" and inside:
+            stack[-1][1] += 1
+        elif char == ")" and top in ("sub", "paren"):
+            stack.pop()
+        elif char == ")" and top == "dq" and inside:
+            stack[-1][1] -= 1
+        index += 1
+    if plain_tick and escaped_tick:
+        return "a backquote written both with and without a backslash"
+    if plain_tick and quoted_tick:  # the lexer then reads no backquote as a substitution at all
+        return "a backquote substitution and a backquote in single quotes in one text"
+    return ""
+
+
 def push_directory(command: str, cwd: str) -> str:
     """Where the push runs: ``git -C <dir> push``, ``cd <dir> &&``, or cwd.
 
@@ -1075,6 +1484,11 @@ def push_directory(command: str, cwd: str) -> str:
     A push the lexer does not see as a command (``eval``, a heredoc piped to a
     shell) is located by the older text patterns below, literal targets only.
     """
+    shape = _shape_the_walk_cannot_read(command)
+    if shape and (shape == _PUSH_IN_HEREDOC or _CD_TEXT_RE.search(command)):
+        raise UnresolvedPushTarget(
+            shape, f"The guard does not read {shape}, and the command has a cd or such a push. "
+                   "Put the push in a command of its own, without a substitution around it")
     directories = _walk_pushes(command, _Walk(command, cwd))
     distinct = {os.path.normcase(os.path.normpath(d)) for d in directories}
     if len(distinct) > 1:
@@ -1088,7 +1502,7 @@ def push_directory(command: str, cwd: str) -> str:
             spelled = _load_plugin()._msys_drive_path(match.group(1).strip("\"'"), os.name == "nt")
             target = Path(os.path.expanduser(spelled))
             resolved = target if target.is_absolute() else Path(cwd) / target
-            return str(resolved) if resolved.is_dir() else cwd
+            return str(resolved) if _is_dir(resolved, match.group(1)) else cwd
     return cwd
 
 

@@ -138,6 +138,39 @@ def _forms(d: dict[str, Path]) -> list[tuple[str, Path]]:
         (f"D={a}; if x; then D={a}; fi; cd $D && {PUSH}", d["a"]),
         ("".join(f"V{i}=1; " for i in range(60)) + f"D={a}; if x; then D={a}; V3=2; fi; cd $D && {PUSH}",
          d["a"]),
+        # #576 (a): a push in `$( )` or backquotes runs in a subshell that starts where the command is
+        (f"x=$({PUSH})", d["elsewhere"]),
+        (f"cd {a} && x=$({PUSH})", d["a"]),
+        (f"echo $(cd {a} && {PUSH})", d["a"]),
+        (f'x="$(cd {a}; {PUSH})"; cd {d["b"].as_posix()}', d["a"]),
+        (f'cd {a}; echo "$(cd sub; {PUSH})"', d["a"] / "sub"),
+        (f"x=`cd {a}; {PUSH}` y", d["a"]),
+        (f"echo `{PUSH}`; cd {a}", d["elsewhere"]),
+        (f"cd {a}; y=$(echo $(cd sub && {PUSH}))", d["a"] / "sub"),
+        (f"x=$(cd {a}); {PUSH}", d["elsewhere"]),  # the cd stays in the substitution
+        (f"x=`cd {a}`; {PUSH}", d["elsewhere"]),
+        (f'git commit -m "$(date)" && {PUSH}', d["elsewhere"]),
+        # #576 (b): a function that is defined and called later
+        (f"f() {{ true; }}; cd {a} && f && {PUSH}", d["a"]),
+        (f"f() {{ {PUSH}; }}; f", d["elsewhere"]),
+        (f"function f {{ {PUSH}; }}; f", d["elsewhere"]),
+        (f"cd {a}; f() {{ {PUSH}; }}; f", d["a"]),
+        (f"function f {{ true; }}; cd {a}; {PUSH}", d["a"]),
+        # #576 (c): variables set by `read`, `printf -v`, `let` and `local` that the push does not use
+        (f'D={a}; read X; cd "$D" && {PUSH}', d["a"]),
+        (f'D={a}; printf -v X %s 1; cd "$D" && {PUSH}', d["a"]),
+        (f'D={a}; let X=1; cd "$D" && {PUSH}', d["a"]),
+        (f'f() {{ local D={a}; git -C "$D" push origin x; }}; f', d["a"]),
+        # #576 (d): a cd to a directory that exists is no guess, whatever ran before it
+        (f"mkdir -p x; cd {a} && {PUSH}", d["a"]),
+        (f"git worktree add ../n1 && cd {a} && {PUSH}", d["a"]),
+        # an escaped backquote is text, not a substitution
+        (f"echo \\`cd {a}; {PUSH}\\`", d["elsewhere"]),
+        (f'git commit -m "see \\`cd {a}; git push\\`" && {PUSH}', d["elsewhere"]),
+        # text in a quoted heredoc is data, also when it holds a substitution
+        (f"cat <<'EOF'\n$(cd {a}; {PUSH})\nEOF\n{PUSH}", d["elsewhere"]),
+        (f"cd {a}\ncat <<'EOF'\n`{PUSH}`\nEOF\n{PUSH}", d["a"]),
+        (f"git commit -m \"$(cat <<'EOF'\nfix: cd (x) `y` and push\nEOF\n)\" && cd {a} && {PUSH}", d["a"]),
     ]
 
 
@@ -208,6 +241,46 @@ def _ordinary(d: dict[str, Path]) -> list[tuple[str, Path]]:
         (f"W={a}\ncd $W\nuv run pytest -q 2>&1 | tail -5\n{p}", d["a"]),
         (f"cd {a} && echo 'a || b' && {p}", d["a"]),
         (f"cd {a} && echo \"x | y\" && {p}", d["a"]),
+        # #576: functions, `read`, `local` and substitutions that leave the directory of the push alone
+        (f"f() {{ echo hi; }}; f; {p}", e),
+        (f"function f {{ echo hi; }}; f && {p}", e),
+        (f"cd {a} && f() {{ git status; }}; f; {p}", d["a"]),
+        (f"f() {{ local x=1; echo $x; }}; f && {p}", e),
+        (f"read -r line < .apipe/scratch/in.txt; {p}", e),
+        (f"while read -r line; do echo $line; done < .apipe/scratch/in.txt; {p}", e),
+        (f"cd {a} && read -r line < .apipe/scratch/in.txt && {p}", d["a"]),
+        (f"BRANCH=$(git branch --show-current); git push origin HEAD:refs/heads/$BRANCH", e),
+        (f"OUT=$({p} 2>&1)", e),
+        (f'echo "$({p})"', e),
+        (f"cd {a} && OUT=$({p} 2>&1) && echo $OUT", d["a"]),
+        (f'git commit -m "$(date)" && {p}', e),
+        (f"echo `date` && {p}", e),
+        (f"url=$(git remote get-url origin) && {p}", e),
+        (f"mkdir -p .apipe/scratch && {p}", e),
+        (f"mkdir -p .apipe/scratch && cd {a} && {p}", d["a"]),
+        (f"mkdir -p .apipe/scratch; git -C {a} push origin x", d["a"]),
+        (f"let n=1+1; {p}", e),
+        (f"gh pr create --title x --body \"$(cat file)\"; {p}", e),
+        (f"gh pr create --title x --body \"$(cat file)\" && cd {a} && {p}", d["a"]),
+        # #576 round 3: nested double quotes in a substitution that holds no directory command
+        (f'BODY="$(git log -1 --format="%b")"; cd {a} && {p}', d["a"]),
+        (f'X="$(cat "$F")"; cd {a} && {p}', d["a"]),
+        (f'echo "$(git log -1 --format="%s")" && cd {a} && {p}', d["a"]),
+        (f'gh pr create --title t --body "$(cat "$F")" && cd {a} && {p}', d["a"]),
+        (f'gh pr create --body "$(cat "$F")"; cd {a}; {p}', d["a"]),
+        (f'git commit -m "fix: cd, mkdir and push $(git log -1 --format="%s")" && cd {a} && {p}', d["a"]),
+        (f'git commit -m "cd (x) mkdir `y` push $(cat "$F")"; {p}', e),
+        (f'BODY="`cat "$F"`"; cd {a} && {p}', d["a"]),
+        (f"pytest -q; ruff check .; cd {a}/missing; {p}", e),
+        (f"git commit -m 'fix: cd to `x` (mkdir) and the function push' && {p}", e),
+        (f'git commit -m "fix: `cd x`, (mkdir), function and push" && {p}', e),
+        (f"git commit -m \"$(cat <<'EOF'\nfix: cd (x) mkdir `y`\n\nfunction push\nEOF\n)\" && {p}", e),
+        (f'BRANCH=$(git branch --show-current) && git push origin "HEAD:refs/heads/$BRANCH"', e),
+        (f"mkdir -p .apipe/scratch && git add -A && git commit -F .apipe/scratch/m && {p}", e),
+        (f"git fetch && git worktree list && {p}", e),
+        (f'D=$(git rev-parse --show-toplevel) && git -C "$D" status && {p}', e),
+        (f"git worktree list && cd {a} && {p}", d["a"]),
+        (f'printf -v msg %s hi; git commit -m "$msg" && {p}', e),
         # PowerShell forms
         (f"Set-Location {a}; {p}", d["a"]),
         (f"Set-Location {a}; git status | Select-Object -First 3; {p}", d["a"]),
@@ -329,6 +402,79 @@ def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
         # #570 (c): `cd -` without a previous directory fails, so the next cd of the chain did not run
         (f"cd - && cd {a}; {PUSH}", "may not have run"),
         (f"cd {a}/new && cd {a}; {PUSH}", "cd after `&&`"),
+        # #576 (b): a function that is defined and called later
+        (f"f() {{ {PUSH}; }}; cd {a}; f", "A function with a push"),
+        (f"function f {{ {PUSH}; }}; cd {a} && f", "A function with a push"),
+        (f"f() {{ {PUSH}; }}; (cd {a}; f)", "A function with a push"),
+        (f"f() {{ cd {a}; {PUSH}; }}; f", "A function with a push"),
+        (f"function f {{ cd {a}; }}; f; {PUSH}", "cd inside a function body"),
+        (f"function f {{ cd {a}; }}; {PUSH}", "cd inside a function body"),
+        # #576 (c): variables set by builtins other than `=`
+        (f'D={a}; read D; cd "$D" && {PUSH}', "$D"),
+        (f'D={a}; read -r -p "dir: " D; cd "$D" && {PUSH}', "$D"),
+        (f'D={a}; read; cd "$REPLY" && {PUSH}', "$REPLY"),
+        (f'D={a}; mapfile D; cd "$D" && {PUSH}', "$D"),
+        (f'D={a}; printf -v D %s sub; cd "$D" && {PUSH}', "$D"),
+        (f'D={a}; let D=3; cd "$D" && {PUSH}', "$D"),
+        (f'D={a}; let "D+=1"; cd "$D" && {PUSH}', "$D"),
+        (f'D={a}; local D; cd "$D" && {PUSH}', "$D"),
+        (f'local D={a}; cd "$D" && {PUSH}', "$D"),
+        (f'declare D={a}; read D; git -C "$D" push origin x', "$D"),
+        # #576 (d): a directory that mkdir makes in the same command
+        (f"mkdir -p {a}/new && cd {a}/new && {PUSH}", "may have made"),
+        (f"mkdir {a}/new; cd {a}/new; {PUSH}", "may have made"),
+        (f"mkdir -p {a}/new/deep && cd {a}/new && {PUSH}", "may have made"),
+        (f"mkdir -p {a}/new && git -C {a}/new push origin x", "may have made"),
+        (f"W={a}; mkdir -p $W/new && cd $W/new && {PUSH}", "may have made"),
+        (f'mkdir -p "$D"; cd {a}/new && {PUSH}', "may have made"),
+        # whatever an earlier command may have made: a cd or -C to a missing directory is refused
+        (f"mkdir -p {a}/other && cd {a}/missing && {PUSH}", "may have made"),
+        (f"mkdir -p {a}/other; git -C {a}/missing push origin x", "may have made"),
+        (f"mkdir -p {{n1,n2}}; cd n1; {PUSH}", "may have made"),
+        (f"mkdir -p s; git worktree add n1; cd n1; {PUSH}", "may have made"),
+        (f"mkdir -p s && git worktree add ../n1 && cd ../n1 && {PUSH}", "may have made"),
+        (f"git worktree add ../n1 && cd ../n1 && {PUSH}", "separate command"),
+        (f"git clone u n1 && cd n1 && {PUSH}", "may have made"),
+        (f"mkdir -p s; git clone u n1; cd n1; {PUSH}", "may have made"),
+        (f"cp -r a n1 && cd n1 && {PUSH}", "may have made"),
+        (f"mkdir -p s; cp -r a n1; cd n1; {PUSH}", "may have made"),
+        (f"tar xf f.tar && cd n1 && {PUSH}", "may have made"),
+        (f"mkdir -p s; tar xf f.tar; cd n1; {PUSH}", "may have made"),
+        (f'mkdir -p "$HOME/n1"; cd ~/n1; {PUSH}', "may have made"),
+        (f"mkdir -p ~/n1; cd $HOME/n1; {PUSH}", "may have made"),
+        (f"make dirs; git -C n1 push origin x", "may have made"),
+        # #576 (a): shapes of `$( )` that the lexer reads wrongly, with a cd and a push
+        (f"cd {a}\ncat <<EOF\n$(cd sub; {PUSH})\nEOF", "heredoc"),
+        (f"cd {a}\ncat <<EOF\n`{PUSH}`\nEOF", "heredoc"),
+        (f"cat <<EOF\n$(mkdir -p n1)\nEOF\ncd n1; {PUSH}", "heredoc"),
+        (f'echo "a $(echo "$(cd {a}; {PUSH})")"', "inside double quotes"),
+        (f'echo "$(echo "`cd {a}; {PUSH}`")"; cd {a}', "inside double quotes"),
+        (f"echo \"$(echo '\"'; cd {a}; {PUSH})\"", "inside double quotes"),
+        (f'echo "$(echo \\"; cd {a}; {PUSH})"', "inside double quotes"),
+        (f"echo $(echo \\(); cd {a}; {PUSH}", "quoted parenthesis"),
+        (f"echo $(case x in x) cd {a}; {PUSH};; esac)", "case"),
+        (f"cat <(cd {a}; {PUSH}); cd {a}", "redirection"),
+        (f"echo >(cd {a}; {PUSH})", "redirection"),
+        (f'cat <<< "$(cd {a}; {PUSH})"; cd {a}', "redirection"),
+        (f"echo x > $(cd {a}; {PUSH}); cd {a}", "redirection"),
+        (f"echo `echo \\`cd {a}; {PUSH}\\``", "both with and without a backslash"),
+        (f"cd {a}\necho `{PUSH}`\n{PUSH}", "end of a line"),
+        (f"echo `cd {a}; {PUSH}`; git commit -m 'fix `y`'", "single quotes"),
+        (f"echo $(cd {a}; {PUSH})\ncat <<EOF\nx\nEOF; cd {a}", "terminator"),
+        (f"cd {a}\ncat <<EOF\n$(cd sub)\nEOF\n{PUSH}", "heredoc"),
+        (f"git -C {a} {PUSH[4:]}\ncat <<-EOF\n\t$({PUSH})\n\tEOF", "heredoc"),
+        (f"echo $(echo '('); cd {a}; {PUSH}", "quoted parenthesis"),
+        (f"echo $(echo ')'); cd {a}; {PUSH}", "quoted parenthesis"),
+        (f'echo $(echo "("); cd {a}; {PUSH}', "quoted parenthesis"),
+        (f"echo `echo '('; cd {a}; {PUSH}`", "quoted parenthesis"),
+        # #576 round 3: a directory command in a nested double-quoted substitution, or one the
+        # lexer may have read as ending the quotes
+        (f'echo "$(echo "x"; cd {a}); {PUSH}"; cd {a}', "inside double quotes"),
+        (f'X="$(cat "$F"; mkdir -p n1)"; cd n1; {PUSH}', "inside double quotes"),
+        (f'X="$(cd "{a}" && {PUSH})"; cd {a}', "inside double quotes"),
+        (f'echo "$(echo "(" ; cd {a})"; cd {a}; {PUSH}', "inside double quotes"),
+        (f'X="`cat "$F"; cd {a}`"; cd {a}; {PUSH}', "inside double quotes"),
+        (f"make test; cd {a}/missing; {PUSH}", "may have made"),
     ]
 
 
@@ -345,6 +491,45 @@ def test_push_directory_refuses_what_it_cannot_resolve(
         else:
             wrong.append((command, f"not refused, checks {got}"))
     assert not wrong, wrong
+
+
+_TOO_LONG = "b" * 300  # a path component over NAME_MAX: the file system answers ENAMETOOLONG
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows answers False for a long name")
+@pytest.mark.parametrize("command", [
+    f"cd /{_TOO_LONG} && {PUSH}",
+    f"git -C /{_TOO_LONG} push origin x",
+    f"cd /{_TOO_LONG}/c; {PUSH}",
+])
+def test_a_path_component_over_255_characters_is_refused_with_a_message(
+        command: str, dirs: dict[str, Path]) -> None:
+    with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
+        guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+    assert "The file system rejects the path" in str(raised.value)
+    assert "literally" in str(raised.value)
+
+
+@pytest.mark.parametrize("error", [OSError(36, "File name too long"), ValueError("embedded null byte")])
+@pytest.mark.parametrize("command", [
+    "cd {t} && " + PUSH, "git -C {t} push origin x", "cd {t}/x; " + PUSH,
+])
+def test_an_error_of_a_file_system_check_is_a_refusal_with_a_message(
+        error: Exception, command: str, dirs: dict[str, Path],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any ``OSError`` or ``ValueError`` of ``Path.is_dir`` ends in a normal refusal, on every platform."""
+    real = Path.is_dir
+
+    def is_dir(self: Path) -> bool:
+        if "broken" in str(self):
+            raise error
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    target = (dirs["a"] / "broken").as_posix()
+    with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
+        guard_adapter.push_directory(command.format(t=target), str(dirs["elsewhere"]))
+    assert "The file system rejects the path" in str(raised.value)
 
 
 def test_the_refusal_tells_the_agent_to_write_the_path_literally(
@@ -504,26 +689,58 @@ def test_a_git_directory_at_a_filesystem_root_does_not_widen_the_boundary(
 # --- the guard against real bash ---------------------------------------------------
 
 _STUB_GIT = """#!/bin/sh
+if [ "$1" = -C ]; then cd "$2" || exit 1; shift 2; fi
+case "$1" in
+  worktree) if [ "$2" = add ]; then mkdir -p "$3"; fi ;;
+  clone) mkdir -p "$3" ;;
+esac
 for word in "$@"; do
-  if [ "$word" = push ]; then echo "pushed:$(pwd -P)"; exit 0; fi
+  if [ "$word" = push ]; then echo "pushed:$(pwd -P)" >> "$PUSHLOG"; exit 0; fi
 done
 exit 0
 """
 
 
-def _generate(rng: random.Random, dirs: list[str], depth: int = 0) -> str:
-    """A random command from a small grammar of cd, assignments, pipes, groups, if/for and lists."""
+def _generate(rng: random.Random, dirs: list[str], depth: int = 0, rare: float = 0.08) -> str:
+    """A random command from a small grammar of cd, assignments, pipes, groups, if/for and lists.
+
+    The last four entries of the choice are the shapes of #576: a push in a substitution,
+    a function, variables set by other builtins than ``=``, and a directory made by
+    ``mkdir``. Each is one entry, so a command stays mostly plain and few commands push
+    from two directories (which is a refusal).
+    """
     def atom() -> str:
         target = rng.choice(dirs)
+        substitution = rng.choice([
+            f"x=$({PUSH})", f'echo "$(cd {target}; {PUSH})"', f"x=`cd {target}; {PUSH}` y",
+            f"echo $(cd {target} && {PUSH})", f"echo `{PUSH}` y", f"y=$(cd {target}; true)"])
+        function = rng.choice([
+            "f() { true; }", "f", f"f() {{ cd {target}; }}", f"f() {{ cd {target}; {PUSH}; }}",
+            f"f() {{ {PUSH}; }}", f"function f {{ cd {target}; }}", f"function f {{ {PUSH}; }}"])
+        variable = rng.choice([
+            f"read D < <(echo {target})", f"printf -v D %s {target}", "let D=3",
+            f"declare D={target}", f"local D={target}", "read -r D < <(echo x)", "local D"])
+        made = rng.choice([f"mkdir -p {dirs[-1]}", f"mkdir -p {dirs[-1]}/x",
+                           f"git -C {dirs[-1]} status"])
+        if rng.random() < rare:  # the shapes of the second round: makers other than mkdir, a cd to
+            # what they made, and the substitutions that the lexer reads wrongly
+            return rng.choice([
+                "mkdir -p {n1,n2}", "git worktree add n1", "git clone u n1", "cp -r ../a n1",
+                'mkdir -p "$HOME/n1"', "mkdir -p ~/n1", "git worktree list", "git fetch",
+                "cd n1", "cd ../n1", "cd $HOME/n1", "cd ~/n1", "git -C n1 status",
+                f'echo "a $(echo "$(cd {target}; {PUSH})")"',
+                f"echo $(echo '('); cd {target}; {PUSH}", f"echo $(echo ')'); cd {target}; {PUSH}",
+                f"echo `echo '('; cd {target}; {PUSH}`", f"echo $(cd {target}; echo '('); {PUSH}"])
         return rng.choice([
             PUSH, PUSH, f"cd {target}", f"cd {target}", f"cd {target}", "cd ..", "cd -",
             "cd sub", f"D={target}", 'cd "$D"', 'cd "$D"', "echo hi", "true", "false",
             "git status", "mkdir -p x", "cd x", f"cd {dirs[-1]}", f"cd {dirs[-1]}/x",
+            substitution, function, variable, made,
         ])
 
     if depth >= 3 or rng.random() < 0.3:
         return atom()
-    first, second = (_generate(rng, dirs, depth + 1) for _ in range(2))
+    first, second = (_generate(rng, dirs, depth + 1, rare) for _ in range(2))
     shape = rng.randrange(15)
     return [
         f"{first} && {second}", f"{first} || {second}", f"{first}; {second}",
@@ -537,17 +754,56 @@ def _generate(rng: random.Random, dirs: list[str], depth: int = 0) -> str:
     ][shape]
 
 
+def _generate_ordinary(rng: random.Random, dirs: list[str], missing: str) -> str:
+    """A command of the kind an agent writes every day, ending in a push (#576, round 3).
+
+    Test runners, ``gh pr create --body "$(cat "$F")"``, assignments and echo with nested double
+    quotes in a substitution, commit messages that mention cd, parentheses and backquotes,
+    quoted heredoc messages, fetch, worktree list/add, clone, mkdir, a cd to an existing directory
+    (rarely to a missing one) and the ``-C`` forms. None of it is an odd shape: a refusal of one
+    is a false refusal, so the test counts them.
+    """
+    existing = rng.choice(dirs)
+    steps = [
+        "pytest -q", "npm test", "make test", "ruff check .", "uv run pytest -q 2>&1 | tail -5",
+        'gh pr create --body "$(cat "$F")"', 'X="$(cat "$F")"',
+        'gh pr create --title t --body "$(cat "$F")"',
+        'echo "$(git log -1 --format="%s")"', 'BODY="$(git log -1 --format="%b")"',
+        'git commit -m "fix: cd (x) `y` mkdir and push"',
+        'git commit -m "fix: cd, mkdir and push $(git log -1 --format="%s")"',
+        "git commit -m 'fix: cd to `x` (mkdir) and push'",
+        "git commit -F - <<'EOF'\nfix: cd (x) `y` mkdir push\nEOF",
+        'git commit -m "$(cat <<\'EOF\'\nfix: cd (x) `y`\nEOF\n)"',
+        "git fetch origin", "git worktree list", "git worktree add n1", "git clone u n1",
+        "mkdir -p n1", "git add -A", "git status --short | head -3", f"git -C {existing} status",
+        f"cd {existing}", f"cd {existing}", f"cd {existing}",
+    ]
+    if rng.random() < 0.1:
+        steps.append(f"cd {missing}")
+    chosen = [rng.choice(steps) for _ in range(rng.randint(0, 3))]
+    if rng.random() < 0.5:
+        chosen.append(f"cd {existing}")
+    push = rng.choice(["git push origin HEAD:refs/heads/x", f"git -C {existing} push origin x"])
+    command = rng.choice(["; ", " && ", "\n"]).join(chosen + [push])
+    return command
+
+
 def _real_directories(command: str, cwd: Path, bin_dir: Path) -> set[str]:
-    env = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin", "HOME": str(cwd)}
-    proc = subprocess.run(["bash", "-c", command], cwd=cwd, env=env, capture_output=True,
-                          text=True, timeout=30)
-    return {line.removeprefix("pushed:") for line in proc.stdout.splitlines()
-            if line.startswith("pushed:")}
+    log = bin_dir / "pushed.log"  # the stub appends here, so a push inside `$( )` is seen too
+    env = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin", "HOME": str(cwd), "PUSHLOG": str(log),
+           "F": str(bin_dir / "git")}
+    subprocess.run(["bash", "-c", command], cwd=cwd, env=env, capture_output=True,
+                   text=True, timeout=30, stdin=subprocess.DEVNULL)
+    lines = log.read_text().splitlines() if log.exists() else []
+    log.unlink(missing_ok=True)
+    return {line.removeprefix("pushed:") for line in lines if line.startswith("pushed:")}
 
 
-def compare_with_bash(seed: int, count: int) -> tuple[list[tuple[str, str, list[str]]], int, int]:
+def compare_with_bash(seed: int, count: int, ordinary: bool = False,
+                      ) -> tuple[list[tuple[str, str, list[str]]], int, int]:
     """Run ``count`` seeded random commands in bash with a stub git and ask the guard for each.
 
+    The commands come from the odd-shape grammar, or from the grammar of ordinary commands.
     Returns the wrong answers (command, guard directory, real directories), the
     number of refusals and the number of commands that were located.
     """
@@ -557,6 +813,9 @@ def compare_with_bash(seed: int, count: int) -> tuple[list[tuple[str, str, list[
         bin_dir.mkdir()
         (bin_dir / "git").write_text(_STUB_GIT)
         (bin_dir / "git").chmod(0o755)
+        for tool in ("gh", "pytest", "npm", "make", "ruff", "uv"):  # tools that do nothing
+            (bin_dir / tool).write_text("#!/bin/sh\nexit 0\n")
+            (bin_dir / tool).chmod(0o755)
         for name in ("a/sub", "b", "c", "elsewhere"):
             (root / "w" / name).mkdir(parents=True, exist_ok=True)
         base = root / "w" / "elsewhere"
@@ -564,14 +823,22 @@ def compare_with_bash(seed: int, count: int) -> tuple[list[tuple[str, str, list[
         # the last one never exists
         dirs = [str(root / "w" / n) for n in ("a", "b", "c", "a/sub")] + ["sub", "..",
                                                                           str(root / "w" / "new")]
+        here = [f"cat <<{quote}\n{body}\nEOF" for quote in ("EOF", "'EOF'")
+                for body in ("$(cd {t}; " + PUSH + ")", "`" + PUSH + "`")]
         rng = random.Random(seed)
         wrong: list[tuple[str, str, list[str]]] = []
         refused = checked = 0
         for _ in range(count):
-            command = _generate(rng, dirs)
+            if ordinary:
+                command = _generate_ordinary(rng, dirs[:4], dirs[-1])
+            else:
+                command = _generate(rng, dirs)
+            if not ordinary and rng.random() < 0.1:  # a heredoc whose body holds a substitution
+                command = rng.choice(here).format(t=rng.choice(dirs)) + "\n" + command
             real = _real_directories(command, base, bin_dir)
-            for made in (root / "w").rglob("x"):  # `mkdir -p x` of the command just run
-                shutil.rmtree(made, ignore_errors=True)
+            for name in ("x", "new", "n1", "n2"):  # what `mkdir -p` of the command just run made
+                for made in (root / "w").rglob(name):
+                    shutil.rmtree(made, ignore_errors=True)
             try:
                 got = guard_adapter.push_directory(command, str(base))
             except guard_adapter.UnresolvedPushTarget:
@@ -591,9 +858,36 @@ def compare_with_bash(seed: int, count: int) -> tuple[list[tuple[str, str, list[
 @pytest.mark.parametrize("seed", [326, 570, 1, 2, 3])
 def test_push_directory_never_names_another_directory_than_real_bash(seed: int) -> None:
     """Seeded random commands run in bash with a stub git: the guard gives that directory or refuses."""
-    wrong, refused, checked = compare_with_bash(seed, 300)
+    wrong, refused, checked = compare_with_bash(seed, 400)
     assert not wrong, "\n".join(repr(w) for w in wrong[:6])
-    assert checked > 3 * refused, (checked, refused)  # most commands are located, not refused
+    # Most commands are located, not refused: a guard that refuses everything is never wrong.
+    # The bound is 1.5, not 4 (#576): the rule "a cd or -C to a missing directory after a command
+    # that may make one is refused" and the refused shapes of `$( )` make about 31 of 100 grammar
+    # commands refusals. Measured over seeds 1 to 25 of 400 commands: checked/refused 1.86 to 2.74,
+    # 6900 and 3100 in all (2.23); the lowest is seed 25 (260, 140) and the next seed 12 (1.96).
+    # These five seeds: 2.01 (326: 267, 133), 2.31 (570: 279, 121), 2.20 (1: 275, 125), 1.99
+    # (2: 266, 134), 2.36 (3: 281, 119); so 1.5 leaves 0.49 under the lowest of them and 0.36
+    # under the lowest of all 25 seeds. A guard that refuses everything is never wrong, so the
+    # bound stays; the seeds are fixed, so it cannot flake. 326 and 570 are the seeds of #326
+    # and #570.
+    assert checked * 2 > 3 * refused, (checked, refused)
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("seed", [326, 570, 1, 2, 3])
+def test_ordinary_commands_are_located_as_real_bash_does_and_rarely_refused(seed: int) -> None:
+    """Seeded ordinary commands (``_generate_ordinary``): never wrong, and refused only rarely.
+
+    Measured over seeds 1 to 10 of 400 commands each: ``main`` refuses 0 of 4000 and is wrong on
+    65 (a quoted heredoc inside ``"$( )"`` loses a later cd); the first head of this PR refused 25.3 %
+    (1012); this head refuses 3.6 % (143, those that follow a command that may have made
+    the directory a cd names, or ``cd`` to a missing one) and is wrong on none. These
+    five seeds: 3.2 % (326), 1.5 % (570), 2.5 % (1), 3.8 % (2), 3.5 % (3). The bound is 6 %: it
+    fails if the refusals of ordinary commands grow again; the seeds are fixed, so it cannot flake.
+    """
+    wrong, refused, checked = compare_with_bash(seed, 400, ordinary=True)
+    assert not wrong, "\n".join(repr(w) for w in wrong[:6])
+    assert refused * 100 <= 6 * (refused + checked), (checked, refused)
 
 
 # --- speed: a command near the 256 KiB limit -----------------------------------------
@@ -609,7 +903,15 @@ _SLOW_ENOUGH = 10.0  # seconds; generous, an idle machine takes well under one (
     "D{i}={a}; cd $D{i}; ",
     "(cd {a}; true); ",
     "if x; then echo a; fi; ",
-], ids=["lists", "variables", "ifs-with-variables", "cd-variables", "subshells", "ifs"])
+    "x{i}=$(date); ",
+    "x{i}=$(echo $(date)); ",
+    "y{i}=`date`; ",
+    "z=$(cd {a}; true); ",
+    "mkdir -p d{i}; ",
+    "mkdir -p d{i}; cd {a}; ",
+], ids=["lists", "variables", "ifs-with-variables", "cd-variables", "subshells", "ifs",
+        "substitutions", "nested-substitutions", "backquotes", "substitutions-with-cd", "mkdirs",
+        "mkdirs-and-cds"])
 def test_a_command_near_the_size_limit_is_walked_fast(
         unit: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     import time
