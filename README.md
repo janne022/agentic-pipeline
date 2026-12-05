@@ -956,7 +956,11 @@ printed, stays within 16 KiB: the query and long names are shortened with a
 mark, and rows (features, decisions, docs, scenarios, their step lists, code,
 candidates, `paths`) that do not fit are left out whole. A row whose id or path is too long to show is left out, never cut.
 `omitted` counts what was left out and how many strings were shortened (in
-rows that are kept). A NAME argument that is not valid text is shown with its
+rows that are kept). Before that, a feature is read with at most 1000 scenarios
+(in file order) and 5000 `step_results` rows (by scenario, line); a feature with
+more says so in its `limits` (`scenarios` and `step_results`, each with `total`
+and `loaded`). 10,000 scenarios in one feature answer in 0.1 to 0.2 s on DuckDB
+and 0.07 s on SQLite (Windows; 44 s and 2 s before). A NAME argument that is not valid text is shown with its
 escapes written out.
 
 ### Tests linked to code: `tests` and `untested`
@@ -1057,6 +1061,7 @@ however many definitions and steps there are, and a step file's budget 0.5 to 2
 seconds more (files are read once each, so that is linear in their number). Plain text
 patterns are looked up, not simulated, and the answer for a step is kept for its
 keyword and text (a cache of at most 50,000 answers).
+
 A step is simulated only against the definitions that can match it. An index,
 built once per build and charged to the budget (about one unit per 3-character
 piece of literal text in the definitions, so linear in them), keeps for each
@@ -1065,10 +1070,17 @@ tried against the definitions whose piece it contains plus those with no literal
 text (a pattern that is all parameters, alternatives or optional text). The index
 only filters, never decides: text that ignores case is compared folded, a step the
 engine does not answer for (a line break) bypasses it, and a definition it cannot
-reason about is unindexed. Past the budget a step with one match is `unknown`, not
-`matched`, if a candidate that was not evaluated could match too. A build whose
+reason about is unindexed. A definition with fewer than 3 characters of literal
+text (only parameters, alternatives or optional text, or only short literals such
+as `{int} {string} {word}`) is unindexed too: it is tried against every step of its
+keyword, so a project of such definitions still leaves most steps unknown once the
+budget is spent. Past the budget a step with one match is `unknown`, not
+`matched`, if a candidate that was not evaluated could match too; so a definition
+that the compile budget cut makes every step of its keyword that has a single
+match `unknown`. A build whose
 changed files hold no feature file and no step file keeps the steps of the last
 build and does not derive them again.
+
 Measured on one thread with nothing else running, for 500 to 4000 definitions and
 as many scenarios of three steps (`main` before this change / with the index): a
 full build of plain definitions takes 0.3 to 1.8 s on Linux and 0.8 to 3.2 s on

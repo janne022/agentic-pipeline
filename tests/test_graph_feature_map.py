@@ -712,3 +712,81 @@ class TestHostileValues:
         assert 0 < len(kept) < 40
         assert out["omitted"]["by_list"]["scenarios"] == 40 - len(kept)
         assert out["omitted"]["strings_shortened"] == len(kept)
+
+
+STEPS = (
+    "from pytest_bdd import given\n\n\n"
+    '@given("another step")\n'
+    "def another():\n"
+    "    pass\n"
+)
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+class TestLargeFeature:
+    def test_ten_thousand_scenarios_are_cut_and_answered_fast(
+        self, tmp_path: Path, backend: str, monkeypatch
+    ) -> None:
+        import time
+
+        from agentic_pipeline.repo_graph import store as storage
+
+        if backend == "sqlite":
+            monkeypatch.setattr(storage, "duckdb_available", lambda: False)
+        else:
+            pytest.importorskip("duckdb")
+        repo = _repo(tmp_path)
+        many = "Feature: Huge\n" + "".join(
+            f"\n  Scenario: Scenario number {i}\n    Given step {i}\n" for i in range(10_000)
+        )
+        _write(repo / "features" / "huge.feature", many)
+        report = build_graph(repo, incremental=False)
+
+        started = time.perf_counter()
+        result = _fmap(report, "Huge")
+        elapsed = time.perf_counter() - started
+
+        assert elapsed < 10, elapsed  # measured well under 2 s; generous for slow runners
+        assert len(json.dumps(result, sort_keys=True).encode("utf-8")) <= 16 * 1024
+        entry = result["features"][0]
+        limits = entry["limits"]
+        assert limits["scenarios"] == {"total": 10_000, "loaded": 1000}
+        assert "step_results" not in limits  # 1000 scenarios, one unmatched step each
+        shown = entry["scenarios"]
+        assert 0 < len(shown) <= 1000
+        # the first scenarios of the file, whole rows in file order
+        assert [s["name"] for s in shown] == [f"Scenario number {i}" for i in range(len(shown))]
+        assert result["omitted"]["by_list"]["scenarios"] == 1000 - len(shown)
+
+    def test_a_small_feature_has_no_limits(self, tmp_path: Path, backend: str, monkeypatch) -> None:
+        from agentic_pipeline.repo_graph import store as storage
+
+        if backend == "sqlite":
+            monkeypatch.setattr(storage, "duckdb_available", lambda: False)
+        else:
+            pytest.importorskip("duckdb")
+        report = build_graph(_repo(tmp_path), incremental=False)
+        assert "limits" not in _fmap(report, "Cart")["features"][0]
+
+    def test_step_rows_are_cut_and_the_cut_is_stated(
+        self, tmp_path: Path, backend: str, monkeypatch
+    ) -> None:
+        from agentic_pipeline.repo_graph import store as storage
+
+        if backend == "sqlite":
+            monkeypatch.setattr(storage, "duckdb_available", lambda: False)
+        else:
+            pytest.importorskip("duckdb")
+        repo = _repo(tmp_path)
+        _write(repo / "tests" / "steps.py", STEPS)
+        steps = "".join(f"    Given step {j}\n" for j in range(6))
+        many = "Feature: Wide\n" + "".join(
+            f"\n  Scenario: Scenario number {i}\n{steps}" for i in range(1200)
+        )
+        _write(repo / "features" / "wide.feature", many)
+        report = build_graph(repo, incremental=False)
+
+        limits = _fmap(report, "Wide")["features"][0]["limits"]
+
+        assert limits["scenarios"] == {"total": 1200, "loaded": 1000}
+        assert limits["step_results"] == {"total": 6000, "loaded": 5000}
