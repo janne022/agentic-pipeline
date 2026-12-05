@@ -196,3 +196,23 @@ def test_this_repo_has_the_lint_and_contract_forms_available():
     known = enforcers.load_known(ROOT)
     assert enforcers.check_enforcer("lint:ruff:S604", known) is None
     assert enforcers.check_enforcer("contract:no-shell-true", known) is None
+
+
+def test_real_tree_copy_with_an_accepted_record_missing_the_field_fails(tmp_path):
+    import re
+    import shutil
+
+    shutil.copytree(ROOT / "docs" / "decisions", tmp_path / "docs" / "decisions")
+    for name in ("pyproject.toml",):
+        shutil.copy(ROOT / name, tmp_path / name)
+    shutil.copytree(ROOT / ".apipe", tmp_path / ".apipe", ignore=shutil.ignore_patterns("artifacts", "scratch", "tickets"))
+    shutil.copytree(ROOT / "tests", tmp_path / "tests", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    assert enforcers.load_checked(tmp_path)[1] == []
+    victim = tmp_path / "docs" / "decisions" / "deterministic-ci-waits.md"
+    text = victim.read_text(encoding="utf-8")
+    stripped = re.sub(r"(?m)^enforced_by:\n(?:[ \t]+-.*\n)+", "", text)
+    assert stripped != text
+    victim.write_text(stripped, encoding="utf-8")
+    errors = enforcers.load_checked(tmp_path)[1]
+    assert any("deterministic-ci-waits" in p and "no enforced_by" in p for p in errors), errors

@@ -6,10 +6,7 @@ For the given issue/PR text and the code it touches, report:
   invariants and accepted decisions (`.apipe/decisions.json`);
 - missing failure, concurrency, interruption and stale-evidence paths;
 - authorization and provenance gaps (who may assert CI, review, completion);
-- acceptance items that cannot be checked deterministically;
-- a structural rule (layering, import ban, naming or format invariant, a new
-  decision record) with no named enforcer (lint rule, contract, test, gate) or
-  whose acceptance does not run it.
+- acceptance items that cannot be checked deterministically.
 
 Output a numbered list of findings, each with the requirement it concerns, the
 gap, and the concrete scenario that exposes it. Say "no findings" if none.
