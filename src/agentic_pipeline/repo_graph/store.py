@@ -25,6 +25,8 @@ from .extract import ExtractedGraph, file_children
 from .featuremap import (
     DEFAULT_MAX_BYTES,
     MAX_LISTED,
+    MAX_SCENARIOS,
+    MAX_STEP_ROWS,
     code_summary,
     bound_listing,
     bound_result,
@@ -892,24 +894,11 @@ class GraphStore:
                 for record in select_records(source, records):
                     entry = decisions.setdefault(record["node"], {**record, "via": []})
                     entry["via"].append(source)
-            scenarios = []
-            for edge in self._query_edges(
-                "SELECT * FROM edges WHERE src = ? AND type = 'CONTAINS' ORDER BY dst",
-                [node["id"]],
-            ):
-                for row in self._query_nodes(
-                    "SELECT * FROM nodes WHERE id = ? AND type = 'scenario'", [edge["dst"]]
-                ):
-                    scenarios.append({
-                        "id": row["id"], "name": row["name"], "file": row["file"],
-                        "span": row["span"], "tags": row["props"].get("tags", []),
-                        "edge": {
-                            "type": edge["type"], "resolved": edge["resolved"],
-                            "confidence": edge["confidence"], "pass_name": edge["pass_name"],
-                        },
-                    })
-            scenarios.sort(key=lambda s: (s["span"] or [0, 0], s["id"]))
-            code = self._step_links(scenarios)
+            scenarios, scenarios_total = self._feature_scenarios(node["id"])
+            cut: dict[str, Any] = {}
+            if scenarios_total > len(scenarios):
+                cut["scenarios"] = {"total": scenarios_total, "loaded": len(scenarios)}
+            code = self._step_links(scenarios, cut)
             # The declared paths come once, as `paths`, a list that can be cut.
             props = {k: v for k, v in node["props"].items() if k != "paths"}
             entries.append({
@@ -919,6 +908,7 @@ class GraphStore:
                 "code": code,
                 "documents": list(documents.values()),
                 "decisions": list(decisions.values()),
+                **({"limits": cut} if cut else {}),
             })
         return bound_result(
             {
@@ -948,8 +938,41 @@ class GraphStore:
             note,
         )
 
-    def _step_links(self, scenarios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _feature_scenarios(self, feature_id: str) -> tuple[list[dict[str, Any]], int]:
+        """At most `MAX_SCENARIOS` scenarios of a feature, in file order, and the total."""
+        where = (
+            "FROM edges e JOIN nodes n ON n.id = e.dst "
+            "WHERE e.src = ? AND e.type = 'CONTAINS' AND n.type = 'scenario'"
+        )
+        total = int(self.connection.execute(f"SELECT COUNT(*) {where}", [feature_id]).fetchone()[0])
+        has_span = "n.span_start IS NOT NULL AND n.span_end IS NOT NULL"
+        rows = self.connection.execute(
+            "SELECT n.id, n.name, n.file, n.span_start, n.span_end, n.props_json, "
+            "e.type, e.resolved, e.confidence, e.pass_name "
+            f"{where} ORDER BY CASE WHEN {has_span} THEN n.span_start ELSE 0 END, "
+            f"CASE WHEN {has_span} THEN n.span_end ELSE 0 END, n.id LIMIT {MAX_SCENARIOS}",
+            [feature_id],
+        ).fetchall()
+        scenarios = []
+        for sid, name, file, start, end, props_json, etype, resolved, confidence, pass_name in rows:
+            span = [start, end] if start is not None and end is not None else None
+            scenarios.append({
+                "id": sid, "name": name, "file": file, "span": span,
+                "tags": json.loads(props_json).get("tags", []),
+                "edge": {
+                    "type": etype, "resolved": resolved,
+                    "confidence": confidence, "pass_name": pass_name,
+                },
+            })
+        return scenarios, total
+
+    def _step_links(
+        self, scenarios: list[dict[str, Any]], cut: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         """Fill each scenario row with its step definitions and unlinked steps.
+
+        At most `MAX_STEP_ROWS` unlinked-step rows are read (by scenario, line);
+        a cut is recorded in `cut["step_results"]`.
 
         Returns the code of these scenarios: the functions and classes their
         step definitions call, one row each, with the definitions they are
@@ -987,12 +1010,21 @@ class GraphStore:
             )
         try:
             results = []
+            results_total = 0
             for fragment, params in self._in_lists(ids):
-                results.extend(self.connection.execute(
-                    "SELECT scenario, line, keyword, text, status, detail_json "
-                    f"FROM step_results WHERE scenario IN {fragment} ORDER BY scenario, line, status",
-                    params,
-                ).fetchall())
+                results_total += int(self.connection.execute(
+                    f"SELECT COUNT(*) FROM step_results WHERE scenario IN {fragment}", params
+                ).fetchone()[0])
+                room = MAX_STEP_ROWS - len(results)
+                if room > 0:
+                    results.extend(self.connection.execute(
+                        "SELECT scenario, line, keyword, text, status, detail_json "
+                        f"FROM step_results WHERE scenario IN {fragment} "
+                        f"ORDER BY scenario, line, status LIMIT {room}",
+                        params,
+                    ).fetchall())
+            if cut is not None and results_total > len(results):
+                cut["step_results"] = {"total": results_total, "loaded": len(results)}
         except Exception:  # a snapshot built before step definitions were read
             results = []
         row_of = {s["id"]: s for s in scenarios}

@@ -422,6 +422,19 @@ class _Files:
 
     def __init__(self) -> None:
         self.may_make = False
+        self.caches = False  # a checker ran that makes cache directories (``_CACHE_MAKERS``)
+
+
+# the checkers on the list below make these directories (black's cache is under ``~/.cache``);
+# a later cd or -C to one, or below one, is refused: it may exist by then and it is missing now
+_CACHE_MAKERS = frozenset({"pytest", "ruff", "mypy", "flake8", "black"})
+_CACHE_DIRECTORIES = frozenset({
+    ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", "__pycache__", ".cache",
+    "Caches"})
+
+
+def _in_cache_directory(path: Path) -> bool:
+    return any(part in _CACHE_DIRECTORIES for part in path.parts)
 
 
 _NO_DIRECTORIES = frozenset({
@@ -440,15 +453,35 @@ _GIT_NO_DIRECTORIES = frozenset({
     "config", "remote", "tag", "ls-files", "describe", "rev-list", "symbolic-ref", "var"})
 
 
+# A checker makes no directory a cd could name only if every option it gets is one of these: an
+# option can name a directory to make (`--basetemp`, `-o cache_dir=`, `--junitxml`, `--cache-dir`)
+# or load code (`-p`, `-c`, `--rootdir`). Plain positional arguments are allowed.
+_SAFE_OPTIONS = {
+    "pytest": re.compile(r"-[qvxs]+|-r[a-zA-Z]+|--tb=[a-z]+|-k|-m|--lf|--ff|--quiet|--verbose"),
+    "ruff": re.compile(r"--check|--diff|--fix|-q|--quiet"),
+    "mypy": re.compile(r"--strict|-q|--quiet|-v|--verbose"),
+    "flake8": re.compile(r"-q|-v|--quiet|--verbose|--count|--statistics"),
+    "black": re.compile(r"--check|--diff|-q|--quiet|-v|--verbose"),
+}
+
+
+def _only_safe_options(word: str, segment: list[str], index: int) -> bool:
+    safe = _SAFE_OPTIONS.get(word)
+    if safe is None:
+        return True
+    return all(safe.fullmatch(arg) for arg in segment[index + 1:] if arg.startswith("-"))
+
+
 def _may_make_directories(segment: list[str], index: int) -> bool:
     """Whether the command at ``index`` of the segment is one that may make a directory.
 
     Every command is, but the few on the lists above and the read-only ``git`` and ``gh``
     commands: the guard cannot know what ``git worktree add``, ``cp -r`` or a script does.
+    A checker on the list counts only when all its options are plain (``_SAFE_OPTIONS``).
     """
     word = segment[index].lower()
     if word in _NO_DIRECTORIES:
-        return False
+        return not _only_safe_options(word, segment, index)
     parser = _parser()
     if parser._is_git_command(segment[index]):
         at = index + 1
@@ -810,6 +843,11 @@ class _Walk:
                 token, "The directory does not exist now, and an earlier command may have made it "
                        "(mkdir, git worktree add, git clone, cp, tar, ...). The guard cannot know "
                        "which: run that command first, then push in a separate command")
+        if not exists and self.files.caches and _in_cache_directory(target):
+            raise UnresolvedPushTarget(
+                token, "The directory does not exist now, and an earlier checker (pytest, ruff, "
+                       "mypy, flake8, black) may have made it as a cache directory. Run the "
+                       "checker first, then push in a separate command")
         return (str(target) if exists else None), relative
 
     def locate(self, token: str) -> tuple[Path, bool]:
@@ -914,7 +952,7 @@ def _sequence(command: str) -> list[str | list[str]] | None:
     # The bodies go first: a body line that ends in a backquote or a backslash would otherwise be
     # joined with its terminator, and the rest of the text would be read as part of the body.
     text = parser._shorten_long_words(parser._join_continuations(
-        parser._strip_heredoc_bodies(command)))
+        _strip_heredoc_bodies(command)))
     for escapes in ((False, True) if os.name == "nt" else (True,)):
         lines = parser._logical_lines(text, escapes)
         if lines is None:
@@ -1230,6 +1268,8 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         state.push_log.append(found[-1])
     if _may_make_directories(segment, index):
         state.files.may_make = True
+    if segment[index].lower() in _CACHE_MAKERS:
+        state.files.caches = True
     if depth < 3:
         for previous, token in zip(segment, segment[1:]):
             if previous in _parser()._SCRIPT_FLAGS and "git" in token and "push" in token:
@@ -1267,6 +1307,24 @@ _CASE_IN_SUBSTITUTION_RE = re.compile(r"\$\([^)]*(?<![\w-])case(?![\w-])")
 
 
 _HEREDOC_MARKER_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_]\w*)['"]?""")
+_ARITHMETIC_RE = re.compile(r"\$\(\(.*?\)\)")  # `$((1<<n))`: a shift, not a heredoc (#584)
+_STRIP_MARKER_RE = re.compile(r"""(?<!<)<<(?!<)-?\s*['"]?([A-Za-z_]\w*)['"]?""")
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """The plugin's ``_strip_heredoc_bodies``, except that ``<<`` inside ``$(( ))`` opens no heredoc."""
+    terminator = ""
+    kept: list[str] = []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                terminator = ""
+            continue
+        kept.append(line)
+        marker = _STRIP_MARKER_RE.search(_ARITHMETIC_RE.sub("", line))
+        if marker:
+            terminator = marker.group(1)
+    return "\n".join(kept)
 
 
 def _heredoc_bodies(command: str) -> tuple[list[tuple[bool, str]], bool]:
@@ -1284,7 +1342,7 @@ def _heredoc_bodies(command: str) -> tuple[list[tuple[bool, str]], bool]:
             else:
                 body.append(line)
             continue
-        marker = _HEREDOC_MARKER_RE.search(line)
+        marker = _HEREDOC_MARKER_RE.search(_ARITHMETIC_RE.sub("", line))
         if marker:
             quoted, terminator = bool(marker.group(1)), marker.group(2)
     if terminator:
@@ -1364,7 +1422,7 @@ def _shape_the_walk_cannot_read(command: str) -> str:
         return ""
     text = command
     if "<<" in command:
-        text = _parser()._strip_heredoc_bodies(command)  # what the walk reads
+        text = _strip_heredoc_bodies(command)  # what the walk reads
         bodies, closed = _heredoc_bodies(command)
         if not closed:
             return "a heredoc without a terminator line"
@@ -1381,7 +1439,7 @@ def _shape_the_walk_cannot_read(command: str) -> str:
     if _CASE_IN_SUBSTITUTION_RE.search(text):
         return "a case in a command substitution"
     stack: list[list[Any]] = []  # frames [kind, parentheses seen]: "dq", "sub", "paren", "tick"
-    plain_tick = escaped_tick = quoted_tick = False
+    plain_tick = escaped_tick = quoted_tick = bare_tick = danger_tick = False
     index = 0
 
     verdicts: dict[int, bool] = {}
@@ -1426,7 +1484,13 @@ def _shape_the_walk_cannot_read(command: str) -> str:
                 return "a quoted parenthesis inside a command substitution"
             if '"' in text[index:end] and in_double_quotes_of_a_substitution():
                 return "a quote inside a command substitution inside double quotes"
-            quoted_tick = quoted_tick or "`" in text[index:end]
+            if "`" in text[index:end]:
+                # a bare backquote pair is joined only when no single-quoted backquote is there; the
+                # phantom substitution the walk reads in a single-quoted one matters only if it can
+                # cd, push or make a directory (#584)
+                quoted_tick = True
+                danger_tick = danger_tick or any(
+                    _can_change_directory(piece) for piece in text[index:end].split("`")[1::2])
             index = end + 1
             continue
         if char == '"':
@@ -1441,10 +1505,13 @@ def _shape_the_walk_cannot_read(command: str) -> str:
             stack.append(["sub", 0, index])
             index += 1
         elif char == "`":
-            plain_tick = True
             if top == "tick":
                 stack.pop()
             else:
+                # a backquote pair inside double quotes is one word to the lexer, joined or not;
+                # one outside them spans words and needs the join that a single-quoted one stops
+                plain_tick = True
+                bare_tick = bare_tick or not any(frame[0] in ("dq", "sub") for frame in stack)
                 stack.append(["tick", 0, index])
         elif char == "(" and top in ("sub", "paren"):
             stack.append(["paren", 0, index])
@@ -1457,7 +1524,7 @@ def _shape_the_walk_cannot_read(command: str) -> str:
         index += 1
     if plain_tick and escaped_tick:
         return "a backquote written both with and without a backslash"
-    if plain_tick and quoted_tick:  # the lexer then reads no backquote as a substitution at all
+    if (bare_tick and quoted_tick) or (plain_tick and danger_tick):  # the lexer then reads no backquote as a substitution at all
         return "a backquote substitution and a backquote in single quotes in one text"
     return ""
 

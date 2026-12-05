@@ -122,6 +122,19 @@ follows a missing directory as a `cd` that fails (the directory stays).
 A path the file system rejects (a component over 255 characters, a NUL) is a
 normal refusal that names the path.
 
+Which commands are on that list was decided in #584, one row of the test for each
+(`tests/test_guard_push_directory.py`; removing an entry fails it). `sed -i`,
+`tee` and `touch` make files, not directories, and `rm`, `diff`, `stat`, `which`,
+`type`, `jq` and `sleep` make none. `pytest`, `ruff` and `mypy` make cache
+directories (`.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `__pycache__`, black's
+`~/.cache`): a `cd` or `git -C` to a missing directory that is, or lies below, one
+of these is refused after such a checker, because the checker makes it; any other
+missing directory stays a failed `cd`. `npm test`, `npm run <x>` and `make test`
+run a script of the project, which can make any directory; `uv run pytest` and
+`uv run ruff` make `.venv` and run a command the guard does not read. None of
+these five is on the list: a `cd` to a missing directory after one of them is
+refused.
+
 The lexer reads these shapes of `$( )` wrongly. When the text also holds a
 `cd` and a push they are refused (the message names the shape and says to push
 in a command of its own, without a substitution around it): a heredoc whose
@@ -135,9 +148,13 @@ inside a `$( )` that is itself inside double quotes (`"a $(echo "$(...)")"`,
 unclear: then the rest of the text counts), so `X="$(cat "$F")"; cd d && git push ...`
 and `gh pr create --body "$(cat "$F")"` are located; a quoted or escaped `(` or `)` inside `$( )`; a backquote
 written both with and without a backslash in one text (`` `echo \`...\`` ``); a
-backquote substitution in a text that also has a backquote inside single quotes
-(the lexer then reads no backquote as a substitution); and a backquote at the end
-of a line. These stay data and are not refused: the body of
+backquote substitution outside double quotes in a text that also has a backquote
+inside single quotes, or a backquote in double quotes in a text whose single-quoted
+backquote pair holds a `cd`, `push`, `mkdir` or such (the lexer then reads no backquote
+outside quotes as a substitution, and one in single quotes as a phantom one); and a
+backquote at the end of a line. A commit message with a backquote in double quotes and
+another with one in single quotes (`-m "fix: `x`" -m 'a `y`'`) is located, and so is
+`$((1<<n))` (arithmetic: its `<<` opens no heredoc, #584). These stay data and are not refused: the body of
 a heredoc with a quoted delimiter (also in `"$(cat <<'EOF' ... EOF)"`, the form of
 a commit message), a text with only escaped backquotes, and anything in single
 quotes.
