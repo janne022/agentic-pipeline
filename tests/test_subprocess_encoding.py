@@ -38,8 +38,7 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline"
 
 # Left for the guard's own PR (issue #613): security-sensitive, not changed with #558.
 EXCEPTIONS = {
-    "guard_adapter.py": "issue #613",
-    "guard_plugin.py": "issue #613",
+    "guard_plugin.py": "issue #613 (waits for PR #590)",
 }
 
 # Variable command, and every caller passes git or gh: keeps encoding="utf-8".
@@ -60,6 +59,7 @@ NOT_UTF8: dict[tuple[str, str], str] = {}
 # Not changed by #558: a tool may print in the system code page, and strict UTF-8
 # would turn that into a decode error that the callers do not catch.
 OTHER_PROGRAMS: dict[tuple[str, str], str] = {
+    ("guard_adapter.py", "_push_gate_failures"): "variable command is a gate (uv); decodes utf-8, errors=replace (#613)",
     ("runner.py", "_run_program"): "binary capture, **kwargs; decodes the bytes itself (#558)",
     ("acceptance_executor.py", "execute"): "runs the acceptance test command",
     ("native_adapter.py", "probe_native_environment"): "version and capability probes of hermes",
@@ -226,7 +226,7 @@ def test_rule_catches_a_removed_encoding() -> None:
     # classified as git/gh: needs the encoding
     assert len(find_problems({"a.py": dynamic}, {("a.py", "f"): "x"}, {})[0]) == 1
     assert find_problems({"a.py": forced}, {("a.py", "f"): "x"}, {})[0] == []
-    assert find_problems({"guard_adapter.py": bad}, {}, {})[1] == {"guard_adapter.py"}
+    assert find_problems({"guard_plugin.py": bad}, {}, {})[1] == {"guard_plugin.py"}
     # named as holding non-UTF-8 bytes: not checked
     named = "import subprocess\ndef f():\n    subprocess.run(['git', 'x'], text=True)\n"
     assert find_problems({"a.py": named}, {}, {}, {("a.py", "f"): "x"})[0] == []
@@ -299,6 +299,6 @@ def test_merge_exec_decodes_gh_pr_merge_and_not_the_contents_call() -> None:
 
 def test_only_the_guard_modules_are_named_exceptions() -> None:
     """manifest.py, repo_graph/** and mergedecide.py are checked like any module (#558)."""
-    assert set(EXCEPTIONS) == {"guard_adapter.py", "guard_plugin.py"}
+    assert set(EXCEPTIONS) == {"guard_plugin.py"}
     assert all("#613" in reason for reason in EXCEPTIONS.values())
     assert not NOT_UTF8
