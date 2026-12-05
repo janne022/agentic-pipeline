@@ -17,7 +17,6 @@ from .docs import (
     documentation_result,
     doc_chain,
     doc_summary,
-    markdown_node_id,
     select_records,
 )
 from ..manifest import normalise_feature_name
@@ -106,7 +105,6 @@ class GraphStore:
         self.connection.close()
 
     def replace_extracted(self, extracted: ExtractedGraph):
-        from .service import BuildReport
 
         self._create_schema()
         prior = self._load_file_rows()

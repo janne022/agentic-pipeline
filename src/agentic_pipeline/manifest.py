@@ -869,7 +869,7 @@ def _validate_gate(
     key: str, val: dict[str, Any], errors: list[str], manifest_path: Path
 ) -> Any:
     if key == "contract_drift":
-        spec = _require_str(errors, f"gates.contract_drift.spec", val.get("spec"))
+        spec = _require_str(errors, "gates.contract_drift.spec", val.get("spec"))
         gen_cmd = _require_str(
             errors, "gates.contract_drift.gen_cmd", val.get("gen_cmd")
         )
