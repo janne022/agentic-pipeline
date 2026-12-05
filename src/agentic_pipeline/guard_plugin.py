@@ -456,14 +456,30 @@ def _continues_like_powershell(lines: list[str], number: int) -> bool:
 
 
 def _joined_reading_is_safe_in_bash(lines: list[str], number: int) -> bool:
-    """The joined (PowerShell) reading may replace the bash reading only when bash
-    cannot take a refspec from a substitution: the text has exactly two backquotes
-    (the comment line's and the one ending ``lines[number]``), so the second is
-    unmatched, and no ``$(``. A third backquote may close a substitution in bash
-    (a continued push line, then ``./evil.sh`` and a closing backquote), whose
-    output is the refspec."""
+    """The joined (PowerShell) reading may replace the bash reading only when the
+    comment line (``lines[number - 1]``) is a real comment in bash and bash cannot
+    take a refspec from a substitution.
+
+    Real comment: the text before the ``#`` is closed. It holds no backquote,
+    ``$(``, heredoc (``<<``) or here-string (``@'``, ``@"``), and its quotes
+    balance. Inside double quotes, a heredoc body or a here-string the comment
+    line is data, and its backquote and the push line's backquote pair up as a
+    substitution that runs the push without its continuation.
+
+    No substitution: the whole text has exactly two backquotes (the comment
+    line's and the one ending ``lines[number]``) and no ``$(``. A third
+    backquote may close a substitution in bash, whose output is the refspec."""
     text = "\n".join(lines)
-    return text.count("`") == 2 and "$(" not in text
+    if text.count("`") != 2 or "$(" in text:
+        return False
+    comment = lines[number - 1].rstrip("\r")
+    match = _COMMENT_RE.search(comment)
+    if match is None:
+        return False
+    before = "\n".join([*lines[:number - 1], comment[:match.start() + len(match.group(1))]])
+    if any(mark in before for mark in ("`", "$(", "<<", "@'", '@"')):
+        return False
+    return _quotes_balance(before, True) and _quotes_balance(before, False)
 
 
 def _joined_chain(lines: list[str], number: int) -> str:

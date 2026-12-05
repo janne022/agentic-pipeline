@@ -121,6 +121,33 @@ def test_continued_push_after_comment_is_judged_joined(comment, eol, continuatio
     assert not _blocked(command), repr(command)
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+@pytest.mark.parametrize("tail", ["  HEAD:refs/heads/claude/x\"", "  HEAD:refs/heads/claude/x${B}\"",
+                                  "  HEAD:refs/heads/claude/x$B\"", "  HEAD:refs/heads/claude/x'"])
+@pytest.mark.parametrize("opening", [
+    "echo \"",  # double quotes: bash pairs the two backquotes as a substitution
+    "cat <<EOF",  # unquoted heredoc body
+    "cat <<-EOF",
+    "cat <<< \"",  # here-string
+    "echo '",  # single quote still open
+    "echo \"a\"; echo \"",
+])
+def test_comment_inside_an_open_construct_is_not_joined(opening, tail, eol):
+    # bash runs `git push origin` without the continuation (a substitution, or data), so it is refused
+    command = eol.join([opening, "# note `", f"{PUSH} origin `", tail, "EOF"])
+    assert _blocked(command), repr(command)
+    assert _blocked(eol.join([opening, "# note `", f"{PUSH} origin `", tail])), repr(command)
+
+
+def test_joined_reading_needs_a_closed_text_before_the_comment():
+    safe = guard_plugin._joined_reading_is_safe_in_bash
+    assert safe(["# note `", f"{PUSH} origin `", "  HEAD:x"], 1)
+    assert safe(["echo 'a'", "echo a # note `", f"{PUSH} origin `", "  HEAD:x"], 2)
+    assert not safe(["echo \"", "# note `", f"{PUSH} origin `", "  HEAD:x\""], 2)
+    assert not safe(["cat <<EOF", "# note `", f"{PUSH} origin `", "  HEAD:x"], 2)
+    assert not safe(["x <<< '", "# note `", f"{PUSH} origin `", "  HEAD:x"], 2)
+
+
 @pytest.mark.parametrize("continuation", ["  main", "  HEAD:main", " refs/heads/main", "refs/heads/main",
                                           "  --all"])
 def test_continued_push_after_comment_to_main_is_still_refused(continuation):
