@@ -422,6 +422,19 @@ class _Files:
 
     def __init__(self) -> None:
         self.may_make = False
+        self.caches = False  # a checker ran that makes cache directories (``_CACHE_MAKERS``)
+
+
+# the checkers on the list below make these directories (black's cache is under ``~/.cache``);
+# a later cd or -C to one, or below one, is refused: it may exist by then and it is missing now
+_CACHE_MAKERS = frozenset({"pytest", "ruff", "mypy", "flake8", "black"})
+_CACHE_DIRECTORIES = frozenset({
+    ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", "__pycache__", ".cache",
+    "Caches"})
+
+
+def _in_cache_directory(path: Path) -> bool:
+    return any(part in _CACHE_DIRECTORIES for part in path.parts)
 
 
 _NO_DIRECTORIES = frozenset({
@@ -810,6 +823,11 @@ class _Walk:
                 token, "The directory does not exist now, and an earlier command may have made it "
                        "(mkdir, git worktree add, git clone, cp, tar, ...). The guard cannot know "
                        "which: run that command first, then push in a separate command")
+        if not exists and self.files.caches and _in_cache_directory(target):
+            raise UnresolvedPushTarget(
+                token, "The directory does not exist now, and an earlier checker (pytest, ruff, "
+                       "mypy, flake8, black) may have made it as a cache directory. Run the "
+                       "checker first, then push in a separate command")
         return (str(target) if exists else None), relative
 
     def locate(self, token: str) -> tuple[Path, bool]:
@@ -1230,6 +1248,8 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         state.push_log.append(found[-1])
     if _may_make_directories(segment, index):
         state.files.may_make = True
+    if segment[index].lower() in _CACHE_MAKERS:
+        state.files.caches = True
     if depth < 3:
         for previous, token in zip(segment, segment[1:]):
             if previous in _parser()._SCRIPT_FLAGS and "git" in token and "push" in token:

@@ -126,8 +126,10 @@ Which commands are on that list was decided in #584, one row of the test for eac
 (`tests/test_guard_push_directory.py`; removing an entry fails it). `sed -i`,
 `tee` and `touch` make files, not directories, and `rm`, `diff`, `stat`, `which`,
 `type`, `jq` and `sleep` make none. `pytest`, `ruff` and `mypy` make cache
-directories (`.pytest_cache`, `.ruff_cache`, `.mypy_cache`); nobody changes into
-one to push, so the gap is accepted. `npm test`, `npm run <x>` and `make test`
+directories (`.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `__pycache__`, black's
+`~/.cache`): a `cd` or `git -C` to a missing directory that is, or lies below, one
+of these is refused after such a checker, because the checker makes it; any other
+missing directory stays a failed `cd`. `npm test`, `npm run <x>` and `make test`
 run a script of the project, which can make any directory; `uv run pytest` and
 `uv run ruff` make `.venv` and run a command the guard does not read. None of
 these five is on the list: a `cd` to a missing directory after one of them is

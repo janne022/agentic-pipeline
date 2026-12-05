@@ -188,8 +188,8 @@ def _forms(d: dict[str, Path]) -> list[tuple[str, Path]]:
 # command of a row for each. `sed -i`, `tee` and `touch` make files, and the others make nothing a
 # `cd` names: `rm` removes, `diff`, `stat`, `which`, `type`, `jq` and `sleep` only read. The
 # checkers (`pytest`, `ruff`, `mypy`, `flake8`, `black`) make cache directories (`.pytest_cache`,
-# `.ruff_cache`, `.mypy_cache`) that nobody changes into to push from; that is accepted, and written
-# in docs/install-claude.md.
+# `.ruff_cache`, `.mypy_cache`): a cd into one, or below it, after a checker is refused (rule in
+# docs/install-claude.md).
 _NO_DIRECTORY_COMMANDS = {
     "pytest": "pytest -q tests/x.py", "ruff": "ruff check .", "mypy": "mypy src",
     "flake8": "flake8 src", "black": "black --check .", "diff": "diff a.txt b.txt",
@@ -212,6 +212,32 @@ def test_a_command_on_the_no_directories_list_does_not_make_a_cd_to_a_missing_di
     with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
         guard_adapter.push_directory(command, str(dirs["elsewhere"]))
     assert "may have made" in str(raised.value)
+
+
+@pytest.mark.parametrize("tool,cache", [
+    ("pytest -q", ".pytest_cache"), ("pytest -q", ".pytest_cache/v"), ("ruff check .", ".ruff_cache"),
+    ("mypy src", ".mypy_cache"), ("mypy src", ".mypy_cache/3.12"), ("black .", "~/.cache/black"),
+    ("flake8 src", "__pycache__"),
+])
+@pytest.mark.parametrize("shape", ["{t} && cd {c} && " + PUSH, "{t}; cd {c}; " + PUSH,
+                                   "{t}\ncd {c}\n" + PUSH, "{t} && git -C {c} push origin x",
+                                   "{t}; git -C {c} push origin x"])
+def test_a_cd_into_a_cache_directory_of_a_checker_is_refused(
+        tool: str, cache: str, shape: str, dirs: dict[str, Path],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The checker makes the cache, so the cd does not fail in bash: the guard must not say it does (#584)."""
+    monkeypatch.chdir(dirs["elsewhere"])
+    with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
+        guard_adapter.push_directory(shape.format(t=tool, c=cache), str(dirs["elsewhere"]))
+    assert "cache directory" in str(raised.value)
+
+
+def test_another_missing_directory_after_a_checker_stays_a_failed_cd(
+        dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(dirs["elsewhere"])
+    assert _same(guard_adapter.push_directory(
+        f"pytest -q && cd {dirs['a'].as_posix()}/missing && {PUSH}", str(dirs["elsewhere"])),
+        dirs["elsewhere"])
 
 
 def test_the_rows_cover_every_entry_that_577_added() -> None:
