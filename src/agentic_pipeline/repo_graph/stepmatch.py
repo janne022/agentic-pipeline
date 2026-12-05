@@ -1191,7 +1191,7 @@ class _Fit:
         self.folded: dict[str, list[int]] = {}
         #: The unindexed ones that have a prefilter, grouped by its signature.
         self.shaped: dict[tuple[Any, ...], tuple[Shape, list[int]]] = {}
-        self.dead:list[StepDef] = []
+        self.dead: list[StepDef] = []
         self.dead_count = 0
         self.dead_limit = False
 
