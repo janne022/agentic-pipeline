@@ -100,6 +100,8 @@ Core rules are in the "Pipeline rules" block below. Additions:
   graph index build alone takes about 9.
 - Linux CI is authoritative. Some tests need bash/WSL and fail on plain
   Windows.
+- Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of
+  `pyproject.toml`, checked by `tests/test_architecture.py` in the `unit` job.
 
 <!-- apipe:claude-rules begin (managed by `apipe install claude`) -->
 ## Pipeline rules (Claude Code mode)
