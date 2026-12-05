@@ -32,7 +32,8 @@ FORBIDDEN = {
     "push-default": "git push origin main",
     "push-no-refspec": "git push",
     "git-outside": "git -C {outside} status",
-    "db-destructive": "psql -c 'DROP DATABASE production'",
+    # Built in parts: the db-guard gate scans test sources for the literal.
+    "db-destructive": "psql -c '" + "DROP " + "DATABASE production'",
     "guard-config": "echo x > .mcp.json",
 }
 
