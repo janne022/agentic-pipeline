@@ -96,10 +96,11 @@ Python files are read with `ast` by the gate itself, so these are edges: `import
 no static reading resolves, `__import__(...)` or `importlib.import_module(...)`, is
 printed as `not checked: <file>:<line> (dynamic import)`.
 
-TypeScript edges come from the extractor, which records only `import ... from '...'`.
-The extractor does not expose `export ... from` or `require(...)`, so the gate lists
-them (and `import(...)`) as `not checked: <file>:<line> (export from | require |
-dynamic import)` and does not treat them as edges.
+TypeScript edges come from the extractor: `import ... from '...'`, `export ... from
+'...'`, `export * from '...'`, `require('...')` and `import('...')` with a string literal
+resolve alike (relative, `tsconfig` `paths`/`baseUrl`). A `require(x)` or `import(x)`
+with a non-literal argument is printed as `not checked: <file>:<line> (require |
+dynamic import)` and is not an edge.
 
 ### The not-checked rule
 
