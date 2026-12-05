@@ -107,8 +107,9 @@ and `local` make the variables they set unknown, so a later `cd "$D"` or
 
 A `cd` or `git -C` to a directory that does not exist is refused when an earlier
 command of the same text may have made one. Every command may, except `cd` and
-its relatives, `echo`, `printf`, `test`, `[`, `export`, `read` and the like
-(`_NO_DIRECTORIES` in `guard_adapter.py`), the read-only `git` commands (`add`,
+its relatives, `echo`, `printf`, `test`, `[`, `export`, `read`, `pytest`, `ruff` and the like
+(`_NO_DIRECTORIES` in `guard_adapter.py`; `make`, `uv`, `npm` and scripts stay
+off it, they can make directories), the read-only `git` commands (`add`,
 `commit`, `status`, `diff`, `log`, `fetch`, `push`, `config`, `remote`, `tag`,
 `worktree list`, ...) and `gh pr/issue/api`. So `mkdir -p n && cd n`, `mkdir -p
 {a,b}; cd a`, `git worktree add ../n && cd ../n`, `git clone u n && cd n`, `cp
@@ -129,7 +130,10 @@ words `push`, `mkdir`, `cd` (a `push` there is refused even without a `cd`); a h
 substitution or a process substitution `<( )` / `>( )` as the target of a
 redirection (`> "$(...)"`, `<<< "$(...)"`); a `case` inside `$( )`; a quote
 inside a `$( )` that is itself inside double quotes (`"a $(echo "$(...)")"`,
-`"$(echo '"'; ...)"`); a quoted or escaped `(` or `)` inside `$( )`; a backquote
+`"$(echo '"'; ...)"`) when that substitution holds a `cd`, `pushd`, `popd`, `push`,
+`mkdir` or such as a command word (or a parenthesis in quotes that makes its end
+unclear: then the rest of the text counts), so `X="$(cat "$F")"; cd d && git push ...`
+and `gh pr create --body "$(cat "$F")"` are located; a quoted or escaped `(` or `)` inside `$( )`; a backquote
 written both with and without a backslash in one text (`` `echo \`...\`` ``); a
 backquote substitution in a text that also has a backquote inside single quotes
 (the lexer then reads no backquote as a substitution); and a backquote at the end
@@ -143,10 +147,7 @@ heredoc piped to a shell) is located by the older text patterns, literal targets
 only; `GIT_DIR`, `--git-dir`, `CDPATH` or `HOME` exported outside the command,
 `source`/`.` scripts, aliases, and `{a,b}` brace expansion are not followed; a
 command that does not tokenize (an unclosed quote) is located by the text
-patterns as well. Arithmetic assignments (`(( D=1 ))`) are not followed. The
-lexer reads a here-string `<<<` as the start of a heredoc, so the lines after it
-are not seen as commands (the push is then located by the older text patterns);
-the lexer is shared with the other guard rules, so this is not changed here.
+patterns as well. Arithmetic assignments (`(( D=1 ))`) are not followed.
 Also not followed, and found by comparing 10,000 broad commands with real bash
 (the same answers on `main`): a command word held in a variable (`f=cd; $f
 /path`), `time { cd /path; git push ...; }`, `~user`, `~-`, a quoted `"~"`, an

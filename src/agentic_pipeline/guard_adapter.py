@@ -430,7 +430,11 @@ _NO_DIRECTORIES = frozenset({
     "typeset", "unset", "read", "mapfile", "readarray", "getopts", "let", "set", "shopt", "pwd",
     "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "tr",
     "basename", "dirname", "realpath", "readlink", "date", "whoami", "hostname", "uname", "exit",
-    "return", "break", "continue", "wait", "write-host", "write-output", "get-location"})
+    "return", "break", "continue", "wait", "write-host", "write-output", "get-location",
+    # checkers, filters and file tools that make files or caches but not a directory a cd names
+    # (`make`, `uv`, `npm` and unknown scripts can make directories: they stay off this list)
+    "pytest", "ruff", "mypy", "flake8", "black", "diff", "sed", "tee", "rm", "touch", "sleep",
+    "stat", "which", "type", "jq"})
 _GIT_NO_DIRECTORIES = frozenset({
     "add", "commit", "status", "diff", "log", "show", "branch", "fetch", "push", "rev-parse",
     "config", "remote", "tag", "ls-files", "describe", "rev-list", "symbolic-ref", "var"})
@@ -1288,6 +1292,65 @@ def _heredoc_bodies(command: str) -> tuple[list[tuple[bool, str]], bool]:
     return bodies, not terminator
 
 
+_DIRECTORY_COMMANDS = frozenset({
+    "cd", "chdir", "pushd", "popd", "push", "mkdir", "md", "set-location", "sl", "push-location",
+    "pop-location", "new-item", "ni"})
+_COMMAND_PREFIXES = frozenset({
+    "{", "!", "then", "do", "else", "elif", "if", "while", "until", "time", "command", "builtin",
+    "exec", "sudo", "env", "nohup"})
+_COMMAND_BOUNDARY_RE =re.compile(r"[;&|\n()`]+|\$\(")
+
+
+def _substitution_region(text: str, start: int) -> str:
+    """The text of the substitution opened at ``start`` (``$(`` or a backquote), read generously.
+
+    The end is the closing parenthesis counted without regard to quotes; when counting the
+    parentheses outside quotes gives another end (a quoted parenthesis the lexer may have read
+    as a real one), the region runs to the end of the text.
+    """
+    if text[start] == "`":
+        end = text.find("`", start + 1)
+        return text[start:] if end < 0 else text[start:end]
+    depth = quoted_depth = 0
+    plain_end = quote_end = -1
+    quote = ""
+    for at in range(start + 1, len(text)):
+        char = text[at]
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            plain_end = at
+            break
+    for at in range(start + 1, len(text)):
+        char = text[at]
+        if quote:
+            quote = "" if char == quote else quote
+            continue
+        if char in "'\"":
+            quote = char
+        elif char in "()":
+            quoted_depth += 1 if char == "(" else -1
+            if quoted_depth == 0:
+                quote_end = at
+                break
+    if plain_end < 0 or plain_end != quote_end:
+        return text[start:]
+    return text[start:plain_end]
+
+
+def _can_change_directory(region: str) -> bool:
+    """Whether a command word of the text is a push, a cd, a mkdir or such (quoted words are data)."""
+    for part in _COMMAND_BOUNDARY_RE.split(region):
+        words = part.split()
+        while words and (words[0] in _COMMAND_PREFIXES or (
+                "=" in words[0] and not words[0].startswith("="))):
+            words = words[1:]  # a keyword, `{`, `!` or a variable assignment in front of the command
+        if words and words[0].strip("\"'\\").lower() in _DIRECTORY_COMMANDS:
+            return True
+        if any(word.lower() == "push" for word in words):  # `git push`, `git -C d push`
+            return True
+    return False
+
+
 def _shape_the_walk_cannot_read(command: str) -> str:
     """Why the substitutions of the text are not read (or ``""``): shapes the lexer gets wrong.
 
@@ -1321,9 +1384,24 @@ def _shape_the_walk_cannot_read(command: str) -> str:
     plain_tick = escaped_tick = quoted_tick = False
     index = 0
 
+    verdicts: dict[int, bool] = {}
+
     def in_double_quotes_of_a_substitution() -> bool:
+        """Whether a quote here is one inside ``$( )`` inside double quotes that can matter.
+
+        The lexer ends the double quotes at such a quote, so the walk may misread the text
+        around it; that matters only when the substitution (read generously, see
+        ``_substitution_region``) holds a cd, push, mkdir or such as a command word.
+        """
         kinds = [frame[0] for frame in stack]
-        return "dq" in kinds and any(kind in ("sub", "tick") for kind in kinds[kinds.index("dq"):])
+        if "dq" not in kinds:
+            return False
+        for frame in stack[kinds.index("dq"):]:
+            if frame[0] in ("sub", "tick"):
+                if frame[2] not in verdicts:
+                    verdicts[frame[2]] = _can_change_directory(_substitution_region(text, frame[2]))
+                return verdicts[frame[2]]
+        return False
 
     while (found := _SHAPE_CHARS_RE.search(text, index)) is not None:
         index = found.start()
@@ -1358,18 +1436,18 @@ def _shape_the_walk_cannot_read(command: str) -> str:
                 if stack.pop()[1]:
                     return "a quoted parenthesis inside a command substitution"
             else:
-                stack.append(["dq", 0])
+                stack.append(["dq", 0, index])
         elif text.startswith("$(", index):
-            stack.append(["sub", 0])
+            stack.append(["sub", 0, index])
             index += 1
         elif char == "`":
             plain_tick = True
             if top == "tick":
                 stack.pop()
             else:
-                stack.append(["tick", 0])
+                stack.append(["tick", 0, index])
         elif char == "(" and top in ("sub", "paren"):
-            stack.append(["paren", 0])
+            stack.append(["paren", 0, index])
         elif char == "(" and top == "dq" and inside:
             stack[-1][1] += 1
         elif char == ")" and top in ("sub", "paren"):
