@@ -259,6 +259,12 @@ issue = "#611"
 why = "imports a module named in a contract at check time; the name is data"
 
 [[tool.apipe.architecture.contracts.exceptions]]
+module = "archgate"
+call = "__import__"
+issue = "#611"
+why = "loads the optional graph extractor beside it, which the flat vendored runner does not ship"
+
+[[tool.apipe.architecture.contracts.exceptions]]
 module = "feature_surfaces"
 call = "__import__"
 issue = "#611"
