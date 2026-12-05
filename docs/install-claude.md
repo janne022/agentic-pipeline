@@ -66,8 +66,10 @@ command (`push_directory`): `cd` and `git -C` are followed in order, so the last
 directory counts (`cd a && cd b && git push`, `git -C a -C b push`, `cd a && git
 -C b push`). `$HOME`, `~`, `$PWD` and a variable the same command assigned a
 literal (`W=/path; git -C "$W" push`, `$W = "C:/path"` in PowerShell) are
-resolved; single-quoted text is a literal name; a literal target that is no
-directory behaves as before (the session cwd). Anything else is refused under
+resolved; single-quoted text is a literal name. A literal target that is no
+directory is skipped as a `cd` that fails would be (the directory stays the
+session cwd), unless an earlier `mkdir` in the same command may have made it
+(see below). Anything else is refused under
 G-A instead of falling back to the cwd, because the gates would then check
 another repository: a variable or command substitution the guard cannot read
 (`$D`, `$(...)`, a backtick, `%VAR%`, `$env:X` that the command did not assign),
@@ -76,7 +78,14 @@ glob in a target, `env -C`, a `declare -n` variable, and pushes from two
 different directories in one command. The directory becomes unknown only
 through a `cd` in a place where it may or may not have run, or whose effect
 cannot be read: in an if/for/while/case or function body, after `||`, behind a
-command that can fail (`test -d x && cd x; git push`), or behind `!`. A pipe, a
+command that can fail (`test -d x && cd x; git push`), or behind `!`. Three
+more cases are refused because the `cd` may have run before the command failed
+or went to a place the guard did not see: a `cd` in the condition of an `if`
+when the push is in its `else`/`elif` branch (`if cd a && false; then ..; else
+git push; fi`), a relative `cd` after a `cd` to a directory that does not exist
+or that an earlier `mkdir` may have made (`cd new && cd x; git push`), and a
+`cd` after a `cd` that failed in an `&&` chain (`cd - && cd a; git push`). A
+pipe, a
 redirection or a compound command without such a `cd` changes nothing, and a
 push inherits the directory of the place it stands in (`( )`, `{ }`, a pipe
 element, `if`, `for`, `xargs`). A `cd` in `( )`, a pipe element or a background
@@ -86,13 +95,35 @@ right after the `cd` in the same branch knows its directory. A push in a loop
 whose body ends in another directory than the push ran in is refused. An escaped
 `\$d` is a literal name. The refusal names the construct that made the directory
 unknown and says to write the path literally (`cd /path && git push ...`).
+
+A push inside `$( )` or backquotes is located in a subshell that starts where
+the command stands, so `cd a && x=$(git push ...)` checks `a`, and a `cd` inside
+the substitution stays there. A function whose body holds a push is refused when
+it is called in another directory than the one it was defined in
+(`f() { git push ...; }; cd a; f`); a `function name { ... }` is read like
+`name() { ... }`. `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let`
+and `local` make the variables they set unknown, so a later `cd "$D"` or
+`git -C "$D"` is refused; `local` outside a function sets nothing. A `cd` or
+`git -C` to a directory that does not exist yet is refused when an earlier
+`mkdir` in the command names that directory or one below it (`mkdir -p /a/new
+&& cd /a/new && git push ...`), or when the `mkdir` target could not be read.
+A path the file system rejects (a component over 255 characters, a NUL) is a
+normal refusal that names the path.
+
 Accepted gaps: a push the lexer does not see as a command (`eval "..."`, a
 heredoc piped to a shell) is located by the older text patterns, literal targets
 only; `GIT_DIR`, `--git-dir`, `CDPATH` or `HOME` exported outside the command,
-`source`/`.` scripts, a function that is defined and called later (a push in
-its body is located where it is defined), aliases, and `{a,b}` brace expansion
-are not followed; a command that does not tokenize (an unclosed quote) is
-located by the text patterns as well. A user whose home directory is itself the
+`source`/`.` scripts, aliases, and `{a,b}` brace expansion are not followed; a
+command that does not tokenize (an unclosed quote) is located by the text
+patterns as well. Commands other than `mkdir` that make a directory (`git
+worktree add`, `git clone`, `cp -r`, `tar`) are not known to the walker: a `cd`
+into what they make is skipped as a failed `cd`, because following every such
+command needs a table of them, for little use. Arithmetic assignments
+(`(( D=1 ))`) are not followed. The lexer reads a backquote at the end of a
+line as a PowerShell line continuation and a here-string `<<<` as the start of
+a heredoc, so the lines after them are not seen as commands (the push is then
+located by the older text patterns); the lexer is shared with the other
+guard rules, so this is not changed here. A user whose home directory is itself the
 repository (a dotfiles repository at `~`) loses the widening to home: the
 workspace stays the directory the session is in.
 

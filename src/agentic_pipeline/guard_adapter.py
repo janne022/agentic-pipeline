@@ -333,6 +333,8 @@ _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-locat
 _CD_LOST = frozenset({"popd", "pop-location"})
 _MAKES_DIRECTORIES = frozenset({"mkdir", "md", "new-item", "ni"})
 _DECLARERS =frozenset({"export", "declare", "local", "readonly", "typeset"})
+_READERS = frozenset({"read", "mapfile", "readarray", "getopts"})  # builtins that set the variables they name
+_LET_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=")
 # Words that open or close a compound command; stripped from the front of a segment.
 _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", "while",
                              "until", "do", "done", "for", "case", "esac", "function",
@@ -340,6 +342,19 @@ _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", 
 _BLOCK_WORDS = frozenset({"else", "elseif", "switch", "try", "catch", "finally"})
 _LITERAL_DOLLAR = "\x00"  # stands for an escaped `\$` while a token is expanded
 _UNKNOWN = object()  # a variable assigned something the guard cannot read
+
+
+def _key(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _is_dir(path: Path, spelled: str) -> bool:
+    """Whether ``path`` is a directory; a path the file system rejects (too long, a NUL) is a refusal."""
+    try:
+        return path.is_dir()
+    except (OSError, ValueError) as exc:
+        raise UnresolvedPushTarget(
+            spelled[:200], f"The file system rejects the path ({type(exc).__name__}: {exc})") from exc
 
 
 _GONE = object()  # a variable that is no longer set (in a layer over the variables below it)
@@ -447,6 +462,7 @@ class _Frame:
         self.cond_end: _Place | None = None  # the place where the condition ended
         self.loop = False  # the body runs again: a push in it may see a later cd of the body
         self.log_start = 0  # how many pushes were found before the construct
+        self.name = ""  # the name of a function
         self.relative_start = 0  # how many relative cds ran before the construct
 
 
@@ -479,7 +495,7 @@ class _Walk:
         self.list_base = self.snapshot()  # place where the current list began (for `&`)
         self.pipe = _Pipe()
         self.chain = _Chain(self.list_base)
-        self.created = False  # a command that makes directories (mkdir) ran earlier
+        self.made: set[str] = set()  # directories that mkdir ran on earlier, and their parents ("" when unreadable)
         self.brace = ""  # what the next `{` opens: "function" or a PowerShell "block"
         self._between_quotes: set[str] | None = None  # the text between each two single quotes
         self._dollar_prefixes: set[str] | None = None  # what an unescaped `$` is followed by
@@ -489,12 +505,16 @@ class _Walk:
         self.ps_ready = False
         self.relative_cds = 0  # cds to a path relative to the directory they run in
         self.push_log: list[str] = []  # the directory of every push found so far
+        self.last_word = ""  # the first word of the last command: the name of a function that follows
+        self.pushing: dict[str, str | None] = {}  # functions with a push in the body: where they were defined
 
     def fork(self, command: str) -> _Walk:
         """A walk of the script text ``command`` (``bash -c "..."``) from the place here."""
         child = _Walk(command, self.cwd or "")
         child.cwd, child.lost = self.cwd, self.lost
         child.variables, child.nameref = self.variables, self.nameref
+        child.pushing = dict(self.pushing)
+        child.made = self.made  # the file system is shared
         child.list_base = child.snapshot()
         child.chain = _Chain(child.list_base)
         return child
@@ -595,6 +615,7 @@ class _Walk:
         frame.loop = kind == "loop" or (kind == "block" and top is not None
                                         and top.kind == "loop" and not top.opened)
         frame.log_start = len(self.push_log)
+        frame.name = self.last_word
         frame.relative_start = self.relative_cds
         self.frames.append(frame)
         self.empty_paren = word == "("
@@ -619,6 +640,8 @@ class _Walk:
             else:
                 self._clear_function()
         elif frame.kind != "brace":
+            if frame.kind == "function" and len(self.push_log) > frame.log_start:
+                self.pushing[frame.name] = frame.entry.cwd  # its push runs where it is called
             self.close(frame)
         moved = self.cwd is not None and self.cwd != frame.entry.cwd
         self.chain, self.pipe, self.list_base = frame.outer
@@ -675,7 +698,7 @@ class _Walk:
             self.brace = "block"  # PowerShell: the `{ }` that follows is a branch
         self.start_list()
 
-    def _single_quoted(self, token: str) -> bool:
+    def single_quoted(self, token: str) -> bool:
         """Whether ``'token'`` is in the command text; one scan of the text, then a lookup."""
         if "'" in token:
             return f"'{token}'" in self.command
@@ -698,7 +721,7 @@ class _Walk:
 
     def expand(self, token: str) -> str:
         """``token`` with ``$HOME``, ``~``, ``$PWD`` and assigned literals replaced."""
-        if ("$" in token or "`" in token) and self._single_quoted(token):
+        if ("$" in token or "`" in token) and self.single_quoted(token):
             return token  # single-quoted in the command text: the shell does not expand it
 
         def replace(match: re.Match[str]) -> str:
@@ -734,6 +757,17 @@ class _Walk:
     def step(self, token: str) -> tuple[str | None, bool]:
         """The directory ``token`` names from the current one (``None`` if it is no directory),
         and whether the target was relative to the current directory."""
+        target, relative = self.locate(token)
+        exists = _is_dir(target, token)
+        if _GLOB_RE.search(token) and not exists:
+            raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
+        if not exists and self.made & {"", _key(target)}:
+            raise UnresolvedPushTarget(
+                token, "The directory does not exist now, and an earlier mkdir may have made it")
+        return (str(target) if exists else None), relative
+
+    def locate(self, token: str) -> tuple[Path, bool]:
+        """The path ``token`` names from the current directory, and whether it was relative."""
         expanded = self.expand(token)
         if expanded == "~" or expanded.startswith(("~/", "~\\")):
             expanded = self._home(token) + expanded[1:]
@@ -745,9 +779,20 @@ class _Walk:
                 raise UnresolvedPushTarget(
                     token, f"The directory before it is unknown ({self.lost})")
             target = Path(self.cwd) / target
-        if _GLOB_RE.search(token) and not target.is_dir():
-            raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
-        return (str(target) if target.is_dir() else None), relative
+        return target, relative
+
+    def make_directories(self, words: list[str]) -> None:
+        """``mkdir`` ran: the directories it names (and their parents) may exist from now on."""
+        for word in words:
+            if word.startswith("-"):
+                continue
+            try:
+                target, _ = self.locate(word)
+            except UnresolvedPushTarget:
+                self.made.add("")  # it may have made any directory
+                continue
+            self.made.add(_key(target))
+            self.made.update(_key(parent) for parent in target.parents)
 
     def assign(self, name: str, value: str) -> None:
         if self.chain.or_seen or not self.chain.pure:  # behind a command that can fail: may not have run
@@ -789,7 +834,7 @@ class _Walk:
             target = "~"
         if target == "-":
             before = self.variables.get("OLDPWD", _UNKNOWN)
-            if before is _UNKNOWN or not Path(str(before)).is_dir():
+            if before is _UNKNOWN or not _is_dir(Path(str(before)), target):
                 self.lose("cd -")  # without a previous directory it fails, else it goes to an unknown one
                 return False
             self._moved(str(before))
@@ -803,8 +848,6 @@ class _Walk:
             self.lose(f"cd {target} ({exc.reason})")
             return False
         if step is None:
-            if relative and self.created:
-                self.lose(f"cd {target} to a directory that an earlier command may have made")
             return False
         if self.chain.missed and relative:
             # an earlier cd of this chain went to a directory that may exist when it runs
@@ -850,14 +893,22 @@ def _sequence(command: str) -> list[str | list[str]] | None:
         for raw in tokens:
             # The lexer glues a run of punctuation (`);`, `&&(`) into one token.
             flat.extend(_OPERATOR_RE.findall(raw) if _PUNCTUATION_ONLY_RE.match(raw) else [raw])
+        if "`" in text and not _TICK_IN_QUOTES_RE.search(text):
+            flat = _join_backticks(flat)
         sequence: list[str | list[str]] = []
         current: list[str] = []
         substitution = 0  # parenthesis depth inside `$( ... )`, whose commands run in a subshell
+        inner: list[str] | None = None  # the words of that `$( ... )`, kept to be walked on their own
         redirect = False  # the last operator was a redirection: its target is no command
         for position, token in enumerate(flat):
             following = flat[position + 1] if position + 1 < len(flat) else ""
             if substitution:
                 substitution += (token == "(") - (token == ")")
+                if inner is not None and substitution:
+                    inner.append(token)
+                elif inner is not None:
+                    current[-1] += "(" + _joined(inner) + ")"
+                    inner = None
             elif token in _REDIRECTS or (token == "&" and following in (">", ">>")):
                 redirect = True  # `>`, `2>&1`, `&>`, `<<EOF`: part of a command, not a separator
             elif redirect and token in ("&", "|"):
@@ -867,7 +918,7 @@ def _sequence(command: str) -> list[str | list[str]] | None:
             elif redirect and token not in parser._SHELL_SEPARATORS:
                 redirect = False  # the redirection target
             elif token == "(" and current and current[-1].endswith("$"):
-                substitution = 1
+                substitution, inner = 1, []
             elif token in parser._SHELL_SEPARATORS:
                 redirect = False
                 if current:
@@ -883,6 +934,61 @@ def _sequence(command: str) -> list[str | list[str]] | None:
 
 
 _REDIRECTS = frozenset({"<", ">", "<<", ">>", "<<<"})
+_NEEDS_QUOTES_RE = re.compile(r"""[\s;&|()<>'"\\]""")
+_TICK_IN_QUOTES_RE = re.compile(r"'[^'`]*`[^']*'")  # a backquote inside single quotes is no substitution
+
+
+def _joined(words: list[str]) -> str:
+    """The text of the words of a substitution, as the lexer split them, to be lexed again."""
+    parts: list[str] = []
+    for word in words:
+        if word != "\n" and not _OPERATOR_RE.fullmatch(word) and _NEEDS_QUOTES_RE.search(word):
+            word = '"' + word.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        if word == "(" and parts and parts[-1].endswith("$"):
+            parts[-1] += word  # `$(` of a substitution inside it
+        else:
+            parts.append(word)
+    return " ".join(parts)
+
+
+def _join_backticks(words: list[str]) -> list[str]:
+    """The words with each pair of backquotes (and what is between them) made one word."""
+    joined: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        closing = None
+        if word.count("`") % 2:
+            closing = next((k for k in range(index + 1, len(words)) if words[k].count("`") % 2), None)
+        if closing is None:
+            joined.append(word)
+            index += 1
+        else:
+            joined.append(_joined(words[index:closing + 1]))
+            index = closing + 1
+    return joined
+
+
+def _substitutions(token: str) -> list[str]:
+    """The text inside each ``$( ... )`` and each pair of backquotes of ``token``."""
+    found: list[str] = []
+    index = 0
+    while index < len(token):
+        if token.startswith("$(", index):
+            depth, end = 1, index + 2
+            while end < len(token) and depth:
+                depth += (token[end] == "(") - (token[end] == ")")
+                end += 1
+            if depth:
+                break
+            found.append(token[index + 2:end - 1])
+            index = end
+        elif token[index] == "`" and (end := token.find("`", index + 1)) >= 0:
+            found.append(token[index + 1:end])
+            index = end + 1
+        else:
+            index += 1
+    return found
 
 
 _PUNCTUATION_ONLY_RE = re.compile(r"^[();<>|&]+$")
@@ -952,9 +1058,15 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
             segment = segment[1:]
         if not segment:
             continue
+        state.last_word = segment[0]
         state.begin()
         if named_function:  # `function f {`: the `{` after the name opens the body
             state.brace = "function"
+            if segment[1:2] == ["{"]:
+                state.op("{")
+                segment = segment[2:]
+                if not segment:
+                    continue
         if state.for_next:  # `for b in ...`: the loop variable changes every round
             state.for_next = False
             state.setvar(segment[0].lstrip("$"), _UNKNOWN)
@@ -967,6 +1079,13 @@ def _walk_pushes(command: str, state: _Walk, depth: int = 0) -> list[str]:
 
 def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int) -> bool:
     """Apply one command to the state; True when it is only a cd or an assignment."""
+    if depth < 3:  # a substitution runs first, in a subshell that starts where the command is
+        for token in segment:
+            if ("$(" in token or "`" in token) and not state.single_quoted(token):
+                for script in _substitutions(token):
+                    pushes = _walk_pushes(script, state.fork(script), depth + 1)
+                    found.extend(pushes)
+                    state.push_log.extend(pushes)
     powershell = _assignment(segment)
     if powershell is not None:
         name, value = powershell
@@ -1001,21 +1120,40 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     word = segment[index].lower()
     rest = segment[index + 1:]
     bare = False
+    if word in state.pushing and state.cwd != state.pushing[word]:
+        raise UnresolvedPushTarget(
+            word, "A function with a push in its body is called in another directory than "
+                  "the one it was defined in")
     if word in _DECLARERS:
         bare = True
+        # `local` fails outside a function, and `local D` empties D: neither leaves a value to read
+        local_here = word == "local" and any(frame.kind == "function" for frame in state.frames)
         for token in rest:
             match = _ASSIGN_RE.match(token)
-            if match:
+            if match and (word != "local" or local_here):
                 state.assign(match.group(1), match.group(2))
+            elif word == "local" and not token.startswith("-"):
+                state.setvar(token.partition("=")[0], _UNKNOWN)
         if any(_NAMEREF_FLAG_RE.match(token) for token in rest):
             state.nameref = True
+    elif word in _READERS:  # `read D`, `mapfile D`, `getopts spec D`: D is whatever came in
+        names = [token for token in rest if not token.startswith("-")]
+        for name in names or ["REPLY"]:
+            state.setvar(name, _UNKNOWN)
+    elif word == "printf" and "-v" in rest[:-1]:  # `printf -v D ...`
+        state.setvar(rest[rest.index("-v") + 1], _UNKNOWN)
+    elif word == "let":  # `let D=1`, `let "D+=1"`
+        for token in rest:
+            match = _LET_RE.match(token)
+            if match:
+                state.setvar(match.group(1), _UNKNOWN)
     elif word in _CD_WORDS:
         bare = True
         state.change_directory(rest, cdpath)
     elif word in _CD_LOST:
         state.lose(word)
     elif word in _MAKES_DIRECTORIES:
-        state.created = True
+        state.make_directories(rest)
     elif word == "unset":
         for token in rest:
             if not token.startswith("-"):
@@ -1088,7 +1226,7 @@ def push_directory(command: str, cwd: str) -> str:
             spelled = _load_plugin()._msys_drive_path(match.group(1).strip("\"'"), os.name == "nt")
             target = Path(os.path.expanduser(spelled))
             resolved = target if target.is_absolute() else Path(cwd) / target
-            return str(resolved) if resolved.is_dir() else cwd
+            return str(resolved) if _is_dir(resolved, match.group(1)) else cwd
     return cwd
 
 
