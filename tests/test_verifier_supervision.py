@@ -286,6 +286,138 @@ def test_run_isolated_spares_other_leases_and_runs(tmp_path):
     assert result["rec"][2]["escapees_killed"] == [other_escapee]
 
 
+def _wait_dead(pid: int, limit: float = 10.0) -> bool:
+    """SIGKILL is delivered asynchronously: wait (bounded) until ``pid`` is gone or a zombie."""
+    deadline = time.monotonic() + limit
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return not _alive(pid)
+
+
+def _proc_state(pid: int) -> str | None:
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            raw = fh.read().decode()
+    except OSError:
+        return None
+    return raw[raw.rfind(")") + 2]
+
+
+@linux_only
+def test_run_isolated_root_is_zombie_while_group_is_killed_then_reaped(tmp_path, monkeypatch):
+    seen: dict = {}
+    real = ProcessSupervisor._kill_group
+
+    def spy(self, pgid, *args, **kwargs):
+        seen["state"] = _proc_state(pgid)
+        return real(self, pgid, *args, **kwargs)
+
+    monkeypatch.setattr(ProcessSupervisor, "_kill_group", spy)
+    with ProcessSupervisor() as sup:
+        rc, _out, rec = sup.run_isolated([sys.executable, "-c", "raise SystemExit(0)"], cwd=tmp_path, env={}, timeout=10)
+    assert seen["state"] == "Z"  # exited, not yet reaped, so its pid cannot be reused
+    assert rc == 0
+    assert _proc_state(rec["pgid"]) is None  # reaped afterwards
+
+
+@linux_only
+def test_run_isolated_never_signals_a_process_that_took_over_the_root_pid(tmp_path, monkeypatch):
+    """A foreign process in place of the root (pid reuse) is never attributed to the run (#384)."""
+    from agentic_pipeline.process_supervisor import read_proc
+
+    foreign = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        foreign_info = read_proc(foreign.pid)
+        assert foreign_info is not None
+        real = ProcessSupervisor.descendants
+
+        def descendants(root_pid, procs=None):
+            if read_proc(root_pid) is None:  # the root is already reaped: its pid is up for reuse
+                return [foreign_info]
+            return real(root_pid, procs)
+
+        monkeypatch.setattr(ProcessSupervisor, "descendants", staticmethod(descendants))
+        with ProcessSupervisor() as sup:
+            rc, _out, rec = sup.run_isolated([sys.executable, "-c", "raise SystemExit(0)"], cwd=tmp_path, env={},
+                                             timeout=10)
+        assert rc == 0 and rec["escapees_killed"] == []
+        assert foreign.poll() is None and _alive(foreign.pid)
+    finally:
+        foreign.kill()
+        foreign.wait()
+
+
+@linux_only
+@pytest.mark.parametrize("code,expected", [
+    ("raise SystemExit(3)", 3),
+    ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", -9),
+    ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+     "raise SystemExit(7)", 7),
+])
+def test_run_isolated_return_codes(tmp_path, code, expected):
+    with ProcessSupervisor() as sup:
+        rc, _out, _rec = sup.run_isolated([sys.executable, "-c", code], cwd=tmp_path, env={}, timeout=30)
+    assert rc == expected
+
+
+@linux_only
+def test_run_isolated_unreadable_start_time_records_no_descent(tmp_path, monkeypatch):
+    calls = []
+    real = ProcessSupervisor.descendants
+    monkeypatch.setattr(ProcessSupervisor, "descendants",
+                        staticmethod(lambda root_pid, procs=None: calls.append(root_pid) or real(root_pid, procs)))
+    monkeypatch.setattr("agentic_pipeline.process_supervisor.read_proc", lambda pid: None)
+    with ProcessSupervisor() as sup:
+        rc, _out, _rec = sup.run_isolated([sys.executable, "-c", "pass"], cwd=tmp_path, env={}, timeout=10)
+    assert rc == 0 and calls == []
+
+
+@linux_only
+def test_group_runner_kills_group_after_normal_exit_and_keeps_return_code(tmp_path):
+    from agentic_pipeline._controller_verification import _run_group_with_timeout
+
+    pidfile = tmp_path / "gc.pid"
+    code = ("import subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import os, time; os.close(1); os.close(2); time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+            "raise SystemExit(5)\n")
+    assert _run_group_with_timeout([sys.executable, "-c", code], cwd=tmp_path, timeout=30) == 5
+    assert _wait_dead(int(pidfile.read_text()))
+
+
+@linux_only
+def test_group_runner_timeout_raises_after_killing_group(tmp_path):
+    from agentic_pipeline._controller_verification import _run_group_with_timeout
+
+    pidfile = tmp_path / "gc.pid"
+    code = ("import os, time\n"
+            f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_group_with_timeout([sys.executable, "-c", code], cwd=tmp_path, timeout=5)
+    assert _wait_dead(_wait_pid(pidfile))
+
+
+@linux_only
+def test_group_runner_kills_group_on_interrupt(tmp_path, monkeypatch):
+    from agentic_pipeline._controller_verification import _run_group_with_timeout
+    from agentic_pipeline.process_supervisor import ProcessSupervisor as PS
+
+    pidfile = tmp_path / "gc.pid"
+    code = ("import os, time\n"
+            f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n")
+
+    def interrupted(pid, timeout):
+        _wait_pid(pidfile)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(PS, "_wait_exit", staticmethod(interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        _run_group_with_timeout([sys.executable, "-c", code], cwd=tmp_path, timeout=30)
+    assert _wait_dead(_wait_pid(pidfile))
+
+
 def test_t4_run_isolated_refuses_when_unavailable(tmp_path):
     sup = ProcessSupervisor()
     sup.close()
