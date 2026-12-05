@@ -383,16 +383,51 @@ def _join_continuations(command: str, both: bool = False) -> str:
     a substitution and the next line is its own command. Joining can hide that
     command (``grep x `<NL>psql ...`` becomes arguments of ``grep``). With
     ``both`` the text is the joined reading, a newline, then the reading where
-    the backquote is a line break, so a rule sees the command in either. A
-    push check passes ``both=False``: it finds ``git`` anywhere in a segment,
-    and the second reading would refuse ``git push origin `<NL> HEAD:x`` in
-    PowerShell, which is a valid push.
+    the backquote is a line break, so a rule sees the command in either. The
+    push checks do not use ``both``: they read the joined text and the text of
+    ``_push_readings`` separately, because the plain second reading would
+    refuse ``git push origin `<NL> HEAD:x`` in PowerShell, which is a valid
+    push.
     """
     text = re.sub(r"\\\r?\n", "", command)
     joined = re.sub(r"`\r?\n", " ", text)
     if not both or joined == text:
         return joined
     return joined + "\n" + re.sub(r"`\r?\n", "\n", text)
+
+
+def _push_readings(command: str) -> list[str]:
+    """The texts a push check examines: the joined reading and, when a line
+    ends in a backquote, the reading where bash ends that line.
+
+    Joining can hide a push: a comment line that ends in a backquote swallows
+    the next line in the joined reading, and bash runs it. In the second
+    reading every line that ends in a backquote is emptied, so a push on a
+    later line is seen as its own command. The emptied lines are not lost: the
+    joined reading holds them, with their continuation. Emptying (rather than
+    splitting) keeps ``git push origin `<NL> HEAD:x`` a complete push in the
+    first reading and no push in the second.
+    """
+    text = re.sub(r"\\\r?\n", "", command)
+    joined = re.sub(r"`\r?\n", " ", text)
+    if joined == text:
+        return [joined]
+    lines = text.split("\n")
+    emptied = ["" if line.rstrip("\r").endswith("`") else line for line in lines]
+    return [joined, "\n".join(emptied)]
+
+
+def _unparseable(command: str) -> bool:
+    """True when the text has no reading as shell words, POSIX or Windows."""
+    for escapes in (True, False):
+        try:
+            _command_segments(command, escapes, strict=True)
+            return False
+        except ValueError:
+            continue
+    return True
+
+
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -440,7 +475,9 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
     Other quoted text, such as a commit message, is data and is not parsed.
     """
     found: list[list[str]] = []
-    for segment in _command_segments(_join_continuations(command)):
+    segments = [segment for text in _push_readings(command)
+                for segment in _command_segments(text)]
+    for segment in segments:
         arguments = _push_arguments(segment)
         if arguments is not None:
             found.append(arguments)
@@ -489,8 +526,9 @@ def _is_git_word(raw: str) -> bool:
 def _raw_push_arguments(command: str) -> list[list[str]]:
     """Argument lists of every ``git ... push`` in the raw text."""
     found: list[list[str]] = []
-    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
-    for piece in _RAW_SEPARATORS_RE.split(text):
+    pieces = [piece for reading in _push_readings(command)
+              for piece in _RAW_SEPARATORS_RE.split(_RAW_WORD_BREAKS_RE.sub(" ", reading))]
+    for piece in pieces:
         raw_words = piece.split()
         # A word that starts with `#` starts a shell comment: the rest of the
         # piece is not part of the command (`git push #c` is a bare push).
@@ -596,6 +634,26 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
                     f"refused a git push targeting origin/{branch}; push your feature branch "
                     "and open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
                 )
+    return None
+
+
+def _check_unparseable_push(command: str) -> dict[str, str] | None:
+    """Refuse a git push in text with an unbalanced quote (#578).
+
+    The tokenizer then returns one opaque segment, and the push checks can
+    miss a redirect or a later line (``git push > o`` then ``echo 'a``). The
+    workspace rule already refuses such text when it holds ``git -C``/``git
+    commit``-style targets it cannot resolve; this closes the push case. Text
+    that reads as words in either the POSIX or the Windows (no backslash
+    escape) reading is not refused. Runs after the other rules so they keep
+    their own messages.
+    """
+    if _push_invocations(command) and any(_unparseable(t) for t in _push_readings(command)):
+        return _block(
+            _RULE_DEFAULT_BRANCH,
+            "refused a command line with a git push and an unbalanced quote: the push "
+            "target cannot be checked. Fix the quoting.",
+        )
     return None
 
 
@@ -2694,6 +2752,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_profile_skill_write(command=command)
                 or _check_guard_config_write(command=command)
                 or _check_poll(command)
+                or _check_unparseable_push(command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)

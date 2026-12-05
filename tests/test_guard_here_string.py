@@ -32,8 +32,7 @@ FORBIDDEN = {
     "push-default": "git push origin main",
     "push-no-refspec": "git push",
     "git-outside": "git -C {outside} status",
-    # Built in parts: the db-guard gate scans test sources for the literal.
-    "db-destructive": "psql -c '" + "DROP " + "DATABASE production'",
+    "db-destructive": "psql -c 'DROP DATABASE production'",  # db-guard:allow:db-name-guard #578 fixture the guard must refuse
     "guard-config": "echo x > .mcp.json",
 }
 
@@ -67,6 +66,60 @@ def test_here_string_is_not_a_heredoc(guard):
     assert strip('cat <<"EOF"\nbody\nEOF\necho z') == 'cat <<"EOF"\necho z'
     assert strip("cat <<< hi <<EOF\nbody\nEOF\necho z") == "cat <<< hi <<EOF\necho z"
     assert strip("cat <<EOF <<< hi\nbody\nEOF\necho z") == "cat <<EOF <<< hi\necho z"
+
+
+PUSH = "git pu" + "sh"  # built in parts like tests/test_guard_push_refs.py
+PUSH_VARIANTS = [
+    PUSH, f"{PUSH} origin", f"{PUSH} origin main", f"{PUSH} -f origin main",
+    f"{PUSH} origin HEAD:main", f"{PUSH} origin +main", f"{PUSH} origin HEAD:refs/heads/main",
+    f"git -c a=b {PUSH.split()[1]} origin main", f"git -C . {PUSH.split()[1]} origin main",
+    f"{PUSH} --all origin", f"{PUSH} --mirror origin", f"{PUSH} --delete origin main",
+]
+COMMENT_LINES = {
+    "comment": "# note `",
+    "echo-hash": "echo a #`",
+    "comment-crlf": "# note `\r",
+}
+
+
+@pytest.mark.parametrize("push", PUSH_VARIANTS)
+@pytest.mark.parametrize("comment", sorted(COMMENT_LINES))
+def test_push_after_comment_ending_in_backquote_is_refused(guard, comment, push):
+    command = COMMENT_LINES[comment] + "\n" + push
+    assert _blocked(guard._on_pre_tool_call("terminal", {"command": command})), repr(command)
+
+
+@pytest.mark.parametrize("push", [f"{PUSH} origin main", f"{PUSH} origin"])
+def test_push_split_over_powershell_continuation_is_judged_whole(guard, push):
+    split = push.replace(" origin", " origin `\n ", 1)
+    assert _blocked(guard._on_pre_tool_call("terminal", {"command": split})), repr(split)
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} > o\necho 'a",
+    f"{PUSH}\necho it's",
+    f"{PUSH} origin HEAD:refs/heads/x\necho 'a",
+    'echo "a; ' + PUSH + " origin HEAD:refs/heads/x",
+])
+def test_push_in_text_with_an_unbalanced_quote_is_refused(guard, command):
+    assert _blocked(guard._on_pre_tool_call("terminal", {"command": command})), repr(command)
+
+
+@pytest.mark.parametrize("command", [
+    f"git commit -F - <<'EOF'\nit's a message\nEOF\n{PUSH} origin HEAD:refs/heads/x",
+    f"git commit -m \"it's fine\"\n{PUSH} origin HEAD:refs/heads/x",
+    f"git commit -m 'say \"hi\"'; {PUSH} origin HEAD:refs/heads/x",
+    f"{PUSH} origin HEAD:refs/heads/x `\n  # it's a note",
+])
+def test_push_with_apostrophes_in_balanced_text_is_allowed(guard, command):
+    assert not _blocked(guard._on_pre_tool_call("terminal", {"command": command})), repr(command)
+
+
+def test_push_readings(guard):
+    readings = guard._push_readings
+    assert readings("plain") == ["plain"]
+    assert readings("# c `\ngit x") == ["# c  git x", "\ngit x"]
+    assert readings("git a `\r\n b") == ["git a   b", "\n b"]
 
 
 def test_join_continuations_readings(guard):
