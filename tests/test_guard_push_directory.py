@@ -232,6 +232,35 @@ def test_a_cd_into_a_cache_directory_of_a_checker_is_refused(
     assert "cache directory" in str(raised.value)
 
 
+@pytest.mark.parametrize("tool,made", [
+    ("pytest --basetemp=out", "out"), ("pytest -o cache_dir=cc", "cc"),
+    ("pytest --junitxml=rep/x.xml", "rep"), ("mypy --cache-dir=mc src", "mc"),
+    ("ruff check --cache-dir rc .", "rc"), ("pytest --html=h/r.html", "h"),
+    ("pytest --cov-report=html:cv", "cv"), ("pytest -p plug", "x"), ("mypy --weird src", "x"),
+])
+@pytest.mark.parametrize("shape", ["{t} && cd {m} && " + PUSH, "{t}; cd {m}; " + PUSH,
+                                   "{t}; git -C {m} push origin HEAD:refs/heads/x"])
+def test_a_checker_with_an_option_that_may_make_a_directory_makes_a_later_cd_refused(
+        tool: str, made: str, shape: str, dirs: dict[str, Path],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An option can name a directory the checker makes, so a later cd to it is not a failed cd (#584)."""
+    monkeypatch.chdir(dirs["elsewhere"])
+    with pytest.raises(guard_adapter.UnresolvedPushTarget):
+        guard_adapter.push_directory(shape.format(t=tool, m=made), str(dirs["elsewhere"]))
+
+
+@pytest.mark.parametrize("tool", [
+    "pytest -q -x -s -rfE --tb=short -k name -m mark --lf --ff tests/x.py", "pytest -xvs",
+    "ruff check --fix -q .", "ruff format --check --diff .", "mypy --strict -q src",
+    "black --check --diff -q .", "flake8 -q --count src"])
+def test_a_checker_with_only_plain_options_stays_a_command_that_makes_no_directory(
+        tool: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(dirs["elsewhere"])
+    assert _same(guard_adapter.push_directory(
+        f"{tool}; cd {dirs['a'].as_posix()}/missing; {PUSH}", str(dirs["elsewhere"])),
+        dirs["elsewhere"])
+
+
 def test_another_missing_directory_after_a_checker_stays_a_failed_cd(
         dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(dirs["elsewhere"])

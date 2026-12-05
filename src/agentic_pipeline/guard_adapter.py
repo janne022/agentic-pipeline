@@ -453,15 +453,35 @@ _GIT_NO_DIRECTORIES = frozenset({
     "config", "remote", "tag", "ls-files", "describe", "rev-list", "symbolic-ref", "var"})
 
 
+# A checker makes no directory a cd could name only if every option it gets is one of these: an
+# option can name a directory to make (`--basetemp`, `-o cache_dir=`, `--junitxml`, `--cache-dir`)
+# or load code (`-p`, `-c`, `--rootdir`). Plain positional arguments are allowed.
+_SAFE_OPTIONS = {
+    "pytest": re.compile(r"-[qvxs]+|-r[a-zA-Z]+|--tb=[a-z]+|-k|-m|--lf|--ff|--quiet|--verbose"),
+    "ruff": re.compile(r"--check|--diff|--fix|-q|--quiet"),
+    "mypy": re.compile(r"--strict|-q|--quiet|-v|--verbose"),
+    "flake8": re.compile(r"-q|-v|--quiet|--verbose|--count|--statistics"),
+    "black": re.compile(r"--check|--diff|-q|--quiet|-v|--verbose"),
+}
+
+
+def _only_safe_options(word: str, segment: list[str], index: int) -> bool:
+    safe = _SAFE_OPTIONS.get(word)
+    if safe is None:
+        return True
+    return all(safe.fullmatch(arg) for arg in segment[index + 1:] if arg.startswith("-"))
+
+
 def _may_make_directories(segment: list[str], index: int) -> bool:
     """Whether the command at ``index`` of the segment is one that may make a directory.
 
     Every command is, but the few on the lists above and the read-only ``git`` and ``gh``
     commands: the guard cannot know what ``git worktree add``, ``cp -r`` or a script does.
+    A checker on the list counts only when all its options are plain (``_SAFE_OPTIONS``).
     """
     word = segment[index].lower()
     if word in _NO_DIRECTORIES:
-        return False
+        return not _only_safe_options(word, segment, index)
     parser = _parser()
     if parser._is_git_command(segment[index]):
         at = index + 1
