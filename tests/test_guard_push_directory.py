@@ -171,7 +171,65 @@ def _forms(d: dict[str, Path]) -> list[tuple[str, Path]]:
         (f"cat <<'EOF'\n$(cd {a}; {PUSH})\nEOF\n{PUSH}", d["elsewhere"]),
         (f"cd {a}\ncat <<'EOF'\n`{PUSH}`\nEOF\n{PUSH}", d["a"]),
         (f"git commit -m \"$(cat <<'EOF'\nfix: cd (x) `y` and push\nEOF\n)\" && cd {a} && {PUSH}", d["a"]),
+        # #584: a backquote in double quotes and another in single quotes, with a cd and a push
+        (f"git commit -m \"fix: `x` here\" && git commit -m 'a `y` b' && cd {a} && {PUSH}", d["a"]),
+        (f"git commit -m 'a `y` b'; git commit -m \"fix: `x` here\"; cd {a}; {PUSH}", d["a"]),
+        (f"cd {a}\ngit commit -m \"fix: `x`\" -m 'and `y`'\n{PUSH}", d["a"]),
+        (f"git commit -m 'a `y` b' && git commit -m \"fix: `cd {a}; {PUSH}`\"", d["a"]),
+        # #584: `$((1<<n))` is arithmetic, not a heredoc, also with the cd and push on later lines
+        (f"n=3; x=$((1<<n)); cd {a} && {PUSH}", d["a"]),
+        (f"x=$((1<<n))\ncd {a}\n{PUSH}", d["a"]),
+        (f"cd {a}; echo $(( 1 << n )) $((2<<n)); {PUSH}", d["a"]),
+        (f"echo $((1<<n))\ncat <<EOF\nbody\nEOF\ncd {a}\n{PUSH}", d["a"]),
     ]
+
+
+# #584: what #577 put on the list of commands that make no directory a `cd` could name, with the
+# command of a row for each. `sed -i`, `tee` and `touch` make files, and the others make nothing a
+# `cd` names: `rm` removes, `diff`, `stat`, `which`, `type`, `jq` and `sleep` only read. The
+# checkers (`pytest`, `ruff`, `mypy`, `flake8`, `black`) make cache directories (`.pytest_cache`,
+# `.ruff_cache`, `.mypy_cache`) that nobody changes into to push from; that is accepted, and written
+# in docs/install-claude.md.
+_NO_DIRECTORY_COMMANDS = {
+    "pytest": "pytest -q tests/x.py", "ruff": "ruff check .", "mypy": "mypy src",
+    "flake8": "flake8 src", "black": "black --check .", "diff": "diff a.txt b.txt",
+    "sed": "sed -i 's/a/b/' f.txt", "tee": "echo hi | tee out.txt", "rm": "rm -f out.txt",
+    "touch": "touch out.txt", "sleep": "sleep 1", "stat": "stat f.txt", "which": "which git",
+    "type": "type git", "jq": "jq . f.json",
+}
+
+
+@pytest.mark.parametrize("tool", sorted(_NO_DIRECTORY_COMMANDS))
+def test_a_command_on_the_no_directories_list_does_not_make_a_cd_to_a_missing_directory_refused(
+        tool: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The row is located (the cd to a missing directory fails, the push stays here); without the entry it is refused."""
+    monkeypatch.chdir(dirs["elsewhere"])
+    command = f"{_NO_DIRECTORY_COMMANDS[tool]}; cd {dirs['a'].as_posix()}/missing; {PUSH}"
+    assert tool in guard_adapter._NO_DIRECTORIES
+    assert _same(guard_adapter.push_directory(command, str(dirs["elsewhere"])), dirs["elsewhere"])
+    monkeypatch.setattr(guard_adapter, "_NO_DIRECTORIES",
+                        guard_adapter._NO_DIRECTORIES - {tool})
+    with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
+        guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+    assert "may have made" in str(raised.value)
+
+
+def test_the_rows_cover_every_entry_that_577_added() -> None:
+    assert set(_NO_DIRECTORY_COMMANDS) == {
+        "pytest", "ruff", "mypy", "flake8", "black", "diff", "sed", "tee", "rm", "touch", "sleep",
+        "stat", "which", "type", "jq"}
+
+
+@pytest.mark.parametrize("command", ["npm test", "npm run build", "uv run pytest -q", "uv run ruff check .",
+                                     "make test"])
+def test_the_runners_of_scripts_stay_off_the_list(
+        command: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """They run a script or create ``.venv``: a cd to a directory they may have made is refused (#584)."""
+    monkeypatch.chdir(dirs["elsewhere"])
+    with pytest.raises(guard_adapter.UnresolvedPushTarget) as raised:
+        guard_adapter.push_directory(f"{command}; cd {dirs['a'].as_posix()}/missing; {PUSH}",
+                                     str(dirs["elsewhere"]))
+    assert "may have made" in str(raised.value)
 
 
 def _ordinary(d: dict[str, Path]) -> list[tuple[str, Path]]:
@@ -761,7 +819,8 @@ def _generate_ordinary(rng: random.Random, dirs: list[str], missing: str) -> str
     quotes in a substitution, commit messages that mention cd, parentheses and backquotes,
     quoted heredoc messages, fetch, worktree list/add, clone, mkdir, a cd to an existing directory
     (rarely to a missing one) and the ``-C`` forms. None of it is an odd shape: a refusal of one
-    is a false refusal, so the test counts them.
+    is a false refusal, so the test counts them. A heredoc step ends with a newline after its
+    terminator line and the next step follows it without a separator, so bash runs the rest (#584).
     """
     existing = rng.choice(dirs)
     steps = [
@@ -772,9 +831,9 @@ def _generate_ordinary(rng: random.Random, dirs: list[str], missing: str) -> str
         'git commit -m "fix: cd (x) `y` mkdir and push"',
         'git commit -m "fix: cd, mkdir and push $(git log -1 --format="%s")"',
         "git commit -m 'fix: cd to `x` (mkdir) and push'",
-        "git commit -F - <<'EOF'\nfix: cd (x) `y` mkdir push\nEOF",
+        "git commit -F - <<'EOF'\nfix: cd (x) `y` mkdir push\nEOF\n",  # the newline ends the heredoc
         'git commit -m "$(cat <<\'EOF\'\nfix: cd (x) `y`\nEOF\n)"',
-        "git fetch origin", "git worktree list", "git worktree add n1", "git clone u n1",
+        "x=$((1<<n))", "echo $((2<<n)) done", "git fetch origin", "git worktree list", "git worktree add n1", "git clone u n1",
         "mkdir -p n1", "git add -A", "git status --short | head -3", f"git -C {existing} status",
         f"cd {existing}", f"cd {existing}", f"cd {existing}",
     ]
@@ -784,7 +843,11 @@ def _generate_ordinary(rng: random.Random, dirs: list[str], missing: str) -> str
     if rng.random() < 0.5:
         chosen.append(f"cd {existing}")
     push = rng.choice(["git push origin HEAD:refs/heads/x", f"git -C {existing} push origin x"])
-    command = rng.choice(["; ", " && ", "\n"]).join(chosen + [push])
+    command = ""
+    for step in [*chosen, push]:
+        if command and not command.endswith("\n"):  # a heredoc ends with its newline: no separator
+            command += rng.choice(["; ", " && ", "\n"])
+        command += step
     return command
 
 
@@ -878,16 +941,23 @@ def test_push_directory_never_names_another_directory_than_real_bash(seed: int) 
 def test_ordinary_commands_are_located_as_real_bash_does_and_rarely_refused(seed: int) -> None:
     """Seeded ordinary commands (``_generate_ordinary``): never wrong, and refused only rarely.
 
-    Measured over seeds 1 to 10 of 400 commands each: ``main`` refuses 0 of 4000 and is wrong on
-    65 (a quoted heredoc inside ``"$( )"`` loses a later cd); the first head of this PR refused 25.3 %
-    (1012); this head refuses 3.6 % (143, those that follow a command that may have made
-    the directory a cd names, or ``cd`` to a missing one) and is wrong on none. These
-    five seeds: 3.2 % (326), 1.5 % (570), 2.5 % (1), 3.8 % (2), 3.5 % (3). The bound is 6 %: it
-    fails if the refusals of ordinary commands grow again; the seeds are fixed, so it cannot flake.
+    The generator ends a heredoc with a newline after its terminator line, so bash runs what
+    follows it (before #584 it wrote ``EOF; git push``, so the heredoc never ended and bash ran
+    nothing after it: the test measured the generator). Measured against real bash over seeds 1 to
+    10, 326 and 570 of 400 commands each (4800 in all): this head refuses 3.8 % (182) and is wrong on
+    none. Per seed: 3.0 % (1), 3.0 % (2), 6.0 % (3), 3.2 % (4), 3.0 % (5), 3.5 % (6), 4.2 % (7),
+    5.0 % (8), 3.8 % (9), 3.2 % (10), 2.8 % (326), 4.8 % (570). The causes: 180 are a cd after
+    ``&&`` behind a command that can fail (``pytest -q && cd a && git push``, the rule of #326
+    that stays), 2 are a ``cd`` to a directory that does not exist behind a command that may have
+    made it. ``main`` (abee6ae0) on the same commands refuses 10.3 % (496), also wrong on none: 324 of
+    them are ``$((1<<n))`` read as a heredoc without a terminator, 11 a backquote in double quotes
+    and one in single quotes in one text (both located since #584), the rest those of this head.
+    The bound is 8 %, the highest of the seeds (6.0 %) plus a margin: it fails if the refusals of
+    ordinary commands grow; the seeds are fixed, so it cannot flake.
     """
     wrong, refused, checked = compare_with_bash(seed, 400, ordinary=True)
     assert not wrong, "\n".join(repr(w) for w in wrong[:6])
-    assert refused * 100 <= 6 * (refused + checked), (checked, refused)
+    assert refused * 100 <= 8 * (refused + checked), (checked, refused)
 
 
 # --- speed: a command near the 256 KiB limit -----------------------------------------
