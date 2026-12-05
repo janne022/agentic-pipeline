@@ -19,7 +19,15 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from .ir import GraphNode
-from .stepmatch import BEHAVE, CUCUMBER, PYTEST_BDD, compile_pattern
+from .stepmatch import (
+    BEHAVE,
+    CUCUMBER,
+    MAX_FILE_WORK,
+    NOT_EVALUATED_LIMIT,
+    PYTEST_BDD,
+    Meter,
+    compile_pattern,
+)
 
 STEP_TYPE = "step"
 _CUCUMBER_MODULE = "@cucumber/cucumber"
@@ -138,6 +146,11 @@ def extract_step_nodes(
             if hit is not None:
                 found.append((node, node, hit, node))
     out: list[GraphNode] = []
+    # Compiling is charged to a budget of the file (a quarter of the build's,
+    # which the matcher charges again for what it compiles): a file past it
+    # keeps the rest of its definitions as not evaluated ("limit"), in source
+    # order.
+    budget = Meter(MAX_FILE_WORK)
     for holder, call, (flavor, imported, keyword), anchor in found:
         arguments = call.child_by_field_name("arguments")
         args = [
@@ -159,16 +172,26 @@ def extract_step_nodes(
         }
         if flavor == BEHAVE and changed_matcher:
             props["matcher_changed"] = True
-        compiled = compile_pattern(
-            flavor, props["kind"], props.get("value"), props.get("flags", ""), props.get("reason")
-        )
-        if props.get("matcher_changed") and compiled.reason is None:
+        if budget.spent:
             compiled = None
-            props["reason"] = "use_step_matcher changes how behave reads patterns"
-        elif compiled.reason is not None:
-            props["reason"] = compiled.reason
+            props["reason"] = NOT_EVALUATED_LIMIT
+            props["limit"] = True
+        else:
+            compiled = compile_pattern(
+                flavor, props["kind"], props.get("value"), props.get("flags", ""),
+                props.get("reason"),
+            )
+            budget.work += compiled.cost
+            if props.get("matcher_changed") and compiled.reason is None:
+                compiled = None
+                props["reason"] = "use_step_matcher changes how behave reads patterns"
+            elif compiled.reason is not None:
+                props["reason"] = compiled.reason
         props["evaluated"] = compiled is not None and compiled.reason is None
         props["placeholders"] = bool(compiled and compiled.placeholders)
+        # Where the statement that holds the definition starts: stacked
+        # decorators of one function share it, two definitions on one line do not.
+        props["holder"] = f"L{holder.start_point[0] + 1}C{holder.start_point[1]}"
         line = anchor.start_point[0] + 1
         column = anchor.start_point[1]
         span = [holder.start_point[0] + 1, holder.end_point[0] + 1]

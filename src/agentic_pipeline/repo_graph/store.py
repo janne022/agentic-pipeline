@@ -208,15 +208,35 @@ class GraphStore:
         """Bring the STEP_DEFINED_BY rows and the unmatched-step rows to the derived set.
 
         The edges go through the same function as TESTED_BY. The steps that
-        gave no edge (``step_results``) are few and replaced whole.
+        gave no edge (``step_results``) go the same way, by scenario.
         """
         self._replace_derived_edges(STEP_DEFINED_BY, links.edges, "steps")
         rows = [
             list(row) for row in links.rows
             if _storable([value for value in row if isinstance(value, str)])
         ]
-        self.connection.execute("DELETE FROM step_results")
-        self._insert_rows("step_results", rows)
+        # Like the edges: only the scenarios whose rows differ are rewritten, so a
+        # build after a small change writes a small change, not every row again.
+        wanted = {tuple(row): row for row in rows}
+        have = {
+            tuple(row)
+            for row in self.connection.execute(
+                "SELECT scenario, line, keyword, text, status, detail_json FROM step_results"
+            ).fetchall()
+        }
+        changed = {row[0] for row in have.symmetric_difference(wanted)}
+        if not changed:
+            return
+        if len(changed) * 2 > len({row[0] for row in have} | {row[0] for row in wanted}):
+            self.connection.execute("DELETE FROM step_results")
+            self._insert_rows("step_results", [wanted[key] for key in sorted(wanted, key=_row_order)])
+            return
+        for fragment, params in self._in_lists(sorted(changed)):
+            self.connection.execute(f"DELETE FROM step_results WHERE scenario IN {fragment}", params)
+        self._insert_rows(
+            "step_results",
+            [wanted[key] for key in sorted(wanted, key=_row_order) if key[0] in changed],
+        )
 
     def _replace_derived_edges(self, edge_type: str, edges, label: str) -> None:
         """Bring the rows of one derived edge type to the derived set, writing only the change.
@@ -979,7 +999,7 @@ class GraphStore:
             row: dict[str, Any] = {"line": line, "keyword": keyword, "name": text}
             if status != "unmatched":
                 row["candidates"] = candidates[:MAX_LISTED]
-                row["candidates_total"] = len(candidates)
+                row["candidates_total"] = max(int(info.get("total", 0)), len(candidates))
             if info.get("reason"):
                 row["reason"] = info["reason"]
             if status in row_of[scenario_id]:
@@ -1405,6 +1425,11 @@ class _PendingRows:
 
     def edge_rows(self) -> list[list[Any]]:
         return [row for row in self._edges if row is not None]
+
+
+def _row_order(row: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The order `step_results` rows are written in: scenario, line, status."""
+    return (row[0], row[1], row[4])
 
 
 def _storable(row: list[Any]) -> bool:

@@ -26,7 +26,9 @@ from .stepmatch import (
     BEHAVE,
     EXACT_CONFIDENCE,
     PLACEHOLDER_CONFIDENCE,
+    NOT_EVALUATED_LIMIT,
     Matcher,
+    Meter,
     StepDef,
     match_scenario,
 )
@@ -45,6 +47,10 @@ class StepLinks:
     rows: tuple[tuple[Any, ...], ...] = ()
     definitions: int = 0
     evaluated: int = 0
+    #: Work units the build spent (compiling, matching); at most the limit plus one step.
+    work: int = 0
+    #: Definitions the work limit left unevaluated.
+    cut: int = 0
 
 
 def definitions_of(facts: dict[str, FileFacts]) -> list[StepDef]:
@@ -59,6 +65,7 @@ def definitions_of(facts: dict[str, FileFacts]) -> list[StepDef]:
                 node.id, str(props.get("flavor", "")), props.get("step_keyword"),
                 str(props.get("kind", "unknown")), props.get("value"),
                 str(props.get("flags", "")), props.get("reason"),
+                NOT_EVALUATED_LIMIT if props.get("limit") else None,
             ))
     # `use_step_matcher` changes behave's syntax from where it is called on, so
     # no behave pattern of the repository is read once it is used.
@@ -78,14 +85,14 @@ def definitions_of(facts: dict[str, FileFacts]) -> list[StepDef]:
 
 
 def derive_steps(
-    service: str, all_paths: list[str], facts: dict[str, FileFacts]
+    service: str, all_paths: list[str], facts: dict[str, FileFacts], meter: Meter | None = None
 ) -> StepLinks:
     """The edges and the unmatched, ambiguous and unknown steps of the snapshot."""
     del service, all_paths  # ids in the facts are complete; kept for the shape of the passes
     definitions = definitions_of(facts)
     if not definitions:
         return StepLinks()
-    matcher = Matcher(definitions)
+    matcher = Matcher(definitions, meter)
     edges: list[EdgeRecord] = []
     rows: list[tuple[Any, ...]] = []
     for path in sorted(facts):
@@ -116,11 +123,17 @@ def derive_steps(
                     node.id, problem["line"], problem["keyword"], problem["text"],
                     problem["status"],
                     json.dumps(
-                        {"candidates": problem["candidates"], "reason": problem["reason"]},
+                        {
+                            "candidates": problem["candidates"],
+                            "total": problem["total"],
+                            "reason": problem["reason"],
+                        },
                         sort_keys=True,
                     ),
                 ))
     edges.sort(key=lambda e: (e.src, e.dst))
     rows.sort(key=lambda r: (r[0], r[1], r[4]))
-    evaluated = sum(1 for d in definitions if d.compiled().evaluated)
-    return StepLinks(tuple(edges), tuple(rows), len(definitions), evaluated)
+    return StepLinks(
+        tuple(edges), tuple(rows), len(definitions), matcher.evaluated,
+        matcher.meter.work, matcher.cut,
+    )

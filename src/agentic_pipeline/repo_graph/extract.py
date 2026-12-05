@@ -40,9 +40,10 @@ _PARSERS: dict[int, Any] = {}
 
 PARSER_LANGUAGES = {"python", "typescript", "tsx"}
 #: Bumped when the extractor records more about a file than it did (2: step
-#: definitions, and the background and examples of a scenario). A file stored
-#: with a lower number is read again on the next build.
-FACTS_VERSION = 2
+#: definitions, and the background and examples of a scenario; 3: the statement
+#: that holds a step definition). A file stored with a lower number is read
+#: again on the next build.
+FACTS_VERSION = 3
 
 
 @dataclass(frozen=True)

@@ -1008,7 +1008,9 @@ its `TESTED_BY` edges.
 
 Code reached only through a helper function (a test calls `a()`, which calls
 `b()`) gives `b` no edge. In an `__init__.py`, the last `from ... import name` of
-a name decides which definition the package exports.
+a name decides which definition the package exports. `untested` also counts code
+that is called only by a step definition as tested (see "Step definitions"
+below); it does not check that the scenario runs or asserts anything.
 
 ### Step definitions: scenarios linked to code (part of #421)
 
@@ -1041,10 +1043,23 @@ Look-around, back references, `\b`, inline flags, possessive forms and `{,n}`
 are not evaluated. Limits: pattern 300 characters, 1000 states after `{m,n}`
 is expanded, groups nested 40 deep, step text 200 characters, a step text with
 a line break (or, for Cucumber.js, a character beyond the BMP) is not answered by a
-pattern, and 10 million state visits and definition tries for all matching of one build; past that
-limit the remaining steps that need a pattern are `unknown` ("the matching
-limit of the build was reached"), in the fixed order of the build. Plain text
-patterns are looked up, not simulated. Where the tools differ the pattern's own
+pattern. One build has a work budget of 10 million units (`MAX_WORK`): compiling
+a definition costs its pattern characters plus its states, and matching costs
+one unit per definition tried and per state visited. Definitions are compiled in
+id order; past the budget the rest are "not evaluated: the matching limit of the
+build was reached". A step that needs a pattern after the budget is spent is
+`unknown` ("the matching limit of the build was reached"), in the fixed order of
+the build. The extractor, which cannot see that budget, gives each step file a
+quarter of it (2.5 million units) for compiling the definitions it holds, in
+source order, and keeps the rest as "not evaluated". Measured at 0.2 to 0.9
+microseconds a unit, the build's budget is 2 to 9 seconds of work at most,
+however many definitions and steps there are, and a step file's budget 0.5 to 2
+seconds more (files are read once each, so that is linear in their number). Plain text
+patterns are looked up, not simulated, and the answer for a step is kept for its
+keyword and text (a cache of at most 50,000 answers).
+An unknown or ambiguous step stores its first 5 candidates (in id order) and the
+total, so its stored size does not grow with the number of definitions;
+`feature-map` shows both (`candidates`, `candidates_total`). Where the tools differ the pattern's own
 tool decides: Cucumber.js searches, `\d \w` are ASCII, `\s` is JavaScript's set
 and `$` is the end of the text; `parse`, `cfparse` and `parsers.re` match the
 whole text with Python's Unicode classes, and `parse` ignores case. A Cucumber
@@ -1077,6 +1092,12 @@ A step definition links to the code it calls like a test function does: a
 bindings and with the same limits (see above). A call belongs to the innermost
 step definition that holds it, also when the callback is an arrow function or
 an anonymous function; stacked decorators of one function each get the call.
+Calls carry a line and no column, so a call on a line that more than one step
+definition could own (two definitions on one line, or one that ends on the line
+where the next begins) gets no edge, not a guess. Code that is called only by a
+step definition counts as tested in `untested` (it has a `TESTED_BY` edge), so
+`untested` lists one symbol less on this repository than before step
+definitions were read; a step that nothing checks still makes its code "tested".
 `tests SYMBOL` shows the step definitions that call a symbol, with their
 scenarios. `feature-map` lists the functions and classes its scenarios' step
 definitions call under `code`.

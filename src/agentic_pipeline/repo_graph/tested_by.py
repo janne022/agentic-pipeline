@@ -23,7 +23,9 @@ imports, path aliases (``@/x``), bare package specifiers and re-exports
 parse. A step definition (``step`` node, any file) is a holder like a test
 function: a call inside its span links to the innermost step definition, also
 when its callback is an arrow function; a step file that is no test file gets
-no edge to the file node. Code reached only through a helper function gets no
+no edge to the file node. Calls carry a line, not a column, so a call on a line
+that more than one step definition could own (two definitions on one line, or
+one that ends on the line where the next begins) gets no edge. Code reached only through a helper function gets no
 edge, as for tests. Without tree-sitter the extractor records no symbols, bindings or
 calls, so the pass yields nothing.
 """
@@ -222,14 +224,17 @@ def derive_tested_by(
             n for n in known.nodes
             if is_test and n.type == "function" and n.span and n.name.startswith("test")
         ]
-        holders = [*functions, *steps]
+        holders = _Holders([*functions, *steps])
         file_node = f"file:{service}/{test_path}"
-        for edge in calls:
+        for edge in sorted(calls, key=lambda e: e.span[0]):
             hits = _resolve_call(edge.dst, symbols, modules, code, index)
             if not hits:
                 continue
             line = edge.span[0]
-            targets = _holders(holders, line) or ([file_node] if is_test else [])
+            owners = holders.at(line)
+            if owners is None:
+                continue  # more than one step definition could own the call
+            targets = owners or ([file_node] if is_test else [])
             for node, via in hits:
                 if is_test_file(node.file or ""):
                     continue
@@ -247,20 +252,64 @@ def derive_tested_by(
     return tuple(best[key][1] for key in sorted(best))
 
 
-def _holders(functions: list[GraphNode], line: int) -> list[str]:
-    """The innermost test function or step definition whose span holds ``line``.
+class _Holders:
+    """The test function or step definition that holds a line, for lines in ascending order.
 
-    Step definitions of equal span (stacked decorators of one function) all
-    hold it; for test functions a tie gives the lowest id, as it always did.
+    A sweep over the holders sorted by their first line, so a file with many
+    step definitions costs its number of holders plus the calls, not their
+    product. ``at`` gives the ids of the innermost holder, ``[]`` when none
+    holds the line, and ``None`` when it cannot be told which step definition
+    owns it (see ``_innermost``).
     """
-    inside = [n for n in functions if n.span[0] <= line <= n.span[1]]
+
+    def __init__(self, nodes: list[GraphNode]) -> None:
+        self._pending = sorted(nodes, key=lambda n: (n.span[0], n.id))
+        self._next = 0
+        self._active: list[GraphNode] = []
+        self._line = -1
+        self._answer: list[str] | None = []
+
+    def at(self, line: int) -> list[str] | None:
+        if line == self._line:
+            return self._answer
+        while self._next < len(self._pending) and self._pending[self._next].span[0] <= line:
+            self._active.append(self._pending[self._next])
+            self._next += 1
+        self._active = [n for n in self._active if n.span[1] >= line]
+        self._line = line
+        self._answer = _innermost(self._active)
+        return self._answer
+
+
+def _innermost(inside: list[GraphNode]) -> list[str] | None:
+    """The innermost test function or step definition among those that hold a line.
+
+    Step definitions of one statement (stacked decorators of one function) all
+    hold it; for test functions a tie gives the lowest id, as it always did.
+    Calls carry a line and no column, so two step definitions that share a
+    line cannot be told apart: when more than one statement could own the call
+    (two on one line, or an outer one whose last line is the inner one's) no
+    definition gets it, and the answer is ``None``. Only a definition that
+    encloses the innermost one on whole lines on both sides is passed over.
+    """
     if not inside:
         return []
     least = min(n.span[1] - n.span[0] for n in inside)
     tied = sorted((n for n in inside if n.span[1] - n.span[0] == least), key=lambda n: n.id)
-    if all(n.type == STEP_TYPE for n in tied):
-        return [n.id for n in tied]
-    return [tied[0].id]
+    if not all(n.type == STEP_TYPE for n in tied):
+        return [tied[0].id]
+
+    def statement(n: GraphNode) -> Any:
+        return n.props.get("holder") or ("span", tuple(n.span))
+
+    if len({statement(n) for n in tied}) > 1:
+        return None
+    first, last = tied[0].span
+    for n in inside:
+        if n.type == STEP_TYPE and statement(n) != statement(tied[0]):
+            if not (n.span[0] < first and n.span[1] > last):
+                return None
+    return [n.id for n in tied]
 
 
 def _local_names(

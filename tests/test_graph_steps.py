@@ -23,7 +23,10 @@ from agentic_pipeline.repo_graph.orphans import inbound_references
 from agentic_pipeline.repo_graph.store import GraphStore
 from agentic_pipeline.repo_graph.stepmatch import (
     BEHAVE,
+    CACHE_LIMIT,
     CUCUMBER,
+    LIMIT_REASON,
+    MAX_CANDIDATES,
     PYTEST_BDD,
     Matcher,
     StepDef,
@@ -222,7 +225,11 @@ class TestSlowPatterns:
             StepDef("x", CUCUMBER, None, "expression", "plain text"),
         ]
 
-        def run(limit: int) -> list[tuple[str, str | None]]:
+        compile_cost = Matcher(definitions, Meter(10**9)).meter.work
+        assert compile_cost > 0, "compiling is charged to the budget"
+
+        def run(extra: int) -> list[tuple[str, str | None]]:
+            limit = 10**9 if extra > 10**8 else compile_cost + extra
             matcher = Matcher(definitions, Meter(limit))
             out = []
             for n in range(40):
@@ -266,9 +273,10 @@ class TestSlowPatterns:
     def test_plain_text_is_looked_up_not_simulated(self) -> None:
         meter = Meter()
         matcher = Matcher([StepDef(f"d{i}", CUCUMBER, None, "expression", f"step {i}") for i in range(500)], meter)
+        compiled = meter.work
         for i in range(500):
             assert matcher.match(None, f"step {i}").status == "matched"
-        assert meter.work == 0
+        assert meter.work == compiled, "matching them cost nothing, only compiling did"
 
     def test_the_engine_reads_nothing_through_re(self) -> None:
         """No call of ``re`` compiles a repository pattern: the module has no ``re.compile``."""
@@ -299,12 +307,16 @@ def _random_pattern(rng: random.Random, depth: int = 0) -> str:
             if roll < 0.07:
                 pieces.append(rng.choice(["^", "$"]))
                 continue
+            grouped = False
             if roll < 0.28 and depth < 3:
                 inner = _random_pattern(rng, depth + 1)
                 atom = "(" + inner + ")" if rng.random() < 0.5 else "(?:" + inner + ")"
+                # `re` is the reference here and backtracks: a repeated group that
+                # holds a repetition is exponential in it, and would hang the test.
+                grouped = any(c in inner for c in "*+?{")
             else:
                 atom = rng.choice(_ATOMS)
-            if rng.random() < 0.4:
+            if not grouped and rng.random() < 0.4:
                 atom += rng.choice(["*", "+", "?", "{2}", "{1,2}", "{0,3}", "{2,}", "{0}"])
                 if rng.random() < 0.3:
                     atom += "?"
@@ -1241,7 +1253,7 @@ class TestIncrementalEqualsFull:
         _w(repo / "features" / "py.feature", PY_FEATURE)
         sources = {
             repo / "features" / "cukes.feature": [FEATURE, FEATURE.replace("it works", "twice"), ""],
-            repo / "features" / "support" / "steps.ts": [STEPS_TS, STEPS_TS.replace("twice", "double"), "export {};\n"],
+            repo / "features" / "support" / "steps.ts": [STEPS_TS, STEPS_TS.replace("twice", "double"), "export {};\n", ONE_LINE_TS],
             repo / "src" / "lib.ts": [LIB_TS, "", LIB_TS.replace("cook", "bake")],
             repo / "steps" / "test_steps.py": [PY_STEPS, PY_STEPS.replace("I eat one", "I eat two"), "x = 1\n"],
             repo / "features" / "py.feature": [PY_FEATURE, PY_FEATURE.replace("I eat one", "I eat two")],
@@ -1258,8 +1270,9 @@ class TestIncrementalEqualsFull:
                     _w(path, rng.choice(sources[path]))
             _same_as_full(repo, tmp_path, build_graph(repo))
 
+    @pytest.mark.parametrize("old", [0, 2])
     def test_a_store_built_before_step_definitions_were_read_reads_its_files_again(
-        self, tmp_path: Path, backend: str
+        self, tmp_path: Path, backend: str, old: int
     ) -> None:
         repo = _cucumber_repo(tmp_path)
         build_graph(repo, incremental=False)
@@ -1267,7 +1280,7 @@ class TestIncrementalEqualsFull:
         state = next((repo / ".apipe" / "graph").glob("*.state.json"))
         data = json.loads(state.read_text(encoding="utf-8"))
         for facts in data["files"].values():
-            facts["version"] = 0
+            facts["version"] = old  # 2: before the statement of a definition was recorded
             facts["nodes"] = [n for n in facts["nodes"] if n["type"] != "step"]
         state.write_text(json.dumps(data), encoding="utf-8")
 
@@ -1345,3 +1358,228 @@ class TestBound:
             raw = json.dumps(result, sort_keys=True).encode("utf-8")
             assert len(raw) <= 16 * 1024
             assert result["query"] == "\\ud800 Cukes"
+
+
+# --------------------------------------------------------------------------
+# What a whole build costs
+# --------------------------------------------------------------------------
+
+
+def _many_repo(tmp_path: Path, name: str, definitions: int, scenarios: int, pattern: str) -> Path:
+    """``definitions`` step definitions made from ``pattern`` and ``scenarios`` of 3 unmatched steps."""
+    repo = tmp_path / name
+    body = "\n".join(
+        "Given(" + pattern.format(i=i) + ", () => {});" for i in range(definitions)
+    )
+    _w(repo / "steps.ts", "import { Given } from '@cucumber/cucumber';\n" + body + "\n")
+    text = "\n".join(
+        f"  Scenario: s{i}\n    Given nothing {i} a\n    When nothing {i} b\n    Then nothing {i} c"
+        for i in range(scenarios)
+    )
+    _w(repo / "f.feature", f"Feature: F\n{text}\n")
+    return repo
+
+
+class TestWholeBuildCost:
+    def test_an_unknown_step_stores_a_fixed_number_of_candidates_and_the_total(self) -> None:
+        defs = [StepDef(f"d{i:04d}", CUCUMBER, None, "expression", f"custom {{color}} {i}") for i in range(500)]
+        matcher = Matcher(defs)
+
+        result = matcher.match("given", "nothing")
+
+        assert result.status == "unknown" and result.total == 500
+        assert [d.id for d in result.definitions] == [f"d{i:04d}" for i in range(MAX_CANDIDATES)]
+        _, problems = match_scenario(matcher, [], _steps(("Given", "nothing", 3)))
+        assert problems[0]["candidates"] == [f"d{i:04d}" for i in range(MAX_CANDIDATES)]
+        assert problems[0]["total"] == 500
+
+    def test_an_ambiguous_step_stores_a_fixed_number_of_candidates_and_the_total(self) -> None:
+        defs = [StepDef(f"d{i:03d}", PYTEST_BDD, None, "regex", ".*") for i in range(60)]
+        matcher = Matcher(defs)
+
+        result = matcher.match("given", "anything")
+
+        assert result.status == "ambiguous" and result.total == 60
+        assert [d.id for d in result.definitions] == [f"d{i:03d}" for i in range(MAX_CANDIDATES)]
+
+    def test_candidates_of_an_outline_are_the_first_over_all_rows_and_the_total_the_largest(self) -> None:
+        defs = [
+            StepDef(f"d{i}", CUCUMBER, None, "expression", f"{word} {{color}}")
+            for i, word in enumerate(["aa", "ab", "ac", "ad", "ae", "af", "ag"])
+        ]
+        matcher = Matcher(defs)
+        examples = [{"header": ["n"], "rows": [["x"], ["y"]], "truncated": False}]
+
+        _, problems = match_scenario(matcher, [], _steps(("When", "no <n>", 4)), examples)
+
+        assert problems[0]["candidates"] == ["d0", "d1", "d2", "d3", "d4"]
+        assert problems[0]["total"] == 7
+
+    def test_the_answer_cache_is_bounded_and_answers_stay_the_same(self) -> None:
+        matcher = Matcher([StepDef("d", CUCUMBER, None, "expression", "known {int}")])
+        first = [matcher.match("given", f"known {n}").status for n in range(CACHE_LIMIT + 50)]
+        assert len(matcher._cache) <= CACHE_LIMIT
+        assert first == [matcher.match("given", f"known {n}").status for n in range(CACHE_LIMIT + 50)]
+        assert set(first) == {"matched"}
+
+    def test_compiling_is_charged_and_the_rest_is_not_evaluated_in_id_order(self) -> None:
+        defs = [
+            StepDef(f"d{i:03d}", PYTEST_BDD, None, "regex", "(?:[ab]|[ac]){1,50}x" + str(i))
+            for i in range(200)
+        ]
+        one = compile_pattern(PYTEST_BDD, "regex", defs[0].value).cost
+        assert one > 50
+
+        def run() -> Matcher:
+            return Matcher(defs, Meter(one * 30 + 5))
+
+        matcher = run()
+        assert 25 <= matcher.evaluated <= 35 and matcher.cut == 200 - matcher.evaluated
+        assert (run().evaluated, run().cut) == (matcher.evaluated, matcher.cut)
+        result = matcher.match("given", "x")
+        assert result.status == "unknown" and result.reason == LIMIT_REASON
+        assert result.total == 200
+        assert [d.id for d in result.definitions] == [f"d{i:03d}" for i in range(MAX_CANDIDATES)]
+
+    def test_a_step_file_past_its_compile_budget_keeps_the_rest_as_not_evaluated(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from agentic_pipeline.repo_graph import stepdefs
+
+        monkeypatch.setattr(stepdefs, "MAX_FILE_WORK", 1500)
+        repo = _many_repo(tmp_path, "budget", 60, 3, "/^word {i} (\\d+) [a-z]*x$/")
+
+        extracted = extraction.extract_repository(repo)
+
+        nodes = [n for k in extracted.files.values() for n in k.nodes if n.type == "step"]
+        nodes.sort(key=lambda n: n.span[0])
+        flags = [bool(n.props["evaluated"]) for n in nodes]
+        assert len(nodes) == 60 and flags[0] and not flags[-1]
+        assert flags == sorted(flags, reverse=True), "the first in the file are evaluated, in order"
+        last = nodes[-1].props
+        assert last["limit"] is True and "limit" in last["reason"]
+        assert extracted.steps.cut == flags.count(False) > 0
+        assert extracted.steps.evaluated == flags.count(True)
+        first_unknown = next(r for r in extracted.steps.rows if r[4] == "unknown")
+        assert "limit" in json.loads(first_unknown[5])["reason"]
+
+    @pytest.mark.parametrize("size", [100, 400])
+    def test_matching_stops_at_the_limit_whatever_the_size(self, size: int) -> None:
+        defs = [StepDef(f"d{i:04d}", CUCUMBER, None, "regex", f"^word {i} (\\d+) [a-z]*x$") for i in range(size)]
+        limit = 60_000
+        meter = Meter(limit)
+        matcher = Matcher(defs, meter)
+        statuses = [matcher.match("given", f"word {n} 12 abc").status for n in range(size)]
+        assert meter.work <= limit + 5_000
+        assert "unknown" in statuses, "the limit is reached at both sizes"
+        last = matcher.match("given", "never seen before")
+        assert last.status == "unknown" and len(last.definitions) <= MAX_CANDIDATES
+        assert last.total == size
+
+    def test_the_work_of_a_whole_build_grows_in_step_with_its_size(self, tmp_path: Path) -> None:
+        pattern = "'custom {{color}} {i}'"
+        small = extraction.extract_repository(_many_repo(tmp_path, "small", 100, 60, pattern)).steps
+        large = extraction.extract_repository(_many_repo(tmp_path, "large", 400, 240, pattern)).steps
+
+        assert small.definitions == 100 and large.definitions == 400
+        assert 0 < small.work and large.work <= 5 * small.work, (small.work, large.work)
+        assert (len(small.rows), len(large.rows)) == (3 * 60, 3 * 240)
+        for row in large.rows:
+            assert len(row[5]) < 400, "a stored result does not grow with the definitions"
+            assert json.loads(row[5])["total"] == 400 and len(json.loads(row[5])["candidates"]) == MAX_CANDIDATES
+
+    def test_regular_expression_definitions_cost_the_same_at_both_sizes_past_the_limit(
+        self, tmp_path: Path
+    ) -> None:
+        pattern = "/^regexp {i} (\\d+) and (\\w+) [a-z]*$/"
+        works = []
+        for size in (60, 240):
+            repo = _many_repo(tmp_path, f"re{size}", size, size, pattern)
+            extracted = extraction.extract_repository(repo)
+            works.append(extracted.steps.work)
+        assert works[1] <= 20 * works[0] + 10_000, works  # not the product of the two sizes
+
+    def test_a_whole_build_with_many_unknown_steps_is_fast_and_its_feature_map_small(
+        self, tmp_path: Path, backend: str
+    ) -> None:
+        repo = _many_repo(tmp_path, "big", 1500, 30, "'custom {{color}} {i}'")
+        started = time.perf_counter()
+        report = build_graph(repo, incremental=False)
+        built = time.perf_counter() - started
+        result = query_graph(report.store_path, "feature-map", "F")
+        store = GraphStore.open(report.store_path, mode="read")
+        try:
+            size = store.connection.execute("SELECT SUM(LENGTH(detail_json)) FROM step_results").fetchone()[0]
+            count = store.connection.execute("SELECT COUNT(*) FROM step_results").fetchone()[0]
+        finally:
+            store.close()
+
+        assert built < 60, built  # 4000 x 300 took 130 s before the candidates were capped
+        assert count == 90 and size / count < 400
+        assert len(json.dumps(result, sort_keys=True).encode("utf-8")) <= 16 * 1024
+        row = next(r for sc in result["features"][0]["scenarios"] for r in sc["unknown"])
+        assert len(row["candidates"]) == MAX_CANDIDATES and row["candidates_total"] == 1500
+
+
+ONE_LINE_TS = """\
+import { Given, When } from '@cucumber/cucumber';
+import { cook, plate } from '../../src/lib';
+Given('first', () => { cook(1); }); When('second', () => { plate(); });
+Given('third', () => {
+  cook(2);
+});
+When('fourth', () => {
+  plate();
+});
+Given('fifth', () => {
+  cook(3); }); When('sixth', () => { plate(); });
+"""
+
+
+class TestTwoDefinitionsOnOneLine:
+    def _targets(self, report) -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {}
+        for src, dst, *_ in _edges(report, "TESTED_BY"):
+            out.setdefault(src.rsplit("#", 1)[-1], set()).add(dst.rsplit("#", 1)[-1])
+        return out
+
+    def test_a_call_that_two_definitions_could_own_gets_no_edge(self, tmp_path: Path, backend: str) -> None:
+        repo = _cucumber_repo(tmp_path)
+        _w(repo / "features" / "support" / "steps.ts", ONE_LINE_TS)
+
+        targets = self._targets(build_graph(repo, incremental=False))
+
+        # line 3 holds two definitions; cook(1) and plate() there have no owner.
+        # cook(2) (line 5) and plate() (line 8) are inside one definition each.
+        # line 11 ends `fifth` and starts `sixth`: cook(3) could be either.
+        assert targets["cook"] == {"step@L4C0"}
+        assert targets["plate"] == {"step@L7C0"}
+
+    def test_definitions_on_separate_lines_still_own_their_calls(self, tmp_path: Path, backend: str) -> None:
+        repo = _cucumber_repo(tmp_path)
+
+        targets = self._targets(build_graph(repo, incremental=False))
+
+        assert targets["cook"] == {"step@L5C0"}
+        assert targets["plate"] == {"step@L9C0"}
+
+    def test_stacked_decorators_of_one_function_both_own_its_calls(self, tmp_path: Path, backend: str) -> None:
+        repo = _py_repo(tmp_path)
+
+        report = build_graph(repo, incremental=False)
+
+        owners = {dst for src, dst, *_ in _edges(report, "TESTED_BY") if src.endswith("#plate")}
+        assert len(owners) == 2 and all("#step@" in o for o in owners)
+
+    def test_the_innermost_rule_in_one_place(self) -> None:
+        from agentic_pipeline.repo_graph.ir import GraphNode
+        from agentic_pipeline.repo_graph.tested_by import _innermost
+
+        def step(name: str, start: int, end: int, holder: str) -> GraphNode:
+            return GraphNode(name, name, "s", "typescript", "step", "f.ts", {"holder": holder}, [start, end])
+
+        outer, inner = step("outer", 1, 9, "L1C0"), step("inner", 3, 5, "L3C2")
+        assert _innermost([outer, inner]) == ["inner"], "an enclosing definition is passed over"
+        assert _innermost([step("a", 4, 4, "L4C0"), step("b", 4, 4, "L4C20")]) is None
+        assert _innermost([step("a", 1, 4, "L1C0"), step("b", 4, 6, "L4C9")]) is None
+        assert _innermost([step("a", 2, 6, "L2C0"), step("b", 2, 6, "L2C0")]) == ["a", "b"]

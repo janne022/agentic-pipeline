@@ -28,9 +28,16 @@ pattern is parsed here into a small tree of a supported subset, compiled to a
 Thompson NFA and simulated with a set of states, so one match costs at most
 states x text length. The limits are ``MAX_PATTERN_CHARS``, ``MAX_STATES``
 (after ``{m,n}`` is expanded), ``MAX_DEPTH``, ``MAX_TEXT_CHARS``, and per
-build ``MAX_WORK`` for all matching together; past that the remaining steps
-are "unknown" with the reason, in the fixed order of the build. A plain text
-pattern is looked up, not simulated.
+build ``MAX_WORK`` for compiling the definitions and matching together: past
+it the remaining definitions (in id order) are "not evaluated: limit reached"
+and the remaining steps that need a pattern are "unknown" with the reason, in
+the fixed order of the build. A plain text pattern is looked up, not
+simulated. What a build costs is therefore the size of its input plus at most
+``MAX_WORK`` units (measured at 0.2 to 0.9 microseconds a unit): the
+definitions that were not evaluated are split off once per keyword, an answer
+is kept for its ``(keyword, text)`` (``CACHE_LIMIT`` of them), and an unknown
+or ambiguous step carries its first ``MAX_CANDIDATES`` candidates and the
+total, never the list.
 
 The supported subset of a regular expression: literals and escapes
 (``\\t \\n \\r \\f \\v \\0 \\xHH \\uHHHH`` and escaped punctuation), ``.``,
@@ -61,7 +68,7 @@ simple case mappings; non-ASCII letters whose mapping differs between the tools
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import re
 import string
@@ -78,11 +85,25 @@ MAX_REPEAT = 100
 MAX_STATES = 1000
 #: Nesting of groups in a pattern.
 MAX_DEPTH = 40
-#: State visits and definition tries of all matching in one build (measured
-#: at about 1 to 3 microseconds each: a few seconds at the limit).
+#: Work units of compiling and matching in one build. Compiling a definition
+#: costs its pattern characters plus its states; matching costs one unit per
+#: definition tried and one per state visit. Measured at 0.2 to 0.9
+#: microseconds a unit: 2 to 9 seconds at the limit.
 MAX_WORK = 10_000_000
+#: The share of that a single step file may spend compiling its definitions in
+#: the extractor (which cannot see the build's budget): 2 seconds at most.
+MAX_FILE_WORK = MAX_WORK // 4
 
+#: Candidates stored and shown for one unknown or ambiguous step (the first in
+#: id order); the total is stored beside them.
+MAX_CANDIDATES = 5
+#: Answers kept for ``(keyword, text)`` pairs; the cache is cleared when full.
+CACHE_LIMIT = 50_000
+
+BREAK_REASON = "the step text has a line break"
+ASTRAL_REASON = "the step text has a character beyond the BMP"
 LIMIT_REASON = "the matching limit of the build was reached"
+NOT_EVALUATED_LIMIT = "not evaluated: the matching limit of the build was reached"
 EXACT_CONFIDENCE = 0.95
 PLACEHOLDER_CONFIDENCE = 0.8
 
@@ -464,7 +485,7 @@ _CHAR, _SPLIT, _BOL, _EOL, _MATCH, _NOP = range(6)
 
 
 class Meter:
-    """The matching budget of one build, in state visits."""
+    """The work budget of one build: compiling and matching, in the units of ``MAX_WORK``."""
 
     __slots__ = ("work", "limit")
 
@@ -652,6 +673,9 @@ class Compiled:
     js: bool = False
     placeholders: bool = False
     reason: str | None = None
+    #: Work units compiling it cost (pattern characters read plus states built);
+    #: what the build's budget is charged when a definition is compiled.
+    cost: int = 1
 
     @property
     def evaluated(self) -> bool:
@@ -671,9 +695,9 @@ class Compiled:
         if self.exact is not None or self.program is None:
             return None
         if not _LINE_BREAKS.isdisjoint(text):
-            return "the step text has a line break"
-        if self.js and any(ord(c) > 0xFFFF for c in text):
-            return "the step text has a character beyond the BMP"
+            return BREAK_REASON
+        if self.js and max(text, default="") > "￿":
+            return ASTRAL_REASON
         return None
 
 
@@ -681,7 +705,7 @@ def _refuse(reason: str) -> Compiled:
     return Compiled(reason=reason)
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=256)
 def compile_pattern(
     flavor: str, kind: str, value: str | None, flags: str = "", reason: str | None = None
 ) -> Compiled:
@@ -689,8 +713,18 @@ def compile_pattern(
 
     ``kind`` is ``expression`` (Cucumber expression), ``literal`` (exact text),
     ``parse`` or ``cfparse``, ``regex``, or ``unknown`` (the extractor could not
-    read the pattern; ``reason`` says why).
+    read the pattern; ``reason`` says why). The result carries its ``cost``.
     """
+    out = _compile(flavor, kind, value, flags, reason)
+    cost = 1 + min(len(value or ""), MAX_PATTERN_CHARS + 1)
+    if out.program is not None:
+        cost += len(out.program.ops)
+    return replace(out, cost=cost)
+
+
+def _compile(
+    flavor: str, kind: str, value: str | None, flags: str, reason: str | None
+) -> Compiled:
     if kind == "unknown" or value is None:
         return _refuse(reason or "pattern is not a plain string or regular expression")
     if len(value) > MAX_PATTERN_CHARS:
@@ -900,20 +934,55 @@ class StepDef:
 
 @dataclass(frozen=True)
 class StepMatch:
-    """``matched`` (one definition), ``ambiguous`` (several), ``unmatched``, ``unknown``."""
+    """``matched`` (one definition), ``ambiguous`` (several), ``unmatched``, ``unknown``.
+
+    ``definitions`` holds at most ``MAX_CANDIDATES`` of them, the first in id
+    order; ``total`` is how many there are (0 for ``unmatched``).
+    """
 
     status: str
     definitions: tuple[StepDef, ...] = ()
     reason: str | None = None
     placeholders: bool = False
+    total: int = 0
+
+
+class _Fit:
+    """The definitions that can answer one keyword, split once for the whole build.
+
+    ``live`` are the evaluated ones that are simulated (in id order); ``dead``
+    are the first ``MAX_CANDIDATES`` of those that are not evaluated and
+    ``dead_count`` how many there are (``dead_limit``: one was cut by the limit).
+    """
+
+    __slots__ = ("live", "dead", "dead_count", "dead_limit")
+
+    def __init__(self) -> None:
+        self.live: list[tuple[StepDef, Compiled]] = []
+        self.dead: list[StepDef] = []
+        self.dead_count = 0
+        self.dead_limit = False
+
+
+def _fits(definition: StepDef, keyword: str | None) -> bool:
+    return definition.keyword is None or keyword is None or definition.keyword == keyword
 
 
 class Matcher:
     """The definitions of a repository, compiled once, answering many steps.
 
-    Plain text patterns are found by lookup. The others are simulated, charged
-    to ``meter``; once it is spent a definition counts as not evaluated for
-    every later step (so such a step is "unknown" if nothing else matched).
+    Compiling a definition is charged to ``meter`` (its ``Compiled.cost``); once
+    the budget is spent the remaining definitions, in id order, are not
+    evaluated ("limit reached"). Plain text patterns are found by lookup. The
+    others are simulated, charged to ``meter`` (one unit per definition tried
+    and per state visit); once it is spent no definition is simulated for a later
+    step, and such a step is "unknown" if nothing else matched. The answer
+    for a step is kept for ``(keyword, text)`` in a cache of at most
+    ``CACHE_LIMIT`` entries.
+
+    The work for one step is the work of the definitions it is tried against,
+    all charged, plus a constant (``MAX_CANDIDATES``): the list of definitions
+    that were not evaluated is built once per keyword, not per step.
     """
 
     def __init__(
@@ -922,81 +991,112 @@ class Matcher:
         self.definitions = tuple(sorted(definitions, key=lambda d: d.id))
         self.meter = meter if meter is not None else Meter()
         self._exact: dict[str, list[tuple[StepDef, Compiled]]] = {}
-        self._rest: list[tuple[StepDef, Compiled]] = []
+        #: (definition, compiled, cut by the limit) of the others, in id order.
+        self._rest: list[tuple[StepDef, Compiled, bool]] = []
+        self.evaluated = 0
+        self.cut = 0
+        memo: dict[tuple[Any, ...], Compiled] = {}
         for definition in self.definitions:
-            compiled = definition.compiled()
+            cut = False
+            if definition.disabled:
+                compiled = _refuse(definition.disabled)
+                cut = definition.disabled == NOT_EVALUATED_LIMIT
+                self.cut += cut
+            elif self.meter.spent:
+                compiled = _refuse(NOT_EVALUATED_LIMIT)
+                cut = True
+                self.cut += 1
+            else:
+                key = (definition.flavor, definition.kind, definition.value,
+                       definition.flags, definition.reason)
+                compiled = memo.get(key)
+                if compiled is None:
+                    compiled = memo[key] = _compile_fresh(definition)
+                self.meter.work += compiled.cost
+            self.evaluated += compiled.evaluated
             if compiled.evaluated and compiled.exact is not None:
                 self._exact.setdefault(compiled.exact, []).append((definition, compiled))
             else:
-                self._rest.append((definition, compiled))
+                self._rest.append((definition, compiled, cut))
         self._cache: dict[tuple[str | None, str], StepMatch] = {}
-        self._spent: dict[str | None, tuple[list[StepDef], bool]] = {}
+        self._fit: dict[str | None, _Fit] = {}
 
     def match(self, keyword: str | None, text: str) -> StepMatch:
         """Match step ``text`` whose effective keyword is ``keyword`` (lower case, or None)."""
         key = (keyword, text)
         found = self._cache.get(key)
         if found is None:
+            if len(self._cache) >= CACHE_LIMIT:
+                self._cache.clear()
             found = self._cache[key] = self._match(keyword, text)
         return found
 
-    def _spent_unread(self, keyword: str | None) -> tuple[list[StepDef], bool]:
-        """The simulated definitions that fit ``keyword`` and whether one was evaluated."""
-        known = self._spent.get(keyword)
-        if known is None:
-            fitting = [
-                (d, c) for d, c in self._rest
-                if d.keyword is None or keyword is None or d.keyword == keyword
-            ]
-            known = self._spent[keyword] = (
-                [d for d, _ in fitting], any(c.evaluated for _, c in fitting)
-            )
-        return known
+    def _fit_of(self, keyword: str | None) -> _Fit:
+        fit = self._fit.get(keyword)
+        if fit is None:
+            fit = self._fit[keyword] = _Fit()
+            for definition, compiled, cut in self._rest:
+                if not _fits(definition, keyword):
+                    continue
+                if compiled.evaluated:
+                    fit.live.append((definition, compiled))
+                    continue
+                fit.dead_count += 1
+                fit.dead_limit = fit.dead_limit or cut
+                if len(fit.dead) < MAX_CANDIDATES:
+                    fit.dead.append(definition)
+        return fit
 
     def _match(self, keyword: str | None, text: str) -> StepMatch:
         if len(text) > MAX_TEXT_CHARS:
             return StepMatch("unknown", reason=f"step text longer than {MAX_TEXT_CHARS} characters")
+        meter = self.meter
+        fit = self._fit_of(keyword)
         found: list[tuple[StepDef, Compiled]] = []
-        unread: list[StepDef] = []
-        why_unread: list[str] = []
-        for definition, compiled in self._exact.get(text, ()):
-            if definition.keyword is None or keyword is None or definition.keyword == keyword:
+        group = self._exact.get(text, ())
+        if len(group) > 1:
+            meter.work += len(group) - 1  # a lookup that returns many is work too
+        for definition, compiled in group:
+            if _fits(definition, keyword):
                 found.append((definition, compiled))
-        rest = self._rest
-        if self.meter.spent:
-            # Nothing more is simulated: one pass per keyword, not per step.
-            rest = ()
-            spent_unread, any_evaluated = self._spent_unread(keyword)
-            unread.extend(spent_unread)
-            if any_evaluated:
-                why_unread.append(LIMIT_REASON)
-        for definition, compiled in rest:
-            if (
-                definition.keyword is not None and keyword is not None
-                and definition.keyword != keyword
-            ):
-                continue
-            if not compiled.evaluated:
-                unread.append(definition)
-                continue
-            unsafe = compiled.text_unsafe(text)
+        has_break = not _LINE_BREAKS.isdisjoint(text)
+        has_astral = max(text, default="") > "￿"
+        unread: list[StepDef] = []  # evaluated, not answered for this text: the first few
+        unread_count = 0
+        limited = False
+        text_reason: str | None = None
+        live = fit.live
+        index = 0
+        size = len(live)
+        while index < size and not meter.spent:
+            definition, compiled = live[index]
+            index += 1
+            meter.work += 1
+            unsafe = (
+                BREAK_REASON if has_break
+                else ASTRAL_REASON if has_astral and compiled.js
+                else None
+            )
             if unsafe is not None:
-                unread.append(definition)
-                why_unread.append(unsafe)
-                continue
-            self.meter.work += 1
-            if self.meter.spent:
-                unread.append(definition)
-                why_unread.append(LIMIT_REASON)
+                unread_count += 1
+                text_reason = text_reason or unsafe
+                if len(unread) < MAX_CANDIDATES:
+                    unread.append(definition)
                 continue
             try:
-                hit = compiled.matches(text, self.meter)
+                hit = compiled.matches(text, meter)
             except _OverBudget:
-                unread.append(definition)
-                why_unread.append(LIMIT_REASON)
+                unread_count += 1
+                limited = True
+                if len(unread) < MAX_CANDIDATES:
+                    unread.append(definition)
                 continue
             if hit:
                 found.append((definition, compiled))
+        if index < size:  # the budget ran out: the rest is not simulated
+            limited = True
+            unread_count += size - index
+            unread.extend(d for d, _ in live[index:index + MAX_CANDIDATES])
         found.sort(key=lambda pair: pair[0].id)
         hits: list[StepDef] = []
         unsure: list[StepDef] = []
@@ -1009,21 +1109,29 @@ class Matcher:
                 placeholders = placeholders or compiled.placeholders
         if unsure:
             return StepMatch(
-                "unknown", (*hits, *unsure),
+                "unknown", tuple((*hits, *unsure)[:MAX_CANDIDATES]),
                 "the keyword of a leading And, But or * is not known",
+                total=len(hits) + len(unsure),
             )
         if len(hits) == 1:
-            return StepMatch("matched", tuple(hits), None, placeholders)
+            return StepMatch("matched", tuple(hits), None, placeholders, 1)
         if len(hits) > 1:
-            return StepMatch("ambiguous", tuple(hits))
-        if unread:
+            return StepMatch("ambiguous", tuple(hits[:MAX_CANDIDATES]), total=len(hits))
+        total = fit.dead_count + unread_count
+        if total:
             reason = (
-                LIMIT_REASON if LIMIT_REASON in why_unread
-                else why_unread[0] if why_unread
-                else "a step definition that was not evaluated could match"
+                LIMIT_REASON if limited or fit.dead_limit
+                else text_reason or "a step definition that was not evaluated could match"
             )
-            return StepMatch("unknown", tuple(unread), reason)
+            first = sorted({d.id: d for d in (*fit.dead, *unread)}.values(), key=lambda d: d.id)
+            return StepMatch("unknown", tuple(first[:MAX_CANDIDATES]), reason, total=total)
         return StepMatch("unmatched")
+
+
+def _compile_fresh(definition: StepDef) -> Compiled:
+    return compile_pattern(
+        definition.flavor, definition.kind, definition.value, definition.flags, definition.reason
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1077,7 +1185,9 @@ def match_scenario(
     once per example row with the values filled in. Returns the definitions
     linked (``id -> Linked``) and the steps that gave no link, each a dict with
     ``line``, ``keyword``, ``text``, ``status`` (``unmatched``, ``ambiguous`` or
-    ``unknown``), ``candidates`` (definition ids) and ``reason``.
+    ``unknown``), ``candidates`` (at most ``MAX_CANDIDATES`` definition ids, the
+    first in id order), ``total`` (how many candidates there are; for an outline
+    step the largest count of one example row) and ``reason``.
     """
     everything = [*background, *steps]
     keywords = effective_keywords([s["keyword"] for s in everything])
@@ -1107,15 +1217,16 @@ def match_scenario(
                 (step["line"], result.status),
                 {
                     "line": step["line"], "keyword": step["keyword"], "text": text,
-                    "status": result.status, "candidates": [], "reason": result.reason,
+                    "status": result.status, "candidates": [], "total": 0,
+                    "reason": result.reason,
                 },
             )
-            for definition in result.definitions:
-                if definition.id not in problem["candidates"]:
-                    problem["candidates"].append(definition.id)
+            if result.definitions:
+                # The first few ids over all rows; `total` is the largest count of one row.
+                problem["candidates"] = sorted(
+                    {*problem["candidates"], *(d.id for d in result.definitions)}
+                )[:MAX_CANDIDATES]
+                problem["total"] = max(problem["total"], result.total)
     for entry in linked.values():
         entry.lines.sort()
-    ordered = sorted(problems.values(), key=lambda p: (p["line"], p["status"]))
-    for problem in ordered:
-        problem["candidates"].sort()
-    return linked, ordered
+    return linked, sorted(problems.values(), key=lambda p: (p["line"], p["status"]))
