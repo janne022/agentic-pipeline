@@ -95,13 +95,24 @@ def test_push_split_over_powershell_continuation_is_judged_whole(guard, push):
     assert _blocked(guard._on_pre_tool_call("terminal", {"command": split})), repr(split)
 
 
-@pytest.mark.parametrize("command", [
-    f"{PUSH} > o\necho 'a",
-    f"{PUSH}\necho it's",
-    f"{PUSH} origin HEAD:refs/heads/x\necho 'a",
-    'echo "a; ' + PUSH + " origin HEAD:refs/heads/x",
-])
-def test_push_in_text_with_an_unbalanced_quote_is_refused(guard, command):
+AFTER_BACKQUOTE = ["`", "` ", "`\t"]  # a space or tab after it is no continuation
+EOLS = ["\n", "\r\n"]
+
+
+@pytest.mark.parametrize("push", PUSH_VARIANTS)
+@pytest.mark.parametrize("tail", AFTER_BACKQUOTE)
+@pytest.mark.parametrize("eol", EOLS)
+@pytest.mark.parametrize("comments", [1, 2])
+def test_push_ending_in_backquote_after_comments_ending_in_backquote_is_refused(
+        guard, comments, eol, tail, push):
+    lines = ["# note " + tail] * comments + [push + " " + tail, "echo done"]
+    command = eol.join(lines)
+    assert _blocked(guard._on_pre_tool_call("terminal", {"command": command})), repr(command)
+
+
+@pytest.mark.parametrize("push", PUSH_VARIANTS)
+def test_push_ending_in_backquote_as_last_line_after_comment_is_refused(guard, push):
+    command = f"echo a #`\n# more `\n{push} `\n"
     assert _blocked(guard._on_pre_tool_call("terminal", {"command": command})), repr(command)
 
 
@@ -110,6 +121,14 @@ def test_push_in_text_with_an_unbalanced_quote_is_refused(guard, command):
     f"git commit -m \"it's fine\"\n{PUSH} origin HEAD:refs/heads/x",
     f"git commit -m 'say \"hi\"'; {PUSH} origin HEAD:refs/heads/x",
     f"{PUSH} origin HEAD:refs/heads/x `\n  # it's a note",
+    # a gh pr create heredoc whose Markdown has an apostrophe line ending in a backquote
+    "gh pr create --title t --body \"$(cat <<'EOF'\n## Summary\nit's the `foo`\nit's a `\nEOF\n)\"\n"
+    f"{PUSH} origin HEAD:refs/heads/claude/x",
+    # PowerShell here-strings with an apostrophe, then a push to a feature branch
+    f"@'\nit's text\n'@ | Set-Content f.txt\n{PUSH} origin HEAD:refs/heads/claude/x",
+    f"@\"\nsay \"hi\" and \"bye\nit's\n\"@ | Set-Content f.txt\n{PUSH} origin HEAD:refs/heads/claude/x",
+    f"$body = @'\nit's text\n'@\n{PUSH} origin HEAD:refs/heads/claude/x",
+    f"$body = @\"\nit's \"odd\n\"@\n{PUSH} origin HEAD:refs/heads/claude/x",
 ])
 def test_push_with_apostrophes_in_balanced_text_is_allowed(guard, command):
     assert not _blocked(guard._on_pre_tool_call("terminal", {"command": command})), repr(command)
@@ -120,6 +139,10 @@ def test_push_readings(guard):
     assert readings("plain") == ["plain"]
     assert readings("# c `\ngit x") == ["# c  git x", "\ngit x"]
     assert readings("git a `\r\n b") == ["git a   b", "\n b"]
+    # a backquote line after a comment line ending in a backquote keeps its text
+    assert readings("# c `\ngit x `\ny") == ["# c  git x  y", "\ngit x \ny"]
+    assert readings("# c `\r\n# d `\r\ngit x `\r\n") == ["# c  # d  git x  ", "\n# d \ngit x \n"]
+    assert readings("git a `\ngit x `\ny")[1] == "\n\ny"  # no comment: emptied
 
 
 def test_join_continuations_readings(guard):

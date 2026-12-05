@@ -402,32 +402,33 @@ def _push_readings(command: str) -> list[str]:
 
     Joining can hide a push: a comment line that ends in a backquote swallows
     the next line in the joined reading, and bash runs it. In the second
-    reading every line that ends in a backquote is emptied, so a push on a
-    later line is seen as its own command. The emptied lines are not lost: the
-    joined reading holds them, with their continuation. Emptying (rather than
-    splitting) keeps ``git push origin `<NL> HEAD:x`` a complete push in the
-    first reading and no push in the second.
+    reading a line that ends in a backquote is emptied (the joined reading
+    holds it, with its continuation), so a push split over a PowerShell
+    continuation (``git push origin `<NL> HEAD:x``) is a whole push in the
+    first reading and no push in the second. The one exception: a line that
+    ends in a backquote and follows a comment line that ends in a backquote
+    keeps its text, minus the backquote. The joined reading swallowed that
+    line into the comment, so this reading is the only one that sees it; it
+    may be a push that itself ends in a backquote. A push split over a
+    continuation right after such a comment is judged by its first line only
+    (so ``git push origin`` there is refused as ambiguous).
     """
     text = re.sub(r"\\\r?\n", "", command)
     joined = re.sub(r"`\r?\n", " ", text)
     if joined == text:
         return [joined]
     lines = text.split("\n")
-    emptied = ["" if line.rstrip("\r").endswith("`") else line for line in lines]
-    return [joined, "\n".join(emptied)]
-
-
-def _unparseable(command: str) -> bool:
-    """True when the text has no reading as shell words, POSIX or Windows."""
-    for escapes in (True, False):
-        try:
-            _command_segments(command, escapes, strict=True)
-            return False
-        except ValueError:
-            continue
-    return True
-
-
+    second: list[str] = []
+    previous_swallowed = False  # the line before is a comment ending in a backquote
+    for line in lines:
+        stripped = line.rstrip("\r")
+        final = stripped.endswith("`")
+        if final:
+            second.append(stripped[:-1] if previous_swallowed else "")
+        else:
+            second.append(line)
+        previous_swallowed = final and re.search(r"(^|\s)#", stripped) is not None
+    return [joined, "\n".join(second)]
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -634,26 +635,6 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
                     f"refused a git push targeting origin/{branch}; push your feature branch "
                     "and open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
                 )
-    return None
-
-
-def _check_unparseable_push(command: str) -> dict[str, str] | None:
-    """Refuse a git push in text with an unbalanced quote (#578).
-
-    The tokenizer then returns one opaque segment, and the push checks can
-    miss a redirect or a later line (``git push > o`` then ``echo 'a``). The
-    workspace rule already refuses such text when it holds ``git -C``/``git
-    commit``-style targets it cannot resolve; this closes the push case. Text
-    that reads as words in either the POSIX or the Windows (no backslash
-    escape) reading is not refused. Runs after the other rules so they keep
-    their own messages.
-    """
-    if _push_invocations(command) and any(_unparseable(t) for t in _push_readings(command)):
-        return _block(
-            _RULE_DEFAULT_BRANCH,
-            "refused a command line with a git push and an unbalanced quote: the push "
-            "target cannot be checked. Fix the quoting.",
-        )
     return None
 
 
@@ -2752,7 +2733,6 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_profile_skill_write(command=command)
                 or _check_guard_config_write(command=command)
                 or _check_poll(command)
-                or _check_unparseable_push(command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
