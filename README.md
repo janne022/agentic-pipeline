@@ -117,6 +117,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
+| `architecture` | Declared architecture gate: fails a change that adds a dependency edge the manifest architecture contracts forbid. | opt-in (`architecture in the manifest`) |  |
 | `build` | Declared build gate, proposed by init when markers are found. | default |  |
 | `contract-drift` | Declared contract drift gate. | opt-in (`gates.contract_drift in the manifest`) |  |
 | `contract-orphans` | Declared contract orphans gate. | opt-in (`gates.contract_orphans in the manifest`) | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -1287,7 +1288,7 @@ the generator's disagree.
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
--> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
+-> `doc-claims` -> `architecture` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
 -> `build` -> `contract-drift` -> `contract-orphans` -> `e2e`.
 
 ```mermaid

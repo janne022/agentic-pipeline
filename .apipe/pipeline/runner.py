@@ -18,8 +18,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import contractorphans, dbguard, decisions, docclaims, g0, prchecklist, secrets, supplychain
-from manifest import ManifestError, load_validate, plan_gates, resolve_defaults
+import archgate, contractorphans, dbguard, decisions, docclaims, g0, prchecklist, secrets, supplychain
+from manifest import (
+    ManifestError,
+    architecture_plan_entry,
+    load_validate,
+    plan_gates,
+    resolve_defaults,
+)
 
 GENERIC_ORDER = (
     "g0-laziness",
@@ -120,6 +126,10 @@ def run_checks(
         return 2
 
     plan = plan_gates(manifest)
+    if only and "architecture" in only and not any(g["name"] == "architecture" for g in plan):
+        # Asked for by name in a repository with no `architecture:` section: the
+        # gate answers "no architecture contracts" (a pass) instead of exit 2.
+        plan.append(architecture_plan_entry(None))
     if only:
         # An `only=` name that selects nothing means the caller asked for a gate
         # this repo cannot run. Filtering it away leaves an empty plan, and an
@@ -161,7 +171,8 @@ def run_checks(
             results.append(_gate_entry(name, kind, "SKIP", [], [], ["empty diff; gate did not scan changes"]))
             continue
 
-        entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env)
+        entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env,
+                          base=(receipt or {}).get("base"))
 
         # pr-checklist and decision-citation are only enforced on pull_request:
         # both read the PR body, so outside that context there is nothing to check.
@@ -204,9 +215,23 @@ def _run_gate(
     diff: str,
     pr_body: str | None,
     parent_env: dict[str, str] | None = None,
+    base: str | None = None,
 ) -> dict[str, Any]:
     name, kind = gate["name"], gate["kind"]
     base_env = parent_env if parent_env is not None else dict(os.environ)
+
+    if name == "architecture":
+        # Declared and toolkit-implemented (#601): reads the manifest's
+        # `architecture:` section and the graph's import edges at head and base.
+        # APIPE_ARCHITECTURE_ALL / _STRICT are the `--all` / `--strict` of
+        # the archgate module command.
+        violations, notes = archgate.run(
+            repo_root, manifest.architecture, archgate.changed_files(diff), base,
+            all_breaches=base_env.get("APIPE_ARCHITECTURE_ALL") == "1",
+            strict=base_env.get("APIPE_ARCHITECTURE_STRICT") == "1",
+        )
+        status = "FAIL" if violations else ("SKIP" if _skipped(notes) else "PASS")
+        return _gate_entry(name, kind, status, violations, [], notes)
 
     if name == "doc-claims":
         # Declared, toolkit-implemented and diff-independent: it reads the

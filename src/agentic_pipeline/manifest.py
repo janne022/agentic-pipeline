@@ -133,6 +133,202 @@ class DocClaimsSpec:
     id_pattern: str = DOC_CLAIMS_ID_PATTERN
 
 
+@dataclass(frozen=True)
+class ArchLayer:
+    """One `architecture.layers[]` entry: a name and the globs of its files."""
+
+    name: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ArchForbidden:
+    """One `architecture.forbidden[]` entry: no file of `from_` depends on a file of `to`."""
+
+    name: str
+    from_: tuple[str, ...]
+    to: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class ArchIndependent:
+    """One `architecture.independent[]` entry: no group depends on another group."""
+
+    name: str
+    groups: tuple[tuple[str, ...], ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class ArchitectureSpec:
+    """The `architecture:` section (#601): what the repository's structure must stay.
+
+    `layers` are ordered top first: a file of a layer may depend on its own layer
+    and the layers below it, never on one above. Project-only and tighten-only:
+    it is read from the committed manifest and from nothing else.
+    """
+
+    layers: tuple[ArchLayer, ...] = ()
+    forbidden: tuple[ArchForbidden, ...] = ()
+    independent: tuple[ArchIndependent, ...] = ()
+
+    def names(self) -> tuple[str, ...]:
+        """Every contract name, layers first."""
+        return tuple(c.name for c in (*self.layers, *self.forbidden, *self.independent))
+
+
+ARCHITECTURE_KEYS = ("layers", "forbidden", "independent")
+_ARCH_ENTRY_KEYS = {
+    "layers": ("name", "paths"),
+    "forbidden": ("name", "from", "to", "reason"),
+    "independent": ("name", "groups", "reason"),
+}
+_ARCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _arch_globs(val: Any, where: str, errors: list[str]) -> tuple[str, ...] | None:
+    """A non-empty list of repo-relative POSIX globs, or None after reporting."""
+    if not isinstance(val, list):
+        _err(errors, f"{where}: must be a list of globs")
+        return None
+    if not val:
+        _err(errors, f"{where}: must not be empty")
+        return None
+    out: list[str] = []
+    ok = True
+    for i, g in enumerate(val):
+        gw = f"{where}[{i}]"
+        if not isinstance(g, str) or not g.strip():
+            _err(errors, f"{gw}: must be a non-empty string")
+            ok = False
+        elif "\\" in g or g.startswith("/") or re.match(r"^[A-Za-z]:", g):
+            _err(errors, f"{gw}: {g!r} must be a repo-relative glob with '/' separators")
+            ok = False
+        elif ".." in g.split("/"):
+            _err(errors, f"{gw}: {g!r} must not contain '..'")
+            ok = False
+        elif g in out:
+            _err(errors, f"{gw}: {g!r} is a duplicate entry")
+            ok = False
+        else:
+            out.append(g)
+    return tuple(out) if ok else None
+
+
+def _arch_name(entry: dict[str, Any], where: str, seen: dict[str, str],
+               errors: list[str]) -> str | None:
+    name = entry.get("name")
+    if not isinstance(name, str) or not _ARCH_NAME_RE.match(name):
+        _err(errors, f"{where}.name: must be a name of letters, digits, '.', '_' or '-'")
+        return None
+    if name in seen:
+        _err(errors, f"{where}.name: duplicate name {name!r} (already used by {seen[name]})")
+        return None
+    seen[name] = where
+    return name
+
+
+def _validate_architecture(val: Any, errors: list[str]) -> ArchitectureSpec | None:
+    """Validate the optional top-level `architecture:` section.
+
+    Every error names its path into the section. Which globs match no file is
+    not decidable here (the manifest is read without the file list); that is
+    `archgate.unmatched_globs`, a warning in `apipe install doctor` and an error
+    in the gate with `APIPE_ARCHITECTURE_STRICT=1`.
+    """
+    if val is None:
+        return None
+    start = len(errors)
+    if not isinstance(val, dict):
+        _err(errors, "architecture: must be a mapping with layers, forbidden or independent")
+        return None
+    for key in val:
+        if key not in ARCHITECTURE_KEYS:
+            _err(errors, f"architecture.{key}: unknown key "
+                         f"(allowed: {', '.join(ARCHITECTURE_KEYS)})")
+    if not any(k in val for k in ARCHITECTURE_KEYS):
+        _err(errors, "architecture: must declare at least one of "
+                     f"{', '.join(ARCHITECTURE_KEYS)}")
+    seen: dict[str, str] = {}
+    layers: list[ArchLayer] = []
+    forbidden: list[ArchForbidden] = []
+    independent: list[ArchIndependent] = []
+    layer_at: dict[str, int] = {}
+    glob_layer: dict[str, str] = {}
+    for section in ARCHITECTURE_KEYS:
+        if section not in val:
+            continue
+        entries = val[section]
+        if not isinstance(entries, list):
+            _err(errors, f"architecture.{section}: must be a list")
+            continue
+        if not entries:
+            _err(errors, f"architecture.{section}: must not be empty")
+            continue
+        allowed = _ARCH_ENTRY_KEYS[section]
+        for i, entry in enumerate(entries):
+            where = f"architecture.{section}[{i}]"
+            if not isinstance(entry, dict):
+                _err(errors, f"{where}: must be a mapping with {', '.join(allowed)}")
+                continue
+            bad = [k for k in entry if k not in allowed]
+            for key in bad:
+                _err(errors, f"{where}.{key}: unknown key (allowed: {', '.join(allowed)})")
+            missing = [k for k in allowed if k not in entry]
+            for key in missing:
+                _err(errors, f"{where}.{key}: required")
+            if bad or missing:
+                continue
+            if section == "layers" and isinstance(entry.get("name"), str) \
+                    and entry["name"] in layer_at:
+                _err(errors, f"{where}.name: layer {entry['name']!r} is listed twice "
+                             f"(also architecture.layers[{layer_at[entry['name']]}])")
+                continue
+            name = _arch_name(entry, where, seen, errors)
+            if name is None:
+                continue
+            if section == "layers":
+                layer_at[name] = i
+                paths = _arch_globs(entry["paths"], f"{where}.paths", errors)
+                if paths is None:
+                    continue
+                clash = [g for g in paths if g in glob_layer]
+                for g in clash:
+                    _err(errors, f"{where}.paths: {g!r} is already in layer {glob_layer[g]!r}; "
+                                 "a file belongs to one layer")
+                if clash:
+                    continue
+                glob_layer.update({g: name for g in paths})
+                layers.append(ArchLayer(name, paths))
+                continue
+            reason = entry["reason"]
+            if not isinstance(reason, str) or not reason.strip():
+                _err(errors, f"{where}.reason: must be a non-empty string")
+                continue
+            if section == "forbidden":
+                src = _arch_globs(entry["from"], f"{where}.from", errors)
+                dst = _arch_globs(entry["to"], f"{where}.to", errors)
+                if src is not None and dst is not None:
+                    forbidden.append(ArchForbidden(name, src, dst, reason.strip()))
+                continue
+            groups_raw = entry["groups"]
+            if not isinstance(groups_raw, list) or not groups_raw:
+                _err(errors, f"{where}.groups: must be a non-empty list of glob lists")
+                continue
+            if len(groups_raw) < 2:
+                _err(errors, f"{where}.groups: needs at least two groups to be independent")
+                continue
+            groups = [_arch_globs(g, f"{where}.groups[{j}]", errors)
+                      for j, g in enumerate(groups_raw)]
+            if all(g is not None for g in groups):
+                independent.append(ArchIndependent(
+                    name, tuple(g for g in groups if g is not None), reason.strip()))
+    if len(errors) > start:
+        return None
+    return ArchitectureSpec(tuple(layers), tuple(forbidden), tuple(independent))
+
+
 # The wheel's distribution name is split so this vendored module never spells
 # the package name (a vendored copy must carry no reference to the package).
 DEFAULT_GATE_WHEEL_URL = (
@@ -178,6 +374,7 @@ class Manifest:
     journeys_dir: str = ".apipe/journeys"
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
+    architecture: ArchitectureSpec | None = None
     vendored: list[str] = field(default_factory=list)
     features: list[FeatureDecl] = field(default_factory=list)
     gate_source: GateSource = field(default_factory=GateSource)
@@ -286,7 +483,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
     if "allow_fork_prs" in ci and not isinstance(ci["allow_fork_prs"], bool):
         _err(errors, "ci.allow_fork_prs: must be a boolean")
     required_checks = ci.get("required_checks") or _default_required_checks(raw, gates)
-    canonical = set(CANONICAL_GENERIC) | {"doc-claims"} | {
+    canonical = set(CANONICAL_GENERIC) | {"doc-claims", "architecture"} | {
         k.replace("_", "-") for k in GATE_KEYS
     }
     for rc in required_checks:
@@ -295,7 +492,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
 
     if "cancel_run_on_failure" in ci:
         cancel = ci["cancel_run_on_failure"]
-        produced = set(CANONICAL_GENERIC) | {"doc-claims"} | {
+        produced = set(CANONICAL_GENERIC) | {"doc-claims", "architecture"} | {
             k.replace("_", "-") for k in gates
         }
         if not isinstance(cancel, list) or not cancel:
@@ -362,6 +559,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         else:
             doc_claims = _validate_doc_claims(block, errors)
 
+    architecture = _validate_architecture(raw.get("architecture"), errors)
     vendored = _validate_vendored(raw.get("vendored"), errors)
     features = _validate_features(raw.get("features"), errors)
     gate_source = _validate_gate_source(raw.get("gate_source"), "gate_source" in raw, errors)
@@ -419,6 +617,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         journeys_dir=journeys_dir,
         axe=axe,
         doc_claims=doc_claims,
+        architecture=architecture,
         vendored=vendored,
         features=features,
         gate_source=gate_source,
@@ -717,6 +916,8 @@ def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list
     declared = [k.replace("_", "-") for k in GATE_KEYS if k in gates]
     if isinstance(raw.get("doc_claims"), dict):
         declared.append("doc-claims")
+    if isinstance(raw.get("architecture"), dict):
+        declared.append("architecture")
     return list(CANONICAL_GENERIC) + declared
 
 
@@ -727,6 +928,7 @@ LADDER_ORDER = (
     ("pr-checklist", "generic"),
     ("supply-chain", "generic"),
     ("doc-claims", "declared"),
+    ("architecture", "declared"),
     ("decision-citation", "generic"),
     ("lint", "declared"),
     ("typecheck", "declared"),
@@ -737,6 +939,20 @@ LADDER_ORDER = (
     ("contract-orphans", "declared"),
     ("e2e", "declared"),
 )
+
+
+def architecture_plan_entry(spec: ArchitectureSpec | None) -> dict[str, Any]:
+    """The plan entry of the `architecture` gate (also used for a bare request)."""
+    return {
+        "name": "architecture",
+        "kind": "declared",
+        "cmd": None,
+        "workdir": ".",
+        "env": {},
+        "timeout_minutes": 15,
+        "required": True,
+        "spec": spec,
+    }
 
 
 def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
@@ -767,6 +983,14 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
                     "spec": spec,
                 }
             )
+            continue
+        if name == "architecture":
+            # Declared AND toolkit-implemented, like doc-claims: present only
+            # when the manifest carries the section, so a repo that states no
+            # architecture gets no job (and this repository's CI is unchanged).
+            if manifest.architecture is None:
+                continue
+            plan.append(architecture_plan_entry(manifest.architecture))
             continue
         if kind == "generic":
             plan.append(

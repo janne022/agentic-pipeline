@@ -106,6 +106,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:update', 'default', 'Update the installed station from its source.', known_gap='#335'),
     _f('cli:ux-report', 'default', 'Advisory flow-cost and clutter counts, not a gate.', known_gap='#335'),
     _f('cli:worktrees', 'default', 'List git worktrees, classify them, prune merged ones.', known_gap='#335'),
+    _f('gate:architecture', 'opt-in', 'Declared architecture gate: fails a change that adds a dependency edge the manifest architecture contracts forbid.', wired_by=('vendored gate module', 'manifest architecture section'), discoverable_in=('docs/architecture-contracts.md',), used_by=('CI',), reason='Only runs when the manifest declares an architecture section; init never proposes it.', flag='architecture in the manifest'),
     _f('gate:build', 'default', 'Declared build gate, proposed by init when markers are found.', wired_by=('manifest gates block', 'generated CI workflow'), used_by=('CI',)),
     _f('gate:contract-drift', 'opt-in', 'Declared contract drift gate.', wired_by=('manifest gates block', 'generated CI workflow'), used_by=('CI',), reason='Only runs when the manifest declares it; init never proposes it.', flag='gates.contract_drift in the manifest'),
     _f('gate:contract-orphans', 'opt-in', 'Declared contract orphans gate.', wired_by=('vendored gate module', 'manifest gates block'), used_by=('CI',), reason='Vendored, but the proposed manifest never declares it, so it never runs.', known_gap='#335', flag='gates.contract_orphans in the manifest'),
