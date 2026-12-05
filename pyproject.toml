@@ -55,13 +55,89 @@ include = [
 
 [dependency-groups]
 dev = [
+    "mypy==2.3.1",
     "pytest==8.4.2",
     "pytest-xdist==3.8.0",
+    "ruff==0.16.8",
+    "types-pyyaml==6.0.12.20260906",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+# Lint and types (#600), run by tests/test_lint.py and tests/test_types.py in the
+# required `unit` job. Findings that predate the rules are in
+# tests/lint_baseline.toml / tests/types_baseline.toml, a ratchet that may only shrink.
+[tool.ruff]
+target-version = "py311"
+# Vendored directories of .apipe/pipeline.yaml (tests/test_lint.py checks this list matches).
+extend-exclude = [
+    "skills/impeccable",
+    ".claude/skills/impeccable",
+    "skills/emil-design-eng",
+    ".claude/skills/emil-design-eng",
+    "skills/animate",
+    ".claude/skills/animate",
+    "skills/review-animations",
+    ".claude/skills/review-animations",
+    "tools/penpot/upstream",
+    "skills/improve-animations",
+    ".claude/skills/improve-animations",
+    "skills/find-animation-opportunities",
+    ".claude/skills/find-animation-opportunities",
+    "skills/remove-animations",
+    ".claude/skills/remove-animations",
+    "skills/choreograph",
+    ".claude/skills/choreograph",
+    "skills/animation-performance",
+    ".claude/skills/animation-performance",
+    "skills/animation-vocabulary",
+    ".claude/skills/animation-vocabulary",
+    "skills/apple-design",
+    ".claude/skills/apple-design",
+    "skills/gestures",
+    ".claude/skills/gestures",
+    "skills/pick-ui-library",
+    ".claude/skills/pick-ui-library",
+    "skills/mobile-native",
+    ".claude/skills/mobile-native",
+    "skills/break-ui",
+    ".claude/skills/break-ui",
+    "skills/learn-taste",
+    ".claude/skills/learn-taste",
+    "third_party/owasp-asvs-5.0",
+]
+
+[tool.ruff.lint]
+# PLW1514 is a preview rule; only explicitly selected preview rules run.
+preview = true
+explicit-preview-rules = true
+select = [
+    "F",        # pyflakes: unused names, undefined names, broken f-strings
+    "B",        # bugbear: mutable defaults, unchecked zip, except/raise mistakes
+    "PLW1514",  # open() without encoding= (platform default breaks on Windows, #558)
+    "S602",     # subprocess with shell=True from a variable
+    "S604",     # any call with shell=True
+    "S605",     # os.system style shell string
+    "BLE",      # blind except: a swallowed Exception hides a fail-closed path
+]
+
+[tool.mypy]
+# Strict only where a type error is a security or data defect: the guard and the
+# git layer of the controller. Widening plan: add one module at a time to `files`
+# (and its baseline) when it is touched, starting with guard_* neighbours
+# (guard_rules, guard_ledger), then controller.py; never loosen a module once added.
+files = [
+    "src/agentic_pipeline/guard_plugin.py",
+    "src/agentic_pipeline/guard_adapter.py",
+    "src/agentic_pipeline/guard_hook.py",
+    "src/agentic_pipeline/_controller_git.py",
+]
+strict = true
+follow_imports = "silent"
+python_version = "3.11"
+mypy_path = "src"
 
 [tool.uv]
 # Keep uv resolution on Janne's 72-hour supply-chain cooldown boundary.

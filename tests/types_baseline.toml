@@ -1,0 +1,42 @@
+# mypy --strict errors that predate #600: a ratchet that may only shrink.
+# Regenerate with `python tests/test_types.py --write-baseline` after fixing.
+
+[[finding]]
+rule = "no-any-return"
+file = "src/agentic_pipeline/guard_adapter.py"
+count = 2
+
+[[finding]]
+rule = "var-annotated"
+file = "src/agentic_pipeline/guard_adapter.py"
+count = 1
+
+[[finding]]
+rule = "no-any-return"
+file = "src/agentic_pipeline/guard_hook.py"
+count = 1
+
+[[finding]]
+rule = "arg-type"
+file = "src/agentic_pipeline/guard_plugin.py"
+count = 1
+
+[[finding]]
+rule = "assignment"
+file = "src/agentic_pipeline/guard_plugin.py"
+count = 2
+
+[[finding]]
+rule = "attr-defined"
+file = "src/agentic_pipeline/guard_plugin.py"
+count = 1
+
+[[finding]]
+rule = "no-untyped-def"
+file = "src/agentic_pipeline/guard_plugin.py"
+count = 1
+
+[[finding]]
+rule = "var-annotated"
+file = "src/agentic_pipeline/guard_plugin.py"
+count = 1
