@@ -374,10 +374,61 @@ _MAX_NESTING = 3
 _SCRIPT_FLAGS = {"-c", "-lc", "-ic", "-Command", "-command", "/c", "/C", "/k", "/K"}
 
 
-def _join_continuations(command: str) -> str:
+def _join_continuations(command: str, both: bool = False) -> str:
     """Fold line continuations: bash deletes backslash-newline (so ``ma\\<NL>in``
-    is ``main``); a PowerShell backtick-newline continues the line."""
-    return re.sub(r"`\r?\n", " ", re.sub(r"\\\r?\n", "", command))
+    is ``main``); a PowerShell backtick-newline continues the line.
+
+    The tool is not known here, so a backquote at the end of a line has two
+    readings: PowerShell joins the next line to this one; bash opens or closes
+    a substitution and the next line is its own command. Joining can hide that
+    command (``grep x `<NL>psql ...`` becomes arguments of ``grep``). With
+    ``both`` the text is the joined reading, a newline, then the reading where
+    the backquote is a line break, so a rule sees the command in either. The
+    push checks do not use ``both``: they read the joined text and the text of
+    ``_push_readings`` separately, because the plain second reading would
+    refuse ``git push origin `<NL> HEAD:x`` in PowerShell, which is a valid
+    push.
+    """
+    text = re.sub(r"\\\r?\n", "", command)
+    joined = re.sub(r"`\r?\n", " ", text)
+    if not both or joined == text:
+        return joined
+    return joined + "\n" + re.sub(r"`\r?\n", "\n", text)
+
+
+def _push_readings(command: str) -> list[str]:
+    """The texts a push check examines: the joined reading and, when a line
+    ends in a backquote, the reading where bash ends that line.
+
+    Joining can hide a push: a comment line that ends in a backquote swallows
+    the next line in the joined reading, and bash runs it. In the second
+    reading a line that ends in a backquote is emptied (the joined reading
+    holds it, with its continuation), so a push split over a PowerShell
+    continuation (``git push origin `<NL> HEAD:x``) is a whole push in the
+    first reading and no push in the second. The one exception: a line that
+    ends in a backquote and follows a comment line that ends in a backquote
+    keeps its text, minus the backquote. The joined reading swallowed that
+    line into the comment, so this reading is the only one that sees it; it
+    may be a push that itself ends in a backquote. A push split over a
+    continuation right after such a comment is judged by its first line only
+    (so ``git push origin`` there is refused as ambiguous).
+    """
+    text = re.sub(r"\\\r?\n", "", command)
+    joined = re.sub(r"`\r?\n", " ", text)
+    if joined == text:
+        return [joined]
+    lines = text.split("\n")
+    second: list[str] = []
+    previous_swallowed = False  # the line before is a comment ending in a backquote
+    for line in lines:
+        stripped = line.rstrip("\r")
+        final = stripped.endswith("`")
+        if final:
+            second.append(stripped[:-1] if previous_swallowed else "")
+        else:
+            second.append(line)
+        previous_swallowed = final and re.search(r"(^|\s)#", stripped) is not None
+    return [joined, "\n".join(second)]
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -425,7 +476,9 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
     Other quoted text, such as a commit message, is data and is not parsed.
     """
     found: list[list[str]] = []
-    for segment in _command_segments(_join_continuations(command)):
+    segments = [segment for text in _push_readings(command)
+                for segment in _command_segments(text)]
+    for segment in segments:
         arguments = _push_arguments(segment)
         if arguments is not None:
             found.append(arguments)
@@ -474,8 +527,9 @@ def _is_git_word(raw: str) -> bool:
 def _raw_push_arguments(command: str) -> list[list[str]]:
     """Argument lists of every ``git ... push`` in the raw text."""
     found: list[list[str]] = []
-    text = _RAW_WORD_BREAKS_RE.sub(" ", _join_continuations(command))
-    for piece in _RAW_SEPARATORS_RE.split(text):
+    pieces = [piece for reading in _push_readings(command)
+              for piece in _RAW_SEPARATORS_RE.split(_RAW_WORD_BREAKS_RE.sub(" ", reading))]
+    for piece in pieces:
         raw_words = piece.split()
         # A word that starts with `#` starts a shell comment: the rest of the
         # piece is not part of the command (`git push #c` is a bare push).
@@ -846,7 +900,7 @@ def _executed_text(command: str) -> str | None:
     """
     try:
         outside, bodies = _split_heredocs(command)
-        segments = _executed_segments(_join_continuations(outside))
+        segments = _executed_segments(_join_continuations(outside, both=True))
     except ValueError:
         return None
     pieces: list[str] = []
@@ -895,7 +949,7 @@ def _heredoc_data_outside(command: str) -> str | None:
     """
     try:
         outside, bodies = _split_heredocs(command)
-        segments = _executed_segments(_join_continuations(outside))
+        segments = _executed_segments(_join_continuations(outside, both=True))
     except ValueError:
         return None
     for quoted, body in bodies:
@@ -1009,7 +1063,8 @@ def _strip_heredoc_bodies(command: str) -> str:
                 terminator = ""
             continue
         kept.append(line)
-        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
+        # `<<<` is a here-string (its word is data on this line), not a heredoc.
+        marker = re.search(r"(?<!<)<<(?!<)-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
         if marker:
             terminator = marker.group(1)
     return "\n".join(kept)
@@ -1411,7 +1466,7 @@ def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
     when the whole text does not balance; a quote spanning lines does.
     """
     targets: list[tuple[str, str]] = []
-    text = _strip_heredoc_bodies(_join_continuations(command))
+    text = _strip_heredoc_bodies(_join_continuations(command, both=True))
     for piece in re.split(r"[;&|\n]+", text):
         try:
             inner = _command_segments(piece, escapes, strict=True)
