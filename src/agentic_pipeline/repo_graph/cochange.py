@@ -40,6 +40,8 @@ def read_history(repo: Path | str) -> History:
         cwd=repo,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",  # path names may hold bytes that are not UTF-8 (#558)
     )
     if proc.returncode != 0:
         return History()
