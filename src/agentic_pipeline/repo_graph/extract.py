@@ -8,7 +8,7 @@ optional store backend.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 import re
 import hashlib
@@ -26,6 +26,8 @@ from .docs import (
 )
 from .gherkin import GherkinError, parse_feature_bytes
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
+from .stepdefs import extract_step_nodes
+from .steps import StepLinks, derive_steps
 from .tested_by import derive_tested_by
 
 IGNORED_PARTS = {
@@ -37,6 +39,11 @@ _PARSERS: dict[int, Any] = {}
 
 
 PARSER_LANGUAGES = {"python", "typescript", "tsx"}
+#: Bumped when the extractor records more about a file than it did (2: step
+#: definitions, and the background and examples of a scenario; 3: the statement
+#: that holds a step definition). A file stored with a lower number is read
+#: again on the next build.
+FACTS_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -64,6 +71,10 @@ class ExtractedGraph:
     # them, so it is derived for the whole snapshot on every build and the store
     # brings its rows to this set (see `tested_by.derive_tested_by`).
     tested_by_edges: tuple[EdgeRecord, ...] = ()
+    # STEP_DEFINED_BY edges (scenario -> step definition) and the steps that
+    # matched nothing, one definition or several, derived the same way (see
+    # `steps.derive_steps`).
+    steps: StepLinks = StepLinks()
 
 
 def tier_a_available() -> bool:
@@ -300,6 +311,11 @@ def extract_repository(
                 and prior[relative].lang in PARSER_LANGUAGES
                 and prior[relative].bindings is None
             )
+            # Facts stored before step definitions were read.
+            or (
+                (prior[relative].lang == "gherkin" or (parses and prior[relative].lang in PARSER_LANGUAGES))
+                and prior[relative].version < FACTS_VERSION
+            )
         }
         changed.update(prior_paths - current)
 
@@ -313,6 +329,7 @@ def extract_repository(
         pass
 
     declared, declared_nodes = _declared_pass(repo, service, all_paths, prior, files)
+    known = {p: k for p in all_paths if (k := files.get(p) or prior.get(p)) is not None}
     return ExtractedGraph(
         repo=repo,
         service=service,
@@ -326,11 +343,8 @@ def extract_repository(
         full_rebuild=not incremental,
         declared_features=declared,
         declared_nodes=declared_nodes,
-        tested_by_edges=derive_tested_by(
-            service,
-            all_paths,
-            {p: k for p in all_paths if (k := files.get(p) or prior.get(p)) is not None},
-        ),
+        tested_by_edges=derive_tested_by(service, all_paths, known),
+        steps=derive_steps(service, all_paths, known),
     )
 
 
@@ -488,7 +502,10 @@ def _extract_gherkin(
     try:
         feature = parse_feature_bytes(path.read_bytes())
     except (GherkinError, OSError) as exc:
-        return _file_fallback(path, relative, "gherkin", service, {**props, "degraded": str(exc)}, digest)
+        degraded = _file_fallback(
+            path, relative, "gherkin", service, {**props, "degraded": str(exc)}, digest
+        )
+        return replace(degraded, version=FACTS_VERSION)
     file_id = _file_id("gherkin", service, relative)
     feature_id = f"{file_id}#{feature.name}"
     nodes = [
@@ -509,25 +526,42 @@ def _extract_gherkin(
         suffix = f"@{seen[encoded]}" if seen[encoded] > 1 else ""
         scenario_id = f"{feature_id}/{encoded}{suffix}"
         span = [scenario.start, scenario.end]
+        scenario_props: dict[str, Any] = {
+            "keyword": scenario.keyword,
+            "tags": list(scenario.tags),
+            "rule": scenario.rule,
+            "steps": [
+                {"keyword": s.keyword, "text": s.text, "line": s.line}
+                for s in scenario.steps
+            ],
+        }
+        # What the step matching needs; absent when the scenario has none.
+        if scenario.background:
+            scenario_props["background"] = [
+                {"keyword": s.keyword, "text": s.text, "line": s.line}
+                for s in scenario.background
+            ]
+        if scenario.examples:
+            scenario_props["examples"] = [
+                {
+                    "header": list(t.header),
+                    "rows": [list(r) for r in t.rows],
+                    "truncated": t.truncated,
+                }
+                for t in scenario.examples
+            ]
         nodes.append(
             GraphNode(
                 scenario_id, scenario.name, service, "gherkin", "scenario", relative,
-                {
-                    "keyword": scenario.keyword,
-                    "tags": list(scenario.tags),
-                    "rule": scenario.rule,
-                    "steps": [
-                        {"keyword": s.keyword, "text": s.text, "line": s.line}
-                        for s in scenario.steps
-                    ],
-                },
-                span,
+                scenario_props, span,
             )
         )
         edges.append(
             GraphEdge(feature_id, scenario_id, "CONTAINS", "declared", 1.0, "gherkin", span)
         )
-    return FileFacts("gherkin", file_id, tuple(nodes), tuple(edges), props, digest)
+    return FileFacts(
+        "gherkin", file_id, tuple(nodes), tuple(edges), props, digest, None, FACTS_VERSION
+    )
 
 
 def file_children(facts: FileFacts) -> tuple[GraphNode, ...]:
@@ -536,7 +570,7 @@ def file_children(facts: FileFacts) -> tuple[GraphNode, ...]:
     A scenario hangs off its feature, not off the file, so the structure is
     file -> feature -> scenario. The store uses the same rule.
     """
-    return tuple(node for node in facts.nodes if node.type != "scenario")
+    return tuple(node for node in facts.nodes if node.type not in ("scenario", "step"))
 
 
 def _file_fallback(
@@ -641,8 +675,10 @@ def _parse_tier_a(
             )
         )
 
+    nodes.extend(extract_step_nodes(tree.root_node, source, lang, relative, service, bindings))
     return FileFacts(
-        lang, file_id, tuple(nodes), tuple(edges), props, digest, tuple(bindings)
+        lang, file_id, tuple(nodes), tuple(edges), props, digest, tuple(bindings),
+        FACTS_VERSION,
     )
 
 

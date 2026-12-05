@@ -24,13 +24,35 @@ DEFAULT_MAX_BYTES = 16 * 1024
 MAX_STRING_BYTES = 512
 MAX_KEY_BYTES = 1024
 
-CODE_NOT_LINKED = {
-    "linked": False,
-    "reason": (
-        "step definitions and code are not linked to features yet (#421); "
-        "an empty list here does not mean the feature has no code"
-    ),
-}
+#: Lists of one scenario row, cut like any other list.
+SCENARIO_LISTS = ("step_definitions", "unmatched", "ambiguous", "unknown")
+#: Candidates and steps shown per row; the row says how many there are.
+MAX_LISTED = 5
+
+
+def code_summary(definitions: int, not_evaluated: int, caveat: str, note: str | None) -> dict[str, Any]:
+    """What the ``code`` field says about how far features are linked to code."""
+    out: dict[str, Any] = {
+        "linked": True,
+        "what": (
+            "each scenario lists the step definitions its steps match (a step that "
+            "matches none, several, or may match a definition that was not "
+            "evaluated is listed as unmatched, ambiguous or unknown and gives no "
+            "link), and `code` lists the functions and classes those step "
+            "definitions call directly or through an import they bind"
+        ),
+        "step_definitions": definitions,
+        "step_definitions_not_evaluated": not_evaluated,
+        "not_linked": (
+            "code reached only through a helper, a method, an instance, a callback "
+            "passed by name or a plugin; step files other than TypeScript and Python "
+            "(for example .js); step definitions of other frameworks"
+        ),
+        "caveat": caveat,
+    }
+    if note:
+        out["note"] = note
+    return out
 
 
 def match_features(
@@ -98,16 +120,21 @@ class _Shortened:
         return out
 
 
-_LISTS = ("features", "decisions", "documents", "candidates", "scenarios", "paths")
-_CHILDREN = ("decisions", "documents", "scenarios", "paths")
+_LISTS = (
+    "features", "decisions", "documents", "candidates", "scenarios", *SCENARIO_LISTS,
+    "code", "paths",
+)
+_CHILDREN = ("decisions", "documents", "scenarios", "code", "paths")
 
 
 def _keys_fit(name: str, row: Any) -> bool:
     """Whether every id or path of a row is short enough to be shown whole."""
     if name == "features":
         return _text_bytes(row["feature"]["id"]) <= MAX_KEY_BYTES
-    if name == "scenarios":
+    if name in ("scenarios", "step_definitions", "code"):
         return _text_bytes(row["id"]) <= MAX_KEY_BYTES
+    if name in ("unmatched", "ambiguous", "unknown"):
+        return all(_text_bytes(c) <= MAX_KEY_BYTES for c in row.get("candidates", []))
     if name == "decisions":
         return all(
             _text_bytes(str(v)) <= MAX_KEY_BYTES
@@ -227,15 +254,23 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         return out
 
     entries = []
+    nested_rows: list[dict[str, Any]] = []
     for e in result["features"]:
         feature = short(e["feature"])
-        scenarios = [short(s) for s in e["scenarios"]]
-        entries.append({**e, "feature": feature, "scenarios": scenarios})
+        scenarios = []
+        for scenario in e["scenarios"]:
+            row = short(scenario)
+            for name in SCENARIO_LISTS:
+                row[name] = [short(r) for r in scenario.get(name, [])]
+                nested_rows.extend(row[name])
+            scenarios.append(row)
+        code = [short(c) for c in e.get("code", [])]
+        entries.append({**e, "feature": feature, "scenarios": scenarios, "code": code})
     candidates = [short(c) for c in result["candidates"]]
     query = shorten(result["query"])
     kept_short = [shorten.strings, shorten.bytes]
     for out in (*(e["feature"] for e in entries), *(s for e in entries for s in e["scenarios"]),
-                *candidates):
+                *candidates, *nested_rows, *(c for e in entries for c in e["code"])):
         kept_short[0] -= cost[id(out)][0]
         kept_short[1] -= cost[id(out)][1]
 
@@ -278,8 +313,13 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         for name in _CHILDREN:
             for row in entry[name]:
                 drop(name, row)
+                if name == "scenarios":
+                    for nested in SCENARIO_LISTS:
+                        for sub in row[nested]:
+                            drop(nested, sub)
     kept_candidates: list[dict[str, Any]] = []
-    for name in ("decisions", "documents", "candidates", "scenarios", "paths"):
+    kept_scenarios: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for name in ("decisions", "documents", "candidates", "scenarios", *SCENARIO_LISTS, "code", "paths"):
         if name == "candidates":
             for row in candidates:
                 if room(row):
@@ -288,9 +328,29 @@ def bound_result(result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
                 else:
                     drop(name, row)
             continue
+        if name in SCENARIO_LISTS:
+            for head, source in kept_scenarios:
+                for row in source[name]:
+                    if _keys_fit(name, row) and room(row):
+                        head[name].append(row)
+                        keep_short(row)
+                    else:
+                        drop(name, row)
+            continue
         for header, source in kept:
             for row in source[name]:
-                if _keys_fit(name, row) and room(row):
+                if name == "scenarios":
+                    head = {**row, **{n: [] for n in SCENARIO_LISTS}}
+                    if _keys_fit(name, row) and room(head):
+                        header[name].append(head)
+                        kept_scenarios.append((head, row))
+                        keep_short(row)
+                    else:
+                        drop(name, head)
+                        for nested in SCENARIO_LISTS:
+                            for sub in row[nested]:
+                                drop(nested, sub)
+                elif _keys_fit(name, row) and room(row):
                     header[name].append(row)
                     keep_short(row)
                 else:

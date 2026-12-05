@@ -69,7 +69,7 @@ def inbound_references(
 
     references: dict[str, set[str]] = {}
     for edge in edges:
-        if edge["type"] in (CONTAINS, "TESTED_BY"):
+        if edge["type"] in (CONTAINS, "TESTED_BY", "STEP_DEFINED_BY"):
             # A coverage link is neither a use of the code nor of the test.
             continue
         src = id_to_file.get(edge["src"])

@@ -89,6 +89,25 @@ is rendered from it (`python -m agentic_pipeline.agent_roles`).
   dict entries that carry any schema key and refuse an unknown class, station,
   severity or disposition with `invalid_finding`. Strings and legacy dicts
   (`defect_id`, `description`) are accepted unchanged. Entries are stored as given in the journal.
+- `apipe controller record-review --report-file <path|->` takes the final `qa-judge`
+  message and records its HEAD, verdict and `json findings` entries (unchanged, in
+  order, advisory ones included) without retyping. The report must pass
+  `apipe ticket check-report --role qa-judge` and carry exactly one `json findings`
+  block (`[]` is a block). `APPROVE` maps to `APPROVED`, `REQUEST_CHANGES` to
+  `DEFECTS_FOUND`, `CANNOT_JUDGE` to `INCONCLUSIVE`. Save the reviewer's final
+  message as it is, with no heading or note of your own; the part before the block is
+  capped at 3000 bytes by `check-report`, and nothing may follow the block. It is
+  refused, before the
+  database is opened, for an unreadable, non-UTF-8 or over 1 MiB report, a missing
+  or doubled block, a block with duplicate keys or nested too deeply, `APPROVE` with a
+  blocking finding not `repaired-in-qa`, `REQUEST_CHANGES` without a blocking finding,
+  a FINDINGS section whose number of `[blocking]` lines differs from the block's
+  blocking findings (only a `repaired-in-qa` finding may be left out of the text, so
+  an `APPROVE` with a `[blocking]` line needs a `repaired-in-qa` blocking finding for
+  it), and `--verdict` or `--defects-json`
+  next to it; `--head-sha` must equal the report's HEAD. All other rules of
+  `record_review_verdict` apply, and `--print-payload` prints the bytes that the
+  same values by hand print. A finding's `id` can be cited with `record-repair --cited-defect`.
 - A `REPAIR_RECORDED` event holds the paths the controller read from git and
   `diff_sha256`, the sha256 of the real diff (#384). Events from before that change have
   the claimed `affected_paths` and no `diff_sha256`; readers treat the field as optional.
