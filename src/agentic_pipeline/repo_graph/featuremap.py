@@ -28,6 +28,10 @@ MAX_KEY_BYTES = 1024
 SCENARIO_LISTS = ("step_definitions", "unmatched", "ambiguous", "unknown")
 #: Candidates and steps shown per row; the row says how many there are.
 MAX_LISTED = 5
+#: Rows read for one feature: scenarios (in file order) and `step_results` rows
+#: (by scenario, line). A feature with more says so in its `limits`.
+MAX_SCENARIOS = 1000
+MAX_STEP_ROWS = 5000
 
 
 def code_summary(definitions: int, not_evaluated: int, caveat: str, note: str | None) -> dict[str, Any]:

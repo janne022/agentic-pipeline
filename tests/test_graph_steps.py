@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import queue
 import random
 import shutil
+import subprocess
+import sys
+import threading
 import time
 
 import pytest
@@ -28,6 +32,7 @@ from agentic_pipeline.repo_graph.stepmatch import (
     LIMIT_REASON,
     MAX_WORK,
     MAX_CANDIDATES,
+    NOT_EVALUATED_LIMIT,
     PYTEST_BDD,
     Matcher,
     StepDef,
@@ -308,16 +313,14 @@ def _random_pattern(rng: random.Random, depth: int = 0) -> str:
             if roll < 0.07:
                 pieces.append(rng.choice(["^", "$"]))
                 continue
-            grouped = False
             if roll < 0.28 and depth < 3:
                 inner = _random_pattern(rng, depth + 1)
                 atom = "(" + inner + ")" if rng.random() < 0.5 else "(?:" + inner + ")"
-                # `re` is the reference here and backtracks: a repeated group that
-                # holds a repetition is exponential in it, and would hang the test.
-                grouped = any(c in inner for c in "*+?{")
             else:
                 atom = rng.choice(_ATOMS)
-            if not grouped and rng.random() < 0.4:
+            # A repeated group may hold a repetition: `re` backtracks exponentially
+            # on some of these, so the reference runs in `_Reference`, with a timeout.
+            if rng.random() < 0.4:
                 atom += rng.choice(["*", "+", "?", "{2}", "{1,2}", "{0,3}", "{2,}", "{0}"])
                 if rng.random() < 0.3:
                     atom += "?"
@@ -330,45 +333,183 @@ def _random_text(rng: random.Random, alphabet: str) -> str:
     return "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 7)))
 
 
+_REFERENCE_WORKER = """
+import json, re, sys
+for line in sys.stdin:
+    pattern, flags, whole, texts = json.loads(line)
+    try:
+        compiled = re.compile(pattern, flags)
+        answer = [
+            (compiled.fullmatch(t) if whole else compiled.search(t)) is not None for t in texts
+        ]
+    except re.error as error:
+        answer = {"error": str(error)}
+    sys.stdout.write(json.dumps(answer) + "\\n")
+    sys.stdout.flush()
+"""
+
+
+class _Reference:
+    """Python's `re` in a child process that is killed when one answer takes too long.
+
+    `re` backtracks, and a repeated group that holds a repetition can take
+    exponential time on it. One child answers many cases; a case that does not
+    answer within `timeout` seconds gives None (it is skipped, never a
+    difference) and the child is replaced. `close` always kills the child.
+    """
+
+    def __init__(self, timeout: float = 1.0) -> None:
+        self.timeout = timeout
+        self.process: subprocess.Popen[bytes] | None = None
+        self.lines: queue.Queue[bytes] = queue.Queue()
+
+    def __enter__(self) -> "_Reference":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _start(self) -> None:
+        self.lines = lines = queue.Queue()
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c", _REFERENCE_WORKER],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        self.process = process
+
+        def read() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                lines.put(line)
+            lines.put(b"")
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process is None:
+            return
+        process.kill()
+        process.wait()
+        for pipe in (process.stdin, process.stdout):
+            if pipe is not None:
+                pipe.close()
+
+    def ask(self, pattern: str, flags: int, whole: bool, texts: list[str]) -> list[bool] | None:
+        if self.process is None:
+            self._start()
+        assert self.process is not None and self.process.stdin is not None
+        request = json.dumps([pattern, int(flags), whole, texts]) + "\n"
+        try:
+            self.process.stdin.write(request.encode("ascii"))
+            self.process.stdin.flush()
+            line = self.lines.get(timeout=self.timeout)
+        except (queue.Empty, OSError):
+            self.close()
+            return None
+        answer = json.loads(line) if line else None
+        if isinstance(answer, dict):
+            raise AssertionError((pattern, answer["error"]))
+        if answer is None:
+            self.close()
+        return answer
+
+
+#: A larger share of cases whose reference timed out would make the test empty.
+MAX_SKIPPED_SHARE = 0.05
+
+
 class TestEngineAgainstRe:
     ASCII = "abAB1 _-.+"
 
     @staticmethod
-    def _reference(pattern: str, flags: int, fullmatch: bool, text: str) -> bool:
-        compiled = __import__("re").compile(pattern, flags)
-        return (compiled.fullmatch(text) if fullmatch else compiled.search(text)) is not None
+    def _compare_python(compile_fn, count: int, seed: int) -> tuple[int, int, list[tuple[str, str]]]:
+        """Cases checked, patterns skipped (reference timed out) and the differences."""
+        rng = random.Random(seed)
+        checked = skipped = 0
+        differences: list[tuple[str, str]] = []
+        with _Reference() as reference:
+            for _ in range(count):
+                pattern = _random_pattern(rng)
+                if len(pattern) > 300:
+                    continue
+                texts = [_random_text(rng, TestEngineAgainstRe.ASCII + "".join(rng.sample(_EXTRA, 2)))
+                         for _ in range(6)]
+                expected = reference.ask(pattern, 0, True, texts)
+                if expected is None:
+                    skipped += 1
+                    continue
+                compiled = compile_fn(pattern)
+                assert compiled.evaluated, (pattern, compiled.reason)
+                for text, want in zip(texts, expected):
+                    checked += 1
+                    if compiled.matches(text) != want:
+                        differences.append((pattern, text))
+        return checked, skipped, differences
 
-    def test_python_semantics_on_random_patterns(self) -> None:
-        rng = random.Random(421)
-        checked = 0
-        for _ in range(2500):
-            pattern = _random_pattern(rng)
-            if len(pattern) > 300:
-                continue
-            compiled = compile_pattern(PYTEST_BDD, "regex", pattern)
-            assert compiled.evaluated, (pattern, compiled.reason)
-            for _ in range(6):
-                text = _random_text(rng, self.ASCII + "".join(rng.sample(_EXTRA, 2)))
-                assert compiled.matches(text) == self._reference(pattern, 0, True, text), (pattern, text)
-                checked += 1
-        assert checked > 12000
+    def test_python_semantics_on_random_patterns(self, record_property) -> None:
+        started = time.perf_counter()
+        checked, skipped, differences = self._compare_python(
+            lambda pattern: compile_pattern(PYTEST_BDD, "regex", pattern), 2500, 421
+        )
+        record_property("skipped_reference_patterns", skipped)
+        print(f"python semantics: {checked} cases checked, {skipped} patterns skipped "
+              f"(reference timed out), {time.perf_counter() - started:.1f} s")
+        assert not differences, differences[:3]
+        assert checked > 10000
+        assert skipped <= 2500 * MAX_SKIPPED_SHARE, skipped
 
-    def test_javascript_semantics_on_random_patterns(self) -> None:
+    def test_a_wrong_matcher_is_caught(self) -> None:
+        class Wrong:
+            evaluated = True
+            reason = None
+
+            def __init__(self, inner) -> None:
+                self.inner = inner
+
+            def matches(self, text: str) -> bool:
+                return self.inner.matches(text[:-1] if len(text) > 3 else text)
+
+        _, _, differences = self._compare_python(
+            lambda pattern: Wrong(compile_pattern(PYTEST_BDD, "regex", pattern)), 300, 421
+        )
+        assert differences
+
+    def test_a_reference_that_hangs_is_skipped_and_leaves_no_process(self) -> None:
+        with _Reference(timeout=0.5) as reference:
+            assert reference.ask("(a+)+$", 0, True, ["a" * 40 + "b"]) is None
+            process = reference.process
+            assert process is None  # the child was killed, not left running
+            assert reference.ask("a+", 0, True, ["aa", "b"]) == [True, False]
+            process = reference.process
+            assert process is not None and process.poll() is None
+        assert process.poll() is not None
+
+    def test_javascript_semantics_on_random_patterns(self, record_property) -> None:
         import re
 
         rng = random.Random(422)
-        for _ in range(2500):
-            pattern = _random_pattern(rng)
-            if len(pattern) > 300:
-                continue
-            for flags, js_flags in ((0, ""), (re.IGNORECASE, "i")):
-                compiled = compile_pattern(CUCUMBER, "regex", pattern, js_flags)
-                assert compiled.evaluated, (pattern, compiled.reason)
-                for _ in range(4):
-                    text = _random_text(rng, self.ASCII)
-                    assert compiled.matches(text) == self._reference(
-                        pattern, re.ASCII | flags, False, text
-                    ), (pattern, js_flags, text)
+        skipped = checked = 0
+        with _Reference() as reference:
+            for _ in range(2500):
+                pattern = _random_pattern(rng)
+                if len(pattern) > 300:
+                    continue
+                for flags, js_flags in ((0, ""), (re.IGNORECASE, "i")):
+                    texts = [_random_text(rng, self.ASCII) for _ in range(4)]
+                    expected = reference.ask(pattern, re.ASCII | flags, False, texts)
+                    if expected is None:
+                        skipped += 1
+                        continue
+                    compiled = compile_pattern(CUCUMBER, "regex", pattern, js_flags)
+                    assert compiled.evaluated, (pattern, js_flags, compiled.reason)
+                    for text, want in zip(texts, expected):
+                        checked += 1
+                        assert compiled.matches(text) == want, (pattern, js_flags, text)
+        record_property("skipped_reference_patterns", skipped)
+        print(f"javascript semantics: {checked} cases checked, {skipped} skipped (reference timed out)")
+        assert checked > 10000
+        assert skipped <= 5000 * MAX_SKIPPED_SHARE, skipped
 
     def test_parse_format_is_a_whole_case_insensitive_match(self) -> None:
         import re
@@ -460,6 +601,26 @@ class TestMatching:
             ("u", CUCUMBER, None, "expression", "{thing} y"),
         )
         assert matcher.match("given", "x").status == "matched"
+
+    def test_readme_short_literals_are_unindexed_and_a_cut_definition_makes_single_hits_unknown(self) -> None:
+        # README: fewer than 3 characters of literal text is unindexed ...
+        short = self._matcher(
+            ("a", CUCUMBER, None, "expression", "{int} {string}"),
+            ("b", CUCUMBER, None, "expression", "a {int}"),
+            ("c", CUCUMBER, None, "expression", "abc {int}"),
+            ("d", CUCUMBER, None, "expression", "{word}(s)"),
+        )
+        fit = short._fit_of(None)
+        names = {id_: n for n, (d, _) in enumerate(fit.live) for id_ in [d.id]}
+        assert sorted(names[i] for i in ("a", "b", "d")) == sorted(fit.unindexed)
+        assert names["c"] not in fit.unindexed
+        # ... and a definition the compile budget cut makes a single hit unknown.
+        cut = Matcher([
+            StepDef("a", CUCUMBER, None, "expression", "a plain step"),
+            StepDef("b", CUCUMBER, None, "expression", "another {int} step", "", None, NOT_EVALUATED_LIMIT),
+        ])
+        found = cut.match("given", "a plain step")
+        assert (found.status, found.reason) == ("unknown", LIMIT_REASON)
 
     def test_a_keyed_unevaluated_definition_of_another_keyword_cannot_match(self) -> None:
         matcher = Matcher([StepDef("u", PYTEST_BDD, "given", "unknown", None, "", "computed")])
