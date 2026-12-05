@@ -186,7 +186,7 @@ def test_no_section_passes_with_a_message(tmp_path):
     assert violations == [] and notes == ["architecture: no architecture contracts"]
 
 
-def test_no_extractor_is_a_loud_skip_never_a_pass(tmp_path, monkeypatch):
+def test_no_extractor_with_contracts_is_a_failure_never_a_pass(tmp_path, monkeypatch):
     repo = build(tmp_path)
     spec = load_validate(repo / ".apipe" / "pipeline.yaml").architecture
 
@@ -195,7 +195,69 @@ def test_no_extractor_is_a_loud_skip_never_a_pass(tmp_path, monkeypatch):
 
     monkeypatch.setattr(archgate, "_extractor", missing)
     violations, notes = archgate.run(repo, spec, ["lib/db.ts"], "main")
-    assert violations == [] and any("skipped" in n for n in notes)
+    assert len(violations) == 1 and "vendored runner" in violations[0]
+    assert "gate_source" in violations[0] and "apipe gate architecture" in violations[0]
+    assert not any("skipped" in n for n in notes)
+
+
+def test_vendored_runner_with_contracts_fails(tmp_path):
+    """The flat vendored runner has no extractor: declared contracts => FAIL."""
+    import os
+    import sys
+
+    from agentic_pipeline.init import vendor_pipeline
+
+    repo = build(tmp_path)
+    change(repo, {"pkg/api/views.py": "view = 1\n"})
+    vendor_pipeline(repo)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["APIPE_DIFF_SOURCE"] = "main...HEAD"
+    proc = subprocess.run(
+        [sys.executable, "-I", ".apipe/pipeline/run_gate.py", "architecture"],
+        cwd=repo, capture_output=True, text=True, env=env, check=False,
+    )
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    assert "cannot be checked" in out
+
+
+def test_plain_import_of_forbidden_module_fails(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "import pkg.legacy.old\nview = 1\n"})
+    violations, _ = gate(repo, changed)
+    assert len(violations) == 1 and "pkg/api/views.py:1" in violations[0]
+    assert "pkg/legacy/old.py" in violations[0]
+
+
+def test_plain_import_as_of_forbidden_module_fails(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "import pkg.legacy.old as old\nview = old\n"})
+    violations, _ = gate(repo, changed)
+    assert len(violations) == 1 and "pkg/legacy/old.py" in violations[0]
+
+
+def test_from_package_import_module_reaches_the_module(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "from pkg.legacy import old\nview = old\n"})
+    violations, _ = gate(repo, changed)
+    assert len(violations) == 1 and "pkg/legacy/old.py" in violations[0]
+
+
+def test_dynamic_python_import_is_listed_as_not_checked(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py":
+                            "import importlib\nm = importlib.import_module('pkg.legacy.old')\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert "not checked: pkg/api/views.py:2 (dynamic import)" in notes
+
+
+def test_typescript_require_is_listed_as_not_checked(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"components/button.tsx":
+                            "const db = require('../lib/db');\nexport const Button = db;\n"})
+    _, notes = gate(repo, changed)
+    assert "not checked: components/button.tsx:1 (require)" in notes
 
 
 def test_runner_reports_a_breach_and_exit_code(tmp_path):

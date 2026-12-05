@@ -90,10 +90,16 @@ it is always the tree on disk at head and the archived tree at base; no
 
 ### What the graph does not see
 
-Only the imports the extractor records: `from x import y` in Python and
-`import ... from '...'` in TypeScript. A plain Python `import x`, a TypeScript
-`export ... from`, `require(...)` and dynamic imports are not edges, so a contract
-cannot catch them. `from pkg import module` is an edge to `pkg`, not to `pkg.module`.
+Python files are read with `ast` by the gate itself, so these are edges: `import a.b.c`,
+`import a.b as c`, `from pkg import mod` (an edge to `pkg/mod.py` or
+`pkg/mod/__init__.py` when it exists, else to `pkg`) and relative forms. An import that
+no static reading resolves, `__import__(...)` or `importlib.import_module(...)`, is
+printed as `not checked: <file>:<line> (dynamic import)`.
+
+TypeScript edges come from the extractor, which records only `import ... from '...'`.
+The extractor does not expose `export ... from` or `require(...)`, so the gate lists
+them (and `import(...)`) as `not checked: <file>:<line> (export from | require |
+dynamic import)` and does not treat them as edges.
 
 ### The not-checked rule
 
@@ -105,6 +111,12 @@ reader what that pass did not cover. Docs and data files are not code and are no
 listed.
 
 ### Where it runs
+
+The vendored runner (`.apipe/pipeline/`, the default CI without `gate_source`) has no
+graph extractor. When the manifest declares `architecture:` the gate there FAILS with
+"cannot be checked by this runner", never a skip or pass: set `gate_source` to a
+release, or run `apipe gate architecture`. Without the section the gate is not in
+the plan and nothing changes.
 
 The gate is in the plan only when the manifest has the section, so a repository
 that states no architecture gets no job (and run by name it answers
@@ -166,5 +178,5 @@ planner states it as a contract, not only as prose:
    of `pyproject.toml`.
 3. List the gate in the target's CI (`architecture` joins the required checks when
    the section exists).
-4. A rule the graph cannot see (a plain `import x`, a call, a runtime check) is not
+4. A rule the gate cannot see (a dynamic import, a call, a runtime check) is not
    a contract: name the test or hook that enforces it instead, or `none:#<issue>`.

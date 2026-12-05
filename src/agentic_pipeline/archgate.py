@@ -22,19 +22,23 @@ How a breach is computed
 
 What it does not see
 --------------------
-Only the imports the extractor records as ``DEPENDS_ON``: ``from x import y`` and
-TypeScript ``import ... from``. A plain Python ``import x``, a TypeScript
-``export ... from``, ``require`` and dynamic imports are not edges in the graph,
-so they are not checked. A changed code file in a language the graph does not
-extract is listed as ``not checked`` and never counts as clean.
+Python files are read with ``ast`` here: ``import a.b``, ``import a.b as c``,
+``from pkg import mod`` (``pkg/mod.py`` when it exists) and relative forms are
+edges. ``__import__`` and ``importlib.import_module`` are listed as
+``not checked: <file>:<line> (dynamic import)``. The extractor records only
+TypeScript ``import ... from``; TypeScript ``export ... from``, ``require(...)``
+and ``import(...)`` are listed as not checked, not edges. A changed code file in
+a language the graph does not extract is listed as ``not checked`` and never
+counts as clean.
 
 Self-contained on purpose (see init.VENDORED_MODULES): the extractor is imported
-lazily, so the flat vendored copy imports with only pyyaml and says, loudly, that
-it skipped; run the gate where ``apipe`` is installed (release ``gate_source``).
+lazily, so the flat vendored copy imports with only pyyaml and FAILS, loudly, when
+contracts are declared; run the gate where ``apipe`` is installed (release ``gate_source``).
 """
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import posixpath
@@ -278,6 +282,17 @@ class _Resolver:
                 return found
         return None
 
+    def python_exact(self, src: str, target: str) -> str | None:
+        """The file of exactly this dotted module (no prefix fallback), or None."""
+        if target.startswith("."):
+            dots = len(target) - len(target.lstrip("."))
+            rest = [p for p in target[dots:].split(".") if p]
+            base = src.split("/")[:-1]
+            if dots > 1:
+                base = base[: len(base) - (dots - 1)] if dots - 1 <= len(base) else []
+            return self._module_file("/".join([*base, *rest])) if rest else None
+        return self.py.get(target)
+
     def _ts_file(self, path: str) -> str | None:
         path = posixpath.normpath(path)
         if path.startswith("../") or path == "..":
@@ -342,20 +357,96 @@ def extractable_suffixes(extract: Any) -> dict[str, str]:
     return out
 
 
-def read_edges(repo: Path, extract: Any) -> tuple[dict[tuple[str, str], int], list[str], list[str]]:
-    """``(edges, files, unreadable)`` of the tree at ``repo``.
+_TS_DYNAMIC = (
+    (re.compile(r"""\brequire\s*\(\s*['"`]"""), "require"),
+    (re.compile(r"""^\s*export\s[^;]*?\bfrom\s+['"`]""", re.M), "export from"),
+    (re.compile(r"""\bimport\s*\(""" ), "dynamic import"),
+)
+
+
+def _python_imports(resolver: "_Resolver", rel: str, text: str) -> tuple[dict[str, int], list[tuple[int, str]]] | None:
+    """``(imported file -> first line, dynamic imports)`` of one Python file, by ``ast``.
+
+    Covers ``import a.b.c``, ``import a.b as c``, ``from x import y`` (``y`` is a
+    submodule file when it exists, else ``x`` is the target) and relative forms.
+    ``__import__`` and ``importlib.import_module`` are returned as dynamic.
+    None when the text does not parse.
+    """
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    found: dict[str, int] = {}
+    dynamic: list[tuple[int, str]] = []
+
+    def add(dst: str | None, line: int) -> None:
+        if dst and (dst not in found or line < found[dst]):
+            found[dst] = line
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                add(resolver.python(rel, alias.name), node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            base = resolver.python(rel, module) if module.strip(".") or node.level else None
+            for alias in node.names:
+                sub = None
+                if alias.name != "*" and module:
+                    joined = module + alias.name if module.endswith(".") else f"{module}.{alias.name}"
+                    sub = resolver.python_exact(rel, joined)
+                add(sub or base, node.lineno)
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+            if name in ("__import__", "import_module"):
+                dynamic.append((node.lineno, name))
+    return found, dynamic
+
+
+def read_edges(
+    repo: Path, extract: Any
+) -> tuple[dict[tuple[str, str], int], list[str], list[str], list[str]]:
+    """``(edges, files, unreadable, dynamic)`` of the tree at ``repo``.
 
     ``edges`` maps ``(importing file, imported file)`` to the first import line.
+    Python files are read with ``ast`` (plain ``import``, ``from pkg import mod``);
+    the extractor supplies the TypeScript edges and the Python fallback when a
+    file does not parse. ``dynamic`` lists ``<file>:<line> (<what>)`` of the
+    imports no static reading resolves.
     """
     files = extract.discover_files(repo)
     resolver = _Resolver(repo, files)
     suffixes = extractable_suffixes(extract)
     edges: dict[tuple[str, str], int] = {}
     unreadable: list[str] = []
+    dynamic: list[str] = []
+
+    def put(rel: str, dst: str | None, line: int) -> None:
+        if dst is None or dst == rel:
+            return
+        key = (rel, dst)
+        if key not in edges or (line and line < edges[key]):
+            edges[key] = line
+
     for rel in files:
         suffix = posixpath.splitext(rel)[1].lower()
         if suffix not in suffixes:
             continue
+        if suffix == ".py":
+            text = (repo / rel).read_text(encoding="utf-8", errors="replace")
+            parsed = _python_imports(resolver, rel, text)
+            if parsed is not None:
+                found, dyn = parsed
+                for dst, line in found.items():
+                    put(rel, dst, line)
+                dynamic += [f"{rel}:{line} (dynamic import)" for line, _what in sorted(dyn)]
+                continue
+        else:
+            text = (repo / rel).read_text(encoding="utf-8", errors="replace")
+            for rx, what in _TS_DYNAMIC:
+                for m in rx.finditer(text):
+                    dynamic.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1} ({what})")
         try:
             facts = extract.extract_file(repo, rel, repo.name)
         except Exception:  # noqa: BLE001 — one unreadable file must not hide the rest
@@ -366,13 +457,8 @@ def read_edges(repo: Path, extract: Any) -> tuple[dict[tuple[str, str], int], li
                 continue
             dst = (resolver.python(rel, edge.dst) if suffix == ".py"
                    else resolver.typescript(rel, edge.dst))
-            if dst is None or dst == rel:
-                continue
-            line = edge.span[0] if edge.span else 0
-            key = (rel, dst)
-            if key not in edges or (line and line < edges[key]):
-                edges[key] = line
-    return edges, files, unreadable
+            put(rel, dst, edge.span[0] if edge.span else 0)
+    return edges, files, unreadable, sorted(set(dynamic))
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
@@ -401,7 +487,7 @@ def read_base_edges(repo: Path, base: str, extract: Any) -> tuple[dict[tuple[str
         root = Path(tmp) / repo.name
         root.mkdir()
         _extract_tar(archive.stdout, root)
-        edges, _files, _bad = read_edges(root, extract)
+        edges, _files, _bad, _dyn = read_edges(root, extract)
     return edges, rev
 
 
@@ -431,15 +517,17 @@ def run(
     try:
         extract = _extractor()
     except NoGraph:
-        return [], [
-            "architecture: skipped — the graph extractor is not available in this "
-            "runner; run the gate where `apipe` is installed (`apipe gate architecture`, "
-            "or a release `gate_source`)"
-        ]
+        # Declared contracts that nothing can evaluate must not read as green.
+        return [
+            "GATE:architecture:.apipe/pipeline.yaml:0: the architecture contracts "
+            "cannot be checked by this runner (the vendored runner has no graph "
+            "extractor); run the gate where `apipe` is installed: set `gate_source` "
+            "to a release in .apipe/pipeline.yaml, or run `apipe gate architecture`"
+        ], ["architecture: not evaluated: no graph extractor in this runner"]
 
     violations: list[str] = []
     notes: list[str] = []
-    head_edges, files, unreadable = read_edges(repo_root, extract)
+    head_edges, files, unreadable, dynamic = read_edges(repo_root, extract)
 
     if strict:
         known = tracked_files(repo_root) or files
@@ -485,6 +573,10 @@ def run(
         lang = CODE_SUFFIXES.get(suffix)
         if lang is not None and suffix not in suffixes and (repo_root / f).exists():
             not_checked.add(f"not checked: {f} ({lang})")
+    for item in dynamic:
+        where = item.split(":", 1)[0]
+        if where in changed or all_breaches or base is None:
+            not_checked.add(f"not checked: {item}")
     notes.extend(sorted(not_checked))
     if any("(typescript)" in n or "(tsx)" in n for n in not_checked) \
             and ".ts" not in suffixes:

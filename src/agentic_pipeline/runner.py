@@ -181,8 +181,10 @@ def run_checks(
             results.append(_gate_entry(name, kind, "SKIP", [], [], ["empty diff; gate did not scan changes"]))
             continue
 
-        entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env,
-                          base=(receipt or {}).get("base"))
+        # Only the architecture gate reads the base ref; the other gates keep
+        # the signature they always had (a stub or custom runner stays valid).
+        extra = {"base": (receipt or {}).get("base")} if name == "architecture" else {}
+        entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env, **extra)
 
         # pr-checklist and decision-citation are only enforced on pull_request:
         # both read the PR body, so outside that context there is nothing to check.
