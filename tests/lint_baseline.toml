@@ -1,0 +1,737 @@
+# Ruff findings that predate #600: a ratchet that may only shrink.
+# Regenerate with `python tests/test_lint.py --write-baseline` after fixing.
+
+[[finding]]
+rule = "BLE001"
+file = ".apipe/pipeline/agentdocs.py"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = ".apipe/pipeline/dbguard.py"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = ".apipe/pipeline/g0.py"
+count = 11
+
+[[finding]]
+rule = "F541"
+file = ".apipe/pipeline/g0.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = ".apipe/pipeline/gitdiff.py"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = ".apipe/pipeline/manifest.py"
+count = 1
+
+[[finding]]
+rule = "S604"
+file = ".apipe/pipeline/runner.py"
+count = 4
+
+[[finding]]
+rule = "BLE001"
+file = "plugins/jev-decide/__init__.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/probe_opencode_integration.py"
+count = 1
+
+[[finding]]
+rule = "B007"
+file = "scripts/spotcheck_catalog_refs.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "scripts/spotcheck_catalog_refs.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p2.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p3.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p4.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p5.py"
+count = 3
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p6.py"
+count = 4
+
+[[finding]]
+rule = "B007"
+file = "src/agentic_pipeline/_controller_base.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/_controller_base.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/_controller_core.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/_controller_dispatch.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/acceptance_reports.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/advise/__init__.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/advise/typescript_signal.py"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "src/agentic_pipeline/advise/typescript_signal.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/agentdocs.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/approval_signature.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/capabilities.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/capabilities.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/ci_verdict.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/ci_wait.py"
+count = 2
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/cli.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/cli.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/controller.py"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/dbguard.py"
+count = 2
+
+[[finding]]
+rule = "F841"
+file = "src/agentic_pipeline/depsscan.py"
+count = 1
+
+[[finding]]
+rule = "B904"
+file = "src/agentic_pipeline/dev_mcp.py"
+count = 1
+
+[[finding]]
+rule = "B007"
+file = "src/agentic_pipeline/extensions.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/extensions.py"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/g0.py"
+count = 11
+
+[[finding]]
+rule = "F541"
+file = "src/agentic_pipeline/g0.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/gitdiff.py"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+count = 54
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/graph_view.py"
+count = 3
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/graph_view.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/guard_adapter.py"
+count = 2
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/guard_adapter.py"
+count = 3
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/guard_hook.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/guard_plugin.py"
+count = 3
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/handoff.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "src/agentic_pipeline/impact.py"
+count = 3
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/install_claude.py"
+count = 2
+
+[[finding]]
+rule = "F541"
+file = "src/agentic_pipeline/manifest.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/mergedecide.py"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/mergeprovenance.py"
+count = 3
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/mergerepo.py"
+count = 2
+
+[[finding]]
+rule = "F841"
+file = "src/agentic_pipeline/mergerepo.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/native_adapter.py"
+count = 6
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/native_adapter.py"
+count = 2
+
+[[finding]]
+rule = "PLW1514"
+file = "src/agentic_pipeline/native_adapter.py"
+count = 2
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/portable_ci.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/prompt_guard.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/repo_graph/extract.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/repo_graph/stepmatch.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/repo_graph/store.py"
+count = 2
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/repo_graph/store.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "src/agentic_pipeline/repo_graph/store.py"
+count = 2
+
+[[finding]]
+rule = "B007"
+file = "src/agentic_pipeline/review_findings.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/routing_cli.py"
+count = 1
+
+[[finding]]
+rule = "S604"
+file = "src/agentic_pipeline/runner.py"
+count = 4
+
+[[finding]]
+rule = "B007"
+file = "src/agentic_pipeline/tickets.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "tests/conftest.py"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "tests/conftest.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_graph_bound_name_blind_spots.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_graph_caps_bound_payload.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_graph_contract_cap.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_graph_contract_reading.py"
+count = 2
+
+[[finding]]
+rule = "F811"
+file = "tests/graph_fixture/test_graph_contract_reading.py"
+count = 2
+
+[[finding]]
+rule = "B007"
+file = "tests/graph_fixture/test_graph_projection.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_graph_projection.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_repo_graph.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/graph_fixture/test_repo_graph.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_repo_graph_docs.py"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/graph_fixture/test_repo_graph_docs.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_advise_architecture.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_advise_typescript.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_agentdocs.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/test_allow_marker_bad_byte_558.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_belt_run.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_capability_diagnostic.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_catalog_corpus.py"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_catalog_url.py"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_citemplate.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_cli_merge.py"
+count = 2
+
+[[finding]]
+rule = "F541"
+file = "tests/test_comment_budget_gate.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_contract_drift_runner.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/test_conventions.py"
+count = 2
+
+[[finding]]
+rule = "F541"
+file = "tests/test_dbguard.py"
+count = 1
+
+[[finding]]
+rule = "B017"
+file = "tests/test_depsscan.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/test_depsscan.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/test_depsscan.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "tests/test_diff_line_ends.py"
+count = 4
+
+[[finding]]
+rule = "F541"
+file = "tests/test_docclaims.py"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "tests/test_dotnet_support.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_extension_enforcement.py"
+count = 2
+
+[[finding]]
+rule = "B007"
+file = "tests/test_file_bytes_matrix_558.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_gate_source.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_graph_step_prefilter.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "tests/test_graph_steps.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/test_guard_config_protection.py"
+count = 2
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+count = 15
+
+[[finding]]
+rule = "F401"
+file = "tests/test_guard_rule_ids.py"
+count = 3
+
+[[finding]]
+rule = "F401"
+file = "tests/test_labels_propose.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_mergeauth.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/test_mergedecide.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_mergeexec.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_mergerule.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/test_opencode_adapter.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_pipeline_guard.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_planner_handoff_provenance.py"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_planner_handoff_provenance.py"
+count = 3
+
+[[finding]]
+rule = "F401"
+file = "tests/test_release_boundary.py"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_review_findings.py"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "tests/test_review_report_cli.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_runner.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/test_runner.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "tests/test_secrets.py"
+count = 2
+
+[[finding]]
+rule = "F811"
+file = "tests/test_self_hosted_runner.py"
+count = 2
+
+[[finding]]
+rule = "B905"
+file = "tests/test_signed_approvals.py"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+count = 18
+
+[[finding]]
+rule = "PLW1514"
+file = "tests/test_signed_approvals.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/test_skill_write_guard.py"
+count = 3
+
+[[finding]]
+rule = "F541"
+file = "tests/test_vendored_trees.py"
+count = 5
+
+[[finding]]
+rule = "B009"
+file = "tests/v2/layer_markers_sample.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_acceptance_reports.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_controller.py"
+count = 3
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_controller.py"
+count = 2
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_failure_handoff.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_p3_controller.py"
+count = 6
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_p4_controller.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_p5_native_adapter.py"
+count = 3
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_p6_program_audit.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_product_direction.py"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_protected_set.py"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_receipt_path_helpers.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "tests/v2/test_verification_reservation.py"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "tools/graph_cache.py"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "tools/graph_cache.py"
+count = 1
