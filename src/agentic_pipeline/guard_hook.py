@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_pipeline import guard_adapter
-from agentic_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES
+from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES
 
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})

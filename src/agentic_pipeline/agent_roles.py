@@ -36,16 +36,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES
+
 DATA = Path(__file__).resolve().parent / "agent_roles_data"
-REQUIRED_ROLES = (
-    "planner",
-    "researcher",
-    "spec-verifier",
-    "backend-worker",
-    "frontend-worker",
-    "qa-judge",
-)
-OPTIONAL_ROLES = ("designer",)
 ACCESS_VALUES = ("read-only", "write")
 WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "MultiEdit"})
 DELEGATE_TOOLS = frozenset({"Task", "Agent"})
