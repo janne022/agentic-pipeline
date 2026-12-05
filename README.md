@@ -943,15 +943,18 @@ apipe graph query feature-map "Payment"   # exact name or node id, then normalis
 ```
 
 `feature-map` returns the feature (every file that uses the name), its scenarios
-with spans, its docs and its governing decisions (the `documentation` logic,
+with spans, the step definitions each scenario uses (`step_definitions`) and its
+steps that gave no link (`unmatched`, `ambiguous`, `unknown`), the code its step
+definitions call (`code`, one list per feature), its docs and its governing
+decisions (the `documentation` logic,
 applied to the feature file and the declared `paths`; each entry says which
 source it came through in `via`). A name that matches nothing exactly gives
 `features: []`; close names come back as `candidates` with a score, never as the
-feature. `code` says step definitions and code are not linked yet (#421), so an
-empty list is not "no code". The whole result, as printed, stays within
-16 KiB: the query and long names are shortened with a mark, and rows (features,
-decisions, docs, scenarios, candidates, `paths`) that do not fit are left out
-whole. A row whose id or path is too long to show is left out, never cut.
+feature. The top-level `code` says what is linked and what is not (see "Step
+definitions" below), so an empty list is not "no code". The whole result, as
+printed, stays within 16 KiB: the query and long names are shortened with a
+mark, and rows (features, decisions, docs, scenarios, their step lists, code,
+candidates, `paths`) that do not fit are left out whole. A row whose id or path is too long to show is left out, never cut.
 `omitted` counts what was left out and how many strings were shortened (in
 rows that are kept). A NAME argument that is not valid text is shown with its
 escapes written out.
@@ -1002,6 +1005,116 @@ a mark, rows that do not fit or whose id or path is too long are left out whole,
 and `omitted` counts them. `orphans`, `impact`, `references`, the graph view and
 the neighbors of a test node are as they were; `neighbors` of a code node shows
 its `TESTED_BY` edges.
+
+Code reached only through a helper function (a test calls `a()`, which calls
+`b()`) gives `b` no edge. In an `__init__.py`, the last `from ... import name` of
+a name decides which definition the package exports. `untested` also counts code
+that is called only by a step definition as tested (see "Step definitions"
+below); it does not check that the scenario runs or asserts anything.
+
+### Step definitions: scenarios linked to code (part of #421)
+
+Every build reads the step definitions of the repository and matches the steps
+of each scenario to them. A step definition is a `step` node (file, span,
+the pattern as written, `keyword`, `kind` and, when it was read, `value`). They come from the
+extractor's own tree-sitter pass, and the import decides, not the bare name:
+TypeScript files that import `Given`, `When`, `Then` or `defineStep` from
+`@cucumber/cucumber` (aliases and `import * as` work), and Python files that
+import `given`, `when`, `then`, `step` from `pytest_bdd` or `behave`. A function
+named `given` from anywhere else is not a step. Plain `.js` files are not
+parsed by the extractor and `require` is not read, so they have no step nodes.
+
+Patterns understood: plain text, Cucumber expressions (`{string}`, `{int}`,
+`{float}`, `{word}`, `{}`, optional `(s)`, alternation `a/b`), `parsers.parse` and
+`parsers.cfparse` (fields `{name}`, `{name:d}`, `{name:f}`, `{name:w}`; matched
+without regard to case, like `parse`), behave's plain strings (`parse` syntax),
+and regular expressions (`/.../`, `parsers.re`, `re.compile`). Anything else
+(a computed pattern, an f-string, a custom parameter type, a regular expression
+flag other than `i` in Cucumber.js, syntax Python's `re` reads differently,
+`use_step_matcher` in a behave repository) stays on the node as
+`evaluated: false` with the `reason`. A pattern from the repository cannot hang
+the build, because `re` is never run on it (nor on a regular expression built
+from it): `stepmatch` parses every pattern into a small tree of a supported
+subset (literals and escapes, `.`, character classes, `\d \w \s` and their
+opposites, groups, alternation, `? * + {m,n}`, `^`, `$`), compiles it to a
+Thompson NFA and simulates it with a set of states, so a match costs at most
+states times the length of the step text, however the pattern is written.
+Look-around, back references, `\b`, inline flags, possessive forms and `{,n}`
+are not evaluated. Limits: pattern 300 characters, 1000 states after `{m,n}`
+is expanded, groups nested 40 deep, step text 200 characters, a step text with
+a line break (or, for Cucumber.js, a character beyond the BMP) is not answered by a
+pattern. One build has a work budget of 10 million units (`MAX_WORK`): compiling
+a definition costs its pattern characters plus its states, and matching costs
+one unit per definition tried and per state visited. Definitions are compiled in
+id order; past the budget the rest are "not evaluated: the matching limit of the
+build was reached". A step that needs a pattern after the budget is spent is
+`unknown` ("the matching limit of the build was reached"), in the fixed order of
+the build. The extractor, which cannot see that budget, gives each step file a
+quarter of it (2.5 million units) for compiling the definitions it holds, in
+source order, and keeps the rest as "not evaluated". Measured at 0.2 to 0.9
+microseconds a unit, the build's budget is 2 to 9 seconds of work at most,
+however many definitions and steps there are, and a step file's budget 0.5 to 2
+seconds more (files are read once each, so that is linear in their number). Plain text
+patterns are looked up, not simulated, and the answer for a step is kept for its
+keyword and text (a cache of at most 50,000 answers).
+An unknown or ambiguous step stores its first 5 candidates (in id order) and the
+total, so its stored size does not grow with the number of definitions;
+`feature-map` shows both (`candidates`, `candidates_total`). Where the tools differ the pattern's own
+tool decides: Cucumber.js searches, `\d \w` are ASCII, `\s` is JavaScript's set
+and `$` is the end of the text; `parse`, `cfparse` and `parsers.re` match the
+whole text with Python's Unicode classes, and `parse` ignores case. A Cucumber
+`{float}` followed by a digit or another parameter is not evaluated (Cucumber's
+float starts with a look-ahead that reads the rest of the text), and neither is a
+`parse` field name used twice (`parse` compares the values).
+
+Matching follows Cucumber. The keyword does not matter for Cucumber.js and for
+behave's `step`; it does for pytest-bdd and behave's `given`/`when`/`then`
+(`And`/`But` take the keyword before them; a leading `And`, `But` or `*` has none, so a
+keyed definition that matches it makes the step unknown). The Background steps
+of the feature and of the enclosing `Rule` belong to every scenario. An outline
+is matched once per example row with the values filled in (at most 100 rows; a
+step with a parameter is unknown if rows were cut). Table rows and doc string
+lines are not steps. All step definitions of the repository are candidates for
+every `.feature` file (an English one; other languages are not read); in a
+repository that mixes frameworks a step both match is ambiguous.
+
+The result is one `STEP_DEFINED_BY` edge from the scenario to the step
+definition, with the step `lines` in its props, `resolved: syntactic`, pass
+`step-match` and confidence 0.95 for a plain pattern or 0.8 for one with
+placeholders or a regular expression. A step that matches several definitions
+gives no edge and is listed as `ambiguous` with its candidates; one that matches
+none is `unmatched`; one a definition that was not evaluated could match is
+`unknown` (not unmatched). They are stored in the `step_results` table. Nothing is derived in a repository without
+step definitions.
+
+A step definition links to the code it calls like a test function does: a
+`TESTED_BY` edge from the code to the step definition, through the same import
+bindings and with the same limits (see above). A call belongs to the innermost
+step definition that holds it, also when the callback is an arrow function or
+an anonymous function; stacked decorators of one function each get the call.
+Calls carry a line and no column, so a call on a line that more than one step
+definition could own (two definitions on one line, or one that ends on the line
+where the next begins) gets no edge, not a guess. Code that is called only by a
+step definition counts as tested in `untested` (it has a `TESTED_BY` edge), so
+`untested` lists one symbol less on this repository than before step
+definitions were read; a step that nothing checks still makes its code "tested".
+`tests SYMBOL` shows the step definitions that call a symbol, with their
+scenarios. `feature-map` lists the functions and classes its scenarios' step
+definitions call under `code`.
+
+Not linked: code reached only through a helper function, a method, an instance,
+a callback passed by name (`Given('x', doIt)`), hooks, `World` objects and
+plugins; TypeScript default imports and path aliases; JavaScript step files;
+Reqnroll, SpecFlow and other frameworks; custom parameter types. A step with
+no edge is not proof the step does nothing.
+
+The edges and results depend on several files, so every build derives them again
+for the whole snapshot and replaces them as a unit (incremental equals full).
+A store written before step definitions were read has its Python, TypeScript and
+`.feature` files read again on the next build (`FileFacts.version`).
+`impact`, `orphans`, `references`, `imports`, the graph view and the advise
+counts are as they were: step nodes and the two coverage edge types are left
+out of the whole-graph readers.
 
 ### Release
 

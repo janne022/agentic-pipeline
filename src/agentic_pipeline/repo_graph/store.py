@@ -23,8 +23,9 @@ from .docs import (
 from ..manifest import normalise_feature_name
 from .extract import ExtractedGraph, file_children
 from .featuremap import (
-    CODE_NOT_LINKED,
     DEFAULT_MAX_BYTES,
+    MAX_LISTED,
+    code_summary,
     bound_listing,
     bound_result,
     match_features,
@@ -32,6 +33,7 @@ from .featuremap import (
 from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
 from .tested_by import CAVEAT as TESTED_BY_CAVEAT
+from .steps import STEP_DEFINED_BY, StepLinks
 from .tested_by import TESTED_BY, is_test_file, top_level_ids
 
 _LOG = logging.getLogger(__name__)
@@ -45,6 +47,11 @@ ACTIVE_MARKER = "active.json"
 _BATCH_ROWS = 500
 _BATCH_CHARS = 1_000_000
 _SQLITE_PARAMS = 900
+
+# Edge types derived for the whole snapshot (not owned by one file). The whole-graph
+# readers were written without them and must give the same answer with them.
+DERIVED_EDGE_TYPES = (TESTED_BY, STEP_DEFINED_BY)
+_NOT_DERIVED = "type NOT IN (" + ", ".join(f"'{t}'" for t in DERIVED_EDGE_TYPES) + ")"
 
 # The three edge types the markdown pass owns as one set (card t_52d5b97c D2.1).
 DOC_EDGE_TYPES = ("DOCUMENTED_BY", "RATIONALE_FOR", "SUPERSEDES")
@@ -113,6 +120,7 @@ class GraphStore:
             self._replace_doc_edges(extracted.doc_edges)
             self._replace_declared(extracted)
             self._replace_tested_by(extracted.tested_by_edges)
+            self._replace_steps(extracted.steps)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
         # After the file rows: `_delete_file` clears every edge touching a
@@ -120,6 +128,7 @@ class GraphStore:
         self._replace_doc_edges(extracted.doc_edges)
         self._replace_declared(extracted)
         self._replace_tested_by(extracted.tested_by_edges)
+        self._replace_steps(extracted.steps)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
 
@@ -192,7 +201,45 @@ class GraphStore:
         )
 
     def _replace_tested_by(self, edges) -> None:
-        """Bring the TESTED_BY rows to the derived set, writing only the change.
+        """Bring the TESTED_BY rows to the derived set, writing only the change."""
+        self._replace_derived_edges(TESTED_BY, edges, "tested-by")
+
+    def _replace_steps(self, links: StepLinks) -> None:
+        """Bring the STEP_DEFINED_BY rows and the unmatched-step rows to the derived set.
+
+        The edges go through the same function as TESTED_BY. The steps that
+        gave no edge (``step_results``) go the same way, by scenario.
+        """
+        self._replace_derived_edges(STEP_DEFINED_BY, links.edges, "steps")
+        rows = [
+            list(row) for row in links.rows
+            if _storable([value for value in row if isinstance(value, str)])
+        ]
+        # Like the edges: only the scenarios whose rows differ are rewritten, so a
+        # build after a small change writes a small change, not every row again.
+        wanted = {tuple(row): row for row in rows}
+        have = {
+            tuple(row)
+            for row in self.connection.execute(
+                "SELECT scenario, line, keyword, text, status, detail_json FROM step_results"
+            ).fetchall()
+        }
+        changed = {row[0] for row in have.symmetric_difference(wanted)}
+        if not changed:
+            return
+        if len(changed) * 2 > len({row[0] for row in have} | {row[0] for row in wanted}):
+            self.connection.execute("DELETE FROM step_results")
+            self._insert_rows("step_results", [wanted[key] for key in sorted(wanted, key=_row_order)])
+            return
+        for fragment, params in self._in_lists(sorted(changed)):
+            self.connection.execute(f"DELETE FROM step_results WHERE scenario IN {fragment}", params)
+        self._insert_rows(
+            "step_results",
+            [wanted[key] for key in sorted(wanted, key=_row_order) if key[0] in changed],
+        )
+
+    def _replace_derived_edges(self, edge_type: str, edges, label: str) -> None:
+        """Bring the rows of one derived edge type to the derived set, writing only the change.
 
         Like the doc edges the set is derived for the whole snapshot, so no file
         owns a row. After `_upsert_file_rows` the rows left are those whose two
@@ -207,14 +254,8 @@ class GraphStore:
                 edge.src, edge.dst, edge.type, edge.resolved, edge.confidence,
                 edge.pass_name, edge.span_start, edge.span_end, _json(edge.props),
             ]
-            try:
-                for value in row:
-                    if isinstance(value, str):
-                        value.encode("utf-8")
-                        if "\x00" in value:
-                            raise ValueError("a value holds a NUL character")
-            except (UnicodeEncodeError, ValueError) as exc:
-                _LOG.warning("tested-by: edge not stored (%s)", getattr(exc, "reason", exc))
+            if not _storable(row):
+                _LOG.warning("%s: edge not stored (a value is not valid text)", label)
                 continue
             wanted[tuple(row)] = row
         have = {
@@ -222,20 +263,20 @@ class GraphStore:
             for row in self.connection.execute(
                 "SELECT src, dst, type, resolved, confidence, pass_name, span_start, "
                 "span_end, props_json FROM edges WHERE type = ?",
-                [TESTED_BY],
+                [edge_type],
             ).fetchall()
         }
         stale = have - set(wanted)
         if len(stale) * 2 > len(have):
-            self.connection.execute("DELETE FROM edges WHERE type = ?", [TESTED_BY])
+            self.connection.execute("DELETE FROM edges WHERE type = ?", [edge_type])
             have = set()
         else:
-            self._delete_edge_pairs(sorted({(r[0], r[1]) for r in stale}))
+            self._delete_edge_pairs(edge_type, sorted({(r[0], r[1]) for r in stale}))
             have -= stale
         self._insert_rows("edges", [wanted[key] for key in sorted(wanted, key=lambda k: (k[0], k[1])) if key not in have])
 
-    def _delete_edge_pairs(self, pairs: list[tuple[str, str]]) -> None:
-        """Delete the TESTED_BY rows between these (src, dst) pairs, as text on DuckDB."""
+    def _delete_edge_pairs(self, edge_type: str, pairs: list[tuple[str, str]]) -> None:
+        """Delete the rows of one edge type between these (src, dst) pairs, as text on DuckDB."""
         if self.backend == DUCK:
             for start in range(0, len(pairs), 500):
                 values = ", ".join(
@@ -243,14 +284,14 @@ class GraphStore:
                     for src, dst in pairs[start:start + 500]
                 )
                 self.connection.execute(
-                    "DELETE FROM edges WHERE type = 'TESTED_BY' AND (src, dst) IN "
+                    f"DELETE FROM edges WHERE type = {_sql_literal(edge_type)} AND (src, dst) IN "
                     f"(SELECT * FROM (VALUES {values}) AS gone(src, dst))"
                 )
             return
         for src, dst in pairs:
             self.connection.execute(
                 "DELETE FROM edges WHERE type = ? AND src = ? AND dst = ?",
-                [TESTED_BY, src, dst],
+                [edge_type, src, dst],
             )
 
     def _insert_rows(self, table: str, rows: list[list[Any]]) -> None:
@@ -410,6 +451,14 @@ class GraphStore:
                 name VARCHAR,
                 paths_json VARCHAR
             );
+            CREATE TABLE IF NOT EXISTS step_results (
+                scenario VARCHAR,
+                line INTEGER,
+                keyword VARCHAR,
+                text VARCHAR,
+                status VARCHAR,
+                detail_json VARCHAR
+            );
             CREATE TABLE IF NOT EXISTS cochange (
                 src VARCHAR,
                 dst VARCHAR,
@@ -506,7 +555,7 @@ class GraphStore:
                         node.file,
                         node.span[0] if node.span else None,
                         node.span[1] if node.span else None,
-                        _json(node.props),
+                        _json(_stored_props(node)),
                     ]
                 )
             for edge in facts.edges:
@@ -572,20 +621,22 @@ class GraphStore:
         issue one query per node.
         """
         return self._query_nodes(
-            "SELECT * FROM nodes ORDER BY id", []
+            "SELECT * FROM nodes WHERE type <> 'step' ORDER BY id", []
         )
 
     def all_edges(self) -> list[dict[str, Any]]:
-        """Every edge row but TESTED_BY, ordered for determinism.
+        """Every edge row but the derived coverage edges, ordered for determinism.
 
         The whole-snapshot readers (the graph view) were written for the edges
-        that exist without the tests pass and must give the same answer with it.
-        `neighbors` and the `tests` and `untested` queries show TESTED_BY.
+        that exist without the tests and step passes and must give the same
+        answer with them: no TESTED_BY, no STEP_DEFINED_BY, and no step nodes
+        (see `all_nodes`). `neighbors`, `tests`, `untested` and `feature-map`
+        show them.
         """
         return self._query_edges(
-            "SELECT * FROM edges WHERE type <> ? "
+            f"SELECT * FROM edges WHERE {_NOT_DERIVED} "
             "ORDER BY src, dst, type, resolved, pass_name",
-            [TESTED_BY],
+            [],
         )
 
     def latest_snapshot(self) -> dict[str, Any]:
@@ -623,12 +674,12 @@ class GraphStore:
                 [value],
             )
         if kind == "neighbors":
-            # A TESTED_BY edge shows on the code node it starts at, not on the
-            # test node it points to: that node's neighbors are as they were.
+            # A derived edge shows on the node it starts at, not on the one it
+            # points to: that node's neighbors are as they were.
             return self._query_edges(
-                "SELECT * FROM edges WHERE (src = ? OR dst = ?) "
-                "AND (type <> ? OR src = ?) ORDER BY src, dst, type",
-                [value, value, TESTED_BY, value],
+                f"SELECT * FROM edges WHERE (src = ? OR dst = ?) "
+                f"AND ({_NOT_DERIVED} OR src = ?) ORDER BY src, dst, type",
+                [value, value, value],
             )
         if kind == "cochange":
             return self._cochange(value)
@@ -707,8 +758,8 @@ class GraphStore:
     def _orphans(self) -> list[dict[str, Any]]:
         changes, pairs = self._history_rows()
         return adjudication_queue(
-            nodes=self._query_nodes("SELECT * FROM nodes", []),
-            edges=self._query_edges("SELECT * FROM edges WHERE type <> ?", [TESTED_BY]),
+            nodes=self._query_nodes("SELECT * FROM nodes WHERE type <> 'step'", []),
+            edges=self._query_edges(f"SELECT * FROM edges WHERE {_NOT_DERIVED}", []),
             last_changed={path: (sha, date) for path, sha, date in changes},
             pairs=((src, dst) for src, dst, _ in pairs),
         )
@@ -716,14 +767,17 @@ class GraphStore:
     def all_facts(self) -> dict[str, list[dict[str, Any]]]:
         """One decoded read of both tables, for whole-graph consumers.
 
-        Without TESTED_BY, like `all_edges`: the closure was written for the
-        other edges and must not reach a test through a coverage link.
+        Without the derived edges and step nodes, like `all_edges`: the closure
+        was written for the other edges and must not reach a test or a scenario
+        through a coverage link.
         """
         return {
-            "nodes": self._query_nodes("SELECT * FROM nodes ORDER BY id", []),
+            "nodes": self._query_nodes(
+                "SELECT * FROM nodes WHERE type <> 'step' ORDER BY id", []
+            ),
             "edges": self._query_edges(
-                "SELECT * FROM edges WHERE type <> ? ORDER BY src, dst, type, pass_name",
-                [TESTED_BY],
+                f"SELECT * FROM edges WHERE {_NOT_DERIVED} ORDER BY src, dst, type, pass_name",
+                [],
             ),
         }
 
@@ -792,9 +846,11 @@ class GraphStore:
 
         Docs and decisions come from the `documentation` logic applied to the
         feature's own file and to the declared `paths` (a path may be a
-        directory, so it is used as written). Step definitions and code are not
-        linked yet (#421): `code` says so, so an empty list is not read as
-        "no code".
+        directory, so it is used as written). Each scenario lists the step
+        definitions its steps match and the steps that gave no link
+        (unmatched, ambiguous, unknown); the feature lists the code those step
+        definitions call (`TESTED_BY`). `code` says what is linked and what
+        is not, so an empty list is not read as "no code".
         """
         # An argument that is not valid text (a command-line byte that does not
         # decode leaves a lone surrogate) is shown with the escape written out:
@@ -850,12 +906,14 @@ class GraphStore:
                         },
                     })
             scenarios.sort(key=lambda s: (s["span"] or [0, 0], s["id"]))
+            code = self._step_links(scenarios)
             # The declared paths come once, as `paths`, a list that can be cut.
             props = {k: v for k, v in node["props"].items() if k != "paths"}
             entries.append({
                 "feature": {**node, "props": props},
                 "paths": declared.get(normalise_feature_name(node["name"]), []),
                 "scenarios": scenarios,
+                "code": code,
                 "documents": list(documents.values()),
                 "decisions": list(decisions.values()),
             })
@@ -865,11 +923,136 @@ class GraphStore:
                 "match": how,
                 "features": entries,
                 "candidates": candidates,
-                "code": CODE_NOT_LINKED,
+                "code": self._code_summary(),
                 "caveat": CAVEAT,
             },
             DEFAULT_MAX_BYTES,
         )
+
+    def _code_summary(self) -> dict[str, Any]:
+        rows = self._query_nodes("SELECT * FROM nodes WHERE type = 'step'", [])
+        note = self._linking_note()
+        if not rows:
+            none = (
+                "no step definition was found in this snapshot, so no step is matched "
+                "and the unmatched, ambiguous and unknown lists are empty"
+            )
+            note = f"{note}; {none}" if note else none
+        return code_summary(
+            len(rows),
+            sum(1 for r in rows if not r["props"].get("evaluated")),
+            TESTED_BY_CAVEAT,
+            note,
+        )
+
+    def _step_links(self, scenarios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Fill each scenario row with its step definitions and unlinked steps.
+
+        Returns the code of these scenarios: the functions and classes their
+        step definitions call, one row each, with the definitions they are
+        reached through.
+        """
+        for scenario in scenarios:
+            for name in ("step_definitions", "unmatched", "ambiguous", "unknown"):
+                scenario[name] = []
+        ids = [s["id"] for s in scenarios]
+        if not ids:
+            return []
+        by_scenario: dict[str, list[dict[str, Any]]] = {}
+        for fragment, params in self._in_lists(ids):
+            for edge in self._query_edges(
+                f"SELECT * FROM edges WHERE type = ? AND src IN {fragment} ORDER BY src, dst",
+                [STEP_DEFINED_BY, *params],
+            ):
+                by_scenario.setdefault(edge["src"], []).append(edge)
+        definitions = self._nodes_by_id(sorted({e["dst"] for es in by_scenario.values() for e in es}))
+        for scenario in scenarios:
+            for edge in by_scenario.get(scenario["id"], []):
+                node = definitions.get(edge["dst"])
+                if node is None:
+                    continue
+                scenario["step_definitions"].append({
+                    "id": node["id"], "name": node["name"], "type": "step",
+                    "file": node["file"], "span": node["span"],
+                    "keyword": node["props"].get("keyword"),
+                    "kind": node["props"].get("kind"),
+                    "lines": edge["props"].get("lines", []),
+                    "confidence": edge["confidence"],
+                })
+            scenario["step_definitions"].sort(
+                key=lambda d: ((d["lines"] or [0])[0], d["id"])
+            )
+        try:
+            results = []
+            for fragment, params in self._in_lists(ids):
+                results.extend(self.connection.execute(
+                    "SELECT scenario, line, keyword, text, status, detail_json "
+                    f"FROM step_results WHERE scenario IN {fragment} ORDER BY scenario, line, status",
+                    params,
+                ).fetchall())
+        except Exception:  # a snapshot built before step definitions were read
+            results = []
+        row_of = {s["id"]: s for s in scenarios}
+        for scenario_id, line, keyword, text, status, detail in results:
+            info = json.loads(detail)
+            candidates = info.get("candidates", [])
+            row: dict[str, Any] = {"line": line, "keyword": keyword, "name": text}
+            if status != "unmatched":
+                row["candidates"] = candidates[:MAX_LISTED]
+                row["candidates_total"] = max(int(info.get("total", 0)), len(candidates))
+            if info.get("reason"):
+                row["reason"] = info["reason"]
+            if status in row_of[scenario_id]:
+                row_of[scenario_id][status].append(row)
+        step_ids = sorted({d["id"] for s in scenarios for d in s["step_definitions"]})
+        via: dict[str, list[str]] = {}
+        for fragment, params in self._in_lists(step_ids):
+            for edge in self._query_edges(
+                f"SELECT * FROM edges WHERE type = ? AND dst IN {fragment} ORDER BY src, dst",
+                [TESTED_BY, *params],
+            ):
+                via.setdefault(edge["src"], []).append(edge["dst"])
+        code = []
+        for node in self._nodes_by_id(sorted(via)).values():
+            steps = sorted(set(via[node["id"]]))
+            code.append({
+                "id": node["id"], "name": node["name"], "type": node["type"],
+                "file": node["file"], "span": node["span"],
+                "steps": steps[:MAX_LISTED], "steps_total": len(steps),
+            })
+        code.sort(key=lambda c: (c["file"] or "", (c["span"] or [0])[0], c["id"]))
+        return code
+
+    def _nodes_by_id(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for fragment, params in self._in_lists(ids):
+            for row in self._query_nodes(f"SELECT * FROM nodes WHERE id IN {fragment}", params):
+                out[row["id"]] = row
+        return out
+
+    def _scenarios_of_steps(self, step_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """The scenarios linked to each step definition, by definition id."""
+        edges: dict[str, list[dict[str, Any]]] = {}
+        for fragment, params in self._in_lists(step_ids):
+            for edge in self._query_edges(
+                f"SELECT * FROM edges WHERE type = ? AND dst IN {fragment} ORDER BY dst, src",
+                [STEP_DEFINED_BY, *params],
+            ):
+                edges.setdefault(edge["dst"], []).append(edge)
+        scenarios = self._nodes_by_id(sorted({e["src"] for es in edges.values() for e in es}))
+        out: dict[str, list[dict[str, Any]]] = {}
+        for step_id, rows in edges.items():
+            listed = [
+                {
+                    "id": scenarios[e["src"]]["id"], "name": scenarios[e["src"]]["name"],
+                    "file": scenarios[e["src"]]["file"], "span": scenarios[e["src"]]["span"],
+                    "lines": e["props"].get("lines", []),
+                }
+                for e in rows if e["src"] in scenarios
+            ]
+            listed.sort(key=lambda r: (r["file"] or "", (r["span"] or [0])[0], r["id"]))
+            out[step_id] = listed
+        return out
 
     def _linking_note(self) -> str | None:
         """Why an empty answer may mean nothing was read, or None."""
@@ -898,12 +1081,8 @@ class GraphStore:
             if edge["src"] in wanted:
                 edges.setdefault(edge["src"], []).append(edge)
         targets = sorted({e["dst"] for rows in edges.values() for e in rows})
-        by_id: dict[str, dict[str, Any]] = {}
-        for start in range(0, len(targets), 500):
-            part = targets[start:start + 500]
-            marks = ", ".join("?" for _ in part)
-            for row in self._query_nodes(f"SELECT * FROM nodes WHERE id IN ({marks})", part):
-                by_id[row["id"]] = row
+        by_id = self._nodes_by_id(targets)
+        linked = self._scenarios_of_steps([t for t in targets if by_id.get(t, {}).get("type") == "step"])
         entries = []
         for row in symbols:
             tests = []
@@ -911,7 +1090,7 @@ class GraphStore:
                 target = by_id.get(edge["dst"])
                 if target is None:
                     continue
-                tests.append({
+                entry = {
                     "id": target["id"], "name": target["name"], "type": target["type"],
                     "file": target["file"], "span": target["span"],
                     "edge": {
@@ -919,7 +1098,14 @@ class GraphStore:
                         "confidence": edge["confidence"], "pass_name": edge["pass_name"],
                         "span": edge["span"], "props": edge["props"],
                     },
-                })
+                }
+                if target["type"] == "step":
+                    # A step definition is a test of the code it calls; the
+                    # scenarios that use it say which behaviour that is.
+                    scenarios = linked.get(target["id"], [])
+                    entry["scenarios"] = scenarios[:MAX_LISTED]
+                    entry["scenarios_total"] = len(scenarios)
+                tests.append(entry)
             tests.sort(key=lambda t: (t["file"] or "", t["edge"]["span"] or [0, 0], t["id"]))
             entries.append({
                 "id": row["id"], "name": row["name"], "type": row["type"],
@@ -1078,8 +1264,23 @@ def load_state(store_path: Path) -> tuple[dict[str, FileFacts], str | None, str 
             raw["lang"], raw["file_id"], nodes, edges,
             raw.get("props", {}), raw.get("digest", ""),
             None if stored is None else tuple(stored),
+            int(raw.get("version", 0)),
         )
     return facts, data.get("git_sha"), data.get("snapshot_id")
+
+
+#: What the step matching reads from a scenario's facts. It stays in the facts
+#: of the file (``files`` table), not in the node row, so that every reader of
+#: the node rows (the graph view, ``neighbors``, ``definition``) shows a
+#: scenario as it did before step definitions were read.
+_MATCHING_INPUTS = ("background", "examples")
+
+
+def _stored_props(node: Any) -> dict[str, Any]:
+    props = node.props
+    if node.type == "scenario" and any(key in props for key in _MATCHING_INPUTS):
+        return {k: v for k, v in props.items() if k not in _MATCHING_INPUTS}
+    return props
 
 
 def _facts_dict(facts: FileFacts) -> dict[str, Any]:
@@ -1115,6 +1316,7 @@ def _facts_dict(facts: FileFacts) -> dict[str, Any]:
         "props": facts.props,
         "digest": facts.digest,
         "bindings": None if facts.bindings is None else list(facts.bindings),
+        "version": facts.version,
     }
 
 
@@ -1223,6 +1425,24 @@ class _PendingRows:
 
     def edge_rows(self) -> list[list[Any]]:
         return [row for row in self._edges if row is not None]
+
+
+def _row_order(row: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The order `step_results` rows are written in: scenario, line, status."""
+    return (row[0], row[1], row[4])
+
+
+def _storable(row: list[Any]) -> bool:
+    """False if a text value cannot be stored: not valid UTF-8, or it holds a NUL."""
+    for value in row:
+        if isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                return False
+            if "\x00" in value:
+                return False
+    return True
 
 
 def _text_safe(value: Any) -> bool:

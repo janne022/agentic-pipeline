@@ -270,8 +270,12 @@ class TestFeatureMap:
         assert decision["key"] == "cart-rules"
         assert decision["path"] == "docs/decisions/cart-rules.md"
         assert decision["via"] == ["src/cart"]
-        assert result["code"]["linked"] is False
-        assert "#421" in result["code"]["reason"]
+        assert result["code"]["linked"] is True
+        assert result["code"]["step_definitions"] == 0
+        assert "no step definition" in result["code"]["note"]
+        assert "static trace" in result["code"]["caveat"]
+        assert entry["code"] == []
+        assert all(s["step_definitions"] == s["unmatched"] == [] for s in entry["scenarios"])
         assert result["candidates"] == []
         assert result["omitted"] == {"rows": 0, "bytes": 0}
 
@@ -315,7 +319,7 @@ class TestFeatureMap:
         assert result["features"] == []
         assert result["candidates"] == []
         assert result["match"] == "none"
-        assert result["code"]["linked"] is False
+        assert result["code"]["linked"] is True
 
     def test_an_empty_snapshot_name_is_an_empty_result(self, tmp_path: Path) -> None:
         report = build_graph(_repo(tmp_path), incremental=False)

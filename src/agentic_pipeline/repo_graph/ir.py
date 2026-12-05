@@ -43,6 +43,11 @@ class FileFacts:
     # or one the parser did not read. The TESTED_BY pass needs them, so a stored
     # parsed file with None is parsed again.
     bindings: tuple[dict[str, Any], ...] | None = None
+    # What the extractor knew when it read the file (see `extract.FACTS_VERSION`).
+    # Facts stored by an older extractor have a lower number and the file is read
+    # again, so a feature or a step definition an older build could not see is
+    # not hidden by the cache.
+    version: int = 0
 
 
 @dataclass(frozen=True)
