@@ -132,6 +132,10 @@ jobs:
           echo "::error::guard hook exited $ALLOW_RC for ls, expected 0"
           exit 1
         fi
+    - name: Smoke test the wheel's gate entry
+      run: |
+        set -euo pipefail
+        bash scripts/smoke_gate_wheel.sh dist/*.whl
     - name: Write SHA256SUMS
       run: |
         set -euo pipefail
