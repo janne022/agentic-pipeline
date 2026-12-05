@@ -222,25 +222,56 @@ name = "controller-git-through-one-module"
 kind = "banned-call"
 modules = ["controller", "_controller_*"]
 except_modules = ["_controller_git"]
-calls = ["subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "os.system"]
-reason = "the controller runs git only through _controller_git (#574) so one place sets the environment, config and timeouts"
+calls = ["subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "os.system", "argv-git:*"]
+reason = "the controller runs git only through _controller_git (#574) so one place sets the environment, config and timeouts; the shared runners of process_supervisor (run_group_with_timeout, run_isolated, spawn) with a literal git argv count as direct calls (#627)"
 
 [[tool.apipe.architecture.contracts]]
 name = "no-os-system"
 kind = "banned-call"
 modules = ["*"]
 calls = ["os.system", "os.popen", "os.spawn*"]
-reason = "os.system, os.popen and os.spawn* go through a shell or take no checked argument list; use subprocess with an argv. Import aliases and getattr with a literal name are resolved; dynamic imports and shell=True through **kwargs are not seen (#611)"
+reason = "os.system, os.popen and os.spawn* go through a shell or take no checked argument list; use subprocess with an argv. Import aliases, assignment aliases (sp = subprocess) and getattr with a literal name are resolved; a star import of a module with a banned call fails"
 
 [[tool.apipe.architecture.contracts]]
 name = "no-shell-true"
 kind = "banned-call"
 modules = ["*"]
-calls = ["kw:shell=True"]
-reason = "a shell parses its input; run an argv list unless the command is operator-written manifest text"
+calls = ["kw:shell=True", "kw:shell=<dynamic>"]
+reason = "a shell parses its input; run an argv list unless the command is operator-written manifest text. A subprocess call with **kwargs or a shell value that is not the literal False counts as shell=True (#611)"
 
 [[tool.apipe.architecture.contracts.exceptions]]
 module = "runner"
 call = "kw:shell=True"
 issue = "#609"
 why = "manifest-written gate commands run through a shell"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+module = "runner"
+call = "kw:shell=<dynamic>"
+issue = "#609"
+why = "_run_program forwards the shell= of the manifest-written gate commands; same decision as above"
+
+[[tool.apipe.architecture.contracts]]
+name = "no-dynamic-imports"
+kind = "banned-call"
+modules = ["*"]
+calls = ["importlib.import_module", "importlib.__import__", "__import__"]
+reason = "a dynamic import hides a dependency from every import contract; import statically, or name the module here with its reason (#611)"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+module = "contractorphans"
+call = "__import__"
+issue = "#611"
+why = "imports a module named in a contract at check time; the name is data"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+module = "feature_surfaces"
+call = "__import__"
+issue = "#611"
+why = "resolves the CLI entry points lazily by name to introspect them (see #607)"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+module = "repo_graph.store"
+call = "importlib.import_module"
+issue = "#611"
+why = "probes whether the optional duckdb dependency is installed"
