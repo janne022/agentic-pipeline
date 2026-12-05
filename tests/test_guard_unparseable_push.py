@@ -129,10 +129,26 @@ def test_continued_push_after_comment_to_main_is_still_refused(continuation):
 
 
 def test_chain_of_continuations_after_comment():
-    allowed = f"# note `\n{PUSH} `\n  origin `\n  HEAD:refs/heads/claude/x"
-    assert not _blocked(allowed), repr(allowed)
-    refused = f"# note `\n{PUSH} `\n  origin `\n  main"
-    assert _blocked(refused), repr(refused)
+    # a second backquote closes a substitution in bash, so the chain is not safe in both readings
+    for tail in ("HEAD:refs/heads/claude/x", "main"):
+        refused = f"# note `\n{PUSH} `\n  origin `\n  {tail}"
+        assert _blocked(refused), repr(refused)
+
+
+@pytest.mark.parametrize("substituted", ["./evil.sh", "main", "HEAD:main", "--all", "echo main"])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_backquote_substitution_as_refspec_after_comment_is_refused(substituted, eol):
+    # PowerShell: the joined push `git push origin ./evil.sh`; bash: the output of the
+    # substitution is the refspec. Both readings must be allowed.
+    command = eol.join(["# note `", f"{PUSH} origin `", f"{substituted} `"])
+    assert _blocked(command), repr(command)
+    command = eol.join(["# note `", f"{PUSH} origin `", f"{substituted} `", "echo done"])
+    assert _blocked(command), repr(command)
+
+
+def test_dollar_paren_in_the_rest_of_a_continued_push_is_refused():
+    command = f"# note `\n{PUSH} origin `\n  HEAD:refs/heads/claude/$(echo x)"
+    assert _blocked(command), repr(command)
 
 
 # Requirement 5: `file://C:/x` is a drive path on Windows, not a share.

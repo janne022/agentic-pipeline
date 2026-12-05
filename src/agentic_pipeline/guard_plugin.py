@@ -427,7 +427,8 @@ def _push_readings(command: str) -> list[str]:
         stripped = line.rstrip("\r")
         final = stripped.endswith("`")
         if final:
-            if previous_swallowed and _continues_like_powershell(lines, number):
+            if (previous_swallowed and _continues_like_powershell(lines, number)
+                    and _joined_reading_is_safe_in_bash(lines, number)):
                 second.append(_joined_chain(lines, number))
             else:
                 second.append(stripped[:-1] if previous_swallowed else "")
@@ -452,6 +453,17 @@ def _continues_like_powershell(lines: list[str], number: int) -> bool:
         return following.strip() != ""
     first = following.split(None, 1)[0] if following.strip() else ""
     return ":" in first or "/" in first
+
+
+def _joined_reading_is_safe_in_bash(lines: list[str], number: int) -> bool:
+    """The joined (PowerShell) reading may replace the bash reading only when bash
+    cannot take a refspec from a substitution: the text has exactly two backquotes
+    (the comment line's and the one ending ``lines[number]``), so the second is
+    unmatched, and no ``$(``. A third backquote may close a substitution in bash
+    (a continued push line, then ``./evil.sh`` and a closing backquote), whose
+    output is the refspec."""
+    text = "\n".join(lines)
+    return text.count("`") == 2 and "$(" not in text
 
 
 def _joined_chain(lines: list[str], number: int) -> str:
