@@ -267,6 +267,7 @@ def test_a_checker_with_only_plain_options_stays_a_command_that_makes_no_directo
     "RUFF_CACHE_DIR=X ruff check .", "MYPY_CACHE_DIR=X mypy src",
     "export PYTEST_ADDOPTS=--basetemp=X; pytest -q", "PYTEST_ADDOPTS=--basetemp=X; pytest -q",
     "export PYTEST_ADDOPTS=--basetemp=X\npytest -q",
+    "HYPOTHESIS_STORAGE_DIRECTORY=X pytest", "export HYPOTHESIS_STORAGE_DIRECTORY=X; pytest -q",
 ])
 @pytest.mark.parametrize("shape", ["{t} && cd X && " + PUSH, "{t}; cd X; " + PUSH,
                                    "{t}; git -C X push origin HEAD:refs/heads/x"])
