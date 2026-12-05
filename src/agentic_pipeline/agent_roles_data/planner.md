@@ -38,7 +38,13 @@ Produce, for the requested change:
   touches, for the `## Decisions` section (`decision-citation` gate);
 - the files and tests involved, invariants that must not weaken, and the
   failure paths the tests must exercise;
-- what is out of scope.
+- what is out of scope;
+- for a structural rule (a layering, an import ban, a naming or format
+  invariant), its enforcer: the lint rule (`lint:ruff:<code>`), the architecture
+  contract (`contract:<name>`) or the test that fails when it is broken, and an
+  acceptance item that runs it. A new decision record carries it as
+  `enforced_by:` (forms: gate, test, code, hook, ci, lint, contract, none); if nothing can enforce it,
+  say so and open the issue for `none:#<n>`.
 
 Keep it short and concrete; cite file paths.
 

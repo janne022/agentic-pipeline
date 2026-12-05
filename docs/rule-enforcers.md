@@ -20,6 +20,12 @@ new rule has no row.
   - `code:<path>::<name>`: a function or class that implements it, with no rule id;
   - `github:<setting>`: a repository setting, checked by hand through the GitHub API
     (listed in the test: `main-ruleset-required-unit`, `main-ruleset-pull-request`);
+  - `lint:ruff:<code>`: a ruff rule selected in `[tool.ruff.lint]` of `pyproject.toml`
+    (`select` covers a code by prefix; `ignore` removes it);
+  - `lint:mypy:<setting-or-module>`: a `[tool.mypy]` key that is set (for example
+    `strict`), or a module that `files` or a `[[tool.mypy.overrides]]` entry configures;
+  - `contract:<name>`: the `name` of a `[[tool.apipe.architecture.contracts]]` entry of
+    `pyproject.toml` (the manifest `architecture:` section of #601 does not exist yet);
   - `none:#<n>`: nothing enforces it; `#<n>` is an open issue about enforcing or
     dropping it. `none:#475` means no better issue exists yet. `none` is never mixed
     with another form.
@@ -30,6 +36,20 @@ new rule has no row.
   jobs of the latest 140), and the issues cited below. The guard's refusals are in
   the activity ledger of the machine that ran the session, not in the repository,
   so a refusal that stopped something real is not findable here.
+
+## Decisions name their enforcer
+
+Every `accepted` record of `docs/decisions/*.md` carries a non-empty `enforced_by:`
+list in its front matter, in the forms above (#602). The decisions compiler
+(`apipe decisions index --write`, `apipe decisions check`) rejects a record without it,
+an unknown form, and an enforcer that does not exist, naming the record, the entry and
+the reason. Other statuses may carry the field and are checked if they do. The checks
+live in `src/agentic_pipeline/enforcers.py`, shared with `tests/test_rule_enforcers.py`.
+`.apipe/decisions.json`, `apipe decisions list|get` and `apipe install doctor` show it.
+When nothing enforces a decision, write `none:#<issue>` with an issue about enforcing
+or dropping it; do not invent an enforcer. A plan that introduces a structural rule
+names the lint rule, contract or test that enforces it (the planner and spec-verifier
+roles say so).
 
 ## Coverage rule
 

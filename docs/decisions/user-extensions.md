@@ -8,6 +8,9 @@ supersedes: none
 evidence:
   - "Owner request in the agentic-pipeline project, 2026-11-21: users can modify, add, remove or change how their own repo's pipeline works, beyond configuration (own steps, other agents)"
   - "Owner chose 'Go, as designed' on the extensibility design (open line on a closed spine), 2026-11-21"
+enforced_by:
+  - test:tests/test_extensions.py::test_unknown_flow_key_is_refused
+  - test:tests/test_extension_enforcement.py::test_unreadable_manifest_fails_closed
 ---
 
 # User extensions: an open line on a closed spine
