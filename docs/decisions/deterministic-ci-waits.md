@@ -9,6 +9,9 @@ evidence:
   - "Janne-approved CI-reader and opt-in wake-up contract: kanban t_3b550e05"
   - "Native Hermes public begin_scheduled_wait/apply_scheduled_wait_result APIs are deployed separately and are consumed without raw task-status SQL"
   - "PR handoff prevention and local-only native integration: kanban t_1129ee15"
+enforced_by:
+  - test:tests/test_ci_wait.py::test_tick_keeps_changed_pr_head_pending
+  - test:tests/test_ci_wait.py::test_legacy_scheduled_tasks_do_not_starve_due_waits
 ---
 
 # Deterministic CI verdicts and native scheduled waits

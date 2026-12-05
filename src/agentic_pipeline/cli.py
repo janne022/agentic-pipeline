@@ -296,6 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     p_dec_set.add_argument("--revisit-when", default="", dest="revisit_when")
     p_dec_set.add_argument("--supersedes", default=None)
     p_dec_set.add_argument("--evidence", action="append", default=None)
+    p_dec_set.add_argument("--enforced-by", action="append", default=None, dest="enforced_by",
+                           help="what enforces the decision, e.g. test:tests/t.py::test_x or "
+                                "none:#123 (required for an accepted record; repeatable)")
     p_dec_set.add_argument("--decided-at", default=None, dest="decided_at",
                            help="ISO date; defaults to today")
 
@@ -765,7 +768,8 @@ def _decisions_list(dec, repo: Path, args) -> int:
         print("no decision records")
         return 0
     for record in records:
-        print(f"{record.key}\t{record.status}\t{record.scope}\t{record.path}")
+        print(f"{record.key}\t{record.status}\t{record.scope}\t{record.path}\t"
+              f"{','.join(record.enforced_by) or '-'}")
     return 0
 
 def _decisions_get(dec, repo: Path, args) -> int:
@@ -786,6 +790,7 @@ def _decisions_get(dec, repo: Path, args) -> int:
     print(f"{match.key} [{match.status}] scope={match.scope} decided_by="
           f"{match.decided_by} on {match.decided_at}")
     print(f"path: {match.path}")
+    print(f"enforced_by: {', '.join(match.enforced_by) or '(none named)'}")
     if match.superseded_by:
         print(f"superseded by: {match.superseded_by}")
     for section in dec.SECTIONS:
@@ -811,6 +816,7 @@ def _decisions_set(dec, repo: Path, args) -> int:
         revisit_when=args.revisit_when,
         supersedes=args.supersedes,
         evidence=list(args.evidence or []),
+        enforced_by=list(args.enforced_by or []),
     )
     # stdout stays clean for --json consumers: the follow-up hint is on stderr.
     print(f"wrote {path.relative_to(repo).as_posix()}")
@@ -829,6 +835,13 @@ def _decisions_index(dec, repo: Path, args) -> int:
     drift = current != text
 
     if args.write:
+        from . import enforcers
+
+        errors = enforcers.load_checked(repo)[1]
+        if errors:
+            for problem in errors:
+                print(f"decision error: {problem}", file=sys.stderr)
+            return 1
         index.parent.mkdir(parents=True, exist_ok=True)
         index.write_text(text, encoding="utf-8")
         print(f"wrote {dec.INDEX_REL} ({len(json.loads(text)['decisions'])} record(s))")
@@ -845,7 +858,9 @@ def _decisions_index(dec, repo: Path, args) -> int:
 def _decisions_check(dec, repo: Path, args) -> int:
     import json
 
-    records, errors = dec.load_decisions(repo)
+    from . import enforcers
+
+    records, errors = enforcers.load_checked(repo)
     index = repo / dec.INDEX_REL
     problems = list(errors)
     drift = False
