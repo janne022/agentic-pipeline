@@ -469,8 +469,10 @@ _SAFE_OPTIONS = {
 # Variables that give a checker options (a directory to make) outside its command line. The guard
 # does not read the checkers' config files (pytest.ini, pyproject.toml, ...): see docs/install-claude.md.
 _OPTION_VARIABLES = frozenset({
-    "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DEBUG_TEMPROOT", "RUFF_CACHE_DIR", "MYPY_CACHE_DIR",
-    "BLACK_CACHE_DIR", "PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "HYPOTHESIS_STORAGE_DIRECTORY"})
+    "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DEBUG_TEMPROOT", "RUFF_CACHE_DIR",
+    "MYPY_CACHE_DIR", "BLACK_CACHE_DIR", "PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME",
+    "HYPOTHESIS_STORAGE_DIRECTORY",
+})
 _OPTION_VARIABLE_RE = re.compile(r"^(?:\$env:)?([A-Za-z_][A-Za-z0-9_]*)\+?=")
 
 
