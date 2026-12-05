@@ -252,6 +252,20 @@ def test_dynamic_python_import_is_listed_as_not_checked(tmp_path):
     assert "not checked: pkg/api/views.py:2 (dynamic import)" in notes
 
 
+def test_unparsable_python_file_is_listed_not_checked(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "from pkg.core.models import Model\ndef (:\n"})
+    _, notes = gate(repo, changed)
+    assert "not checked: pkg/api/views.py (unparsable)" in notes
+
+
+def test_unparsable_python_file_unchanged_is_not_listed(tmp_path):
+    repo = build(tmp_path, {"pkg/core/broken.py": "def (:\n"})
+    changed = change(repo, {"pkg/api/views.py": "from pkg.core.models import Model\n"})
+    _, notes = gate(repo, changed)
+    assert not any("unparsable" in n for n in notes)
+
+
 def test_typescript_require_is_listed_as_not_checked(tmp_path):
     repo = build(tmp_path)
     changed = change(repo, {"components/button.tsx":

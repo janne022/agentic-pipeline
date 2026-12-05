@@ -51,6 +51,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:advise', 'default', 'Read-only evidence bundle for a migration or architecture decision.', known_gap='#335'),
     _f('cli:agent doctor', 'default', 'Check the role config against the manifest.', discoverable_in=('docs/install-claude.md',), used_by=('owner',)),
     _f('cli:agent init', 'default', 'Write the rendered role config for a harness.', discoverable_in=('docs/install-claude.md',), used_by=('owner',)),
+    _f('cli:architecture export', 'default', 'Export the manifest architecture contracts for a target.', used_by=('owner',), known_gap='#335'),
     _f('cli:board', 'hermes-only', 'Experimental local controller board.', used_by=('owner',), reason='Front end of the Hermes controller.'),
     _f('cli:capabilities', 'internal', 'Report per-harness capabilities from the lifecycle contract table.', used_by=('maintainers',), reason='Maintainer report on the harness lifecycle table.'),
     _f('cli:check', 'default', 'Run the gate ladder against a diff.', wired_by=('vendored gate runner in generated CI workflow',), discoverable_in=('rules block in AGENTS.md',), used_by=('agents', 'CI')),
