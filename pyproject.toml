@@ -249,12 +249,6 @@ except_modules = ["_controller_git"]
 calls = ["subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "os.system"]
 reason = "the controller runs git only through _controller_git (#574) so one place sets the environment, config and timeouts"
 
-[[tool.apipe.architecture.contracts.exceptions]]
-module = "_controller_verification"
-call = "subprocess.Popen"
-issue = "#608"
-why = "process-group kill of the verification command (#370), not git"
-
 [[tool.apipe.architecture.contracts]]
 name = "no-os-system"
 kind = "banned-call"
