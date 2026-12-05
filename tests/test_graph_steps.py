@@ -612,8 +612,10 @@ class TestMatching:
         )
         fit = short._fit_of(None)
         names = {id_: n for n, (d, _) in enumerate(fit.live) for id_ in [d.id]}
-        assert sorted(names[i] for i in ("a", "b", "d")) == sorted(fit.unindexed)
-        assert names["c"] not in fit.unindexed
+        # (those with a prefilter are in ``shaped``, the others in ``unindexed``)
+        unkeyed = sorted([*fit.unindexed, *(p for _, ps in fit.shaped.values() for p in ps)])
+        assert sorted(names[i] for i in ("a", "b", "d")) == unkeyed
+        assert names["c"] not in unkeyed
         # ... and a definition the compile budget cut makes a single hit unknown.
         cut = Matcher([
             StepDef("a", CUCUMBER, None, "expression", "a plain step"),
@@ -1600,10 +1602,11 @@ class TestWholeBuildCost:
         assert (run().evaluated, run().cut) == (matcher.evaluated, matcher.cut)
         result = matcher.match("given", "x")
         assert result.status == "unknown" and result.reason == LIMIT_REASON
-        # The evaluated ones that need "x10", "x11"... cannot match the step, so they are not
-        # counted; "x0" to "x9" have no piece long enough for the index and are.
-        assert result.total == matcher.cut + 10
-        assert [d.id for d in result.definitions] == [f"d{i:03d}" for i in range(MAX_CANDIDATES)]
+        # The evaluated ones cannot match the step (they are at least 2 long and start
+        # with a, b or c: the prefilter), so they are not counted.
+        assert result.total == matcher.cut
+        first = matcher.evaluated  # in id order: the first cut one follows the evaluated
+        assert [d.id for d in result.definitions] == [f"d{i:03d}" for i in range(first, first + MAX_CANDIDATES)]
 
     def test_a_step_file_past_its_compile_budget_keeps_the_rest_as_not_evaluated(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1637,7 +1640,8 @@ class TestWholeBuildCost:
         statuses = [matcher.match("given", f"word {n} 12 abc").status for n in range(size)]
         assert meter.work <= limit + 5_000
         assert "unknown" in statuses, "the limit is reached at both sizes"
-        last = matcher.match("given", "never seen before")
+        # (a step the prefilter would reject, say "never seen before", is not tried at all)
+        last = matcher.match("given", "zzzz never seen before")
         assert last.status == "unknown" and len(last.definitions) <= MAX_CANDIDATES
         assert last.total == size
 

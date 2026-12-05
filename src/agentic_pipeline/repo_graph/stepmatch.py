@@ -178,7 +178,7 @@ def _case_variants(ch: str, js: bool) -> tuple[str, ...]:
 class Char:
     """One character test: a set of ranges and class escapes, maybe negated."""
 
-    __slots__ = ("items", "negated", "js", "icase", "literal", "_memo")
+    __slots__ = ("items", "negated", "js", "icase", "literal", "_memo", "key")
 
     def __init__(
         self, items: Sequence[Any], negated: bool, js: bool, icase: bool
@@ -201,6 +201,8 @@ class Char:
         self.js = js
         self.icase = icase
         self._memo: dict[str, bool] = {}
+        #: What the test depends on, for comparing two tests by content.
+        self.key = (self.items, negated, js, icase)
 
     def _hit(self, ch: str) -> bool:
         for item in self.items:
@@ -729,6 +731,111 @@ def _required_runs(tree: Node) -> tuple[tuple[str, bool], ...]:
     return tuple(out)
 
 
+#: Largest length bound and number of distinct first-character tests a ``Shape`` keeps.
+SHAPE_LENGTH_CAP = 10_000
+SHAPE_FIRST_CAP = 16
+
+
+@dataclass(frozen=True)
+class Shape:
+    """A cheap, sound necessary condition on the text a pattern matches.
+
+    ``lo``/``hi``: length of the matched stretch (``hi`` None: unbounded);
+    ``first``: tests, one of which the first character of a match passes (None: any).
+    ``search``: the match may sit anywhere in the text, else it is the whole text.
+    ``cost``: tree nodes visited building it.
+    """
+
+    lo: int
+    hi: int | None
+    first: tuple[Char, ...] | None
+    search: bool
+    cost: int
+
+    @property
+    def trivial(self) -> bool:
+        return self.lo == 0 and self.hi is None and self.first is None
+
+    @property
+    def signature(self) -> tuple[Any, ...]:
+        keys = None if self.first is None else frozenset(c.key for c in self.first)
+        return (self.lo, self.hi, self.search, keys)
+
+    def passes(self, text: str) -> bool:
+        n = len(text)
+        if n < self.lo or (self.hi is not None and n > self.hi):
+            return False
+        first = self.first
+        if first is None:
+            return True
+        if self.search:
+            return self.lo == 0 or any(c.test(ch) for ch in set(text) for c in first)
+        return n == 0 or any(c.test(text[0]) for c in first)
+
+
+def _shape_of(tree: Node, search: bool) -> Shape:
+    """The ``Shape`` of a tree. Any construct not bounded soundly widens to "any"."""
+    visited = [0]
+
+    def walk(node: Node) -> tuple[int, int | None, list[Char] | None]:
+        visited[0] += 1
+        kind = node[0]
+        if kind == "chr":
+            return 1, 1, [node[1]]
+        if kind == "cat":
+            lo, hi = 0, 0
+            first: list[Char] | None = []
+            open_ = True  # no non-empty child seen yet: the next one can start a match
+            for child in node[1]:
+                clo, chi, cfirst = walk(child)
+                if open_:
+                    first = None if first is None or cfirst is None else first + cfirst
+                    if clo > 0:
+                        open_ = False
+                lo = min(lo + clo, SHAPE_LENGTH_CAP)
+                hi = None if hi is None or chi is None else hi + chi
+                if hi is not None and hi > SHAPE_LENGTH_CAP:
+                    hi = None
+            return lo, hi, first
+        if kind == "alt":
+            parts = [walk(child) for child in node[1]]
+            lo = min(p[0] for p in parts)
+            his = [p[1] for p in parts]
+            hi = None if any(h is None for h in his) else max(h for h in his if h is not None)
+            first = []
+            for p in parts:
+                first = None if first is None or p[2] is None else first + p[2]
+            return lo, hi, first
+        if kind == "rep":
+            clo, chi, cfirst = walk(node[1])
+            low, high = node[2], node[3]
+            if high == 0:
+                return 0, 0, []
+            lo = min(clo * low, SHAPE_LENGTH_CAP)
+            if chi == 0:
+                hi: int | None = 0
+            elif high is None or chi is None:
+                hi = None
+            else:
+                hi = chi * high
+                if hi > SHAPE_LENGTH_CAP:
+                    hi = None
+            return lo, hi, cfirst
+        if kind in ("bol", "eol", "nop"):
+            return 0, 0, []
+        return 0, None, None  # unknown construct: no bound
+
+    lo, hi, first = walk(tree)
+    if first is not None:
+        unique = {c.key: c for c in first}
+        first = list(unique.values()) if len(unique) <= SHAPE_FIRST_CAP else None
+    if search:
+        hi = None
+        if lo == 0:
+            first = None
+    return Shape(lo, hi, None if first is None else tuple(first), search, visited[0])
+
+
 @lru_cache(maxsize=4096)
 def _fold_char(ch: str) -> str:
     if ch.isascii():
@@ -776,6 +883,8 @@ class Compiled:
     #: Literal text every match contains, as ``(text, ignores case)``: the filter
     #: of the step index. A run that ignores case is lower case and ASCII.
     runs: tuple[tuple[str, bool], ...] = ()
+    #: For a pattern with no usable literal (``runs`` empty): the prefilter.
+    shape: Shape | None = None
 
     @property
     def evaluated(self) -> bool:
@@ -819,6 +928,8 @@ def compile_pattern(
     cost = 1 + min(len(value or ""), MAX_PATTERN_CHARS + 1)
     if out.program is not None:
         cost += len(out.program.ops)
+    if out.shape is not None:
+        cost += out.shape.cost
     return replace(out, cost=cost)
 
 
@@ -839,7 +950,7 @@ def _compile(
         if kind in ("parse", "cfparse"):
             tree = _parse_format(value)
             # parse and cfparse match whole text and ignore case by default.
-            return Compiled(Program(tree), placeholders=True, runs=_required_runs(tree))
+            return _built(tree, False, placeholders=True)
         if kind == "regex":
             return _regex(flavor, value, flags)
     except _Unsupported as exc:
@@ -856,9 +967,16 @@ def _regex(flavor: str, value: str, flags: str) -> Compiled:
     if js and any(ord(c) > 0xFFFF for c in value):
         return _refuse("pattern has a character beyond the BMP (JavaScript counts UTF-16 units)")
     tree = _Parser(value, js, "i" in flags).parse()
-    return Compiled(
-        Program(tree), search=js, js=js, placeholders=True, runs=_required_runs(tree)
-    )
+    return _built(tree, js, js=js, placeholders=True)
+
+
+def _built(tree: Node, search: bool, **fields: Any) -> Compiled:
+    """A program for ``tree`` with its literal runs, or (no run) its prefilter."""
+    runs = _required_runs(tree)
+    shape = None if runs else _shape_of(tree, search)
+    if shape is not None and shape.trivial:
+        shape = None
+    return Compiled(Program(tree), search=search, runs=runs, shape=shape, **fields)
 
 
 def _float_lookahead(text: str) -> None:
@@ -898,7 +1016,7 @@ def _expression(text: str) -> Compiled:
     if not special:
         return Compiled(exact="".join(plain), js=True)
     tree = ("cat", parts)
-    return Compiled(Program(tree), js=True, placeholders=True, runs=_required_runs(tree))
+    return _built(tree, False, js=True, placeholders=True)
 
 
 def _unescaped_slash(word: str) -> bool:
@@ -1060,6 +1178,7 @@ class _Fit:
 
     __slots__ = (
         "live", "dead", "dead_count", "dead_limit", "unindexed", "cased", "folded",
+        "shaped",
     )
 
     def __init__(self) -> None:
@@ -1070,7 +1189,9 @@ class _Fit:
         self.unindexed: list[int] = []
         self.cased: dict[str, list[int]] = {}
         self.folded: dict[str, list[int]] = {}
-        self.dead: list[StepDef] = []
+        #: The unindexed ones that have a prefilter, grouped by its signature.
+        self.shaped: dict[tuple[Any, ...], tuple[Shape, list[int]]] = {}
+        self.dead:list[StepDef] = []
         self.dead_count = 0
         self.dead_limit = False
 
@@ -1097,8 +1218,13 @@ class Matcher:
     """
 
     def __init__(
-        self, definitions: Sequence[StepDef], meter: Meter | None = None
+        self,
+        definitions: Sequence[StepDef],
+        meter: Meter | None = None,
+        prefilter: bool = True,
     ) -> None:
+        #: Off only to compare the prefilter with the plain matcher in tests.
+        self._prefilter = prefilter
         self.definitions = tuple(sorted(definitions, key=lambda d: d.id))
         self.meter = meter if meter is not None else Meter()
         self._exact: dict[str, list[tuple[StepDef, Compiled]]] = {}
@@ -1178,7 +1304,12 @@ class Matcher:
                     fit.live.append((definition, compiled))
                     key = self._keys[n]
                     if key is None:
-                        fit.unindexed.append(position)
+                        shape = compiled.shape if self._prefilter else None
+                        if shape is None:
+                            fit.unindexed.append(position)
+                        else:
+                            group = fit.shaped.setdefault(shape.signature, (shape, []))
+                            group[1].append(position)
                     else:
                         folded, gram = key
                         (fit.folded if folded else fit.cased).setdefault(gram, []).append(position)
@@ -1200,6 +1331,10 @@ class Matcher:
         if everything:
             return [range(len(fit.live))]
         lists: list[Any] = [fit.unindexed] if fit.unindexed else []
+        if fit.shaped:
+            if not self.meter.spent:
+                self.meter.work += len(fit.shaped)  # one test per distinct prefilter
+            lists.extend(positions for shape, positions in fit.shaped.values() if shape.passes(text))
         if fit.cased or fit.folded:
             if not self.meter.spent:
                 self.meter.work += len(text)
