@@ -942,6 +942,28 @@ def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
     return out
 
 
+def _decision_enforcer_findings(target: Path) -> list[str]:
+    """An accepted decision in the compiled .apipe/decisions.json without enforced_by (#602).
+
+    A target whose json predates the field is told to add it to each record and
+    run `apipe decisions index --write`.
+    """
+    text = _read_text(target / ".apipe" / "decisions.json")
+    if text is None:
+        return []
+    try:
+        entries = json.loads(text).get("decisions", {})
+    except (ValueError, AttributeError):
+        return [".apipe/decisions.json: not valid JSON"]
+    return [
+        f".apipe/decisions.json: accepted decision '{key}' has no enforced_by; add it to the "
+        "record and run `apipe decisions index --write`"
+        for key, entry in sorted(entries.items())
+        if isinstance(entry, dict) and entry.get("status") == "accepted"
+        and not entry.get("enforced_by")
+    ]
+
+
 def doctor(target: Path, *, root: Path | None = None) -> int:
     """Exit 0 clean, 1 findings, 2 unreadable."""
     target = target.resolve()
@@ -1073,6 +1095,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("AGENTS.md rules block differs from this version")
     if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
         findings.append("CLAUDE.md is not exactly @AGENTS.md")
+    findings += _decision_enforcer_findings(target)
     findings += _design_findings(target, root, settings, mcp)
     from . import station_update as su
     sfind, snotes = su.doctor_lines(target, root)

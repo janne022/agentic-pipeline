@@ -34,6 +34,8 @@ def set_record(repo, key, **kwargs):
         "--revisit-when", kwargs.pop("revisit_when", "team grows past 5"),
         "--repo", str(repo),
     ]
+    if "enforced_by" not in kwargs and "accepted" in args:
+        kwargs["enforced_by"] = "none:#1"
     for flag, value in kwargs.items():
         args += [f"--{flag.replace('_', '-')}", value]
     return main(args)
@@ -210,7 +212,7 @@ class TestIndex:
         main(["decisions", "index", "--write", "--repo", str(repo)])
         payload = json.loads((repo / ".apipe" / "decisions.json").read_text())
         entry = payload["decisions"]["architecture-style"]
-        assert set(entry) == {"path", "status", "scope", "decided_at", "supersedes"}
+        assert set(entry) == {"path", "status", "scope", "decided_at", "supersedes", "enforced_by"}
         assert entry["scope"] == "src/*"
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", entry["decided_at"])
 
@@ -325,6 +327,7 @@ decided_at: 2026-09-25
 scope: src/*
 supersedes: none
 evidence: []
+enforced_by: ["none:#1"]
 ---
 
 ## Decision

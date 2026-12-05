@@ -2,6 +2,9 @@
   "decisions": {
     "agentic-pipeline-rename": {
       "decided_at": "2026-11-20",
+      "enforced_by": [
+        "none:#622"
+      ],
       "path": "docs/decisions/agentic-pipeline-rename.md",
       "scope": "pyproject.toml",
       "status": "accepted",
@@ -9,6 +12,10 @@
     },
     "deterministic-ci-waits": {
       "decided_at": "2026-10-10",
+      "enforced_by": [
+        "test:tests/test_ci_wait.py::test_tick_keeps_changed_pr_head_pending",
+        "test:tests/test_ci_wait.py::test_legacy_scheduled_tasks_do_not_starve_due_waits"
+      ],
       "path": "docs/decisions/deterministic-ci-waits.md",
       "scope": "src/agentic_pipeline/**",
       "status": "accepted",
@@ -16,6 +23,9 @@
     },
     "discussion-first-planning": {
       "decided_at": "2026-10-10",
+      "enforced_by": [
+        "none:#621"
+      ],
       "path": "docs/decisions/discussion-first-planning.md",
       "scope": "['skills/pipeline-intake/**', 'skills/pipeline-worker/**', 'skills/gatekeeper/**']",
       "status": "accepted",
@@ -23,6 +33,7 @@
     },
     "improvement-loop": {
       "decided_at": "2026-09-29",
+      "enforced_by": [],
       "path": "skills/pipeline-intake/docs/decisions/improvement-loop.md",
       "scope": "skills/pipeline-intake",
       "status": "proposed",
@@ -30,6 +41,7 @@
     },
     "iteration-loop": {
       "decided_at": "2026-09-29",
+      "enforced_by": [],
       "path": "docs/decisions/iteration-loop.md",
       "scope": "*",
       "status": "proposed",
@@ -37,6 +49,10 @@
     },
     "user-extensions": {
       "decided_at": "2026-11-21",
+      "enforced_by": [
+        "test:tests/test_extensions.py::test_unknown_flow_key_is_refused",
+        "test:tests/test_extension_enforcement.py::test_unreadable_manifest_fails_closed"
+      ],
       "path": "docs/decisions/user-extensions.md",
       "scope": "src/agentic_pipeline/**",
       "status": "accepted",
