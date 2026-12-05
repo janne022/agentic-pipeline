@@ -4,734 +4,1685 @@
 [[finding]]
 rule = "BLE001"
 file = ".apipe/pipeline/agentdocs.py"
+text = "exceptException:#missing,unreadable,malformedornotomllib:omit"
 count = 1
 
 [[finding]]
 rule = "B023"
 file = ".apipe/pipeline/dbguard.py"
+text = "f\"destructiveop'{op}'withnoparseabletargetdatabase\""
+count = 1
+
+[[finding]]
+rule = "B023"
+file = ".apipe/pipeline/dbguard.py"
+text = "line_no,"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = ".apipe/pipeline/g0.py"
+text = "Violation(\"empty-body\",f.path,line_no,stripped)"
+count = 4
+
+[[finding]]
+rule = "B023"
+file = ".apipe/pipeline/g0.py"
+text = "Violation(\"not-implemented\",f.path,line_no,stripped)"
 count = 2
 
 [[finding]]
 rule = "B023"
 file = ".apipe/pipeline/g0.py"
-count = 11
+text = "Violation(\"todo-token\",f.path,line_no,stripped)"
+count = 2
 
 [[finding]]
-rule = "F541"
+rule = "B023"
 file = ".apipe/pipeline/g0.py"
+text = "f\"nativeconfirm/alertdialog:{stripped[:120]}\""
+count = 1
+
+[[finding]]
+rule = "B023"
+file = ".apipe/pipeline/g0.py"
+text = "line_no,"
 count = 2
 
 [[finding]]
 rule = "B905"
 file = ".apipe/pipeline/gitdiff.py"
-count = 1
-
-[[finding]]
-rule = "F541"
-file = ".apipe/pipeline/manifest.py"
+text = "foridx,(_b,old,new)inzip(binary_idx,stats):"
 count = 1
 
 [[finding]]
 rule = "S604"
 file = ".apipe/pipeline/runner.py"
-count = 4
+text = "gen=_run_program(gen_cmd,shell=True,cwd=workdir,env=env,"
+count = 1
+
+[[finding]]
+rule = "S604"
+file = ".apipe/pipeline/runner.py"
+text = "proc=_run_program("
+count = 1
+
+[[finding]]
+rule = "S604"
+file = ".apipe/pipeline/runner.py"
+text = "proc=_run_program(check_cmd,shell=True,cwd=repo_root,env=env,"
+count = 1
+
+[[finding]]
+rule = "S604"
+file = ".apipe/pipeline/runner.py"
+text = "proc=_run_program(gate[\"cmd\"],shell=True,cwd=workdir,env=command_env,"
+count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "plugins/jev-decide/__init__.py"
+text = "exceptException:"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "scripts/probe_opencode_integration.py"
+text = "importos"
 count = 1
 
 [[finding]]
 rule = "B007"
 file = "scripts/spotcheck_catalog_refs.py"
+text = "forlabel,urlinurls:"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "scripts/spotcheck_catalog_refs.py"
+text = "exceptExceptionasexc:"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "scripts/verify-p2.py"
-count = 2
+text = "fromagentic_pipeline.acceptance_executorimportdigest,execute,freeze,rebaseline,verify_frozen"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p2.py"
+text = "fromagentic_pipeline.testing_contractsimportresolve_strategy,validate_contract"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "scripts/verify-p3.py"
-count = 2
+text = "fromagentic_pipeline.acceptance_executorimportdigest,execute,freeze,rebaseline,verify_frozen"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p3.py"
+text = "fromagentic_pipeline.testing_contractsimportresolve_strategy,validate_contract"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "scripts/verify-p4.py"
-count = 2
+text = "fromagentic_pipeline.acceptance_executorimportdigest,execute,freeze,rebaseline,verify_frozen"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p4.py"
+text = "fromagentic_pipeline.testing_contractsimportresolve_strategy,validate_contract"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "scripts/verify-p5.py"
-count = 3
+text = "fromagentic_pipeline.testing_contractsimportresolve_strategy,validate_contract"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p5.py"
+text = "probe_native_environment,"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p5.py"
+text = "run_fault_matrix_simulation,"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "scripts/verify-p6.py"
-count = 4
+text = "classify_flake_outcomes,"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p6.py"
+text = "fromagentic_pipeline.controllerimportController,validate_milestone_dag"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p6.py"
+text = "fromagentic_pipeline.testing_contractsimportresolve_strategy,validate_contract"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "scripts/verify-p6.py"
+text = "record_escaped_defect,"
+count = 1
 
 [[finding]]
 rule = "B007"
 file = "src/agentic_pipeline/_controller_base.py"
+text = "formid,depsindeps_by_id.items():"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/_controller_base.py"
+text = "exceptException:"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/_controller_core.py"
+text = "exceptException:"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/_controller_dispatch.py"
+text = "exceptException:"
 count = 2
 
 [[finding]]
 rule = "F401"
 file = "src/agentic_pipeline/acceptance_reports.py"
+text = "from.testing_contractsimportvalidate_contract"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "src/agentic_pipeline/advise/__init__.py"
-count = 1
-
-[[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/advise/typescript_signal.py"
-count = 1
-
-[[finding]]
-rule = "F541"
-file = "src/agentic_pipeline/advise/typescript_signal.py"
+text = "build_bundle,"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/agentdocs.py"
-count = 1
-
-[[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/approval_signature.py"
+text = "exceptException:#missing,unreadable,malformedornotomllib:omit"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/capabilities.py"
-count = 1
-
-[[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/capabilities.py"
+text = "forcol,cellinzip(columns,cells[1:])"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/ci_verdict.py"
+text = "exceptExceptionasexc:"
 count = 1
-
-[[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/ci_wait.py"
-count = 2
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/cli.py"
-count = 1
-
-[[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/cli.py"
+text = "exceptException:"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/controller.py"
+text = "exceptException:"
 count = 1
 
 [[finding]]
 rule = "B023"
 file = "src/agentic_pipeline/dbguard.py"
-count = 2
+text = "f\"destructiveop'{op}'withnoparseabletargetdatabase\""
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/dbguard.py"
+text = "line_no,"
+count = 1
 
 [[finding]]
 rule = "F841"
 file = "src/agentic_pipeline/depsscan.py"
+text = "ecosystem=obj[\"ecosystem\"]"
 count = 1
 
 [[finding]]
 rule = "B904"
 file = "src/agentic_pipeline/dev_mcp.py"
+text = "raiseToolError(_clip(f\"gh{''.join(args[:3])}failed(exit{code}):{err.strip()orout.strip()}\",600))"
 count = 1
 
 [[finding]]
 rule = "B007"
 file = "src/agentic_pipeline/extensions.py"
+text = "forname,roleinbase.items():"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "src/agentic_pipeline/extensions.py"
+text = "from.extension_pathsimportEXTENSION_DIRS,LINE_SECTIONS"
 count = 2
 
 [[finding]]
 rule = "B023"
 file = "src/agentic_pipeline/g0.py"
-count = 11
+text = "Violation(\"empty-body\",f.path,line_no,stripped)"
+count = 4
 
 [[finding]]
-rule = "F541"
+rule = "B023"
 file = "src/agentic_pipeline/g0.py"
+text = "Violation(\"not-implemented\",f.path,line_no,stripped)"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/g0.py"
+text = "Violation(\"todo-token\",f.path,line_no,stripped)"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/g0.py"
+text = "f\"nativeconfirm/alertdialog:{stripped[:120]}\""
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/g0.py"
+text = "line_no,"
 count = 2
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/gitdiff.py"
+text = "foridx,(_b,old,new)inzip(binary_idx,stats):"
 count = 1
 
 [[finding]]
 rule = "B023"
 file = "src/agentic_pipeline/graph_view.py"
-count = 54
+text = "(definition,node.lineno,id(node)inscopes[self.current][\"direct_statements\"]))"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "(module,node.lineno,id(node)inscopes[self.current][\"direct_statements\"]))"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "ambiguous.setdefault(part.lineno,set()).add(callee.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "ifnode.decorator_listorid(node)notinscopes[self.current][\"direct_statements\"]:"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "ifnot_plain_class(node)orid(node)notinscopes[self.current][\"direct_statements\"]:"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "parent=scopes[parent][\"parent\"]"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "parent=scopes[self.current][\"parent\"]"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "repo,relative,known_files,module_defs,node.module,node.level,item.name,"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "repo,relative,known_files,package_inits,node.module,node.level,item.name)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scope=scopes[self.current]"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes.append(scope)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[0][\"changed\"].update(node.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[0][\"uncertain\"].update(node.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[parent][\"changed\"].update(node.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[parent][\"uncertain\"].update(node.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current].setdefault(\"declared\",set()).update(node.names)"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"changed\"].add(node.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"changed\"].add(node.name)"
+count = 4
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"changed\"].add(node.rest)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"changed\"].add(node.target.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"changed\"].update(a.asnameora.name.split(\".\")[0]forainnode.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"changed\"].update(a.asnameora.nameforainnode.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"def_imports\"].setdefault(item.asnameoritem.name,[]).append("
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"definitions\"].setdefault(node.name,[]).append(node.lineno)"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"import_entries\"].setdefault(item.asnameoritem.name,[]).append("
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"import_entries\"].setdefault(name,[]).append("
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"imports\"].update(a.asnameora.name.split(\".\")[0]forainnode.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"imports\"].update(a.asnameora.nameforainnode.names)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"list_augments\"].add(node.target.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"names\"].add(node.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"names\"].add(node.name)"
+count = 4
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"names\"].add(node.rest)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"names\"].add(node.target.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"uncertain\"].add(node.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"uncertain\"].add(node.name)"
+count = 4
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"uncertain\"].add(node.rest)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"uncertain\"].update(node.names)"
+count = 2
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][\"wildcard_import\"]=True"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][key].add(node.target.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "scopes[self.current][key].add(target.id)"
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/graph_view.py"
+text = "self.current=len(scopes)"
+count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/graph_view.py"
-count = 3
+text = "fornode,own_calls,inboundinzip("
+count = 1
 
 [[finding]]
-rule = "F401"
+rule = "B905"
 file = "src/agentic_pipeline/graph_view.py"
+text = "forpart,iteminzip(lhs,rhs):"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/graph_view.py"
+text = "len(c)+len(i)forc,iinzip(calls_per_entry,inbound_per_entry)"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/guard_adapter.py"
-count = 2
+text = "forprevious,tokeninzip(segment,segment[1:]):"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/guard_adapter.py"
+text = "self._between_quotes={self.command[a+1:b]fora,binzip(quotes,quotes[1:])}"
+count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/guard_adapter.py"
-count = 3
+text = "exceptException:"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/guard_adapter.py"
+text = "exceptExceptionasexc:#failclosed,liketheplugin"
+count = 1
+
+[[finding]]
+rule = "BLE001"
+file = "src/agentic_pipeline/guard_adapter.py"
+text = "exceptExceptionasexc:#unreadablefile,badYAML,anything:failclosedbelow"
+count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/guard_hook.py"
+text = "exceptExceptionasexc:#failclosed,liketheadapter"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/guard_plugin.py"
-count = 3
+text = "continue"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/guard_plugin.py"
+text = "forprevious,tokeninzip(segment,segment[1:]):"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/guard_plugin.py"
+text = "return["
+count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/handoff.py"
+text = "def_assemble(header:list[str],secs,keep:list[int])->str:"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "src/agentic_pipeline/impact.py"
-count = 3
+text = "delimiter=line[match.start()]"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "src/agentic_pipeline/impact.py"
+text = "module_of={v:kfork,vinmodules.items()}"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "src/agentic_pipeline/impact.py"
+text = "stem=f[:-len(\".py\")]"
+count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/install_claude.py"
-count = 2
-
-[[finding]]
-rule = "F541"
-file = "src/agentic_pipeline/manifest.py"
+text = "exceptException:"
 count = 1
 
 [[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/mergedecide.py"
+rule = "BLE001"
+file = "src/agentic_pipeline/install_claude.py"
+text = "exceptExceptionasexc:#notasafetycontrol:theinstallstandswithoutit"
 count = 1
 
 [[finding]]
 rule = "B023"
 file = "src/agentic_pipeline/mergeprovenance.py"
-count = 3
+text = "completions=[eforeinsubsequentife[\"run_id\"]==event[\"run_id\"]"
+count = 1
 
 [[finding]]
-rule = "F401"
-file = "src/agentic_pipeline/mergerepo.py"
-count = 2
+rule = "B023"
+file = "src/agentic_pipeline/mergeprovenance.py"
+text = "if(run[\"profile\"]!=reviewerorrun[\"outcome\"]!=\"completed\""
+count = 1
+
+[[finding]]
+rule = "B023"
+file = "src/agentic_pipeline/mergeprovenance.py"
+text = "prior=run_index.get((task_id,event[\"run_id\"]))"
+count = 1
 
 [[finding]]
 rule = "F841"
 file = "src/agentic_pipeline/mergerepo.py"
+text = "FETCH_HEAD=wt/\".git\""
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/native_adapter.py"
-count = 6
+text = "exceptException:"
+count = 3
 
 [[finding]]
-rule = "F401"
+rule = "BLE001"
 file = "src/agentic_pipeline/native_adapter.py"
-count = 2
+text = "exceptExceptionasexc:"
+count = 3
 
 [[finding]]
 rule = "PLW1514"
 file = "src/agentic_pipeline/native_adapter.py"
-count = 2
+text = "returnint(path.read_text().strip())"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "src/agentic_pipeline/native_adapter.py"
+text = "withopen(\"/proc/uptime\")asfh:"
+count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/portable_ci.py"
+text = "exceptExceptionasexc:"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/prompt_guard.py"
+text = "exceptExceptionasexc:#failopenonpurpose,seemoduledocstring"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/repo_graph/extract.py"
+text = "exceptExceptionasexc:"
 count = 2
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/repo_graph/stepmatch.py"
-count = 2
+text = "forstep,keywordinzip(everything,keywords):"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/repo_graph/stepmatch.py"
+text = "values=dict(zip(header,row))"
+count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/repo_graph/store.py"
-count = 2
+text = "return[_decode_edge(dict(zip(columns,row)))forrowinrows]"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "src/agentic_pipeline/repo_graph/store.py"
+text = "return[_decode_node(dict(zip(columns,row)))forrowinrows]"
+count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/repo_graph/store.py"
-count = 2
+text = "exceptException:#asnapshotbuiltbefore`features:`existed"
+count = 1
 
 [[finding]]
-rule = "F401"
+rule = "BLE001"
 file = "src/agentic_pipeline/repo_graph/store.py"
-count = 2
+text = "exceptException:#asnapshotbuiltbeforestepdefinitionswereread"
+count = 1
 
 [[finding]]
 rule = "B007"
 file = "src/agentic_pipeline/review_findings.py"
+text = "forpr,vsinprs.items():"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "src/agentic_pipeline/routing_cli.py"
+text = "return\"\\n\".join(\"\".join(c.ljust(w)forc,winzip(line,widths)).rstrip()forlineintable)"
 count = 1
 
 [[finding]]
 rule = "S604"
 file = "src/agentic_pipeline/runner.py"
-count = 4
+text = "gen=_run_program(gen_cmd,shell=True,cwd=workdir,env=env,"
+count = 1
+
+[[finding]]
+rule = "S604"
+file = "src/agentic_pipeline/runner.py"
+text = "proc=_run_program("
+count = 1
+
+[[finding]]
+rule = "S604"
+file = "src/agentic_pipeline/runner.py"
+text = "proc=_run_program(check_cmd,shell=True,cwd=repo_root,env=env,"
+count = 1
+
+[[finding]]
+rule = "S604"
+file = "src/agentic_pipeline/runner.py"
+text = "proc=_run_program(gate[\"cmd\"],shell=True,cwd=workdir,env=command_env,"
+count = 1
 
 [[finding]]
 rule = "B007"
 file = "src/agentic_pipeline/tickets.py"
+text = "foridx_f,(key,value,body)inenumerate(found):"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "tests/conftest.py"
+text = "exceptException:#truncatedorstaleentry:recompute"
 count = 1
 
 [[finding]]
 rule = "PLW1514"
 file = "tests/conftest.py"
-count = 2
+text = "withopen(cache_dir/f\"{name}.lock\",\"w\")aslock:"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "tests/conftest.py"
+text = "withopen(graph_dir/\"build.lock\",\"w\")aslock:"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_graph_bound_name_blind_spots.py"
+text = "importshutil"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_graph_caps_bound_payload.py"
+text = "fromagentic_pipeline.graph_viewimportNODE_CAPS,project_graph"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_graph_contract_cap.py"
+text = "fromagentic_pipeline.graph_viewimportNODE_CAPS,project_graph"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_graph_contract_reading.py"
-count = 2
+text = "_contract_state,"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/graph_fixture/test_graph_contract_reading.py"
+text = "fromtest_graph_contract_capimportnoisy"
+count = 1
 
 [[finding]]
 rule = "F811"
 file = "tests/graph_fixture/test_graph_contract_reading.py"
-count = 2
+text = "defcapped(noisy,population)->dict:"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/graph_fixture/test_graph_contract_reading.py"
+text = "defpopulation(noisy)->dict:"
+count = 1
 
 [[finding]]
 rule = "B007"
 file = "tests/graph_fixture/test_graph_projection.py"
+text = "forname,infoinview[\"truncation\"].items():"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_graph_projection.py"
+text = "fromagentic_pipeline.graph_viewimportfind_node,lookup_result"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_repo_graph.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/graph_fixture/test_repo_graph.py"
-count = 2
+text = "extract_module=sys.modules[\"agentic_pipeline.repo_graph.extract\"]"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/graph_fixture/test_repo_graph.py"
+text = "first=build_graph(repo,incremental=False)"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/graph_fixture/test_repo_graph_docs.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F541"
 file = "tests/graph_fixture/test_repo_graph_docs.py"
+text = "andedge[\"src\"]==f\"file:doc-fixture/src/feature/index.md\""
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_advise_architecture.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_advise_typescript.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_agentdocs.py"
+text = "importjson"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/test_allow_marker_bad_byte_558.py"
+text = "cache:dict[str,set[str]]={}"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_belt_run.py"
+text = "forr,leaseinzip(routed,leases):"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_capability_diagnostic.py"
+text = "forcap,cellinzip(claude[\"capabilities\"].values(),capabilities._cells(claude_row)[1:]):"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_catalog_corpus.py"
+text = "fromagentic_pipeline.catalogimportCatalogEntryError,load,parse_ref"
 count = 1
 
 [[finding]]
 rule = "F541"
 file = "tests/test_catalog_url.py"
+text = "f\"https://github.com/janne022/skafferi\",#noblobsegment"
 count = 1
 
 [[finding]]
 rule = "F811"
 file = "tests/test_citemplate.py"
+text = "frompathlibimportPath"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_cli_merge.py"
-count = 2
+text = "frompathlibimportPath"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_cli_merge.py"
+text = "importpytest"
+count = 1
 
 [[finding]]
 rule = "F541"
 file = "tests/test_comment_budget_gate.py"
+text = "input=f\"---a/t.py\\n+++b/t.py\\n@@-0,0+1,10@@\\n\""
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_contract_drift_runner.py"
+text = "frompathlibimportPath"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/test_conventions.py"
+text = "proc=_run_conventions(tmp_path)"
 count = 2
 
 [[finding]]
 rule = "F541"
 file = "tests/test_dbguard.py"
+text = "[(\"scripts/reset.sh\",[f\"db\"+f\"reset{flag}{name}\\n\"],[])]"
 count = 1
 
 [[finding]]
 rule = "B017"
 file = "tests/test_depsscan.py"
+text = "withpytest.raises(Exception):"
 count = 2
 
 [[finding]]
 rule = "F401"
 file = "tests/test_depsscan.py"
+text = "importyaml"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/test_depsscan.py"
+text = "path=self._seeded(tmp_path)"
 count = 2
 
 [[finding]]
 rule = "B905"
 file = "tests/test_diff_line_ends.py"
-count = 4
+text = ""
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_diff_line_ends.py"
+text = "as_space=[a.translate({ord(c):\"\"forcinNINE})ifselseafora,sinzip(clean,spec)]"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_diff_line_ends.py"
+text = "markersonalinethatwasspecialaremadetoexcusenothing,asthere.\"\"\""
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_diff_line_ends.py"
+text = "removed,andeachpartalineofitsown(mappedbacktoitsline).Valid"
+count = 1
 
 [[finding]]
 rule = "F541"
 file = "tests/test_docclaims.py"
+text = "assertline.startswith(f\"GATE:cited-id:README.md:3:\")"
 count = 1
 
 [[finding]]
 rule = "PLW1514"
 file = "tests/test_dotnet_support.py"
+text = "path.write_text("
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_extension_enforcement.py"
-count = 2
+text = "importimportlib.util"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_extension_enforcement.py"
+text = "importsys"
+count = 1
 
 [[finding]]
 rule = "B007"
 file = "tests/test_file_bytes_matrix_558.py"
+text = "forgate,(name,trigger,marker,bare)inGATES.items():"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_gate_source.py"
+text = "forgate,callinzip(guard_adapter.PUSH_GATES,calls):"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_graph_step_prefilter.py"
-count = 2
+text = "MAX_WORK,"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_graph_step_prefilter.py"
+text = "fromtest_graph_stepsimport_ATOMS,_EXTRA,_random_pattern,_random_text"
+count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_graph_steps.py"
+text = "fortext,wantinzip(texts,expected):"
 count = 2
 
 [[finding]]
 rule = "F401"
 file = "tests/test_guard_config_protection.py"
-count = 2
+text = "importsys"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_guard_config_protection.py"
+text = "importtypes"
+count = 1
 
 [[finding]]
 rule = "F541"
 file = "tests/test_guard_push_directory.py"
-count = 15
+text = "(f\"BRANCH=$(gitbranch--show-current);gitpushoriginHEAD:refs/heads/$BRANCH\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"PWD=$(pick);git-C$PWDpushoriginx\",\"$PWD\"),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"forbinxy;dogitpushoriginHEAD:refs/heads/$b;done\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"foreach($bin'x','y'){{gitpushorigin\\\"HEAD:refs/heads/$b\\\"}}\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"git-ccore.hooksPath=/dev/nullpushoriginHEAD:refs/heads/x\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"gitpush--force-with-leaseoriginHEAD:refs/heads/x\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"gitpush-uoriginHEAD:refs/heads/x\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"gitpushoriginHEAD:refs/heads/$BRANCH\",d[\"elsewhere\"]),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"gitpushoriginHEAD:refs/heads/x&>.apipe/scratch/log\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"gitpushoriginHEAD:refs/heads/x2>/dev/null\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"gitpushoriginHEAD:refs/heads/x>out.txt2>&1;catout.txt\",e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f\"makedirs;git-Cn1pushoriginx\",\"mayhavemade\"),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f'BRANCH=$(gitbranch--show-current)&&gitpushorigin\"HEAD:refs/heads/$BRANCH\"',e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f'BRANCH=claude/x;gitpushoriginHEAD:refs/heads/$BRANCH',e),"
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_guard_push_directory.py"
+text = "(f'BRANCH=claude/x\\ngitpushorigin\"HEAD:refs/heads/${{BRANCH}}\"',e),"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_guard_rule_ids.py"
-count = 3
+text = "importimportlib.util"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_guard_rule_ids.py"
+text = "importsys"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_guard_rule_ids.py"
+text = "importtypes"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_labels_propose.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_mergeauth.py"
+text = "frompathlibimportPath"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/test_mergedecide.py"
+text = "script=make_script(monkeypatch,{"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_mergeexec.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_mergerule.py"
-count = 2
+text = "fromagentic_pipelineimportmergerepo,mergedecide"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_mergerule.py"
+text = "importpytest"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_opencode_adapter.py"
+text = "importurllib.error"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_pipeline_guard.py"
+text = "importimportlib.util"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_planner_handoff_provenance.py"
+text = "fromtest_mergeprovenanceimportboard,REPO,HEAD,COMMENT"
 count = 1
 
 [[finding]]
 rule = "F811"
 file = "tests/test_planner_handoff_provenance.py"
-count = 3
+text = "def_planner_handoff(board):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_planner_handoff_provenance.py"
+text = "deftest_planner_handoff_preserves_independent_qa_receipt(board):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_planner_handoff_provenance.py"
+text = "deftest_planner_handoff_rejects_unknown_lifecycle_event(board):"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_release_boundary.py"
+text = "importjson"
 count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_review_findings.py"
+text = "forf,cls,escinzip(findings,[\"fail-open\",\"missing-negative-test\",\"other\",\"logic-bug\","
 count = 1
 
 [[finding]]
 rule = "PLW1514"
 file = "tests/test_review_report_cli.py"
+text = "monkeypatch.setattr(\"sys.stdin\",io.TextIOWrapper(io.BytesIO(stdin)))"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_runner.py"
+text = "importos"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/test_runner.py"
-count = 2
+text = "code=run_checks(repo,diff=CLEAN_DIFF)"
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/test_runner.py"
+text = "code=run_checks(repo,diff=CLEAN_DIFF,pr_body=None)"
+count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_secrets.py"
-count = 2
+text = "\"apphost\":dict(zip(PUBLIC_JSON_KEYS[:3],[\"http://localhost:5000\"]*2+[True])),"
+count = 1
+
+[[finding]]
+rule = "B905"
+file = "tests/test_secrets.py"
+text = "\"dashboard\":dict(zip(PUBLIC_JSON_KEYS[:2],[\"http://localhost:4317\"]*2)),"
+count = 1
 
 [[finding]]
 rule = "F811"
 file = "tests/test_self_hosted_runner.py"
-count = 2
+text = "deftest_fork_guard_on_overridden_job_only_when_override_is_self_hosted(tmp_path):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_self_hosted_runner.py"
+text = "deftest_hosted_override_on_self_hosted_default_drops_guard_for_that_job(tmp_path):"
+count = 1
 
 [[finding]]
 rule = "B905"
 file = "tests/test_signed_approvals.py"
+text = "opts=dict(zip(argv[3::2],argv[4::2]))"
 count = 1
 
 [[finding]]
 rule = "F811"
 file = "tests/test_signed_approvals.py"
-count = 18
+text = "def_correction(env,keys,kinds=\"test_correction\",signers=((\"owner\",\"owner-key\"),),tmp_path_root=None):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_candidate_changing_allowed_signers_is_refused_at_verification(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_cli_correction_print_payload_refuses_another_features_correction(env,keys,capsysbinary):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_cli_correction_print_payload_refuses_unknown_decided_and_stale(env,keys,capsysbinary):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_cli_correction_print_payload_signs_and_is_accepted(env,keys,capsysbinary):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_cli_correction_print_payload_unknown_feature_writes_nothing(env,keys,capsysbinary):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_cli_print_payload_bypasses_text_newline_translation(env,keys,monkeypatch):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_broken_config_fails_closed(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_default_keeps_unsigned_names_working(env):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_forged_name_without_signature_is_refused(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_name_must_equal_the_signer(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_review_signature_cannot_be_reused_as_correction_approval(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_signature_by_another_key_is_refused(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_signature_for_another_correction_is_refused(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_signature_over_different_hashes_is_refused(env,keys,override):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_unsigned_kind_stays_unsigned_when_only_reviews_require_signatures(env,keys):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_correction_valid_signature_is_accepted_journaled_and_replays_without_ssh(env,keys,monkeypatch):"
+count = 1
+
+[[finding]]
+rule = "F811"
+file = "tests/test_signed_approvals.py"
+text = "deftest_invalid_unrelated_section_neither_disables_nor_blocks_approvals(env,keys):"
+count = 1
 
 [[finding]]
 rule = "PLW1514"
 file = "tests/test_signed_approvals.py"
-count = 2
+text = "lines=[ln.split()forlninPath(opts[\"-f\"]).read_text().splitlines()ifln.strip()]"
+count = 1
+
+[[finding]]
+rule = "PLW1514"
+file = "tests/test_signed_approvals.py"
+text = "signature=Path(opts[\"-s\"]).read_text()"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/test_skill_write_guard.py"
-count = 3
+text = "importimportlib.util"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_skill_write_guard.py"
+text = "importsys"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/test_skill_write_guard.py"
+text = "importtypes"
+count = 1
 
 [[finding]]
 rule = "F541"
 file = "tests/test_vendored_trees.py"
-count = 5
+text = "f\"+++{q}b/src/caf\"+chr(92)+f\"303\"+chr(92)+f\"251.py{q}\","
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_vendored_trees.py"
+text = "f\"---{q}a/src/caf\"+chr(92)+f\"303\"+chr(92)+f\"251.py{q}\","
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_vendored_trees.py"
+text = "f\"diff--git{q}a/skills/imp/caf\"+chr(92)+f\"303\"+chr(92)+f\"251.py{q}{q}b/skills/imp/x.py{q}\","
+count = 1
+
+[[finding]]
+rule = "F541"
+file = "tests/test_vendored_trees.py"
+text = "f\"diff--git{q}a/src/caf\"+chr(92)+f\"303\"+chr(92)+f\"251.py{q}{q}b/src/caf\"+chr(92)+f\"303\"+chr(92)+f\"251.py{q}\","
+count = 2
 
 [[finding]]
 rule = "B009"
 file = "tests/v2/layer_markers_sample.py"
-count = 2
+text = "@getattr(pytest.mark,'concurrency')"
+count = 1
+
+[[finding]]
+rule = "B009"
+file = "tests/v2/layer_markers_sample.py"
+text = "@getattr(pytest.mark,'recovery')"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_acceptance_reports.py"
-count = 2
+text = "frompathlibimportPath"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_acceptance_reports.py"
+text = "importagentic_pipeline"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_controller.py"
-count = 3
+text = "importcopy"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_controller.py"
+text = "importsignal"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_controller.py"
+text = "importsocket"
+count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/v2/test_controller.py"
-count = 2
+text = "second=ctrl.acquire_lease(\"second\",\"M1\",worker_id=\"w2\",run_id=\"r2\","
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_controller.py"
+text = "state=ctrl.create_feature("
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_failure_handoff.py"
+text = "importjson"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/v2/test_p3_controller.py"
-count = 6
+text = "ci_res=ctrl.process_ci_notification("
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_p3_controller.py"
+text = "repair_res=ctrl.record_repair("
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_p3_controller.py"
+text = "rev_dup=ctrl.record_review_verdict("
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_p3_controller.py"
+text = "rev_ok=ctrl.record_review_verdict("
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_p3_controller.py"
+text = "rev_res=ctrl.record_review_verdict("
+count = 1
+
+[[finding]]
+rule = "F841"
+file = "tests/v2/test_p3_controller.py"
+text = "succ_res=ctrl.process_ci_notification("
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_p4_controller.py"
+text = "DEFAULT_CODEX_ALLOWLIST,"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_p5_native_adapter.py"
-count = 3
+text = "NativeBoardAdapter,"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_p5_native_adapter.py"
+text = "fromagentic_pipeline.controllerimportController,ControllerError"
+count = 1
+
+[[finding]]
+rule = "F401"
+file = "tests/v2/test_p5_native_adapter.py"
+text = "importjson"
+count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_p6_program_audit.py"
+text = "importpytest"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/v2/test_product_direction.py"
+text = "repo2=_second_feature(c,tmp_path,same_artifacts=False)"
 count = 1
 
 [[finding]]
 rule = "F841"
 file = "tests/v2/test_protected_set.py"
+text = "base=_init_git_repo(tmp_path)"
 count = 1
 
 [[finding]]
 rule = "F401"
 file = "tests/v2/test_receipt_path_helpers.py"
+text = "importsqlite3"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "tests/v2/test_verification_reservation.py"
+text = "exceptExceptionasexc:#surfacedbytheassertionbelow"
 count = 1
 
 [[finding]]
 rule = "BLE001"
 file = "tools/graph_cache.py"
+text = "exceptExceptionaserror:#acacheproblemmustneverfailCI"
 count = 1
 
 [[finding]]
 rule = "PLW1514"
 file = "tools/graph_cache.py"
+text = "withopen(cache_dir/\".lock\",\"w\")ashandle:"
 count = 1

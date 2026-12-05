@@ -2,7 +2,7 @@
 
 Rules and the reason for each are in ``[tool.ruff]`` of ``pyproject.toml``.
 Findings that predate the rules are in ``tests/lint_baseline.toml`` (rule, file,
-count); a new finding fails, and so does a baselined one that was fixed, so the
+normalised line text, count; see ``tests/ratchet.py``); a new finding fails, and so does a baselined one that was fixed, so the
 file only shrinks. After fixing, run ``python tests/test_lint.py --write-baseline``.
 """
 from __future__ import annotations
@@ -11,7 +11,6 @@ import json
 import subprocess
 import sys
 import tomllib
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -28,17 +27,17 @@ HEADER = (
 )
 
 
-def run_ruff(*paths: str) -> Counter[ratchet.Key]:
+def run_ruff(*paths: str) -> ratchet.Found:
     proc = subprocess.run(
         [sys.executable, "-m", "ruff", "check", "--no-cache", "--output-format", "json", *paths],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert proc.returncode in (0, 1), proc.stderr
-    found: Counter[ratchet.Key] = Counter()
-    for item in json.loads(proc.stdout):
-        rel = Path(item["filename"]).resolve().relative_to(ROOT).as_posix()
-        found[(item["code"], rel)] += 1
-    return found
+    items = [
+        (item["code"], Path(item["filename"]).resolve().relative_to(ROOT).as_posix(), item["location"]["row"])
+        for item in json.loads(proc.stdout)
+    ]
+    return ratchet.collect(ROOT, items)
 
 
 def test_lint_matches_baseline() -> None:
@@ -53,7 +52,7 @@ def test_deliberate_finding_fails(tmp_path: Path) -> None:
         found = run_ruff(str(bad))
     finally:
         bad.unlink()
-    rules = {rule for rule, _ in found}
+    rules = {rule for rule, _, _ in found}
     assert {"F401", "PLW1514"} <= rules
     assert ratchet.diff(found, ratchet.load(BASELINE))
 

@@ -2,41 +2,139 @@
 # Regenerate with `python tests/test_types.py --write-baseline` after fixing.
 
 [[finding]]
+rule = "arg-type"
+file = "src/agentic_pipeline/controller.py"
+text = "raiseControllerError(\"stale_test_correction\",\"$.diff_hash\",[current,contract],"
+count = 1
+
+[[finding]]
+rule = "assignment"
+file = "src/agentic_pipeline/controller.py"
+text = "self._relaxed=()"
+count = 1
+
+[[finding]]
+rule = "misc"
+file = "src/agentic_pipeline/controller.py"
+text = "classController(_ReleaseMixin,_CIMixin,_VerificationMixin,_DispatchMixin,_FeaturesMixin,_CoreMixin):"
+count = 1
+
+[[finding]]
+rule = "no-untyped-call"
+file = "src/agentic_pipeline/controller.py"
+text = "self._set_required(getattr(self,\"_relaxed\",()),True)"
+count = 1
+
+[[finding]]
+rule = "no-untyped-call"
+file = "src/agentic_pipeline/controller.py"
+text = "self._set_required(required,False)"
+count = 1
+
+[[finding]]
+rule = "no-untyped-call"
+file = "src/agentic_pipeline/controller.py"
+text = "self._set_required(required,True)"
+count = 1
+
+[[finding]]
+rule = "no-untyped-call"
+file = "src/agentic_pipeline/controller.py"
+text = "self.error(\"thefollowingargumentsarerequired:\"+\",\".join(\"/\".join(a.option_strings)forainmissing))"
+count = 1
+
+[[finding]]
+rule = "no-untyped-def"
+file = "src/agentic_pipeline/controller.py"
+text = "def_get_option_tuples(self,option_string):"
+count = 1
+
+[[finding]]
+rule = "no-untyped-def"
+file = "src/agentic_pipeline/controller.py"
+text = "def_set_required(self,actions,value):"
+count = 1
+
+[[finding]]
+rule = "no-untyped-def"
+file = "src/agentic_pipeline/controller.py"
+text = "deferror(self,message):#theusagelineofanerrorshowstheoptionsasrequiredagain"
+count = 1
+
+[[finding]]
+rule = "no-untyped-def"
+file = "src/agentic_pipeline/controller.py"
+text = "defparse_known_args(self,args=None,namespace=None):"
+count = 1
+
+[[finding]]
+rule = "type-arg"
+file = "src/agentic_pipeline/controller.py"
+text = "def_read_review_report(args:Any)->tuple[str,str,list]:"
+count = 1
+
+[[finding]]
+rule = "type-arg"
+file = "src/agentic_pipeline/controller.py"
+text = "review_report:tuple[str,str,list]|None=None"
+count = 1
+
+[[finding]]
 rule = "no-any-return"
 file = "src/agentic_pipeline/guard_adapter.py"
-count = 2
+text = "return_load_plugin().push_base(cwd)"
+count = 1
+
+[[finding]]
+rule = "no-any-return"
+file = "src/agentic_pipeline/guard_adapter.py"
+text = "returncopy"
+count = 1
 
 [[finding]]
 rule = "var-annotated"
 file = "src/agentic_pipeline/guard_adapter.py"
+text = "terminator,quoted,body=\"\",False,[]"
 count = 1
 
 [[finding]]
 rule = "no-any-return"
 file = "src/agentic_pipeline/guard_hook.py"
+text = "returnself._real.write(text)"
 count = 1
 
 [[finding]]
 rule = "arg-type"
 file = "src/agentic_pipeline/guard_plugin.py"
+text = "ifnotall(_db_name_allowed(_unquote(name),pattern)fornameinnames):"
 count = 1
 
 [[finding]]
 rule = "assignment"
 file = "src/agentic_pipeline/guard_plugin.py"
-count = 2
+text = "pattern=_db_guard_pattern()"
+count = 1
+
+[[finding]]
+rule = "assignment"
+file = "src/agentic_pipeline/guard_plugin.py"
+text = "resolved,within=_nt_contains(inside,target)"
+count = 1
 
 [[finding]]
 rule = "attr-defined"
 file = "src/agentic_pipeline/guard_plugin.py"
+text = "else:"
 count = 1
 
 [[finding]]
 rule = "no-untyped-def"
 file = "src/agentic_pipeline/guard_plugin.py"
+text = ""
 count = 1
 
 [[finding]]
 rule = "var-annotated"
 file = "src/agentic_pipeline/guard_plugin.py"
+text = "terminator,quoted,body=\"\",False,[]"
 count = 1

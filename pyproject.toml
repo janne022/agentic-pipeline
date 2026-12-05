@@ -127,12 +127,13 @@ select = [
 # Strict only where a type error is a security or data defect: the guard and the
 # git layer of the controller. Widening plan: add one module at a time to `files`
 # (and its baseline) when it is touched, starting with guard_* neighbours
-# (guard_rules, guard_ledger), then controller.py; never loosen a module once added.
+# (guard_rules, guard_ledger: not present yet), then controller.py (added, #618); never loosen a module once added.
 files = [
     "src/agentic_pipeline/guard_plugin.py",
     "src/agentic_pipeline/guard_adapter.py",
     "src/agentic_pipeline/guard_hook.py",
     "src/agentic_pipeline/_controller_git.py",
+    "src/agentic_pipeline/controller.py",
 ]
 strict = true
 follow_imports = "silent"
