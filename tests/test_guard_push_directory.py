@@ -261,6 +261,34 @@ def test_a_checker_with_only_plain_options_stays_a_command_that_makes_no_directo
         dirs["elsewhere"])
 
 
+@pytest.mark.parametrize("prefix", [
+    "pytest @args.txt", "pytest -q @args.txt tests/x.py",
+    "PYTEST_ADDOPTS=--basetemp=X pytest", "PYTEST_ADDOPTS='--basetemp=X' pytest -q",
+    "RUFF_CACHE_DIR=X ruff check .", "MYPY_CACHE_DIR=X mypy src",
+    "export PYTEST_ADDOPTS=--basetemp=X; pytest -q", "PYTEST_ADDOPTS=--basetemp=X; pytest -q",
+    "export PYTEST_ADDOPTS=--basetemp=X\npytest -q",
+])
+@pytest.mark.parametrize("shape", ["{t} && cd X && " + PUSH, "{t}; cd X; " + PUSH,
+                                   "{t}; git -C X push origin HEAD:refs/heads/x"])
+def test_a_checker_with_an_args_file_or_option_variable_makes_a_later_cd_refused(
+        prefix: str, shape: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The directory is named outside the command line (args file, environment): #592."""
+    monkeypatch.chdir(dirs["elsewhere"])
+    with pytest.raises(guard_adapter.UnresolvedPushTarget):
+        guard_adapter.push_directory(shape.format(t=prefix), str(dirs["elsewhere"]))
+
+
+@pytest.mark.parametrize("name", ["PYTEST_ADDOPTS", "RUFF_CACHE_DIR", "MYPY_CACHE_DIR"])
+def test_an_option_variable_in_the_hooks_own_environment_makes_pytest_may_make(
+        name: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(dirs["elsewhere"])
+    command = f"pytest -q; cd {dirs['a'].as_posix()}/missing; {PUSH}"
+    assert _same(guard_adapter.push_directory(command, str(dirs["elsewhere"])), dirs["elsewhere"])
+    monkeypatch.setenv(name, "--basetemp=X")
+    with pytest.raises(guard_adapter.UnresolvedPushTarget):
+        guard_adapter.push_directory(command, str(dirs["elsewhere"]))
+
+
 def test_another_missing_directory_after_a_checker_stays_a_failed_cd(
         dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(dirs["elsewhere"])

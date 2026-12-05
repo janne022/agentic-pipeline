@@ -422,6 +422,7 @@ class _Files:
 
     def __init__(self) -> None:
         self.may_make = False
+        self.option_env = False  # the text sets a variable that gives a checker options
         self.caches = False  # a checker ran that makes cache directories (``_CACHE_MAKERS``)
 
 
@@ -465,14 +466,38 @@ _SAFE_OPTIONS = {
 }
 
 
-def _only_safe_options(word: str, segment: list[str], index: int) -> bool:
+# Variables that give a checker options (a directory to make) outside its command line. The guard
+# does not read the checkers' config files (pytest.ini, pyproject.toml, ...): see docs/install-claude.md.
+_OPTION_VARIABLES = frozenset({
+    "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DEBUG_TEMPROOT", "RUFF_CACHE_DIR", "MYPY_CACHE_DIR",
+    "BLACK_CACHE_DIR", "PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "HYPOTHESIS_STORAGE_DIRECTORY"})
+_OPTION_VARIABLE_RE = re.compile(r"^(?:\$env:)?([A-Za-z_][A-Za-z0-9_]*)\+?=")
+
+
+def _sets_option_variable(segment: list[str]) -> bool:
+    """Whether a token of the segment assigns one of ``_OPTION_VARIABLES`` (prefix, export, plain)."""
+    for token in segment:
+        match = _OPTION_VARIABLE_RE.match(token)
+        if match and match.group(1) in _OPTION_VARIABLES:
+            return True
+    return False
+
+
+def _only_safe_options(word: str, segment: list[str], index: int, env: bool = False) -> bool:
     safe = _SAFE_OPTIONS.get(word)
     if safe is None:
         return True
-    return all(safe.fullmatch(arg) for arg in segment[index + 1:] if arg.startswith("-"))
+    if env or _OPTION_VARIABLES.intersection(os.environ):  # the hook's environment is the command's
+        return False
+    if _sets_option_variable(segment[:index]):
+        return False
+    args = segment[index + 1:]
+    if any(arg.startswith("@") for arg in args):  # an args file names options the guard cannot see
+        return False
+    return all(safe.fullmatch(arg) for arg in args if arg.startswith("-"))
 
 
-def _may_make_directories(segment: list[str], index: int) -> bool:
+def _may_make_directories(segment: list[str], index: int, env: bool = False) -> bool:
     """Whether the command at ``index`` of the segment is one that may make a directory.
 
     Every command is, but the few on the lists above and the read-only ``git`` and ``gh``
@@ -481,7 +506,7 @@ def _may_make_directories(segment: list[str], index: int) -> bool:
     """
     word = segment[index].lower()
     if word in _NO_DIRECTORIES:
-        return not _only_safe_options(word, segment, index)
+        return not _only_safe_options(word, segment, index, env)
     parser = _parser()
     if parser._is_git_command(segment[index]):
         at = index + 1
@@ -1183,11 +1208,13 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         for token in segment:
             if ("$(" in token or (state.ticks and "`" in token)) and not state.single_quoted(token):
                 for script in _substitutions(token):
-                    if _inert(script):
+                    if _inert(script) and not state.files.option_env:
                         continue
                     pushes = _walk_pushes(script, state.fork(script), depth + 1)
                     found.extend(pushes)
                     state.push_log.extend(pushes)
+    if _sets_option_variable(segment):  # set earlier in the text, exported or not
+        state.files.option_env = True
     powershell = _assignment(segment)
     if powershell is not None:
         name, value = powershell
@@ -1266,7 +1293,7 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
             raise UnresolvedPushTarget("env -C", "`env -C` runs the push in another directory")
         found.append(_push_location(pushed[0], state))
         state.push_log.append(found[-1])
-    if _may_make_directories(segment, index):
+    if _may_make_directories(segment, index, state.files.option_env):
         state.files.may_make = True
     if segment[index].lower() in _CACHE_MAKERS:
         state.files.caches = True
