@@ -132,6 +132,7 @@ files = [
     "src/agentic_pipeline/guard_plugin.py",
     "src/agentic_pipeline/guard_adapter.py",
     "src/agentic_pipeline/guard_hook.py",
+    "src/agentic_pipeline/role_names.py",
     "src/agentic_pipeline/_controller_git.py",
     "src/agentic_pipeline/controller.py",
 ]
@@ -152,7 +153,7 @@ exclude-newer = "2026-09-22T00:00:00Z"
 [[tool.apipe.architecture.contracts]]
 name = "guard-stdlib-only"
 kind = "stdlib-only"
-modules = ["guard_plugin", "guard_adapter", "guard_hook"]
+modules = ["guard_plugin", "guard_adapter", "guard_hook", "role_names"]
 reason = "the guard runs in every tool call of every session and must start with the standard library alone"
 
 [[tool.apipe.architecture.contracts.exceptions]]
@@ -178,12 +179,6 @@ importer = "guard_hook"
 imported = "activity_ledger"
 issue = "#605"
 why = "kept: refusal telemetry (stdlib plus command_wrappers), imported inside a try/except Exception that cannot change the verdict; a subprocess per refusal would add latency to every block"
-
-[[tool.apipe.architecture.contracts.exceptions]]
-importer = "guard_hook"
-imported = "agent_roles"
-issue = "#606"
-why = "role names for the subagent check; agent_roles reaches mcp_server"
 
 [[tool.apipe.architecture.contracts]]
 name = "guard-isolated"
