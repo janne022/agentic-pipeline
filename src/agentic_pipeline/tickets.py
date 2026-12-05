@@ -227,6 +227,37 @@ def _bullets(body: list[str]) -> list[str]:
     return [ln[2:].strip() for ln in body if ln.startswith("- ") and ln[2:].strip()]
 
 
+def _split_keys(t: str, keys: tuple[str, ...]) -> tuple[list[tuple[str, str, list[str]]], list[str]]:
+    """(key, value, body lines) per `KEY:` line of a report, and the text before the first key."""
+    key_re = re.compile(r"^(" + "|".join(re.escape(k) for k in keys) + r")[ \t]*:[ \t]*(.*)$")
+    found: list[tuple[str, str, list[str]]] = []
+    before: list[str] = []
+    for line in t.split("\n"):
+        m = key_re.match(line)
+        if m:
+            found.append((m.group(1), m.group(2).strip(), []))
+        elif found:
+            found[-1][2].append(line)
+        elif line.strip():
+            before.append(line)
+    return found, before
+
+
+_BLOCKING_MARK = re.compile(r"\[\s*blocking\s*\]", re.I)
+
+
+def review_blocking_lines(text: str) -> int:
+    """Number of `- ` lines under the first FINDINGS of a review report that carry the `[blocking]`
+    marker (any case, spaces inside the brackets allowed; check_report accepts only `[blocking]`)."""
+    t = _normalise(text)
+    idx = t.find(_JSON_MARK)
+    if idx != -1 and (idx == 0 or t[idx - 1] == "\n"):
+        t = t[:idx]
+    found, _ = _split_keys(t, _KEYS["review"])
+    body = next((b for k, _, b in found if k == "FINDINGS"), [])
+    return sum(1 for b in _bullets(body) if _BLOCKING_MARK.search(b))
+
+
 def check_report(role: str, text: str) -> str:
     shape = _shape_for(role)
     keys = _KEYS[shape]
@@ -244,19 +275,12 @@ def check_report(role: str, text: str) -> str:
     if size > cap:
         problems.append(f"report is {size} bytes, over the {cap} byte cap for {shape} reports")
     if json_block and not (json_block.count("\n") >= 1 and json_block.endswith("```")):
-        problems.append("the json findings block is not closed with ```")
+        if any(ln.strip() == "```" for ln in json_block.split("\n")[1:]):
+            problems.append("text after the json findings block; the block must be the last thing in the report")
+        else:
+            problems.append("the json findings block is not closed with ```")
 
-    key_re = re.compile(r"^(" + "|".join(re.escape(k) for k in keys) + r")[ \t]*:[ \t]*(.*)$")
-    found: list[tuple[str, str, list[str]]] = []
-    before: list[str] = []
-    for line in t.split("\n"):
-        m = key_re.match(line)
-        if m:
-            found.append((m.group(1), m.group(2).strip(), []))
-        elif found:
-            found[-1][2].append(line)
-        elif line.strip():
-            before.append(line)
+    found, before = _split_keys(t, keys)
     if before:
         problems.append(f"text before the first key: {before[0][:60]!r}")
 

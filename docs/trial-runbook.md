@@ -208,11 +208,17 @@ review posts the verdict as a PR comment, and records it in the controller. The
 reviewer name must differ from `--author`.
 
 ```bash
-apipe controller record-review --feature <f> --head-sha <sha> --verdict APPROVED --reviewer qa-judge --reviewer-role qa-judge --author backend-worker --review-url <pr-comment-url> --expected-revision <n> --idempotency-key <f>-review-1
+apipe controller record-review --feature <f> --report-file <qa-judge-report.md> --reviewer qa-judge --reviewer-role qa-judge --author backend-worker --review-url <pr-comment-url> --expected-revision <n> --idempotency-key <f>-review-1
 ```
 
+`--report-file` (`-` reads stdin) takes the final message of `qa-judge` as it is (save
+it unchanged: no heading or note, and the part before the json block stays within the
+3000 byte cap of `apipe ticket check-report`) and gives the head, the verdict and the findings (`APPROVE` is `APPROVED`,
+`REQUEST_CHANGES` is `DEFECTS_FOUND`, `CANNOT_JUDGE` is `INCONCLUSIVE`); do not
+retype them. Without a report, give `--head-sha` and `--verdict` by hand.
 Verdicts are `APPROVED`, `DEFECTS_FOUND`, `INCONCLUSIVE`, `REJECTED_VISUAL` and
-`REJECTED_A11Y`. On `DEFECTS_FOUND` (pass the defects with `--defects-json`), the worker repairs, then:
+`REJECTED_A11Y`; the last two cannot come from a report and use `--verdict`. On
+`DEFECTS_FOUND` by hand, pass the defects with `--defects-json`. The worker repairs, then:
 
 ```bash
 apipe controller record-repair --help
