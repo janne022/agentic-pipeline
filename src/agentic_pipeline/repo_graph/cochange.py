@@ -27,6 +27,17 @@ class History:
     last_changed: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
+def storable_path(path: str) -> str:
+    """The text stored for a path: lone surrogates become ``\\udcXX`` escapes.
+
+    ``History`` holds paths decoded with surrogateescape, which neither SQLite
+    text nor UTF-8 JSON can encode. Stored, a byte ``0xE9`` reads ``\\udce9``:
+    still distinct per byte, never a crash, and never equal to a valid path.
+    """
+
+    return path.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
 def read_history(repo: Path | str) -> History:
     """Read every non-merge commit's file set in one pass.
 
@@ -35,21 +46,26 @@ def read_history(repo: Path | str) -> History:
     History, which the orphan queue then refuses to answer from.
     """
 
+    # quotePath=false: git otherwise prints non-ASCII bytes as octal escapes, so
+    # two names differing only in non-UTF-8 bytes would both be ASCII text.
     proc = subprocess.run(
-        ["git", "log", "--no-merges", "--name-only", f"--pretty=format:{_LOG_FORMAT}"],
+        [
+            "git", "-c", "core.quotePath=false",
+            "log", "--no-merges", "--name-only", f"--pretty=format:{_LOG_FORMAT}",
+        ],
         cwd=repo,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",  # path names may hold bytes that are not UTF-8 (#558)
     )
     if proc.returncode != 0:
         return History()
+    # surrogateescape keeps every undecodable byte as a distinct lone surrogate
+    # (#619), so such paths stay distinct instead of collapsing to U+FFFD (#558).
+    stdout = proc.stdout.decode("utf-8", errors="surrogateescape")
 
     pairs: dict[tuple[str, str], int] = {}
     last_changed: dict[str, tuple[str, str]] = {}
     commits = 0
-    for record in proc.stdout.split("\x01"):
+    for record in stdout.split("\x01"):
         if not record.strip():
             continue
         header, _, body = record.partition("\n")

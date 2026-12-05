@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
-from .cochange import History
+from .cochange import History, storable_path
 from .docs import (
     CAVEAT,
     decision_result,
@@ -713,11 +713,17 @@ class GraphStore:
         self.connection.execute("DELETE FROM file_history")
         self._insert_rows(
             "cochange",
-            [[src, dst, count] for (src, dst), count in sorted(history.pairs.items())],
+            [
+                [storable_path(src), storable_path(dst), count]
+                for (src, dst), count in sorted(history.pairs.items())
+            ],
         )
         self._insert_rows(
             "file_history",
-            [[path, sha, date] for path, (sha, date) in sorted(history.last_changed.items())],
+            [
+                [storable_path(path), sha, date]
+                for path, (sha, date) in sorted(history.last_changed.items())
+            ],
         )
         self.connection.commit()
 
