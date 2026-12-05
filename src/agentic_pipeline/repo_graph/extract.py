@@ -27,7 +27,7 @@ from .docs import (
 from .gherkin import GherkinError, parse_feature_bytes
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
 from .stepdefs import extract_step_nodes
-from .steps import StepLinks, derive_steps
+from .steps import StepLinks, derive_steps, steps_unchanged
 from .tested_by import derive_tested_by
 
 IGNORED_PARTS = {
@@ -344,7 +344,11 @@ def extract_repository(
         declared_features=declared,
         declared_nodes=declared_nodes,
         tested_by_edges=derive_tested_by(service, all_paths, known),
-        steps=derive_steps(service, all_paths, known),
+        steps=(
+            StepLinks(unchanged=True)
+            if incremental and steps_unchanged(prior, files, removed)
+            else derive_steps(service, all_paths, known)
+        ),
     )
 
 

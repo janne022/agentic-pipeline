@@ -51,6 +51,9 @@ class StepLinks:
     work: int = 0
     #: Definitions the work limit left unevaluated.
     cut: int = 0
+    #: Nothing the steps depend on changed (no feature file, no step file): they were
+    #: not derived and the store keeps the rows of the last build.
+    unchanged: bool = False
 
 
 def definitions_of(facts: dict[str, FileFacts]) -> list[StepDef]:
@@ -82,6 +85,26 @@ def definitions_of(facts: dict[str, FileFacts]) -> list[StepDef]:
             for d in out
         ]
     return out
+
+
+def has_step_facts(facts: FileFacts) -> bool:
+    """Does a file hold step definitions or scenarios (what the steps depend on)?"""
+    return any(node.type in (STEP_TYPE, "scenario") for node in facts.nodes)
+
+
+def steps_unchanged(
+    prior: dict[str, FileFacts], files: dict[str, FileFacts], removed: set[str] | tuple[str, ...]
+) -> bool:
+    """True if no file that changed, was added or was removed holds (or held) a step
+    definition or a scenario, so the last build's results still hold. The facts of
+    a changed file are those of before and after: a file that stopped being a step
+    file counts."""
+    if not prior:
+        return False
+    return not any(
+        has_step_facts(facts)
+        for facts in (*files.values(), *(prior[p] for p in (*files, *removed) if p in prior))
+    )
 
 
 def derive_steps(
