@@ -67,3 +67,133 @@ pythonpath = ["src"]
 # Keep uv resolution on Janne's 72-hour supply-chain cooldown boundary.
 # The four graph dependencies are additionally exact-pinned in project.dependencies.
 exclude-newer = "2026-09-22T00:00:00Z"
+
+# Architecture contracts (#599), checked by tests/test_architecture.py in the required
+# `unit` job (offline, about a second). Module names are relative to src/agentic_pipeline
+# and may use * patterns. An exception names the issue that removes it; a stale one fails.
+
+[[tool.apipe.architecture.contracts]]
+name = "guard-stdlib-only"
+kind = "stdlib-only"
+modules = ["guard_plugin", "guard_adapter", "guard_hook"]
+reason = "the guard runs in every tool call of every session and must start with the standard library alone"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_adapter"
+imported = "manifest"
+issue = "#605"
+why = "function-scope import of manifest"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_adapter"
+imported = "yaml"
+issue = "#605"
+why = "function-scope import of yaml"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_hook"
+imported = "yaml"
+issue = "#605"
+why = "function-scope import of yaml"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_hook"
+imported = "assets"
+issue = "#605"
+why = "function-scope import of assets"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_hook"
+imported = "activity_ledger"
+issue = "#605"
+why = "function-scope import of activity_ledger"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_hook"
+imported = "agent_roles"
+issue = "#606"
+why = "role names for the subagent check; agent_roles reaches mcp_server"
+
+[[tool.apipe.architecture.contracts]]
+name = "guard-isolated"
+kind = "forbidden"
+sources = ["guard_plugin", "guard_adapter", "guard_hook"]
+targets = ["controller", "_controller_*", "local_board", "graph_view", "repo_graph", "repo_graph.*", "mcp_server", "dev_mcp", "cli"]
+reason = "a fault or slow import in the controller, board, graph or MCP code must not reach the guard"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_hook"
+imported = "agent_roles"
+issue = "#606"
+why = "guard_hook -> agent_roles -> mcp_server"
+
+[[tool.apipe.architecture.contracts]]
+name = "repo-graph-is-a-library"
+kind = "forbidden"
+sources = ["repo_graph", "repo_graph.*"]
+targets = ["guard_*", "controller", "_controller_*", "cli", "mcp_server", "dev_mcp"]
+reason = "repo_graph is a library the others build on; it knows nothing of the guard, the controller or the entry points"
+
+[[tool.apipe.architecture.contracts]]
+name = "entry-points-are-not-imported"
+kind = "not-imported"
+targets = ["cli", "mcp_server", "dev_mcp"]
+reason = "the CLI and the MCP servers are entry points; shared code lives in a module they both import"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "agent_roles"
+imported = "mcp_server"
+issue = "#607"
+why = "agent_roles reads mcp_server lazily"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "feature_surfaces"
+imported = "cli"
+issue = "#607"
+why = "feature_surfaces reads cli lazily"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "feature_surfaces"
+imported = "dev_mcp"
+issue = "#607"
+why = "feature_surfaces reads dev_mcp lazily"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "feature_surfaces"
+imported = "mcp_server"
+issue = "#607"
+why = "feature_surfaces reads mcp_server lazily"
+
+[[tool.apipe.architecture.contracts]]
+name = "controller-git-through-one-module"
+kind = "banned-call"
+modules = ["controller", "_controller_*"]
+except_modules = ["_controller_git"]
+calls = ["subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "os.system"]
+reason = "the controller runs git only through _controller_git (#574) so one place sets the environment, config and timeouts"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+module = "_controller_verification"
+call = "subprocess.Popen"
+issue = "#608"
+why = "process-group kill of the verification command (#370), not git"
+
+[[tool.apipe.architecture.contracts]]
+name = "no-os-system"
+kind = "banned-call"
+modules = ["*"]
+calls = ["os.system"]
+reason = "os.system goes through a shell with no argument list; use subprocess with an argv"
+
+[[tool.apipe.architecture.contracts]]
+name = "no-shell-true"
+kind = "banned-call"
+modules = ["*"]
+calls = ["kw:shell=True"]
+reason = "a shell parses its input; run an argv list unless the command is operator-written manifest text"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+module = "runner"
+call = "kw:shell=True"
+issue = "#609"
+why = "manifest-written gate commands run through a shell"
