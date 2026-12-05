@@ -7,7 +7,8 @@ A rule or a decision names what enforces it. The forms:
 * ``lint:ruff:<code>`` (selected in ``[tool.ruff.lint]`` of pyproject.toml) and
   ``lint:mypy:<setting-or-module>`` (a ``[tool.mypy]`` key, or a module that
   ``files`` or ``[[tool.mypy.overrides]]`` configures)
-* ``contract:<name>`` (the ``name`` of a ``[[tool.apipe.architecture.contracts]]``)
+* ``contract:<name>`` (the ``name`` of a ``[[tool.apipe.architecture.contracts]]``, or of a
+  layer, ``forbidden`` or ``independent`` entry of the manifest's ``architecture:`` section)
 * ``none:#<n>`` (nothing enforces it yet; the issue tracks it; not checked online)
 
 Used by ``tests/test_rule_enforcers.py`` and the decisions compiler. No network.
@@ -66,6 +67,20 @@ def contract_names(root: Path) -> frozenset[str]:
     return frozenset(str(c["name"]) for c in arch.get("contracts", []) if "name" in c)
 
 
+def manifest_contract_names(root: Path) -> frozenset[str]:
+    """Names of the layers, forbidden and independent entries of the manifest's
+    `architecture:` section (#601); empty when there is none."""
+    arch = _yaml(root / ".apipe" / "pipeline.yaml").get("architecture")
+    if not isinstance(arch, dict):
+        return frozenset()
+    names: set[str] = set()
+    for section in ("layers", "forbidden", "independent"):
+        entries = arch.get(section)
+        if isinstance(entries, list):
+            names.update(str(e["name"]) for e in entries if isinstance(e, dict) and "name" in e)
+    return frozenset(names)
+
+
 def _ruff_selected(root: Path, code: str) -> bool:
     lint = _pyproject(root).get("tool", {}).get("ruff", {}).get("lint", {})
     selected = [str(s) for s in lint.get("select", [])]
@@ -103,9 +118,10 @@ def check_enforcer(enforcer: str, known: Known) -> str | None:
     if kind == "github":
         return None if ref in known.github else f"{enforcer!r}: not a listed github setting"
     if kind == "contract":
-        if ref in contract_names(known.root):
+        if ref in contract_names(known.root) or ref in manifest_contract_names(known.root):
             return None
-        return f"{enforcer!r}: no such contract in [tool.apipe.architecture] of pyproject.toml"
+        return (f"{enforcer!r}: no such contract in [tool.apipe.architecture] of "
+                "pyproject.toml or in the architecture section of .apipe/pipeline.yaml")
     if kind == "lint":
         tool, _, name = ref.partition(":")
         if tool not in LINT_TOOLS or not name:

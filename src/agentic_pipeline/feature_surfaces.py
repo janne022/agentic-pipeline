@@ -153,6 +153,7 @@ def gate_ids() -> set[str]:
 
     names = set(CANONICAL_GENERIC) | {key.replace("_", "-") for key in GATE_KEYS}
     names.add("doc-claims")  # declared by the `doc_claims:` block, not a GATE_KEYS entry
+    names.add("architecture")  # declared by the `architecture:` section
     return {f"gate:{name}" for name in names}
 
 

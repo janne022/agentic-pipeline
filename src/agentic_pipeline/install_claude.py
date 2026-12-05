@@ -964,6 +964,29 @@ def _decision_enforcer_findings(target: Path) -> list[str]:
     ]
 
 
+def _architecture_warnings(target: Path) -> list[str]:
+    """`warning:` lines for the manifest's `architecture:` section (#601): a manifest
+    error, and each glob that matches no tracked file (an error only in the gate's
+    strict mode)."""
+    from . import archgate, manifest
+
+    path = target / ".apipe" / "pipeline.yaml"
+    if not path.is_file():
+        return []
+    try:
+        spec = manifest.load_validate(path).architecture
+    except manifest.ManifestError as exc:
+        return [f"warning: .apipe/pipeline.yaml: {e}" for e in exc.errors
+                if e.startswith("architecture")]
+    if spec is None:
+        return []
+    files = archgate.tracked_files(target)
+    if files is None:
+        return ["warning: architecture: git cannot list tracked files, so globs are not checked"]
+    return [f"warning: .apipe/pipeline.yaml: {where}: glob {glob!r} matches no tracked file"
+            for where, glob in archgate.unmatched_globs(spec, files)]
+
+
 def doctor(target: Path, *, root: Path | None = None) -> int:
     """Exit 0 clean, 1 findings, 2 unreadable."""
     target = target.resolve()
@@ -1100,6 +1123,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     from . import station_update as su
     sfind, snotes = su.doctor_lines(target, root)
     findings += sfind
+    gate_notes += _architecture_warnings(target)
     for f in findings:
         print(f"finding: {f}")
     for line in snotes + gate_notes:

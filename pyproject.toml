@@ -159,31 +159,25 @@ reason = "the guard runs in every tool call of every session and must start with
 importer = "guard_adapter"
 imported = "manifest"
 issue = "#605"
-why = "function-scope import of manifest"
+why = "kept: _load_gate_source needs the full validated manifest (load_validate, GateSource) to pick the gate source; a second parser would drift from it. Function scope, push path only; ImportError is caught and fails closed"
 
 [[tool.apipe.architecture.contracts.exceptions]]
 importer = "guard_adapter"
 imported = "yaml"
 issue = "#605"
-why = "function-scope import of yaml"
+why = "kept: _pins_release reads the raw manifest with yaml.safe_load to stop a release-pinned but invalid manifest falling back to the vendored gates; a text scan would weaken that refusal. Function scope, push path only"
 
 [[tool.apipe.architecture.contracts.exceptions]]
 importer = "guard_hook"
 imported = "yaml"
 issue = "#605"
-why = "function-scope import of yaml"
-
-[[tool.apipe.architecture.contracts.exceptions]]
-importer = "guard_hook"
-imported = "assets"
-issue = "#605"
-why = "function-scope import of assets"
+why = "kept: _fence_opted_out reads claude.main_thread_writes from the manifest; a hand-rolled reader could opt a fence out on a YAML form PyYAML reads differently. Function scope, only for a target with a manifest; ImportError exits 2 via main()"
 
 [[tool.apipe.architecture.contracts.exceptions]]
 importer = "guard_hook"
 imported = "activity_ledger"
 issue = "#605"
-why = "function-scope import of activity_ledger"
+why = "kept: refusal telemetry (stdlib plus command_wrappers), imported inside a try/except Exception that cannot change the verdict; a subprocess per refusal would add latency to every block"
 
 [[tool.apipe.architecture.contracts.exceptions]]
 importer = "guard_hook"
