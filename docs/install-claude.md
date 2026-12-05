@@ -68,7 +68,7 @@ directory counts (`cd a && cd b && git push`, `git -C a -C b push`, `cd a && git
 literal (`W=/path; git -C "$W" push`, `$W = "C:/path"` in PowerShell) are
 resolved; single-quoted text is a literal name. A literal target that is no
 directory is skipped as a `cd` that fails would be (the directory stays the
-session cwd), unless an earlier `mkdir` in the same command may have made it
+session cwd), unless an earlier command in the same text may have made it
 (see below). Anything else is refused under
 G-A instead of falling back to the cwd, because the gates would then check
 another repository: a variable or command substitution the guard cannot read
@@ -83,7 +83,7 @@ more cases are refused because the `cd` may have run before the command failed
 or went to a place the guard did not see: a `cd` in the condition of an `if`
 when the push is in its `else`/`elif` branch (`if cd a && false; then ..; else
 git push; fi`), a relative `cd` after a `cd` to a directory that does not exist
-or that an earlier `mkdir` may have made (`cd new && cd x; git push`), and a
+or that an earlier command may have made (`cd new && cd x; git push`), and a
 `cd` after a `cd` that failed in an `&&` chain (`cd - && cd a; git push`). A
 pipe, a
 redirection or a compound command without such a `cd` changes nothing, and a
@@ -103,27 +103,54 @@ it is called in another directory than the one it was defined in
 (`f() { git push ...; }; cd a; f`); a `function name { ... }` is read like
 `name() { ... }`. `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let`
 and `local` make the variables they set unknown, so a later `cd "$D"` or
-`git -C "$D"` is refused; `local` outside a function sets nothing. A `cd` or
-`git -C` to a directory that does not exist yet is refused when an earlier
-`mkdir` in the command names that directory or one below it (`mkdir -p /a/new
-&& cd /a/new && git push ...`), or when the `mkdir` target could not be read.
+`git -C "$D"` is refused; `local` outside a function sets nothing.
+
+A `cd` or `git -C` to a directory that does not exist is refused when an earlier
+command of the same text may have made one. Every command may, except `cd` and
+its relatives, `echo`, `printf`, `test`, `[`, `export`, `read` and the like
+(`_NO_DIRECTORIES` in `guard_adapter.py`), the read-only `git` commands (`add`,
+`commit`, `status`, `diff`, `log`, `fetch`, `push`, `config`, `remote`, `tag`,
+`worktree list`, ...) and `gh pr/issue/api`. So `mkdir -p n && cd n`, `mkdir -p
+{a,b}; cd a`, `git worktree add ../n && cd ../n`, `git clone u n && cd n`, `cp
+-r a n && cd n`, `tar xf f.tar && cd n` and `make dirs; git -C n push` are all
+refused, however the path is spelled (`~/n`, `$HOME/n`, absolute, relative). The
+guard cannot know what such a command made, so the refusal says to run it first
+and to push in a separate command. A `cd` into a directory that exists is never
+refused for this reason, and a text without such a command before the `cd`
+follows a missing directory as a `cd` that fails (the directory stays).
 A path the file system rejects (a component over 255 characters, a NUL) is a
 normal refusal that names the path.
+
+The lexer reads these shapes of `$( )` wrongly. When the text also holds a
+`cd` and a push they are refused (the message names the shape and says to push
+in a command of its own, without a substitution around it): a substitution with a
+`push` or `mkdir` in the body of a heredoc whose delimiter is not quoted; a
+substitution or a process substitution `<( )` / `>( )` as the target of a
+redirection (`> "$(...)"`, `<<< "$(...)"`); a `case` inside `$( )`; a quote
+inside a `$( )` that is itself inside double quotes (`"a $(echo "$(...)")"`,
+`"$(echo '"'; ...)"`); a quoted or escaped `(` or `)` inside `$( )`; a backquote
+written both with and without a backslash in one text (`` `echo \`...\`` ``); and
+a backquote at the end of a line. These stay data and are not refused: the body of
+a heredoc with a quoted delimiter (also in `"$(cat <<'EOF' ... EOF)"`, the form of
+a commit message), a text with only escaped backquotes, and anything in single
+quotes.
 
 Accepted gaps: a push the lexer does not see as a command (`eval "..."`, a
 heredoc piped to a shell) is located by the older text patterns, literal targets
 only; `GIT_DIR`, `--git-dir`, `CDPATH` or `HOME` exported outside the command,
 `source`/`.` scripts, aliases, and `{a,b}` brace expansion are not followed; a
 command that does not tokenize (an unclosed quote) is located by the text
-patterns as well. Commands other than `mkdir` that make a directory (`git
-worktree add`, `git clone`, `cp -r`, `tar`) are not known to the walker: a `cd`
-into what they make is skipped as a failed `cd`, because following every such
-command needs a table of them, for little use. Arithmetic assignments
-(`(( D=1 ))`) are not followed. The lexer reads a backquote at the end of a
-line as a PowerShell line continuation and a here-string `<<<` as the start of
-a heredoc, so the lines after them are not seen as commands (the push is then
-located by the older text patterns); the lexer is shared with the other
-guard rules, so this is not changed here. A user whose home directory is itself the
+patterns as well. Arithmetic assignments (`(( D=1 ))`) are not followed. The
+lexer reads a here-string `<<<` as the start of a heredoc, so the lines after it
+are not seen as commands (the push is then located by the older text patterns);
+the lexer is shared with the other guard rules, so this is not changed here.
+Also not followed, and found by comparing 10,000 broad commands with real bash
+(the same answers on `main`): a command word held in a variable (`f=cd; $f
+/path`), `time { cd /path; git push ...; }`, `~user`, `~-`, a quoted `"~"`, an
+operator in quotes that the lexer reads as an operator (`echo "&&" cd a && git
+push`), and a script given to a shell (`bash <<EOF ... EOF`, `echo "..." | sh`,
+`eval`), whose directory is that of the text around it.
+A user whose home directory is itself the
 repository (a dotfiles repository at `~`) loses the widening to home: the
 workspace stays the directory the session is in.
 

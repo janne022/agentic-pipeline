@@ -331,7 +331,6 @@ _NAMEREF_FLAG_RE = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
 _CD_TEXT_RE = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd|set-location|sl)(?![\w-])", re.IGNORECASE)
 _CD_WORDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 _CD_LOST = frozenset({"popd", "pop-location"})
-_MAKES_DIRECTORIES = frozenset({"mkdir", "md", "new-item", "ni"})
 _DECLARERS =frozenset({"export", "declare", "local", "readonly", "typeset"})
 _READERS = frozenset({"read", "mapfile", "readarray", "getopts"})  # builtins that set the variables they name
 _LET_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=")
@@ -342,10 +341,6 @@ _COMPOUND_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "fi", 
 _BLOCK_WORDS = frozenset({"else", "elseif", "switch", "try", "catch", "finally"})
 _LITERAL_DOLLAR = "\x00"  # stands for an escaped `\$` while a token is expanded
 _UNKNOWN = object()  # a variable assigned something the guard cannot read
-
-
-def _key(path: Path) -> str:
-    return os.path.normcase(os.path.normpath(str(path)))
 
 
 def _is_dir(path: Path, spelled: str) -> bool:
@@ -422,6 +417,50 @@ class _Vars:
         return _Vars(base).with_layer(layer)
 
 
+class _Files:
+    """Whether a command that may make directories ran earlier in the text (shared by substitutions)."""
+
+    def __init__(self) -> None:
+        self.may_make = False
+
+
+_NO_DIRECTORIES = frozenset({
+    "cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location", "pop-location", "echo",
+    "printf", "true", "false", ":", "test", "[", "[[", "export", "declare", "local", "readonly",
+    "typeset", "unset", "read", "mapfile", "readarray", "getopts", "let", "set", "shopt", "pwd",
+    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "tr",
+    "basename", "dirname", "realpath", "readlink", "date", "whoami", "hostname", "uname", "exit",
+    "return", "break", "continue", "wait", "write-host", "write-output", "get-location"})
+_GIT_NO_DIRECTORIES = frozenset({
+    "add", "commit", "status", "diff", "log", "show", "branch", "fetch", "push", "rev-parse",
+    "config", "remote", "tag", "ls-files", "describe", "rev-list", "symbolic-ref", "var"})
+
+
+def _may_make_directories(segment: list[str], index: int) -> bool:
+    """Whether the command at ``index`` of the segment is one that may make a directory.
+
+    Every command is, but the few on the lists above and the read-only ``git`` and ``gh``
+    commands: the guard cannot know what ``git worktree add``, ``cp -r`` or a script does.
+    """
+    word = segment[index].lower()
+    if word in _NO_DIRECTORIES:
+        return False
+    parser = _parser()
+    if parser._is_git_command(segment[index]):
+        at = index + 1
+        while at < len(segment) and segment[at].startswith("-"):
+            at += 2 if segment[at] == "-C" or segment[at] in parser._GIT_OPTIONS_WITH_VALUE else 1
+        sub = segment[at] if at < len(segment) else ""
+        return not (sub in _GIT_NO_DIRECTORIES or (
+            sub == "worktree" and segment[at + 1:at + 2] == ["list"]))
+    if word == "gh":
+        args = segment[index + 1:index + 3] + ["", ""]
+        return not (args[0] in ("issue", "api", "label") or (
+            args[0] == "pr" and args[1] != "checkout") or (
+            args[0] == "run" and args[1] in ("list", "view", "watch")))
+    return True
+
+
 class _Place(NamedTuple):
     """Where the command is: the directory (``None`` once lost, with the reason) and the variables."""
 
@@ -487,6 +526,7 @@ class _Walk:
 
     def __init__(self, command: str, cwd: str) -> None:
         self.command = command
+        self.ticks = _UNESCAPED_TICK_RE.search(command) is not None  # a backquote that is no `\``
         self.cwd: str | None = cwd
         self.lost = ""  # why cwd is unknown
         self.variables = _Vars()
@@ -495,7 +535,7 @@ class _Walk:
         self.list_base = self.snapshot()  # place where the current list began (for `&`)
         self.pipe = _Pipe()
         self.chain = _Chain(self.list_base)
-        self.made: set[str] = set()  # directories that mkdir ran on earlier, and their parents ("" when unreadable)
+        self.files = _Files()  # what earlier commands may have done to the file system
         self.brace = ""  # what the next `{` opens: "function" or a PowerShell "block"
         self._between_quotes: set[str] | None = None  # the text between each two single quotes
         self._dollar_prefixes: set[str] | None = None  # what an unescaped `$` is followed by
@@ -514,7 +554,7 @@ class _Walk:
         child.cwd, child.lost = self.cwd, self.lost
         child.variables, child.nameref = self.variables, self.nameref
         child.pushing = dict(self.pushing)
-        child.made = self.made  # the file system is shared
+        child.files = self.files  # the file system is shared
         child.list_base = child.snapshot()
         child.chain = _Chain(child.list_base)
         return child
@@ -761,9 +801,11 @@ class _Walk:
         exists = _is_dir(target, token)
         if _GLOB_RE.search(token) and not exists:
             raise UnresolvedPushTarget(token, "The target holds a glob the guard cannot expand")
-        if not exists and self.made & {"", _key(target)}:
+        if not exists and self.files.may_make:
             raise UnresolvedPushTarget(
-                token, "The directory does not exist now, and an earlier mkdir may have made it")
+                token, "The directory does not exist now, and an earlier command may have made it "
+                       "(mkdir, git worktree add, git clone, cp, tar, ...). The guard cannot know "
+                       "which: run that command first, then push in a separate command")
         return (str(target) if exists else None), relative
 
     def locate(self, token: str) -> tuple[Path, bool]:
@@ -780,19 +822,6 @@ class _Walk:
                     token, f"The directory before it is unknown ({self.lost})")
             target = Path(self.cwd) / target
         return target, relative
-
-    def make_directories(self, words: list[str]) -> None:
-        """``mkdir`` ran: the directories it names (and their parents) may exist from now on."""
-        for word in words:
-            if word.startswith("-"):
-                continue
-            try:
-                target, _ = self.locate(word)
-            except UnresolvedPushTarget:
-                self.made.add("")  # it may have made any directory
-                continue
-            self.made.add(_key(target))
-            self.made.update(_key(parent) for parent in target.parents)
 
     def assign(self, name: str, value: str) -> None:
         if self.chain.or_seen or not self.chain.pure:  # behind a command that can fail: may not have run
@@ -878,8 +907,10 @@ def _sequence(command: str) -> list[str | list[str]] | None:
     ``|``, ``;``, ``&``, ``(``, ``)``, newline) stay as strings.
     """
     parser = _parser()
-    text = parser._strip_heredoc_bodies(parser._shorten_long_words(
-        parser._join_continuations(command)))
+    # The bodies go first: a body line that ends in a backquote or a backslash would otherwise be
+    # joined with its terminator, and the rest of the text would be read as part of the body.
+    text = parser._shorten_long_words(parser._join_continuations(
+        parser._strip_heredoc_bodies(command)))
     for escapes in ((False, True) if os.name == "nt" else (True,)):
         lines = parser._logical_lines(text, escapes)
         if lines is None:
@@ -893,7 +924,7 @@ def _sequence(command: str) -> list[str | list[str]] | None:
         for raw in tokens:
             # The lexer glues a run of punctuation (`);`, `&&(`) into one token.
             flat.extend(_OPERATOR_RE.findall(raw) if _PUNCTUATION_ONLY_RE.match(raw) else [raw])
-        if "`" in text and not _TICK_IN_QUOTES_RE.search(text):
+        if _UNESCAPED_TICK_RE.search(text) and not _TICK_IN_QUOTES_RE.search(text):
             flat = _join_backticks(flat)
         sequence: list[str | list[str]] = []
         current: list[str] = []
@@ -935,7 +966,8 @@ def _sequence(command: str) -> list[str | list[str]] | None:
 
 _REDIRECTS = frozenset({"<", ">", "<<", ">>", "<<<"})
 _NEEDS_QUOTES_RE = re.compile(r"""[\s;&|()<>'"\\]""")
-_TICK_IN_QUOTES_RE = re.compile(r"'[^'`]*`[^']*'")  # a backquote inside single quotes is no substitution
+_UNESCAPED_TICK_RE = re.compile(r"(?<!\\)`")
+_TICK_IN_QUOTES_RE =re.compile(r"'[^'`]*`[^']*'")  # a backquote inside single quotes is no substitution
 
 
 def _joined(words: list[str]) -> str:
@@ -967,6 +999,25 @@ def _join_backticks(words: list[str]) -> list[str]:
             joined.append(_joined(words[index:closing + 1]))
             index = closing + 1
     return joined
+
+
+_SIMPLE_PART_RE = re.compile(r"\s*(?:;|&&|\|\||\||&)\s*")
+_NOT_SIMPLE_RE = re.compile(r"[`()<>{}\\\n]")
+
+
+def _inert(script: str) -> bool:
+    """Whether a substitution can neither push nor make a directory: simple commands off the lists.
+
+    Walking it would find nothing and change nothing outside its subshell, so a command with
+    thousands of ``$(date)`` is not lexed thousands of times.
+    """
+    if "push" in script or _NOT_SIMPLE_RE.search(script):
+        return False
+    for part in _SIMPLE_PART_RE.split(script):
+        words = part.split()
+        if words and ("=" in words[0] or _may_make_directories(words, 0)):
+            return False
+    return True
 
 
 def _substitutions(token: str) -> list[str]:
@@ -1081,8 +1132,10 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
     """Apply one command to the state; True when it is only a cd or an assignment."""
     if depth < 3:  # a substitution runs first, in a subshell that starts where the command is
         for token in segment:
-            if ("$(" in token or "`" in token) and not state.single_quoted(token):
+            if ("$(" in token or (state.ticks and "`" in token)) and not state.single_quoted(token):
                 for script in _substitutions(token):
+                    if _inert(script):
+                        continue
                     pushes = _walk_pushes(script, state.fork(script), depth + 1)
                     found.extend(pushes)
                     state.push_log.extend(pushes)
@@ -1152,8 +1205,6 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         state.change_directory(rest, cdpath)
     elif word in _CD_LOST:
         state.lose(word)
-    elif word in _MAKES_DIRECTORIES:
-        state.make_directories(rest)
     elif word == "unset":
         for token in rest:
             if not token.startswith("-"):
@@ -1166,6 +1217,8 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
             raise UnresolvedPushTarget("env -C", "`env -C` runs the push in another directory")
         found.append(_push_location(pushed[0], state))
         state.push_log.append(found[-1])
+    if _may_make_directories(segment, index):
+        state.files.may_make = True
     if depth < 3:
         for previous, token in zip(segment, segment[1:]):
             if previous in _parser()._SCRIPT_FLAGS and "git" in token and "push" in token:
@@ -1191,6 +1244,125 @@ def _push_location(c_values: list[str], state: _Walk) -> str:
     return here
 
 
+_SHAPE_CHARS_RE = re.compile(r"""[\\'"`()$]""")  # the only characters the scan below looks at
+_SHAPE_HINT_RE = re.compile(r"""\$\(|`|[<>]\s*["']?\(""")
+_BODY_EFFECT_RE = re.compile(r"(?<![\w-])(?:push|mkdir|md)(?![\w-])")
+# a substitution or a process substitution right after a redirection operator (`> "$(..)"`, `<<< $(..)`, `<(..)`)
+_REDIRECT_SUBSTITUTION_RE = re.compile(r"""(?:<<<|[<>]&?)\s*["']?(?:\$\(|`|\()""")
+_TICK_AT_LINE_END_RE = re.compile(r"`\r?\n")
+_CASE_IN_SUBSTITUTION_RE = re.compile(r"\$\([^)]*(?<![\w-])case(?![\w-])")
+
+
+_HEREDOC_MARKER_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_]\w*)['"]?""")
+
+
+def _heredoc_bodies(command: str) -> list[tuple[bool, str]]:
+    """``(delimiter quoted, body)`` of each heredoc, found as ``_strip_heredoc_bodies`` finds them."""
+    bodies: list[tuple[bool, str]] = []
+    terminator, quoted, body = "", False, []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                bodies.append((quoted, "\n".join(body)))
+                terminator, body = "", []
+            else:
+                body.append(line)
+            continue
+        marker = _HEREDOC_MARKER_RE.search(line)
+        if marker:
+            quoted, terminator = bool(marker.group(1)), marker.group(2)
+    if terminator:
+        bodies.append((quoted, "\n".join(body)))
+    return bodies
+
+
+def _shape_the_walk_cannot_read(command: str) -> str:
+    """Why the substitutions of the text are not read (or ``""``): shapes the lexer gets wrong.
+
+    A substitution in the body of a heredoc whose delimiter is not quoted, one as the target of a
+    redirection or as a process substitution, a ``case`` in ``$( )``, a quote inside ``$( )``
+    inside double quotes (the lexer ends the double quotes there), a quoted or escaped ``(`` or
+    ``)`` inside ``$( )``, and a backquote written both with and without a backslash. One scan of
+    the text, only when it holds one of the openers.
+    """
+    if _SHAPE_HINT_RE.search(command) is None:
+        return ""
+    text = command
+    if "<<" in command:
+        text = _parser()._strip_heredoc_bodies(command)  # what the walk reads
+        for quoted, body in _heredoc_bodies(command):
+            if not quoted and any(_BODY_EFFECT_RE.search(inner) for inner in _substitutions(body)):
+                return "a command substitution in the body of a heredoc whose delimiter is not quoted"
+    if _TICK_AT_LINE_END_RE.search(text):
+        return "a backquote at the end of a line (the lexer reads it as a PowerShell continuation)"
+    if _REDIRECT_SUBSTITUTION_RE.search(text):
+        return "a command or process substitution as the target of a redirection"
+    if _CASE_IN_SUBSTITUTION_RE.search(text):
+        return "a case in a command substitution"
+    stack: list[list[Any]] = []  # frames [kind, parentheses seen]: "dq", "sub", "paren", "tick"
+    plain_tick = escaped_tick = False
+    index = 0
+
+    def in_double_quotes_of_a_substitution() -> bool:
+        kinds = [frame[0] for frame in stack]
+        return "dq" in kinds and any(kind in ("sub", "tick") for kind in kinds[kinds.index("dq"):])
+
+    while (found := _SHAPE_CHARS_RE.search(text, index)) is not None:
+        index = found.start()
+        char = text[index]
+        top = stack[-1][0] if stack else ""
+        inside = any(frame[0] in ("sub", "tick") for frame in stack)
+        if char == "\\":
+            following = text[index + 1:index + 2]
+            if following == "`":
+                escaped_tick = True
+            elif inside and following in ("(", ")"):
+                return "a quoted parenthesis inside a command substitution"
+            elif following == '"' and in_double_quotes_of_a_substitution():
+                return "a quote inside a command substitution inside double quotes"
+            index += 2
+            continue
+        if char == "'" and top != "dq":
+            end = text.find("'", index + 1)
+            if end < 0:
+                break
+            if inside and text.count("(", index, end) != text.count(")", index, end):
+                return "a quoted parenthesis inside a command substitution"
+            if '"' in text[index:end] and in_double_quotes_of_a_substitution():
+                return "a quote inside a command substitution inside double quotes"
+            index = end + 1
+            continue
+        if char == '"':
+            if in_double_quotes_of_a_substitution():
+                return "a quote inside a command substitution inside double quotes"
+            if top == "dq":
+                if stack.pop()[1]:
+                    return "a quoted parenthesis inside a command substitution"
+            else:
+                stack.append(["dq", 0])
+        elif text.startswith("$(", index):
+            stack.append(["sub", 0])
+            index += 1
+        elif char == "`":
+            plain_tick = True
+            if top == "tick":
+                stack.pop()
+            else:
+                stack.append(["tick", 0])
+        elif char == "(" and top in ("sub", "paren"):
+            stack.append(["paren", 0])
+        elif char == "(" and top == "dq" and inside:
+            stack[-1][1] += 1
+        elif char == ")" and top in ("sub", "paren"):
+            stack.pop()
+        elif char == ")" and top == "dq" and inside:
+            stack[-1][1] -= 1
+        index += 1
+    if plain_tick and escaped_tick:
+        return "a backquote written both with and without a backslash"
+    return ""
+
+
 def push_directory(command: str, cwd: str) -> str:
     """Where the push runs: ``git -C <dir> push``, ``cd <dir> &&``, or cwd.
 
@@ -1213,6 +1385,11 @@ def push_directory(command: str, cwd: str) -> str:
     A push the lexer does not see as a command (``eval``, a heredoc piped to a
     shell) is located by the older text patterns below, literal targets only.
     """
+    shape = _shape_the_walk_cannot_read(command)
+    if shape and _CD_TEXT_RE.search(command):
+        raise UnresolvedPushTarget(
+            shape, f"The guard does not read {shape}, and the command has a cd. Put the push in "
+                   "a command of its own, without a substitution around it")
     directories = _walk_pushes(command, _Walk(command, cwd))
     distinct = {os.path.normcase(os.path.normpath(d)) for d in directories}
     if len(distinct) > 1:
