@@ -907,7 +907,8 @@ def _digest(path: Path) -> str:
 
 def _git_sha(repo: Path) -> str:
     proc = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True,
+        encoding="utf-8",
     )
     return proc.stdout.strip() if proc.returncode == 0 else "working-tree"
 

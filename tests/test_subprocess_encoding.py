@@ -36,13 +36,10 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline"
 
-# Left for later PRs: the guard (own PR) and files PR #555 is changing.
+# Left for the guard's own PR (issue #613): security-sensitive, not changed with #558.
 EXCEPTIONS = {
-    "guard_adapter.py",
-    "guard_plugin.py",
-    "manifest.py",
-    "repo_graph/cochange.py",
-    "repo_graph/extract.py",
+    "guard_adapter.py": "issue #613",
+    "guard_plugin.py": "issue #613",
 }
 
 # Variable command, and every caller passes git or gh: keeps encoding="utf-8".
@@ -208,7 +205,7 @@ def test_text_git_gh_calls_name_utf8_encoding() -> None:
 
 def test_exceptions_are_still_needed() -> None:
     _, gaps, _ = find_problems(_sources())
-    stale = sorted(EXCEPTIONS - gaps)
+    stale = sorted(set(EXCEPTIONS) - gaps)
     assert not stale, f"exception no longer needed, remove it: {stale}"
 
 
@@ -302,3 +299,10 @@ def test_merge_exec_decodes_gh_pr_merge_and_not_the_contents_call() -> None:
     assert _has_utf8(merge) and not _has_double_star(merge)
     contents = by_verb[("gh", "api")]
     assert not _is_text_call(contents)
+
+
+def test_only_the_guard_modules_are_named_exceptions() -> None:
+    """manifest.py, repo_graph/** and mergedecide.py are checked like any module (#558)."""
+    assert set(EXCEPTIONS) == {"guard_adapter.py", "guard_plugin.py"}
+    assert all("#613" in reason for reason in EXCEPTIONS.values())
+    assert not NOT_UTF8
