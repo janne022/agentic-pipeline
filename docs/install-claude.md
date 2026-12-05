@@ -125,7 +125,7 @@ The lexer reads these shapes of `$( )` wrongly. When the text also holds a
 `cd` and a push they are refused (the message names the shape and says to push
 in a command of its own, without a substitution around it): a heredoc whose
 delimiter is not quoted and whose body has a `$( )` or backquote and one of the
-words `push`, `mkdir`, `cd`; a heredoc without a terminator line; a
+words `push`, `mkdir`, `cd` (a `push` there is refused even without a `cd`); a heredoc without a terminator line; a
 substitution or a process substitution `<( )` / `>( )` as the target of a
 redirection (`> "$(...)"`, `<<< "$(...)"`); a `case` inside `$( )`; a quote
 inside a `$( )` that is itself inside double quotes (`"a $(echo "$(...)")"`,
