@@ -63,7 +63,6 @@ NOT_UTF8: dict[tuple[str, str], str] = {}
 # Not changed by #558: a tool may print in the system code page, and strict UTF-8
 # would turn that into a decode error that the callers do not catch.
 OTHER_PROGRAMS: dict[tuple[str, str], str] = {
-    ("_controller_verification.py", "_run_group_with_timeout"): "runs a test group argv",  # g0:allow:secrets file and function names, not a secret #558
     ("runner.py", "_run_program"): "binary capture, **kwargs; decodes the bytes itself (#558)",
     ("acceptance_executor.py", "execute"): "runs the acceptance test command",
     # ``**kwargs`` at the call; none of these decodes text, or it names its own encoding.
