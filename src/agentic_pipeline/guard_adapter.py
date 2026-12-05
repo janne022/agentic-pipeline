@@ -1246,7 +1246,7 @@ def _push_location(c_values: list[str], state: _Walk) -> str:
 
 _SHAPE_CHARS_RE = re.compile(r"""[\\'"`()$]""")  # the only characters the scan below looks at
 _SHAPE_HINT_RE = re.compile(r"""\$\(|`|[<>]\s*["']?\(""")
-_BODY_EFFECT_RE = re.compile(r"(?<![\w-])(?:push|mkdir|md)(?![\w-])")
+_BODY_EFFECT_RE = re.compile(r"(?<![\w-])(?:push|mkdir|md|cd|chdir|pushd)(?![\w-])")
 # a substitution or a process substitution right after a redirection operator (`> "$(..)"`, `<<< $(..)`, `<(..)`)
 _REDIRECT_SUBSTITUTION_RE = re.compile(r"""(?:<<<|[<>]&?)\s*["']?(?:\$\(|`|\()""")
 _TICK_AT_LINE_END_RE = re.compile(r"`\r?\n")
@@ -1256,8 +1256,11 @@ _CASE_IN_SUBSTITUTION_RE = re.compile(r"\$\([^)]*(?<![\w-])case(?![\w-])")
 _HEREDOC_MARKER_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_]\w*)['"]?""")
 
 
-def _heredoc_bodies(command: str) -> list[tuple[bool, str]]:
-    """``(delimiter quoted, body)`` of each heredoc, found as ``_strip_heredoc_bodies`` finds them."""
+def _heredoc_bodies(command: str) -> tuple[list[tuple[bool, str]], bool]:
+    """``(delimiter quoted, body)`` of each heredoc, found as ``_strip_heredoc_bodies`` finds them.
+
+    The second value is False when the last heredoc has no terminator line (the rest is its body).
+    """
     bodies: list[tuple[bool, str]] = []
     terminator, quoted, body = "", False, []
     for line in command.split("\n"):
@@ -1273,7 +1276,7 @@ def _heredoc_bodies(command: str) -> list[tuple[bool, str]]:
             quoted, terminator = bool(marker.group(1)), marker.group(2)
     if terminator:
         bodies.append((quoted, "\n".join(body)))
-    return bodies
+    return bodies, not terminator
 
 
 def _shape_the_walk_cannot_read(command: str) -> str:
@@ -1290,8 +1293,11 @@ def _shape_the_walk_cannot_read(command: str) -> str:
     text = command
     if "<<" in command:
         text = _parser()._strip_heredoc_bodies(command)  # what the walk reads
-        for quoted, body in _heredoc_bodies(command):
-            if not quoted and any(_BODY_EFFECT_RE.search(inner) for inner in _substitutions(body)):
+        bodies, closed = _heredoc_bodies(command)
+        if not closed:
+            return "a heredoc without a terminator line"
+        for quoted, body in bodies:
+            if not quoted and ("$(" in body or "`" in body) and _BODY_EFFECT_RE.search(body):
                 return "a command substitution in the body of a heredoc whose delimiter is not quoted"
     if _TICK_AT_LINE_END_RE.search(text):
         return "a backquote at the end of a line (the lexer reads it as a PowerShell continuation)"
@@ -1300,7 +1306,7 @@ def _shape_the_walk_cannot_read(command: str) -> str:
     if _CASE_IN_SUBSTITUTION_RE.search(text):
         return "a case in a command substitution"
     stack: list[list[Any]] = []  # frames [kind, parentheses seen]: "dq", "sub", "paren", "tick"
-    plain_tick = escaped_tick = False
+    plain_tick = escaped_tick = quoted_tick = False
     index = 0
 
     def in_double_quotes_of_a_substitution() -> bool:
@@ -1330,6 +1336,7 @@ def _shape_the_walk_cannot_read(command: str) -> str:
                 return "a quoted parenthesis inside a command substitution"
             if '"' in text[index:end] and in_double_quotes_of_a_substitution():
                 return "a quote inside a command substitution inside double quotes"
+            quoted_tick = quoted_tick or "`" in text[index:end]
             index = end + 1
             continue
         if char == '"':
@@ -1360,6 +1367,8 @@ def _shape_the_walk_cannot_read(command: str) -> str:
         index += 1
     if plain_tick and escaped_tick:
         return "a backquote written both with and without a backslash"
+    if plain_tick and quoted_tick:  # the lexer then reads no backquote as a substitution at all
+        return "a backquote substitution and a backquote in single quotes in one text"
     return ""
 
 
