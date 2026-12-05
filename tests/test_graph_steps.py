@@ -26,6 +26,7 @@ from agentic_pipeline.repo_graph.stepmatch import (
     CACHE_LIMIT,
     CUCUMBER,
     LIMIT_REASON,
+    MAX_WORK,
     MAX_CANDIDATES,
     PYTEST_BDD,
     Matcher,
@@ -240,8 +241,8 @@ class TestSlowPatterns:
 
         full = run(10**9)
         assert {status for status, _ in full[:40]} == {"matched"}
-        cut = run(60)
-        assert cut == run(60), "the same input gives the same answer"
+        cut = run(300)
+        assert cut == run(300), "the same input gives the same answer"
         statuses = [status for status, _ in cut[:40]]
         first = statuses.index("unknown")
         assert 0 < first < 40
@@ -1438,7 +1439,9 @@ class TestWholeBuildCost:
         assert (run().evaluated, run().cut) == (matcher.evaluated, matcher.cut)
         result = matcher.match("given", "x")
         assert result.status == "unknown" and result.reason == LIMIT_REASON
-        assert result.total == 200
+        # The evaluated ones that need "x10", "x11"... cannot match the step, so they are not
+        # counted; "x0" to "x9" have no piece long enough for the index and are.
+        assert result.total == matcher.cut + 10
         assert [d.id for d in result.definitions] == [f"d{i:03d}" for i in range(MAX_CANDIDATES)]
 
     def test_a_step_file_past_its_compile_budget_keeps_the_rest_as_not_evaluated(
@@ -1465,7 +1468,8 @@ class TestWholeBuildCost:
 
     @pytest.mark.parametrize("size", [100, 400])
     def test_matching_stops_at_the_limit_whatever_the_size(self, size: int) -> None:
-        defs = [StepDef(f"d{i:04d}", CUCUMBER, None, "regex", f"^word {i} (\\d+) [a-z]*x$") for i in range(size)]
+        # No literal text the index could filter by: every step is tried against all.
+        defs = [StepDef(f"d{i:04d}", CUCUMBER, None, "regex", "^(?:w|x|y|z)[a-z]*(\\d+) [a-z]*x$") for i in range(size)]
         limit = 60_000
         meter = Meter(limit)
         matcher = Matcher(defs, meter)
@@ -1491,7 +1495,7 @@ class TestWholeBuildCost:
     def test_regular_expression_definitions_cost_the_same_at_both_sizes_past_the_limit(
         self, tmp_path: Path
     ) -> None:
-        pattern = "/^regexp {i} (\\d+) and (\\w+) [a-z]*$/"
+        pattern = "/^(\\w+) (\\d+) (\\d+)$/"  # no literal text: the index filters nothing
         works = []
         for size in (60, 240):
             repo = _many_repo(tmp_path, f"re{size}", size, size, pattern)
@@ -1583,3 +1587,362 @@ class TestTwoDefinitionsOnOneLine:
         assert _innermost([step("a", 4, 4, "L4C0"), step("b", 4, 4, "L4C20")]) is None
         assert _innermost([step("a", 1, 4, "L1C0"), step("b", 4, 6, "L4C9")]) is None
         assert _innermost([step("a", 2, 6, "L2C0"), step("b", 2, 6, "L2C0")]) == ["a", "b"]
+
+
+# --------------------------------------------------------------------------
+# The step index (#581): a filter in front of the matcher, never a decision
+# --------------------------------------------------------------------------
+
+
+def _unindexed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Match every step against every definition, as a build without the index does."""
+    monkeypatch.setattr(Matcher, "_choose_keys", lambda self: [None] * len(self._rest))
+
+
+_WORDS = [
+    "apple", "Apple", "pear", "ab", "abc", "ABC", "K", "x", "kiwi", "Kiwi", "cook", "go",
+    "plum", "fig", "lime", "date", "nut", "bean", "oat", "rye", "corn", "kale",
+]
+_KELVIN = "K"
+
+
+def _random_definitions(rng: random.Random, count: int) -> list[StepDef]:
+    def word() -> str:
+        return rng.choice(_WORDS)
+
+    out: list[StepDef] = []
+    for n in range(count):
+        roll = rng.random()
+        ident = f"d{n:04d}"
+        keyword = rng.choice([None, "given", "when", "then"])
+        if roll < 0.3:
+            parts = [rng.choice([word(), "{int}", "{string}", word() + "(s)", "a/b", word() + "/" + word()])
+                     for _ in range(rng.randint(1, 3))]
+            parts.insert(rng.randint(0, len(parts)), word() if rng.random() < 0.9 else "{word}")
+            out.append(StepDef(ident, CUCUMBER, None, "expression", " ".join(parts)))
+        elif roll < 0.45:
+            body = rng.choice([
+                f"^{word()} (\\d+) {word()}$", f"{word()}.*{word()}", f"({word()}|{word()}) {word()}+",
+                f"^{word()} [a-z]+ {word()}{{2,3}}", f"(?:{word()} )?{word()}{word()}", "^\\w+$",
+                f"{word()}?{word()}{word()}",
+            ])
+            out.append(StepDef(ident, CUCUMBER, None, "regex", body, rng.choice(["", "i"])))
+        elif roll < 0.6:
+            body = rng.choice([f"^{word()} {word()}$", f"{word()}{{1,2}} x[a-z]*", f"{word()}.*", f"{word()}\\d+{word()}"])
+            out.append(StepDef(ident, PYTEST_BDD, keyword, "regex", body))
+        elif roll < 0.8:
+            parts = [rng.choice([word(), "{n:d}", "{s}", "{:w}", "{{", "}}"]) for _ in range(rng.randint(1, 3))]
+            parts.insert(rng.randint(0, len(parts)), word())
+            out.append(StepDef(ident, PYTEST_BDD, keyword, rng.choice(["parse", "cfparse"]), " ".join(parts)))
+        elif roll < 0.9:
+            out.append(StepDef(ident, PYTEST_BDD, keyword, "literal", f"{word()} {word()}"))
+        else:
+            out.append(StepDef(ident, BEHAVE, keyword, "parse", f"{word()} {{n:d}} {word()}"))
+    return out
+
+
+def _random_steps(rng: random.Random, count: int) -> list[tuple[str | None, str]]:
+    def word() -> str:
+        return rng.choice(_WORDS + [word_.swapcase() for word_ in _WORDS] + [_KELVIN, "ſ", "İ"])
+
+    out = []
+    for _ in range(count):
+        parts = [
+            rng.choice([word(), str(rng.randint(0, 99)), '"q q"', "'z'", word() + "s", "a", "b"])
+            for _ in range(rng.randint(1, 5))
+        ]
+        text = rng.choice([" ", " ", "  ", ""]).join(parts)
+        if rng.random() < 0.05:
+            text += rng.choice(["\n", " ", "\U0001F600"])
+        out.append((rng.choice([None, "given", "when", "then", "given", "when", "then"]), text))
+    return out
+
+
+def _answer(result) -> tuple:
+    return (
+        result.status, tuple(d.id for d in result.definitions), result.reason,
+        result.placeholders, result.total,
+    )
+
+
+class TestStepIndex:
+    @pytest.mark.parametrize("seed", range(8))
+    def test_the_index_gives_the_answers_of_matching_every_step_against_every_definition(
+        self, seed: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rng = random.Random(581 + seed)
+        definitions = _random_definitions(rng, 250)
+        steps = _random_steps(rng, 600)
+        indexed = Matcher(definitions)
+        assert any(key is not None for key in indexed._choose_keys()), "the index is used"
+        with monkeypatch.context() as patch:
+            _unindexed(patch)
+            plain = Matcher(definitions)
+            expected = [_answer(plain.match(k, t)) for k, t in steps]
+            plain_work = plain.meter.work
+        got = [_answer(indexed.match(k, t)) for k, t in steps]
+        assert got == expected
+        assert "matched" in {a[0] for a in expected} and len({a[0] for a in expected}) >= 3
+        assert indexed.meter.work < plain_work, "the index saves work"
+
+    def test_the_results_of_scenarios_are_the_same_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rng = random.Random(5810)
+        definitions = _random_definitions(rng, 120)
+        steps = [{"keyword": rng.choice(["Given", "And", "*"]), "text": t, "line": n}
+                 for n, (_, t) in enumerate(_random_steps(rng, 80), 1)]
+        examples = [{"header": ["n"], "rows": [["1"], ["apple"]], "truncated": False}]
+        steps.append({"keyword": "When", "text": "apple <n>", "line": 99})
+        got = match_scenario(Matcher(definitions), [], steps, examples)
+        with monkeypatch.context() as patch:
+            _unindexed(patch)
+            expected = match_scenario(Matcher(definitions), [], steps, examples)
+        assert got == expected
+
+    def test_the_answers_do_not_depend_on_the_order_of_the_definitions(self) -> None:
+        rng = random.Random(7)
+        definitions = _random_definitions(rng, 150)
+        steps = _random_steps(rng, 200)
+        shuffled = list(definitions)
+        rng.shuffle(shuffled)
+        a, b = Matcher(definitions), Matcher(shuffled)
+        assert [_answer(a.match(k, t)) for k, t in steps] == [_answer(b.match(k, t)) for k, t in steps]
+
+    def test_the_answers_do_not_depend_on_the_hash_seed(self) -> None:
+        import subprocess
+        import sys
+
+        code = (
+            "import random, sys, hashlib\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import test_graph_steps as t\n"
+            "rng = random.Random(3)\n"
+            "defs = t._random_definitions(rng, 150)\n"
+            "m = t.Matcher(defs)\n"
+            "out = [t._answer(m.match(k, x)) for k, x in t._random_steps(rng, 300)]\n"
+            "print(hashlib.sha1(repr((out, m.meter.work)).encode()).hexdigest())\n"
+        )
+        import os
+
+        digests = set()
+        for seed in ("1", "2", "3"):
+            env = {**os.environ, "PYTHONHASHSEED": seed}
+            done = subprocess.run(
+                [sys.executable, "-c", code, str(Path(__file__).parent)],
+                capture_output=True, text=True, env=env, timeout=120, check=False,
+            )
+            assert done.returncode == 0, done.stderr[-500:]
+            digests.add(done.stdout.strip())
+        assert len(digests) == 1
+
+    def test_runs_are_what_every_match_contains(self) -> None:
+        def runs(flavor: str, kind: str, value: str, flags: str = "") -> set[tuple[str, bool]]:
+            compiled = compile_pattern(flavor, kind, value, flags)
+            assert compiled.evaluated, compiled.reason
+            return set(compiled.runs)
+
+        assert runs(CUCUMBER, "expression", "I have {int} cukes in {string}") == {
+            ("I have ", False), (" cukes in ", False)}
+        assert runs(CUCUMBER, "expression", "I have {int} cuke(s) now") == {
+            ("I have ", False), (" cuke", False), (" now", False)}
+        assert runs(CUCUMBER, "regex", "^abc(?:xyz)?def+$") == {("abc", False)} | set()
+        assert runs(CUCUMBER, "regex", "(abc|abd)xyz") == {("xyz", False)}
+        assert runs(CUCUMBER, "regex", "(?:foo){2}bar") == {("foo", False), ("bar", False)}
+        assert runs(CUCUMBER, "regex", "(?:foo)*bar") == {("bar", False)}
+        assert runs(CUCUMBER, "regex", "ab+c") == set(), "runs shorter than the index piece are not used"
+        assert runs(CUCUMBER, "regex", "Hello", "i") == {("hello", True)}
+        assert runs(PYTEST_BDD, "parse", "Count {n:d} Items") == {("count ", True), (" items", True)}
+        assert runs(PYTEST_BDD, "regex", "café au lait", "") == {("café au lait", False)}
+        assert runs(PYTEST_BDD, "parse", "café au lait") == {("caf", True), (" au lait", True)}, "non-ASCII that ignores case ends a run"
+        assert runs(CUCUMBER, "regex", "^$") == set()
+
+    def test_what_ignores_case_is_found_in_every_form_it_can_take(self) -> None:
+        """The folded text of every character that can equal an ASCII character, ignoring case."""
+        from agentic_pipeline.repo_graph.stepmatch import Char, _fold_char
+
+        ascii_chars = [chr(c) for c in range(32, 127)]
+        for js in (False, True):
+            tests = {c: Char([(c, c)], False, js, True) for c in ascii_chars}
+            candidates = [chr(c) for c in range(0x3000)] + [chr(c) for c in range(0xFB00, 0xFB07)]
+            candidates += [chr(c) for c in range(0xFF00, 0xFF5F)]
+            for other in candidates:
+                for c, test in tests.items():
+                    if test.test(other):
+                        assert _fold_char(other) == c.lower(), (js, c, other)
+
+    def test_a_dotted_capital_i_folds_to_i(self) -> None:
+        from agentic_pipeline.repo_graph.stepmatch import _fold
+
+        assert _fold("İstanbul") == "istanbul"
+
+    def test_a_definition_whose_text_is_not_in_the_step_is_not_tried(self) -> None:
+        meter = Meter()
+        matcher = Matcher(
+            [StepDef(f"d{i:03d}", CUCUMBER, None, "expression", f"user{i:03d} has {{int}} items") for i in range(300)],
+            meter,
+        )
+        assert matcher.match(None, "user123 has 4 items").status == "matched"
+        before = meter.work  # the index itself is built by the first step
+        assert matcher.match(None, "user124 has 4 items").definitions[0].id == "d124"
+        assert matcher.match(None, "nobody has 4 items").status == "unmatched"
+        assert meter.work - before < 600, meter.work - before  # not 300 definitions per step
+
+    def test_a_definition_without_literal_text_is_always_a_candidate(self) -> None:
+        matcher = Matcher([
+            StepDef("a", CUCUMBER, None, "expression", "{int} {string}"),
+            StepDef("b", CUCUMBER, None, "expression", "known {int}"),
+        ])
+        assert matcher.match(None, '3 "x"').definitions[0].id == "a"
+        assert matcher.match(None, "known 3").definitions[0].id == "b"
+
+    def test_a_step_that_needs_the_index_still_sees_a_text_with_a_line_break_as_unknown(self) -> None:
+        defs = [StepDef(f"d{i}", CUCUMBER, None, "expression", f"word{i} {{int}}") for i in range(5)]
+        result = Matcher(defs).match(None, "word1 3\n")
+        assert result.status == "unknown" and result.total == 5 and "line break" in result.reason
+
+    def test_the_index_is_linear_and_charged_to_the_limit(self) -> None:
+        def build(size: int) -> int:
+            meter = Meter()
+            matcher = Matcher(
+                [StepDef(f"d{i:05d}", CUCUMBER, None, "expression", f"user{i} has {{int}} items") for i in range(size)],
+                meter,
+            )
+            before = meter.work
+            matcher.match(None, "nobody")
+            return meter.work - before
+
+        small, large = build(200), build(1600)
+        assert small > 200, "the index is charged to the work limit"
+        assert large <= 10 * small, (small, large)
+
+    def test_past_the_limit_a_step_with_one_match_is_unknown_when_a_regex_was_not_tried(self) -> None:
+        plain = StepDef("a", CUCUMBER, None, "expression", "step one")
+        other = StepDef("b", CUCUMBER, None, "regex", "^step.*$")
+        cost = compile_pattern(CUCUMBER, "expression", "step one").cost + compile_pattern(
+            CUCUMBER, "regex", "^step.*$").cost
+        # Compiling spends all of it: the regex definition is evaluated but never tried.
+        spent = Matcher([plain, other], Meter(cost))
+        result = spent.match(None, "step one")
+        assert result.status == "unknown" and result.reason == LIMIT_REASON
+        assert [d.id for d in result.definitions] == ["a", "b"] and result.total == 2
+        # Within the limit the same step is ambiguous (it matches both).
+        assert Matcher([plain, other]).match(None, "step one").status == "ambiguous"
+        # A step only the plain definition can match is still matched when nothing could differ.
+        alone = Matcher([plain], Meter(cost))
+        assert alone.match(None, "step one").status == "matched"
+
+    def test_past_the_limit_a_definition_cut_by_it_could_match_too(self) -> None:
+        plain = StepDef("a", CUCUMBER, None, "expression", "step one")
+        other = StepDef("b", CUCUMBER, None, "regex", "^step.*$")
+        cost = compile_pattern(CUCUMBER, "expression", "step one").cost
+        spent = Matcher([plain, other], Meter(cost))
+        assert spent.cut == 1
+        result = spent.match(None, "step one")
+        assert result.status == "unknown" and result.reason == LIMIT_REASON
+        assert result.total == 2 and [d.id for d in result.definitions] == ["a", "b"]
+
+    def test_a_definition_that_cannot_be_evaluated_for_another_reason_does_not_hide_a_match(self) -> None:
+        matcher = Matcher([
+            StepDef("a", CUCUMBER, None, "expression", "step one"),
+            StepDef("u", CUCUMBER, None, "expression", "{custom} one"),
+        ])
+        assert matcher.match(None, "step one").status == "matched"
+
+    def test_1500_definitions_with_parameters_match_5000_steps_within_the_limit(self) -> None:
+        started = time.perf_counter()
+        definitions = [
+            StepDef(f"d{i:04d}", CUCUMBER, None, "expression", f"user{i:04d} has {{int}} items in {{string}}")
+            for i in range(1500)
+        ]
+        meter = Meter()
+        matcher = Matcher(definitions, meter)
+        results = [
+            matcher.match("given", f'user{n % 1500:04d} has {n} items in "box {n}"') for n in range(5000)
+        ]
+        elapsed = time.perf_counter() - started
+        assert {r.status for r in results} == {"matched"}
+        assert all(r.definitions[0].id == f"d{n % 1500:04d}" for n, r in enumerate(results))
+        assert matcher.match("given", "nobody has 3 items in 'x'").status == "unmatched"
+        assert meter.work < MAX_WORK // 5, meter.work
+        assert elapsed < 60, elapsed
+
+    def test_the_same_with_unrelated_wording_that_shares_its_pieces(self) -> None:
+        # Every definition starts the same way and ends the same way: the pieces chosen
+        # are the ones that tell them apart.
+        definitions = [
+            StepDef(f"d{i:04d}", CUCUMBER, None, "expression", f"the order {{int}} of item{i:04d} is shipped to {{string}}")
+            for i in range(1500)
+        ]
+        matcher = Matcher(definitions)
+        statuses = {
+            matcher.match(None, f'the order {n} of item{n % 1500:04d} is shipped to "x"').status
+            for n in range(3000)
+        }
+        assert statuses == {"matched"}
+
+
+class TestIncrementalBuildKeepsTheSteps:
+    @staticmethod
+    def _count(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+        calls: list[int] = []
+        real = extraction.derive_steps
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(extraction, "derive_steps", counting)
+        return calls
+
+    def test_a_build_without_a_change_in_a_feature_or_step_file_does_not_derive_the_steps(
+        self, tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _cucumber_repo(tmp_path)
+        full = _state(build_graph(repo, incremental=False))
+        calls = self._count(monkeypatch)
+
+        assert _state(build_graph(repo)) == full and calls == []
+        _w(repo / "notes.md", "# notes\n")
+        _w(repo / "src" / "lib.ts", LIB_TS + "export const unrelated = 1;\n")
+        report = build_graph(repo)
+        assert calls == []
+        _same_as_full(repo, tmp_path, report)
+        calls.clear()  # the comparison build derives them
+        (repo / "notes.md").unlink()
+        report = build_graph(repo)
+        assert calls == []
+        _same_as_full(repo, tmp_path, report)
+
+    def test_a_changed_removed_or_new_feature_or_step_file_derives_them_again(
+        self, tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _cucumber_repo(tmp_path)
+        build_graph(repo, incremental=False)
+        calls = self._count(monkeypatch)
+        feature = repo / "features" / "cukes.feature"
+        steps = repo / "features" / "support" / "steps.ts"
+        original = {feature: feature.read_bytes(), steps: steps.read_bytes()}
+        edits = [
+            lambda: _w(feature, FEATURE.replace("it works", "it works twice")),
+            lambda: _w(steps, STEPS_TS.replace("'it works'", "'it works twice'")),
+            lambda: feature.unlink(),
+            lambda: feature.write_bytes(original[feature]),
+            lambda: steps.unlink(),
+            lambda: steps.write_bytes(original[steps]),
+            lambda: _w(repo / "features" / "more.feature", "Feature: More\n  Scenario: s\n    Given I eat 3\n"),
+            lambda: _w(repo / "features" / "support" / "extra.ts", "import { Given } from '@cucumber/cucumber';\nGiven('extra', () => {});\n"),
+        ]
+        for n, edit in enumerate(edits, 1):
+            edit()
+            calls.clear()
+            report = build_graph(repo)
+            assert len(calls) == 1, n
+            _same_as_full(repo, tmp_path, report)
+
+    def test_the_first_build_and_a_forced_full_build_derive_them(
+        self, tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _cucumber_repo(tmp_path)
+        calls = self._count(monkeypatch)
+        build_graph(repo)
+        build_graph(repo, incremental=False)
+        assert len(calls) == 2

@@ -209,7 +209,10 @@ class GraphStore:
 
         The edges go through the same function as TESTED_BY. The steps that
         gave no edge (``step_results``) go the same way, by scenario.
+        ``links.unchanged``: nothing they depend on changed, the rows stay.
         """
+        if links.unchanged:
+            return
         self._replace_derived_edges(STEP_DEFINED_BY, links.edges, "steps")
         rows = [
             list(row) for row in links.rows

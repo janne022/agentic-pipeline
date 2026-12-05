@@ -32,7 +32,14 @@ build ``MAX_WORK`` for compiling the definitions and matching together: past
 it the remaining definitions (in id order) are "not evaluated: limit reached"
 and the remaining steps that need a pattern are "unknown" with the reason, in
 the fixed order of the build. A plain text pattern is looked up, not
-simulated. What a build costs is therefore the size of its input plus at most
+simulated. A step is simulated only against the definitions that can match it:
+an index (built once per build, charged to the limit, linear in the definitions)
+keeps for each definition one ``GRAM``-character piece of literal text every one
+of its matches contains (the rarest of them), and a step goes to the definitions
+whose piece it contains plus those with no such piece. The index only filters: a
+definition it passes over could not have matched (text that ignores case is
+compared folded; a step text the engine does not answer for bypasses it). What a
+build costs is therefore the size of its input plus at most
 ``MAX_WORK`` units (measured at 0.2 to 0.9 microseconds a unit): the
 definitions that were not evaluated are split off once per keyword, an answer
 is kept for its ``(keyword, text)`` (``CACHE_LIMIT`` of them), and an unknown
@@ -70,6 +77,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
+import heapq
+from itertools import chain, islice
 import re
 import string
 from typing import Any, Mapping, Sequence
@@ -169,11 +178,18 @@ def _case_variants(ch: str, js: bool) -> tuple[str, ...]:
 class Char:
     """One character test: a set of ranges and class escapes, maybe negated."""
 
-    __slots__ = ("items", "negated", "js", "icase", "_memo")
+    __slots__ = ("items", "negated", "js", "icase", "literal", "_memo")
 
     def __init__(
         self, items: Sequence[Any], negated: bool, js: bool, icase: bool
     ) -> None:
+        #: The one character this test is made of (before case variants), or None.
+        self.literal: str | None = (
+            items[0][0]
+            if not negated and len(items) == 1 and isinstance(items[0], tuple)
+            and items[0][0] == items[0][1]
+            else None
+        )
         if icase:
             extra = []
             for item in items:
@@ -659,6 +675,87 @@ class Program:
 
 
 # --------------------------------------------------------------------------
+# The literal text a match must contain (the filter of the step index)
+# --------------------------------------------------------------------------
+
+#: Length of the pieces the index is keyed by, and so of the shortest run used.
+GRAM = 3
+
+
+def _required_runs(tree: Node) -> tuple[tuple[str, bool], ...]:
+    """Literal runs of the tree that every text it matches contains.
+
+    A run is a stretch of characters that are each one literal character, in a
+    sequence (zero-width anchors between them end it). What is optional, an
+    alternative or a repetition of zero is not required and gives nothing; a
+    repetition of at least one contributes what its body requires. A character
+    that ignores case counts only when it is ASCII (see ``_fold``), and is
+    kept in lower case. Never more than the pattern's own characters.
+    """
+    out: list[tuple[str, bool]] = []
+    run: list[str] = []
+    flag = [False]
+
+    def flush() -> None:
+        if len(run) >= GRAM:
+            out.append(("".join(run), flag[0]))
+        run.clear()
+
+    def walk(node: Node) -> None:
+        kind = node[0]
+        if kind == "cat":
+            for child in node[1]:
+                walk(child)
+        elif kind == "chr":
+            char = node[1]
+            literal = char.literal
+            if literal is None or (char.icase and not literal.isascii()):
+                flush()
+                return
+            if run and flag[0] != char.icase:
+                flush()
+            flag[0] = char.icase
+            run.append(literal.lower() if char.icase else literal)
+        elif kind == "rep":
+            flush()
+            if node[2] >= 1:
+                walk(node[1])
+                flush()
+        else:  # alt, bol, eol, nop
+            flush()
+
+    walk(tree)
+    flush()
+    return tuple(out)
+
+
+@lru_cache(maxsize=4096)
+def _fold_char(ch: str) -> str:
+    if ch.isascii():
+        return ch.lower()
+    for other in (ch.lower(), ch.upper()):
+        if len(other) == 1 and other.isascii() and other.isalpha():
+            return other.lower()
+    first = ch.lower()[:1]  # "İ" lowers to "i" and a combining dot: an "i" too, to be safe
+    if first.isascii() and first.isalpha():
+        return first
+    return ch
+
+
+def _fold(text: str) -> str:
+    """``text`` as an ignore-case run is compared with it: every character that can
+    equal an ASCII letter when case is ignored becomes that letter in lower case.
+    A superset of what either tool treats as equal, so the filter never drops a match."""
+    if text.isascii():
+        return text.lower()
+    return "".join(_fold_char(c) for c in text)
+
+
+def _grams(text: str) -> set[str]:
+    return {text[i:i + GRAM] for i in range(len(text) - GRAM + 1)}
+
+
+# --------------------------------------------------------------------------
 # Compiling a pattern
 # --------------------------------------------------------------------------
 
@@ -676,6 +773,9 @@ class Compiled:
     #: Work units compiling it cost (pattern characters read plus states built);
     #: what the build's budget is charged when a definition is compiled.
     cost: int = 1
+    #: Literal text every match contains, as ``(text, ignores case)``: the filter
+    #: of the step index. A run that ignores case is lower case and ASCII.
+    runs: tuple[tuple[str, bool], ...] = ()
 
     @property
     def evaluated(self) -> bool:
@@ -739,7 +839,7 @@ def _compile(
         if kind in ("parse", "cfparse"):
             tree = _parse_format(value)
             # parse and cfparse match whole text and ignore case by default.
-            return Compiled(Program(tree), placeholders=True)
+            return Compiled(Program(tree), placeholders=True, runs=_required_runs(tree))
         if kind == "regex":
             return _regex(flavor, value, flags)
     except _Unsupported as exc:
@@ -756,7 +856,9 @@ def _regex(flavor: str, value: str, flags: str) -> Compiled:
     if js and any(ord(c) > 0xFFFF for c in value):
         return _refuse("pattern has a character beyond the BMP (JavaScript counts UTF-16 units)")
     tree = _Parser(value, js, "i" in flags).parse()
-    return Compiled(Program(tree), search=js, js=js, placeholders=True)
+    return Compiled(
+        Program(tree), search=js, js=js, placeholders=True, runs=_required_runs(tree)
+    )
 
 
 def _float_lookahead(text: str) -> None:
@@ -795,7 +897,8 @@ def _expression(text: str) -> Compiled:
             plain.append(literal)
     if not special:
         return Compiled(exact="".join(plain), js=True)
-    return Compiled(Program(("cat", parts)), js=True, placeholders=True)
+    tree = ("cat", parts)
+    return Compiled(Program(tree), js=True, placeholders=True, runs=_required_runs(tree))
 
 
 def _unescaped_slash(word: str) -> bool:
@@ -955,10 +1058,18 @@ class _Fit:
     ``dead_count`` how many there are (``dead_limit``: one was cut by the limit).
     """
 
-    __slots__ = ("live", "dead", "dead_count", "dead_limit")
+    __slots__ = (
+        "live", "dead", "dead_count", "dead_limit", "unindexed", "cased", "folded",
+    )
 
     def __init__(self) -> None:
         self.live: list[tuple[StepDef, Compiled]] = []
+        #: The step index over ``live`` (positions): the definitions with no usable
+        #: literal, and the others by the one piece of literal text chosen for each,
+        #: as written (``cased``) or in lower case (``folded``).
+        self.unindexed: list[int] = []
+        self.cased: dict[str, list[int]] = {}
+        self.folded: dict[str, list[int]] = {}
         self.dead: list[StepDef] = []
         self.dead_count = 0
         self.dead_limit = False
@@ -1020,6 +1131,28 @@ class Matcher:
                 self._rest.append((definition, compiled, cut))
         self._cache: dict[tuple[str | None, str], StepMatch] = {}
         self._fit: dict[str | None, _Fit] = {}
+        #: The piece of literal text each ``_rest`` entry is indexed by (None: none).
+        self._keys: list[tuple[bool, str] | None] | None = None
+
+    def _choose_keys(self) -> list[tuple[bool, str] | None]:
+        """For each of the others, the rarest ``GRAM`` of text it must contain, once.
+
+        Exact: any one piece every match contains is enough to find a definition,
+        so a definition is dropped from a step's candidates only if the step lacks
+        a piece the definition needs. Charged to the budget, one unit per piece.
+        """
+        pieces: list[set[tuple[bool, str]]] = []
+        counts: dict[tuple[bool, str], int] = {}
+        for _, compiled, _ in self._rest:
+            mine: set[tuple[bool, str]] = set()
+            if compiled.evaluated:
+                for text, folded in compiled.runs:
+                    mine.update((folded, text[i:i + GRAM]) for i in range(len(text) - GRAM + 1))
+            pieces.append(mine)
+            for key in mine:
+                counts[key] = counts.get(key, 0) + 1
+        self.meter.work += len(pieces) + sum(counts.values())
+        return [min(mine, key=lambda k: (counts[k], k)) if mine else None for mine in pieces]
 
     def match(self, keyword: str | None, text: str) -> StepMatch:
         """Match step ``text`` whose effective keyword is ``keyword`` (lower case, or None)."""
@@ -1034,18 +1167,53 @@ class Matcher:
     def _fit_of(self, keyword: str | None) -> _Fit:
         fit = self._fit.get(keyword)
         if fit is None:
+            if self._keys is None:
+                self._keys = self._choose_keys()
             fit = self._fit[keyword] = _Fit()
-            for definition, compiled, cut in self._rest:
+            for n, (definition, compiled, cut) in enumerate(self._rest):
                 if not _fits(definition, keyword):
                     continue
                 if compiled.evaluated:
+                    position = len(fit.live)
                     fit.live.append((definition, compiled))
+                    key = self._keys[n]
+                    if key is None:
+                        fit.unindexed.append(position)
+                    else:
+                        folded, gram = key
+                        (fit.folded if folded else fit.cased).setdefault(gram, []).append(position)
                     continue
                 fit.dead_count += 1
                 fit.dead_limit = fit.dead_limit or cut
                 if len(fit.dead) < MAX_CANDIDATES:
                     fit.dead.append(definition)
+            self.meter.work += len(fit.live)
         return fit
+
+    def _candidates(self, fit: _Fit, text: str, everything: bool) -> list[Any]:
+        """Sorted lists of positions in ``fit.live`` (disjoint) that can match ``text``.
+
+        Those with no usable literal, and those whose chosen piece of literal text
+        the step contains. ``everything``: all of them (a text the engine does not
+        answer for is counted against every definition, as before the index).
+        """
+        if everything:
+            return [range(len(fit.live))]
+        lists: list[Any] = [fit.unindexed] if fit.unindexed else []
+        if fit.cased or fit.folded:
+            if not self.meter.spent:
+                self.meter.work += len(text)
+            if fit.cased:
+                for gram in _grams(text):
+                    found = fit.cased.get(gram)
+                    if found:
+                        lists.append(found)
+            if fit.folded:
+                for gram in _grams(_fold(text)):
+                    found = fit.folded.get(gram)
+                    if found:
+                        lists.append(found)
+        return lists
 
     def _match(self, keyword: str | None, text: str) -> StepMatch:
         if len(text) > MAX_TEXT_CHARS:
@@ -1066,11 +1234,18 @@ class Matcher:
         limited = False
         text_reason: str | None = None
         live = fit.live
-        index = 0
-        size = len(live)
-        while index < size and not meter.spent:
-            definition, compiled = live[index]
-            index += 1
+        lists = self._candidates(fit, text, has_break or has_astral)
+        size = sum(len(one) for one in lists)
+        done = 0
+        ahead = iter(heapq.merge(*lists))
+        for position in ahead:
+            if meter.spent:  # the budget ran out: the rest is not simulated
+                limited = True
+                unread_count += size - done
+                unread.extend(live[p][0] for p in chain((position,), islice(ahead, MAX_CANDIDATES - 1)))
+                break
+            definition, compiled = live[position]
+            done += 1
             meter.work += 1
             unsafe = (
                 BREAK_REASON if has_break
@@ -1093,10 +1268,6 @@ class Matcher:
                 continue
             if hit:
                 found.append((definition, compiled))
-        if index < size:  # the budget ran out: the rest is not simulated
-            limited = True
-            unread_count += size - index
-            unread.extend(d for d, _ in live[index:index + MAX_CANDIDATES])
         found.sort(key=lambda pair: pair[0].id)
         hits: list[StepDef] = []
         unsure: list[StepDef] = []
@@ -1112,6 +1283,16 @@ class Matcher:
                 "unknown", tuple((*hits, *unsure)[:MAX_CANDIDATES]),
                 "the keyword of a leading And, But or * is not known",
                 total=len(hits) + len(unsure),
+            )
+        if len(hits) == 1 and (limited or fit.dead_limit):
+            # One match, but a definition the limit kept from being tried could
+            # match too (then the step would be ambiguous): not matched.
+            first = sorted(
+                {d.id: d for d in (*hits, *fit.dead, *unread)}.values(), key=lambda d: d.id
+            )
+            return StepMatch(
+                "unknown", tuple(first[:MAX_CANDIDATES]), LIMIT_REASON,
+                total=1 + fit.dead_count + unread_count,
             )
         if len(hits) == 1:
             return StepMatch("matched", tuple(hits), None, placeholders, 1)

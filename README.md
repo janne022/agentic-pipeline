@@ -1057,6 +1057,30 @@ however many definitions and steps there are, and a step file's budget 0.5 to 2
 seconds more (files are read once each, so that is linear in their number). Plain text
 patterns are looked up, not simulated, and the answer for a step is kept for its
 keyword and text (a cache of at most 50,000 answers).
+A step is simulated only against the definitions that can match it. An index,
+built once per build and charged to the budget (about one unit per 3-character
+piece of literal text in the definitions, so linear in them), keeps for each
+definition one piece of literal text that every match must contain, and a step is
+tried against the definitions whose piece it contains plus those with no literal
+text (a pattern that is all parameters, alternatives or optional text). The index
+only filters, never decides: text that ignores case is compared folded, a step the
+engine does not answer for (a line break) bypasses it, and a definition it cannot
+reason about is unindexed. Past the budget a step with one match is `unknown`, not
+`matched`, if a candidate that was not evaluated could match too. A build whose
+changed files hold no feature file and no step file keeps the steps of the last
+build and does not derive them again.
+Measured on one thread with nothing else running, for 500 to 4000 definitions and
+as many scenarios of three steps (`main` before this change / with the index): a
+full build of plain definitions takes 0.3 to 1.8 s on Linux and 0.8 to 3.2 s on
+Windows on `main` (0.3 to 1.8 s and 0.8 to 3.8 s with the index); of regular expressions or expressions with
+`{int}` and `{string}`, 3.8 to 7.6 s on Linux and 5.1 to 12.6 s on Windows on
+`main` (the work limit is spent there, most steps unknown) against 0.4 to 3.8 s
+and 0.9 to 7.0 s with the index; of two definitions per
+step (ambiguous), 5.0 to 8.2 s against 0.7 to 6.3 s on Linux. A build without a
+change in a step or feature file takes 0.06 to 0.3 s on Linux and 0.2 to 0.9 s on
+Windows with the index (3.6 to 6.0 s on Linux for regular expressions and
+expressions on `main`). One very large step file is still read and compiled in
+full: 4000 regular expressions take about 3.8 s on Linux.
 An unknown or ambiguous step stores its first 5 candidates (in id order) and the
 total, so its stored size does not grow with the number of definitions;
 `feature-map` shows both (`candidates`, `candidates_total`). Where the tools differ the pattern's own
