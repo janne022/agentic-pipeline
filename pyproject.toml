@@ -197,13 +197,6 @@ sources = ["guard_plugin", "guard_adapter", "guard_hook"]
 targets = ["controller", "_controller_*", "local_board", "graph_view", "repo_graph", "repo_graph.*", "mcp_server", "dev_mcp", "cli"]
 reason = "a fault or slow import in the controller, board, graph or MCP code must not reach the guard"
 
-[[tool.apipe.architecture.contracts.exceptions]]
-importer = "guard_hook"
-imported = "agent_roles"
-target = "mcp_server"  # only this breach behind the edge is allowed; a new target fails
-issue = "#606"
-why = "guard_hook -> agent_roles -> mcp_server"
-
 [[tool.apipe.architecture.contracts]]
 name = "repo-graph-is-a-library"
 kind = "forbidden"
@@ -218,28 +211,10 @@ targets = ["cli", "mcp_server", "dev_mcp"]
 reason = "the CLI and the MCP servers are entry points; shared code lives in a module they both import"
 
 [[tool.apipe.architecture.contracts.exceptions]]
-importer = "agent_roles"
-imported = "mcp_server"
-issue = "#607"
-why = "agent_roles reads mcp_server lazily"
-
-[[tool.apipe.architecture.contracts.exceptions]]
 importer = "feature_surfaces"
 imported = "cli"
 issue = "#607"
-why = "feature_surfaces reads cli lazily"
-
-[[tool.apipe.architecture.contracts.exceptions]]
-importer = "feature_surfaces"
-imported = "dev_mcp"
-issue = "#607"
-why = "feature_surfaces reads dev_mcp lazily"
-
-[[tool.apipe.architecture.contracts.exceptions]]
-importer = "feature_surfaces"
-imported = "mcp_server"
-issue = "#607"
-why = "feature_surfaces reads mcp_server lazily"
+why = "feature_surfaces introspects the live argparse parser tree and the source of cli.main; that structure is not data that can move without duplicating it"
 
 [[tool.apipe.architecture.contracts]]
 name = "controller-git-through-one-module"
