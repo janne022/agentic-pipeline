@@ -1,7 +1,6 @@
 """Native Hermes adapter, version-probing, disposable board lifecycle, shadow mode, and rollback."""
 from __future__ import annotations
 
-import copy
 from contextlib import closing
 import hashlib
 import json
@@ -13,7 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from .ci_admission import CIAdmissionAuthority
 

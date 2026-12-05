@@ -26,7 +26,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 from . import mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
