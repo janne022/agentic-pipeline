@@ -837,8 +837,9 @@ def resolve_defaults(manifest: Manifest, repo_root: Path) -> Manifest:
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             ).stdout.strip()
-            m = re.match(r"^(?:https://github\.com/|git@github\.com:)([\w.-]+)/([\w.-]+?)(?:\.git)?$", url)
+            m =re.match(r"^(?:https://github\.com/|git@github\.com:)([\w.-]+)/([\w.-]+?)(?:\.git)?$", url)
             if m:
                 if not manifest.owner:
                     manifest.owner = m.group(1)
@@ -855,6 +856,7 @@ def resolve_defaults(manifest: Manifest, repo_root: Path) -> Manifest:
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             ).stdout.strip()
             manifest.default_branch = ref.split("/")[-1] if ref else "main"
         except (subprocess.CalledProcessError, OSError):
