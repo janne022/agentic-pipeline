@@ -404,6 +404,21 @@ def test_unrelated_calls_are_not_banned(fake, src):
     assert _run(fake, BAN2, {"helper.py": src}) == []
 
 
+CTRL_GIT = {
+    "name": "controller-git-through-one-module", "kind": "banned-call",
+    "modules": ["controller", "_controller_*"], "except_modules": ["_controller_git"],
+    "calls": ["subprocess.run", "subprocess.Popen"], "reason": "r",
+}
+
+
+@pytest.mark.parametrize("call", ["subprocess.Popen(['git', 'status'])", "subprocess.run(['git', 'status'])"])
+def test_controller_module_cannot_call_git_directly(fake, call):
+    """With the #608 exception gone, a new direct subprocess call in a controller module fails (#574)."""
+    src = f"import subprocess\n{call}\n"
+    assert _run(fake, CTRL_GIT, {"_controller_verification.py": src})
+    assert _run(fake, CTRL_GIT, {"_controller_verification.py": "", "_controller_git.py": src}) == []
+
+
 CHAIN_EXC = {"importer": "guard_a", "imported": "helper", "target": "controller", "issue": "#1", "why": "w"}
 
 
