@@ -442,6 +442,8 @@ def read_edges(
                     put(rel, dst, line)
                 dynamic += [f"{rel}:{line} (dynamic import)" for line, _what in sorted(dyn)]
                 continue
+            # Does not parse at head: say so, then fall back to the extractor's edges.
+            dynamic.append(f"{rel} (unparsable)")
         else:
             text = (repo / rel).read_text(encoding="utf-8", errors="replace")
             for rx, what in _TS_DYNAMIC:
@@ -574,7 +576,7 @@ def run(
         if lang is not None and suffix not in suffixes and (repo_root / f).exists():
             not_checked.add(f"not checked: {f} ({lang})")
     for item in dynamic:
-        where = item.split(":", 1)[0]
+        where = re.split(r":\d+ \(| \(", item, maxsplit=1)[0]
         if where in changed or all_breaches or base is None:
             not_checked.add(f"not checked: {item}")
     notes.extend(sorted(not_checked))

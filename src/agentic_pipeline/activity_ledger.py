@@ -287,7 +287,7 @@ def misuse_categories(command: object, powershell: bool = False) -> list[str]:
 
 
 APIPE_COMMAND_NAMES = (
-    "advise", "agent doctor", "agent init", "board", "capabilities", "check", "ci-template",
+    "advise", "agent doctor", "agent init", "architecture export", "board", "capabilities", "check", "ci-template",
     "ci-verdict", "ci-wait begin", "ci-wait observe", "ci-wait tick", "controller",
     "conventions", "decisions check", "decisions get", "decisions index", "decisions list",
     "decisions set", "deps scan", "docs agents", "ext", "ext validate", "features readme",

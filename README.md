@@ -29,6 +29,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `advise` | Read-only evidence bundle for a migration or architecture decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `agent doctor` | Check the role config against the manifest. | default |  |
 | `agent init` | Write the rendered role config for a harness. | default |  |
+| `architecture export` | Export the manifest architecture contracts for a target. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `board` | Experimental local controller board. | hermes-only |  |
 | `capabilities` | Report per-harness capabilities from the lifecycle contract table. | internal |  |
 | `check` | Run the gate ladder against a diff. | default |  |

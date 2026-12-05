@@ -209,6 +209,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_graph_query.add_argument("value", nargs="?", default="")
 
+    # A group of its own, not an `init` subcommand: `init` scaffolds a repository
+    # once; this regenerates a file from the manifest whenever the contracts change.
+    p_arch = sub.add_parser("architecture", help="architecture contracts of the manifest")
+    arch_sub = p_arch.add_subparsers(dest="architecture_command", required=True)
+    p_arch_export = arch_sub.add_parser(
+        "export", help="emit the contracts as import-linter or dependency-cruiser config"
+    )
+    p_arch_export.add_argument("--tool", required=True,
+                               choices=("import-linter", "dependency-cruiser"))
+    p_arch_export.add_argument("--output", type=Path, default=None,
+                               help="write here instead of stdout")
+    p_arch_export.add_argument("--repo", default=".", type=Path)
+
     p_advise = sub.add_parser(
         "advise", help="read-only evidence bundle for a migration or architecture decision"
     )
@@ -618,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
         return _conventions(repo)
     if args.command == "deps":
         return _deps_scan(repo, args)
+    if args.command == "architecture":
+        return _architecture_export(repo, args)
     if args.command == "advise":
         return _advise(repo, args)
     if args.command == "impact":
@@ -715,6 +730,35 @@ def _agents_graph_summary(repo: Path, services: list[str]) -> dict | None:
         return out
     except Exception:
         return None
+
+
+def _architecture_export(repo: Path, args) -> int:
+    """`apipe architecture export --tool T [--output PATH]`: exit 0, or 2 on a refusal."""
+    from . import archexport
+    from .manifest import ManifestError, load_validate
+
+    manifest_path = repo / ".apipe" / "pipeline.yaml"
+    try:
+        spec = load_validate(manifest_path).architecture
+    except ManifestError as e:
+        for err in e.errors:
+            print(f"config error: {err}", file=sys.stderr)
+        return 2
+    if spec is None:
+        print("error: .apipe/pipeline.yaml has no architecture: section", file=sys.stderr)
+        return 2
+    try:
+        text = archexport.export(spec, args.tool)
+    except archexport.ExportError as e:
+        for err in e.errors:
+            print(f"error: {err}", file=sys.stderr)
+        return 2
+    if args.output is None:
+        sys.stdout.write(text)
+    else:
+        out = args.output if args.output.is_absolute() else repo / args.output
+        out.write_bytes(text.encode("utf-8"))
+    return 0
 
 
 def _conventions(repo: Path) -> int:

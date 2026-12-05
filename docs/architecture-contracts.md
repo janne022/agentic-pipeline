@@ -102,6 +102,10 @@ resolve alike (relative, `tsconfig` `paths`/`baseUrl`). A `require(x)` or `impor
 with a non-literal argument is printed as `not checked: <file>:<line> (require |
 dynamic import)` and is not an edge.
 
+A Python file that does not parse at head is printed as
+`not checked: <file> (unparsable)` when the change touches it; the extractor's edges for
+it, if any, are still used.
+
 ### The not-checked rule
 
 A changed file that is code in a language the graph does not extract (Go, Rust,
@@ -127,6 +131,36 @@ extractor, which the flat `.apipe/pipeline/` copy does not ship: there it report
 `apipe gate architecture` in a job, or a release `gate_source`, which runs the
 pinned wheel. The module command is
 `python -m agentic_pipeline.archgate [--all] [--strict] [--base REF]`.
+
+## Exporting to a native tool
+
+A repository that already runs import-linter or dependency-cruiser can generate that
+config from the manifest instead of stating the structure twice:
+
+```
+apipe architecture export --tool import-linter [--output PATH]
+apipe architecture export --tool dependency-cruiser [--output .dependency-cruiser.cjs]
+```
+
+Without `--output` the config goes to stdout. The manifest stays the source of truth:
+the output starts with a header saying it is generated from `.apipe/pipeline.yaml`,
+is deterministic (contracts sorted by name), and is meant to be regenerated, not edited.
+The command exits 2 when the manifest has no `architecture:` section or a contract
+cannot be expressed; nothing is dropped silently.
+
+- **import-linter** emits the `[tool.importlinter]` TOML form to append to
+  `pyproject.toml`: `layers` become one `layers` contract (top first), each `forbidden`
+  a `forbidden` contract, each `independent` an `independence` contract; the reason is a
+  comment above it. Globs must name a package or module: a leading `src/` is dropped,
+  then `pkg/sub/**` and `pkg/sub` give `pkg.sub`, and `pkg/mod.py` gives `pkg.mod`. A
+  glob with `*`/`?` inside, a segment that is not a Python identifier, or a layer or
+  independent group with more than one glob is an error naming the contract and glob.
+- **dependency-cruiser** emits `.dependency-cruiser.cjs` with `forbidden` rules. Each
+  glob becomes an anchored, escaped regex over the repo-relative path with the gate's
+  glob semantics (`*` inside a directory, `**` across, a directory glob covers what is
+  below it); several globs are joined by alternation. A layer gives one rule from each
+  lower layer to every higher one, an independent entry one rule per ordered pair of
+  groups, and each rule's `comment` carries the contract reason.
 
 ## Examples
 
