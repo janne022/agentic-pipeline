@@ -1084,7 +1084,9 @@ passes, so a project of many such definitions does not spend the budget on the o
 that cannot match. Past the budget a step with one match is `unknown`, not
 `matched`, if a candidate that was not evaluated could match too; so a definition
 that the compile budget cut makes every step of its keyword that has a single
-match `unknown`. A build whose
+match `unknown`. Once the work budget is spent, a step that the prefilter proves
+unmatchable by every definition it covers is `unmatched`, not `unknown`: the
+prefilter ruled those definitions out without charging work. A build whose
 changed files hold no feature file and no step file keeps the steps of the last
 build and does not derive them again.
 
