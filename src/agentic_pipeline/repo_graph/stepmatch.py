@@ -32,7 +32,14 @@ build ``MAX_WORK`` for compiling the definitions and matching together: past
 it the remaining definitions (in id order) are "not evaluated: limit reached"
 and the remaining steps that need a pattern are "unknown" with the reason, in
 the fixed order of the build. A plain text pattern is looked up, not
-simulated. What a build costs is therefore the size of its input plus at most
+simulated. A step is simulated only against the definitions that can match it:
+an index (built once per build, charged to the limit, linear in the definitions)
+keeps for each definition one ``GRAM``-character piece of literal text every one
+of its matches contains (the rarest of them), and a step goes to the definitions
+whose piece it contains plus those with no such piece. The index only filters: a
+definition it passes over could not have matched (text that ignores case is
+compared folded; a step text the engine does not answer for bypasses it). What a
+build costs is therefore the size of its input plus at most
 ``MAX_WORK`` units (measured at 0.2 to 0.9 microseconds a unit): the
 definitions that were not evaluated are split off once per keyword, an answer
 is kept for its ``(keyword, text)`` (``CACHE_LIMIT`` of them), and an unknown
@@ -729,6 +736,9 @@ def _fold_char(ch: str) -> str:
     for other in (ch.lower(), ch.upper()):
         if len(other) == 1 and other.isascii() and other.isalpha():
             return other.lower()
+    first = ch.lower()[:1]  # "İ" lowers to "i" and a combining dot: an "i" too, to be safe
+    if first.isascii() and first.isalpha():
+        return first
     return ch
 
 

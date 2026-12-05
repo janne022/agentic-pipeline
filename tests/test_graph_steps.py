@@ -1769,6 +1769,11 @@ class TestStepIndex:
                     if test.test(other):
                         assert _fold_char(other) == c.lower(), (js, c, other)
 
+    def test_a_dotted_capital_i_folds_to_i(self) -> None:
+        from agentic_pipeline.repo_graph.stepmatch import _fold
+
+        assert _fold("İstanbul") == "istanbul"
+
     def test_a_definition_whose_text_is_not_in_the_step_is_not_tried(self) -> None:
         meter = Meter()
         matcher = Matcher(
