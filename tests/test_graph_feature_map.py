@@ -746,7 +746,8 @@ class TestLargeFeature:
         result = _fmap(report, "Huge")
         elapsed = time.perf_counter() - started
 
-        assert elapsed < 10, elapsed  # measured well under 2 s; generous for slow runners
+        # the query alone (the build above is not timed)
+        assert elapsed < 2, elapsed
         assert len(json.dumps(result, sort_keys=True).encode("utf-8")) <= 16 * 1024
         entry = result["features"][0]
         limits = entry["limits"]
