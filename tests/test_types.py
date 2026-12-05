@@ -30,8 +30,7 @@ LINE = re.compile(r"^(?P<file>[^:]+):\d+: error: .*\[(?P<code>[a-z-]+)\]$")
 def run_mypy(*files: str) -> Counter[ratchet.Key]:
     with tempfile.TemporaryDirectory() as cache:
         proc = subprocess.run(
-            [sys.executable, "-m", "mypy", "--cache-dir", cache, "--no-error-summary",
-             "--show-column-numbers", "--hide-error-context", *files],
+            [sys.executable, "-m", "mypy", "--cache-dir", cache, "--no-error-summary", *files],
             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
         )
     assert proc.returncode in (0, 1), proc.stdout + proc.stderr

@@ -79,28 +79,28 @@ extend-exclude = [
     ".claude/skills/emil-design-eng",
     "skills/animate",
     ".claude/skills/animate",
-    "skills/review-animations",
+    "skills/review-animations",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/review-animations",
     "tools/penpot/upstream",
-    "skills/improve-animations",
+    "skills/improve-animations",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/improve-animations",
-    "skills/find-animation-opportunities",
+    "skills/find-animation-opportunities",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/find-animation-opportunities",
-    "skills/remove-animations",
+    "skills/remove-animations",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/remove-animations",
     "skills/choreograph",
     ".claude/skills/choreograph",
-    "skills/animation-performance",
+    "skills/animation-performance",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/animation-performance",
-    "skills/animation-vocabulary",
+    "skills/animation-vocabulary",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/animation-vocabulary",
     "skills/apple-design",
     ".claude/skills/apple-design",
     "skills/gestures",
     ".claude/skills/gestures",
-    "skills/pick-ui-library",
+    "skills/pick-ui-library",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/pick-ui-library",
-    "skills/mobile-native",
+    "skills/mobile-native",  # g0:allow:secrets #600 vendored path, not a secret
     ".claude/skills/mobile-native",
     "skills/break-ui",
     ".claude/skills/break-ui",
