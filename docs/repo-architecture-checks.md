@@ -28,3 +28,7 @@ exception the code no longer needs fails as stale.
 - Anything outside `src/agentic_pipeline`, and target repositories (see the archgate work).
 - Import contracts see static imports and function-scope imports, not dynamic ones; hence the
   `no-dynamic-imports` contract with a named allowlist.
+
+## See also
+
+- [Architecture contracts](architecture-contracts.md): the `architecture` gate for target repositories.
