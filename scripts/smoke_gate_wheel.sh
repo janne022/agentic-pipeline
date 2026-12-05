@@ -36,8 +36,22 @@ echo "clean diff: gate passed"
 printf 'aws = "AKIA%s"\n' ABCDEFGHIJKLMNOP > leak.txt
 git add leak.txt
 git commit -q -m planted
-if run_gate; then
+# A finding is exit 1 (runner.run_checks: `1 if failed else 0`) AND a
+# "FAIL: secrets" report line naming the planted file. A crash (traceback, usage
+# error exit 2, or exit 1 without the report) is not a finding (#616).
+set +e
+PLANTED_OUT="$(run_gate 2>&1)"
+PLANTED_RC=$?
+set -e
+if [ "$PLANTED_RC" -eq 0 ]; then
   echo "::error::the wheel's secrets gate passed a diff with a planted finding"
   exit 1
 fi
+if [ "$PLANTED_RC" -ne 1 ] || ! printf '%s\n' "$PLANTED_OUT" | grep -q 'FAIL: secrets' \
+   || ! printf '%s\n' "$PLANTED_OUT" | grep -q 'leak\.txt'; then
+  echo "::error::the wheel's secrets gate crashed on the planted run (exit $PLANTED_RC, no finding for leak.txt); output:"
+  printf '%s\n' "$PLANTED_OUT"
+  exit 1
+fi
+printf '%s\n' "$PLANTED_OUT"
 echo "planted finding: gate failed as expected"
