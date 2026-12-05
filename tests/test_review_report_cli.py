@@ -13,14 +13,19 @@ from repair_repo import head
 from test_structured_qa_findings import ADVISORY, BLOCKING, REPAIRED, _ctrl
 
 
-def _report(verdict: str, head_sha: str, findings: list | None, *, blocks: int = 1, summary: str = "x") -> str:
+def _report(verdict: str, head_sha: str, findings: list | None, *, blocks: int = 1, summary: str = "x",
+            blocking_lines: int | None = None, after: str = "") -> str:
+    """A report as the role file asks: one `[blocking]` line per blocking finding that is not repaired-in-qa."""
+    if blocking_lines is None:
+        blocking_lines = 1 if findings is None else sum(
+            1 for f in findings if f["severity"] == "blocking" and f["disposition"] != "repaired-in-qa")
+    lines = "".join("- [blocking] src/a.py:33 flag accepted -> the gate never fires\n" for _ in range(blocking_lines))
     text = (f"VERDICT: {verdict}\nHEAD: {head_sha}\nEVIDENCE:\n- acceptance 1 -> ran pytest, 3 passed {summary}\n"
-            "FINDINGS:\n- [blocking] src/a.py:33 flag accepted -> the gate never fires\n"
-            "FOLLOW-UPS:\n- none\n")
+            f"FINDINGS:\n{lines or '- none' + chr(10)}FOLLOW-UPS:\n- none\n")
     if findings is not None:
         for _ in range(blocks):
             text += "\n```json findings\n" + json.dumps(findings, indent=2) + "\n```\n"
-    return text
+    return text + after
 
 
 def _dump(db) -> list[str]:
@@ -125,7 +130,8 @@ def test_refusals_leave_the_database_unchanged(env, capsys):
     _refused(env, capsys, ["--report-file", _file(tmp, _report("REQUEST_CHANGES", h, [BLOCKING], blocks=2))],
              "2 `json findings`")
     _refused(env, capsys, ["--report-file", _file(tmp, _report("APPROVE", h, [BLOCKING]))], "repaired-in-qa")
-    _refused(env, capsys, ["--report-file", _file(tmp, _report("REQUEST_CHANGES", h, [ADVISORY]))], "no blocking")
+    _refused(env, capsys, ["--report-file", _file(tmp, _report("REQUEST_CHANGES", h, [ADVISORY], blocking_lines=1))],
+             "no blocking")
     _refused(env, capsys, ["--report-file", _file(tmp, good), "--verdict", "APPROVED"], "alone")
     _refused(env, capsys, ["--report-file", _file(tmp, good), "--defects-json", "[]"], "alone")
     _refused(env, capsys, ["--report-file", _file(tmp, good), "--head-sha", "0" * 40], "differs")
@@ -189,3 +195,118 @@ def test_report_to_review_returns_findings_unchanged_in_order():
     h = "c" * 40
     got = rf.report_to_review(_report("REQUEST_CHANGES", h, [ADVISORY, BLOCKING]).encode())
     assert got == (h, "DEFECTS_FOUND", [ADVISORY, BLOCKING])
+
+
+# ---------------------------------------------------------------- argument parsing parity with main (F1, F2)
+
+MAIN_OPTIONS = ["--help", "--feature", "--head-sha", "--verdict", "--reviewer", "--reviewer-role", "--author",
+                "--defects-json", "--visual-json", "--review-url", "--expected-revision", "--idempotency-key",
+                "--signature-file", "--print-payload"]
+_REQUIRED = {"--feature": "feature", "--head-sha": "a" * 40, "--verdict": "APPROVED", "--reviewer": "r",
+             "--idempotency-key": "k"}
+
+
+def _parse(tmp_path, capsys, argv):
+    """'parsed' when argparse accepts argv (whatever the command then does, on an empty database), else the
+    exit code and stderr of its refusal."""
+    try:
+        controller_cli_main(["--db", str(tmp_path / "parse.db"), "--repo", str(tmp_path), "record-review", *argv])
+    except SystemExit as exc:
+        return exc.code, capsys.readouterr().err
+    except Exception:  # noqa: BLE001 - past the parser, any outcome means the arguments were accepted
+        pass
+    capsys.readouterr()
+    return "parsed", ""
+
+
+def _argv_with(option: str, spelled: str) -> list[str]:
+    base = {k: v for k, v in _REQUIRED.items() if k != option}
+    argv = [x for k, v in base.items() for x in (k, v)]
+    if option == "--print-payload":
+        return argv + [spelled]
+    value = "1" if option == "--expected-revision" else "x"
+    return argv + [spelled, value] if option not in _REQUIRED else argv + [spelled, _REQUIRED[option]]
+
+
+def test_every_abbreviation_behaves_as_on_main(tmp_path, capsys):
+    for option in MAIN_OPTIONS[1:]:
+        for n in range(3, len(option)):
+            prefix = option[:n]
+            on_main = prefix in MAIN_OPTIONS or sum(o.startswith(prefix) for o in MAIN_OPTIONS) == 1  # exact or unique prefix
+            got, err = _parse(tmp_path, capsys, _argv_with(option, prefix))
+            assert (got == "parsed") == on_main, (prefix, got, err)
+            assert on_main or got == 2, (prefix, got)
+    for argv in (["--rep", "x"], ["--repo", "x"], ["--report", "x"], ["--report-fil", "x"]):
+        got, err = _parse(tmp_path, capsys, [x for k, v in _REQUIRED.items() for x in (k, v)] + argv)
+        assert got == 2 and "unrecognized arguments" in err, (argv, got, err)
+    got, _ = _parse(tmp_path, capsys, [x for k, v in _REQUIRED.items() for x in (k, v)] + ["--report-file", "f"])
+    assert got == "parsed"
+
+
+def test_missing_options_give_the_usage_error_of_main(tmp_path, capsys):
+    prog = "apipe controller record-review"
+    for given, missing in ((["--head-sha", "a" * 40], "--verdict"), (["--verdict", "APPROVED"], "--head-sha"), ([], "--head-sha, --verdict")):
+        argv = ["--feature", "f", "--reviewer", "r", "--idempotency-key", "k", *given]
+        code, err = _parse(tmp_path, capsys, argv)
+        assert code == 2
+        assert err.startswith(f"usage: {prog} ")
+        assert err.rstrip().splitlines()[-1] == f"{prog}: error: the following arguments are required: {missing}"
+    code, err = _parse(tmp_path, capsys, [])
+    assert code == 2 and err.rstrip().splitlines()[-1].endswith(
+        "required: --feature, --head-sha, --verdict, --reviewer, --idempotency-key")
+
+
+# ---------------------------------------------------------------- text and block agree (F3, F4, F5)
+
+def test_text_and_block_must_agree_on_blocking(env, capsys):
+    tmp, _, _, h = env
+    repaired = dict(BLOCKING, disposition="repaired-in-qa")
+    for verdict, findings, lines in (
+            ("APPROVE", [ADVISORY], 1),                      # blocking line in the text, none in the block
+            ("APPROVE", [repaired], 2),                      # more lines than blocking findings
+            ("REQUEST_CHANGES", [BLOCKING], 2),
+            ("REQUEST_CHANGES", [BLOCKING, dict(BLOCKING, id="F2")], 1),   # a blocking finding without its line
+    ):
+        _refused(env, capsys, ["--report-file", _file(tmp, _report(verdict, h, findings, blocking_lines=lines))],
+                 "`[blocking]` line")
+
+
+@pytest.mark.parametrize("verdict,two_findings,lines", [
+    ("APPROVE", False, 0), ("APPROVE", False, 1), ("REQUEST_CHANGES", True, 1), ("REQUEST_CHANGES", True, 2)])
+def test_text_without_the_line_of_a_repaired_finding_is_accepted(env, capsys, verdict, two_findings, lines):
+    tmp, _, _, h = env
+    repaired = dict(BLOCKING, disposition="repaired-in-qa", id="F2")
+    findings = [BLOCKING, repaired] if two_findings else [repaired]
+    rc, _, err = _run(env, ["--report-file", _file(tmp, _report(verdict, h, findings, blocking_lines=lines))], capsys)
+    assert rc == 0, err
+
+
+def test_blocking_marker_case_and_spacing_count(env, capsys):
+    tmp, _, _, h = env
+    text = _report("APPROVE", h, [ADVISORY], blocking_lines=0).replace("FINDINGS:\n- none", "FINDINGS:\n- [ Blocking ] a.py:1 x")
+    _refused(env, capsys, ["--report-file", _file(tmp, text)], "`[blocking]` line")
+
+
+def test_deeply_nested_and_duplicate_key_blocks_are_refused_normally(env, capsys):
+    tmp, _, _, h = env
+    deep = _report("CANNOT_JUDGE", h, None, blocking_lines=0) + "\n```json findings\n" + "[" * 100000 + "\n```\n"
+    _refused(env, capsys, ["--report-file", _file(tmp, deep)], "nested too deeply")
+    dup = _report("APPROVE", h, [ADVISORY]).replace('"id"', '"id": "Z", "id"', 1)
+    _refused(env, capsys, ["--report-file", _file(tmp, dup)], "duplicate key")
+
+
+def test_old_comments_with_such_blocks_count_as_invalid_and_others_are_unchanged():
+    ok = "**qa-judge** APPROVE round 1\n\n```json findings\n" + json.dumps([ADVISORY]) + "\n```\n"
+    nested = ok.replace(json.dumps([ADVISORY]), "[" * 100000)
+    dup = ok.replace('"id"', '"id": "Z", "id"', 1)
+    assert rf.parse_comment(ok)["findings_block"] == "present"
+    assert rf.parse_comment(nested)["findings_block"] == "invalid"
+    assert rf.parse_comment(dup)["findings_block"] == "invalid"
+
+
+def test_text_after_the_block_has_its_own_message(env, capsys):
+    tmp, _, _, h = env
+    _refused(env, capsys, ["--report-file", _file(tmp, _report("APPROVE", h, [ADVISORY], after="Thanks, done.\n"))],
+             "text after the json findings block")
+    _refused(env, capsys, ["--report-file", _file(tmp, _report("APPROVE", h, [ADVISORY]).replace("\n```\n", "\n"))],
+             "not closed")

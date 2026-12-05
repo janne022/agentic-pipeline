@@ -211,8 +211,9 @@ reviewer name must differ from `--author`.
 apipe controller record-review --feature <f> --report-file <qa-judge-report.md> --reviewer qa-judge --reviewer-role qa-judge --author backend-worker --review-url <pr-comment-url> --expected-revision <n> --idempotency-key <f>-review-1
 ```
 
-`--report-file` (`-` reads stdin) takes the final message of `qa-judge` as it is and
-gives the head, the verdict and the findings (`APPROVE` is `APPROVED`,
+`--report-file` (`-` reads stdin) takes the final message of `qa-judge` as it is (save
+it unchanged: no heading or note, and the part before the json block stays within the
+3000 byte cap of `apipe ticket check-report`) and gives the head, the verdict and the findings (`APPROVE` is `APPROVED`,
 `REQUEST_CHANGES` is `DEFECTS_FOUND`, `CANNOT_JUDGE` is `INCONCLUSIVE`); do not
 retype them. Without a report, give `--head-sha` and `--verdict` by hand.
 Verdicts are `APPROVED`, `DEFECTS_FOUND`, `INCONCLUSIVE`, `REJECTED_VISUAL` and

@@ -165,10 +165,20 @@ def parse_verdict_block(text: str) -> tuple[list[dict], bool]:
     body = _findings_block(text)
     if body is None:
         return [], False
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict:
+        out: dict = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError(f"duplicate key {key!r}")
+            out[key] = value
+        return out
+
     try:
-        data = json.loads(body)
-    except json.JSONDecodeError as exc:
+        data = json.loads(body, object_pairs_hook=no_duplicates)
+    except ValueError as exc:  # JSONDecodeError is a ValueError
         raise FindingsError(f"findings block is not valid JSON: {exc}") from exc
+    except RecursionError:
+        raise FindingsError("findings block is not valid JSON: nested too deeply") from None
     if isinstance(data, dict) and set(data) == {"findings"}:
         data = data["findings"]
     errs = validate_findings(data)
@@ -217,6 +227,14 @@ def report_to_review(data: bytes) -> tuple[str, str, list[dict]]:
     if scalar["VERDICT"] == "REQUEST_CHANGES" and not blocking:
         raise FindingsError("VERDICT is REQUEST_CHANGES but the findings block has no blocking finding; add one or "
                             "change the verdict")
+    # The text and the block must agree: every non-repaired blocking finding has its `[blocking]` line, and the text
+    # has no more such lines than the block has blocking findings (a repaired-in-qa one may be left out of the text).
+    lines = tickets.review_blocking_lines(text)
+    open_blocking = sum(1 for f in blocking if f["disposition"] != "repaired-in-qa")
+    if not open_blocking <= lines <= len(blocking):
+        raise FindingsError(
+            f"FINDINGS has {lines} `[blocking]` line(s) but the findings block has {len(blocking)} blocking finding(s)"
+            f" ({open_blocking} not repaired-in-qa); make them agree (only a repaired-in-qa finding may be left out of FINDINGS)")
     return scalar["HEAD"], verdict, defects
 
 

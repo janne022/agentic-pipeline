@@ -221,6 +221,42 @@ def _read_review_report(args: Any) -> tuple[str, str, list]:
     return head, verdict, defects
 
 
+def _review_parser_class() -> type:
+    """Parser of `record-review`: it behaves as before --report-file existed, except that --head-sha and
+    --verdict are optional with a report. Abbreviations of --report-file are refused (as unknown options),
+    and a missing required option gives argparse's own message, listing every missing option at once."""
+    import argparse
+
+    class ReviewParser(argparse.ArgumentParser):
+        def _get_option_tuples(self, option_string):
+            return [t for t in super()._get_option_tuples(option_string) if t[1] != "--report-file"]
+
+        def _set_required(self, actions, value):
+            for action in actions:
+                action.required = value
+
+        def error(self, message):  # the usage line of an error shows the options as required again
+            self._set_required(getattr(self, "_relaxed", ()), True)
+            super().error(message)
+
+        def parse_known_args(self, args=None, namespace=None):
+            required = [a for a in self._actions if a.required]
+            self._relaxed = required
+            self._set_required(required, False)
+            try:
+                ns, extras = super().parse_known_args(args, namespace)
+            finally:
+                self._set_required(required, True)
+                self._relaxed = ()
+            missing = [a for a in required if getattr(ns, a.dest) is None
+                       and not (ns.report_file is not None and a.dest in ("head_sha", "verdict"))]
+            if missing:
+                self.error("the following arguments are required: " + ", ".join("/".join(a.option_strings) for a in missing))
+            return ns, extras
+
+    return ReviewParser
+
+
 def controller_cli_main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `apipe controller <subcommand>`."""
     import argparse
@@ -406,8 +442,9 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
 
     p_rrev = sub.add_parser("record-review", help="record review verdict")
     p_rrev.add_argument("--feature", required=True)
-    p_rrev.add_argument("--head-sha", default=None, help="required without --report-file; must equal the report's HEAD with it")
-    p_rrev.add_argument("--verdict", default=None, help="required without --report-file")
+    p_rrev.__class__ = _review_parser_class()
+    p_rrev.add_argument("--head-sha", required=True, help="not needed with --report-file; must then equal the report's HEAD")
+    p_rrev.add_argument("--verdict", required=True, help="not needed with --report-file")
     p_rrev.add_argument("--report-file", default=None,
                         help="final message of qa-judge (the `apipe ticket check-report --role qa-judge` format; "
                              "- reads stdin): gives head, verdict and defects; excludes --verdict and --defects-json")
@@ -518,11 +555,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     review_report: tuple[str, str, list] | None = None
     if args.subcommand == "record-review":
-        if args.report_file is None:
-            for flag, value in (("--head-sha", args.head_sha), ("--verdict", args.verdict)):
-                if value is None:
-                    parser.error(f"the following arguments are required: {flag}")
-        else:
+        if args.report_file is not None:
             try:
                 review_report = _read_review_report(args)
             except ControllerError as exc:
