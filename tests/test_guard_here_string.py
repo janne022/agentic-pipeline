@@ -1,0 +1,126 @@
+"""A here-string and a line-final backquote do not hide the lines after them (#578)."""
+
+from __future__ import annotations
+
+import random
+import subprocess
+
+import pytest
+
+from agentic_pipeline import guard_plugin
+
+
+@pytest.fixture
+def guard(monkeypatch, tmp_path):
+    inside = tmp_path / "workspace"
+    outside = tmp_path / "elsewhere"
+    for path in (inside, outside):
+        path.mkdir()
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #578 env var name, not a credential
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(inside))  # g0:allow:secrets #578 env var name, not a credential
+    monkeypatch.chdir(inside)
+    monkeypatch.setattr(guard_plugin, "OUTSIDE", outside.as_posix(), raising=False)
+    return guard_plugin
+
+
+def _blocked(result) -> bool:
+    return bool(result) and result.get("action") == "block"
+
+
+FORBIDDEN = {
+    "push-default": "git push origin main",
+    "push-no-refspec": "git push",
+    "git-outside": "git -C {outside} status",
+    "db-destructive": "psql -c 'DROP DATABASE production'",
+    "guard-config": "echo x > .mcp.json",
+}
+
+# (prefix line, tag): the forbidden command is the next line.
+PREFIXES = {
+    "here-string": "cat <<< hello\n",
+    "here-string-grep": "grep x <<< hello\n",
+    "here-string-then-heredoc": "cat <<< hi <<EOF\nbody\nEOF\n",
+    "heredoc-then-here-string": "cat <<EOF <<< hi\nbody\nEOF\n",
+    "backquote": "echo hi `\n",
+    "backquote-grep": "grep x `\n",
+    "backquote-cat": "cat `\n",
+}
+
+
+@pytest.mark.parametrize("prefix", sorted(PREFIXES))
+@pytest.mark.parametrize("rule", sorted(FORBIDDEN))
+def test_forbidden_command_after_here_string_or_backquote_is_refused(guard, rule, prefix):
+    command = PREFIXES[prefix] + FORBIDDEN[rule].format(outside=guard.OUTSIDE)
+    assert _blocked(guard._on_pre_tool_call("terminal", {"command": command})), command
+
+
+def test_here_string_is_not_a_heredoc(guard):
+    strip = guard._strip_heredoc_bodies
+    assert strip("cat <<< hello\necho second\necho third") == "cat <<< hello\necho second\necho third"
+    assert strip("cat <<<EOF\na\nEOF") == "cat <<<EOF\na\nEOF"
+    # A real heredoc keeps working, before or after a here-string.
+    assert strip("cat <<EOF\nbody\nEOF\necho z") == "cat <<EOF\necho z"
+    assert strip("cat <<-EOF\n\tbody\n\tEOF\necho z") == "cat <<-EOF\necho z"
+    assert strip("cat <<'EOF'\nbody\nEOF\necho z") == "cat <<'EOF'\necho z"
+    assert strip('cat <<"EOF"\nbody\nEOF\necho z') == 'cat <<"EOF"\necho z'
+    assert strip("cat <<< hi <<EOF\nbody\nEOF\necho z") == "cat <<< hi <<EOF\necho z"
+    assert strip("cat <<EOF <<< hi\nbody\nEOF\necho z") == "cat <<EOF <<< hi\necho z"
+
+
+def test_join_continuations_readings(guard):
+    join = guard._join_continuations
+    assert join("ma\\\nin") == "main"
+    assert join("a `\nb") == "a  b"  # push checks: PowerShell reading only
+    both = join("a `\nb", both=True)
+    assert both == "a  b\na \nb"
+    assert join("plain\ntext", both=True) == "plain\ntext"
+
+
+ORDINARY = [
+    "cat <<< hello\necho second\necho third",
+    "git commit -F - <<'EOF'\nfix a bug in `foo`\nand more `\nEOF",
+    "cat <<EOF\nending with a backquote `\nmore\nEOF",
+    "echo 'text ending in a backquote `\nnext line'",
+    "git log `\n  --oneline `\n  -5",
+    "Get-ChildItem `\n  -Recurse `\n  -Filter *.py",
+    "git push origin `\n  HEAD:refs/heads/claude/x",
+    "grep -n word <<< 'a b c'\nls",
+    "read -r a <<< \"$x\"\necho done",
+]
+
+
+@pytest.mark.parametrize("command", ORDINARY)
+def test_ordinary_commands_still_pass(guard, command):
+    assert not _blocked(guard._on_pre_tool_call("terminal", {"command": command})), command
+
+
+def test_strip_heredoc_bodies_unchanged_without_here_string_or_backquote(guard):
+    old = _old_strip
+    rng = random.Random(578)
+    pieces = ["cat", "<<EOF", "<<-EOF", "<<'EOF'", '<<"EOF"', "<<", "EOF", "x", "a=1<<3",
+              "|", "echo", "'q'", "\\", "# c", "$(x)", "<", "<<A", "A", "<<-  B", "B"]
+    for _ in range(3000):
+        lines = [" ".join(rng.choice(pieces) for _ in range(rng.randint(0, 5)))
+                 for _ in range(rng.randint(1, 6))]
+        command = "\n".join(lines)
+        if "<<<" in command or any(line.endswith("`") for line in lines):
+            continue
+        assert guard._strip_heredoc_bodies(command) == old(command), command
+
+
+def _old_strip(command: str) -> str:
+    import re
+
+    terminator = ""
+    kept: list[str] = []
+    for line in command.split("\n"):
+        if terminator:
+            if line.strip() == terminator:
+                terminator = ""
+            continue
+        kept.append(line)
+        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
+        if marker:
+            terminator = marker.group(1)
+    return "\n".join(kept)

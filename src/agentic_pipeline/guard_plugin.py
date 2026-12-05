@@ -374,10 +374,25 @@ _MAX_NESTING = 3
 _SCRIPT_FLAGS = {"-c", "-lc", "-ic", "-Command", "-command", "/c", "/C", "/k", "/K"}
 
 
-def _join_continuations(command: str) -> str:
+def _join_continuations(command: str, both: bool = False) -> str:
     """Fold line continuations: bash deletes backslash-newline (so ``ma\\<NL>in``
-    is ``main``); a PowerShell backtick-newline continues the line."""
-    return re.sub(r"`\r?\n", " ", re.sub(r"\\\r?\n", "", command))
+    is ``main``); a PowerShell backtick-newline continues the line.
+
+    The tool is not known here, so a backquote at the end of a line has two
+    readings: PowerShell joins the next line to this one; bash opens or closes
+    a substitution and the next line is its own command. Joining can hide that
+    command (``grep x `<NL>psql ...`` becomes arguments of ``grep``). With
+    ``both`` the text is the joined reading, a newline, then the reading where
+    the backquote is a line break, so a rule sees the command in either. A
+    push check passes ``both=False``: it finds ``git`` anywhere in a segment,
+    and the second reading would refuse ``git push origin `<NL> HEAD:x`` in
+    PowerShell, which is a valid push.
+    """
+    text = re.sub(r"\\\r?\n", "", command)
+    joined = re.sub(r"`\r?\n", " ", text)
+    if not both or joined == text:
+        return joined
+    return joined + "\n" + re.sub(r"`\r?\n", "\n", text)
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -846,7 +861,7 @@ def _executed_text(command: str) -> str | None:
     """
     try:
         outside, bodies = _split_heredocs(command)
-        segments = _executed_segments(_join_continuations(outside))
+        segments = _executed_segments(_join_continuations(outside, both=True))
     except ValueError:
         return None
     pieces: list[str] = []
@@ -895,7 +910,7 @@ def _heredoc_data_outside(command: str) -> str | None:
     """
     try:
         outside, bodies = _split_heredocs(command)
-        segments = _executed_segments(_join_continuations(outside))
+        segments = _executed_segments(_join_continuations(outside, both=True))
     except ValueError:
         return None
     for quoted, body in bodies:
@@ -1009,7 +1024,8 @@ def _strip_heredoc_bodies(command: str) -> str:
                 terminator = ""
             continue
         kept.append(line)
-        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
+        # `<<<` is a here-string (its word is data on this line), not a heredoc.
+        marker = re.search(r"(?<!<)<<(?!<)-?\s*['\"]?([A-Za-z_]\w*)['\"]?", line)
         if marker:
             terminator = marker.group(1)
     return "\n".join(kept)
@@ -1411,7 +1427,7 @@ def _piece_targets(command: str, escapes: bool) -> list[tuple[str, str]]:
     when the whole text does not balance; a quote spanning lines does.
     """
     targets: list[tuple[str, str]] = []
-    text = _strip_heredoc_bodies(_join_continuations(command))
+    text = _strip_heredoc_bodies(_join_continuations(command, both=True))
     for piece in re.split(r"[;&|\n]+", text):
         try:
             inner = _command_segments(piece, escapes, strict=True)
