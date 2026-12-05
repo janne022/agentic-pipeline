@@ -409,9 +409,12 @@ def _push_readings(command: str) -> list[str]:
     ends in a backquote and follows a comment line that ends in a backquote
     keeps its text, minus the backquote. The joined reading swallowed that
     line into the comment, so this reading is the only one that sees it; it
-    may be a push that itself ends in a backquote. A push split over a
-    continuation right after such a comment is judged by its first line only
-    (so ``git push origin`` there is refused as ambiguous).
+    may be a push that itself ends in a backquote. A comment starts at a ``#``
+    at the start of a line, after whitespace or directly after an operator
+    (``;`` ``&`` ``|`` ``(``), as in bash and PowerShell. A push split over a
+    PowerShell continuation right after such a comment (the next line is
+    indented or starts with a refspec-looking word) is read joined, as
+    PowerShell runs it; any other next line keeps the push's first line alone.
     """
     text = re.sub(r"\\\r?\n", "", command)
     joined = re.sub(r"`\r?\n", " ", text)
@@ -420,15 +423,76 @@ def _push_readings(command: str) -> list[str]:
     lines = text.split("\n")
     second: list[str] = []
     previous_swallowed = False  # the line before is a comment ending in a backquote
-    for line in lines:
+    for number, line in enumerate(lines):
         stripped = line.rstrip("\r")
         final = stripped.endswith("`")
         if final:
-            second.append(stripped[:-1] if previous_swallowed else "")
+            if (previous_swallowed and _continues_like_powershell(lines, number)
+                    and _joined_reading_is_safe_in_bash(lines, number)):
+                second.append(_joined_chain(lines, number))
+            else:
+                second.append(stripped[:-1] if previous_swallowed else "")
         else:
             second.append(line)
-        previous_swallowed = final and re.search(r"(^|\s)#", stripped) is not None
+        previous_swallowed = final and _COMMENT_RE.search(stripped) is not None
     return [joined, "\n".join(second)]
+
+
+# A `#` that starts a comment: at the start of a line, after whitespace or directly
+# after an operator (`echo a;# c`, `true &&# c`, `(# c`).
+_COMMENT_RE = re.compile(r"(^|[\s;&|(])#")
+
+
+def _continues_like_powershell(lines: list[str], number: int) -> bool:
+    """True when the line after ``lines[number]`` reads as its continuation: it is
+    indented or starts with a word that looks like a refspec (``HEAD:x``, ``a/b``)."""
+    if number + 1 >= len(lines):
+        return False
+    following = lines[number + 1].rstrip("\r")
+    if following[:1] in (" ", "\t"):
+        return following.strip() != ""
+    first = following.split(None, 1)[0] if following.strip() else ""
+    return ":" in first or "/" in first
+
+
+def _joined_reading_is_safe_in_bash(lines: list[str], number: int) -> bool:
+    """The joined (PowerShell) reading may replace the bash reading only when the
+    comment line (``lines[number - 1]``) is a real comment in bash and bash cannot
+    take a refspec from a substitution.
+
+    Real comment: the text before the ``#`` is closed. It holds no backquote,
+    ``$(``, heredoc (``<<``) or here-string (``@'``, ``@"``), and its quotes
+    balance. Inside double quotes, a heredoc body or a here-string the comment
+    line is data, and its backquote and the push line's backquote pair up as a
+    substitution that runs the push without its continuation.
+
+    No substitution: the whole text has exactly two backquotes (the comment
+    line's and the one ending ``lines[number]``) and no ``$(``. A third
+    backquote may close a substitution in bash, whose output is the refspec."""
+    text = "\n".join(lines)
+    if text.count("`") != 2 or "$(" in text:
+        return False
+    comment = lines[number - 1].rstrip("\r")
+    match = _COMMENT_RE.search(comment)
+    if match is None:
+        return False
+    before = "\n".join([*lines[:number - 1], comment[:match.start() + len(match.group(1))]])
+    if any(mark in before for mark in ("`", "$(", "<<", "@'", '@"')):
+        return False
+    return _quotes_balance(before, True) and _quotes_balance(before, False)
+
+
+def _joined_chain(lines: list[str], number: int) -> str:
+    """``lines[number]`` and the lines it continues, joined the PowerShell way."""
+    parts: list[str] = []
+    while number < len(lines):
+        stripped = lines[number].rstrip("\r")
+        if not stripped.endswith("`"):
+            parts.append(stripped)
+            break
+        parts.append(stripped[:-1])
+        number += 1
+    return " ".join(parts)
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -468,6 +532,142 @@ def _arguments_after_push(words: list[str], index: int) -> list[str] | None:
     return None
 
 
+class _FromUnsplittable(list):
+    """Arguments of a push found in text that could not be split into commands."""
+
+
+class _UnreadablePush(list):
+    """A push that may sit in a part of the text the guard cannot read (no arguments)."""
+
+
+# `git ... push` in text, with the quotes and backslashes that join words removed.
+_HIDDEN_PUSH_RE = re.compile(
+    r"(?<![a-z0-9])git(?:\.exe|\.cmd)?(?![a-z0-9]).*?(?<![a-z0-9])push(?![a-z0-9])",
+    re.IGNORECASE | re.DOTALL,
+)
+_HERE_STRING_OPEN_RE = re.compile(r"@(['\"])[ \t]*$")
+
+
+def _strip_here_strings(text: str) -> str:
+    """Drop the bodies of PowerShell here-strings (``@' ... '@``, ``@" ... "@``).
+
+    The opener ends its line and the closer starts a line; the text after the
+    closer stays. A here-string with no closer is left alone (nothing is hidden
+    by guessing where it ends).
+    """
+    lines = text.split("\n")
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        opener = _HERE_STRING_OPEN_RE.search(line.rstrip("\r"))
+        closer = None
+        if opener:
+            wanted = opener.group(1) + "@"
+            closer = next((j for j in range(index + 1, len(lines))
+                           if lines[j].startswith(wanted)), None)
+        if opener is None or closer is None:
+            kept.append(line)
+            index += 1
+            continue
+        kept.append(line[:opener.start()] + " " + lines[closer][2:])
+        index = closer + 1
+    return "\n".join(kept)
+
+
+def _split_readable(text: str) -> tuple[list[str], str]:
+    """``(pieces, rest)``: the text cut at its unquoted separators up to an
+    unterminated quote or a trailing backslash; ``rest`` starts there ("" when
+    the whole text reads). Comments are cut as bash cuts them."""
+    pieces: list[str] = []
+    start = index = 0
+    size = len(text)
+    quote, quote_start = "", 0
+    while index < size:
+        char = text[index]
+        if quote:
+            if char == "\\" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char == "\\":
+            if index + 1 >= size:
+                pieces.append(text[start:index])
+                return pieces, text[index:]
+            index += 2
+            continue
+        elif char in "'\"":
+            quote, quote_start = char, index
+        elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_STARTS):
+            pieces.append(text[start:index])
+            while index < size and text[index] not in _LINE_BREAKS:
+                index += 1
+            start = index
+            continue
+        elif char in ";|" or char in _LINE_BREAKS or (
+                char == "&" and text[index - 1:index] not in ("<", ">")
+                and text[index + 1:index + 2] != ">"):
+            pieces.append(text[start:index])
+            start = index + 1
+        index += 1
+    if quote:
+        pieces.append(text[start:quote_start])
+        return pieces, text[quote_start:]
+    pieces.append(text[start:])
+    return pieces, ""
+
+
+def _hides_push(text: str) -> bool:
+    """True when ``text`` could hold ``git ... push`` once quoting is read."""
+    joined = re.sub(r"""["'\\]""", "", text)  # the shell joins `g"it"` into `git`
+    return _HIDDEN_PUSH_RE.search(re.sub(r"[`$()]", " ", joined)) is not None
+
+
+def _push_segments(text: str) -> tuple[list[list[str]], bool, bool]:
+    """``(segments, text did not split, a push may hide in the unreadable part)``.
+
+    Text that does not split (an unbalanced quote, a trailing backslash) is
+    read again without the bodies of heredocs and PowerShell here-strings,
+    which are data. If it still does not split, each piece up to the bad quote
+    is read on its own and only the rest counts as unreadable: it matters only
+    when a push could be hidden in it.
+    """
+    # A here-string's quotes can pair up by accident and swallow the lines after
+    # it, so the text is read as written and again without those bodies.
+    readings = [text]
+    without_here_strings = _strip_here_strings(text)
+    if without_here_strings != text:
+        readings.append(without_here_strings)
+    segments: list[list[str]] = []
+    for reading in readings:
+        try:
+            segments.extend(_command_segments(reading, strict=True))
+        except ValueError:
+            if reading is readings[-1]:
+                segments = []  # the text without here-string bodies decides
+                break
+    else:
+        return segments, False, False
+    # Heredoc bodies go first, so the marker line is read once, per piece.
+    pieces, rest = _split_readable(_strip_heredoc_bodies(readings[-1]))
+    unreadable = bool(rest) and _hides_push(rest)
+    if rest and rest.strip() != "\\" and pieces:
+        # The command that holds the bad quote has no end: its arguments may run
+        # on into the rest, so it is read as one run of words, as it always was.
+        tokens = _shell_tokens(pieces.pop() + rest)
+        if tokens:
+            segments.append(tokens)
+    for piece in pieces:
+        if not piece.strip():
+            continue
+        try:
+            segments.extend(_command_segments(piece, strict=True))
+        except ValueError:
+            unreadable = unreadable or _hides_push(piece)
+    return segments, True, unreadable
+
+
 def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
     """Argument lists of every ``git push`` in a command line.
 
@@ -476,12 +676,16 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
     Other quoted text, such as a commit message, is data and is not parsed.
     """
     found: list[list[str]] = []
-    segments = [segment for text in _push_readings(command)
-                for segment in _command_segments(text)]
-    for segment in segments:
+    segments: list[tuple[list[str], bool]] = []
+    for text in _push_readings(command):
+        readable, unsplittable, unreadable_push = _push_segments(text)
+        segments.extend((segment, unsplittable) for segment in readable)
+        if unreadable_push:
+            found.append(_UnreadablePush())
+    for segment, unsplittable in segments:
         arguments = _push_arguments(segment)
         if arguments is not None:
-            found.append(arguments)
+            found.append(_FromUnsplittable(arguments) if unsplittable else arguments)
         if depth < _MAX_NESTING:
             for previous, token in zip(segment, segment[1:]):
                 if previous in _SCRIPT_FLAGS and "git" in token and "push" in token:
@@ -608,6 +812,12 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
     rule errs toward blocking.
     """
     for arguments in _push_invocations(command):
+        if isinstance(arguments, _UnreadablePush):
+            continue  # _check_unreadable_push refuses it, after the rules that name it
+        cause =(" The command has text the guard cannot split into commands (most "
+                 "likely an unbalanced quote or a trailing backslash); run the push "
+                 "in a separate command."
+                 if isinstance(arguments, _FromUnsplittable) else "")
         positional, all_refs = _push_positionals(arguments)
         if "origin" in positional:
             refspecs = positional[positional.index("origin") + 1 :]
@@ -625,7 +835,8 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
             return _block(
                 _RULE_DEFAULT_BRANCH,
                 "refused an ambiguous git push to origin without an explicit non-default "
-                "refspec; use `git push origin HEAD:refs/heads/<feature>` and open a PR.",
+                "refspec; use `git push origin HEAD:refs/heads/<feature>` and open a PR."
+                + cause,
             )
         for refspec in refspecs:
             branch = _refspec_destination(refspec)
@@ -635,6 +846,20 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
                     f"refused a git push targeting origin/{branch}; push your feature branch "
                     "and open a PR (for example `git push origin HEAD:refs/heads/feat/x`).",
                 )
+    return None
+
+
+def _check_unreadable_push(command: str) -> dict[str, str] | None:
+    """Refuse a command whose unreadable part (an unbalanced quote, a trailing
+    backslash) could hold a push. It runs after the rules that read the text
+    (a target outside the workspace is refused as such); this one catches the rest."""
+    if any(isinstance(arguments, _UnreadablePush) for arguments in _push_invocations(command)):
+        return _block(
+            _RULE_DEFAULT_BRANCH,
+            "refused a command that may hide a git push: part of the text cannot be split "
+            "into commands (most likely an unbalanced quote or a trailing backslash); "
+            "run the push in a separate command.",
+        )
     return None
 
 
@@ -1607,6 +1832,10 @@ def _file_url_path(target: str, windows: bool) -> str:
         return unquote(rest)
     authority, slash, tail = rest[2:].partition("/")
     path = unquote(slash + tail)
+    if windows and re.fullmatch(r"[A-Za-z][:|]", authority):
+        # `file://C:/x` (one slash too few): Windows and browsers read the drive as
+        # a drive, not as the host `C:` of a network share.
+        return authority[0] + ":" + path
     if authority.lower() in ("", "localhost"):
         if windows and re.match(r"^/[A-Za-z]:", path):
             path = path[1:]
@@ -2733,6 +2962,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_profile_skill_write(command=command)
                 or _check_guard_config_write(command=command)
                 or _check_poll(command)
+                or _check_unreadable_push(command)
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)
