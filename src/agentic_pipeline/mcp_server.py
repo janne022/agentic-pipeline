@@ -17,17 +17,25 @@ small enough that stdlib is the smaller diff.
 The byte bound covers the whole rendered response, not only its rows: `errors`
 (one per unreadable decision file) used to sit outside it, which let
 `decisions_get` return 113 KB. `fit_envelope` is the single check, applied to
-every `call_tool` result before it is rendered. Decision tools default to
-16 KiB; a caller raises `max_bytes` up to 64 KiB.
+every `call_tool` result before it is rendered. Decision tools and the four
+query tools (`graph_impact`, `graph_orphans`, `graph_cochange`,
+`graph_documentation`) default to 16 KiB; a caller raises `max_bytes` up to
+64 KiB.
 
 Bounds (D7.3): every tool declares a row maximum and a UTF-8 byte budget in
 `BOUNDS`, and a result that hits either is returned with an explicit
 `omitted` marker — never silently shortened, never a partial row presented as
-complete. No shipped tool traverses, so a depth bound has nothing to bound
-yet; a traversal tool (`graph_trace`, `graph_impact`) must declare one when it
-lands. Bounds are enforced on emission, not on the query: the store API
-materializes a result set, so a pathological query is bounded on the way out,
-not on the way in.
+complete. `graph_impact` is the one tool that traverses, so it also declares a
+depth bound, `max_depth`, echoed in `bounds`: `impact.impact_closure` pulls
+consumers (incoming edges) exactly one hop from a seed or a contract-joined
+file and never transitively, so that hop count is 1. Its outgoing walk runs to
+a fixpoint over the snapshot's files, which is finite and is bounded on
+emission by the row and byte budgets like every other result. Its result is one
+dict of lists and scalars; each list item becomes one row `{kind, provenance,
+value}` (a cut never lands inside one), and `isolated` / `advisory` are the
+only fields outside `results`. Bounds are enforced on emission, not on the
+query: the store API materializes a result set, so a pathological query is
+bounded on the way out, not on the way in.
 
 Scope (D7.4): `repo` is required by every tool. A tool that defaulted to the
 current directory is how two agents read each other's half without noticing.
@@ -46,7 +54,10 @@ from typing import Any, Callable, Literal, cast
 
 from . import decisions as decision_records
 from . import test_correction
+from .impact import CAVEAT as IMPACT_CAVEAT
+from .impact import impact_closure
 from .repo_graph import GraphError, query_graph
+from .repo_graph.docs import CAVEAT as DOCUMENTATION_CAVEAT
 from .repo_graph.service import active_graph_store_path
 
 GraphQueryKind = Literal["definition", "references", "imports", "neighbors"]
@@ -64,6 +75,9 @@ MAX_BYTES = 64 * 1024
 #: caller that needs more asks for it with `max_bytes`, up to `MAX_BYTES`.
 DECISIONS_DEFAULT_BYTES = 16 * 1024
 MIN_BYTES = 1024
+#: Consumers are pulled one hop from a seed or contract-joined file, never
+#: transitively (see `impact.impact_closure`): the traversal's depth bound.
+IMPACT_CONSUMER_HOPS = 1
 #: Default characters of decision body text `decisions_get` returns.
 BODY_CHARS_DEFAULT = 1500
 
@@ -75,10 +89,31 @@ BOUNDS: dict[str, dict[str, int]] = {
     "decisions_list": {"max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES},
     "decisions_get": {"max_rows": 1, "max_bytes": DECISIONS_DEFAULT_BYTES},
     "test_corrections_list": {"max_rows": MAX_ROWS, "max_bytes": MAX_BYTES},
+    # `max_depth` is the consumer-hop bound of `impact.impact_closure`.
+    "graph_impact": {
+        "max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES, "max_depth": IMPACT_CONSUMER_HOPS,
+    },
+    "graph_orphans": {"max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES},
+    "graph_cochange": {"max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES},
+    "graph_documentation": {"max_rows": MAX_ROWS, "max_bytes": DECISIONS_DEFAULT_BYTES},
 }
 
 #: Tools whose caller may raise `max_bytes` (never above `MAX_BYTES`).
-_SIZED_TOOLS = frozenset({"decisions_list", "decisions_get"})
+_SIZED_TOOLS = frozenset({
+    "decisions_list", "decisions_get",
+    "graph_impact", "graph_orphans", "graph_cochange", "graph_documentation",
+})
+
+_ORPHANS_CAVEAT = (
+    "an adjudication queue, not a verdict: a file with no recorded inbound "
+    "reference and no co-change partner may still be used (reflection, generated "
+    "code, unsupported languages hide relationships); a missing edge is not proof "
+    "of dead code"
+)
+_COCHANGE_CAVEAT = (
+    "measured from git history only: a pair that never changed together is not "
+    "proof the two files are independent"
+)
 
 _BODY_FIELDS = ("decision", "why", "rejected_because", "revisit_when")
 
@@ -331,6 +366,113 @@ def _graph_handler(kind: str) -> Callable[..., tuple[list[Any], bool, list[str] 
     return handler
 
 
+def _store_refusal() -> tuple[type[BaseException], ...]:
+    """What a missing, damaged or foreign store raises: refused, not a traceback."""
+    errors: tuple[type[BaseException], ...] = (
+        GraphError, OSError, ValueError, sqlite3.Error,
+    )
+    try:
+        import duckdb
+    except ImportError:
+        return errors
+    return (*errors, duckdb.Error)
+
+
+def _optional_text(arguments: dict[str, Any], name: str) -> str:
+    value = arguments.get(name)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ToolError(f"{name} must be a string when given (got {value!r})")
+    return value.strip()
+
+
+def _query_handler(kind: str, argument: str | None):
+    """One of the CLI's `graph query` kinds that returns a list or a dict."""
+
+    def handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
+        repo = _require_repo(arguments)
+        value = _optional_text(arguments, argument) if argument else ""
+        store = _require_snapshot(repo)
+        if is_cancelled():
+            return [], True, None
+        try:
+            result = query_graph(store, cast("GraphQueryKind", kind), value)
+        except _store_refusal() as exc:
+            raise ToolError(f"graph_{kind} refused for {repo}: {exc}") from exc
+        if kind == "documentation":
+            return _documentation_rows(result)
+        return result, False, None
+
+    return handler
+
+
+def _documentation_rows(result: dict[str, Any]) -> tuple[list[Any], bool, None, dict[str, Any]]:
+    """The `documentation` dict as rows: one per document, one per decision."""
+    rows = [{"kind": "document", **doc} for doc in result["documents"]]
+    rows += [{"kind": "decision", **record} for record in result["decisions"]]
+    return rows, False, None, {"node": result["node"], "file": result["file"]}
+
+
+#: (row kind, `impact_closure` key), in emission order: when a byte budget cuts
+#: the tail, what a reviewer needs first (crossings, unread lines) survives.
+IMPACT_ROW_KINDS: tuple[tuple[str, str], ...] = (
+    ("seed", "seeds"),
+    ("contract_crossed", "contracts_crossed"),
+    ("unread_client_line", "unread_client_lines"),
+    ("shared_kernel", "shared_kernel"),
+    ("backend_slice", "backend_slices"),
+    ("frontend_owner", "frontend_owners"),
+    ("contract_in_scope", "contracts_in_scope"),
+    ("closure_file", "closure_files"),
+    ("edge_used", "edges_used"),
+)
+_EDGE_PROVENANCE = ("resolved", "confidence", "pass_name", "verified")
+
+
+def _impact_provenance(kind: str, value: Any) -> dict[str, Any]:
+    if kind in {"contract_crossed", "contract_in_scope"}:
+        return dict(value["provenance"])
+    edge = value["import_edge"] if kind == "shared_kernel" else value
+    if kind in {"shared_kernel", "edge_used"}:
+        return {name: edge[name] for name in _EDGE_PROVENANCE}
+    if kind == "unread_client_line":
+        return {"resolved": "declared", "pass_name": "literal-route-join"}
+    return {"resolved": "derived", "pass_name": "impact_closure"}
+
+
+def impact_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every list item of an `impact_closure` result as one `{kind, provenance,
+    value}` row; `value` is the item exactly as the CLI prints it."""
+    return [
+        {"kind": kind, "provenance": _impact_provenance(kind, value), "value": value}
+        for kind, key in IMPACT_ROW_KINDS
+        for value in result[key]
+    ]
+
+
+def _impact_handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
+    repo = _require_repo(arguments)
+    targets = arguments.get("targets")
+    if (
+        not isinstance(targets, list) or not targets
+        or not all(isinstance(t, str) and t.strip() for t in targets)
+    ):
+        raise ToolError(
+            "targets is required: a non-empty list of non-empty strings (file paths, "
+            f"node ids or symbol names), as `apipe impact TARGET...` takes. Scope: {repo}"
+        )
+    _require_snapshot(repo)
+    if is_cancelled():
+        return [], True, None
+    try:
+        result = impact_closure(repo, list(targets))
+    except _store_refusal() as exc:
+        raise ToolError(f"graph_impact refused for {repo}: {exc}") from exc
+    extras = {"isolated": result["isolated"], "advisory": result["advisory"]}
+    return impact_rows(result), False, None, extras
+
+
 def _decisions_list_handler(arguments: dict[str, Any], is_cancelled: Callable[[], bool]):
     repo = _require_repo(arguments)
     records, errors = decision_records.load_decisions(repo)
@@ -555,6 +697,79 @@ _TABLE: tuple[tuple[str, str, dict[str, Any], Callable, Callable], ...] = tuple(
         _test_corrections_handler,
         lambda _arguments: "requester and approver names are not authenticated (owner decision D1)",
     ),
+    (
+        "graph_impact",
+        "Bounded blast-radius closure of changed files or symbols: crossed contracts, "
+        "unread client lines, shared kernel, backend slices, closure files, each as a "
+        "row with its kind and provenance. Consumers are pulled one hop (`max_depth`). "
+        "Same as `apipe impact TARGET... --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "targets": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "minItems": 1,
+                    "description": "Changed file paths, node ids or symbol names, as `apipe impact` takes.",
+                },
+                "max_bytes": _MAX_BYTES_PROP,
+            },
+            "required": ["repo", "targets"],
+            "additionalProperties": False,
+        },
+        _impact_handler,
+        lambda _arguments: IMPACT_CAVEAT,
+    ),
+    (
+        "graph_orphans",
+        "The orphan adjudication queue: files with no inbound reference and no "
+        "co-change partner, oldest first. A queue to adjudicate, not dead code. Same "
+        "as `apipe graph query orphans --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {"repo": _REPO_PROP, "max_bytes": _MAX_BYTES_PROP},
+            "required": ["repo"],
+            "additionalProperties": False,
+        },
+        _query_handler("orphans", None),
+        lambda _arguments: _ORPHANS_CAVEAT,
+    ),
+    (
+        "graph_cochange",
+        "Measured co-change pair weights from git history, optionally only the pairs "
+        "touching one path. Same as `apipe graph query cochange [PATH] --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "path": {"type": "string", "description": "Only pairs that include this path."},
+                "max_bytes": _MAX_BYTES_PROP,
+            },
+            "required": ["repo"],
+            "additionalProperties": False,
+        },
+        _query_handler("cochange", "path"),
+        lambda _arguments: _COCHANGE_CAVEAT,
+    ),
+    (
+        "graph_documentation",
+        "The documentation chain and governing decision records of one node, one row "
+        "per document and per decision. Same as `apipe graph query documentation NODE "
+        "--repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "node": {"type": "string", "description": "Node id or file path, as the CLI takes it."},
+                "max_bytes": _MAX_BYTES_PROP,
+            },
+            "required": ["repo"],
+            "additionalProperties": False,
+        },
+        _query_handler("documentation", "node"),
+        lambda _arguments: DOCUMENTATION_CAVEAT,
+    ),
 )
 
 #: The published surface, in listing order. Additive-only within a minor
@@ -586,6 +801,7 @@ def _envelope(
     omitted: dict[str, int | None],
     caveat: str | None,
     errors: list[str] | None,
+    extras: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     envelope: dict[str, Any] = {
         "tool": tool,
@@ -600,6 +816,10 @@ def _envelope(
         envelope["caveat"] = caveat
     if errors:
         envelope["errors"] = errors
+    if extras:
+        # Scalars a handler reports beside its rows (e.g. `isolated`); small by
+        # construction, and `fit_envelope` still measures them.
+        envelope.update(extras)
     envelope["results"] = kept
     return envelope
 
@@ -626,7 +846,8 @@ def call_tool(
                       errors=None),
             bounds["max_bytes"])
 
-    rows, cancelled, errors = handler(arguments, check)
+    rows, cancelled, errors, *rest = handler(arguments, check)
+    extras: dict[str, Any] | None = rest[0] if rest else None
     if cancelled:
         # Stopped before the rows were in hand, so there is no count to report.
         return fit_envelope(
@@ -649,6 +870,7 @@ def call_tool(
             name, str(repo), kept, bounds,
             truncated=bool(omitted["rows"]) or cancelled or cut,
             cancelled=cancelled, omitted=omitted, caveat=caveat(arguments), errors=errors,
+            extras=extras,
         ),
         bounds["max_bytes"],
     )

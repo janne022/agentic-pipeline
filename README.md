@@ -93,9 +93,13 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | --- | --- | --- | --- |
 | `decisions_get` | Read one decision record. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions_list` | List decision records. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `graph_cochange` | List measured co-change pairs from the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `graph_definition` | Find a symbol definition in the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `graph_documentation` | List the documents and decisions governing a node. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `graph_impact` | Trace the bounded blast radius of a change in the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `graph_imports` | List imports of a file from the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `graph_neighbors` | List graph neighbours of a node. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `graph_orphans` | List files nothing references and nothing changes with. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `graph_references` | Find references to a symbol in the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `test_corrections_list` | List open test-correction requests of a feature. | hermes-only |  |
 
@@ -1360,17 +1364,30 @@ filter, not the repository scope.
 | `graph_references` | every CALLS/DEPENDS_ON edge touching a symbol | `apipe graph query references SYMBOL --repo R` |
 | `graph_imports` | the outgoing DEPENDS_ON edges of a file or symbol node | `apipe graph query imports NODE --repo R` |
 | `graph_neighbors` | every edge touching a node, both directions | `apipe graph query neighbors NODE --repo R` |
+| `graph_impact` | blast-radius closure of changed files, one row per crossing, file and edge | `apipe impact TARGET... --repo R` |
+| `graph_orphans` | files nothing references and nothing changes with (a queue, not dead code) | `apipe graph query orphans --repo R` |
+| `graph_cochange` | measured co-change pairs, optionally for one `path` | `apipe graph query cochange [PATH] --repo R` |
+| `graph_documentation` | the doc chain and governing decisions of one `node` | `apipe graph query documentation NODE --repo R` |
 | `decisions_list` | the records governing this repo, by `status` and path prefix | `apipe decisions list --status S --scope P --json --repo R` |
 | `decisions_get` | one record, `## Decision` body included | `apipe decisions get KEY --json --repo R` |
 
 Every tool's `results` parses to exactly the JSON those `apipe` calls print; a
-test compares each pair, so the two transports cannot drift. Edges carry
+test compares each pair, so the two transports cannot drift. Two tools return a
+dict on the CLI and so reshape it: `graph_documentation` emits one row per
+document and per decision (`node` and `file` stay beside `results`), and
+`graph_impact` emits one `{kind, provenance, value}` row per list item of the
+closure (`value` is the item as the CLI prints it; `isolated` and `advisory`
+stay beside `results`), so a byte cut never lands inside an item. The four
+query tools (`graph_impact`, `graph_orphans`, `graph_cochange`,
+`graph_documentation`) default to 16 KiB and take `max_bytes` up to 64 KiB;
+`graph_orphans` carries the caveat that a missing edge is not proof of dead
+code. They read the snapshot and never build one. Edges carry
 `resolved` and `confidence` so a consumer can see what the extractor inferred,
 decision responses carry the `caveat` field (navigation evidence, not proof),
 and a malformed record is reported in `errors` rather than silently dropped.
 
 **Held back, and why.** `graph_get_system_map`, `graph_get_service_map`,
-`graph_documentation`, `graph_decision`, `graph_impact`, `graph_trace`,
+`graph_decision`, `graph_trace`,
 `probe_facts`, `probe_decision` and `advise` have no `apipe` operation in this
 tree yet (their cards are unmerged), and a tool that could not be written as a
 CLI invocation would be behaviour living only in the MCP layer. They ship with
@@ -1381,8 +1398,9 @@ the CLI commands they wrap, not before, and never as a runtime error stub.
 `bounds`. A result that hits either limit comes back with `truncated: true` and
 an `omitted` marker counting the dropped rows and bytes — never silently
 shortened, and whole rows are dropped rather than a partial row returned. No
-shipped tool traverses, so no depth bound exists yet; a traversal tool must
-declare one. Cancellation (`notifications/cancelled`) stops the row loop and
+shipped tool except `graph_impact` traverses; it declares `max_depth: 1` in
+`bounds`, the consumer-hop bound of `impact_closure` (consumers are pulled one
+hop, never transitively). Any further traversal tool must declare its own. Cancellation (`notifications/cancelled`) stops the row loop and
 marks the reply `cancelled`; the store API materializes its result set, so a
 cancel bounds what is emitted, not what the query read.
 
