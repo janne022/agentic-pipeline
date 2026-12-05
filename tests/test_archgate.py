@@ -266,12 +266,40 @@ def test_unparsable_python_file_unchanged_is_not_listed(tmp_path):
     assert not any("unparsable" in n for n in notes)
 
 
-def test_typescript_require_is_listed_as_not_checked(tmp_path):
+def test_typescript_require_literal_is_an_edge_and_fails(tmp_path):
     repo = build(tmp_path)
     changed = change(repo, {"components/button.tsx":
                             "const db = require('../lib/db');\nexport const Button = db;\n"})
-    _, notes = gate(repo, changed)
-    assert "not checked: components/button.tsx:1 (require)" in notes
+    violations, notes = gate(repo, changed)
+    assert len(violations) == 1 and "components/button.tsx:1" in violations[0]
+    assert "lib/db.ts" in violations[0]
+    assert not [n for n in notes if "(require)" in n]
+
+
+def test_typescript_export_from_is_an_edge_and_fails(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"components/button.tsx":
+                            "export { db } from '@/lib/db';\n"})
+    violations, _ = gate(repo, changed)
+    assert len(violations) == 1 and "components/button.tsx:1" in violations[0]
+    assert "lib/db.ts" in violations[0]
+
+
+def test_typescript_import_call_literal_is_an_edge_and_fails(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"components/button.tsx":
+                            "export const load = () => import('../lib/db');\n"})
+    violations, _ = gate(repo, changed)
+    assert len(violations) == 1 and "lib/db.ts" in violations[0]
+
+
+def test_typescript_non_literal_require_is_listed_as_not_checked(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"components/button.tsx":
+                            "const name = '../lib/db';\nconst db = require(name);\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert "not checked: components/button.tsx:2 (require)" in notes
 
 
 def test_runner_reports_a_breach_and_exit_code(tmp_path):

@@ -25,9 +25,10 @@ What it does not see
 Python files are read with ``ast`` here: ``import a.b``, ``import a.b as c``,
 ``from pkg import mod`` (``pkg/mod.py`` when it exists) and relative forms are
 edges. ``__import__`` and ``importlib.import_module`` are listed as
-``not checked: <file>:<line> (dynamic import)``. The extractor records only
-TypeScript ``import ... from``; TypeScript ``export ... from``, ``require(...)``
-and ``import(...)`` are listed as not checked, not edges. A changed code file in
+``not checked: <file>:<line> (dynamic import)``. TypeScript ``import ... from``,
+``export ... from``, ``require("m")`` and ``import("m")`` are edges; a
+``require(x)`` or ``import(x)`` with a non-literal argument is listed as not
+checked, not an edge. A changed code file in
 a language the graph does not extract is listed as ``not checked`` and never
 counts as clean.
 
@@ -358,9 +359,8 @@ def extractable_suffixes(extract: Any) -> dict[str, str]:
 
 
 _TS_DYNAMIC = (
-    (re.compile(r"""\brequire\s*\(\s*['"`]"""), "require"),
-    (re.compile(r"""^\s*export\s[^;]*?\bfrom\s+['"`]""", re.M), "export from"),
-    (re.compile(r"""\bimport\s*\(""" ), "dynamic import"),
+    (re.compile(r"""\brequire\s*\(\s*(?!['"])"""), "require"),
+    (re.compile(r"""\bimport\s*\(\s*(?!['"])"""), "dynamic import"),
 )
 
 

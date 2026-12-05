@@ -649,7 +649,21 @@ def _parse_tier_a(
                 edges.append(
                     GraphEdge(file_id, target, "DEPENDS_ON", "declared", 1.0, "parser-import", [line, line])
                 )
+        elif node.type == "export_statement" and lang in _TS_LANGS:
+            spec = node.child_by_field_name("source")
+            if spec is not None and spec.type == "string":
+                line = node.start_point[0] + 1
+                edges.append(
+                    GraphEdge(file_id, _text(spec, source), "DEPENDS_ON", "declared", 1.0, "parser-import", [line, line])
+                )
         elif node.type in {"call", "call_expression"}:
+            if lang in _TS_LANGS:
+                module = _literal_module_call(node, source)
+                if module:
+                    line = node.start_point[0] + 1
+                    edges.append(
+                        GraphEdge(file_id, module, "DEPENDS_ON", "declared", 1.0, "parser-import", [line, line])
+                    )
             target = _call_name(node, source)
             if target:
                 line = node.start_point[0] + 1
@@ -843,6 +857,30 @@ def _import_name(node: Any, source: bytes) -> str | None:
         return _text(source_node, source) if source_node is not None else None
     for child in node.named_children:
         return _text(child, source)
+    return None
+
+
+_TS_LANGS = frozenset({"typescript", "tsx", "javascript"})
+
+
+def _literal_module_call(node: Any, source: bytes) -> str | None:
+    """The quoted module text of ``require("m")`` or ``import("m")``, else None.
+
+    Only a call with exactly one string-literal argument counts; a variable or
+    template argument names no module the graph can resolve.
+    """
+    function = node.child_by_field_name("function")
+    if function is None:
+        return None
+    if function.type == "import" or (
+        function.type == "identifier" and _text(function, source) == "require"
+    ):
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None or len(arguments.named_children) != 1:
+            return None
+        argument = arguments.named_children[0]
+        if argument.type == "string":
+            return _text(argument, source)
     return None
 
 
