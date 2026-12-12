@@ -251,17 +251,25 @@ def test_parse_review(text, verdict):
 @pytest.mark.parametrize("text,reason", [
     (f"```\nVERDICT: APPROVE\nHEAD: {HEAD_2}\n```", "no usable VERDICT line"),
     (f"~~~\nVERDICT: APPROVE\n~~~\nHEAD: {HEAD_2}", "no usable VERDICT line"),
-    (f"verdict: approve\nHEAD: {HEAD_2}", "malformed VERDICT line"),
-    (f"VERDICT: APPROVE with caveats\nHEAD: {HEAD_2}", "malformed VERDICT line"),
-    (f"VERDICT: APPROVE-ish\nHEAD: {HEAD_2}", "malformed VERDICT line"),
+    (f"verdict: approve\nHEAD: {HEAD_2}", "malformed VERDICT/HEAD line"),
+    (f"VERDICT: APPROVE with caveats\nHEAD: {HEAD_2}", "malformed VERDICT/HEAD line"),
+    (f"VERDICT: APPROVE-ish\nHEAD: {HEAD_2}", "malformed VERDICT/HEAD line"),
     (f"VERDICT: APPROVE\n```\nHEAD: {HEAD_2}\n```", "is not the requested head"),
-    (f"VERDICT: APPROVE\nHEAD: {HEAD_2} extra", "is not the requested head"),
-    (f"VERDICT: APPROVE\nHEAD: {HEAD_2[:12]}", "is not the requested head"),
+    (f"VERDICT: APPROVE\nHEAD: {HEAD_2} extra", "malformed VERDICT/HEAD line"),
+    (f"VERDICT: APPROVE\nHEAD: {HEAD_2[:12]}", "malformed VERDICT/HEAD line"),
+    (f"VERDICT: APPROVE\nHEAD: {HEAD_2}\nVERDICT: request_changes", "malformed VERDICT/HEAD line"),
+    (f"VERDICT: APPROVE\nHEAD: {HEAD_2}\nVERDICT: REQUEST_CHANGES because x", "malformed VERDICT/HEAD line"),
+    (f"VERDICT: APPROVE\nHEAD: {HEAD_2}\nHEAD: abc", "malformed VERDICT/HEAD line"),
 ])
 def test_parse_review_strict_rejections_name_the_reason(text, reason):
     r = belt_claude.parse_review(text, HEAD_2)
     assert r["verdict"] == "DEFECTS_FOUND"
     assert reason in r["defects"][0]
+
+
+def test_parse_review_prose_mentioning_verdict_still_approves():
+    r = belt_claude.parse_review(f"The verdict is below.\nHead of line fine.\nVERDICT: APPROVE\nHEAD: {HEAD_2}", HEAD_2)
+    assert r["verdict"] == "APPROVED" and not r["defects"]
 
 
 def test_qa_run_that_fails_is_a_non_approval(tmp_path):

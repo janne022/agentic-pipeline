@@ -44,7 +44,9 @@ GIT_TIMEOUT_SECONDS = 60
 
 _VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
 _HEAD_RE = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M | re.I)
-_LOOSE_VERDICT_RE = re.compile(r"^.*VERDICT.*$", re.M | re.I)
+# a line that starts (after whitespace, quote/list/emphasis markers) with `VERDICT:` or `HEAD:`
+_LOOSE_VERDICT_RE = re.compile(r"^[ \t>*_#+-]*VERDICT[ \t]*:.*$", re.M | re.I)
+_LOOSE_HEAD_RE = re.compile(r"^[ \t>*_#+-]*HEAD[ \t]*:.*$", re.M | re.I)
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
 
 
@@ -167,11 +169,13 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     verdicts = {m.group(1) for m in _VERDICT_RE.finditer(body)}
     heads = {m.group(1).lower() for m in _HEAD_RE.finditer(body)}
     loose = [m.group(0).strip() for m in _LOOSE_VERDICT_RE.finditer(body) if not _VERDICT_RE.fullmatch(m.group(0))]
-    if loose and not verdicts:
-        # a VERDICT-looking line outside a fence that is not exactly `VERDICT: <value>`
+    loose += [m.group(0).strip() for m in _LOOSE_HEAD_RE.finditer(body) if not _HEAD_RE.fullmatch(m.group(0))]
+    if loose:
+        # a VERDICT:/HEAD:-looking line outside a fence that is not exactly the strict form
         return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
-                "defects": [f"qa-judge report has a malformed VERDICT line ({loose[0][:80]!r}; the value must be "
-                            f"upper case and end the line); not an approval. Report: {excerpt}"]}
+                "defects": [f"qa-judge report has a malformed VERDICT/HEAD line ({loose[0][:80]!r}; the line must be "
+                            f"exactly `VERDICT: <UPPER_CASE_VALUE>` or `HEAD: <40 hex>`); not an approval. "
+                            f"Report: {excerpt}"]}
 
     def result(verdict: str, defect: str | None) -> dict[str, Any]:
         return {"verdict": verdict, "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
