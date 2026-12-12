@@ -156,6 +156,37 @@ def test_bump_version_math(helper):
         helper.bump_version("1.2.3", "huge")
 
 
+def _server_tree(root: Path, line: str = 'SERVER_VERSION = "0.2.0"') -> None:
+    d = root / "src" / "agentic_pipeline"
+    d.mkdir(parents=True, exist_ok=True)
+    for name in ("mcp_server.py", "dev_mcp.py"):
+        (d / name).write_text(f'X = 1\n{line}\nY = 2\n', encoding="utf-8")
+
+
+def test_sync_server_versions_rewrites_both(helper, tmp_path):
+    _server_tree(tmp_path)
+    helper.sync_server_versions(tmp_path, "0.3.0")
+    for name in ("mcp_server.py", "dev_mcp.py"):
+        text = (tmp_path / "src" / "agentic_pipeline" / name).read_text(encoding="utf-8")
+        assert text == 'X = 1\nSERVER_VERSION = "0.3.0"\nY = 2\n'
+
+
+def test_sync_server_versions_refuses_missing_line(helper, tmp_path):
+    _server_tree(tmp_path)
+    d = tmp_path / "src" / "agentic_pipeline"
+    (d / "dev_mcp.py").write_text("X = 1\n", encoding="utf-8")
+    with pytest.raises(helper.ReleaseError, match="dev_mcp.py"):
+        helper.sync_server_versions(tmp_path, "0.3.0")
+    assert "0.2.0" in (d / "mcp_server.py").read_text(encoding="utf-8")  # nothing written
+
+
+def test_bump_refuses_before_uv_when_line_missing(helper, tmp_path, capsys):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="x"\nversion="1.2.3"\n')
+    _server_tree(tmp_path, line="# nothing")
+    assert helper.main(["bump", "patch"], root=tmp_path) == 1
+    assert "SERVER_VERSION" in capsys.readouterr().err
+
+
 def test_read_version_rejects_non_semver(helper, tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nname="x"\nversion="1.2"\n')
     with pytest.raises(helper.ReleaseError):

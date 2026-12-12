@@ -46,16 +46,46 @@ def bump_version(version: str, part: str) -> str:
     raise ReleaseError(f"unknown part {part!r}; use patch, minor or major")
 
 
+SERVER_VERSION_FILES = (
+    "src/agentic_pipeline/mcp_server.py",
+    "src/agentic_pipeline/dev_mcp.py",
+)
+_SERVER_VERSION_RE = re.compile(r'^SERVER_VERSION = "[^"]*"$', re.MULTILINE)
+
+
+def sync_server_versions(root: Path, version: str, write: bool = True) -> None:
+    """Set `SERVER_VERSION` in both MCP servers to `version`.
+
+    Every file is checked first; if any has no `SERVER_VERSION = "..."` line
+    nothing is written and ReleaseError is raised.
+    """
+    updated: dict[Path, str] = {}
+    for rel in SERVER_VERSION_FILES:
+        path = root / rel
+        if not path.is_file():
+            raise ReleaseError(f"{rel} not found; cannot update SERVER_VERSION")
+        text = path.read_bytes().decode("utf-8")
+        new_text, count = _SERVER_VERSION_RE.subn(f'SERVER_VERSION = "{version}"', text)
+        if count != 1:
+            raise ReleaseError(f'{rel} has no single `SERVER_VERSION = "<x>"` line')
+        updated[path] = new_text
+    if write:
+        for path, text in updated.items():
+            path.write_bytes(text.encode("utf-8"))
+
+
 def cmd_bump(root: Path, part: str) -> int:
     if part not in ("patch", "minor", "major"):
         raise ReleaseError(f"unknown part {part!r}; use patch, minor or major")
     old = read_version(root)
+    sync_server_versions(root, old, write=False)  # refuse before uv changes anything
     _run(["uv", "version", "--bump", part], root)
     new = read_version(root)
+    sync_server_versions(root, new)
     print(f"version {old} -> {new}")
     print("Next steps:")
     print(f"  1. git switch -c release/v{new}")
-    print(f"  2. commit pyproject.toml and uv.lock as 'Release v{new}'")
+    print(f"  2. commit pyproject.toml, uv.lock and the two SERVER_VERSION files as 'Release v{new}'")
     print("  3. open a PR, get a qa-judge verdict, merge it to main")
     print("  4. git switch main, pull --ff-only, then: python scripts/release.py tag")
     return 0
