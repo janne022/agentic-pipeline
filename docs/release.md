@@ -8,7 +8,8 @@ gate), so it is not produced by `apipe ci-template`.
 
 1. `python scripts/release.py bump <patch|minor|major>` on a branch. It runs
    `uv version --bump` (updating `pyproject.toml` and `uv.lock`) and prints the
-   next steps. It never commits to `main`.
+   next steps. It also sets the two MCP `SERVER_VERSION` constants
+   (`mcp_server.py`, `dev_mcp.py`) to the new version. It never commits to `main`.
    Patch notes for the release live in `docs/releases/v<version>.md`; write them in the bump PR.
 2. Open a bump PR, get a `qa-judge` verdict on the head SHA, merge it.
 3. On an up-to-date, clean `main`: `python scripts/release.py tag`. It refuses

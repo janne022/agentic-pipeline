@@ -53,7 +53,7 @@ from .mcp_server import (
 )
 
 SERVER_NAME = "apipe-dev-mcp"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 WSL_DISTRO = "hermes-runner"
 WSL_USER = "dev"
 BODY_GATES = {"pr-checklist", "decision-citation"}
