@@ -42,8 +42,22 @@ QA_MAX_POLLS = 120
 QA_POLL_SECONDS = 5.0
 GIT_TIMEOUT_SECONDS = 60
 
-_VERDICT_RE = re.compile(r"^[ \t>*_`#-]*VERDICT[ \t*_`]*:[ \t*_`]*([A-Z_]+)\b", re.M | re.I)
-_HEAD_RE = re.compile(r"^[ \t>*_`#-]*HEAD[ \t*_`]*:[ \t*_`]*([0-9a-f]{7,64})\b", re.M | re.I)
+_VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
+_HEAD_RE = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M | re.I)
+_LOOSE_VERDICT_RE = re.compile(r"^.*VERDICT.*$", re.M | re.I)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+
+
+def _outside_fences(text: str) -> str:
+    """The report without fenced code blocks; an unclosed fence hides the rest."""
+    kept: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if _FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced:
+            kept.append(line.rstrip("\r"))
+    return "\n".join(kept)
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -149,15 +163,22 @@ class ClaudeImplementer:
 def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     """Map a qa-judge report to a belt verdict. Anything but a matching APPROVE is a non-approval."""
     excerpt = " ".join(text.split())[:600]
-    verdicts = {m.group(1).upper() for m in _VERDICT_RE.finditer(text)}
-    heads = {m.group(1).lower() for m in _HEAD_RE.finditer(text)}
+    body = _outside_fences(text)
+    verdicts = {m.group(1) for m in _VERDICT_RE.finditer(body)}
+    heads = {m.group(1).lower() for m in _HEAD_RE.finditer(body)}
+    loose = [m.group(0).strip() for m in _LOOSE_VERDICT_RE.finditer(body) if not _VERDICT_RE.fullmatch(m.group(0))]
+    if loose and not verdicts:
+        # a VERDICT-looking line outside a fence that is not exactly `VERDICT: <value>`
+        return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
+                "defects": [f"qa-judge report has a malformed VERDICT line ({loose[0][:80]!r}; the value must be "
+                            f"upper case and end the line); not an approval. Report: {excerpt}"]}
 
     def result(verdict: str, defect: str | None) -> dict[str, Any]:
         return {"verdict": verdict, "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
                 "defects": [defect] if defect else []}
 
     if len(verdicts) != 1 or not verdicts <= {"APPROVE", "REQUEST_CHANGES"}:
-        found = ", ".join(sorted(verdicts)) or "none"
+        found = ", ".join(sorted(verdicts)) or "none outside code fences"
         return result("DEFECTS_FOUND", f"qa-judge report has no usable VERDICT line (found: {found}); "
                       f"not an approval. Report: {excerpt}")
     if heads != {head_sha.lower()}:
