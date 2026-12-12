@@ -49,6 +49,7 @@ GIT_GH_VARIABLE = {
     ("mergereview.py", "pr_author"): "argv is a gh list built just above",
     ("model_routing.py", "policy_root"): "cmd is a git list built just above",
     ("handoff.py", "_default_runner"): "runs the gh argv handoff builds",
+    ("belt_claude.py", "default_run"): "wrapper; every caller passes a git or gh argv",
 }
 
 # Calls that may hold bytes that are not UTF-8 and are not checked (none: #558 gave the

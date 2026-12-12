@@ -1,0 +1,274 @@
+"""`apipe run --harness claude` (issue #644): the belt driven through ``ADAPTERS["claude"]``.
+
+Offline: the conformance fake ``claude`` transport, fake git/gh/CI/merge runners and the
+``FakeController`` of ``belt_fakes`` (which binds every call to the real Controller API).
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "conformance"))
+
+from claude_fake import FakeClaude, FakeClaudeTransport  # noqa: E402
+from belt_fakes import EV_FAILED_ATTEMPT, HEAD_2, FakeController  # noqa: E402
+
+from agentic_pipeline import belt, belt_claude  # noqa: E402
+
+BRANCH = "claude/feature"
+APPROVE = f"Looks right.\nVERDICT: APPROVE\nHEAD: {HEAD_2}"
+
+
+class ScriptedClaude(FakeClaude):
+    """Fake ``claude``: every launch finishes at once, with the next scripted text of its role."""
+
+    def __init__(self, worker: list[str] | None = None, qa: list[str] | None = None) -> None:
+        super().__init__()
+        self.worker, self.qa = list(worker or ["implemented"]), list(qa or [APPROVE])
+        self.roles: list[str] = []
+        self.qa_fails = False
+
+    def __call__(self) -> FakeClaudeTransport:
+        outer = self
+
+        class T(FakeClaudeTransport):
+            def launch(self, argv, cwd):
+                super().launch(argv, cwd)
+                is_qa = "qa-judge" in " ".join(argv)
+                outer.roles.append("qa" if is_qa else "worker")
+                queue = outer.qa if is_qa else outer.worker
+                if is_qa and outer.qa_fails:
+                    self.fail()
+                else:
+                    self.complete(queue.pop(0) if len(queue) > 1 else queue[0])
+
+        transport = T()
+        self.transports.append(transport)
+        return transport
+
+
+class Rig:
+    def __init__(self, tmp_path: Path, *, worker=None, qa=None, prs=None, ci=None, **ctrl_kw) -> None:
+        self.tmp_path = tmp_path
+        self.ctrl = FakeController(**ctrl_kw)
+        self.claude = ScriptedClaude(worker, qa)
+        self.prs = list(prs if prs is not None else [[{"number": 7, "headRefOid": HEAD_2}]])
+        self.ci_states = list(ci or ["passed"])
+        self.git_calls: list[list[str]] = []
+        self.merge_calls: list[tuple] = []
+        self.sleeps: list[float] = []
+
+    def run_cmd(self, argv, cwd):
+        self.git_calls.append(list(argv))
+        if argv[:2] == ["git", "rev-parse"]:
+            return 0, (BRANCH if "--abbrev-ref" in argv else HEAD_2) + "\n"
+        if argv[:3] == ["gh", "pr", "list"]:
+            rows = self.prs.pop(0) if len(self.prs) > 1 else self.prs[0]
+            return 0, json.dumps(rows)
+        raise AssertionError(f"unexpected command {argv}")
+
+    def ci_observe(self, repo, number):
+        state = self.ci_states.pop(0) if len(self.ci_states) > 1 else self.ci_states[0]
+        return {"state": state, "head": HEAD_2}
+
+    def merge_decide(self, repo, number, **kw):
+        self.merge_calls.append((repo, number, kw))
+        return {"pr": number, "repo": repo, "head_sha": HEAD_2, "decision": "mergeable", "conditions": []}
+
+    def ports(self) -> belt.Ports:
+        return belt_claude.claude_ports(
+            self.tmp_path, transport_factory=self.claude, run=self.run_cmd, ci_observe=self.ci_observe,
+            merge_decide=self.merge_decide, repo="owner/repo", sleep=self.sleeps.append, exit_wait=2.0)
+
+    def belt(self, ports: belt.Ports | None = None) -> belt.Belt:
+        p = ports or self.ports()
+        return belt.Belt(
+            self.ctrl, p.implementer, p.verifier, p.ci, p.qa, p.merge, harness="claude", project=self.tmp_path,
+            state_dir=self.tmp_path / "state", sleep=self.sleeps.append,
+            preflight=lambda *_: {"missing": [], "misconfigured": [], "unknown": []},
+            strategy=lambda root, milestone, *a, **k: ({"milestone": milestone, "checks": [
+                {"layer": "unit", "command_argv": ["pytest", "-q"], "environment": "local",
+                 "case_ids": [f"{milestone};case"]}]}, {}),
+            max_observe_polls=3, max_ci_polls=3)
+
+    def events(self, name: str) -> int:
+        return sum(1 for e in self.ctrl.journal if e["event_type"] == name)
+
+
+# -- registration and CLI -------------------------------------------------------
+
+def test_claude_is_registered_and_harness_neutral_belt_only_imports_it():
+    assert belt.ADAPTERS["claude"] is belt_claude.claude_ports
+
+
+def test_cli_run_with_claude_no_longer_reports_adapter_unavailable(tmp_path, capsys):
+    from agentic_pipeline import cli
+    code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db"),
+                     "--project", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert "harness_adapter_unavailable" not in err
+    assert code == 2 and "agent_role_preflight_failed" in err  # an empty project has no roles: the preflight is next
+
+
+# -- end to end ----------------------------------------------------------------
+
+def test_end_to_end_ready_feature_to_merge_decision(tmp_path):
+    rig = Rig(tmp_path)
+    res = rig.belt().run("feat")
+    assert res.outcome == "merge_decision" and res.exit_code == 0
+    assert res.merge_verdict["decision"] == "mergeable"
+    assert rig.merge_calls[0][:2] == ("owner/repo", 7)
+    assert rig.claude.roles == ["worker", "worker", "qa"]
+    qa_argv = rig.claude.transports[-1].argv
+    assert qa_argv[qa_argv.index("--disallowedTools") + 1].split(",")[:2] == ["Bash", "Edit"]  # read-only
+    assert rig.ctrl.feature["feature_state"] == "QA_APPROVED"
+    verify = [kw for n, kw in rig.ctrl.calls if n == "run_independent_milestone_verification"]
+    assert verify[0]["command_argv"] == ["pytest", "-q"] and verify[0]["layer"] == "unit"
+
+
+def test_completed_worker_without_pr_is_a_failed_attempt_not_verification(tmp_path):
+    rig = Rig(tmp_path, prs=[[], [{"number": 7, "headRefOid": HEAD_2}]])
+    res = rig.belt().run("feat")
+    assert res.outcome == "merge_decision"
+    assert rig.events(EV_FAILED_ATTEMPT) == 1
+    failed = [kw for n, kw in rig.ctrl.calls if n == "record_failed_attempt"][0]
+    assert failed["infrastructure_error"] is True and "no open PR" in failed["output"]
+    names = [n for n, _ in rig.ctrl.calls]
+    assert names.index("record_failed_attempt") < names.index("request_milestone_verification")
+
+
+def test_qa_report_without_verdict_is_not_an_approval(tmp_path):
+    rig = Rig(tmp_path, qa=["I looked at it.", APPROVE])
+    res = rig.belt().run("feat")
+    reviews = [kw for n, kw in rig.ctrl.calls if n == "record_review_verdict"]
+    assert reviews[0]["verdict"] == "DEFECTS_FOUND"
+    assert "no usable VERDICT" in reviews[0]["defects"][0]
+    assert res.outcome == "merge_decision" and len(reviews) == 2  # only the second, valid report approves
+
+
+def test_qa_head_mismatch_is_not_an_approval(tmp_path):
+    rig = Rig(tmp_path, qa=["VERDICT: APPROVE\nHEAD: " + "3" * 40, APPROVE])
+    rig.belt().run("feat")
+    reviews = [kw for n, kw in rig.ctrl.calls if n == "record_review_verdict"]
+    assert reviews[0]["verdict"] == "DEFECTS_FOUND" and "not the requested head" in reviews[0]["defects"][0]
+
+
+def test_ci_failure_returns_the_work_to_the_implementer(tmp_path):
+    rig = Rig(tmp_path, ci=["failed", "passed"])
+    res = rig.belt().run("feat")
+    assert res.outcome == "merge_decision"
+    assert rig.claude.roles.count("worker") == 3
+
+
+# -- implementer ---------------------------------------------------------------
+
+def _start(rig: Rig, ports: belt.Ports) -> dict:
+    task = {"run_id": "r1", "milestone_id": "M1", "feature_id": "feat", "lease_id": "lease-1"}
+    return ports.implementer.start(task, "backend-worker", "do it", {"surfaces": ["api"]})
+
+
+def test_implementer_waits_for_process_exit_before_reading_git(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    run = _start(rig, ports)
+    transport = rig.claude.last
+    transport.code = None  # result seen, process still alive (#643)
+    rig.sleeps.clear()
+    ports.implementer.sleep = lambda s: (rig.sleeps.append(s), setattr(transport, "code", 0))[0]
+    assert rig.git_calls == []
+    obs = ports.implementer.observe(run)
+    assert obs["state"] == "completed" and obs["head_sha"] == HEAD_2 and obs["pr_number"] == 7
+    assert rig.sleeps  # it waited
+
+
+def test_implementer_that_never_exits_fails_closed_without_reading_git(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    run = _start(rig, ports)
+    rig.claude.last.code = None
+    t = [0.0]
+    ports.implementer.clock = lambda: t[0]
+    ports.implementer.sleep = lambda s: t.__setitem__(0, t[0] + 1.0)
+    obs = ports.implementer.observe(run)
+    assert obs["state"] == "failed" and obs["infrastructure_error"] is True
+    assert "did not exit" in obs["output"] and rig.git_calls == []
+
+
+def test_implementer_pr_head_differing_from_worktree_head_fails(tmp_path):
+    rig = Rig(tmp_path, prs=[[{"number": 7, "headRefOid": "4" * 40}]])
+    ports = rig.ports()
+    obs = ports.implementer.observe(_start(rig, ports))
+    assert obs["state"] == "failed" and "not pushed" in obs["output"]
+
+
+def test_implementer_failed_run_maps_to_failed(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    run = _start(rig, ports)
+    rig.claude.last.queue = []
+    rig.claude.last.code = None
+    rig.claude.last.fail()
+    obs = ports.implementer.observe(run)
+    assert obs["state"] == "failed" and rig.git_calls == []
+
+
+def test_implementer_start_refusal_is_a_failed_run(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    run = ports.implementer.start({"run_id": "r1", "milestone_id": "M1", "feature_id": "feat"}, "no-such-role",
+                                  "do it", {})
+    obs = ports.implementer.observe(run)
+    assert obs["state"] == "failed" and obs["infrastructure_error"] is True and "did not start" in obs["output"]
+
+
+def test_implementer_start_is_idempotent_per_run_id(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    _start(rig, ports)
+    _start(rig, ports)
+    assert rig.claude.launches == 1
+
+
+# -- qa, merge, verifier -------------------------------------------------------
+
+@pytest.mark.parametrize("text,verdict", [
+    (APPROVE, "APPROVED"),
+    (f"VERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}", "DEFECTS_FOUND"),
+    ("", "DEFECTS_FOUND"),
+    (f"VERDICT: APPROVE\nVERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}", "DEFECTS_FOUND"),
+    ("VERDICT: MAYBE\nHEAD: " + HEAD_2, "DEFECTS_FOUND"),
+    ("VERDICT: APPROVE", "DEFECTS_FOUND"),
+])
+def test_parse_review(text, verdict):
+    r = belt_claude.parse_review(text, HEAD_2)
+    assert r["verdict"] == verdict
+    assert bool(r["defects"]) == (verdict != "APPROVED")
+
+
+def test_qa_run_that_fails_is_a_non_approval(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    rig.claude.qa_fails = True
+    r = ports.qa.review("feat", head_sha=HEAD_2, pr_number=7)
+    assert r["verdict"] == "DEFECTS_FOUND" and "not an approval" in r["defects"][0]
+
+
+def test_merge_is_read_only_and_flags_a_moved_head(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    assert ports.merge.decide(7, HEAD_2)["decision"] == "mergeable"
+    moved = ports.merge.decide(7, "5" * 40)
+    assert moved["decision"] != "mergeable" and moved["conditions"][-1]["met"] is False
+
+
+def test_verifier_plan_uses_the_first_check_and_empty_strategy_gives_empty_argv():
+    v = belt_claude.ClaudeVerifier()
+    m = {"id": "M1", "case_ids": ["M1;c"]}
+    strategy = {"checks": [{"layer": "integration", "command_argv": ["pytest", "x"], "environment": "served",
+                            "case_ids": ["M1;d"]}]}
+    assert v.plan({}, m, strategy) == {"command_argv": ["pytest", "x"], "case_ids": ["M1;d"],
+                                       "layer": "integration", "environment": "served"}
+    assert v.plan({}, m, {})["command_argv"] == []

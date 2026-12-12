@@ -97,7 +97,7 @@ class Ports:
     merge: Any  # decide(pr_number, head_sha) -> merge-decision verdict dict
 
 
-# harness name -> factory(project) -> Ports. Empty: real adapters are out of scope for #275.
+# harness name -> factory(project) -> Ports. Adapter modules register themselves (see the import at the end).
 ADAPTERS: dict[str, Callable[[Path], Ports]] = {}
 
 
@@ -535,3 +535,6 @@ def run_cli(args: Any) -> int:
         return 2
     print(json.dumps(result.to_dict(), sort_keys=True) if args.as_json else "\n".join(result.render()))
     return result.exit_code
+
+
+from . import belt_claude  # noqa: E402,F401  registers ADAPTERS["claude"]; last, because it imports Ports and ADAPTERS from here
