@@ -226,8 +226,7 @@ class Belt:
                               "approve the product direction for the feature", pd)
         if state in PARKED_STATES:
             gate = self._retry_gate(f) if state == "BLOCKED_EXTERNAL" else None
-            return gate or self._stop("owner_decision", None, f"feature is {state}",
-                                      f"decide how to proceed with the {state} feature: resume, re-approve or cancel it",
+            return gate or self._stop("owner_decision", None, f"feature is {state}", self._parked_needed(state),
                                       {"feature_state": state})
         refused = self._refused_wait(f)
         if refused is not None:
@@ -257,6 +256,18 @@ class Belt:
             return self._schedule(f)
         return self._stop("owner_decision", None, f"feature is in unhandled state {state}",
                           "inspect the feature; the belt has no action for this state", {"feature_state": state})
+
+    def _parked_needed(self, state: str) -> str:
+        f = self.fid
+        if state == "DRAFT":
+            return (f"the owner approves the contract: apipe controller approve-contract --feature {f} "
+                    f"--contract-file <contract.json> --expected-revision <n> --approver <owner-name> "
+                    f"--idempotency-key {f}-contract; then run apipe run again")
+        if state == "CONTRACT_APPROVED":
+            return (f"run the spec-verifier subagent on the contract, then record its verdict: apipe controller "
+                    f"record-spec-verification --feature {f} --verifier spec-verifier --planner planner "
+                    f"--contract-hash <hash> --verdict ACCEPTED --finding \"<finding>\"; then run apipe run again")
+        return f"decide how to proceed with the {state} feature: resume, re-approve or cancel it"
 
     def _stop(self, reason: str, mid: str | None, summary: str, needed: str, evidence: dict | None = None) -> RunResult:
         assert reason in STOP_REASONS, reason
@@ -536,13 +547,22 @@ def run_cli(args: Any) -> int:
     if factory is None:
         print(f"apipe run: harness_adapter_unavailable: no adapter for harness {args.harness!r}", file=sys.stderr)
         return 2
-    project = args.project.resolve()
     try:
+        controller = Controller(args.db)
+        recorded = str(controller.get_feature(args.feature).get("canonical_worktree") or "")
+        if not recorded or not Path(recorded).is_dir():
+            raise BeltConfigError("worktree_missing",
+                                  f"feature {args.feature} has no existing recorded worktree ({recorded!r})")
+        project = Path(recorded).resolve()
+        if args.project is not None and os.path.normcase(args.project.resolve()) != os.path.normcase(project):
+            raise BeltConfigError("worktree_mismatch",
+                                  f"--project {args.project} is not the feature's worktree {project}; "
+                                  f"run from there or omit --project")
         report = agent_render.validate(args.harness, project)
         check_preflight(lambda *_: report, args.harness, project)
         state_dir = args.db.resolve().parent / "belt"
         ports = factory(project, state_dir=state_dir)
-        belt = Belt(Controller(args.db), ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
+        belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir,
                     preflight=lambda *_: report)
         result = belt.run(args.feature)

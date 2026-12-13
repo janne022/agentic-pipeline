@@ -427,7 +427,9 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--feature", required=True)
     p_run.add_argument("--harness", default="claude")
     p_run.add_argument("--db", type=Path, default=Path(".apipe/artifacts/pipeline-v2/controller.db"))
-    p_run.add_argument("--project", type=Path, default=Path("."))
+    p_run.add_argument("--project", type=Path, default=None,
+                       help="worktree to run in; default: the feature's recorded worktree "
+                            "(a different directory is refused)")
     p_run.add_argument("--json", action="store_true", dest="as_json")
 
     p_find = sub.add_parser(
