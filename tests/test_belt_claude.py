@@ -156,6 +156,39 @@ def test_qa_head_mismatch_is_not_an_approval(tmp_path):
     assert reviews[0]["verdict"] == "DEFECTS_FOUND" and "not the requested head" in reviews[0]["defects"][0]
 
 
+def _role_template_block(head: str) -> str:
+    """The fenced report block of the real qa-judge role file, with APPROVE and the head filled in."""
+    role = Path(belt_claude.__file__).parent / "agent_roles_data" / "qa-judge.md"
+    text = role.read_text(encoding="utf-8")
+    block = text.split("```")[1].removeprefix("\n")
+    assert block.startswith("VERDICT:")
+    return block.replace("APPROVE | REQUEST_CHANGES | CANNOT_JUDGE", "APPROVE").replace("<sha you judged>", head)
+
+
+def test_report_following_only_the_fenced_role_template_is_not_an_approval():
+    fenced = "```\n" + _role_template_block(HEAD_2) + "```"
+    r = belt_claude.parse_review(fenced, HEAD_2)
+    assert r["verdict"] == "DEFECTS_FOUND"
+    assert "no usable VERDICT" in r["defects"][0]
+
+
+def test_qa_prompt_demands_unfenced_verdict_lines(tmp_path):
+    rig = Rig(tmp_path)
+    rig.belt().run("feat")
+    qa_argv = [" ".join(t.argv) for t in rig.claude.transports if "qa-judge" in " ".join(t.argv)]
+    assert qa_argv
+    for phrase in ("final two lines of your final message", "VERDICT: APPROVE", "VERDICT: REQUEST_CHANGES",
+                   f"HEAD: {HEAD_2}", "outside any code fence", "overrides the fenced report template"):
+        assert phrase in qa_argv[0]
+
+
+def test_report_following_the_prompt_is_approved():
+    report = ("```\n" + _role_template_block(HEAD_2) + "```\n\n"
+              "```json findings\n[]\n```\n\n"
+              f"VERDICT: APPROVE\nHEAD: {HEAD_2}")
+    assert belt_claude.parse_review(report, HEAD_2)["verdict"] == "APPROVED"
+
+
 def test_ci_failure_returns_the_work_to_the_implementer(tmp_path):
     rig = Rig(tmp_path, ci=["failed", "passed"])
     res = rig.belt().run("feat")

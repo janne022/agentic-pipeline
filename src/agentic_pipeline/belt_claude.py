@@ -207,8 +207,12 @@ class ClaudeQA:
         run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}"
         task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
         prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
-                  f"Do not change anything. End your report with two lines: `VERDICT: APPROVE` or "
-                  f"`VERDICT: REQUEST_CHANGES`, and `HEAD: {head_sha}` (the head you reviewed).")
+                  f"Do not change anything. The final two lines of your final message must be exactly "
+                  f"`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`, followed by `HEAD: {head_sha}` "
+                  f"(the head you reviewed). They must be plain text, outside any code fence, with no bold, "
+                  f"quote or list markup; this overrides the fenced report template in your role definition. "
+                  f"You may still include your fenced report block and the fenced `json findings` block "
+                  f"above those two lines.")
         try:
             run = self.adapter.start(task, REVIEWER_ROLE, prompt, {"run_id": run_id, "lease_id": run_id})
             for i in range(self.max_polls):
