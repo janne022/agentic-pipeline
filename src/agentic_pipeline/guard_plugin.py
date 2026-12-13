@@ -412,9 +412,8 @@ def _push_readings(command: str) -> list[str]:
     may be a push that itself ends in a backquote. A comment starts at a ``#``
     at the start of a line, after whitespace or directly after an operator
     (``;`` ``&`` ``|`` ``(``), as in bash and PowerShell. A push split over a
-    PowerShell continuation right after such a comment (the next line is
-    indented or starts with a refspec-looking word) is read joined, as
-    PowerShell runs it; any other next line keeps the push's first line alone.
+    continuation right after such a comment is judged by its first line only,
+    as on main (so a refspec-less push there is refused as ambiguous).
     """
     text = re.sub(r"\\\r?\n", "", command)
     joined = re.sub(r"`\r?\n", " ", text)
@@ -423,15 +422,11 @@ def _push_readings(command: str) -> list[str]:
     lines = text.split("\n")
     second: list[str] = []
     previous_swallowed = False  # the line before is a comment ending in a backquote
-    for number, line in enumerate(lines):
+    for line in lines:
         stripped = line.rstrip("\r")
         final = stripped.endswith("`")
         if final:
-            if (previous_swallowed and _continues_like_powershell(lines, number)
-                    and _joined_reading_is_safe_in_bash(lines, number)):
-                second.append(_joined_chain(lines, number))
-            else:
-                second.append(stripped[:-1] if previous_swallowed else "")
+            second.append(stripped[:-1] if previous_swallowed else "")
         else:
             second.append(line)
         previous_swallowed = final and _COMMENT_RE.search(stripped) is not None
@@ -441,58 +436,6 @@ def _push_readings(command: str) -> list[str]:
 # A `#` that starts a comment: at the start of a line, after whitespace or directly
 # after an operator (`echo a;# c`, `true &&# c`, `(# c`).
 _COMMENT_RE = re.compile(r"(^|[\s;&|(])#")
-
-
-def _continues_like_powershell(lines: list[str], number: int) -> bool:
-    """True when the line after ``lines[number]`` reads as its continuation: it is
-    indented or starts with a word that looks like a refspec (``HEAD:x``, ``a/b``)."""
-    if number + 1 >= len(lines):
-        return False
-    following = lines[number + 1].rstrip("\r")
-    if following[:1] in (" ", "\t"):
-        return following.strip() != ""
-    first = following.split(None, 1)[0] if following.strip() else ""
-    return ":" in first or "/" in first
-
-
-def _joined_reading_is_safe_in_bash(lines: list[str], number: int) -> bool:
-    """The joined (PowerShell) reading may replace the bash reading only when the
-    comment line (``lines[number - 1]``) is a real comment in bash and bash cannot
-    take a refspec from a substitution.
-
-    Real comment: the text before the ``#`` is closed. It holds no backquote,
-    ``$(``, heredoc (``<<``) or here-string (``@'``, ``@"``), and its quotes
-    balance. Inside double quotes, a heredoc body or a here-string the comment
-    line is data, and its backquote and the push line's backquote pair up as a
-    substitution that runs the push without its continuation.
-
-    No substitution: the whole text has exactly two backquotes (the comment
-    line's and the one ending ``lines[number]``) and no ``$(``. A third
-    backquote may close a substitution in bash, whose output is the refspec."""
-    text = "\n".join(lines)
-    if text.count("`") != 2 or "$(" in text:
-        return False
-    comment = lines[number - 1].rstrip("\r")
-    match = _COMMENT_RE.search(comment)
-    if match is None:
-        return False
-    before = "\n".join([*lines[:number - 1], comment[:match.start() + len(match.group(1))]])
-    if any(mark in before for mark in ("`", "$(", "<<", "@'", '@"')):
-        return False
-    return _quotes_balance(before, True) and _quotes_balance(before, False)
-
-
-def _joined_chain(lines: list[str], number: int) -> str:
-    """``lines[number]`` and the lines it continues, joined the PowerShell way."""
-    parts: list[str] = []
-    while number < len(lines):
-        stripped = lines[number].rstrip("\r")
-        if not stripped.endswith("`"):
-            parts.append(stripped)
-            break
-        parts.append(stripped[:-1])
-        number += 1
-    return " ".join(parts)
 
 
 def _push_arguments(segment: list[str]) -> list[str] | None:
@@ -532,11 +475,11 @@ def _arguments_after_push(words: list[str], index: int) -> list[str] | None:
     return None
 
 
-class _FromUnsplittable(list):
+class _FromUnsplittable(list[str]):
     """Arguments of a push found in text that could not be split into commands."""
 
 
-class _UnreadablePush(list):
+class _UnreadablePush(list[str]):
     """A push that may sit in a part of the text the guard cannot read (no arguments)."""
 
 

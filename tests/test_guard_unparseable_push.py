@@ -110,15 +110,16 @@ def test_push_readings_see_a_comment_after_an_operator():
     assert readings(f"a; c `\n{PUSH} `\ny")[1].split("\n")[1] == ""
 
 
-# Requirement 3: a push split by a PowerShell continuation after a comment line.
+# Requirement 3 was dropped by owner decision after round 3: a push split by a backquote
+# continuation after a comment line keeps main's refusal as ambiguous.
 @pytest.mark.parametrize("comment", ["# note `", "echo a # note `", "echo a;# note `",
                                      "true &&# note `", "(# note `"])
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
 @pytest.mark.parametrize("continuation", ["  HEAD:refs/heads/claude/x", " HEAD:refs/heads/claude/x",
                                           "HEAD:refs/heads/claude/x", "refs/heads/claude/x"])
-def test_continued_push_after_comment_is_judged_joined(comment, eol, continuation):
+def test_continued_push_after_comment_is_refused_as_on_main(comment, eol, continuation):
     command = eol.join([comment, f"{PUSH} origin `", continuation])
-    assert not _blocked(command), repr(command)
+    assert _blocked(command), repr(command)
 
 
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
@@ -132,20 +133,29 @@ def test_continued_push_after_comment_is_judged_joined(comment, eol, continuatio
     "echo '",  # single quote still open
     "echo \"a\"; echo \"",
 ])
-def test_comment_inside_an_open_construct_is_not_joined(opening, tail, eol):
-    # bash runs `git push origin` without the continuation (a substitution, or data), so it is refused
+def test_comment_inside_an_open_construct_is_refused(opening, tail, eol):
     command = eol.join([opening, "# note `", f"{PUSH} origin `", tail, "EOF"])
     assert _blocked(command), repr(command)
     assert _blocked(eol.join([opening, "# note `", f"{PUSH} origin `", tail])), repr(command)
 
 
-def test_joined_reading_needs_a_closed_text_before_the_comment():
-    safe = guard_plugin._joined_reading_is_safe_in_bash
-    assert safe(["# note `", f"{PUSH} origin `", "  HEAD:x"], 1)
-    assert safe(["echo 'a'", "echo a # note `", f"{PUSH} origin `", "  HEAD:x"], 2)
-    assert not safe(["echo \"", "# note `", f"{PUSH} origin `", "  HEAD:x\""], 2)
-    assert not safe(["cat <<EOF", "# note `", f"{PUSH} origin `", "  HEAD:x"], 2)
-    assert not safe(["x <<< '", "# note `", f"{PUSH} origin `", "  HEAD:x"], 2)
+@pytest.mark.parametrize("opening", [
+    "echo a\ # note `",  # an escaped space: the `#` is not a comment in bash
+    "echo ${x:- # note `",
+    "echo $[ 1 # note `",
+    "a[ # note `",
+])
+@pytest.mark.parametrize("tail", ["  HEAD:refs/heads/claude/x ]=1", "  HEAD:refs/heads/claude/x }",
+                                  "  HEAD:refs/heads/claude/x ]"])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_hash_that_is_not_a_bash_comment_is_refused(opening, tail, eol):
+    command = eol.join([opening, f"{PUSH} origin `", tail])
+    assert _blocked(command), repr(command)
+
+
+def test_joined_reading_helpers_are_gone():
+    names = ("_joined_reading_is" + "_safe_in_bash", "_joined" + "_chain")
+    assert not any(hasattr(guard_plugin, name) for name in names)
 
 
 @pytest.mark.parametrize("continuation", ["  main", "  HEAD:main", " refs/heads/main", "refs/heads/main",
@@ -156,7 +166,6 @@ def test_continued_push_after_comment_to_main_is_still_refused(continuation):
 
 
 def test_chain_of_continuations_after_comment():
-    # a second backquote closes a substitution in bash, so the chain is not safe in both readings
     for tail in ("HEAD:refs/heads/claude/x", "main"):
         refused = f"# note `\n{PUSH} `\n  origin `\n  {tail}"
         assert _blocked(refused), repr(refused)
@@ -165,8 +174,6 @@ def test_chain_of_continuations_after_comment():
 @pytest.mark.parametrize("substituted", ["./evil.sh", "main", "HEAD:main", "--all", "echo main"])
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
 def test_backquote_substitution_as_refspec_after_comment_is_refused(substituted, eol):
-    # PowerShell: the joined push `git push origin ./evil.sh`; bash: the output of the
-    # substitution is the refspec. Both readings must be allowed.
     command = eol.join(["# note `", f"{PUSH} origin `", f"{substituted} `"])
     assert _blocked(command), repr(command)
     command = eol.join(["# note `", f"{PUSH} origin `", f"{substituted} `", "echo done"])
