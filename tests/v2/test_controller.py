@@ -952,6 +952,46 @@ def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_conte
     assert exc.value.code == "stale_or_fenced_lease"
 
 
+def _approved_feature(tmp_path, contract):
+    ctrl_mod = _controller()
+    repo_dir = tmp_path / "repo"
+    head = _init_git_repo(repo_dir)
+    ctrl = ctrl_mod.Controller(tmp_path / "controller.db", root=Path(__file__).resolve().parents[2], supervisor=ATTESTING)
+    state = ctrl.create_feature("participant-appearance", repository=TEST_REPO, worktree_path=str(repo_dir),
+                                branch="main", base_sha=head, idempotency_key="c1")
+    ctrl.approve_contract("participant-appearance", contract=contract, expected_revision=state["revision"],
+                          approver="planner", idempotency_key="a1")
+    return ctrl
+
+
+def test_session_package_carries_only_the_milestones_part_of_the_approved_contract(tmp_path):
+    ctrl = _approved_feature(tmp_path, _sample_contract())
+    part = ctrl.build_session_package("participant-appearance", "M1")["contract"]
+    assert part["problem"] is None
+    assert [r["id"] for r in part["requirements"]] == ["REQ-PUB-1"]
+    assert part["requirements"][0]["description"] == "Public signup page renders and persists"
+    assert [row["requirement_id"] for row in part["coverage"]] == ["REQ-PUB-1"]
+    assert part["case_layers"] == {"public-page;renders": "browser-e2e", "public-page;renders;fails": "browser-e2e"}
+    assert part["failure_case_ids"] == ["public-page;renders;fails"]
+    assert [i["id"] for i in part["invariants"]] == ["INV-THEME-1"]
+    m2 = ctrl.build_session_package("participant-appearance", "M2")["contract"]
+    assert [r["id"] for r in m2["requirements"]] == ["REQ-THEME-1"]
+    assert set(m2["case_layers"].values()) == {"security"}
+
+
+def test_session_package_names_a_requirement_missing_from_the_contract(tmp_path):
+    import json
+    import sqlite3
+
+    ctrl = _approved_feature(tmp_path, _sample_contract())
+    with sqlite3.connect(tmp_path / "controller.db") as conn:  # approval refuses a gap, so damage the stored row
+        stored = json.loads(conn.execute("SELECT contract_json FROM features").fetchone()[0])
+        stored["requirements"] = [r for r in stored["requirements"] if r["id"] != "REQ-PUB-1"]
+        conn.execute("UPDATE features SET contract_json = ?", (json.dumps(stored),))
+    part = ctrl.build_session_package("participant-appearance", "M1")["contract"]
+    assert "REQ-PUB-1" in part["problem"] and "M1" in part["problem"]
+
+
 def test_worker_completion_requests_independent_verification_and_rejects_forged_evidence(tmp_path):
     ctrl_mod = _controller()
     db_path = tmp_path / "controller.db"

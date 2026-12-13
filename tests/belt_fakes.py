@@ -52,6 +52,7 @@ class FakeController:
         self.failure_rows: list[dict[str, Any]] = []
         self.verification_fails: dict[str, list[dict[str, Any]]] = {}
         self.ci_fail_once = False
+        self.package_extra: dict[str, Any] | None = None
         self.feature = {
             "feature_id": "feat",
             "repository": "owner/repo",
@@ -224,6 +225,10 @@ class FakeController:
 
     def build_session_package(self, feature_id: str, milestone_id: str) -> dict[str, Any]:
         self._enter("build_session_package", {}, feature_id, milestone_id)
+        if self.package_extra is not None:  # a package shaped like the real one: no ready-made prompt
+            return self._leave("build_session_package", {"feature_id": feature_id, "milestone_id": milestone_id,
+                                                         "branch": "feat-branch", "canonical_worktree": "/wt",
+                                                         **copy.deepcopy(self.package_extra)})
         return self._leave("build_session_package", {"feature_id": feature_id, "milestone_id": milestone_id,
                                                      "prompt": f"implement {milestone_id}"})
 
@@ -366,6 +371,7 @@ class FakeWorker:
     def __init__(self, *, polls_until_done: int = 1) -> None:
         self.runs: dict[str, dict[str, Any]] = {}
         self.starts: list[str] = []
+        self.contexts: dict[str, str] = {}
         self.polls_until_done = polls_until_done
         self.outcomes: list[dict[str, Any]] = []  # consumed per launch; default success
         self.crash_after_start = 0  # crash after the n-th launch
@@ -375,6 +381,7 @@ class FakeWorker:
         if run_id in self.runs:
             return dict(self.runs[run_id]["record"])
         self.starts.append(run_id)
+        self.contexts[run_id] = context
         outcome = self.outcomes.pop(0) if self.outcomes else {}
         record = {"run_id": run_id, "role": role, "milestone_id": task["milestone_id"]}
         self.runs[run_id] = {"record": record, "polls": 0, "outcome": outcome}
