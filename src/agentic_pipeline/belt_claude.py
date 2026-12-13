@@ -42,8 +42,24 @@ QA_MAX_POLLS = 120
 QA_POLL_SECONDS = 5.0
 GIT_TIMEOUT_SECONDS = 60
 
-_VERDICT_RE = re.compile(r"^[ \t>*_`#-]*VERDICT[ \t*_`]*:[ \t*_`]*([A-Z_]+)\b", re.M | re.I)
-_HEAD_RE = re.compile(r"^[ \t>*_`#-]*HEAD[ \t*_`]*:[ \t*_`]*([0-9a-f]{7,64})\b", re.M | re.I)
+_VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
+_HEAD_RE = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M | re.I)
+# a line that starts (after whitespace, quote/list/emphasis markers) with `VERDICT:` or `HEAD:`
+_LOOSE_VERDICT_RE = re.compile(r"^[ \t>*_#+-]*VERDICT[ \t]*:.*$", re.M | re.I)
+_LOOSE_HEAD_RE = re.compile(r"^[ \t>*_#+-]*HEAD[ \t]*:.*$", re.M | re.I)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+
+
+def _outside_fences(text: str) -> str:
+    """The report without fenced code blocks; an unclosed fence hides the rest."""
+    kept: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if _FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced:
+            kept.append(line.rstrip("\r"))
+    return "\n".join(kept)
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -149,15 +165,24 @@ class ClaudeImplementer:
 def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     """Map a qa-judge report to a belt verdict. Anything but a matching APPROVE is a non-approval."""
     excerpt = " ".join(text.split())[:600]
-    verdicts = {m.group(1).upper() for m in _VERDICT_RE.finditer(text)}
-    heads = {m.group(1).lower() for m in _HEAD_RE.finditer(text)}
+    body = _outside_fences(text)
+    verdicts = {m.group(1) for m in _VERDICT_RE.finditer(body)}
+    heads = {m.group(1).lower() for m in _HEAD_RE.finditer(body)}
+    loose = [m.group(0).strip() for m in _LOOSE_VERDICT_RE.finditer(body) if not _VERDICT_RE.fullmatch(m.group(0))]
+    loose += [m.group(0).strip() for m in _LOOSE_HEAD_RE.finditer(body) if not _HEAD_RE.fullmatch(m.group(0))]
+    if loose:
+        # a VERDICT:/HEAD:-looking line outside a fence that is not exactly the strict form
+        return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
+                "defects": [f"qa-judge report has a malformed VERDICT/HEAD line ({loose[0][:80]!r}; the line must be "
+                            f"exactly `VERDICT: <UPPER_CASE_VALUE>` or `HEAD: <40 hex>`); not an approval. "
+                            f"Report: {excerpt}"]}
 
     def result(verdict: str, defect: str | None) -> dict[str, Any]:
         return {"verdict": verdict, "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
                 "defects": [defect] if defect else []}
 
     if len(verdicts) != 1 or not verdicts <= {"APPROVE", "REQUEST_CHANGES"}:
-        found = ", ".join(sorted(verdicts)) or "none"
+        found = ", ".join(sorted(verdicts)) or "none outside code fences"
         return result("DEFECTS_FOUND", f"qa-judge report has no usable VERDICT line (found: {found}); "
                       f"not an approval. Report: {excerpt}")
     if heads != {head_sha.lower()}:
@@ -182,8 +207,12 @@ class ClaudeQA:
         run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}"
         task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
         prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
-                  f"Do not change anything. End your report with two lines: `VERDICT: APPROVE` or "
-                  f"`VERDICT: REQUEST_CHANGES`, and `HEAD: {head_sha}` (the head you reviewed).")
+                  f"Do not change anything. The final two lines of your final message must be exactly "
+                  f"`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`, followed by `HEAD: {head_sha}` "
+                  f"(the head you reviewed). They must be plain text, outside any code fence, with no bold, "
+                  f"quote or list markup; this overrides the fenced report template in your role definition. "
+                  f"You may still include your fenced report block and the fenced `json findings` block "
+                  f"above those two lines.")
         try:
             run = self.adapter.start(task, REVIEWER_ROLE, prompt, {"run_id": run_id, "lease_id": run_id})
             for i in range(self.max_polls):
