@@ -153,6 +153,10 @@ class SubprocessTransport:
     def returncode(self) -> int | None:
         return None if self._process is None else self._process.poll()
 
+    @property
+    def pid(self) -> int | None:
+        return None if self._process is None else self._process.pid
+
     def terminate_group(self) -> bool:
         process = self._process
         if process is None:
@@ -178,6 +182,25 @@ class SubprocessTransport:
         subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return process.poll() is not None
+
+
+class DetachedTransport:
+    """Stands in for the process of a run started by an earlier adapter instance: no events, no
+    exit status read back (reported as killed, never as success), nothing to terminate."""
+
+    pid = None
+
+    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+        raise ClaudeAdapterError("transport_detached", "a detached run has no process to launch")
+
+    def drain(self, limit: int) -> list[dict[str, Any]]:
+        return []
+
+    def returncode(self) -> int | None:
+        return -1
+
+    def terminate_group(self) -> bool:
+        return True
 
 
 # --- roles ---
@@ -385,6 +408,37 @@ class ClaudeAdapter:
         if routing is not None:
             record["routing"] = routing
         self._launch(record, context, resume=False)
+        self._runs[run_id] = record
+        return self._public(record)
+
+    def knows(self, run_id: str) -> bool:
+        return run_id in self._runs
+
+    def process_id(self, run: str | Mapping[str, Any]) -> int | None:
+        """Pid of the run's launched process when its transport exposes one."""
+        pid = getattr(self._run(run)["transport"], "pid", None)
+        return pid if type(pid) is int and pid > 0 else None
+
+    def adopt(self, stored: Mapping[str, Any]) -> dict[str, Any]:
+        """Re-register a run an earlier process started (from its persisted record) with a detached
+        transport, so ``observe``/``recover`` work on it. Starts no process."""
+        run_id = stored.get("run_id")
+        if not isinstance(run_id, str) or not run_id or run_id in self._runs:
+            raise ClaudeAdapterError("invalid_run", "adopt needs a run id this adapter does not know")
+        if not isinstance(stored.get("session_id"), str) or str(stored.get("project_dir")) != str(self.project_dir):
+            raise ClaudeAdapterError("invalid_run", "stored run has no session id or belongs to another worktree",
+                                     category="SECURITY_INCIDENT")
+        record: dict[str, Any] = {
+            "harness": "claude", "version": self.version, "feature_id": stored.get("feature_id"),
+            "milestone_id": stored.get("milestone_id"), "role": stored["role"], "run_id": run_id,
+            "lease_id": stored.get("lease_id"), "generation": None, "head_sha": None, "worker_id": None,
+            "session_id": stored["session_id"], "project_dir": str(self.project_dir),
+            "started_at": stored.get("started_at"), "authenticated": False,
+            "definition": role_configuration(stored["role"]), "launches": 0, "transport": DetachedTransport(),
+            "result": None, "cancel_requested": False, "init_errors": [], "timed_out": False, "launched_at": 0.0,
+            "init_session_id": None, "session_mismatch": False, "tool_calls": [], "files_touched": [],
+            "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0,
+        }
         self._runs[run_id] = record
         return self._public(record)
 

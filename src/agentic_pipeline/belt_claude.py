@@ -24,8 +24,11 @@ verifier     ``plan`` returns the arguments of ``run_independent_milestone_verif
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -41,6 +44,7 @@ EXIT_POLL_SECONDS = 0.5
 QA_MAX_POLLS = 120
 QA_POLL_SECONDS = 5.0
 GIT_TIMEOUT_SECONDS = 60
+DEFAULT_STATE_DIR = Path(".apipe/artifacts/pipeline-v2/belt")  # the parent of the default --db, plus "belt"
 
 _VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
 _HEAD_RE = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M | re.I)
@@ -78,30 +82,184 @@ def _failed(output: str, *, infrastructure: bool, head_sha: str | None = None) -
             "head_sha": head_sha}
 
 
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this pid exists. Any uncertainty answers True (fail closed)."""
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return kernel32.GetLastError() != 87  # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except (ImportError, AttributeError, OSError, ValueError):
+        return True
+
+
+class RunStore:
+    """``{run_id: record}`` in one JSON file under the belt state dir, replaced atomically.
+
+    Every read goes to disk, so two instances (two processes) on one directory see each other.
+    """
+
+    def __init__(self, state_dir: Path) -> None:
+        self.path = Path(state_dir) / "claude-runs.json"
+
+    def load(self) -> dict[str, dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:  # unreadable store: never guess that no run exists
+            raise ClaudeAdapterError("run_store_unreadable", f"{self.path}: {type(exc).__name__}",
+                                     category="INFRA_WAIT") from exc
+        if not isinstance(data, dict):
+            raise ClaudeAdapterError("run_store_unreadable", f"{self.path}: not an object", category="INFRA_WAIT")
+        return data
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        rec = self.load().get(run_id)
+        return rec if isinstance(rec, dict) else None
+
+    def delete(self, run_id: str) -> None:
+        data = self.load()
+        if data.pop(run_id, None) is not None:
+            self._write(data)
+
+    def put(self, run_id: str, record: Mapping[str, Any]) -> None:
+        data = self.load()
+        data[run_id] = dict(record)
+        self._write(data)
+
+    def _write(self, data: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
 class ClaudeImplementer:
-    """Belt ``WorkerPort`` over ``ClaudeAdapter``."""
+    """Belt ``WorkerPort`` over ``ClaudeAdapter``.
+
+    A run id is launched at most once across processes: the run record (session id, worktree,
+    start time, pid, and the terminal observation once seen) is persisted in ``store``. A
+    recorded run id is never started again; it is reported from the store, resumed with
+    ``--resume`` only when nothing says it ended and its process is gone, and otherwise the
+    belt gets a typed wait that asks the owner to look for an orphan process.
+    """
 
     def __init__(self, adapter: ClaudeAdapter, project: Path, run: Runner, *, sleep: Callable[[float], None],
-                 clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS) -> None:
+                 clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS, store: RunStore,
+                 alive: Callable[[int], bool] = pid_alive) -> None:
         self.adapter, self.project, self.run = adapter, Path(project), run
         self.sleep, self.clock, self.exit_wait = sleep, clock, exit_wait
-        self._started: dict[str, dict[str, Any]] = {}
+        self.store, self.alive = store, alive
 
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict:
         run_id = task["run_id"]
-        if run_id in self._started:  # a belt resumed in this process must not launch twice
-            return dict(self._started[run_id])
+        try:
+            stored = self.store.get(run_id)
+            if stored is not None:
+                return self._known(run_id, stored, context)
+        except ClaudeAdapterError as exc:
+            return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
         owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id}
+        host = socket.gethostname()
+        try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
+            self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host})
+        except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
+            return self._wait_record(run_id, f"run {run_id} was not launched: the run store could not be written "
+                                             f"({type(exc).__name__})")
         try:
             record = self.adapter.start(task, role, context, owner)
-        except ClaudeAdapterError as exc:
-            record = {"run_id": run_id, "start_error": str(exc), "retryable": exc.retryable}
-        self._started[run_id] = record
+        except ClaudeAdapterError as exc:  # nothing was launched: clear the entry so a retry may launch
+            try:
+                self.store.delete(run_id)
+            except Exception:  # noqa: BLE001 - the entry stays and fails closed
+                pass
+            return {"run_id": run_id, "start_error": str(exc), "retryable": exc.retryable}
+        stored = {k: record.get(k) for k in ("run_id", "session_id", "project_dir", "started_at", "role",
+                                             "feature_id", "milestone_id", "lease_id")}
+        stored["pid"] = self.adapter.process_id(record)
+        stored["host"] = host
+        try:
+            self.store.put(run_id, stored)
+        except (ClaudeAdapterError, OSError) as exc:  # the launching entry stays: restarts will wait, not relaunch
+            return {**record, **self._wait_record(run_id, f"run {run_id} launched but could not be recorded "
+                                                          f"({type(exc).__name__})")}
         return dict(record)
+
+    @staticmethod
+    def _wait_record(run_id: str, why: str) -> dict[str, Any]:
+        return {"run_id": run_id, "orphan_wait": f"{why}; check for an orphan claude process on this worktree "
+                                                  f"before running `apipe run` again"}
+
+    def _known(self, run_id: str, stored: dict[str, Any], context: str) -> dict[str, Any]:
+        public = {k: v for k, v in stored.items() if k not in ("pid", "terminal")}
+        if stored.get("terminal"):
+            return {**public, "terminal": stored["terminal"]}
+        if self.adapter.knows(run_id):  # same process: the adapter holds the live record
+            return public
+        pid = stored.get("pid")
+        if stored.get("launching") or not stored.get("session_id"):
+            return {**public, **self._wait_record(
+                run_id, f"run {run_id} has a launch record but no session or pid; claude may have been started")}
+        other_host = bool(stored.get("host")) and stored["host"] != socket.gethostname()
+        if type(pid) is not int or other_host or self.alive(pid):
+            why = ("pid unknown" if type(pid) is not int else
+                   f"pid {pid} was recorded on host {stored['host']}; liveness unknown" if other_host else
+                   f"pid {pid} is still alive")
+            return {**public, **self._wait_record(
+                run_id, f"run {run_id} was started by an earlier belt process ({why})")}
+        try:
+            self.adapter.adopt(stored)
+            rec = self.adapter.recover(run_id, resume_prompt=f"Continue the interrupted work.\n\n{context}")
+        except ClaudeAdapterError as exc:
+            return {**public, **self._wait_record(run_id, f"run {run_id} could not be resumed ({exc})")}
+        if rec.get("resumed"):
+            self.store.put(run_id, {**stored, "pid": self.adapter.process_id(run_id), "resumed": True})
+        return public
 
     def observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
         if run.get("start_error"):
             return _failed(f"claude run did not start: {run['start_error']}", infrastructure=True)
+        if run.get("orphan_wait"):
+            return {"state": "running", "waiting_on": run["orphan_wait"]}
+        stored = run.get("terminal") or (self.store.get(str(run.get("run_id"))) or {}).get("terminal")
+        if stored:
+            return dict(stored)
+        result = self._observe(run)
+        if result.get("state") == "completed" or (result.get("state") == "failed"
+                                                  and not result.get("infrastructure_error")):
+            rec = self.store.get(str(run.get("run_id")))
+            if rec is not None:
+                self.store.put(rec["run_id"], {**rec, "terminal": result})
+        return result
+
+    def _observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
         try:
             obs = self.adapter.observe(run)
         except ClaudeAdapterError as exc:
@@ -286,10 +444,13 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] = Subpro
                  run: Runner = default_run, ci_observe: Callable[[str, int], dict] = ci_verdict.verdict,
                  merge_decide: Callable[..., Any] = mergedecide.decide, repo: str | None = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-                 exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None) -> Ports:
+                 exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None,
+                 state_dir: Path | None = None) -> Ports:
     project = Path(project)
     adapter = adapter or ClaudeAdapter(project_dir=project, transport_factory=transport_factory)
-    return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait),
+    store = RunStore(state_dir if state_dir is not None else project / DEFAULT_STATE_DIR)
+    return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
+                                               store=store),
                  verifier=ClaudeVerifier(), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
                  merge=ClaudeMerge(project, run, merge_decide, repo=repo))
 
