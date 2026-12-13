@@ -29,6 +29,8 @@ signal. Rules and their signals:
   `METHOD_LAYERS` (validation also refuses this; lint says it in plain words).
 - orphan-acceptance-case: a milestone case (or failure case) that no coverage
   row links to a requirement.
+- case-no-tagged-test (`run(..., root)` / ``--repo`` only; best effort text grep): a milestone
+  slug case that no ``@pytest.mark.case("<slug>")`` under the repo names (#659).
 """
 from __future__ import annotations
 
@@ -156,11 +158,48 @@ def render_text(findings: list[dict]) -> str:
     return '\n'.join(lines)
 
 
-def run(path: Path, as_json: bool) -> tuple[int, str]:
-    """Return (exit code, stdout text). 0 for any findings, 2 for unreadable input."""
+_CASE_MARK = re.compile(r'''mark\.case\(\s*(?:"([^"]+)"|'([^']+)')''')
+_SKIP_DIRS = {'.git', '.venv', 'venv', 'node_modules', '.worktrees', '__pycache__', '.tox', 'site-packages'}
+
+
+def tagged_cases(root: Path) -> set[str]:
+    """Case slugs any ``@pytest.mark.case("...")`` under `root` names (best effort, a text grep)."""
+    found: set[str] = set()
+    for path in Path(root).rglob('*.py'):
+        if _SKIP_DIRS & set(path.relative_to(root).parts):
+            continue
+        try:
+            text = path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            continue
+        found.update(a or b for a, b in _CASE_MARK.findall(text))
+    return found
+
+
+def untagged_cases(contract: dict, root: Path) -> list[dict]:
+    """Info findings for milestone slug cases no test under `root` is tagged with (#659). Advice only."""
+    tagged = tagged_cases(root)
+    out = []
+    for i, m in enumerate(_dicts(contract.get('milestones'))):
+        for j, c in enumerate(_list(m.get('case_ids'))):
+            if isinstance(c, str) and '::' not in c and c not in tagged:
+                out.append(_finding('case-no-tagged-test', 'info', f'$.milestones[{i}].case_ids[{j}]',
+                                    f'{c}: no test under the repo is tagged @pytest.mark.case("{c}")',
+                                    f'tag the test that proves it with @pytest.mark.case("{c}"); verification fails a case no test is tagged with'))
+    return out
+
+
+def run(path: Path, as_json: bool, root: Path | None = None) -> tuple[int, str]:
+    """Return (exit code, stdout text). 0 for any findings, 2 for unreadable input.
+
+    With `root`, also advise on milestone cases that no test under it is tagged with.
+    """
     try:
         contract = json.loads(Path(path).read_text(encoding='utf-8'))
         findings = lint(contract)
+        if root is not None:
+            findings = sorted(findings + untagged_cases(contract, Path(root)),
+                              key=lambda f: (f['path'], f['rule'], f['message']))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:  # backstop; LintError and JSONDecodeError are ValueErrors
         return 2, f'apipe spec lint: {exc}'
     if as_json:

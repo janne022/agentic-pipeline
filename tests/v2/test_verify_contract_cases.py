@@ -53,8 +53,8 @@ def _plan(repo, cases, extra_checks=()):
 
 def _run(ctrl, repo, plan, revision, argv=None):
     argv = argv or plan["command_argv"]
-    if argv[:3] == ["uv", "run", "pytest"]:  # the test venv stands in for `uv run`
-        argv = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *argv[3:]]
+    if argv[:3] == [sys.executable, "-m", "pytest"]:
+        argv = [*argv[:3], "-p", "no:cacheprovider", *argv[3:]]
     kw = _verify_kwargs(repo, argv, revision)
     kw.update(case_ids=plan["case_ids"], layer=plan["layer"], environment=plan["environment"])
     return ctrl.run_independent_milestone_verification("feat-a", "M1", **kw)
@@ -63,7 +63,7 @@ def _run(ctrl, repo, plan, revision, argv=None):
 def test_cases_outside_tests_v2_run_as_exact_nodes_and_controller_accepts_ids(tmp_path):
     ctrl_mod, ctrl, repo, released = _rig(tmp_path)
     plan, _ = _plan(repo, [OK, FAIL])
-    assert plan["command_argv"] == ["uv", "run", "pytest", "-q", "pkg/sub/test_m1.py::test_ok",
+    assert plan["command_argv"] == [sys.executable, "-m", "pytest", "-q", "pkg/sub/test_m1.py::test_ok",
                                     "pkg/sub/test_m1.py::test_fail"]
     assert plan["case_ids"] == [OK, FAIL]
     _run(ctrl, repo, plan, released["revision"])
@@ -118,6 +118,6 @@ def test_layers_stay_grouped_and_diagnose_names_the_failing_layer(tmp_path):
     plan = verifier.plan({"canonical_worktree": str(tmp_path)}, {"id": "M1", "case_ids": [OK]}, strategy)
     assert plan["case_ids"] == [OK]
     argvs = json.loads(plan["command_argv"][3])
-    assert argvs[0] == ["db-check"] and argvs[1] == ["uv", "run", "pytest", "-q", "pkg/sub/test_m1.py::test_ok"]
+    assert argvs[0] == ["db-check"] and argvs[1] == [sys.executable, "-m", "pytest", "-q", "pkg/sub/test_m1.py::test_ok"]
     assert verifier.diagnose(strategy, 101) == {"layer": "unit", "failing_ids": [OK]}
     assert verifier.diagnose(strategy, 100) == {"layer": "integration", "failing_ids": ["db;case"]}

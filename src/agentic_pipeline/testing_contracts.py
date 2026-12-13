@@ -6,6 +6,7 @@ checks declarations, never certifies that a command or assertion actually ran.
 from __future__ import annotations
 
 import re
+import sys
 import hashlib
 from pathlib import Path
 
@@ -374,20 +375,63 @@ def case_pytest_node(case_id: str, worktree: Path) -> str:
     return f'{rel}::{match.group(2)}'
 
 
-def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path) -> dict:
-    """The strategy with the milestone's own cases run by its unit check (first check if no unit) (#656).
+_CASE_SLUG = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.;-]*')
+CASE_PLUGIN = 'agentic_pipeline.pytest_cases'
 
-    The check keeps its layer and environment; its argv becomes one pytest run of exactly the mapped
-    nodes and its case ids the milestone's. Other layers keep their commands, so per-layer
-    diagnosis is unchanged. pytest exits 4/5 for a node it cannot find or collect, which fails the check.
+
+def case_layers(contract: dict | None) -> dict[str, str]:
+    """Case id -> the layer its `coverage` entry declares (the first declaration wins)."""
+    out: dict[str, str] = {}
+    for row in (contract or {}).get('coverage') or []:
+        if isinstance(row, dict) and isinstance(row.get('layer'), str):
+            for case in row.get('case_ids') or []:
+                if isinstance(case, str):
+                    out.setdefault(case, row['layer'])
+    return out
+
+
+def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
+                         layers: dict[str, str] | None = None) -> dict:
+    """The strategy with the milestone's own cases run, each in the check of its layer (#656, #659).
+
+    A `dotted.module::test` id is a pytest node and runs in the unit check (first check if no unit).
+    A slug id runs in the check of the layer `layers` (see `case_layers`) gives it, selected by the
+    `agentic_pipeline.pytest_cases` plugin (`--case`), which fails the run for a slug no test is tagged
+    with. A slug with no layer, or a layer with no check, refuses with UNMAPPABLE_CASE naming it.
+    A bound check keeps its layer and environment; its argv becomes one pytest run of its cases and
+    its case ids those cases. Other checks keep their commands, so per-layer diagnosis is unchanged.
+    pytest exits 4/5 for a node it cannot find or collect, which fails the check.
     """
     checks = [dict(c) for c in strategy.get('checks') or []]
     if not checks or not case_ids:
         return strategy
-    nodes = [case_pytest_node(c, worktree) for c in case_ids]
-    index = next((i for i, c in enumerate(checks) if c.get('layer') == 'unit'), 0)
-    checks[index]['command_argv'] = ['uv', 'run', 'pytest', '-q', *nodes]
-    checks[index]['case_ids'] = list(case_ids)
+    layers = layers or {}
+    unit = next((i for i, c in enumerate(checks) if c.get('layer') == 'unit'), 0)
+    per_check: dict[int, list[str]] = {}
+    for case in case_ids:
+        if isinstance(case, str) and '::' in case:
+            case_pytest_node(case, worktree)  # refuses an unmappable node now, naming it
+            index = unit
+        else:
+            layer = layers.get(case) if isinstance(case, str) else None
+            if not isinstance(case, str) or not _CASE_SLUG.fullmatch(case):
+                raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case!r} as dotted.module::test_name or a case slug', case)
+            if not layer:
+                raise ContractError('UNMAPPABLE_CASE', '$.coverage', f'case {case!r} with a coverage layer', case)
+            index = next((i for i, c in enumerate(checks) if c.get('layer') == layer), None)
+            if index is None:
+                raise ContractError('UNMAPPABLE_CASE', '$.checks', f'a {layer!r} check for case {case!r}', case)
+        per_check.setdefault(index, []).append(case)
+    base = [sys.executable, '-m', 'pytest']
+    for index, cases in per_check.items():
+        if any('::' not in c for c in cases):
+            argv = [*base, '-p', CASE_PLUGIN, '-q']
+            for c in cases:
+                argv += ['--case', case_pytest_node(c, worktree) if '::' in c else c]
+        else:
+            argv = [*base, '-q', *(case_pytest_node(c, worktree) for c in cases)]
+        checks[index]['command_argv'] = argv
+        checks[index]['case_ids'] = list(cases)
     return {**strategy, 'checks': checks}
 
 

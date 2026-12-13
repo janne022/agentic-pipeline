@@ -58,4 +58,24 @@ Heuristics are conservative; a finding is a prompt, not a verdict.
 - `vague-term` fires per sentence only when there is no digit, `within`,
   `at most`, `at least`, `p95`-style percentiles, `percent`, `ms`, `second(s)`, `minute(s)` or `%` in that sentence.
 
+## Tag the test that proves each case
+
+Verification runs a slug case (such as `note-is-saved-and-read-back`) in the
+check of the layer its `coverage` entry declares, and finds its tests by a marker:
+
+```python
+@pytest.mark.case("note-is-saved-and-read-back")
+def test_note_round_trip(): ...
+```
+
+Tag every test that proves the case. `agentic_pipeline.pytest_cases`, loaded
+with `-p`, runs `--case <slug>` (repeatable) and registers the marker, so
+`--strict-markers` repos work. A case with no tagged test fails verification
+(exit code 40, naming the case); it never passes. A case with no `coverage`
+layer, or a layer the strategy has no check for, is refused. A
+`dotted.module::test` id still names a test directly and runs in the unit check.
+`apipe spec lint <contract.json> --repo .` advises (`case-no-tagged-test`,
+best effort grep for the marker) about milestone cases no test is tagged with.
+The runner is Python pytest only; other runners are a follow-up.
+
 Source of truth for the rules: `src/agentic_pipeline/spec_lint.py`.

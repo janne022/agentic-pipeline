@@ -105,6 +105,11 @@ apipe spec lint <contract.json>
 apipe spec lint <contract.json> --json
 ```
 
+   Verification finds the tests of a slug case by a marker. Tag each test that
+   proves a case with `@pytest.mark.case("<case-slug>")` (see
+   `docs/writing-requirements.md`); `apipe spec lint <contract.json> --repo .`
+   advises about milestone cases no test is tagged with. A case with no tagged
+   test fails verification.
 4. Hand the findings to the owner. The owner revises the draft or the contract.
    Repeat until the findings are gone or accepted on purpose.
 
