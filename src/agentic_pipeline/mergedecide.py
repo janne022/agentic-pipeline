@@ -26,7 +26,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 from . import mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
@@ -666,7 +666,7 @@ def merge_exec(
     for path in paths:
         proc = subprocess.run(
             ["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, check=False,  # only the return code is used
         )
         if proc.returncode != 0:
             missing.append(path)

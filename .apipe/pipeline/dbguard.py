@@ -13,13 +13,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from g0 import Violation, parse_diff
+from g0 import Violation, allow_marker_re, allow_reference, display_path, parse_diff, scan_file_views
 
 
 @dataclass
 class DbGuardResult:
     violations: list[Violation] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    _special: frozenset[int] = field(default=frozenset(), repr=False)  # see g0.scan_file_views
 
     def __iter__(self):
         return iter(self.violations)
@@ -85,7 +86,7 @@ _NAME = re.compile(r"[`\"'\[]?([A-Za-z0-9_.\-]+)[`\"'\]]?")
 # vendoring this module into `.apipe/pipeline/` made any diff touching it fail
 # db-guard on this file's own docstring and op regex, with no way to record the
 # escape.
-DB_PRAGMA_RE = re.compile(r"db-guard:allow:([\w-]+)\s*(.*)")
+DB_PRAGMA_RE = allow_marker_re("db-guard")
 
 
 def _pragma_reference(text: str, rule: str) -> str | None:
@@ -95,28 +96,26 @@ def _pragma_reference(text: str, rule: str) -> str | None:
     with no reference (its own `pragma-no-reference` violation). Comment
     punctuation such as `*/`/`*/}` is not a reference either, exactly as in g0.
     """
-    pm = DB_PRAGMA_RE.search(text)
-    if pm is None or pm.group(1) != rule:
-        return None
-    reference = pm.group(2).strip()
-    if reference in ("*/", "*/}", "*/)", "*/};", "*/,"):
-        return ""
-    return reference
+    return allow_reference(DB_PRAGMA_RE, text, rule)
 
 
 def _maybe_allow(result: DbGuardResult, f, line_no: int, text: str, rule: str, emit) -> None:
-    """Emit a violation unless an allow-pragma with a reference covers the line."""
+    """Emit a violation unless an allow-pragma with a reference covers the line.
+
+    On a special line (see `g0.scan_file_views`) a marker with a reference excuses
+    nothing; a bare one is still reported."""
     reference = _pragma_reference(text, rule)
     if reference is not None:
-        if reference:
-            result.notes.append(
-                f"db-guard: allowed {rule} at {f.path}:{line_no} (reference: {reference})"
+        if not reference:
+            result.violations.append(
+                Violation("pragma-no-reference", f.path, line_no, text.strip(), gate="db-guard")
             )
             return
-        result.violations.append(
-            Violation("pragma-no-reference", f.path, line_no, text.strip(), gate="db-guard")
-        )
-        return
+        if line_no not in result._special:
+            result.notes.append(
+                f"db-guard: allowed {rule} at {display_path(f.path)}:{line_no} (reference: {reference})"
+            )
+            return
     emit()
 
 
@@ -170,55 +169,59 @@ def scan_db_guard(diff_text: str, pattern: str = _DEFAULT_PATTERN) -> DbGuardRes
     for f in files:
         if _is_lockfile(f.path):
             if f.added:
-                result.notes.append(f"db-guard: skipped package-manager lockfile {f.path}")
+                result.notes.append(f"db-guard: skipped package-manager lockfile {display_path(f.path)}")
             continue
-        for line_no, text in f.added:
-            stripped = text.strip()
-
-            m = SQL_OPS.search(stripped)
-            if m:
-                op = re.sub(r"\s+", " ", m.group(1)).upper()
-                rest = m.group(2).strip()
-                nm = _NAME.match(rest) if rest else None
-                # TRUNCATE TABLE <name> / DROP TABLE <name>: name follows op;  # db-guard:allow:db-name-unparseable apipe-vendor: comment names op, not a statement
-                # for TRUNCATE alone (no name) it is the table in context —  # db-guard:allow:db-name-guard apipe-vendor: comment names op, not a statement
-                # table ops still name-checked when a name is present.
-                if rest and not nm:
-                    _check(result, f, line_no, None, op, pattern, text)
-                elif nm:
-                    _check(result, f, line_no, nm.group(1), op, pattern, text)
-                else:
-                    _check(result, f, line_no, None, op, pattern, text)
-                continue
-
-            for cli in CLI_OPS:
-                if not cli.search(stripped):
-                    continue
-                op = cli.pattern.replace("\\b", "").replace("\\s+", " ").strip()
-                fm = CLI_DB_FLAG.search(stripped)
-                if fm:
-                    _check(result, f, line_no, fm.group(1), op, pattern, text)
-                    continue
-                um = CLI_DB_URL.search(stripped)
-                if um:
-                    dm = URL_DB.search(um.group(1))
-                    name = dm.group(1) if dm else um.group(1)
-                    _check(result, f, line_no, name, op, pattern, text)
-                    continue
-                # no explicit name: CLI ops target the configured DB -> unparseable
-                # but still a name-guard violation (fail-closed per C5)
-                _maybe_allow(
-                    result, f, line_no, text, "db-name-guard",
-                    lambda: result.violations.append(
-                        Violation(
-                            "db-name-guard",
-                            f.path,
-                            line_no,
-                            f"destructive op '{op}' with no parseable target database "
-                            f"(pattern: {pattern})",
-                            gate="db-guard",
-                        )
-                    ),
-                )
-                break
+        scan_file_views(result, f, lambda added, f=f: _scan_lines(result, f, added, pattern))
     return result
+
+
+def _scan_lines(result: DbGuardResult, f, added: list[tuple[int, str]], pattern: str) -> None:
+    for line_no, text in added:
+        stripped = text.strip()
+
+        m = SQL_OPS.search(stripped)
+        if m:
+            op = re.sub(r"\s+", " ", m.group(1)).upper()
+            rest = m.group(2).strip()
+            nm = _NAME.match(rest) if rest else None
+            # TRUNCATE TABLE <name> / DROP TABLE <name>: name follows op;  # db-guard:allow:db-name-unparseable apipe-vendor: comment names op, not a statement
+            # for TRUNCATE alone (no name) it is the table in context —  # db-guard:allow:db-name-guard apipe-vendor: comment names op, not a statement
+            # table ops still name-checked when a name is present.
+            if rest and not nm:
+                _check(result, f, line_no, None, op, pattern, text)
+            elif nm:
+                _check(result, f, line_no, nm.group(1), op, pattern, text)
+            else:
+                _check(result, f, line_no, None, op, pattern, text)
+            continue
+
+        for cli in CLI_OPS:
+            if not cli.search(stripped):
+                continue
+            op = cli.pattern.replace("\\b", "").replace("\\s+", " ").strip()
+            fm = CLI_DB_FLAG.search(stripped)
+            if fm:
+                _check(result, f, line_no, fm.group(1), op, pattern, text)
+                continue
+            um = CLI_DB_URL.search(stripped)
+            if um:
+                dm = URL_DB.search(um.group(1))
+                name = dm.group(1) if dm else um.group(1)
+                _check(result, f, line_no, name, op, pattern, text)
+                continue
+            # no explicit name: CLI ops target the configured DB -> unparseable
+            # but still a name-guard violation (fail-closed per C5)
+            _maybe_allow(
+                result, f, line_no, text, "db-name-guard",
+                lambda: result.violations.append(
+                    Violation(
+                        "db-name-guard",
+                        f.path,
+                        line_no,
+                        f"destructive op '{op}' with no parseable target database "
+                        f"(pattern: {pattern})",
+                        gate="db-guard",
+                    )
+                ),
+            )
+            break

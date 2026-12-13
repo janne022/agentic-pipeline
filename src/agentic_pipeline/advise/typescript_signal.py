@@ -12,7 +12,6 @@ readable from the graph the tool already builds.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -96,7 +95,7 @@ def detect_js_without_ts(repo: Path, sources: list[str], now: datetime) -> Detec
     if ts or tsconfig:
         reason = (
             f"TypeScript is already present: {len(ts)} .ts/.tsx source(s)"
-            + (f" and tsconfig.json" if tsconfig else " but no tsconfig.json")
+            + (" and tsconfig.json" if tsconfig else " but no tsconfig.json")
         )
         return Detected(
             detector="js-without-ts", status="not-detected", text=reason,
@@ -225,7 +224,10 @@ def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
     try:
         store = storage.GraphStore.open(path, mode="read")
         all_edges = int(
-            store.connection.execute("SELECT COUNT(*) FROM edges").fetchone()[0] or 0
+            store.connection.execute(
+                "SELECT COUNT(*) FROM edges "
+                "WHERE type NOT IN ('TESTED_BY', 'STEP_DEFINED_BY')"
+            ).fetchone()[0] or 0
         )
         placeholders = ", ".join("?" for _ in JS_TS_LANGS)
         total, low = store.connection.execute(
@@ -236,6 +238,7 @@ def detect_agent_navigation_gain(repo: Path, now: datetime) -> Detected:
             FROM edges AS e
             JOIN nodes AS n ON n.id = e.src
             WHERE n.lang IN ({placeholders})
+              AND e.type NOT IN ('TESTED_BY', 'STEP_DEFINED_BY')
             """,
             [LOW_CONFIDENCE_CEILING, *JS_TS_LANGS],
         ).fetchone()

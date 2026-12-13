@@ -55,7 +55,9 @@ controller's state. Every mutating call carries a deterministic idempotency key 
 that had already committed is answered from the controller's cache. The run id of a
 dispatch is chosen and written to ``state_dir/<feature>.json`` (atomic replace) *before*
 ``acquire_lease``; a LEASED milestone reuses its lease and run id, and the worker adapter
-is idempotent per run id, so a worker is never launched twice. The file also holds the PR
+is idempotent per run id *across processes* (it persists the run ids it launched under
+``state_dir``), so a worker is never launched twice; a recorded run whose end it cannot
+establish is a wait (exit 3), not a relaunch. The file also holds the PR
 number, the retry context from ``plan_retry``, and the QA defect-round counter.
 """
 from __future__ import annotations
@@ -97,8 +99,10 @@ class Ports:
     merge: Any  # decide(pr_number, head_sha) -> merge-decision verdict dict
 
 
-# harness name -> factory(project) -> Ports. Empty: real adapters are out of scope for #275.
-ADAPTERS: dict[str, Callable[[Path], Ports]] = {}
+# harness name -> factory(project, state_dir=...) -> Ports. ``state_dir`` is the belt's own state
+# directory, where an adapter keeps what it must remember across processes (run ids it launched).
+# Adapter modules register themselves (see the import at the end).
+ADAPTERS: dict[str, Callable[..., Ports]] = {}
 
 
 class BeltConfigError(Exception):
@@ -173,6 +177,7 @@ class Belt:
         self.max_observe_polls, self.max_ci_polls, self.max_qa_rounds = max_observe_polls, max_ci_polls, max_qa_rounds
         self.fid = ""
         self.st: dict[str, Any] = {}
+        self._worker_note: str | None = None
 
     # -- entry --------------------------------------------------------------
     def run(self, feature_id: str) -> RunResult:
@@ -351,7 +356,8 @@ class Belt:
         self._save()
         obs = self._poll_worker(d["worker_run"])
         if obs is None:
-            return RunResult("waiting", waiting_on=f"worker run {run_id} for {mid} is still running")
+            return RunResult("waiting", waiting_on=self._worker_note
+                             or f"worker run {run_id} for {mid} is still running")
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
             self._save()
@@ -372,10 +378,14 @@ class Belt:
         return None
 
     def _poll_worker(self, run: dict) -> dict | None:
+        self._worker_note = None
         for i in range(self.max_observe_polls):
             obs = self.implementer.observe(run)
+            self._worker_note = obs.get("waiting_on")  # an adapter's own reason for a run it cannot settle
             if obs.get("state") != "running":
                 return obs
+            if self._worker_note:  # waiting on the owner, not on the clock
+                return None
             if i + 1 < self.max_observe_polls:
                 self.sleep(POLL_SECONDS)
         return None
@@ -437,13 +447,18 @@ class Belt:
     # -- verification -----------------------------------------------------------
     def _verify(self, f: dict, m: dict) -> RunResult | None:
         mid, failure = m["id"], None
-        plan = self.verifier.plan(f, m, self._strategy(f, m))
+        strategy = self._strategy(f, m)
+        plan = self.verifier.plan(f, m, strategy)
         try:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, mid, **plan, expected_revision=f["revision"],
                 idempotency_key=self._key("verify", mid, f["revision"]))
         except ControllerError as exc:
             failure = {"failing_ids": [], "output": str(exc)}
+            diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
+            hit = diagnose(strategy, code) if diagnose and exc.code == "verification_command_failed" and code else None
+            if hit:  # a multi-check plan: name the layer that failed and its case ids
+                failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}"}
         else:
             v = res.get("verification") or {}
             if v.get("passed") is False:
@@ -525,9 +540,10 @@ def run_cli(args: Any) -> int:
     try:
         report = agent_render.validate(args.harness, project)
         check_preflight(lambda *_: report, args.harness, project)
-        ports = factory(project)
+        state_dir = args.db.resolve().parent / "belt"
+        ports = factory(project, state_dir=state_dir)
         belt = Belt(Controller(args.db), ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
-                    harness=args.harness, project=project, state_dir=args.db.resolve().parent / "belt",
+                    harness=args.harness, project=project, state_dir=state_dir,
                     preflight=lambda *_: report)
         result = belt.run(args.feature)
     except BeltConfigError as exc:
@@ -535,3 +551,6 @@ def run_cli(args: Any) -> int:
         return 2
     print(json.dumps(result.to_dict(), sort_keys=True) if args.as_json else "\n".join(result.render()))
     return result.exit_code
+
+
+from . import belt_claude  # noqa: E402,F401  registers ADAPTERS["claude"]; last, because it imports Ports and ADAPTERS from here

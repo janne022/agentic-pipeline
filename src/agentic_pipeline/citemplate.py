@@ -652,7 +652,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
         # shape: the engine reads the graph projection, no user command.
         needs_history = (
             gate["kind"] == "generic"
-            or name in ("doc-claims", "contract-orphans")
+            or name in ("doc-claims", "contract-orphans", "architecture")
         )
         js_gate = not needs_history and _gate_wants_node(gate, repo_root)
         steps: list[dict[str, Any]] = _setup_steps(

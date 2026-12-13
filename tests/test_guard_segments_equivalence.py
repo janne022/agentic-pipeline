@@ -168,13 +168,26 @@ def test_fallback_tokenizers_match_shlex_reference(escapes):
                 == _quotes_balance_reference(command, escapes)), (command, escapes)
 
 
-def _best_of_3(func, text) -> float:
+def _best_of(func, text, reps=7) -> float:
     best = float("inf")
-    for _ in range(3):
+    for _ in range(reps):
         start = time.perf_counter()
         func(text)
         best = min(best, time.perf_counter() - start)
     return best
+
+
+# Scaling check (#587): the input grows 16x, so a linear tokenizer measures
+# about 16 and a quadratic one about 256. The bound 64 is the geometric mean of
+# the two: load noise on a shared runner would have to quadruple the ratio to
+# fail a linear tokenizer, while a quadratic one still fails with 4x margin.
+# Best-of-7 timings drop most load spikes.
+SCALE_SMALL, SCALE_LARGE, SCALE_MAX_RATIO = 5_000, 80_000, 64
+
+
+def _scale_ratio(func, make_text) -> float:
+    return (_best_of(func, make_text(SCALE_LARGE))
+            / max(_best_of(func, make_text(SCALE_SMALL)), 1e-6))
 
 
 @pytest.mark.parametrize("escapes", [True, False])
@@ -182,13 +195,21 @@ def test_fallback_tokenizers_scale_linearly(escapes):
     def command(n):
         return "echo '" + "a b " * n + "' && echo \"" + "c d " * n + '"'
 
-    small, large = 25_000, 100_000
     for func in (
         lambda text: plugin._quotes_balance(text, escapes),
         lambda text: plugin._shell_tokens(text, escapes),
     ):
-        ratio = _best_of_3(func, command(large)) / max(_best_of_3(func, command(small)), 1e-6)
-        assert ratio < 8, ratio
+        ratio = _scale_ratio(func, command)
+        assert ratio < SCALE_MAX_RATIO, ratio
+
+
+def test_scale_check_fails_a_quadratic_tokenizer():
+    def quadratic(text):
+        for i in range(0, len(text), 256):
+            text[i:].count("a")
+
+    ratio = _scale_ratio(quadratic, lambda n: "a b " * n)
+    assert ratio >= SCALE_MAX_RATIO, ratio
 
 
 def scaling_ratios_unbalanced(mod, escapes: bool) -> dict[str, float]:
@@ -201,7 +222,6 @@ def scaling_ratios_unbalanced(mod, escapes: bool) -> dict[str, float]:
     def command(n):
         return "git -C \"/out " + "a b " * n  # the quote never closes
 
-    small, large = 25_000, 100_000
     funcs = {
         "_quotes_balance": lambda text: mod._quotes_balance(text, escapes),
         "_shell_tokens": lambda text: mod._shell_tokens(text, escapes),
@@ -209,7 +229,7 @@ def scaling_ratios_unbalanced(mod, escapes: bool) -> dict[str, float]:
         "_git_targets": lambda text: mod._git_targets(text),
     }
     return {
-        name: _best_of_3(func, command(large)) / max(_best_of_3(func, command(small)), 1e-6)
+        name: _scale_ratio(func, command)
         for name, func in funcs.items()
     }
 
@@ -221,7 +241,7 @@ def test_unbalanced_huge_token_scales_linearly(escapes):
         plugin._command_segments(command, escapes, strict=True)
     assert plugin._quotes_balance(command, escapes) is False
     for name, ratio in scaling_ratios_unbalanced(plugin, escapes).items():
-        assert ratio < 8, (name, ratio)
+        assert ratio < SCALE_MAX_RATIO, (name, ratio)
 
 
 @pytest.mark.parametrize("escapes", [True, False])

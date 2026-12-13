@@ -1,0 +1,259 @@
+"""archexport — native architecture-tool config from the manifest's ``architecture:``.
+
+``apipe architecture export --tool import-linter|dependency-cruiser`` emits the
+declared contracts (``manifest.ArchitectureSpec``) in the form the tool reads, so a
+repository that already runs the native tool does not state its structure twice.
+The manifest stays the source of truth; the output carries a header saying so.
+
+Output is deterministic: contracts and rules are sorted by name (the layers
+contract keeps the manifest's order, which is its meaning).
+
+import-linter: the ``[tool.importlinter]`` TOML form (a snippet for
+``pyproject.toml``). Globs must name a package or module (``src/pkg/sub/**`` ->
+``pkg.sub``); anything else is an :class:`ExportError` naming contract and glob.
+
+dependency-cruiser: a ``.dependency-cruiser.cjs`` whose ``forbidden`` rules carry
+anchored, escaped regexes of the globs and the contract reason as ``comment``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+TOOLS = ("import-linter", "dependency-cruiser")
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class ExportError(Exception):
+    """One or more contracts cannot be expressed in the target tool."""
+
+    def __init__(self, errors: list[str]):
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+# --------------------------------------------------------------------------
+# Globs -> Python modules (import-linter)
+# --------------------------------------------------------------------------
+
+
+def glob_to_module(glob: str) -> str:
+    """The dotted module a glob names, or ValueError saying why it cannot.
+
+    A leading ``src/`` is dropped; a trailing ``/**`` or ``.py`` is dropped;
+    ``__init__.py`` names its package. Every remaining segment must be a Python
+    identifier, so ``*``, ``?``, ``**`` anywhere else is not a module.
+    """
+    parts = glob.rstrip("/").split("/")
+    if parts and parts[-1] == "**":
+        parts = parts[:-1]
+    if parts and parts[0] == "src":
+        parts = parts[1:]
+    if parts and parts[-1] == "__init__.py":
+        parts = parts[:-1]
+    elif parts and parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    if not parts:
+        raise ValueError("names no package or module")
+    for seg in parts:
+        if not _IDENT.match(seg):
+            raise ValueError(
+                f"segment {seg!r} is not a Python identifier (only `pkg/sub/**`, `pkg/sub` "
+                "and `pkg/mod.py` forms map to a module)"
+            )
+    return ".".join(parts)
+
+
+def _q(text: str) -> str:
+    """A TOML basic string (JSON escaping is valid TOML)."""
+    return json.dumps(text)
+
+
+def _comment(text: str) -> str:
+    return " ".join(text.split())
+
+
+def export_import_linter(spec: Any) -> str:
+    errors: list[str] = []
+
+    def module(where: str, glob: str) -> str | None:
+        try:
+            return glob_to_module(glob)
+        except ValueError as exc:
+            errors.append(f"{where}: glob {glob!r} cannot be expressed as a module: {exc}")
+            return None
+
+    def modules(where: str, globs: tuple[str, ...]) -> list[str]:
+        found = [m for g in globs if (m := module(where, g)) is not None]
+        return sorted(set(found))
+
+    layer_lines: list[str] = []
+    for layer in spec.layers:
+        mods = modules(f"contract {layer.name!r} (layers)", layer.paths)
+        if len(mods) > 1:
+            errors.append(
+                f"contract {layer.name!r} (layers): layer has {len(mods)} globs "
+                f"({', '.join(layer.paths)}); import-linter layers take one module each"
+            )
+        layer_lines.append(mods[0] if mods else "")
+
+    forbidden: list[tuple[str, str, list[str], list[str]]] = []
+    for rule in spec.forbidden:
+        where = f"contract {rule.name!r} (forbidden)"
+        forbidden.append((rule.name, rule.reason, modules(where, rule.from_),
+                          modules(where, rule.to)))
+
+    independent: list[tuple[str, str, list[str]]] = []
+    for ind in spec.independent:
+        where = f"contract {ind.name!r} (independent)"
+        group_mods: list[str] = []
+        for k, group in enumerate(ind.groups):
+            mods = modules(where, group)
+            if len(mods) > 1:
+                errors.append(
+                    f"{where}: group {k + 1} has {len(mods)} globs ({', '.join(group)}); "
+                    "import-linter independence takes one module per group"
+                )
+            if mods:
+                group_mods.append(mods[0])
+        independent.append((ind.name, ind.reason, group_mods))
+
+    if errors:
+        raise ExportError(errors)
+
+    roots = sorted({m.split(".")[0]
+                    for m in [*layer_lines,
+                              *(x for f in forbidden for x in (*f[2], *f[3])),
+                              *(x for i in independent for x in i[2])]})
+    out = [
+        "# Generated by `apipe architecture export --tool import-linter` from the",
+        "# `architecture:` section of .apipe/pipeline.yaml. Do not edit: change the",
+        "# manifest and regenerate. Append to pyproject.toml.",
+        "",
+        "[tool.importlinter]",
+        f"root_packages = [{', '.join(_q(r) for r in roots)}]",
+    ]
+    if layer_lines:
+        names = ", ".join(layer.name for layer in spec.layers)
+        out += [
+            "",
+            f"# layers, top first: {names}",
+            "[[tool.importlinter.contracts]]",
+            'name = "layers"',
+            'type = "layers"',
+            "layers = [",
+            *[f"    {_q(m)}," for m in layer_lines],
+            "]",
+        ]
+    for name, reason, src, dst in sorted(forbidden):
+        out += [
+            "",
+            f"# {_comment(reason)}",
+            "[[tool.importlinter.contracts]]",
+            f"name = {_q(name)}",
+            'type = "forbidden"',
+            f"source_modules = [{', '.join(_q(m) for m in src)}]",
+            f"forbidden_modules = [{', '.join(_q(m) for m in dst)}]",
+        ]
+    for name, reason, mods in sorted(independent):
+        out += [
+            "",
+            f"# {_comment(reason)}",
+            "[[tool.importlinter.contracts]]",
+            f"name = {_q(name)}",
+            'type = "independence"',
+            f"modules = [{', '.join(_q(m) for m in mods)}]",
+        ]
+    return "\n".join(out) + "\n"
+
+
+# --------------------------------------------------------------------------
+# Globs -> regexes (dependency-cruiser)
+# --------------------------------------------------------------------------
+
+_RX_SPECIAL = set(".^$|()[]{}+\\")
+
+
+def glob_to_regex(glob: str) -> str:
+    """A regex body (unanchored) of one glob, with the gate's glob semantics.
+
+    ``*`` stays in a directory, ``**`` crosses them, ``?`` is one character, and a
+    glob naming a directory covers every file below it.
+    """
+    pat = glob.rstrip("/")
+    if pat.endswith("/**"):
+        pat = pat[:-3]
+    out: list[str] = []
+    i = 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pat[i] in _RX_SPECIAL:
+            out.append("\\" + pat[i])
+            i += 1
+        else:
+            out.append(pat[i])
+            i += 1
+    return "".join(out) + "(?:/.*)?"
+
+
+def paths_regex(globs: tuple[str, ...]) -> str:
+    return "^(?:" + "|".join(glob_to_regex(g) for g in globs) + ")$"
+
+
+def export_dependency_cruiser(spec: Any) -> str:
+    rules: list[dict[str, Any]] = []
+
+    def rule(name: str, comment: str, src: tuple[str, ...], dst: tuple[str, ...]) -> None:
+        rules.append({
+            "name": name,
+            "comment": _comment(comment),
+            "severity": "error",
+            "from": {"path": paths_regex(src)},
+            "to": {"path": paths_regex(dst)},
+        })
+
+    layers = list(spec.layers)
+    for lo, lower in enumerate(layers):
+        for upper in layers[:lo]:
+            rule(f"{lower.name}-not-above-{upper.name}",
+                 f"layer {upper.name!r} is above layer {lower.name!r}; a file of "
+                 f"{lower.name!r} may depend only on its own layer and the layers below it",
+                 lower.paths, upper.paths)
+    for f in spec.forbidden:
+        rule(f.name, f.reason, f.from_, f.to)
+    for ind in spec.independent:
+        for a, ga in enumerate(ind.groups):
+            for b, gb in enumerate(ind.groups):
+                if a != b:
+                    rule(f"{ind.name}-{a + 1}-to-{b + 1}", ind.reason, ga, gb)
+    rules.sort(key=lambda r: r["name"])
+    body = json.dumps({"forbidden": rules}, indent=2)
+    return (
+        "// Generated by `apipe architecture export --tool dependency-cruiser` from the\n"
+        "// `architecture:` section of .apipe/pipeline.yaml. Do not edit: change the\n"
+        "// manifest and regenerate.\n"
+        f"module.exports = {body};\n"
+    )
+
+
+def export(spec: Any, tool: str) -> str:
+    """The config text of ``tool`` for ``spec`` (an ArchitectureSpec)."""
+    if tool == "import-linter":
+        return export_import_linter(spec)
+    if tool == "dependency-cruiser":
+        return export_dependency_cruiser(spec)
+    raise ValueError(f"unknown tool {tool!r}; choose one of {', '.join(TOOLS)}")

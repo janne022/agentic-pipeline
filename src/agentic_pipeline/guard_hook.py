@@ -47,11 +47,12 @@ import io
 import json
 import os
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from agentic_pipeline import guard_adapter
-from agentic_pipeline.agent_roles import OPTIONAL_ROLES, REQUIRED_ROLES
+from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES
 
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})
@@ -87,9 +88,23 @@ def fail_closed_command(core: str) -> str:
 
 def pipeline_root() -> Path:
     """The source checkout this package runs from; the install prefix for a wheel."""
-    from agentic_pipeline import assets
+    return _checkout_root() or Path(sys.prefix)
 
-    return assets.checkout_root() or Path(sys.prefix)
+
+def _checkout_root() -> Path | None:
+    """The source checkout this module runs from, else None (same identity check as assets)."""
+    here = Path(__file__).resolve()
+    pkg = here.parent
+    if pkg.name != "agentic_pipeline" or pkg.parent.name != "src":
+        return None
+    cand = here.parents[2]
+    try:
+        project = tomllib.loads((cand / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if project.get("project", {}).get("name") != "agentic-pipeline":
+        return None
+    return cand
 
 
 def _guard_disabled() -> bool:

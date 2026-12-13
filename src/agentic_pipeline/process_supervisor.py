@@ -76,6 +76,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 import secrets
 import signal
 import subprocess
@@ -417,21 +418,22 @@ class ProcessSupervisor:
             popen = subprocess.Popen(list(argv), cwd=cwd, env=spawn_env, stdin=subprocess.DEVNULL,
                                      stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             pgid = popen.pid  # session leader: pid == pgid == sid
-            info = read_proc(pgid)
+            info = read_proc(pgid)  # the root is unreaped, so this is its exact identity
+            root_ident = info.identity if info else None
             record: dict[str, Any] = {"pgid": info.pgid if info else pgid, "sid": info.sid if info else pgid,
                                       "env_keys": sorted(child_env), "escapees_killed": []}
             timed_out = False
             seen: dict[tuple[int, int], None] = {}
             try:
-                try:
-                    popen.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                self._note_descent(popen.pid, seen)
+                # The root stays a zombie (not reaped) until the group is killed and the
+                # descent recorded, so its pid, pgid and sid cannot be reused meanwhile (#384).
+                timed_out = not self._wait_exit(popen.pid, timeout)
+                if root_ident is not None:
+                    self._note_descent(popen.pid, seen, root_ident)
             finally:
-                survivors = self._kill_group(pgid)
+                survivors = self._kill_group(pgid, keep=popen.pid)
                 try:
-                    popen.wait(timeout=5)
+                    popen.wait(timeout=5)  # reaps the root and stores its return code
                 except subprocess.TimeoutExpired:
                     pass
                 killed, escaped = self._kill_escapees(mark, seen)
@@ -446,14 +448,48 @@ class ProcessSupervisor:
             out.seek(0)
             return popen.returncode, out.read().decode("utf-8", "replace"), record
 
-    def _group_members(self, pgid: int) -> list[ProcInfo]:
-        """Live members of the group; zombies reparented to us are reaped and dropped."""
+    @staticmethod
+    def _wait_exit(pid: int, timeout: float) -> bool:
+        """Wait until child ``pid`` has exited without reaping it; False on timeout.
+
+        The child stays a zombie, so its pid cannot be reused until the caller
+        reaps it (``Popen.wait``). A pidfd becomes readable on exit (no polling);
+        without one, ``waitid(WNOHANG | WNOWAIT)`` is retried until the deadline.
+        """
+        import select
+
+        flags = os.WEXITED | os.WNOWAIT
+        deadline = time.monotonic() + timeout
+        try:
+            fd = os.pidfd_open(pid)
+        except (AttributeError, OSError):
+            fd = None
+        if fd is not None:
+            try:
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                return bool(poller.poll(max(0.0, timeout) * 1000))
+            finally:
+                os.close(fd)
+        while True:
+            if os.waitid(os.P_PID, pid, flags | os.WNOHANG) is not None:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def _group_members(self, pgid: int, keep: int | None = None) -> list[ProcInfo]:
+        """Live members of the group; zombies reparented to us are reaped and dropped.
+
+        ``keep`` is a pid never reaped here (the root, which ``Popen.wait`` reaps
+        so that its return code is stored).
+        """
         live = []
         for info in _snapshot().values():
             if info.pgid != pgid:
                 continue
             if info.defunct:
-                if info.ppid == os.getpid():
+                if info.ppid == os.getpid() and info.pid != keep:
                     try:
                         os.waitpid(info.pid, os.WNOHANG)
                     except ChildProcessError:
@@ -462,7 +498,7 @@ class ProcessSupervisor:
             live.append(info)
         return live
 
-    def _kill_group(self, pgid: int) -> list[int]:
+    def _kill_group(self, pgid: int, keep: int | None = None) -> list[int]:
         for sig, wait_s in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 5.0)):
             try:
                 os.killpg(pgid, sig)
@@ -470,16 +506,24 @@ class ProcessSupervisor:
                 pass
             deadline = time.monotonic() + wait_s
             while True:
-                members = self._group_members(pgid)
+                members = self._group_members(pgid, keep)
                 if not members:
                     return []
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.02)
-        return [m.pid for m in self._group_members(pgid)]
+        return [m.pid for m in self._group_members(pgid, keep)]
 
-    def _note_descent(self, root_pid: int, seen: dict[tuple[int, int], None]) -> None:
-        """Record identities of the root's current descendants (attribution by descent)."""
+    def _note_descent(self, root_pid: int, seen: dict[tuple[int, int], None],
+                      root_ident: tuple[int, int]) -> None:
+        """Record identities of the root's current descendants (attribution by descent).
+
+        Only for the root's recorded identity ``(pid, start_time)``; if the pid
+        now belongs to another process nothing is recorded.
+        """
+        now = read_proc(root_pid)
+        if now is None or now.identity != root_ident:
+            return
         for info in self.descendants(root_pid):
             seen[info.identity] = None
 
@@ -833,3 +877,42 @@ class ProcessSupervisor:
             and r.outcome["outcome"] == "terminated_verified"
             and r.popen.returncode is not None
             for r in roots)
+
+
+def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int:
+    """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
+
+    Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
+    reservation is released. On POSIX the child leads its own session, so ``killpg`` reaches all of it;
+    elsewhere it falls back to killing the child (a Windows job object is not implemented).
+
+    The child is not reaped until the group is killed (#384): on POSIX the exit is awaited without
+    reaping, so the child stays a zombie and its pid and pgid cannot be reused while ``killpg`` runs.
+    The group is killed after every run (also after a normal exit, a child that closed its output and
+    lives on, or an exception such as KeyboardInterrupt) and only then is the child reaped. Output is
+    discarded, as it always was, so no pipe held by a descendant can block the wait.
+    """
+    posix = os.name == "posix"
+    exited = True
+    with subprocess.Popen(argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                          start_new_session=posix) as proc:
+        try:
+            if posix:
+                exited = ProcessSupervisor._wait_exit(proc.pid, timeout)
+            else:
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    exited = False
+        finally:
+            if posix:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            elif proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        if not exited:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return proc.returncode

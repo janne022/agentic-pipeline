@@ -61,6 +61,138 @@ run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
 push is blocked (the guard raises and exits 2, or reports a fail-closed finding
 in release mode).
 
+The gates run in the repository that is pushed, which the hook reads from the
+command (`push_directory`): `cd` and `git -C` are followed in order, so the last
+directory counts (`cd a && cd b && git push`, `git -C a -C b push`, `cd a && git
+-C b push`). `$HOME`, `~`, `$PWD` and a variable the same command assigned a
+literal (`W=/path; git -C "$W" push`, `$W = "C:/path"` in PowerShell) are
+resolved; single-quoted text is a literal name. A literal target that is no
+directory is skipped as a `cd` that fails would be (the directory stays the
+session cwd), unless an earlier command in the same text may have made it
+(see below). Anything else is refused under
+G-A instead of falling back to the cwd, because the gates would then check
+another repository: a variable or command substitution the guard cannot read
+(`$D`, `$(...)`, a backtick, `%VAR%`, `$env:X` that the command did not assign),
+`cd -` with no known previous directory, `popd`, `eval` with a cd, `CDPATH`, a
+glob in a target, `env -C`, a `declare -n` variable, and pushes from two
+different directories in one command. The directory becomes unknown only
+through a `cd` in a place where it may or may not have run, or whose effect
+cannot be read: in an if/for/while/case or function body, after `||`, behind a
+command that can fail (`test -d x && cd x; git push`), or behind `!`. Three
+more cases are refused because the `cd` may have run before the command failed
+or went to a place the guard did not see: a `cd` in the condition of an `if`
+when the push is in its `else`/`elif` branch (`if cd a && false; then ..; else
+git push; fi`), a relative `cd` after a `cd` to a directory that does not exist
+or that an earlier command may have made (`cd new && cd x; git push`), and a
+`cd` after a `cd` that failed in an `&&` chain (`cd - && cd a; git push`). A
+pipe, a
+redirection or a compound command without such a `cd` changes nothing, and a
+push inherits the directory of the place it stands in (`( )`, `{ }`, a pipe
+element, `if`, `for`, `xargs`). A `cd` in `( )`, a pipe element or a background
+command ends with it; a `cd` in `{ }` counts as at the top level; a branch
+construct whose branches all end in the same directory leaves it known; a push
+right after the `cd` in the same branch knows its directory. A push in a loop
+whose body ends in another directory than the push ran in is refused. An escaped
+`\$d` is a literal name. The refusal names the construct that made the directory
+unknown and says to write the path literally (`cd /path && git push ...`).
+
+A push inside `$( )` or backquotes is located in a subshell that starts where
+the command stands, so `cd a && x=$(git push ...)` checks `a`, and a `cd` inside
+the substitution stays there. A function whose body holds a push is refused when
+it is called in another directory than the one it was defined in
+(`f() { git push ...; }; cd a; f`); a `function name { ... }` is read like
+`name() { ... }`. `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let`
+and `local` make the variables they set unknown, so a later `cd "$D"` or
+`git -C "$D"` is refused; `local` outside a function sets nothing.
+
+A `cd` or `git -C` to a directory that does not exist is refused when an earlier
+command of the same text may have made one. Every command may, except `cd` and
+its relatives, `echo`, `printf`, `test`, `[`, `export`, `read`, `pytest`, `ruff` and the like
+(`_NO_DIRECTORIES` in `guard_adapter.py`; `make`, `uv`, `npm` and scripts stay
+off it, they can make directories), the read-only `git` commands (`add`,
+`commit`, `status`, `diff`, `log`, `fetch`, `push`, `config`, `remote`, `tag`,
+`worktree list`, ...) and `gh pr/issue/api`. So `mkdir -p n && cd n`, `mkdir -p
+{a,b}; cd a`, `git worktree add ../n && cd ../n`, `git clone u n && cd n`, `cp
+-r a n && cd n`, `tar xf f.tar && cd n` and `make dirs; git -C n push` are all
+refused, however the path is spelled (`~/n`, `$HOME/n`, absolute, relative). The
+guard cannot know what such a command made, so the refusal says to run it first
+and to push in a separate command. A `cd` into a directory that exists is never
+refused for this reason, and a text without such a command before the `cd`
+follows a missing directory as a `cd` that fails (the directory stays).
+A path the file system rejects (a component over 255 characters, a NUL) is a
+normal refusal that names the path.
+
+Which commands are on that list was decided in #584, one row of the test for each
+(`tests/test_guard_push_directory.py`; removing an entry fails it). `sed -i`,
+`tee` and `touch` make files, not directories, and `rm`, `diff`, `stat`, `which`,
+`type`, `jq` and `sleep` make none. `pytest`, `ruff` and `mypy` make cache
+directories (`.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `__pycache__`, black's
+`~/.cache`): a `cd` or `git -C` to a missing directory that is, or lies below, one
+of these is refused after such a checker, because the checker makes it; any other
+missing directory stays a failed `cd`. `npm test`, `npm run <x>` and `make test`
+run a script of the project, which can make any directory; `uv run pytest` and
+`uv run ruff` make `.venv` and run a command the guard does not read. None of
+these five is on the list: a `cd` to a missing directory after one of them is
+refused.
+
+A checker can also be told a directory outside its command line (#592). A
+checker with an `@`-argument (pytest's args file), or run with `PYTEST_ADDOPTS`,
+`RUFF_CACHE_DIR`, `MYPY_CACHE_DIR` and the like (`_OPTION_VARIABLES`) assigned in
+front of it, exported or set earlier in the same text, counts as a command that
+may make directories. So does any checker when one of these variables is set in
+the hook's own environment (`os.environ`), which the command text does not show.
+The guard does not read the checkers' config files (pytest `addopts` and
+`cache_dir` in `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`; ruff
+`cache-dir`; mypy `cache_dir`): it would add file reads and a parser per tool to
+every push check, and a config can include others. This is a known limit: a `cd`
+to a missing directory that a config makes, after a plain `pytest`, is located as
+a failed `cd`.
+
+The lexer reads these shapes of `$( )` wrongly. When the text also holds a
+`cd` and a push they are refused (the message names the shape and says to push
+in a command of its own, without a substitution around it): a heredoc whose
+delimiter is not quoted and whose body has a `$( )` or backquote and one of the
+words `push`, `mkdir`, `cd` (a `push` there is refused even without a `cd`); a heredoc without a terminator line; a
+substitution or a process substitution `<( )` / `>( )` as the target of a
+redirection (`> "$(...)"`, `<<< "$(...)"`); a `case` inside `$( )`; a quote
+inside a `$( )` that is itself inside double quotes (`"a $(echo "$(...)")"`,
+`"$(echo '"'; ...)"`) when that substitution holds a `cd`, `pushd`, `popd`, `push`,
+`mkdir` or such as a command word (or a parenthesis in quotes that makes its end
+unclear: then the rest of the text counts), so `X="$(cat "$F")"; cd d && git push ...`
+and `gh pr create --body "$(cat "$F")"` are located; a quoted or escaped `(` or `)` inside `$( )`; a backquote
+written both with and without a backslash in one text (`` `echo \`...\`` ``); a
+backquote substitution outside double quotes in a text that also has a backquote
+inside single quotes, or a backquote in double quotes in a text whose single-quoted
+backquote pair holds a `cd`, `push`, `mkdir` or such (the lexer then reads no backquote
+outside quotes as a substitution, and one in single quotes as a phantom one); and a
+backquote at the end of a line. A commit message with a backquote in double quotes and
+another with one in single quotes (`-m "fix: `x`" -m 'a `y`'`) is located, and so is
+`$((1<<n))` (arithmetic: its `<<` opens no heredoc, #584). These stay data and are not refused: the body of
+a heredoc with a quoted delimiter (also in `"$(cat <<'EOF' ... EOF)"`, the form of
+a commit message), a text with only escaped backquotes, and anything in single
+quotes.
+
+Accepted gaps: a push the lexer does not see as a command (`eval "..."`, a
+heredoc piped to a shell) is located by the older text patterns, literal targets
+only; `GIT_DIR`, `--git-dir`, `CDPATH` or `HOME` exported outside the command,
+`source`/`.` scripts, aliases, and `{a,b}` brace expansion are not followed; a
+command that does not tokenize (an unclosed quote) is located by the text
+patterns as well. Arithmetic assignments (`(( D=1 ))`) are not followed.
+Also not followed, and found by comparing 10,000 broad commands with real bash
+(the same answers on `main`): a command word held in a variable (`f=cd; $f
+/path`), `time { cd /path; git push ...; }`, `~user`, `~-`, a quoted `"~"`, an
+operator in quotes that the lexer reads as an operator (`echo "&&" cd a && git
+push`), and a script given to a shell (`bash <<EOF ... EOF`, `echo "..." | sh`,
+`eval`), whose directory is that of the text around it.
+A user whose home directory is itself the
+repository (a dotfiles repository at `~`) loses the widening to home: the
+workspace stays the directory the session is in.
+
+`CLAUDE_PROJECT_DIR` widens the workspace boundary of rule G-B3 (a worktree may
+reach its sibling worktrees and the main checkout) only to the nearest ancestor
+that holds `.git`. With no such ancestor, or when it is a filesystem root, the
+home directory or a directory above it, the workspace is left as it is.
+
 The hook command does not go through `uv run`: it runs the checkout's virtualenv
 interpreter directly, `"$APIPE_HOME/.venv/Scripts/python.exe"` if that exists,
 else `"$APIPE_HOME/.venv/bin/python"`, with `-P -m agentic_pipeline.guard_hook`.

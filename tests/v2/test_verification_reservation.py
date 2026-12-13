@@ -188,29 +188,78 @@ def test_verification_ttl_helper_keeps_floor_and_adds_margin():
     assert base.verification_reservation_ttl(900.0) == 900.0 + base.VERIFICATION_RESERVATION_MARGIN
 
 
+def _is_dead(pid: int) -> bool:
+    """Gone or a zombie: ``os.kill(pid, 0)`` succeeds for a zombie that nobody has reaped yet."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            raw = fh.read().decode()
+    except OSError:
+        return True
+    return raw[raw.rfind(")") + 2] in "ZX"
+
+
+@pytest.fixture
+def subreaper_state(request):
+    """Make this process a child subreaper for the test when asked, as an earlier supervisor test can (#384)."""
+    if not request.param:
+        yield False
+        return
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int(0)
+    libc.prctl(37, ctypes.byref(previous), 0, 0, 0)  # PR_GET_CHILD_SUBREAPER
+    assert libc.prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+    try:
+        yield True
+    finally:
+        libc.prctl(36, previous.value, 0, 0, 0)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="process groups are POSIX only")
-def test_timed_out_verify_reaps_process_group_before_release(tmp_path):
+@pytest.mark.parametrize("subreaper_state", [False, True], indirect=True, ids=["init-reaps", "subreaper"])
+def test_timed_out_verify_reaps_process_group_before_release(tmp_path, monkeypatch, subreaper_state):
+    """The killed grandchild is dead (zombie counts) once the reservation is released.
+
+    Two causes made this flaky: with this process a subreaper (an earlier supervisor test) the killed
+    grandchild stays a zombie and ``os.kill(pid, 0)`` succeeds for it; and the 2 s timeout could fire
+    before the child wrote its pid file on a loaded machine. The timeout is now triggered by the test
+    once the pid file exists, so it does not depend on speed.
+    """
     import os
     import subprocess
+
+    from agentic_pipeline.process_supervisor import ProcessSupervisor
+
     ctrl_mod, ctrl, repo, head = _setup(tmp_path)
     released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
-    ctrl._verification_timeout = 2.0
     pidfile = tmp_path / "grandchild.pid"
-    script = ("import subprocess, sys, time\n"
+    script = ("import os, subprocess, sys, time\n"
               "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-              f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+              f"open({str(pidfile)!r} + '.tmp', 'w').write(str(p.pid))\n"
+              f"os.rename({str(pidfile)!r} + '.tmp', {str(pidfile)!r})\n"
               "time.sleep(60)\n")
+    real_wait = ProcessSupervisor._wait_exit
+
+    def wait_after_pidfile(pid, timeout):
+        end = time.monotonic() + 120
+        while not pidfile.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        return real_wait(pid, 0.2)  # the script never exits by itself: this times out
+
+    monkeypatch.setattr(ProcessSupervisor, "_wait_exit", staticmethod(wait_after_pidfile))
     with pytest.raises(subprocess.TimeoutExpired):
         ctrl.run_independent_milestone_verification(
             "feat-a", "M1", **_verify_kwargs(repo, [sys.executable, "-c", script], released["revision"]))
     assert _reservations(ctrl) == []
     pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    try:
+        deadline = time.monotonic() + 10.0  # SIGKILL is delivered asynchronously
+        while not _is_dead(pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert _is_dead(pid)
+    finally:
+        if subreaper_state:
+            try:
+                os.waitpid(pid, os.WNOHANG)  # our own orphaned grandchild; reap it so no zombie is left
+            except ChildProcessError:
+                pass

@@ -6,7 +6,6 @@ Exit codes 0 pass / 1 violation / 2 config error (check); 0 otherwise.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
@@ -203,9 +202,25 @@ def main(argv: list[str] | None = None) -> int:
             "orphans",
             "documentation",
             "decision",
+            "feature-map",
+            "tests",
+            "untested",
         ),
     )
     p_graph_query.add_argument("value", nargs="?", default="")
+
+    # A group of its own, not an `init` subcommand: `init` scaffolds a repository
+    # once; this regenerates a file from the manifest whenever the contracts change.
+    p_arch = sub.add_parser("architecture", help="architecture contracts of the manifest")
+    arch_sub = p_arch.add_subparsers(dest="architecture_command", required=True)
+    p_arch_export = arch_sub.add_parser(
+        "export", help="emit the contracts as import-linter or dependency-cruiser config"
+    )
+    p_arch_export.add_argument("--tool", required=True,
+                               choices=("import-linter", "dependency-cruiser"))
+    p_arch_export.add_argument("--output", type=Path, default=None,
+                               help="write here instead of stdout")
+    p_arch_export.add_argument("--repo", default=".", type=Path)
 
     p_advise = sub.add_parser(
         "advise", help="read-only evidence bundle for a migration or architecture decision"
@@ -293,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
     p_dec_set.add_argument("--revisit-when", default="", dest="revisit_when")
     p_dec_set.add_argument("--supersedes", default=None)
     p_dec_set.add_argument("--evidence", action="append", default=None)
+    p_dec_set.add_argument("--enforced-by", action="append", default=None, dest="enforced_by",
+                           help="what enforces the decision, e.g. test:tests/t.py::test_x or "
+                                "none:#123 (required for an accepted record; repeatable)")
     p_dec_set.add_argument("--decided-at", default=None, dest="decided_at",
                            help="ISO date; defaults to today")
 
@@ -613,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
         return _conventions(repo)
     if args.command == "deps":
         return _deps_scan(repo, args)
+    if args.command == "architecture":
+        return _architecture_export(repo, args)
     if args.command == "advise":
         return _advise(repo, args)
     if args.command == "impact":
@@ -712,6 +732,35 @@ def _agents_graph_summary(repo: Path, services: list[str]) -> dict | None:
         return None
 
 
+def _architecture_export(repo: Path, args) -> int:
+    """`apipe architecture export --tool T [--output PATH]`: exit 0, or 2 on a refusal."""
+    from . import archexport
+    from .manifest import ManifestError, load_validate
+
+    manifest_path = repo / ".apipe" / "pipeline.yaml"
+    try:
+        spec = load_validate(manifest_path).architecture
+    except ManifestError as e:
+        for err in e.errors:
+            print(f"config error: {err}", file=sys.stderr)
+        return 2
+    if spec is None:
+        print("error: .apipe/pipeline.yaml has no architecture: section", file=sys.stderr)
+        return 2
+    try:
+        text = archexport.export(spec, args.tool)
+    except archexport.ExportError as e:
+        for err in e.errors:
+            print(f"error: {err}", file=sys.stderr)
+        return 2
+    if args.output is None:
+        sys.stdout.write(text)
+    else:
+        out = args.output if args.output.is_absolute() else repo / args.output
+        out.write_bytes(text.encode("utf-8"))
+    return 0
+
+
 def _conventions(repo: Path) -> int:
     """`apipe conventions` — advisory report, exit 0/2 (D-V7: no exit 1)."""
     import sys as _sys
@@ -762,7 +811,8 @@ def _decisions_list(dec, repo: Path, args) -> int:
         print("no decision records")
         return 0
     for record in records:
-        print(f"{record.key}\t{record.status}\t{record.scope}\t{record.path}")
+        print(f"{record.key}\t{record.status}\t{record.scope}\t{record.path}\t"
+              f"{','.join(record.enforced_by) or '-'}")
     return 0
 
 def _decisions_get(dec, repo: Path, args) -> int:
@@ -783,6 +833,7 @@ def _decisions_get(dec, repo: Path, args) -> int:
     print(f"{match.key} [{match.status}] scope={match.scope} decided_by="
           f"{match.decided_by} on {match.decided_at}")
     print(f"path: {match.path}")
+    print(f"enforced_by: {', '.join(match.enforced_by) or '(none named)'}")
     if match.superseded_by:
         print(f"superseded by: {match.superseded_by}")
     for section in dec.SECTIONS:
@@ -808,6 +859,7 @@ def _decisions_set(dec, repo: Path, args) -> int:
         revisit_when=args.revisit_when,
         supersedes=args.supersedes,
         evidence=list(args.evidence or []),
+        enforced_by=list(args.enforced_by or []),
     )
     # stdout stays clean for --json consumers: the follow-up hint is on stderr.
     print(f"wrote {path.relative_to(repo).as_posix()}")
@@ -826,6 +878,13 @@ def _decisions_index(dec, repo: Path, args) -> int:
     drift = current != text
 
     if args.write:
+        from . import enforcers
+
+        errors = enforcers.load_checked(repo)[1]
+        if errors:
+            for problem in errors:
+                print(f"decision error: {problem}", file=sys.stderr)
+            return 1
         index.parent.mkdir(parents=True, exist_ok=True)
         index.write_text(text, encoding="utf-8")
         print(f"wrote {dec.INDEX_REL} ({len(json.loads(text)['decisions'])} record(s))")
@@ -842,7 +901,9 @@ def _decisions_index(dec, repo: Path, args) -> int:
 def _decisions_check(dec, repo: Path, args) -> int:
     import json
 
-    records, errors = dec.load_decisions(repo)
+    from . import enforcers
+
+    records, errors = enforcers.load_checked(repo)
     index = repo / dec.INDEX_REL
     problems = list(errors)
     drift = False
@@ -1064,7 +1125,7 @@ def _check(repo: Path, args) -> int:
         DiffResolutionError,
         read_diff,
     )
-    from .runner import format_gate_report, run_checks
+    from .runner import format_gate_report, print_report_line, run_checks
 
     # Read the diff BEFORE any gate runs, and fail loudly if it cannot be
     # read. A gate ladder that scanned nothing must never look like one that
@@ -1089,7 +1150,7 @@ def _check(repo: Path, args) -> int:
         return 2
 
     for line in receipt.summary_lines():
-        print(line)
+        print_report_line(line)
 
     # EMPTY is a distinct state from PASS: the branch genuinely has no changes
     # against the base. That is a fact about the branch, not a clean scan, so
@@ -1105,7 +1166,7 @@ def _check(repo: Path, args) -> int:
         only=args.gates or None, diff_receipt=receipt,
     )
     artifact = json.loads(
-        (repo / ".apipe" / "artifacts" / "last-check.json").read_text()
+        (repo / ".apipe" / "artifacts" / "last-check.json").read_text(encoding="utf-8")
     )
     # A manifest that cannot be validated records WHY in the artifact and no
     # gate runs; print it too, or exit 2 reaches the caller with no reason.
@@ -1116,7 +1177,7 @@ def _check(repo: Path, args) -> int:
         # `runner.format_gate_report`. Duplicating the format here is what let
         # the two surfaces disagree about what a run reported.
         for line in format_gate_report(gate):
-            print(line)
+            print_report_line(line)
     return code
 
 def _artifact_path(repo: Path):

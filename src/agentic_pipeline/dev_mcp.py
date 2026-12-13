@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import dev_slots
+from .dev_mcp_tools import DEFAULT_GATES, DEFAULT_MAX_BYTES, MIN_MAX_BYTES, SPECS  # noqa: F401
+from .g0 import _header_block, diff_header_paths, split_diff_lines
 from .mcp_server import (
     DEFAULT_PROTOCOL_VERSION,
     _content,
@@ -51,13 +53,9 @@ from .mcp_server import (
 )
 
 SERVER_NAME = "apipe-dev-mcp"
-SERVER_VERSION = "0.2.0"
-DEFAULT_MAX_BYTES = 4096
-MIN_MAX_BYTES = 512
+SERVER_VERSION = "0.3.0"
 WSL_DISTRO = "hermes-runner"
 WSL_USER = "dev"
-DEFAULT_GATES = ("secrets", "g0-laziness", "db-guard", "pr-checklist",
-                 "supply-chain", "decision-citation")
 BODY_GATES = {"pr-checklist", "decision-citation"}
 LINE_CLIP = 240
 
@@ -131,13 +129,11 @@ def _run(
     wall-clock `timeout` was the reason; output up to the kill is returned.
     Progress is reported to the client (if it asked) while the command runs.
     """
-    popen_extra: dict[str, Any] = {}
-    if sys.platform != "win32":
-        popen_extra["start_new_session"] = True
+    new_session = sys.platform != "win32"
     try:
         proc = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdin=stdin if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_extra,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=new_session,
         )
     except OSError as exc:
         raise ToolError(f"cannot start {cmd[0]}: {exc}") from exc
@@ -470,10 +466,17 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
 def parse_hunk_headers(diff: str) -> list[dict[str, Any]]:
     """`git diff -U0` -> [{file, hunks: ["-a,b +c,d ctx", ...]}]."""
     files: list[dict[str, Any]] = []
-    for line in diff.splitlines():
+    all_lines = split_diff_lines(diff)
+    for idx, line in enumerate(all_lines):
+        line = line.rstrip("\r")  # a diff line ends at LF only
         if line.startswith("diff --git "):
-            match = re.match(r"^diff --git a/(.*?) b/(.*)$", line)
-            files.append({"file": match.group(2) if match else line[11:], "hunks": []})
+            found = diff_header_paths(_header_block(all_lines, idx))
+            if found:  # the shared header parser: quoted paths, a space in a name
+                name = found[1]
+            else:
+                match = re.match(r"^diff --git a/(.*?) b/(.*)$", line)
+                name = match.group(2) if match else line[11:]
+            files.append({"file": name, "hunks": []})
         elif line.startswith("@@") and files:
             match = _HUNK.match(line)
             if match:
@@ -838,98 +841,25 @@ def _diff_summary(arguments: dict[str, Any], is_cancelled: Cancel) -> tuple[dict
 # the published surface
 # --------------------------------------------------------------------------
 
-_WORKTREE = {"type": "string", "description": "Absolute path of the worktree to act on."}
-_MAX_BYTES = {"type": "integer", "minimum": MIN_MAX_BYTES, "default": DEFAULT_MAX_BYTES,
-              "description": "UTF-8 byte cap on the returned JSON (lists are cut on whole rows)."}
-_BASE = {"type": "string", "default": "main", "description": "Base branch; the diff is origin/<base>...HEAD."}
-_FETCH = {"type": "boolean", "default": True, "description": "git fetch origin <base> first."}
-_REPO = {"type": "string", "description": "OWNER/NAME for gh; default: the worktree's remote."}
-_TAIL = {"type": "integer", "minimum": 0, "default": 12, "description": "Traceback lines kept per failure."}
+_HANDLERS: dict[str, Callable] = {
+    "wsl_pytest": _wsl_pytest,
+    "pr_state": _pr_state,
+    "ci_failure": _ci_failure,
+    "run_gates": _run_gates,
+    "diff_summary": _diff_summary,
+}
 
+if set(_HANDLERS) != {spec[0] for spec in SPECS}:  # one source of truth: dev_mcp_tools.SPECS
+    raise RuntimeError("dev_mcp handlers and dev_mcp_tools.SPECS name different tools")
 
-def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    return {"type": "object", "properties": {**properties, "max_bytes": _MAX_BYTES},
-            "required": required, "additionalProperties": False}
-
-
-_TABLE: tuple[tuple[str, str, dict[str, Any], Callable], ...] = (
-    (
-        "wsl_pytest",
-        "Run pytest on a snapshot of the worktree (tracked + untracked files, LF) inside the "
-        "hermes-runner WSL distro, as CI does. Returns exit code, pass/fail/skip/error counts, "
-        "failing node ids and the last lines of each traceback. Use instead of `wsl ... pytest | tail`.",
-        _schema({
-            "worktree": _WORKTREE,
-            "args": {"description": "pytest arguments, a list or one shell-quoted string. "
-                                    "`-q -rfE` are added when missing.",
-                     "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
-            "timeout_s": {"type": "integer", "minimum": 1,
-                          "description": "Wall-clock limit of the run in seconds (default "
-                                         "APIPE_DEV_TEST_TIMEOUT_S, 1500); clamped so slot "
-                                         "wait + run stays under 1700 s."},
-            "tail_lines": _TAIL,
-        }, ["worktree"]),
-        _wsl_pytest,
-    ),
-    (
-        "pr_state",
-        "One PR's state for its current head: head SHA, base, whether the local HEAD equals the "
-        "head, mergeability, required and other checks (failing and pending named), acceptance "
-        "checkbox counts, and the last qa-judge VERDICT line. Use instead of several `gh pr` calls.",
-        _schema({"worktree": _WORKTREE, "pr": {"type": ["integer", "string"]}, "repo": _REPO},
-                ["worktree", "pr"]),
-        _pr_state,
-    ),
-    (
-        "ci_failure",
-        "Why CI failed: the failed jobs of a PR's failing runs (or of one run), with only the "
-        "pytest summary, failure tails, gate findings and ##[error] lines from --log-failed.",
-        _schema({
-            "worktree": _WORKTREE,
-            "pr_or_run": {"type": ["integer", "string"],
-                          "description": "PR number, run id, `pr:N` or `run:ID`. Bare numbers of 8+ "
-                                         "digits are run ids."},
-            "repo": _REPO,
-            "tail_lines": _TAIL,
-        }, ["worktree", "pr_or_run"]),
-        _ci_failure,
-    ),
-    (
-        "run_gates",
-        "Run the diff gates via .apipe/pipeline/run_gate.py with "
-        "APIPE_DIFF_SOURCE=refs/remotes/origin/<base>...HEAD. Returns the passing gate names and "
-        "only the findings of the others. Pass `pr` (or `body_file`) so pr-checklist and "
-        "decision-citation see the PR body.",
-        _schema({
-            "worktree": _WORKTREE,
-            "base": _BASE,
-            "gates": {"type": "array", "items": {"type": "string"}, "default": list(DEFAULT_GATES)},
-            "pr": {"type": ["integer", "string"], "description": "Read the PR body from this PR."},
-            "body_file": {"type": "string", "description": "Read the PR body from this file."},
-            "repo": _REPO,
-            "fetch": _FETCH,
-        }, ["worktree"]),
-        _run_gates,
-    ),
-    (
-        "diff_summary",
-        "The branch's change against its base: `git diff --stat` and the hunk headers per file. "
-        "Read the files you need afterwards with Read offset/limit.",
-        _schema({
-            "worktree": _WORKTREE,
-            "base": _BASE,
-            "fetch": _FETCH,
-            "max_hunks_per_file": {"type": "integer", "minimum": 1, "default": 15},
-        }, ["worktree"]),
-        _diff_summary,
-    ),
+_TABLE: tuple[tuple[str, str, dict[str, Any], Callable], ...] = tuple(
+    (name, description, schema, _HANDLERS[name]) for name, description, schema in SPECS
 )
 
 TOOLS: tuple[dict[str, Any], ...] = tuple(
     {"name": name, "description": description, "inputSchema": schema}
     for name, description, schema, _handler in _TABLE
 )
-_HANDLERS: dict[str, Callable] = {name: handler for name, _d, _s, handler in _TABLE}
 
 
 def call_tool(name: str, arguments: dict[str, Any] | None = None,

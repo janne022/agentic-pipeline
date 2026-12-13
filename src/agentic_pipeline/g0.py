@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 EXTENSION_LANG = {
@@ -37,12 +37,276 @@ class DiffFile:
         self.language = EXTENSION_LANG.get(suffix)
 
 
+# --- what a diff line is ------------------------------------------------------
+#
+# A diff line ends only at LF, as git writes it. `str.splitlines()` and Python's
+# universal newlines also end a line at CR, VT, FF, FS, GS, RS, NEL, U+2028 and
+# U+2029: text after one of them inside an added line then had no leading `+`, was
+# read as context and scanned by no gate, and a `diff --git`, `+++` or `@@` planted
+# after one was taken for a real header. Every parser of diff text splits with
+# `split_diff_lines`, and every reader decodes with `decode_diff`, which keeps
+# the characters.
+#
+# The rules then see the whole line. Python and JavaScript end a source line at some
+# of these characters, so text after one can be code even when the text before it
+# is a comment. A "special line" is an added line that holds one of the nine (the
+# one CR that ends a CRLF line is stripped by `parse_diff`, so it is not one).
+# The three gates scan the added lines of a file that has a special line once per
+# view (`file_views`): the whole line with each character read as a space; with
+# each removed; with its non-empty parts joined by a space; and with each part as
+# a line of its own. The findings are the union, once per rule and line
+# (`scan_file_views`). So a token a character splits (`throw\x0bnew Error(`) or
+# sits inside (`Error\x0b(`) is found as on a normal line, and an exemption that
+# holds in one view (a test path is per file, a placeholder value, `abstractmethod`,
+# a comment-only line, ...) never silences another.
+#
+# On a special line no allow marker excuses anything, in any gate: the text the
+# marker would cover is not the same for git, Python and JavaScript, and the
+# stricter choice is no excuse. A bare or garbled marker is reported as on a normal
+# line. A finding on a special line says so (`NO_MARKER_NOTE`).
+NO_MARKER_NOTE = (
+    "(allow markers do not count on a line that holds CR, VT, FF, FS, GS, RS, NEL, "
+    "U+2028, U+2029 or NUL: git, Python and JavaScript end a line at different ones, "
+    "and a NUL ends nothing the same way twice, so "
+    "no text can be shown to be covered; remove the character or move the code)"
+)
+# NUL (a file git marks as binary, read as text, see `gitdiff`) is read like a line
+# end: the rules see each part of the line, and no marker excuses it.
+LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00"
+_BREAK_RE = re.compile("[" + LINE_BREAKS + "]")
+_BREAK_AS_SPACE = str.maketrans({c: " " for c in LINE_BREAKS})
+_BREAK_REMOVED = str.maketrans("", "", LINE_BREAKS)
+
+
+def split_diff_lines(text: str) -> list[str]:
+    """The lines of diff text, split at LF only (a final LF ends the last line)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def decode_diff(raw: bytes) -> str:
+    """Diff bytes as text: UTF-8, an undecodable byte as U+FFFD (#558), and no
+    newline translation, so a lone CR stays in its line."""
+    return raw.decode("utf-8", errors="replace")
+
+
+def line_parts(text: str) -> list[str]:
+    """The parts of a line between the characters that end a line in source code."""
+    return _BREAK_RE.split(text) if _BREAK_RE.search(text) else [text]
+
+
+def line_views(text: str) -> list[str]:
+    """The whole-line views of a special line: each character read as a space, each
+    removed, and the non-empty parts joined by one space (a character at the start
+    or end is then no indentation). A normal line has one view, itself."""
+    if not _BREAK_RE.search(text):
+        return [text]
+    return [
+        text.translate(_BREAK_AS_SPACE), text.translate(_BREAK_REMOVED),
+        " ".join(p for p in _BREAK_RE.split(text) if p),
+    ]
+
+
+def is_special_line(text: str) -> bool:
+    """True when an added line holds one of the nine characters."""
+    return _BREAK_RE.search(text) is not None
+
+
+def special_lines(added: list[tuple[int, str]]) -> frozenset[int]:
+    return frozenset(n for n, t in added if _BREAK_RE.search(t))
+
+
+def file_views(added: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+    """The added lines as the views a gate scans, see the note above.
+
+    A file without a special line has one view, `added` itself. Else the views are
+    the three whole-line ones (every special line read the same way) and the parts
+    (every part a line of its own, with the number of its line); equal views once.
+    """
+    if not any(_BREAK_RE.search(t) for _n, t in added):
+        return [added]
+    views = [[(n, line_views(t)[k if is_special_line(t) else 0]) for n, t in added] for k in range(3)]
+    views.append([(n, p) for n, t in added for p in line_parts(t)])
+    unique: list[list[tuple[int, str]]] = []
+    for view in views:
+        if view not in unique:
+            unique.append(view)
+    return unique
+
+
+def _finding_key(name: str, item, special: frozenset[int]):
+    if isinstance(item, str):
+        return (name, item)
+    if item.line in special:
+        return (name, item.rule, item.path, item.line)  # once per rule and line
+    return (name, item.rule, item.path, item.line, item.evidence)
+
+
+def scan_file_views(result, f: "DiffFile", scan, added=None) -> None:
+    """Run `scan(view)` over each view of the file's added lines and merge.
+
+    `result._special` is the set of special line numbers while a scan runs: a gate
+    lets no allow marker excuse a line in it. A file without a special line is
+    scanned once, as it always was. Otherwise the first view's findings are kept
+    as they come, and a finding of a later view is added unless the same rule on
+    the same line (the same text, on a normal line) was found already. Findings
+    on a special line, but a bare or garbled marker, carry `NO_MARKER_NOTE`.
+    """
+    added = f.added if added is None else added
+    views = file_views(added)
+    if views == [added]:
+        result._special = frozenset()
+        scan(added)
+        return
+    special = special_lines(added)
+    names = [n for n in ("violations", "warnings", "notes") if hasattr(result, n)]
+    seen: set = set()
+    result._special = special
+    try:
+        for vi, view in enumerate(views):
+            before = {n: len(getattr(result, n)) for n in names}
+            scan(view)
+            for n in names:
+                lst = getattr(result, n)
+                new = lst[before[n]:]
+                del lst[before[n]:]
+                for item in new:
+                    key = _finding_key(n, item, special)
+                    on_special = not isinstance(item, str) and item.line in special
+                    if key in seen and (vi > 0 or on_special):
+                        continue
+                    seen.add(key)
+                    if on_special and item.rule != "pragma-no-reference":
+                        item = replace(item, evidence=f"{item.evidence} {NO_MARKER_NOTE}")
+                    lst.append(item)
+    finally:
+        result._special = frozenset()
+
+
+_QUOTE_ESCAPES = {
+    "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92,
+}
+_OCTAL = "01234567"
+
+
+def _quoted_end(text: str) -> int | None:
+    """Index of the closing quote of the quoted string that starts `text`."""
+    i = 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i
+        else:
+            i += 1
+    return None
+
+
+def decode_quoted_path(text: str) -> str | None:
+    """A path as git writes it in quotes -> the path; None when malformed.
+
+    `text` includes both quotes. Git's C-style quoting: `\\a \\b \\t \\n \\v \\f \\r
+    \\" \\\\` and three-digit octal bytes (`\\303\\251`); every other byte is
+    itself. The bytes are decoded as UTF-8 the way `decode_diff` decodes a diff
+    (an undecodable byte becomes U+FFFD). Never raises. Malformed: no quotes at
+    both ends, an unescaped quote inside, a truncated or unknown escape, an octal
+    escape that is not three digits or exceeds \\377.
+    """
+    if len(text) < 2 or text[0] != '"' or text[-1] != '"':
+        return None
+    body = text[1:-1]
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == '"':
+            return None
+        if ch != "\\":
+            out += ch.encode("utf-8", "surrogatepass")
+            i += 1
+            continue
+        i += 1
+        if i >= len(body):
+            return None  # a lone backslash at the end
+        esc = body[i]
+        if esc in _QUOTE_ESCAPES:
+            out.append(_QUOTE_ESCAPES[esc])
+            i += 1
+        elif esc in "0123" and len(body) >= i + 3 and all(c in _OCTAL for c in body[i:i + 3]):
+            out.append(int(body[i:i + 3], 8))
+            i += 3
+        else:
+            return None
+    return decode_diff(bytes(out))
+
+
+def display_path(path: str) -> str:
+    """`path` for a report line: a control or other non-printable character
+    (newline, ESC, U+2028, ...) as a backslash escape, so a file name cannot move
+    the cursor or forge a line. Printable text, non-ASCII included, is unchanged."""
+    if path.isprintable():
+        return path
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in path)
+
+
 def _unprefix(value: str, prefix: str) -> str | None:
-    """`a/X` -> `X`; None when the value is quoted or lacks the prefix."""
+    """`a/X` -> `X`, also from a quoted `"a/X"`; None when the prefix is missing
+    or a quoted value is malformed."""
     value = value.split("\t", 1)[0].rstrip("\r")
-    if value.startswith('"') or not value.startswith(prefix) or len(value) == len(prefix):
+    if value.startswith('"'):
+        decoded = decode_quoted_path(value)
+        if decoded is None:
+            return None
+        value = decoded
+    if not value.startswith(prefix) or len(value) == len(prefix):
         return None
     return value[len(prefix):]
+
+
+def _plain_or_quoted(value: str) -> str | None:
+    """A `rename|copy from|to` value: quoted or not; None when malformed."""
+    value = value.rstrip("\r")
+    if value.startswith('"'):
+        return decode_quoted_path(value)
+    return value
+
+
+def _git_line_path(rest: str) -> str | None:
+    """The one path of `a/X b/X` (each side quoted or not), else None.
+
+    Used for files with no ---/+++ lines (binary, mode-only), where both sides are
+    the same path. A quote in a path forces git to quote the whole side, so an
+    unquoted side holds none and the split is exact: after the closing quote of a
+    quoted first side, or at the first ` "` before a quoted second side. With
+    both sides unquoted the remainder must split exactly in half.
+    """
+    rest = rest.rstrip("\r")
+    if rest.startswith('"'):
+        end = _quoted_end(rest)
+        if end is None or rest[end + 1:end + 2] != " ":
+            return None
+        left, right = rest[:end + 1], rest[end + 2:]
+    elif ' "' in rest:
+        i = rest.index(' "')
+        left, right = rest[:i], rest[i + 1:]
+    else:
+        if not rest.startswith("a/"):
+            return None
+        body = rest[2:]
+        half = (len(body) - 3) // 2
+        if half < 1 or len(body) != 2 * half + 3 or body[half:half + 3] != " b/" \
+                or body[:half] != body[half + 3:]:
+            return None
+        return body[:half]
+    a = _plain_or_quoted(left)
+    b = _plain_or_quoted(right)
+    if a is None or b is None or not a.startswith("a/") or not b.startswith("b/"):
+        return None
+    if len(a) == 2 or a[2:] != b[2:]:
+        return None
+    return a[2:]
 
 
 def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
@@ -54,21 +318,22 @@ def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
     " b/" (a directory named `q b` forges that split). Binary or mode-only
     files have no ---/+++ lines; for them the `diff --git a/X b/X` line is used
     only when it is unambiguous (both sides identical, remainder split exactly
-    in half). Returns None when the path cannot be determined (quoted paths,
-    ambiguous header): callers must then scan the file.
+    in half). Returns None when the path cannot be determined (an
+    ambiguous or malformed header): callers must then scan the file. A path git
+    writes in quotes is decoded (`decode_quoted_path`).
     """
     old: str | None = None
     new: str | None = None
     have_old = have_new = False
     for line in header[1:]:
         if line.startswith(("rename from ", "copy from ")):
-            v = line.split(" from ", 1)[1].rstrip("\r")
-            if v.startswith('"'):
+            v = _plain_or_quoted(line.split(" from ", 1)[1])
+            if v is None:
                 return None
             old, have_old = v, True
         elif line.startswith(("rename to ", "copy to ")):
-            v = line.split(" to ", 1)[1].rstrip("\r")
-            if v.startswith('"'):
+            v = _plain_or_quoted(line.split(" to ", 1)[1])
+            if v is None:
                 return None
             new, have_new = v, True
         elif line.startswith("--- ") and not have_old:
@@ -88,15 +353,9 @@ def diff_header_paths(header: list[str]) -> tuple[list[str], str | None] | None:
                     return None
                 new, have_new = v, True
     if not (have_old or have_new):
-        rest = header[0][len("diff --git "):].rstrip("\r")
-        if not rest.startswith("a/"):
+        old = new = _git_line_path(header[0][len("diff --git "):])
+        if old is None:
             return None
-        rest = rest[2:]
-        half = (len(rest) - 3) // 2
-        if half < 1 or len(rest) != 2 * half + 3 or rest[half:half + 3] != " b/" \
-                or rest[:half] != rest[half + 3:]:
-            return None
-        old = new = rest[:half]
     paths = [x for x in dict.fromkeys([old, new]) if x]
     return (paths, new or old) if paths else None
 
@@ -108,6 +367,21 @@ def _header_block(diff_lines: list[str], start: int) -> list[str]:
     return diff_lines[start:end]
 
 
+def _fallback_label(line: str) -> str:
+    """The label of a file whose header paths are undeterminable: what follows the
+    last ` b/`, without the closing quote of a quoted second side (it would end
+    the label in `"` and hide the suffix)."""
+    label = line.split(' "b/', 1)[-1] if ' "b/' in line else line.split(" b/", 1)[-1]
+    if label.endswith('"'):
+        return label[:-1]
+    return label[:-2] if label.endswith('"\r') else label
+
+
+def _drop_cr(text: str) -> str:
+    """The line without the one CR that ends a CRLF line; any other CR stays."""
+    return text[:-1] if text.endswith(chr(13)) else text
+
+
 def parse_diff(diff_text: str) -> list[DiffFile]:
     """Parse a unified diff into DiffFile records with correct new-file line numbers."""
     files: list[DiffFile] = []
@@ -115,7 +389,7 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
     new_line = 0
     old_line = 0
 
-    all_lines = diff_text.splitlines()
+    all_lines = split_diff_lines(diff_text)
     header_end = 0  # index one past the current file's header block
     for idx, line in enumerate(all_lines):
         if line.startswith("diff --git "):
@@ -124,7 +398,7 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
             block = _header_block(all_lines, idx)
             header_end = idx + len(block)
             found = diff_header_paths(block)
-            label = found[1] if found else line.split(" b/", 1)[-1]
+            label = found[1] if found else _fallback_label(line)
             current = DiffFile(path=label, added=[], removed=[])
             continue
         if current is None:
@@ -143,10 +417,10 @@ def parse_diff(diff_text: str) -> list[DiffFile]:
                 old_line = int(old_m.group(1)) if old_m else 1
             continue
         if line.startswith("+"):
-            current.added.append((new_line, line[1:].rstrip("\r")))
+            current.added.append((new_line, _drop_cr(line[1:])))
             new_line += 1
         elif line.startswith("-"):
-            current.removed.append((old_line, line[1:].rstrip("\r")))
+            current.removed.append((old_line, _drop_cr(line[1:])))
             old_line += 1
         else:
             new_line += 1
@@ -188,7 +462,56 @@ NOT_IMPLEMENTED = {
     "rust": re.compile(r"\btodo!\(|\bunimplemented!\("),
     "node": re.compile(r"throw new Error\(\s*['\"]not implemented['\"]\s*\)", re.I),
 }
-PRAGMA_RE = re.compile(r"g0:allow:([\w-]+)\s*(.*)")
+# An allow marker is `<prefix>:allow:<rule> <reference>`. One rule for every gate
+# (#558): U+FFFD, the stand-in for an undecodable byte, is never part of a valid
+# marker. It is kept in the rule-name group, so a marker whose name touches one
+# (`secrets` + bad byte, `secr` + bad byte + `ets`) names no rule and counts for
+# none, as the byte decodes to a letter on main. For text without U+FFFD the
+# pattern matches exactly as `([\w-]+)\s*(.*)` did.
+_BAD_BYTE = chr(0xFFFD)
+
+
+def allow_marker_re(prefix: str) -> "re.Pattern[str]":
+    return re.compile(re.escape(prefix) + r":allow:([\w" + _BAD_BYTE + r"-]+)\s*(.*)")
+
+
+def marker_reference(raw: str) -> str:
+    """The reference text of a marker: `raw` stripped, but "" when nothing but
+    U+FFFD and whitespace is left, since a bad byte is no reference (#558)."""
+    ref = raw.strip()
+    return ref if ref.replace(_BAD_BYTE, "").strip() else ""
+
+
+_CLOSERS = ("*/", "*/}", "*/)", "*/};", "*/,")
+
+
+def allow_reference(pattern: "re.Pattern[str]", text: str, rule: str, closers: bool = True) -> str | None:
+    """Reference of the allow marker for `rule` on `text`, else None (#558).
+
+    None: no marker for this rule counts here; "": a marker for it has no
+    reference (`pragma-no-reference`). Like main, only the first marker is
+    consulted, and it swallows the rest of the line. The one rule for U+FFFD: a
+    first marker whose name contains it excuses nothing (the byte might have been
+    a letter), and no later marker excuses anything either, but a later marker
+    for `rule` without a reference is still reported (the byte might have been
+    a non-letter, which would have ended the garbled marker).
+    """
+    def reference(m: "re.Match[str]") -> str:
+        ref = marker_reference(m.group(2))
+        return "" if closers and ref.replace(_BAD_BYTE, "").strip() in _CLOSERS else ref
+
+    m = pattern.search(text)
+    if m is None:
+        return None
+    if _BAD_BYTE not in m.group(1):
+        return reference(m) if m.group(1) == rule else None
+    while m := pattern.search(text, m.start() + 1):
+        if m.group(1) == rule and not reference(m):
+            return ""
+    return None
+
+
+PRAGMA_RE = allow_marker_re("g0")
 
 
 @dataclass
@@ -200,7 +523,7 @@ class Violation:
     gate: str = "g0"
 
     def format(self) -> str:
-        return f"GATE:{self.gate}:{self.rule}:{self.path}:{self.line}: {self.evidence}"
+        return f"GATE:{self.gate}:{self.rule}:{display_path(self.path)}:{self.line}: {self.evidence}"
 
 
 VENDORED_FILE = "VENDORED.md"
@@ -265,7 +588,7 @@ def strip_vendored(
         if not chunk.startswith("diff --git "):
             kept.append(chunk)
             continue
-        found = diff_header_paths(_header_block(chunk.splitlines(), 0))
+        found = diff_header_paths(_header_block(split_diff_lines(chunk), 0))
         if found is None:
             kept.append(chunk)  # path undeterminable: fail safe, scan it
             continue
@@ -305,8 +628,10 @@ def _manifest_vendored_block(repo_root: Path | None) -> tuple[int, int] | None:
     if repo_root is None:
         return None
     try:
-        lines = (Path(repo_root) / MANIFEST_PATH).read_text(
-            encoding="utf-8", errors="replace").splitlines()
+        # Lines as git counts them (LF only), so a line number of the diff
+        # is a line number here.
+        lines = [ln.rstrip("\r") for ln in split_diff_lines(decode_diff(
+            (Path(repo_root) / MANIFEST_PATH).read_bytes()))]
     except OSError:
         return None
     start = next(
@@ -340,7 +665,7 @@ def vendored_list_changes(
     for chunk in re.split(r"(?m)^(?=diff --git )", diff_text):
         if not chunk.startswith("diff --git "):
             continue
-        lines = chunk.splitlines()
+        lines = split_diff_lines(chunk)
         header = _header_block(lines, 0)
         found = diff_header_paths(header)
         if found is None or MANIFEST_PATH not in (*found[0], found[1]):
@@ -397,6 +722,7 @@ class G0Result:
     _test_files: int = field(default=0, repr=False)
     _test_net_removed: int = field(default=0, repr=False)
     _test_paths: list[str] = field(default_factory=list, repr=False)
+    _special: frozenset[int] = field(default=frozenset(), repr=False)  # see scan_file_views
 
     def __iter__(self):
         return iter(self.violations)
@@ -730,13 +1056,7 @@ def _pragma_reference(text: str, rule: str) -> str | None:
     `*/}` — is comment punctuation, not a reference, so `{/* g0:allow:rule */}`
     stays reference-less and cannot smuggle an allow past that rule.
     """
-    pm = PRAGMA_RE.search(text)
-    if pm is None or pm.group(1) != rule:
-        return None
-    reference = pm.group(2).strip()
-    if reference in ("*/", "*/}", "*/)", "*/};", "*/,"):
-        return ""
-    return reference
+    return allow_reference(PRAGMA_RE, text, rule)
 
 
 def _child_is_icon(line: str) -> bool:
@@ -959,18 +1279,22 @@ def _maybe_allow(
     rule: str,
     emit,
 ) -> None:
-    """Emit a violation unless an allow-pragma with a reference covers the line."""
+    """Emit a violation unless an allow-pragma with a reference covers the line.
+
+    On a special line (see `scan_file_views`) a marker with a reference excuses
+    nothing; a bare one is still reported."""
     reference = _pragma_reference(text, rule)
     if reference is not None:
-        if reference:
-            result.notes.append(
-                f"g0: allowed {rule} at {f.path}:{line_no} (reference: {reference})"
+        if not reference:
+            result.violations.append(
+                Violation("pragma-no-reference", f.path, line_no, text.strip())
             )
             return
-        result.violations.append(
-            Violation("pragma-no-reference", f.path, line_no, text.strip())
-        )
-        return
+        if line_no not in result._special:
+            result.notes.append(
+                f"g0: allowed {rule} at {display_path(f.path)}:{line_no} (reference: {reference})"
+            )
+            return
     emit()
 
 
@@ -989,71 +1313,74 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
         else:
             eff_lang = f.language
         if eff_lang is None:
-            continue
+            continue  # per file
 
-        in_protocol = False
-        prev_line = ""
-        for i, (line_no, text) in enumerate(f.added):
-            stripped = text.strip()
+        def line_rules(view, f=f, eff_lang=eff_lang):
+            view_f = DiffFile(f.path, view, f.removed, f.deleted)
+            _scan_lines(view_f, result, eff_lang)
+            _scan_skip_markers(view_f, result, eff_lang)
 
-            # python: class X(Protocol) opens an empty-body exemption scope
-            if eff_lang == "python":
-                if re.match(r"class\s+\w+[^:]*Protocol", text):
-                    in_protocol = True
-                elif re.match(r"class\s+\w+", text):
-                    in_protocol = False
+        def ui_rules(view, f=f):
+            _scan_ui_rules(DiffFile(f.path, view, f.removed, f.deleted), result)
 
-            # TODO tokens (all languages, comments or strings alike)  # g0:allow:TODO apipe-vendor: comment names the rule, not a TODO
-            m = TODO_RE.search(text)
-            if m:
-                _maybe_allow(
-                    result,
-                    f,
-                    line_no,
-                    text,
-                    m.group(1),
-                    lambda: result.violations.append(
-                        Violation("todo-token", f.path, line_no, stripped)
-                    ),
-                )
+        scan_file_views(result, f, line_rules)
+        _scan_test_deletion(f, result, eff_lang)  # counts lines: once per file
+        _scan_comment_out(f, result, eff_lang)  # counts lines: once per file
+        scan_file_views(result, f, ui_rules)
+    summarize_test_deletion(files, result)
+    return result
 
-            # not-implemented tokens per language
-            ni = NOT_IMPLEMENTED.get(eff_lang)
-            if ni and ni.search(text):
-                _maybe_allow(
-                    result,
-                    f,
-                    line_no,
-                    text,
-                    "not-implemented",
-                    lambda: result.violations.append(
-                        Violation("not-implemented", f.path, line_no, stripped)
-                    ),
-                )
 
-            # empty-body (python): def with only pass/...
-            if eff_lang == "python" and re.match(r"def\s+\w+", text):
-                if _empty_python_body(f.added, i) and not in_protocol:
-                    exempt = prev_line.strip().startswith("@") and (
-                        "abstractmethod" in prev_line
-                    )
-                    if not exempt:
-                        _maybe_allow(
-                            result,
-                            f,
-                            line_no,
-                            text,
-                            "empty-body",
-                            lambda: result.violations.append(
-                                Violation("empty-body", f.path, line_no, stripped)
-                            ),
-                        )
-            # empty-body (node/ts): empty arrow-function body
-            empty_arrow_text = (
-                _MOCK_NOOP_RE.sub("", text) if is_js_test_file(f.path) else text
+def _scan_lines(f: DiffFile, result: G0Result, eff_lang: str) -> None:
+    """The per-line rules over `f.added`: the todo and not-implemented tokens, empty
+    bodies. `in_protocol` and `prev_line` are per scan, so they are per view."""
+    in_protocol = False
+    prev_line = ""
+    for i, (line_no, text) in enumerate(f.added):
+        stripped = text.strip()
+
+        # python: class X(Protocol) opens an empty-body exemption scope
+        if eff_lang == "python":
+            if re.match(r"class\s+\w+[^:]*Protocol", text):
+                in_protocol = True
+            elif re.match(r"class\s+\w+", text):
+                in_protocol = False
+
+        # TODO tokens (all languages, comments or strings alike)  # g0:allow:TODO apipe-vendor: comment names the rule, not a TODO
+        m = TODO_RE.search(text)
+        if m:
+            _maybe_allow(
+                result,
+                f,
+                line_no,
+                text,
+                m.group(1),
+                lambda: result.violations.append(
+                    Violation("todo-token", f.path, line_no, stripped)
+                ),
             )
-            if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", empty_arrow_text):
-                if not f.path.endswith(".d.ts") and "abstract" not in text:
+
+        # not-implemented tokens per language
+        ni = NOT_IMPLEMENTED.get(eff_lang)
+        if ni and ni.search(text):
+            _maybe_allow(
+                result,
+                f,
+                line_no,
+                text,
+                "not-implemented",
+                lambda: result.violations.append(
+                    Violation("not-implemented", f.path, line_no, stripped)
+                ),
+            )
+
+        # empty-body (python): def with only pass/...
+        if eff_lang == "python" and re.match(r"def\s+\w+", text):
+            if _empty_python_body(f.added, i) and not in_protocol:
+                exempt = prev_line.strip().startswith("@") and (
+                    "abstractmethod" in prev_line
+                )
+                if not exempt:
                     _maybe_allow(
                         result,
                         f,
@@ -1064,14 +1391,24 @@ def g0_scan(diff_text: str, stacks: list[str] | None = None) -> G0Result:
                             Violation("empty-body", f.path, line_no, stripped)
                         ),
                     )
+        # empty-body (node/ts): empty arrow-function body
+        empty_arrow_text = (
+            _MOCK_NOOP_RE.sub("", text) if is_js_test_file(f.path) else text
+        )
+        if eff_lang == "node" and re.search(r"=>\s*\{\s*\}", empty_arrow_text):
+            if not f.path.endswith(".d.ts") and "abstract" not in text:
+                _maybe_allow(
+                    result,
+                    f,
+                    line_no,
+                    text,
+                    "empty-body",
+                    lambda: result.violations.append(
+                        Violation("empty-body", f.path, line_no, stripped)
+                    ),
+                )
 
-            prev_line = text
-
-        _scan_test_deletion(f, result, eff_lang)
-        _scan_comment_out(f, result, eff_lang)
-        _scan_ui_rules(f, result)
-    summarize_test_deletion(files, result)
-    return result
+        prev_line = text
 
 
 def _normalize_code_line(text: str, comment_prefix: str) -> str:
@@ -1083,38 +1420,66 @@ def _normalize_code_line(text: str, comment_prefix: str) -> str:
 
 
 def _scan_comment_out(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    """Removed code that reappears commented. A line counts once, whatever
+    characters it holds; it pairs if one of its parts or views matches one of
+    the parts or views of an added comment. Whether a removed line is code is
+    judged in each of the three whole-line views in turn, and the strictest
+    outcome is reported (a violation over a warning)."""
     if f.path.lower().endswith(".sql"):
         prefix = "--"  # SQL line comments, whatever language the diff census picked
     else:
         prefix = "#" if (eff_lang or "python") == "python" else "//"
-    removed_code: list[str] = []
-    for _, text in f.removed:
-        s = text.strip()
-        if not s or s.startswith(prefix):
-            continue  # removed line was itself a comment -> never pairs
-        removed_code.append(_normalize_code_line(s, prefix))
+    special = any(is_special_line(t) for _, t in f.added + f.removed)
 
-    added_commented: list[str] = []
+    added_commented: list[list[str]] = []
     for _, text in f.added:
-        s = text.strip()
-        if s.startswith(prefix):
-            added_commented.append(_normalize_code_line(s, prefix))
+        views = line_views(text)
+        if len(views) > 1:
+            views = views + line_parts(text)
+        found = dict.fromkeys(
+            _normalize_code_line(v, prefix) for v in views if v.strip().startswith(prefix)
+        )
+        if found:
+            added_commented.append(list(found))
 
-    if not removed_code or not added_commented:
-        return
+    best: tuple[int, int, int] | None = None  # (violation?, pairs, removed lines)
+    for base in range(3 if special else 1):
+        removed_code: list[list[str]] = []
+        for _, text in f.removed:
+            views = line_views(text)
+            s = views[base if len(views) > 1 else 0].strip()
+            if not s or s.startswith(prefix):
+                continue  # removed line was itself a comment -> never pairs
+            cands = [_normalize_code_line(s, prefix)]
+            if len(views) > 1:
+                cands += [
+                    _normalize_code_line(v, prefix)
+                    for v in views + line_parts(text)
+                    if v.strip() and not v.strip().startswith(prefix)
+                ]
+            removed_code.append(list(dict.fromkeys(cands)))
 
-    pairs = 0
-    for removed in removed_code:
-        for commented in added_commented:
-            if difflib.SequenceMatcher(None, removed, commented).ratio() >= 0.9:
+        if not removed_code or not added_commented:
+            continue
+
+        pairs = 0
+        for removed in removed_code:
+            if any(
+                difflib.SequenceMatcher(None, r, c).ratio() >= 0.9
+                for r in removed for commented in added_commented for c in commented
+            ):
                 pairs += 1
-                break
+        if not pairs:
+            continue
+        rank = 2 if pairs >= 2 or pairs / len(removed_code) > 0.30 else 1
+        if best is None or rank > best[0]:
+            best = (rank, pairs, len(removed_code))
 
-    if not pairs:
+    if best is None:
         return
-
-    pct = pairs / len(removed_code) if removed_code else 0
-    if pairs >= 2 or pct > 0.30:
+    rank, pairs, total = best
+    pct = pairs / total
+    if rank == 2:
         result.violations.append(
             Violation(
                 "comment-out",
@@ -1130,8 +1495,8 @@ def _scan_comment_out(f: DiffFile, result: G0Result, eff_lang: str | None) -> No
                 "comment-out",
                 f.path,
                 f.added[0][0],
-                f"1 removed code line reappears commented (WARNING; "
-                f">= 2 pairs or > 30% is a violation)",
+                "1 removed code line reappears commented (WARNING; "
+                ">= 2 pairs or > 30% is a violation)",
             )
         )
 
@@ -1187,24 +1552,27 @@ def is_test_path(path: str) -> bool:
     return False
 
 
-def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
-    added_n = len(f.added)
-    removed_n = len(f.removed)
-
-    # (b) added skip markers without an allow pragma — checked per line above
+def _scan_skip_markers(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    """(b) added skip markers without an allow pragma. On a special line a
+    marker with a reference excuses nothing (see `scan_file_views`)."""
     marker = SKIP_MARKERS.get(eff_lang or "") if eff_lang else None
     for line_no, text in f.added:
         if marker and marker.search(text):
             reference = _pragma_reference(text, "skip-marker")
-            if reference:
+            if reference and line_no not in result._special:
                 result.notes.append(
-                    f"g0: allowed skip-marker at {f.path}:{line_no} "
+                    f"g0: allowed skip-marker at {display_path(f.path)}:{line_no} "
                     f"(reference: {reference})"
                 )
             else:
                 result.violations.append(
                     Violation("skip-marker", f.path, line_no, text.strip())
                 )
+
+
+def _scan_test_deletion(f: DiffFile, result: G0Result, eff_lang: str | None) -> None:
+    added_n = len(f.added)  # a line counts once, whatever characters it holds
+    removed_n = len(f.removed)
 
     # (a) every changed file is a test file AND net removed > net added
     if not is_test_path(f.path):

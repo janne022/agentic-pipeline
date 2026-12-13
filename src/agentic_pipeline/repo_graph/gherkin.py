@@ -17,8 +17,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from typing import Any
 
 __all__ = [
+    "ExampleTable",
+    "MAX_EXAMPLE_ROWS",
     "Feature",
     "GherkinError",
     "Scenario",
@@ -42,6 +45,10 @@ _SCENARIO_KEYWORDS = {
 }
 
 
+#: Example rows kept per scenario; the table says when it was cut.
+MAX_EXAMPLE_ROWS = 100
+
+
 class GherkinError(ValueError):
     """The file is not an English Gherkin feature this reader understands."""
 
@@ -54,6 +61,15 @@ class Step:
 
 
 @dataclass(frozen=True)
+class ExampleTable:
+    """One ``Examples`` table of an outline: a header, data rows, whether cut."""
+
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
 class Scenario:
     keyword: str
     name: str
@@ -63,6 +79,9 @@ class Scenario:
     steps: tuple[Step, ...]
     #: Name of the enclosing ``Rule``, or ``None``.
     rule: str | None = None
+    #: The ``Background`` steps of the feature and of the enclosing rule.
+    background: tuple[Step, ...] = ()
+    examples: tuple[ExampleTable, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,7 +98,12 @@ class Feature:
 class _Open:
     """A scenario being read."""
 
-    def __init__(self, keyword: str, name: str, tags: list[str], start: int, rule: str | None):
+    def __init__(
+        self, keyword: str, name: str, tags: list[str], start: int, rule: str | None,
+        background: tuple[Step, ...] = (),
+    ):
+        self.background = background
+        self.tables: list[list[Any]] = []  # [header, rows, truncated]
         self.keyword = keyword
         self.name = name
         self.tags = tags
@@ -91,7 +115,11 @@ class _Open:
     def close(self) -> Scenario:
         return Scenario(
             self.keyword, self.name, tuple(self.tags), self.start, self.end,
-            tuple(self.steps), self.rule,
+            tuple(self.steps), self.rule, self.background,
+            tuple(
+                ExampleTable(t[0], tuple(t[1]), t[2])
+                for t in self.tables if t[0] is not None
+            ),
         )
 
 
@@ -115,8 +143,11 @@ def parse_feature(text: str) -> Feature:
     last_content = 0
     scenarios: list[Scenario] = []
     background: list[Step] = []
+    feature_background: list[Step] = []
+    rule_background: list[Step] = []
     current: _Open | None = None
     in_background = False
+    in_examples = False
     rule: str | None = None
     pending: list[str] = []
     fence: str | None = None
@@ -157,10 +188,12 @@ def parse_feature(text: str) -> Feature:
                 continue
             if feature_name is None:
                 raise GherkinError("content before Feature")
+            in_examples = False
             if word == "Rule":
                 current = _finish(current, scenarios)
                 in_background = False
                 rule = title
+                rule_background = []
                 pending = []
                 touch(number)
                 continue
@@ -173,11 +206,17 @@ def parse_feature(text: str) -> Feature:
             if word in _SCENARIO_KEYWORDS:
                 current = _finish(current, scenarios)
                 in_background = False
-                current = _Open(word, title, pending, number, rule)
+                current = _Open(
+                    word, title, pending, number, rule,
+                    (*feature_background, *rule_background),
+                )
                 pending = []
                 touch(number)
                 continue
             # Examples / Scenarios: a table of the outline above, not a scenario.
+            in_examples = current is not None
+            if current is not None:
+                current.tables.append([None, [], False])
             pending = []
             touch(number)
             continue
@@ -188,11 +227,24 @@ def parse_feature(text: str) -> Feature:
             fence = line[:3]
             touch(number)
             continue
+        if in_examples and current is not None and line.startswith("|"):
+            table = current.tables[-1]
+            cells = _cells(line)
+            if table[0] is None:
+                table[0] = cells
+            elif sum(len(t[1]) for t in current.tables) >= MAX_EXAMPLE_ROWS:
+                table[2] = True
+            else:
+                table[1].append(cells)
+            touch(number)
+            continue
+        in_examples = False
         step = _STEP.match(line)
         if step and (current is not None or in_background):
             parsed = Step(step.group(1), step.group(2).strip(), number)
             if in_background:
                 background.append(parsed)
+                (feature_background if rule is None else rule_background).append(parsed)
             elif current is not None:
                 current.steps.append(parsed)
         touch(number)
@@ -212,6 +264,32 @@ def _finish(current: _Open | None, scenarios: list[Scenario]) -> None:
     if current is not None:
         scenarios.append(current.close())
     return None
+
+
+def _cells(line: str) -> tuple[str, ...]:
+    """The cells of a table row; a backslash escapes ``|``, itself and ``n`` (newline)."""
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    cells: list[str] = []
+    cell: list[str] = []
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\" and index + 1 < len(body) and body[index + 1] in "|\\n":
+            cell.append("\n" if body[index + 1] == "n" else body[index + 1])
+            index += 2
+            continue
+        if char == "|":
+            cells.append("".join(cell).strip())
+            cell = []
+        else:
+            cell.append(char)
+        index += 1
+    tail = "".join(cell).strip()
+    if tail:
+        cells.append(tail)
+    return tuple(cells)
 
 
 def _tags(line: str) -> list[str]:

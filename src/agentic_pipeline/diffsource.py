@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .g0 import parse_diff
+from .gitdiff import read_range_diff
 
 DIFF_EXIT_ERROR = 2
 
@@ -132,7 +133,7 @@ class DiffReceipt:
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """List-form git invocation — no shell, so a ref name can never be a command."""
     return subprocess.run(
-        ["git", *args], cwd=repo, capture_output=True, text=True, check=False
+        ["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=False
     )
 
 
@@ -486,7 +487,8 @@ def read_diff(
     # An explicit diff file is taken at its word — it IS the named evidence.
     if diff_path is not None:
         try:
-            text = Path(diff_path).read_text(encoding="utf-8")
+            # Bytes, decoded strictly as before: a diff file may hold a lone CR.
+            text = Path(diff_path).read_bytes().decode("utf-8")
         except OSError as exc:
             raise DiffCommandError(
                 f"could not read the diff file: {exc}",
@@ -560,20 +562,24 @@ def _run_diff(repo: Path, receipt: DiffReceipt, spec: str) -> None:
     scannable empty string for a command that failed."""
     args = ["diff", "--unified=0", spec]
     receipt.command = f"git {' '.join(args)}"
-    proc = _git(repo, *args)
-    receipt.returncode = proc.returncode
-    receipt.stderr = (proc.stderr or "").strip() or None
-    if proc.returncode != 0:
+    # Files git shows as binary but that are text are read again as text.
+    got = read_range_diff(repo, spec)
+    receipt.returncode = got.returncode
+    receipt.stderr = (got.stderr or "").strip() or None
+    if got.returncode != 0:
         detail = receipt.stderr or "(no stderr)"
         receipt.state = STATE_ERROR
         receipt.state_reason = (
-            f"`{receipt.command}` exited {proc.returncode}: {detail}"
+            f"`{got.command}` exited {got.returncode}: {detail}"
         )
         raise DiffCommandError(
             receipt.state_reason,
-            returncode=proc.returncode,
-            command=receipt.command,
+            returncode=got.returncode,
+            command=got.command,
             stderr=detail,
             receipt=receipt,
         )
-    _receipt_from_text(proc.stdout, receipt)
+    _receipt_from_text(got.text, receipt)
+    note = got.note()
+    if note:
+        receipt.trail.append(note)

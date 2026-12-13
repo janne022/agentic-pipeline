@@ -25,7 +25,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -35,7 +34,9 @@ def _noop_sleep(seconds: float) -> None:
 
 
 def _run(*args, **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(*args, capture_output=True, text=True, check=False)
+    return subprocess.run(
+        *args, capture_output=True, text=True, encoding="utf-8", check=False
+    )
 
 
 def _git(repo: Path | str, *args: str) -> subprocess.CompletedProcess:
@@ -314,7 +315,7 @@ def _run_ladder_in_worktree(
         argv = [*argv, "--base", base]
         try:
             proc2 = subprocess.run(
-                argv, cwd=wt_path, capture_output=True, text=True, check=False,
+                argv, cwd=wt_path, capture_output=True, check=False,
             )
         except OSError as exc:
             return 2, [("ladder", f"FAIL: cannot execute {argv[0]}: {exc}")]

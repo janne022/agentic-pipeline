@@ -8,7 +8,7 @@ optional store backend.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 import re
 import hashlib
@@ -26,6 +26,9 @@ from .docs import (
 )
 from .gherkin import GherkinError, parse_feature_bytes
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
+from .stepdefs import extract_step_nodes
+from .steps import StepLinks, derive_steps, steps_unchanged
+from .tested_by import derive_tested_by
 
 IGNORED_PARTS = {
     ".git", ".apipe", ".venv", "node_modules", "__pycache__", ".pytest_cache"
@@ -36,6 +39,11 @@ _PARSERS: dict[int, Any] = {}
 
 
 PARSER_LANGUAGES = {"python", "typescript", "tsx"}
+#: Bumped when the extractor records more about a file than it did (2: step
+#: definitions, and the background and examples of a scenario; 3: the statement
+#: that holds a step definition). A file stored with a lower number is read
+#: again on the next build.
+FACTS_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -53,6 +61,20 @@ class ExtractedGraph:
     # store replaces the set wholesale.
     doc_edges: tuple[EdgeRecord, ...] = ()
     full_rebuild: bool = False
+    # The manifest's `features:` entries (normalised name, name, paths) and the
+    # `feature` nodes of those no `.feature` file defines. Like the doc edges
+    # they depend on several files (the manifest and every `.feature` file), so
+    # they are derived on every build and the store replaces them wholesale.
+    declared_features: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    declared_nodes: tuple[NodeRecord, ...] = ()
+    # TESTED_BY depends on a code file, a test file and any `__init__.py` between
+    # them, so it is derived for the whole snapshot on every build and the store
+    # brings its rows to this set (see `tested_by.derive_tested_by`).
+    tested_by_edges: tuple[EdgeRecord, ...] = ()
+    # STEP_DEFINED_BY edges (scenario -> step definition) and the steps that
+    # matched nothing, one definition or several, derived the same way (see
+    # `steps.derive_steps`).
+    steps: StepLinks = StepLinks()
 
 
 def tier_a_available() -> bool:
@@ -275,6 +297,7 @@ def extract_repository(
     # working tree can keep the same SHA, so compare content digests too for
     # incremental updates. A forced full build always re-parses every file.
     if incremental:
+        parses = tier_a_available()
         changed = {
             relative
             for relative in current
@@ -282,6 +305,17 @@ def extract_repository(
             or prior[relative].digest != _digest(repo / relative)
             # Facts stored before .feature files were read are lang "text".
             or (relative.endswith(".feature") and prior[relative].lang != "gherkin")
+            # Facts stored before import bindings were kept.
+            or (
+                parses
+                and prior[relative].lang in PARSER_LANGUAGES
+                and prior[relative].bindings is None
+            )
+            # Facts stored before step definitions were read.
+            or (
+                (prior[relative].lang == "gherkin" or (parses and prior[relative].lang in PARSER_LANGUAGES))
+                and prior[relative].version < FACTS_VERSION
+            )
         }
         changed.update(prior_paths - current)
 
@@ -294,6 +328,8 @@ def extract_repository(
         # when a forced full build is empty.
         pass
 
+    declared, declared_nodes = _declared_pass(repo, service, all_paths, prior, files)
+    known = {p: k for p in all_paths if (k := files.get(p) or prior.get(p)) is not None}
     return ExtractedGraph(
         repo=repo,
         service=service,
@@ -305,7 +341,74 @@ def extract_repository(
         edges=_edges_for_files(files, service),
         doc_edges=_doc_pass(service, all_paths, prior, files),
         full_rebuild=not incremental,
+        declared_features=declared,
+        declared_nodes=declared_nodes,
+        tested_by_edges=derive_tested_by(service, all_paths, known),
+        steps=(
+            StepLinks(unchanged=True)
+            if incremental and steps_unchanged(prior, files, removed)
+            else derive_steps(service, all_paths, known)
+        ),
     )
+
+
+MANIFEST_REL = ".apipe/pipeline.yaml"
+
+
+def declared_node_id(service: str, normalised: str) -> str:
+    return f"manifest:{service}/{MANIFEST_REL}#feature/{normalised}"
+
+
+def _declared_pass(
+    repo: Path,
+    service: str,
+    all_paths: list[str],
+    prior: dict[str, FileFacts],
+    files: dict[str, FileFacts],
+) -> tuple[
+    tuple[tuple[str, str, tuple[str, ...]], ...], tuple[NodeRecord, ...]
+]:
+    """The manifest's declared features and the nodes of the unmatched ones.
+
+    A declared feature depends on the manifest and on every `.feature` file
+    (a matching file replaces the node), and the manifest is not an indexed
+    file, so this is derived on each build from the manifest as it is now and
+    the feature names of the facts as they are now (re-parsed or carried over).
+    An invalid or missing manifest never fails the build: no declared features.
+    """
+    try:
+        from ..manifest import load_validate, normalise_feature_name
+
+        manifest = load_validate(repo / MANIFEST_REL)
+        decls = list(manifest.features)
+    except Exception as exc:
+        _LOG.warning("features: ignored, cannot use %s (%s: %s)", MANIFEST_REL, type(exc).__name__, exc)
+        return (), ()
+    if not decls:
+        return (), ()
+    defined: set[str] = set()
+    for path in all_paths:
+        known = files.get(path) or prior.get(path)
+        if known is None or known.lang != "gherkin":
+            continue
+        defined.update(
+            normalise_feature_name(node.name) for node in known.nodes if node.type == "feature"
+        )
+    declared: list[tuple[str, str, tuple[str, ...]]] = []
+    nodes: list[NodeRecord] = []
+    for decl in decls:
+        key = normalise_feature_name(decl.name)
+        declared.append((key, decl.name, tuple(decl.paths)))
+        if key in defined:
+            continue
+        nodes.append(
+            NodeRecord(
+                declared_node_id(service, key), decl.name, "feature", service,
+                "manifest", MANIFEST_REL, None, None,
+                {"resolved": "declared", "paths": list(decl.paths)},
+            )
+        )
+    return tuple(sorted(declared)), tuple(sorted(nodes, key=lambda n: n.id))
 
 
 def _doc_pass(
@@ -403,7 +506,10 @@ def _extract_gherkin(
     try:
         feature = parse_feature_bytes(path.read_bytes())
     except (GherkinError, OSError) as exc:
-        return _file_fallback(path, relative, "gherkin", service, {**props, "degraded": str(exc)}, digest)
+        degraded = _file_fallback(
+            path, relative, "gherkin", service, {**props, "degraded": str(exc)}, digest
+        )
+        return replace(degraded, version=FACTS_VERSION)
     file_id = _file_id("gherkin", service, relative)
     feature_id = f"{file_id}#{feature.name}"
     nodes = [
@@ -424,25 +530,42 @@ def _extract_gherkin(
         suffix = f"@{seen[encoded]}" if seen[encoded] > 1 else ""
         scenario_id = f"{feature_id}/{encoded}{suffix}"
         span = [scenario.start, scenario.end]
+        scenario_props: dict[str, Any] = {
+            "keyword": scenario.keyword,
+            "tags": list(scenario.tags),
+            "rule": scenario.rule,
+            "steps": [
+                {"keyword": s.keyword, "text": s.text, "line": s.line}
+                for s in scenario.steps
+            ],
+        }
+        # What the step matching needs; absent when the scenario has none.
+        if scenario.background:
+            scenario_props["background"] = [
+                {"keyword": s.keyword, "text": s.text, "line": s.line}
+                for s in scenario.background
+            ]
+        if scenario.examples:
+            scenario_props["examples"] = [
+                {
+                    "header": list(t.header),
+                    "rows": [list(r) for r in t.rows],
+                    "truncated": t.truncated,
+                }
+                for t in scenario.examples
+            ]
         nodes.append(
             GraphNode(
                 scenario_id, scenario.name, service, "gherkin", "scenario", relative,
-                {
-                    "keyword": scenario.keyword,
-                    "tags": list(scenario.tags),
-                    "rule": scenario.rule,
-                    "steps": [
-                        {"keyword": s.keyword, "text": s.text, "line": s.line}
-                        for s in scenario.steps
-                    ],
-                },
-                span,
+                scenario_props, span,
             )
         )
         edges.append(
             GraphEdge(feature_id, scenario_id, "CONTAINS", "declared", 1.0, "gherkin", span)
         )
-    return FileFacts("gherkin", file_id, tuple(nodes), tuple(edges), props, digest)
+    return FileFacts(
+        "gherkin", file_id, tuple(nodes), tuple(edges), props, digest, None, FACTS_VERSION
+    )
 
 
 def file_children(facts: FileFacts) -> tuple[GraphNode, ...]:
@@ -451,7 +574,7 @@ def file_children(facts: FileFacts) -> tuple[GraphNode, ...]:
     A scenario hangs off its feature, not off the file, so the structure is
     file -> feature -> scenario. The store uses the same rule.
     """
-    return tuple(node for node in facts.nodes if node.type != "scenario")
+    return tuple(node for node in facts.nodes if node.type not in ("scenario", "step"))
 
 
 def _file_fallback(
@@ -494,6 +617,7 @@ def _parse_tier_a(
     file_id = _file_id(lang, service, relative)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
+    bindings: list[dict[str, Any]] = []
 
     definitions: list[tuple[Any, str, str, list[int]]] = []
     for node in _walk(tree.root_node):
@@ -518,13 +642,28 @@ def _parse_tier_a(
             span = [node.start_point[0] + 1, node.end_point[0] + 1]
             definitions.append((node, symbol_type, symbol_path, span))
         elif node.type in {"import_statement", "import_from_statement"}:
+            bindings.extend(_import_bindings(node, source, lang))
             target = _import_name(node, source)
             if target:
                 line = node.start_point[0] + 1
                 edges.append(
                     GraphEdge(file_id, target, "DEPENDS_ON", "declared", 1.0, "parser-import", [line, line])
                 )
+        elif node.type == "export_statement" and lang in _TS_LANGS:
+            spec = node.child_by_field_name("source")
+            if spec is not None and spec.type == "string":
+                line = node.start_point[0] + 1
+                edges.append(
+                    GraphEdge(file_id, _text(spec, source), "DEPENDS_ON", "declared", 1.0, "parser-import", [line, line])
+                )
         elif node.type in {"call", "call_expression"}:
+            if lang in _TS_LANGS:
+                module = _literal_module_call(node, source)
+                if module:
+                    line = node.start_point[0] + 1
+                    edges.append(
+                        GraphEdge(file_id, module, "DEPENDS_ON", "declared", 1.0, "parser-import", [line, line])
+                    )
             target = _call_name(node, source)
             if target:
                 line = node.start_point[0] + 1
@@ -554,7 +693,73 @@ def _parse_tier_a(
             )
         )
 
-    return FileFacts(lang, file_id, tuple(nodes), tuple(edges), props, digest)
+    nodes.extend(extract_step_nodes(tree.root_node, source, lang, relative, service, bindings))
+    return FileFacts(
+        lang, file_id, tuple(nodes), tuple(edges), props, digest, tuple(bindings),
+        FACTS_VERSION,
+    )
+
+
+def _import_bindings(node: Any, source: bytes, lang: str) -> list[dict[str, Any]]:
+    """The names one import statement binds, for the TESTED_BY pass.
+
+    ``kind`` is ``from`` (a name taken from a module: ``module``, ``name``,
+    ``alias``) or ``import`` (the module itself, bound under ``alias``, or under
+    its own dotted name when ``alias`` is empty). Star imports and TypeScript
+    default imports bind no known name and are not recorded.
+    """
+    line = node.start_point[0] + 1
+    out: list[dict[str, Any]] = []
+
+    def add(kind: str, module: str, name: str, alias: str) -> None:
+        out.append(
+            {"kind": kind, "module": module, "name": name, "alias": alias, "line": line}
+        )
+
+    if lang == "python":
+        if node.type == "import_statement":
+            for child in node.named_children:
+                if child.type == "aliased_import":
+                    name = child.child_by_field_name("name")
+                    alias = child.child_by_field_name("alias")
+                    if name is not None and alias is not None:
+                        add("import", _text(name, source), "", _text(alias, source))
+                elif child.type == "dotted_name":
+                    add("import", _text(child, source), "", "")
+            return out
+        module = node.child_by_field_name("module_name")
+        if module is None:
+            return out
+        for child in node.children_by_field_name("name"):
+            if child.type == "aliased_import":
+                name = child.child_by_field_name("name")
+                alias = child.child_by_field_name("alias")
+                if name is not None and alias is not None:
+                    add("from", _text(module, source), _text(name, source), _text(alias, source))
+            elif child.type == "dotted_name":
+                text = _text(child, source)
+                add("from", _text(module, source), text, text)
+        return out
+    spec = node.child_by_field_name("source")
+    clause = next((c for c in node.named_children if c.type == "import_clause"), None)
+    if spec is None or clause is None:
+        return out
+    module = _text(spec, source)[1:-1]
+    for part in clause.named_children:
+        if part.type == "namespace_import":
+            local = next((c for c in part.named_children if c.type == "identifier"), None)
+            if local is not None:
+                add("import", module, "", _text(local, source))
+        elif part.type == "named_imports":
+            for item in part.named_children:
+                if item.type != "import_specifier":
+                    continue
+                name = item.child_by_field_name("name")
+                alias = item.child_by_field_name("alias")
+                if name is not None:
+                    text = _text(name, source)
+                    add("from", module, text, _text(alias, source) if alias is not None else text)
+    return out
 
 
 def _nodes_for_files(files: dict[str, FileFacts], service: str) -> tuple[NodeRecord, ...]:
@@ -655,6 +860,30 @@ def _import_name(node: Any, source: bytes) -> str | None:
     return None
 
 
+_TS_LANGS = frozenset({"typescript", "tsx", "javascript"})
+
+
+def _literal_module_call(node: Any, source: bytes) -> str | None:
+    """The quoted module text of ``require("m")`` or ``import("m")``, else None.
+
+    Only a call with exactly one string-literal argument counts; a variable or
+    template argument names no module the graph can resolve.
+    """
+    function = node.child_by_field_name("function")
+    if function is None:
+        return None
+    if function.type == "import" or (
+        function.type == "identifier" and _text(function, source) == "require"
+    ):
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None or len(arguments.named_children) != 1:
+            return None
+        argument = arguments.named_children[0]
+        if argument.type == "string":
+            return _text(argument, source)
+    return None
+
+
 def _call_name(node: Any, source: bytes) -> str | None:
     function = node.child_by_field_name("function")
     if function is None:
@@ -716,7 +945,8 @@ def _digest(path: Path) -> str:
 
 def _git_sha(repo: Path) -> str:
     proc = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True,
+        encoding="utf-8",
     )
     return proc.stdout.strip() if proc.returncode == 0 else "working-tree"
 

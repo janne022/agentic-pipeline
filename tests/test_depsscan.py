@@ -731,6 +731,7 @@ class TestCheckUntouched:
             ("pr-checklist", "generic"),
             ("supply-chain", "generic"),
             ("doc-claims", "declared"),
+            ("architecture", "declared"),
             ("decision-citation", "generic"),
             ("lint", "declared"),
             ("typecheck", "declared"),

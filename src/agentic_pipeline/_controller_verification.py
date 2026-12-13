@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import sqlite3
 import subprocess
 import time
@@ -18,8 +17,10 @@ from typing import Any
 import uuid
 
 from . import test_correction
+from ._controller_git import git_text
 from .acceptance_executor import digest, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
+from .process_supervisor import run_group_with_timeout as _run_group_with_timeout
 from .protected_set import diff_findings
 from .testing_contracts import LAYERS, SHA, validate_contract
 from ._controller_base import (
@@ -62,31 +63,6 @@ def scrub_verifier_env(env: dict[str, str]) -> dict[str, str]:
             out[name] = value
     out["APIPE_VERIFIER"] = "1"
     return out
-
-
-def _run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int:
-    """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
-
-    Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
-    reservation is released. On POSIX the child leads its own session, so ``killpg`` reaches all of it;
-    elsewhere it falls back to killing the child (a Windows job object is not implemented).
-    """
-    posix = os.name == "posix"
-    with subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          start_new_session=posix) as proc:
-        try:
-            proc.communicate(timeout=timeout)
-        except BaseException:
-            if posix:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-            else:
-                proc.kill()
-            proc.wait()
-            raise
-        return proc.returncode
 
 
 class _VerificationMixin:
@@ -497,7 +473,7 @@ class _VerificationMixin:
                     "approval_signers_modified", "$.approvals.allowed_signers", "allowed_signers unchanged by the candidate",
                     signers_rel, category="SECURITY_INCIDENT", retryable=False,
                     required_action="revert the change; only the owner changes who may sign approvals")
-            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True, encoding="utf-8").strip()
+            head_sha = git_text(worktree, ["rev-parse", "HEAD"]).strip()
             if head_sha != f_row["head_sha"]:
                 raise ControllerError("stale_verification_head", "$.head_sha", "current recorded head", head_sha,
                                       category="ACCEPTANCE_GAP", retryable=False)
@@ -549,13 +525,15 @@ class _VerificationMixin:
             else:
                 returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self._verification_timeout)
             if returncode != 0:
-                raise ControllerError(
+                failed = ControllerError(
                     "verification_command_failed",
                     "$.exit_code",
                     "exit_code == 0",
                     returncode,
                     category="ACCEPTANCE_GAP",
                 )
+                failed.exit_code = returncode  # lets the caller name the failing check of a sequence (#646)
+                raise failed
 
             if not _hub._git_source_is_current(worktree, head_sha, prior_receipts):
                 raise ControllerError("verification_source_changed", "$.head_sha", "unchanged verified source",

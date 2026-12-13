@@ -183,3 +183,33 @@ class TestHistoryCli:
             {"src": "src/app.py", "dst": "src/service.py", "count": 2},
             {"src": "README.md", "dst": "src/service.py", "count": 1},
         ]
+
+
+def test_non_utf8_paths_stay_distinct_and_storable(tmp_path):
+    """#619: names differing only in non-UTF-8 bytes must not collapse."""
+    from agentic_pipeline.repo_graph.cochange import read_history, storable_path
+    from agentic_pipeline.repo_graph.store import GraphStore
+
+    repo = tmp_path / "bytes-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    root = str(repo).encode()
+    try:
+        for name in (b"a\xe9.txt", b"a\xe8.txt"):
+            with open(root + b"/" + name, "wb") as handle:
+                handle.write(b"x")
+    except (OSError, UnicodeError):
+        pytest.skip("filesystem refuses non-UTF-8 file names")
+    _commit(repo, "two odd names")
+
+    history = read_history(repo)
+    assert len(history.last_changed) == 2
+    assert len(history.pairs) == 1
+    stored = sorted(storable_path(p) for p in history.last_changed)
+    assert stored == ["a\\udce8.txt", "a\\udce9.txt"]
+
+    store = GraphStore.open(tmp_path / "graph.sqlite", mode="stdlib")
+    store.record_history(history)
+    changes, pairs = store._history_rows()
+    assert sorted(row[0] for row in changes) == stored
+    assert len(pairs) == 1

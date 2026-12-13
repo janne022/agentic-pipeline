@@ -29,6 +29,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `advise` | Read-only evidence bundle for a migration or architecture decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `agent doctor` | Check the role config against the manifest. | default |  |
 | `agent init` | Write the rendered role config for a harness. | default |  |
+| `architecture export` | Export the manifest architecture contracts for a target. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `board` | Experimental local controller board. | hermes-only |  |
 | `capabilities` | Report per-harness capabilities from the lifecycle contract table. | internal |  |
 | `check` | Run the gate ladder against a diff. | default |  |
@@ -121,6 +122,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
+| `architecture` | Declared architecture gate: fails a change that adds a dependency edge the manifest architecture contracts forbid. | opt-in (`architecture in the manifest`) |  |
 | `build` | Declared build gate, proposed by init when markers are found. | default |  |
 | `contract-drift` | Declared contract drift gate. | opt-in (`gates.contract_drift in the manifest`) |  |
 | `contract-orphans` | Declared contract orphans gate. | opt-in (`gates.contract_orphans in the manifest`) | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -326,6 +328,8 @@ about 9. On Windows some tests fail for host reasons, so run the suite in WSL
 before trusting a red result. To run one file, pass its path, for example
 `uv run pytest tests/test_decisions_cli.py -q`. A fixed focused list for the
 test-cost surfaces is in [`docs/test-suite-cost.md`](docs/test-suite-cost.md).
+Which rule of `AGENTS.md` is enforced by what is in
+[`docs/rule-enforcers.md`](docs/rule-enforcers.md); a test keeps it true.
 
 `uv sync` installs three entry points: `apipe` (the CLI), `apipe-mcp`
 (read-only graph and decision tools) and `apipe-dev-mcp` (dev-only job runner).
@@ -651,7 +655,8 @@ apipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 apipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
 apipe conventions          # declared toolchain defaults vs detected artifacts (exit 0/2; advisory)
 apipe graph build [--full] # build or incrementally refresh .apipe/graph/repo.duckdb
-apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans
+apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans,
+                           # documentation, decision, feature-map, tests, untested
 apipe deps scan [--refresh]  # verify dependency decision records (exit 0/1/2)
 apipe decisions list      # list decision records (--status / --scope / --json)
 apipe decisions get KEY   # print one record, ## Decision body included (exit 3 if unknown)
@@ -921,7 +926,246 @@ deps:
   max_age_days: 90
 release: { enabled: false }   # off by default; true lets `controller submit-release` merge via merge-exec
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
+features:                     # optional: features the graph should know even without a .feature file
+  - Checkout                  # a name, or a mapping with name and optional paths
+  - { name: Payment, paths: ["src/payment", "docs/payment.md"] }
 ```
+
+### Declared features and `feature-map`
+
+`features:` is an optional list. An entry is a name or a mapping with `name`
+and `paths` (repo-relative POSIX files or directories, the same rules as
+`vendored:`: no globs, no `..`, not the root). Names must be unique after
+case and whitespace are normalised (at most 200 characters then, no control
+characters; names and paths must be valid UTF-8 text, so a lone surrogate such
+as the escape `"\uD83D"` is refused), and an unknown key is refused. A declared
+feature no `.feature` file defines becomes a `feature` node with
+`resolved: declared` in its props and the manifest as its file; one that does
+match adds no second node, but its `paths` still count for the query. The graph
+build ignores an invalid or missing manifest and then has no declared nodes.
+
+```bash
+apipe graph query feature-map "Payment"   # exact name or node id, then normalised name
+```
+
+`feature-map` returns the feature (every file that uses the name), its scenarios
+with spans, the step definitions each scenario uses (`step_definitions`) and its
+steps that gave no link (`unmatched`, `ambiguous`, `unknown`), the code its step
+definitions call (`code`, one list per feature), its docs and its governing
+decisions (the `documentation` logic,
+applied to the feature file and the declared `paths`; each entry says which
+source it came through in `via`). A name that matches nothing exactly gives
+`features: []`; close names come back as `candidates` with a score, never as the
+feature. The top-level `code` says what is linked and what is not (see "Step
+definitions" below), so an empty list is not "no code". The whole result, as
+printed, stays within 16 KiB: the query and long names are shortened with a
+mark, and rows (features, decisions, docs, scenarios, their step lists, code,
+candidates, `paths`) that do not fit are left out whole. A row whose id or path is too long to show is left out, never cut.
+`omitted` counts what was left out and how many strings were shortened (in
+rows that are kept). Before that, a feature is read with at most 1000 scenarios
+(in file order) and 5000 `step_results` rows (by scenario, line); a feature with
+more says so in its `limits` (`scenarios` and `step_results`, each with `total`
+and `loaded`). 10,000 scenarios in one feature answer in 0.1 to 0.2 s on DuckDB
+and 0.07 s on SQLite (the query alone, measured on Windows; 44 s and 2 s before; in WSL the
+same query stays under 2 s, the bound `TestLargeFeature` asserts on both backends, the build
+not timed). A NAME argument that is not valid text is shown with its
+escapes written out.
+
+### Tests linked to code: `tests` and `untested`
+
+Every `apipe graph build` links a function or class to the test files that
+import it and call it (`TESTED_BY`, from the code node to the test node; first
+part of #421).
+
+```bash
+apipe graph query tests SYMBOL    # a name or a node id: the tests of each matching symbol
+apipe graph query untested        # top-level functions and classes with no linked test
+```
+
+An edge exists only when a test file (a file under a `tests` directory or named
+`test_*`; the rule `impact` uses, one definition for both) imports the module
+that defines the symbol, or the symbol itself, and calls or instantiates the
+name. The same bare name in another module gives no edge, and neither does an
+import without a call or a call without an import. The target is the test
+function that holds the call (the innermost enclosing function named `test*`);
+a call outside one, such as at module level, targets the test file. The edge is
+`syntactic` (confidence 0.8, or 0.7 when the name is re-exported through an
+`__init__.py`), pass `tested-by-import-call`, with the span of the first call
+and the callee text in `props`.
+
+Handled in Python: `import a.b`, `import a.b as m`, `from a.b import f`,
+`from a.b import f as g`, `from . import mod`, relative imports, and names
+re-exported through `__init__.py`. Modules are found from the repository root,
+`src/` and the test file's own directory. In TypeScript: named (`{ f as g }`)
+and namespace (`* as m`) imports of a relative path.
+
+Not linked, so `untested` over-reports: methods and calls through an instance
+(methods are not listed); star imports and `__all__`; imports inside functions
+count wherever they stand; a test that shadows an imported name; other Python
+roots (a monorepo package directory); TypeScript default imports, path aliases,
+bare package names, `new C()` and re-exports; a TypeScript test callback is an
+arrow function, so its edge targets the test file; a TypeScript test named
+`x.test.ts` outside a `tests` directory is not a test file; JavaScript and every
+other language. Without tree-sitter no function, class, call or import binding
+is read, so there are no links and both queries say so in `note`.
+
+The edges depend on two files, so every build derives them again for the whole
+snapshot and writes only what differs (incremental equals full). `untested`
+lists in file, line order and, like `tests`, carries the caveat that a missing
+edge is not proof. Both stay within 16 KiB as printed: names are shortened with
+a mark, rows that do not fit or whose id or path is too long are left out whole,
+and `omitted` counts them. `orphans`, `impact`, `references`, the graph view and
+the neighbors of a test node are as they were; `neighbors` of a code node shows
+its `TESTED_BY` edges.
+
+Code reached only through a helper function (a test calls `a()`, which calls
+`b()`) gives `b` no edge. In an `__init__.py`, the last `from ... import name` of
+a name decides which definition the package exports. `untested` also counts code
+that is called only by a step definition as tested (see "Step definitions"
+below); it does not check that the scenario runs or asserts anything.
+
+### Step definitions: scenarios linked to code (part of #421)
+
+Every build reads the step definitions of the repository and matches the steps
+of each scenario to them. A step definition is a `step` node (file, span,
+the pattern as written, `keyword`, `kind` and, when it was read, `value`). They come from the
+extractor's own tree-sitter pass, and the import decides, not the bare name:
+TypeScript files that import `Given`, `When`, `Then` or `defineStep` from
+`@cucumber/cucumber` (aliases and `import * as` work), and Python files that
+import `given`, `when`, `then`, `step` from `pytest_bdd` or `behave`. A function
+named `given` from anywhere else is not a step. Plain `.js` files are not
+parsed by the extractor and `require` is not read, so they have no step nodes.
+
+Patterns understood: plain text, Cucumber expressions (`{string}`, `{int}`,
+`{float}`, `{word}`, `{}`, optional `(s)`, alternation `a/b`), `parsers.parse` and
+`parsers.cfparse` (fields `{name}`, `{name:d}`, `{name:f}`, `{name:w}`; matched
+without regard to case, like `parse`), behave's plain strings (`parse` syntax),
+and regular expressions (`/.../`, `parsers.re`, `re.compile`). Anything else
+(a computed pattern, an f-string, a custom parameter type, a regular expression
+flag other than `i` in Cucumber.js, syntax Python's `re` reads differently,
+`use_step_matcher` in a behave repository) stays on the node as
+`evaluated: false` with the `reason`. A pattern from the repository cannot hang
+the build, because `re` is never run on it (nor on a regular expression built
+from it): `stepmatch` parses every pattern into a small tree of a supported
+subset (literals and escapes, `.`, character classes, `\d \w \s` and their
+opposites, groups, alternation, `? * + {m,n}`, `^`, `$`), compiles it to a
+Thompson NFA and simulates it with a set of states, so a match costs at most
+states times the length of the step text, however the pattern is written.
+Look-around, back references, `\b`, inline flags, possessive forms and `{,n}`
+are not evaluated. Limits: pattern 300 characters, 1000 states after `{m,n}`
+is expanded, groups nested 40 deep, step text 200 characters, a step text with
+a line break (or, for Cucumber.js, a character beyond the BMP) is not answered by a
+pattern. One build has a work budget of 10 million units (`MAX_WORK`): compiling
+a definition costs its pattern characters plus its states, and matching costs
+one unit per definition tried and per state visited. Definitions are compiled in
+id order; past the budget the rest are "not evaluated: the matching limit of the
+build was reached". A step that needs a pattern after the budget is spent is
+`unknown` ("the matching limit of the build was reached"), in the fixed order of
+the build. The extractor, which cannot see that budget, gives each step file a
+quarter of it (2.5 million units) for compiling the definitions it holds, in
+source order, and keeps the rest as "not evaluated". Measured at 0.2 to 0.9
+microseconds a unit, the build's budget is 2 to 9 seconds of work at most,
+however many definitions and steps there are, and a step file's budget 0.5 to 2
+seconds more (files are read once each, so that is linear in their number). Plain text
+patterns are looked up, not simulated, and the answer for a step is kept for its
+keyword and text (a cache of at most 50,000 answers).
+
+A step is simulated only against the definitions that can match it. An index,
+built once per build and charged to the budget (about one unit per 3-character
+piece of literal text in the definitions, so linear in them), keeps for each
+definition one piece of literal text that every match must contain, and a step is
+tried against the definitions whose piece it contains plus those with no literal
+text (a pattern that is all parameters, alternatives or optional text). The index
+only filters, never decides: text that ignores case is compared folded, a step the
+engine does not answer for (a line break) bypasses it, and a definition it cannot
+reason about is unindexed. A definition with fewer than 3 characters of literal
+text (only parameters, alternatives or optional text, or only short literals such
+as `{int} {string} {word}`) is unindexed too, but it gets a prefilter built from its
+parsed tree and charged with compiling (one unit per tree node): the least and
+greatest length of a match (a search has no greatest), and the tests one of which the
+first character of a match passes (case folding as the engine does it; more than 16
+tests, or any construct not bounded, means "any"). Definitions with the same prefilter
+share one test per step, and a step is tried only against those whose prefilter it
+passes, so a project of many such definitions does not spend the budget on the ones
+that cannot match. Past the budget a step with one match is `unknown`, not
+`matched`, if a candidate that was not evaluated could match too; so a definition
+that the compile budget cut makes every step of its keyword that has a single
+match `unknown`. Once the work budget is spent, a step that the prefilter proves
+unmatchable by every definition it covers is `unmatched`, not `unknown`: the
+prefilter ruled those definitions out without charging work. A build whose
+changed files hold no feature file and no step file keeps the steps of the last
+build and does not derive them again.
+
+Measured on one thread with nothing else running, for 500 to 4000 definitions and
+as many scenarios of three steps (`main` before this change / with the index): a
+full build of plain definitions takes 0.3 to 1.8 s on Linux and 0.8 to 3.2 s on
+Windows on `main` (0.3 to 1.8 s and 0.8 to 3.8 s with the index); of regular expressions or expressions with
+`{int}` and `{string}`, 3.8 to 7.6 s on Linux and 5.1 to 12.6 s on Windows on
+`main` (the work limit is spent there, most steps unknown) against 0.4 to 3.8 s
+and 0.9 to 7.0 s with the index; of two definitions per
+step (ambiguous), 5.0 to 8.2 s against 0.7 to 6.3 s on Linux. A build without a
+change in a step or feature file takes 0.06 to 0.3 s on Linux and 0.2 to 0.9 s on
+Windows with the index (3.6 to 6.0 s on Linux for regular expressions and
+expressions on `main`). One very large step file is still read and compiled in
+full: 4000 regular expressions take about 3.8 s on Linux.
+An unknown or ambiguous step stores its first 5 candidates (in id order) and the
+total, so its stored size does not grow with the number of definitions;
+`feature-map` shows both (`candidates`, `candidates_total`). Where the tools differ the pattern's own
+tool decides: Cucumber.js searches, `\d \w` are ASCII, `\s` is JavaScript's set
+and `$` is the end of the text; `parse`, `cfparse` and `parsers.re` match the
+whole text with Python's Unicode classes, and `parse` ignores case. A Cucumber
+`{float}` followed by a digit or another parameter is not evaluated (Cucumber's
+float starts with a look-ahead that reads the rest of the text), and neither is a
+`parse` field name used twice (`parse` compares the values).
+
+Matching follows Cucumber. The keyword does not matter for Cucumber.js and for
+behave's `step`; it does for pytest-bdd and behave's `given`/`when`/`then`
+(`And`/`But` take the keyword before them; a leading `And`, `But` or `*` has none, so a
+keyed definition that matches it makes the step unknown). The Background steps
+of the feature and of the enclosing `Rule` belong to every scenario. An outline
+is matched once per example row with the values filled in (at most 100 rows; a
+step with a parameter is unknown if rows were cut). Table rows and doc string
+lines are not steps. All step definitions of the repository are candidates for
+every `.feature` file (an English one; other languages are not read); in a
+repository that mixes frameworks a step both match is ambiguous.
+
+The result is one `STEP_DEFINED_BY` edge from the scenario to the step
+definition, with the step `lines` in its props, `resolved: syntactic`, pass
+`step-match` and confidence 0.95 for a plain pattern or 0.8 for one with
+placeholders or a regular expression. A step that matches several definitions
+gives no edge and is listed as `ambiguous` with its candidates; one that matches
+none is `unmatched`; one a definition that was not evaluated could match is
+`unknown` (not unmatched). They are stored in the `step_results` table. Nothing is derived in a repository without
+step definitions.
+
+A step definition links to the code it calls like a test function does: a
+`TESTED_BY` edge from the code to the step definition, through the same import
+bindings and with the same limits (see above). A call belongs to the innermost
+step definition that holds it, also when the callback is an arrow function or
+an anonymous function; stacked decorators of one function each get the call.
+Calls carry a line and no column, so a call on a line that more than one step
+definition could own (two definitions on one line, or one that ends on the line
+where the next begins) gets no edge, not a guess. Code that is called only by a
+step definition counts as tested in `untested` (it has a `TESTED_BY` edge), so
+`untested` lists one symbol less on this repository than before step
+definitions were read; a step that nothing checks still makes its code "tested".
+`tests SYMBOL` shows the step definitions that call a symbol, with their
+scenarios. `feature-map` lists the functions and classes its scenarios' step
+definitions call under `code`.
+
+Not linked: code reached only through a helper function, a method, an instance,
+a callback passed by name (`Given('x', doIt)`), hooks, `World` objects and
+plugins; TypeScript default imports and path aliases; JavaScript step files;
+Reqnroll, SpecFlow and other frameworks; custom parameter types. A step with
+no edge is not proof the step does nothing.
+
+The edges and results depend on several files, so every build derives them again
+for the whole snapshot and replaces them as a unit (incremental equals full).
+A store written before step definitions were read has its Python, TypeScript and
+`.feature` files read again on the next build (`FileFacts.version`).
+`impact`, `orphans`, `references`, `imports`, the graph view and the advise
+counts are as they were: step nodes and the two coverage edge types are left
+out of the whole-graph readers.
 
 ### Release
 
@@ -1049,7 +1293,7 @@ the generator's disagree.
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
--> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
+-> `doc-claims` -> `architecture` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
 -> `build` -> `contract-drift` -> `contract-orphans` -> `e2e`.
 
 ```mermaid

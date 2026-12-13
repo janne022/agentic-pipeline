@@ -22,8 +22,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from gitdiff import read_range_diff
 from runner import (
-    format_gate_report, format_run_summary, run_checks, write_step_summary,
+    format_gate_report, format_run_summary, print_report_line, run_checks,
+    write_step_summary,
 )
 
 VENDORED_LABEL = "vendored runner"
@@ -85,13 +87,14 @@ def _read_diff(root: Path, label: str):
         declared = None
 
     command = f"git diff --unified=0 {spec}"
-    proc = subprocess.run(
-        ["git", "diff", "--unified=0", spec],
-        cwd=root, capture_output=True, text=True, check=False,
-    )
-    if proc.returncode != 0:
-        print(f"{label}: `{command}` exited {proc.returncode}: "
-              f"{(proc.stderr or '').strip()}", file=sys.stderr)
+    # Bytes, decoded by `decode_diff`: text mode would turn a lone CR in an
+    # added line into a line end, and the gates would not see the rest of it.
+    # Files git shows as binary but that are text are read again as text.
+    got = read_range_diff(root, spec)
+    diff_text = got.text
+    if got.returncode != 0:
+        print(f"{label}: `{got.command}` exited {got.returncode}: "
+              f"{got.stderr}", file=sys.stderr)
         print("no gate ran: the diff could not be obtained.", file=sys.stderr)
         raise SystemExit(2)
 
@@ -101,14 +104,17 @@ def _read_diff(root: Path, label: str):
     }
     if declared is not None:
         receipt["declared"] = declared
-    if not proc.stdout.strip():
+    if not diff_text.strip():
         receipt["state"] = "EMPTY"
         receipt["state_reason"] = f"no changes against {base}"
         print(f"EMPTY (no changes against {base})", file=sys.stderr)
     else:
         print(f"base: {base}", file=sys.stderr)
         print(f"command: {command}", file=sys.stderr)
-    return proc.stdout, receipt
+    note = got.note()
+    if note:
+        print(note, file=sys.stderr)
+    return diff_text, receipt
 
 
 def _git(root: Path, *args):
@@ -240,7 +246,7 @@ def _write_empty_artifact(root: Path, receipt):
     out.write_text(json.dumps(
         {"exit_code": 0, "gates": [], "stopped_early": False, "diff": receipt},
         indent=2, sort_keys=True,
-    ))
+    ), encoding="utf-8")
 
 
 def main(root, gates, label: str = VENDORED_LABEL) -> int:
@@ -283,7 +289,7 @@ def main(root, gates, label: str = VENDORED_LABEL) -> int:
         print(f"config error: {error}", file=sys.stderr)
     for gate in gates_recorded:
         for line in format_gate_report(gate):
-            print(line)
+            print_report_line(line)
     # The workflow summary is where a reader of the run looks first, and it
     # is the only place a SKIP can be told apart from a gate that never
     # fired (card t_9e963c3f, D-CI.3). Written from the SAME artifact the

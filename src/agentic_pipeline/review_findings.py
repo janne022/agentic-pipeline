@@ -140,9 +140,9 @@ def validate_findings(findings: Any) -> list[str]:
 _FENCE = re.compile(r"^[ \t]*```[ \t]*([^\n`]*)\n(.*?)^[ \t]*```[ \t]*$", re.S | re.M)
 
 
-def _findings_block(text: str) -> str | None:
-    """Body of the last fenced json block named `findings` (info string or preceding line)."""
-    found = None
+def _findings_blocks(text: str) -> list[str]:
+    """Bodies of all fenced json blocks named `findings` (info string or preceding line)."""
+    found: list[str] = []
     for m in _FENCE.finditer(text):
         info = m.group(1).strip().lower()
         if not info.startswith("json"):
@@ -150,8 +150,14 @@ def _findings_block(text: str) -> str | None:
         before = text[:m.start()].rstrip().splitlines()
         label = before[-1].lower() if before else ""
         if "findings" in info or "findings" in label:
-            found = m.group(2)
+            found.append(m.group(2))
     return found
+
+
+def _findings_block(text: str) -> str | None:
+    """Body of the last fenced json block named `findings` (info string or preceding line)."""
+    blocks = _findings_blocks(text)
+    return blocks[-1] if blocks else None
 
 
 def parse_verdict_block(text: str) -> tuple[list[dict], bool]:
@@ -159,10 +165,20 @@ def parse_verdict_block(text: str) -> tuple[list[dict], bool]:
     body = _findings_block(text)
     if body is None:
         return [], False
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict:
+        out: dict = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError(f"duplicate key {key!r}")
+            out[key] = value
+        return out
+
     try:
-        data = json.loads(body)
-    except json.JSONDecodeError as exc:
+        data = json.loads(body, object_pairs_hook=no_duplicates)
+    except ValueError as exc:  # JSONDecodeError is a ValueError
         raise FindingsError(f"findings block is not valid JSON: {exc}") from exc
+    except RecursionError:
+        raise FindingsError("findings block is not valid JSON: nested too deeply") from None
     if isinstance(data, dict) and set(data) == {"findings"}:
         data = data["findings"]
     errs = validate_findings(data)
@@ -175,6 +191,51 @@ def parse_verdict_findings(text: str) -> list[dict]:
     """Validated findings of a verdict comment; [] when the block is missing
     (use parse_verdict_block to tell that apart from an empty list)."""
     return parse_verdict_block(text)[0]
+
+
+REPORT_MAX_BYTES = 1024 * 1024
+REPORT_VERDICTS = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "DEFECTS_FOUND", "CANNOT_JUDGE": "INCONCLUSIVE"}
+
+
+def report_to_review(data: bytes) -> tuple[str, str, list[dict]]:
+    """(head_sha, controller verdict, defects) of a qa-judge report (the format of
+    `apipe ticket check-report --role qa-judge`). Raises FindingsError, whose message says what to change.
+    The rules stay in tickets.check_report and parse_verdict_block; this only maps their result."""
+    from . import tickets
+    if len(data) > REPORT_MAX_BYTES:
+        raise FindingsError(f"report is {len(data)} bytes, over the {REPORT_MAX_BYTES} byte limit; send the final message only")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FindingsError("report is not UTF-8; save it as UTF-8") from None
+    try:
+        text = tickets.check_report("qa-judge", text)
+    except tickets.TicketError as exc:
+        raise FindingsError(f"report does not pass `apipe ticket check-report --role qa-judge`:\n{exc}") from None
+    blocks = _findings_blocks(text)
+    if len(blocks) != 1:
+        raise FindingsError(
+            f"report has {len(blocks)} `json findings` blocks; it needs exactly one (use [] when there are no findings)")
+    defects, _ = parse_verdict_block(text)
+    scalar = {k: m.group(1).strip() for k in ("VERDICT", "HEAD")
+              if (m := re.search(rf"^{k}[ \t]*:[ \t]*(.*)$", text, re.M))}
+    verdict = REPORT_VERDICTS[scalar["VERDICT"]]
+    blocking = [f for f in defects if f["severity"] == "blocking"]
+    if scalar["VERDICT"] == "APPROVE" and any(f["disposition"] != "repaired-in-qa" for f in blocking):
+        raise FindingsError("VERDICT is APPROVE but the findings block has a blocking finding whose disposition is not "
+                            "repaired-in-qa; change the verdict to REQUEST_CHANGES or the finding")
+    if scalar["VERDICT"] == "REQUEST_CHANGES" and not blocking:
+        raise FindingsError("VERDICT is REQUEST_CHANGES but the findings block has no blocking finding; add one or "
+                            "change the verdict")
+    # The text and the block must agree: every non-repaired blocking finding has its `[blocking]` line, and the text
+    # has no more such lines than the block has blocking findings (a repaired-in-qa one may be left out of the text).
+    lines = tickets.review_blocking_lines(text)
+    open_blocking = sum(1 for f in blocking if f["disposition"] != "repaired-in-qa")
+    if not open_blocking <= lines <= len(blocking):
+        raise FindingsError(
+            f"FINDINGS has {lines} `[blocking]` line(s) but the findings block has {len(blocking)} blocking finding(s)"
+            f" ({open_blocking} not repaired-in-qa); make them agree (only a repaired-in-qa finding may be left out of FINDINGS)")
+    return scalar["HEAD"], verdict, defects
 
 
 def validate_defects(defects: Any) -> list[str]:

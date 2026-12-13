@@ -265,7 +265,9 @@ class TestHeaderPathForgery:
         _, g = _gate(repo, gate, diff)
         assert not any("skipped" in n for n in g["notes"])
 
-    def test_quoted_path_is_scanned_not_skipped(self, tmp_path, gate):
+    def test_quoted_path_under_vendored_dir_is_skipped(self, tmp_path, gate):
+        # A quoted path is decoded (diff-quoted-paths): both sides are inside
+        # `skills/imp`, so the file is skipped like its plain neighbours.
         repo = _repo(tmp_path)
         q = chr(34)
         diff = NL.join([
@@ -277,9 +279,22 @@ class TestHeaderPathForgery:
             "",
         ])
         code, g = _gate(repo, gate, diff)
+        assert code == 0, g
+        assert f"{gate}: skipped 1 vendored file(s) under skills/imp" in g["notes"]
+
+    def test_quoted_path_outside_vendored_dir_is_scanned(self, tmp_path, gate):
+        repo = _repo(tmp_path)
+        q = chr(34)
+        diff = NL.join([
+            f"diff --git {q}a/src/caf" + chr(92) + f"303" + chr(92) + f"251.py{q} {q}b/src/caf" + chr(92) + f"303" + chr(92) + f"251.py{q}",
+            f"--- {q}a/src/caf" + chr(92) + f"303" + chr(92) + f"251.py{q}",
+            f"+++ {q}b/src/caf" + chr(92) + f"303" + chr(92) + f"251.py{q}",
+            "@@ -0,0 +1 @@",
+            "+" + BAD[gate],
+            "",
+        ])
+        code, g = _gate(repo, gate, diff)
         assert not any("skipped" in n for n in g["notes"])
-        if gate == "g0-laziness":
-            return  # quoted label has no language suffix, so g0 has no rule to fire
         assert code == 1, g
 
 

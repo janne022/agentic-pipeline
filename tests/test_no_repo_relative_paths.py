@@ -20,9 +20,13 @@ PKG = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline"
 HIT = re.compile(r"parents\[|\.parent\.parent")
 
 ALLOWLIST: dict[str, str] = {
-    "assets.py:here.parents[2]": "the one resolver: identity-checked source layout "
-    "(<root>/src/agentic_pipeline + pyproject.toml), else the packaged data; "
-    "every other module asks assets.path()",
+    "assets.py:here.parents[2]": "the resolver for every module that may import assets: "
+    "identity-checked source layout (<root>/src/agentic_pipeline + pyproject.toml), "
+    "else the packaged data; those modules ask assets.path()",
+    "guard_hook.py:cand = here.parents[2]": "guard_hook must run on the standard "
+    "library alone (guard-stdlib-only contract, #605) so it cannot import assets; "
+    "_checkout_root duplicates assets.checkout_root with the same identity check, and "
+    "tests/test_guard_hook_root.py::test_checkout_root_matches_assets keeps the two equal",
     "agent_roles.py:target = args.target or Path(__file__)": "default --target is the "
     "checkout's .claude/agents; follow-up: require --target or use the cwd repo",
     "_controller_core.py:self.root = (root or Path(__file__)": "Controller default root is "

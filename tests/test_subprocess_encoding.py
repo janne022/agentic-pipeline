@@ -4,14 +4,14 @@ Without it Python decodes with the locale code page (cp1252 on Windows), so UTF-
 output from git or gh crashes or is garbled. Decoding stays strict: no ``errors=``
 is added, so Linux behaves as before.
 
-Calls that run other programs (a gate command, a version probe, the ladder) are
-left as they were: those tools may print in the system code page, and strict UTF-8
-would turn that output into a crash. The rule, read from the AST of every module
+Calls that run other programs (a version probe, a harness) are left as they were:
+those tools may print in the system code page, and strict UTF-8 would turn that
+output into a crash. The runner decodes its gate output itself (``_run_program``). The rule, read from the AST of every module
 under ``src/agentic_pipeline``:
 
 * a call is a *subprocess call* when it is ``subprocess.run|check_output|check_call|
   call|Popen``, reached through ``import subprocess [as sp]`` or
-  ``from subprocess import run [as r]``;
+  ``from subprocess import run [as r]`` or ``from subprocess import *``;
 * it is a *text call* when it passes ``text=True`` or ``universal_newlines=True``
   or ``encoding=``/``errors=``;
 * if its first argument is a list/tuple literal whose first item is a string literal,
@@ -36,52 +36,33 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline"
 
-# Left for later PRs: the guard (own PR) and files PR #555 is changing.
+# Left for the guard's own PR (issue #613): security-sensitive, not changed with #558.
 EXCEPTIONS = {
-    "guard_adapter.py",
-    "guard_plugin.py",
-    "manifest.py",
-    "repo_graph/cochange.py",
-    "repo_graph/extract.py",
+    "guard_plugin.py": "issue #613 (waits for PR #590)",
 }
 
 # Variable command, and every caller passes git or gh: keeps encoding="utf-8".
 GIT_GH_VARIABLE = {
     ("mergeauth.py", "_run_gh"): "wrapper; every caller passes a gh argv",
+    ("mergerepo.py", "_run"): "wrapper; every caller passes a git argv, refs and paths stay strict",
     ("mergedecide.py", "_check_pr_body"): "argv is a gh list built just above",
     ("mergereview.py", "pr_author"): "argv is a gh list built just above",
     ("model_routing.py", "policy_root"): "cmd is a git list built just above",
     ("handoff.py", "_default_runner"): "runs the gh argv handoff builds",
+    ("belt_claude.py", "default_run"): "wrapper; every caller passes a git or gh argv",
 }
 
-# Calls whose output can contain file contents or diff text. A file can hold bytes
-# that are not UTF-8 (a cp1252 source file), so strict UTF-8 would crash where
-# origin/main decodes with the locale code page. How to handle those bytes is
-# decided separately (#558); these calls stay as on origin/main. The whole
-# function is exempt, so other calls in it are not checked either.
-NOT_UTF8: dict[tuple[str, str], str] = {
-    ("gate_entry.py", "_read_diff"): "git diff text of the scanned change",
-    ("diffsource.py", "_git"): "wrapper; one caller reads git diff text",
-    ("mergedecide.py", "merge_exec"): "gh api contents of landed files",
-    ("mergerepo.py", "_run"): "wrapper; runs the ladder, whose output can hold file text",
-}
+# Calls that may hold bytes that are not UTF-8 and are not checked (none: #558 gave the
+# diff text, the runner output and the unused ``gh api`` output their own handling).
+NOT_UTF8: dict[tuple[str, str], str] = {}
 
 # Variable command that runs other programs: left as it was, no encoding named.
 # Not changed by #558: a tool may print in the system code page, and strict UTF-8
 # would turn that into a decode error that the callers do not catch.
 OTHER_PROGRAMS: dict[tuple[str, str], str] = {
-    ("runner.py", "_run_gate"): "target repo gate command, shell=True",
-    ("runner.py", "_run_contract_drift"): "target repo generate and check commands, shell=True",
-    ("runner.py", "_run_e2e"): "docker compose up and the target repo e2e command",
-    ("runner.py", "cleanup"): "docker compose down",
-    ("mergerepo.py", "_run_ladder_in_worktree"): "runs the apipe check ladder",
-    ("_controller_verification.py", "_run_group_with_timeout"): "runs a test group argv",  # g0:allow:secrets file and function names, not a secret #558
+    ("guard_adapter.py", "_push_gate_failures"): "variable command is a gate (uv); decodes utf-8, errors=replace (#613)",
+    ("runner.py", "_run_program"): "binary capture, **kwargs; decodes the bytes itself (#558)",
     ("acceptance_executor.py", "execute"): "runs the acceptance test command",
-    # ``**kwargs`` at the call; none of these decodes text, or it names its own encoding.
-    ("acceptance_executor.py", "execute_layer"): "binary Popen to a log file, **group",
-    ("claude_adapter.py", "launch"): "binary Popen of claude, **kwargs",
-    ("dev_mcp.py", "_run"): "binary Popen of a dev command, **popen_extra",
-    ("protected_set.py", "diff_findings"): "git diff with encoding utf-8 and errors=replace in **run",
     ("native_adapter.py", "probe_native_environment"): "version and capability probes of hermes",
     ("native_adapter.py", "_run_native_code"): "runs python against the hermes install",
     ("codex_adapter.py", "probe_version"): "codex --version",
@@ -103,7 +84,11 @@ def _subprocess_names(tree: ast.AST) -> tuple[set[str], set[str]]:
         if isinstance(node, ast.Import):
             modules |= {a.asname or a.name for a in node.names if a.name == "subprocess"}
         elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
-            funcs |= {a.asname or a.name for a in node.names if a.name in _FUNCS}
+            for a in node.names:
+                if a.name == "*":
+                    funcs |= _FUNCS
+                elif a.name in _FUNCS:
+                    funcs.add(a.asname or a.name)
     return modules, funcs
 
 
@@ -217,7 +202,7 @@ def test_text_git_gh_calls_name_utf8_encoding() -> None:
 
 def test_exceptions_are_still_needed() -> None:
     _, gaps, _ = find_problems(_sources())
-    stale = sorted(EXCEPTIONS - gaps)
+    stale = sorted(set(EXCEPTIONS) - gaps)
     assert not stale, f"exception no longer needed, remove it: {stale}"
 
 
@@ -242,7 +227,7 @@ def test_rule_catches_a_removed_encoding() -> None:
     # classified as git/gh: needs the encoding
     assert len(find_problems({"a.py": dynamic}, {("a.py", "f"): "x"}, {})[0]) == 1
     assert find_problems({"a.py": forced}, {("a.py", "f"): "x"}, {})[0] == []
-    assert find_problems({"guard_adapter.py": bad}, {}, {})[1] == {"guard_adapter.py"}
+    assert find_problems({"guard_plugin.py": bad}, {}, {})[1] == {"guard_plugin.py"}
     # named as holding non-UTF-8 bytes: not checked
     named = "import subprocess\ndef f():\n    subprocess.run(['git', 'x'], text=True)\n"
     assert find_problems({"a.py": named}, {}, {}, {("a.py", "f"): "x"})[0] == []
@@ -289,3 +274,32 @@ def test_default_gh_decodes_utf8_with_a_byte_cp1252_lacks(tmp_path, monkeypatch)
     monkeypatch.setattr(lb.subprocess, "run", run_fake_gh)
     assert lb._default_gh(["api", "x"]) == '{"name": "Í"}'
     assert seen == [["gh", "api", "x"]]
+
+
+def test_rule_sees_a_star_import() -> None:
+    star = 'from subprocess import *\nrun(["git", "x"], text=True)\n'
+    assert len(find_problems({"a.py": star}, {}, {}, {})[0]) == 1
+    ok = 'from subprocess import *\nrun(["git", "x"], text=True, encoding="utf-8")\n'
+    assert find_problems({"a.py": ok}, {}, {}, {})[0] == []
+
+
+def test_merge_exec_decodes_gh_pr_merge_and_not_the_contents_call() -> None:
+    """``gh pr merge`` keeps strict UTF-8; ``gh api .../contents`` uses only the
+    return code, so it is not decoded at all (#558)."""
+    source = (SRC / "mergedecide.py").read_text(encoding="utf-8")
+    calls = [n for f, n in _calls(source) if f == "merge_exec"]
+    by_verb = {}
+    for node in calls:
+        argv = [e.value for e in node.args[0].elts if isinstance(e, ast.Constant)]
+        by_verb[tuple(argv[:2])] = node
+    merge = by_verb[("gh", "pr")]
+    assert _has_utf8(merge) and not _has_double_star(merge)
+    contents = by_verb[("gh", "api")]
+    assert not _is_text_call(contents)
+
+
+def test_only_the_guard_modules_are_named_exceptions() -> None:
+    """manifest.py, repo_graph/** and mergedecide.py are checked like any module (#558)."""
+    assert set(EXCEPTIONS) == {"guard_plugin.py"}
+    assert all("#613" in reason for reason in EXCEPTIONS.values())
+    assert not NOT_UTF8

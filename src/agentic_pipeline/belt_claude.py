@@ -1,0 +1,476 @@
+"""The ``claude`` harness for ``apipe run``: assembles the belt's ports (issue #644).
+
+Registers ``ADAPTERS["claude"]``. ``belt.py`` stays harness-neutral and only imports this
+module at its end. Every external call is injectable so tests run offline:
+
+* ``transport_factory``: the headless ``claude`` process (``claude_adapter.ClaudeTransport``);
+* ``run``: ``(argv, cwd) -> (exit_code, stdout)`` for ``git`` and ``gh``;
+* ``ci_observe`` / ``merge_decide``: ``ci_verdict.verdict`` and ``mergedecide.decide``;
+* ``sleep`` / ``clock``: waits.
+
+Ports
+-----
+implementer  ``ClaudeAdapter`` write role. A run that completed is reported ``completed`` only
+             when the process exited and the worktree HEAD and an open PR on its branch (with
+             that head) were read back; otherwise ``failed`` with ``infrastructure_error``.
+qa           ``qa-judge`` (read-only) on the exact head. Only ``VERDICT: APPROVE`` with a
+             ``HEAD:`` line equal to the requested head is an approval; everything else is
+             ``DEFECTS_FOUND`` with a defect that says why.
+ci           ``ci_verdict.verdict``.
+merge        ``mergedecide.decide``, read-only; the belt never merges.
+verifier     ``plan`` returns the arguments of ``run_independent_milestone_verification`` from
+             the strategy's first check. Platform support is the controller's call.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from . import ci_verdict, mergedecide, verify_sequence
+from .belt import ADAPTERS, Ports
+from .claude_adapter import REVIEWER_ROLE, ClaudeAdapter, ClaudeAdapterError, SubprocessTransport
+
+Runner = Callable[[Sequence[str], Path], "tuple[int, str]"]
+
+EXIT_WAIT_SECONDS = 30.0
+EXIT_POLL_SECONDS = 0.5
+QA_MAX_POLLS = 120
+QA_POLL_SECONDS = 5.0
+GIT_TIMEOUT_SECONDS = 60
+DEFAULT_STATE_DIR = Path(".apipe/artifacts/pipeline-v2/belt")  # the parent of the default --db, plus "belt"
+
+_VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
+_HEAD_RE = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M | re.I)
+# a line that starts (after whitespace, quote/list/emphasis markers) with `VERDICT:` or `HEAD:`
+_LOOSE_VERDICT_RE = re.compile(r"^[ \t>*_#+-]*VERDICT[ \t]*:.*$", re.M | re.I)
+_LOOSE_HEAD_RE = re.compile(r"^[ \t>*_#+-]*HEAD[ \t]*:.*$", re.M | re.I)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+
+
+def _outside_fences(text: str) -> str:
+    """The report without fenced code blocks; an unclosed fence hides the rest."""
+    kept: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if _FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced:
+            kept.append(line.rstrip("\r"))
+    return "\n".join(kept)
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def default_run(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
+    """Run an argv (never a shell) and return ``(exit code, stdout)``; a failure to run is code 127."""
+    try:
+        done = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+    return done.returncode, done.stdout or ""
+
+
+def _failed(output: str, *, infrastructure: bool, head_sha: str | None = None) -> dict[str, Any]:
+    return {"state": "failed", "output": output, "infrastructure_error": infrastructure, "failing_ids": [],
+            "head_sha": head_sha}
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this pid exists. Any uncertainty answers True (fail closed)."""
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return kernel32.GetLastError() != 87  # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except (ImportError, AttributeError, OSError, ValueError):
+        return True
+
+
+class RunStore:
+    """``{run_id: record}`` in one JSON file under the belt state dir, replaced atomically.
+
+    Every read goes to disk, so two instances (two processes) on one directory see each other.
+    """
+
+    def __init__(self, state_dir: Path) -> None:
+        self.path = Path(state_dir) / "claude-runs.json"
+
+    def load(self) -> dict[str, dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:  # unreadable store: never guess that no run exists
+            raise ClaudeAdapterError("run_store_unreadable", f"{self.path}: {type(exc).__name__}",
+                                     category="INFRA_WAIT") from exc
+        if not isinstance(data, dict):
+            raise ClaudeAdapterError("run_store_unreadable", f"{self.path}: not an object", category="INFRA_WAIT")
+        return data
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        rec = self.load().get(run_id)
+        return rec if isinstance(rec, dict) else None
+
+    def delete(self, run_id: str) -> None:
+        data = self.load()
+        if data.pop(run_id, None) is not None:
+            self._write(data)
+
+    def put(self, run_id: str, record: Mapping[str, Any]) -> None:
+        data = self.load()
+        data[run_id] = dict(record)
+        self._write(data)
+
+    def _write(self, data: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
+class ClaudeImplementer:
+    """Belt ``WorkerPort`` over ``ClaudeAdapter``.
+
+    A run id is launched at most once across processes: the run record (session id, worktree,
+    start time, pid, and the terminal observation once seen) is persisted in ``store``. A
+    recorded run id is never started again; it is reported from the store, resumed with
+    ``--resume`` only when nothing says it ended and its process is gone, and otherwise the
+    belt gets a typed wait that asks the owner to look for an orphan process.
+    """
+
+    def __init__(self, adapter: ClaudeAdapter, project: Path, run: Runner, *, sleep: Callable[[float], None],
+                 clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS, store: RunStore,
+                 alive: Callable[[int], bool] = pid_alive) -> None:
+        self.adapter, self.project, self.run = adapter, Path(project), run
+        self.sleep, self.clock, self.exit_wait = sleep, clock, exit_wait
+        self.store, self.alive = store, alive
+
+    def start(self, task: dict, role: str, context: str, ownership: dict) -> dict:
+        run_id = task["run_id"]
+        try:
+            stored = self.store.get(run_id)
+            if stored is not None:
+                return self._known(run_id, stored, context)
+        except ClaudeAdapterError as exc:
+            return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
+        owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id}
+        host = socket.gethostname()
+        try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
+            self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host})
+        except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
+            return self._wait_record(run_id, f"run {run_id} was not launched: the run store could not be written "
+                                             f"({type(exc).__name__})")
+        try:
+            record = self.adapter.start(task, role, context, owner)
+        except ClaudeAdapterError as exc:  # nothing was launched: clear the entry so a retry may launch
+            try:
+                self.store.delete(run_id)
+            except Exception:  # noqa: BLE001 - the entry stays and fails closed
+                pass
+            return {"run_id": run_id, "start_error": str(exc), "retryable": exc.retryable}
+        stored = {k: record.get(k) for k in ("run_id", "session_id", "project_dir", "started_at", "role",
+                                             "feature_id", "milestone_id", "lease_id")}
+        stored["pid"] = self.adapter.process_id(record)
+        stored["host"] = host
+        try:
+            self.store.put(run_id, stored)
+        except (ClaudeAdapterError, OSError) as exc:  # the launching entry stays: restarts will wait, not relaunch
+            return {**record, **self._wait_record(run_id, f"run {run_id} launched but could not be recorded "
+                                                          f"({type(exc).__name__})")}
+        return dict(record)
+
+    @staticmethod
+    def _wait_record(run_id: str, why: str) -> dict[str, Any]:
+        return {"run_id": run_id, "orphan_wait": f"{why}; check for an orphan claude process on this worktree "
+                                                  f"before running `apipe run` again"}
+
+    def _known(self, run_id: str, stored: dict[str, Any], context: str) -> dict[str, Any]:
+        public = {k: v for k, v in stored.items() if k not in ("pid", "terminal")}
+        if stored.get("terminal"):
+            return {**public, "terminal": stored["terminal"]}
+        if self.adapter.knows(run_id):  # same process: the adapter holds the live record
+            return public
+        pid = stored.get("pid")
+        if stored.get("launching") or not stored.get("session_id"):
+            return {**public, **self._wait_record(
+                run_id, f"run {run_id} has a launch record but no session or pid; claude may have been started")}
+        other_host = bool(stored.get("host")) and stored["host"] != socket.gethostname()
+        if type(pid) is not int or other_host or self.alive(pid):
+            why = ("pid unknown" if type(pid) is not int else
+                   f"pid {pid} was recorded on host {stored['host']}; liveness unknown" if other_host else
+                   f"pid {pid} is still alive")
+            return {**public, **self._wait_record(
+                run_id, f"run {run_id} was started by an earlier belt process ({why})")}
+        try:
+            self.adapter.adopt(stored)
+            rec = self.adapter.recover(run_id, resume_prompt=f"Continue the interrupted work.\n\n{context}")
+        except ClaudeAdapterError as exc:
+            return {**public, **self._wait_record(run_id, f"run {run_id} could not be resumed ({exc})")}
+        if rec.get("resumed"):
+            self.store.put(run_id, {**stored, "pid": self.adapter.process_id(run_id), "resumed": True})
+        return public
+
+    def observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
+        if run.get("start_error"):
+            return _failed(f"claude run did not start: {run['start_error']}", infrastructure=True)
+        if run.get("orphan_wait"):
+            return {"state": "running", "waiting_on": run["orphan_wait"]}
+        stored = run.get("terminal") or (self.store.get(str(run.get("run_id"))) or {}).get("terminal")
+        if stored:
+            return dict(stored)
+        result = self._observe(run)
+        if result.get("state") == "completed" or (result.get("state") == "failed"
+                                                  and not result.get("infrastructure_error")):
+            rec = self.store.get(str(run.get("run_id")))
+            if rec is not None:
+                self.store.put(rec["run_id"], {**rec, "terminal": result})
+        return result
+
+    def _observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            obs = self.adapter.observe(run)
+        except ClaudeAdapterError as exc:
+            return _failed(f"claude adapter refused the run: {exc}", infrastructure=True)
+        state = obs.get("state")
+        if state == "running":
+            return {"state": "running"}
+        if state != "completed":
+            reason = obs.get("failure_reason") or obs.get("native_status") or state
+            return _failed(f"claude run ended {state} ({reason}); exit status {obs.get('exit_status')}",
+                           infrastructure=state != "failed" or bool(obs.get("failure_reason")))
+        return self._completed(run, obs)
+
+    def _completed(self, run: Mapping[str, Any], obs: dict[str, Any]) -> dict[str, Any]:
+        """The adapter may report terminal before the process exits (#136/#643): wait, bounded, then read git."""
+        deadline = self.clock() + self.exit_wait
+        while obs.get("exit_status") is None and self.clock() < deadline:
+            self.sleep(EXIT_POLL_SECONDS)
+            obs = self.adapter.observe(run)
+            if obs.get("state") != "completed":
+                return _failed(f"claude run changed to {obs.get('state')} while waiting for exit", infrastructure=True)
+        if obs.get("exit_status") is None:
+            return _failed(f"claude reported completion but the process did not exit within {self.exit_wait:g}s; "
+                           f"git state was not read", infrastructure=True)
+        output = self.adapter.build_receipt(run, outcome="completed", observed=obs).get("output_excerpt") or ""
+        code, head = self.run(["git", "rev-parse", "HEAD"], self.project)
+        head = head.strip().lower()
+        if code != 0 or not _SHA_RE.fullmatch(head):
+            return _failed(f"{output}\nworker completed but the worktree HEAD could not be read", infrastructure=True)
+        code, branch = self.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], self.project)
+        branch = branch.strip()
+        if code != 0 or not branch or branch == "HEAD":
+            return _failed(f"{output}\nworker completed on a detached HEAD; no branch to find a PR for",
+                           infrastructure=True, head_sha=head)
+        pr = self._pr_for(branch)
+        if pr is None:
+            return _failed(f"{output}\nworker completed but no open PR was found for branch {branch!r}",
+                           infrastructure=True, head_sha=head)
+        number, pr_head = pr
+        if pr_head and pr_head.lower() != head:
+            return _failed(f"{output}\nPR #{number} head {pr_head} differs from the worktree HEAD {head}; "
+                           f"the work is not pushed", infrastructure=True, head_sha=head)
+        return {"state": "completed", "head_sha": head, "pr_number": number, "output": output,
+                "changed_paths": [], "tests_run": [], "failing_ids": [], "infrastructure_error": False}
+
+    def _pr_for(self, branch: str) -> tuple[int, str] | None:
+        code, out = self.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
+                              "number,headRefOid", "--limit", "5"], self.project)
+        if code != 0:
+            return None
+        try:
+            rows = json.loads(out)
+        except ValueError:
+            return None
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and type(row.get("number")) is int and row["number"] > 0:
+                return row["number"], str(row.get("headRefOid") or "")
+        return None
+
+
+def parse_review(text: str, head_sha: str) -> dict[str, Any]:
+    """Map a qa-judge report to a belt verdict. Anything but a matching APPROVE is a non-approval."""
+    excerpt = " ".join(text.split())[:600]
+    body = _outside_fences(text)
+    verdicts = {m.group(1) for m in _VERDICT_RE.finditer(body)}
+    heads = {m.group(1).lower() for m in _HEAD_RE.finditer(body)}
+    loose = [m.group(0).strip() for m in _LOOSE_VERDICT_RE.finditer(body) if not _VERDICT_RE.fullmatch(m.group(0))]
+    loose += [m.group(0).strip() for m in _LOOSE_HEAD_RE.finditer(body) if not _HEAD_RE.fullmatch(m.group(0))]
+    if loose:
+        # a VERDICT:/HEAD:-looking line outside a fence that is not exactly the strict form
+        return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
+                "defects": [f"qa-judge report has a malformed VERDICT/HEAD line ({loose[0][:80]!r}; the line must be "
+                            f"exactly `VERDICT: <UPPER_CASE_VALUE>` or `HEAD: <40 hex>`); not an approval. "
+                            f"Report: {excerpt}"]}
+
+    def result(verdict: str, defect: str | None) -> dict[str, Any]:
+        return {"verdict": verdict, "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
+                "defects": [defect] if defect else []}
+
+    if len(verdicts) != 1 or not verdicts <= {"APPROVE", "REQUEST_CHANGES"}:
+        found = ", ".join(sorted(verdicts)) or "none outside code fences"
+        return result("DEFECTS_FOUND", f"qa-judge report has no usable VERDICT line (found: {found}); "
+                      f"not an approval. Report: {excerpt}")
+    if heads != {head_sha.lower()}:
+        found = ", ".join(sorted(heads)) or "none"
+        return result("DEFECTS_FOUND", f"qa-judge report HEAD ({found}) is not the requested head {head_sha}; "
+                      f"not an approval. Report: {excerpt}")
+    if verdicts == {"REQUEST_CHANGES"}:
+        return result("DEFECTS_FOUND", f"qa-judge requested changes: {excerpt}")
+    return result("APPROVED", None)
+
+
+class ClaudeQA:
+    """Belt ``qa`` port: one read-only ``qa-judge`` run per review."""
+
+    def __init__(self, adapter: ClaudeAdapter, *, sleep: Callable[[float], None], max_polls: int = QA_MAX_POLLS,
+                 poll_seconds: float = QA_POLL_SECONDS) -> None:
+        self.adapter, self.sleep, self.max_polls, self.poll_seconds = adapter, sleep, max_polls, poll_seconds
+        self._n = 0
+
+    def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
+        self._n += 1
+        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}"
+        task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
+        prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
+                  f"Do not change anything. The final two lines of your final message must be exactly "
+                  f"`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`, followed by `HEAD: {head_sha}` "
+                  f"(the head you reviewed). They must be plain text, outside any code fence, with no bold, "
+                  f"quote or list markup; this overrides the fenced report template in your role definition. "
+                  f"You may still include your fenced report block and the fenced `json findings` block "
+                  f"above those two lines.")
+        try:
+            run = self.adapter.start(task, REVIEWER_ROLE, prompt, {"run_id": run_id, "lease_id": run_id})
+            for i in range(self.max_polls):
+                obs = self.adapter.observe(run)
+                if obs.get("state") != "running":
+                    break
+                if i + 1 < self.max_polls:
+                    self.sleep(self.poll_seconds)
+            else:
+                self.adapter.cancel(run)
+                return parse_review("", head_sha) | {"defects": [f"qa-judge run {run_id} timed out; not an approval"]}
+            if obs.get("state") != "completed":
+                return parse_review("", head_sha) | {
+                    "defects": [f"qa-judge run ended {obs.get('state')}; not an approval"]}
+            text = self.adapter.build_receipt(run, outcome="completed", observed=obs).get("output_excerpt") or ""
+        except ClaudeAdapterError as exc:
+            return parse_review("", head_sha) | {"defects": [f"qa-judge run failed: {exc}; not an approval"]}
+        return parse_review(text, head_sha)
+
+
+class ClaudeCI:
+    def __init__(self, observe: Callable[[str, int], dict]) -> None:
+        self._observe = observe
+
+    def observe(self, repo: str, pr_number: int) -> dict:
+        return self._observe(repo, pr_number)
+
+
+class ClaudeMerge:
+    """Read-only merge decision for the PR; never merges."""
+
+    def __init__(self, project: Path, run: Runner, decide: Callable[..., Any], *, repo: str | None = None,
+                 base: str = "main") -> None:
+        self.project, self.run, self._decide, self._repo, self.base = Path(project), run, decide, repo, base
+
+    def _repo_name(self) -> str:
+        if self._repo is None:
+            code, out = self.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], self.project)
+            if code != 0 or not out.strip():
+                raise RuntimeError("could not resolve the GitHub repository (gh repo view failed)")
+            self._repo = out.strip()
+        return self._repo
+
+    def decide(self, pr_number: int, head_sha: str) -> dict[str, Any]:
+        verdict = self._decide(self._repo_name(), pr_number, repo_path=self.project, base=self.base)
+        out = dict(verdict.to_dict() if hasattr(verdict, "to_dict") else verdict)
+        live = str(out.get("head_sha") or "")
+        if live and live != head_sha and out.get("decision") == mergedecide.MERGEABLE:
+            out["decision"] = mergedecide.NOT_YET
+            out["conditions"] = list(out.get("conditions") or []) + [{
+                "name": "approved_head_is_current", "met": False, "blocked": False,
+                "evidence": f"PR head {live} is not the approved head {head_sha}"}]
+        return out
+
+
+class ClaudeVerifier:
+    def plan(self, feature: dict, milestone: dict, strategy: dict) -> dict[str, Any]:
+        """Arguments of ``run_independent_milestone_verification`` covering every strategy check.
+
+        One check is passed as is. Several run as one supervised command
+        (``verify_sequence``) so the controller sees a single pass only when all pass;
+        the evidence carries the first check's layer and the union of case ids.
+        A strategy with no check yields an empty argv, which the controller refuses
+        (``invalid_command_argv``); the belt records that as a failed attempt.
+        """
+        checks = strategy.get("checks") or []
+        first = checks[0] if checks else {}
+        if len(checks) <= 1:
+            return {"command_argv": list(first.get("command_argv") or []),
+                    "case_ids": list(first.get("case_ids") or milestone.get("case_ids") or []),
+                    "layer": first.get("layer", ""), "environment": first.get("environment", "")}
+        cases = list(dict.fromkeys(c for ck in checks for c in ck.get("case_ids") or []))
+        return {"command_argv": [sys.executable, "-m", "agentic_pipeline.verify_sequence",
+                                 json.dumps([list(ck.get("command_argv") or []) for ck in checks])],
+                "case_ids": cases or list(milestone.get("case_ids") or []),
+                "layer": first.get("layer", ""), "environment": first.get("environment", "")}
+
+    def diagnose(self, strategy: dict, exit_code: int) -> dict[str, Any] | None:
+        """Layer and failing case ids of the check that ``verify_sequence`` reported by exit code."""
+        checks = strategy.get("checks") or []
+        index = exit_code - verify_sequence.FAIL_BASE
+        if len(checks) <= 1 or not 0 <= index < len(checks):
+            return None
+        return {"layer": checks[index].get("layer", ""), "failing_ids": list(checks[index].get("case_ids") or [])}
+
+
+def claude_ports(project: Path, *, transport_factory: Callable[[], Any] = SubprocessTransport,
+                 run: Runner = default_run, ci_observe: Callable[[str, int], dict] = ci_verdict.verdict,
+                 merge_decide: Callable[..., Any] = mergedecide.decide, repo: str | None = None,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+                 exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None,
+                 state_dir: Path | None = None) -> Ports:
+    project = Path(project)
+    adapter = adapter or ClaudeAdapter(project_dir=project, transport_factory=transport_factory)
+    store = RunStore(state_dir if state_dir is not None else project / DEFAULT_STATE_DIR)
+    return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
+                                               store=store),
+                 verifier=ClaudeVerifier(), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
+                 merge=ClaudeMerge(project, run, merge_decide, repo=repo))
+
+
+ADAPTERS["claude"] = claude_ports

@@ -6,6 +6,7 @@ Exit code 2 = config error throughout: caller maps ManifestError -> 2.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,202 @@ class DocClaimsSpec:
     id_pattern: str = DOC_CLAIMS_ID_PATTERN
 
 
+@dataclass(frozen=True)
+class ArchLayer:
+    """One `architecture.layers[]` entry: a name and the globs of its files."""
+
+    name: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ArchForbidden:
+    """One `architecture.forbidden[]` entry: no file of `from_` depends on a file of `to`."""
+
+    name: str
+    from_: tuple[str, ...]
+    to: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class ArchIndependent:
+    """One `architecture.independent[]` entry: no group depends on another group."""
+
+    name: str
+    groups: tuple[tuple[str, ...], ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class ArchitectureSpec:
+    """The `architecture:` section (#601): what the repository's structure must stay.
+
+    `layers` are ordered top first: a file of a layer may depend on its own layer
+    and the layers below it, never on one above. Project-only and tighten-only:
+    it is read from the committed manifest and from nothing else.
+    """
+
+    layers: tuple[ArchLayer, ...] = ()
+    forbidden: tuple[ArchForbidden, ...] = ()
+    independent: tuple[ArchIndependent, ...] = ()
+
+    def names(self) -> tuple[str, ...]:
+        """Every contract name, layers first."""
+        return tuple(c.name for c in (*self.layers, *self.forbidden, *self.independent))
+
+
+ARCHITECTURE_KEYS = ("layers", "forbidden", "independent")
+_ARCH_ENTRY_KEYS = {
+    "layers": ("name", "paths"),
+    "forbidden": ("name", "from", "to", "reason"),
+    "independent": ("name", "groups", "reason"),
+}
+_ARCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _arch_globs(val: Any, where: str, errors: list[str]) -> tuple[str, ...] | None:
+    """A non-empty list of repo-relative POSIX globs, or None after reporting."""
+    if not isinstance(val, list):
+        _err(errors, f"{where}: must be a list of globs")
+        return None
+    if not val:
+        _err(errors, f"{where}: must not be empty")
+        return None
+    out: list[str] = []
+    ok = True
+    for i, g in enumerate(val):
+        gw = f"{where}[{i}]"
+        if not isinstance(g, str) or not g.strip():
+            _err(errors, f"{gw}: must be a non-empty string")
+            ok = False
+        elif "\\" in g or g.startswith("/") or re.match(r"^[A-Za-z]:", g):
+            _err(errors, f"{gw}: {g!r} must be a repo-relative glob with '/' separators")
+            ok = False
+        elif ".." in g.split("/"):
+            _err(errors, f"{gw}: {g!r} must not contain '..'")
+            ok = False
+        elif g in out:
+            _err(errors, f"{gw}: {g!r} is a duplicate entry")
+            ok = False
+        else:
+            out.append(g)
+    return tuple(out) if ok else None
+
+
+def _arch_name(entry: dict[str, Any], where: str, seen: dict[str, str],
+               errors: list[str]) -> str | None:
+    name = entry.get("name")
+    if not isinstance(name, str) or not _ARCH_NAME_RE.match(name):
+        _err(errors, f"{where}.name: must be a name of letters, digits, '.', '_' or '-'")
+        return None
+    if name in seen:
+        _err(errors, f"{where}.name: duplicate name {name!r} (already used by {seen[name]})")
+        return None
+    seen[name] = where
+    return name
+
+
+def _validate_architecture(val: Any, errors: list[str]) -> ArchitectureSpec | None:
+    """Validate the optional top-level `architecture:` section.
+
+    Every error names its path into the section. Which globs match no file is
+    not decidable here (the manifest is read without the file list); that is
+    `archgate.unmatched_globs`, a warning in `apipe install doctor` and an error
+    in the gate with `APIPE_ARCHITECTURE_STRICT=1`.
+    """
+    if val is None:
+        return None
+    start = len(errors)
+    if not isinstance(val, dict):
+        _err(errors, "architecture: must be a mapping with layers, forbidden or independent")
+        return None
+    for key in val:
+        if key not in ARCHITECTURE_KEYS:
+            _err(errors, f"architecture.{key}: unknown key "
+                         f"(allowed: {', '.join(ARCHITECTURE_KEYS)})")
+    if not any(k in val for k in ARCHITECTURE_KEYS):
+        _err(errors, "architecture: must declare at least one of "
+                     f"{', '.join(ARCHITECTURE_KEYS)}")
+    seen: dict[str, str] = {}
+    layers: list[ArchLayer] = []
+    forbidden: list[ArchForbidden] = []
+    independent: list[ArchIndependent] = []
+    layer_at: dict[str, int] = {}
+    glob_layer: dict[str, str] = {}
+    for section in ARCHITECTURE_KEYS:
+        if section not in val:
+            continue
+        entries = val[section]
+        if not isinstance(entries, list):
+            _err(errors, f"architecture.{section}: must be a list")
+            continue
+        if not entries:
+            _err(errors, f"architecture.{section}: must not be empty")
+            continue
+        allowed = _ARCH_ENTRY_KEYS[section]
+        for i, entry in enumerate(entries):
+            where = f"architecture.{section}[{i}]"
+            if not isinstance(entry, dict):
+                _err(errors, f"{where}: must be a mapping with {', '.join(allowed)}")
+                continue
+            bad = [k for k in entry if k not in allowed]
+            for key in bad:
+                _err(errors, f"{where}.{key}: unknown key (allowed: {', '.join(allowed)})")
+            missing = [k for k in allowed if k not in entry]
+            for key in missing:
+                _err(errors, f"{where}.{key}: required")
+            if bad or missing:
+                continue
+            if section == "layers" and isinstance(entry.get("name"), str) \
+                    and entry["name"] in layer_at:
+                _err(errors, f"{where}.name: layer {entry['name']!r} is listed twice "
+                             f"(also architecture.layers[{layer_at[entry['name']]}])")
+                continue
+            name = _arch_name(entry, where, seen, errors)
+            if name is None:
+                continue
+            if section == "layers":
+                layer_at[name] = i
+                paths = _arch_globs(entry["paths"], f"{where}.paths", errors)
+                if paths is None:
+                    continue
+                clash = [g for g in paths if g in glob_layer]
+                for g in clash:
+                    _err(errors, f"{where}.paths: {g!r} is already in layer {glob_layer[g]!r}; "
+                                 "a file belongs to one layer")
+                if clash:
+                    continue
+                glob_layer.update({g: name for g in paths})
+                layers.append(ArchLayer(name, paths))
+                continue
+            reason = entry["reason"]
+            if not isinstance(reason, str) or not reason.strip():
+                _err(errors, f"{where}.reason: must be a non-empty string")
+                continue
+            if section == "forbidden":
+                src = _arch_globs(entry["from"], f"{where}.from", errors)
+                dst = _arch_globs(entry["to"], f"{where}.to", errors)
+                if src is not None and dst is not None:
+                    forbidden.append(ArchForbidden(name, src, dst, reason.strip()))
+                continue
+            groups_raw = entry["groups"]
+            if not isinstance(groups_raw, list) or not groups_raw:
+                _err(errors, f"{where}.groups: must be a non-empty list of glob lists")
+                continue
+            if len(groups_raw) < 2:
+                _err(errors, f"{where}.groups: needs at least two groups to be independent")
+                continue
+            groups = [_arch_globs(g, f"{where}.groups[{j}]", errors)
+                      for j, g in enumerate(groups_raw)]
+            if all(g is not None for g in groups):
+                independent.append(ArchIndependent(
+                    name, tuple(g for g in groups if g is not None), reason.strip()))
+    if len(errors) > start:
+        return None
+    return ArchitectureSpec(tuple(layers), tuple(forbidden), tuple(independent))
+
+
 # The wheel's distribution name is split so this vendored module never spells
 # the package name (a vendored copy must carry no reference to the package).
 DEFAULT_GATE_WHEEL_URL = (
@@ -177,7 +374,9 @@ class Manifest:
     journeys_dir: str = ".apipe/journeys"
     axe: bool | None = None
     doc_claims: DocClaimsSpec | None = None
+    architecture: ArchitectureSpec | None = None
     vendored: list[str] = field(default_factory=list)
+    features: list[FeatureDecl] = field(default_factory=list)
     gate_source: GateSource = field(default_factory=GateSource)
     release_enabled: bool = False
     approvals_allowed_signers: str | None = None
@@ -284,7 +483,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
     if "allow_fork_prs" in ci and not isinstance(ci["allow_fork_prs"], bool):
         _err(errors, "ci.allow_fork_prs: must be a boolean")
     required_checks = ci.get("required_checks") or _default_required_checks(raw, gates)
-    canonical = set(CANONICAL_GENERIC) | {"doc-claims"} | {
+    canonical = set(CANONICAL_GENERIC) | {"doc-claims", "architecture"} | {
         k.replace("_", "-") for k in GATE_KEYS
     }
     for rc in required_checks:
@@ -293,7 +492,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
 
     if "cancel_run_on_failure" in ci:
         cancel = ci["cancel_run_on_failure"]
-        produced = set(CANONICAL_GENERIC) | {"doc-claims"} | {
+        produced = set(CANONICAL_GENERIC) | {"doc-claims", "architecture"} | {
             k.replace("_", "-") for k in gates
         }
         if not isinstance(cancel, list) or not cancel:
@@ -360,7 +559,9 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         else:
             doc_claims = _validate_doc_claims(block, errors)
 
+    architecture = _validate_architecture(raw.get("architecture"), errors)
     vendored = _validate_vendored(raw.get("vendored"), errors)
+    features = _validate_features(raw.get("features"), errors)
     gate_source = _validate_gate_source(raw.get("gate_source"), "gate_source" in raw, errors)
 
     # release: block (#277). Off unless the repo says `release: {enabled: true}`;
@@ -416,7 +617,9 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         journeys_dir=journeys_dir,
         axe=axe,
         doc_claims=doc_claims,
+        architecture=architecture,
         vendored=vendored,
+        features=features,
         gate_source=gate_source,
         release_enabled=release_enabled,
         approvals_allowed_signers=approvals_signers,
@@ -528,28 +731,151 @@ def _validate_vendored(val: Any, errors: list[str]) -> list[str]:
         if not isinstance(entry, str) or not entry.strip():
             _err(errors, f"{where}: must be a non-empty string")
             continue
-        path = entry
-        if "\\" in path:
-            _err(errors, f"{where}: {path!r} must use '/' separators (POSIX path)")
-            continue
-        if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
-            _err(errors, f"{where}: {path!r} must be relative (no leading '/')")
-            continue
-        if any(c in _VENDORED_GLOB_CHARS for c in path):
-            _err(errors, f"{where}: {path!r} must not contain glob characters")
-            continue
-        parts = path.rstrip("/").split("/")
-        if ".." in parts:
-            _err(errors, f"{where}: {path!r} must not contain '..'")
-            continue
-        norm = "/".join(p for p in parts if p not in ("", "."))
-        if not norm:
-            _err(errors, f"{where}: {path!r} names the repository root")
+        norm = _repo_relative_path(entry, where, errors)
+        if norm is None:
             continue
         if norm in out:
-            _err(errors, f"{where}: {path!r} is a duplicate entry")
+            _err(errors, f"{where}: {entry!r} is a duplicate entry")
             continue
         out.append(norm)
+    return out
+
+
+def _repo_relative_path(path: str, where: str, errors: list[str]) -> str | None:
+    """Check one repo-relative POSIX path; return it normalised, or None.
+
+    The one path rule of `vendored:` and `features[].paths`: '/' separators,
+    relative, no glob characters, no '..', not the repository root.
+    """
+    if "\\" in path:
+        _err(errors, f"{where}: {path!r} must use '/' separators (POSIX path)")
+        return None
+    if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+        _err(errors, f"{where}: {path!r} must be relative (no leading '/')")
+        return None
+    if any(c in _VENDORED_GLOB_CHARS for c in path):
+        _err(errors, f"{where}: {path!r} must not contain glob characters")
+        return None
+    parts = path.rstrip("/").split("/")
+    if ".." in parts:
+        _err(errors, f"{where}: {path!r} must not contain '..'")
+        return None
+    norm = "/".join(p for p in parts if p not in ("", "."))
+    if not norm:
+        _err(errors, f"{where}: {path!r} names the repository root")
+        return None
+    return norm
+
+
+@dataclass(frozen=True)
+class FeatureDecl:
+    """One `features:` entry: a name and the repo paths that belong to it."""
+
+    name: str
+    paths: tuple[str, ...] = ()
+
+
+def normalise_feature_name(name: str) -> str:
+    """The comparison form of a feature name: whitespace collapsed, case folded."""
+    return " ".join(name.split()).casefold()
+
+
+_FEATURE_KEYS = ("name", "paths")
+#: The normalised name is a key of the graph store; an unbounded one crashes
+#: the build, and a manifest must never fail the build.
+MAX_FEATURE_NAME_CHARS = 200
+
+
+def _is_utf8_text(text: str) -> bool:
+    """Whether ``text`` can be encoded as UTF-8 (no lone surrogate).
+
+    YAML decodes an emoji written as a UTF-16 escape pair (in double quotes) to
+    two surrogates; neither the graph store nor a printed message can hold one.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _validate_features(val: Any, errors: list[str]) -> list[FeatureDecl]:
+    """Validate the optional top-level `features:` list.
+
+    An entry is a name, or a mapping with `name` and optional `paths`. Names are
+    unique after `normalise_feature_name`; paths follow the `vendored:` rules.
+    """
+    if val is None:
+        return []
+    if not isinstance(val, list):
+        _err(errors, "features: must be a list of names or {name, paths} mappings")
+        return []
+    out: list[FeatureDecl] = []
+    seen: dict[str, int] = {}
+    for i, entry in enumerate(val):
+        where = f"features[{i}]"
+        raw_paths: Any = None
+        if isinstance(entry, str):
+            name = entry
+        elif isinstance(entry, dict):
+            bad = [k for k in entry if k not in _FEATURE_KEYS]
+            for key in bad:
+                _err(errors, f"{where}.{key}: unknown key (allowed: name, paths)")
+            if bad:
+                continue
+            name = entry.get("name")
+            raw_paths = entry.get("paths")
+        else:
+            _err(errors, f"{where}: must be a name or a mapping with name and paths")
+            continue
+        if not isinstance(name, str) or not name.strip():
+            _err(errors, f"{where}: name must be a non-empty string")
+            continue
+        if not _is_utf8_text(name):
+            _err(errors, f"{where}: name must be text that can be written as UTF-8 "
+                         f"(it has a lone surrogate: {ascii(name)[:80]})")
+            continue
+        shown = " ".join(name.split())
+        if len(shown) > MAX_FEATURE_NAME_CHARS:
+            _err(errors, f"{where}: name is {len(shown)} characters; "
+                         f"at most {MAX_FEATURE_NAME_CHARS} are allowed")
+            continue
+        if any(unicodedata.category(c) == "Cc" for c in shown):
+            _err(errors, f"{where}: name must not contain control characters")
+            continue
+        paths: list[str] = []
+        ok = True
+        if raw_paths is not None:
+            if not isinstance(raw_paths, list):
+                _err(errors, f"{where}.paths: must be a list of repo-relative paths")
+                continue
+            for j, p in enumerate(raw_paths):
+                pwhere = f"{where}.paths[{j}]"
+                if not isinstance(p, str) or not p.strip():
+                    _err(errors, f"{pwhere}: must be a non-empty string")
+                    ok = False
+                    continue
+                if not _is_utf8_text(p):
+                    _err(errors, f"{pwhere}: must be text that can be written as UTF-8 "
+                                 f"(it has a lone surrogate: {ascii(p)[:80]})")
+                    ok = False
+                    continue
+                norm = _repo_relative_path(p, pwhere, errors)
+                if norm is None:
+                    ok = False
+                elif norm in paths:
+                    _err(errors, f"{pwhere}: {p!r} is a duplicate entry")
+                    ok = False
+                else:
+                    paths.append(norm)
+        key = normalise_feature_name(name)
+        if key in seen:
+            _err(errors, f"{where}: {name!r} duplicates features[{seen[key]}] "
+                         "(names are compared ignoring case and whitespace)")
+            continue
+        seen[key] = i
+        if ok:
+            out.append(FeatureDecl(" ".join(name.split()), tuple(paths)))
     return out
 
 
@@ -590,6 +916,8 @@ def _default_required_checks(raw: dict[str, Any], gates: dict[str, Any]) -> list
     declared = [k.replace("_", "-") for k in GATE_KEYS if k in gates]
     if isinstance(raw.get("doc_claims"), dict):
         declared.append("doc-claims")
+    if isinstance(raw.get("architecture"), dict):
+        declared.append("architecture")
     return list(CANONICAL_GENERIC) + declared
 
 
@@ -600,6 +928,7 @@ LADDER_ORDER = (
     ("pr-checklist", "generic"),
     ("supply-chain", "generic"),
     ("doc-claims", "declared"),
+    ("architecture", "declared"),
     ("decision-citation", "generic"),
     ("lint", "declared"),
     ("typecheck", "declared"),
@@ -610,6 +939,20 @@ LADDER_ORDER = (
     ("contract-orphans", "declared"),
     ("e2e", "declared"),
 )
+
+
+def architecture_plan_entry(spec: ArchitectureSpec | None) -> dict[str, Any]:
+    """The plan entry of the `architecture` gate (also used for a bare request)."""
+    return {
+        "name": "architecture",
+        "kind": "declared",
+        "cmd": None,
+        "workdir": ".",
+        "env": {},
+        "timeout_minutes": 15,
+        "required": True,
+        "spec": spec,
+    }
 
 
 def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
@@ -640,6 +983,14 @@ def plan_gates(manifest: Manifest) -> list[dict[str, Any]]:
                     "spec": spec,
                 }
             )
+            continue
+        if name == "architecture":
+            # Declared AND toolkit-implemented, like doc-claims: present only
+            # when the manifest carries the section, so a repo that states no
+            # architecture gets no job (and this repository's CI is unchanged).
+            if manifest.architecture is None:
+                continue
+            plan.append(architecture_plan_entry(manifest.architecture))
             continue
         if kind == "generic":
             plan.append(
@@ -710,8 +1061,9 @@ def resolve_defaults(manifest: Manifest, repo_root: Path) -> Manifest:
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             ).stdout.strip()
-            m = re.match(r"^(?:https://github\.com/|git@github\.com:)([\w.-]+)/([\w.-]+?)(?:\.git)?$", url)
+            m =re.match(r"^(?:https://github\.com/|git@github\.com:)([\w.-]+)/([\w.-]+?)(?:\.git)?$", url)
             if m:
                 if not manifest.owner:
                     manifest.owner = m.group(1)
@@ -728,6 +1080,7 @@ def resolve_defaults(manifest: Manifest, repo_root: Path) -> Manifest:
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             ).stdout.strip()
             manifest.default_branch = ref.split("/")[-1] if ref else "main"
         except (subprocess.CalledProcessError, OSError):
@@ -740,7 +1093,7 @@ def _validate_gate(
     key: str, val: dict[str, Any], errors: list[str], manifest_path: Path
 ) -> Any:
     if key == "contract_drift":
-        spec = _require_str(errors, f"gates.contract_drift.spec", val.get("spec"))
+        spec = _require_str(errors, "gates.contract_drift.spec", val.get("spec"))
         gen_cmd = _require_str(
             errors, "gates.contract_drift.gen_cmd", val.get("gen_cmd")
         )

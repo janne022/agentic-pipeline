@@ -1,0 +1,15 @@
+version: 1
+architecture:
+  layers:
+    - {name: api, paths: ["src/shop/api/**"]}
+    - {name: domain, paths: ["src/shop/domain/**"]}
+    - {name: infra, paths: ["src/shop/infra/**"]}
+  forbidden:
+    - name: domain-is-pure
+      from: ["src/shop/domain/**"]
+      to: ["src/shop/web/**", "src/shop/db.py"]
+      reason: the domain model must not know HTTP or the database
+  independent:
+    - name: contexts-apart
+      groups: [["src/shop/billing/**"], ["src/shop/catalog/**"]]
+      reason: bounded contexts talk through shop/events

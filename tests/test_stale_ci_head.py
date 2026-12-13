@@ -4,6 +4,7 @@ import pytest
 
 from agentic_pipeline.ci_admission import CIAdmissionAuthority
 from agentic_pipeline.controller import Controller, ControllerError
+from repair_repo import commit_change, init_repo
 
 
 HEAD = "a" * 40
@@ -314,8 +315,13 @@ def test_targeted_review_without_recorded_defect_and_repair_is_rejected(tmp_path
 
 
 def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
-    ctrl = controller_with_feature(tmp_path)
-    args = dict(old_head_sha=HEAD, new_head_sha=OLD, repair_diff="fix",
+    repo = tmp_path / "wt"
+    old = init_repo(repo)  # real commits: record_repair reads the change from git (#384)
+    new = commit_change(repo, {"file": "two\n"})
+    ctrl = Controller(tmp_path / "controller.db", ci_admission_authority=AUTH)
+    ctrl.create_feature("feature", repository="example/repo", worktree_path=str(repo),
+                        branch="feature", base_sha=old, idempotency_key="create")
+    args = dict(old_head_sha=old, new_head_sha=new, repair_diff="fix",
                 affected_paths=["file"], cited_defects=["D1"], idempotency_key="repair")
     before = ctrl.get_feature("feature")
     with pytest.raises(ControllerError) as exc:
@@ -324,11 +330,11 @@ def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
     assert ctrl.get_feature("feature") == before
     with ctrl._connect() as conn:
         conn.execute("UPDATE features SET feature_state = 'QA_READY', qa_state = 'ELIGIBLE', ci_state = 'SUCCESS' WHERE feature_id = 'feature'")
-    ctrl.record_review_verdict("feature", head_sha=HEAD, verdict="DEFECTS_FOUND", reviewer="reviewer",
+    ctrl.record_review_verdict("feature", head_sha=old, verdict="DEFECTS_FOUND", reviewer="reviewer",
                                defects=[{"defect_id": "D1", "description": "broken"}], idempotency_key="defect")
     before = ctrl.get_feature("feature")
-    for overrides, code in [({"old_head_sha": OLD}, "invalid_repair_heads"),
-                            ({"new_head_sha": HEAD}, "invalid_repair_heads"),
+    for overrides, code in [({"old_head_sha": new}, "invalid_repair_heads"),
+                            ({"new_head_sha": old}, "invalid_repair_heads"),
                             ({"cited_defects": ["invented"]}, "unknown_repair_defect")]:
         with pytest.raises(ControllerError) as exc:
             ctrl.record_repair("feature", **(args | overrides))
@@ -345,7 +351,7 @@ def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
         ctrl.record_repair("feature", **args)
     assert exc.value.code == "stale_repair_receipt"
     with ctrl._connect() as conn:
-        conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = 'feature'", (HEAD,))
+        conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = 'feature'", (old,))
     with pytest.raises(ControllerError) as exc:
         ctrl.record_repair("feature", **args)
     assert exc.value.code == "stale_repair_receipt"

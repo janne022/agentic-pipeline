@@ -266,9 +266,8 @@ def execute_layer(root: Path, layer: str, command_argv: list[str], output: Path,
     refusal, exit_code, counts = None, None, None
     # Selection-narrowing pytest variables must not reach the child.
     env = {k: v for k, v in os.environ.items() if k not in {'PYTEST_ADDOPTS', 'PYTEST_PLUGINS'}}
-    group = {'start_new_session': True} if os.name == 'posix' else {}
     with (output / 'runner.log').open('wb') as log:  # a file, never a pipe: a grandchild holding it cannot block the return
-        proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **group)
+        proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name == 'posix')
         try:
             exit_code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
